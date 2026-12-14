@@ -15,7 +15,7 @@ if find_spec("z3") or which("z3"):
 PY
 lake build
 lake env lean tests/TrustProbe.lean
-for suite in worker history queries inventory recheck clients discovery pilot egraph opcheck amdgcn lanes recipes results compare; do
+for suite in joint_check worker history queries inventory recheck clients discovery pilot egraph opcheck amdgcn lanes recipes results compare; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/replay.py
@@ -28,6 +28,7 @@ python3 -S "$tool/gi-rule-synth.py" recheck --lean
 for db in rules candidates; do
   python3 -S "$tool/gi-rule-synth.py" joint-recheck --lean --rules "$tool/joint/$db.json"
 done
+python3 -S "$tool/gi-rule-synth.py" joint-emit --lean-check --rules "$tool/joint/rules.json"
 if [[ ${1:-} == --core ]]; then exit 0; fi
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
 python3 -S integration/discover.py

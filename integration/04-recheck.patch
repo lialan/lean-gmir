@@ -20,10 +20,22 @@ index 60b48f5..192e21d 100644
      p.set_defaults(fn=cmd_joint_recheck)
  
      p = sub.add_parser('joint-emit', help='generate TableGen and C++ of '
-@@ -2195,6 +2199,10 @@ def build_parser():
+@@ -2187,4 +2191,6 @@
+     p.add_argument('--inc')
+     p.add_argument('--check', action='store_true')
++    p.add_argument('--lean-check', action='store_true',
++                   help='rebuild the pinned joint descriptors after Lean replay')
+     p.set_defaults(fn=cmd_joint_emit)
+ 
+@@ -2195,6 +2201,15 @@ def build_parser():
  
  def main():
      args = build_parser().parse_args()
++    if getattr(args, 'lean_check', False):
++        if args.ids is not None or args.td or args.inc or args.check:
++            sys.exit('--lean-check requires the entire pinned joint catalog')
++        script = os.path.join(os.path.dirname(paths.REPO), 'integration', 'joint_check.py')
++        sys.exit(subprocess.call([sys.executable, '-S', script, args.rules]))
 +    if getattr(args, 'lean', False):
 +        script = os.path.join(os.path.dirname(paths.REPO), 'integration', 'recheck.py')
 +        db = args.db if args.cmd == 'recheck' else args.rules
