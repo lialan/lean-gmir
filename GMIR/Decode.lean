@@ -60,6 +60,13 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let y ← b.atWidth w
     return [⟨w,.sum x y,cost⟩, ⟨1,.carry x y,cost⟩]
   | [w], [a,b] =>
+    if op == "G_FCOPYSIGN" then
+      if !FPBits.supported w || !FPBits.supported b.w then throw "floating width"
+      return [⟨w,.copySign (← a.atWidth w) b.term,cost⟩]
+    if op.startsWith "G_FCMP:" then
+      let p := FPBits.predicates.idxOf (op.drop 7).toString
+      if w != 1 || !FPBits.supported a.w || p ≥ 16 then throw "floating predicate"
+      return [⟨1,.fcmp p a.term (← b.atWidth a.w),cost⟩]
     if op == "G_SHL" then return [⟨w,.shl (← a.atWidth w) b.term,cost⟩]
     if op == "G_LSHR" then return [⟨w,.lshr (← a.atWidth w) b.term,cost⟩]
     if op == "G_ASHR" then return [⟨w,.ashr (← a.atWidth w) b.term,cost⟩]
@@ -76,6 +83,15 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       let some k := field.toString.toNat? | throw "in-register width"
       if k == 0 || k ≥ w then throw "in-register width"
       return [⟨w,.sextInReg k (← a.atWidth w),cost⟩]
+    if op.startsWith "G_IS_FPCLASS:" then
+      let field := (op.drop "G_IS_FPCLASS:".length).toString
+      if w != 1 || !FPBits.supported a.w || field.length > 4 then throw "floating class"
+      let some mask := field.toNat? | throw "floating class"
+      if mask ≥ 1024 then throw "floating class"
+      return [⟨1,.fpClass mask a.term,cost⟩]
+    if op == "G_FNEG" || op == "G_FABS" then
+      if !FPBits.supported w then throw "floating width"
+      return [⟨w,.fpSign (op == "G_FNEG") (← a.atWidth w),cost⟩]
     if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
     if op == "G_FPTOSI" || op == "G_FPTOUI" then
       if w != 32 then throw "unsupported"

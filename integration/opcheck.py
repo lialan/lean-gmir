@@ -11,6 +11,7 @@ from worker import call, canonical, digest, identity, require, unique
 
 OPS = {"G_" + op for op in """
     ADD SUB MUL AND OR XOR SHL LSHR ASHR TRUNC ZEXT SEXT SMIN SMAX UMIN UMAX
+    FCMP FNEG FABS FCOPYSIGN IS_FPCLASS
     ABS SITOFP UITOFP FPTOSI FPTOUI SEXT_INREG UADDO
 """.split()}
 
@@ -34,7 +35,11 @@ def compare(name, rows):
         slot = row.get("res", 0)
         widths = [ws[0],1] if name == "G_UADDO" else [w]
         require(0 <= slot < len(widths) and w == widths[slot], "fold result")
-        op = name + ":" + str(row["imm"]) if name == "G_SEXT_INREG" else name
+        op = name
+        if name in ("G_SEXT_INREG", "G_IS_FPCLASS"):
+            op += ":" + str(row["imm"])
+        if name == "G_FCMP":
+            op += ":" + row["pred"]
         groups[op,ws,tuple(widths),slot].append(row)
 
     checked = 0
@@ -71,7 +76,7 @@ def report():
         counts[name] = dict(samples=len(rows), checked=compare(name, rows))
     total = sum(r["samples"] for r in counts.values())
     n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 3494 and
+    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 16997 and
             {k for k,r in counts.items() if r["checked"]} == OPS, "fold inventory")
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))

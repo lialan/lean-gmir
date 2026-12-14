@@ -21,3 +21,18 @@ class FoldSamples(unittest.TestCase):
         self.assertEqual(compare("G_STRICT_FPTOSI",[row]), 0)
         with self.assertRaises(ValueError):
             compare("G_FPTOSI",[dict(row,out="0x100000001")])
+
+    def test_ieee_bits(self):
+        def cmp(pred, a, b, out):
+            return dict(w=1, pred=pred, ops=[f"16:{a}",f"16:{b}"], out=out)
+        rows = [cmp("oeq","8000","0","1"), cmp("ole","fc00","8001","1"),
+                cmp("uno","7c01","3c00","1"), cmp("one","fe01","0","0")]
+        self.assertEqual(compare("G_FCMP",rows), 4)
+        self.assertEqual(compare("G_STRICT_FCMP",rows), 0)
+        self.assertEqual(compare("G_IS_FPCLASS",[
+            dict(w=1,imm=1,ops=["16:7c01"],out="1"),
+            dict(w=1,imm=2,ops=["16:7e01"],out="1")]), 2)
+        self.assertEqual(compare("G_FCOPYSIGN",[
+            dict(w=16,ops=["16:7c01","32:80000000"],out="fc01")]), 1)
+        with self.assertRaisesRegex(ValueError, "G_FNEG"):
+            compare("G_FNEG",[dict(w=16,ops=["16:7c01"],out="fe01")])

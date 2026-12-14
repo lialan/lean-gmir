@@ -1,4 +1,5 @@
 import GMIR.Conversion
+import GMIR.FPBits
 import Lean.Data.Json
 
 namespace GMIR
@@ -42,6 +43,10 @@ inductive Expr : Nat → Type where
   | shl (a : Expr n) (b : Expr m) : Expr n
   | lshr (a : Expr n) (b : Expr m) : Expr n
   | ashr (a : Expr n) (b : Expr m) : Expr n
+  | fpSign (neg : Bool) (a : Expr n) : Expr n
+  | copySign (a : Expr n) (b : Expr m) : Expr n
+  | fpClass (mask : Nat) (a : Expr n) : Expr 1
+  | fcmp (p : Nat) (a b : Expr n) : Expr 1
   | fromFP (signed : Bool) (a : Expr 32) : Expr 32
   | toFP (signed : Bool) (a : Expr m) : Expr n
   | sextInReg (k : Nat) (a : Expr n) : Expr n
@@ -82,6 +87,10 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .shl a b => shift (· <<< ·) (a.eval e) (b.eval e)
   | _, .lshr a b => shift (· >>> ·) (a.eval e) (b.eval e)
   | _, .ashr a b => shift BitVec.sshiftRight (a.eval e) (b.eval e)
+  | _, .fpSign neg a => FPBits.signOp neg (a.eval e)
+  | _, .copySign a b => FPBits.copySign (a.eval e) (b.eval e)
+  | _, .fpClass mask a => FPBits.classify mask (a.eval e)
+  | _, .fcmp p a b => FPBits.compare p (a.eval e) (b.eval e)
   | _, .fromFP s a => Binary32.toInteger s (a.eval e)
   | _, .toFP s a => convert s (a.eval e)
   | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
@@ -113,6 +122,10 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .shl a b => do node "G_SHL" [w] [← a.emit, ← b.emit]
   | w, .lshr a b => do node "G_LSHR" [w] [← a.emit, ← b.emit]
   | w, .ashr a b => do node "G_ASHR" [w] [← a.emit, ← b.emit]
+  | w, .fpSign neg a => do node (if neg then "G_FNEG" else "G_FABS") [w] [← a.emit]
+  | w, .copySign a b => do node "G_FCOPYSIGN" [w] [← a.emit, ← b.emit]
+  | _, .fpClass mask a => do node ("G_IS_FPCLASS:" ++ toString mask) [1] [← a.emit]
+  | _, .fcmp p a b => do node ("G_FCMP:" ++ FPBits.predicates[p]!) [1] [← a.emit, ← b.emit]
   | _, .fromFP s a => do node (if s then "G_FPTOSI" else "G_FPTOUI") [32] [← a.emit]
   | w, .toFP s a => do node (if s then "G_SITOFP" else "G_UITOFP") [w] [← a.emit]
   | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]
