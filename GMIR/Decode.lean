@@ -88,8 +88,33 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     return [⟨w,.select (← c.atWidth 1) (← a.atWidth w) (← b.atWidth w),cost⟩]
   | _, _ => throw "arity"
 
-def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
+def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
+  | [.str "cover",w,i,j] | [.str "trailComplement",w,i,j] =>
+    let n ← width w
+    let a ← i.getNat?
+    let b ← j.getNat?
+    if ws[a]? != some n || ws[b]? != some n then throw "mask operands"
+    return if (← g.getArr?)[0]! == .str "cover" then .cover n a b else .trailComplement n a b
+  | [.str "high",w,k,i,.bool o] =>
+    let n ← width w
+    let m ← width k
+    let a ← i.getNat?
+    if ws[a]? != some n || m ≥ n then throw "high"
+    return .high n m a o
+  | [.str "trailing",w,i,v,j,.bool o] =>
+    let n ← width w
+    let m ← width v
+    let a ← i.getNat?
+    let b ← j.getNat?
+    if ws[a]? != some n || ws[b]? != some m then throw "trailing"
+    return .trailing n a m b o
+  | [.str "bound",w,v,j,.bool lt] =>
+    let n ← width w
+    let m ← width v
+    let b ← j.getNat?
+    if ws[0]? != some n || ws[b]? != some m then throw "bound"
+    return .bound n m b lt
   | [.str "true"] => return .always
   | [.str "boundedOnes",w,v] =>
     let n ← width w
@@ -174,6 +199,11 @@ def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
     if ws[k]? != some n || ws[l]? != some n then throw "guard operands"
     return .masks n k l o
   | _ => throw "guard shape"
+
+def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
+  match (← g.getArr?).toList with
+  | [.str "and",l,r] => return .conj (← decodeAtom ws l) (← decodeAtom ws r)
+  | _ => decodeAtom ws g
 
 def decode (j : Json) : Result Rule := do
   let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width

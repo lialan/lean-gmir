@@ -60,6 +60,8 @@ def predicate(atoms, ws, result_width):
             return ["signZero",ws[0]]
         case [["lead",["Z",0],1]]:
             return ["leadingZeros",ws[0],ws[1]]
+        case [[op,0,j]] if op in ("ult","ule") and ws[0] != ws[j]:
+            return ["bound",ws[0],ws[j],j,op == "ult"]
         case [["ult",i,j]]:
             return ["ult",ws[i],i,j]
         case [["lead",["Z",2],1],["trailc",["O",2],1]]:
@@ -84,6 +86,17 @@ def predicate(atoms, ws, result_width):
             return ["masks", ws[j], j, i, True]
         case [["all2", ["Z", i], [kind, j]]] if kind in ("Z", "O"):
             return ["masks", ws[i], i, j, kind == "O"]
+        case [["all2",["O",i],["O",j]]]:
+            return ["cover",ws[i],i,j]
+        case [["hiones",[kind,i],j]] if kind in ("O","Z"):
+            return ["high",ws[i],ws[j],i,kind == "O"]
+        case [["trail",[kind,i],j]] if kind in ("O","Z"):
+            return ["trailing",ws[i],i,ws[j],j,kind == "O"]
+        case [["trailc",["Z",i],j]]:
+            return ["trailComplement",ws[i],i,j]
+        case [a,b]:
+            left, right = (predicate([x],ws,result_width) for x in (a,b))
+            return ["and",left,right] if left and right else None
         case _:
             return None
 

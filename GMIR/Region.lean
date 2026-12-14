@@ -130,6 +130,12 @@ def bottom (x : BitVec w) (n : Nat) :=
   decide (n ≤ w) && (List.range w).all fun i => decide (n ≤ i) || x.getLsbD i
 
 inductive Guard where
+  | conj (left right : Guard)
+  | cover (w i j : Nat)
+  | high (w k i : Nat) (ones : Bool)
+  | trailing (w i v j : Nat) (ones : Bool)
+  | trailComplement (w i j : Nat)
+  | bound (w v j : Nat) (lt : Bool)
   | boundedOnes (w v : Nat)
   | lowBits (w k : Nat) (ones : Bool)
   | shiftAtLeast (w k : Nat)
@@ -152,6 +158,16 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .conj l r => l.holds e && r.holds e
+  | .cover w i j => (e.facts w i).one ||| (e.facts w j).one == BitVec.allOnes w
+  | .high w k i o =>
+    top (if o then (e.facts w i).one else (e.facts w i).zero) (w-k)
+  | .trailing w i v j o =>
+    bottom (if o then (e.facts w i).one else (e.facts w i).zero) (e.facts v j).max
+  | .trailComplement w i j => bottom (e.facts w i).zero (w - (e.facts w j).min)
+  | .bound w v j lt =>
+    if lt then decide ((e.facts w 0).max < (e.facts v j).min)
+    else decide ((e.facts w 0).max ≤ (e.facts v j).min)
   | .boundedOnes w v =>
     (e.facts v 1).one == BitVec.allOnes v && decide ((e.facts v 1).max < w)
   | .lowBits w k o => bottom (if o then (e.facts w 1).one else (e.facts w 0).zero) k
@@ -187,6 +203,13 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .conj l r => toJson [toJson "and",l.json,r.json]
+  | .cover w i j => toJson [toJson "cover",toJson w,toJson i,toJson j]
+  | .high w k i o => toJson [toJson "high",toJson w,toJson k,toJson i,toJson o]
+  | .trailing w i v j o =>
+    toJson [toJson "trailing",toJson w,toJson i,toJson v,toJson j,toJson o]
+  | .trailComplement w i j => toJson [toJson "trailComplement",toJson w,toJson i,toJson j]
+  | .bound w v j lt => toJson [toJson "bound",toJson w,toJson v,toJson j,toJson lt]
   | .boundedOnes w v => toJson [toJson "boundedOnes",toJson w,toJson v]
   | .lowBits w k o => toJson [toJson "lowBits",toJson w,toJson k,toJson o]
   | .shiftAtLeast w k => toJson [toJson "shiftAtLeast",toJson w,toJson k]

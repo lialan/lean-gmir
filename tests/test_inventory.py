@@ -81,3 +81,19 @@ class Inventory(unittest.TestCase):
         self.assertEqual(check(bad)["status"], "refuted")
         bad["nodes"][1][1][-1] = 7
         self.assertIn("diagnostic", check(bad))
+
+    def test_conjunction(self):
+        from coverage_report import inventory
+        from worker import call
+        d = next(d for r,ds in inventory() for d in ds
+                 if r["id"] == "synth_and_8aedd82f" and d["inputs"][0] == 8)
+        def row(*xs):
+            return [[f"{x:02x}",f"{255-x:02x}",f"{x:02x}"] for x in xs]
+        rows = [row(1,7,3), row(1,1,3), row(4,7,3)]
+        job = dict(dag=d, samples=rows)
+        self.assertEqual([x["guard"] for x in call("evalBatch",[job])[0]["rows"]],
+                         [True,False,False])
+        self.assertEqual(call("verifyBatch",[job])[0]["status"], "proved")
+        for g in d["guard"][1:]:
+            weaker = dict(job,dag=dict(d,guard=g))
+            self.assertEqual(call("verifyBatch",[weaker])[0]["status"], "refuted")
