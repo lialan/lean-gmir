@@ -17,6 +17,7 @@ import GMIR.Parts
 import GMIR.Folds
 import GMIR.Narrow
 import GMIR.Cover
+import GMIR.Combine
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
-  [8,16,32,64].flatMap GMIR.coverFolds
+  [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined
