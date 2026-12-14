@@ -22,9 +22,9 @@ python3 -S integration/coverage_report.py
 python3 -S integration/candidates.py
 if [[ ${1:-} == --core ]]; then exit 0; fi
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
-python3 -S integration/pilot.py
 python3 -S integration/discover.py
 python3 -S integration/discover.py --resume
+python3 -S integration/pilot.py
 python3 -S integration/instances.py
 python3 -S integration/codegen.py
 python3 -S integration/egraph.py

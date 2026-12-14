@@ -1,11 +1,12 @@
-"""Discover a guarded operand elimination from the extracted scalar XOR windows."""
+"""Recover the pilot rewrites from extracted XOR and AND/SUB windows."""
 import argparse
 from collections import Counter
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 
-from catalog import XOR, bits, obligations
-from instances import XOR as FIXTURE, facts
+from applications import BASELINE, JOINT as REGION, XOR as FIXTURE, digest as file_digest
+from catalog import Graph, JOINT, XOR, bits, literal, obligations
+from instances import check_joint, facts
 from replay import sample
 from worker import ROOT, call, canonical, checked_registry, digest, issue, load, replay, require
 
@@ -74,13 +75,44 @@ def search(dag, z, registry, resume=None):
     return dict(evidence=manifest, retained=keep, counterexamples=len(bank)-1)
 
 
+def joint_search(row, registry, resume=None):
+    check_joint(row, "and_sub")
+    x, c = row["inputs"]
+    w = x["w"]
+    mask, subtract = row["instrs"]
+    inp = ["in",0,w]
+    retained = mask["op"], w, [literal(w,int(c["const"],16)),inp]
+    old = subtract["op"], w, [inp,retained]
+    # Try the bitwise replacements and both assignments to the live users.
+    jobs = []
+    for op in ("G_AND","G_OR","G_XOR"):
+        new = op, w, [inp,retained]
+        for left, right in [(retained,new),(new,retained)]:
+            dag = Graph().dag([w], ["defined",w,0], [(retained,left),(old,right)])
+            jobs.append(dict(dag=dag, samples=[[sample(w,17)]]))
+    evidence = issue(jobs) if resume is None else resume
+    certs = replay(jobs,evidence)
+    bank = [c["witness"] for c in certs if c["status"] == "refuted"]
+    results = call("evalBatch",[dict(j,samples=bank) for j in jobs])
+    keep = []
+    for c, result in zip(certs,results,strict=True):
+        require(len(result["rows"]) == len(bank), "missing feedback")
+        rejected = any(r["guard"] and not r["refines"] for r in result["rows"])
+        require(rejected == (c["status"] == "refuted"), "joint feedback mismatch")
+        if not rejected:
+            require(registry[canonical(c["dag"])] == c["lemma"], "unregistered joint rewrite")
+            keep.append(c["dag"])
+    require(len(keep) == 1 and len(bank) == 5, "joint coverage")
+    return dict(evidence=evidence, retained=keep, counterexamples=len(bank))
+
+
 def run(resume=False):
     registry = checked_registry()
-    expected = Counter(canonical(d) for name,_,_,d in obligations() if name == XOR)
+    expected = Counter(canonical(d) for name,_,_,d in obligations() if name in (XOR,JOINT))
     path = PATH
     old = load(path) if resume else {}
     records = {}
-    for row in facts(FIXTURE, False):
+    for row in facts(FIXTURE, False, BASELINE):
         if row["expr"]["w"] not in (8,16,32,64):
             continue
         for dropped, dag, z in propose(row):
@@ -88,8 +120,18 @@ def run(resume=False):
             require(key not in records, "duplicate window")
             result = search(dag, z, registry, old[key]["evidence"] if resume else None)
             records[key] = dict(result, window=row, dropped=dropped)
+    regions = facts(REGION, True, BASELINE)
+    stable, = [r for r in regions if r["fn"] == "and_sub"]
+    unstable, = [r for r in regions if r["fn"] == "and_sub_not_noundef"]
+    require(unstable["inputs"][0]["defined"] is False, "unstable negative control")
+    key = digest(stable)
+    result = joint_search(stable, registry, old[key]["evidence"] if resume else None)
+    records[key] = dict(result,window=stable)
+    compiler = file_digest(BASELINE)
+    for record in records.values():
+        record["compiler"] = compiler
     selected = Counter(canonical(d) for r in records.values() for d in r["retained"])
-    require(len(records) == 12 and selected == expected, "unexpected discovery coverage")
+    require(len(records) == 13 and selected == expected, "unexpected discovery coverage")
     if resume:
         require(canonical(records) == canonical(old), "stale discovery results")
     else:

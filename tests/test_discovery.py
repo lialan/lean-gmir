@@ -42,3 +42,24 @@ class Search(unittest.TestCase):
             row["expr"][key] = value
             with self.assertRaises(ValueError):
                 list(propose(row))
+
+    def test_joint_search(self):
+        from catalog import JOINT, obligations
+        from discover import joint_search
+        dag, = [d for name,_,_,d in obligations() if name == JOINT]
+        registry = {canonical(dag):"andSub"}
+        row = dict(inputs=[dict(w=64),dict(const="0xF")],
+                   instrs=[dict(op="G_AND"),dict(op="G_SUB")])
+        with patch("discover.check_joint"):
+            result = joint_search(row,registry)
+            self.assertEqual(result["retained"], [dag])
+            self.assertEqual(result["counterexamples"], 5)
+            manifest = result["evidence"]
+            self.assertEqual(joint_search(row,registry,manifest), result)
+            bad = deepcopy(manifest)
+            bad["body"]["certificates"].pop()
+            with self.assertRaises(ValueError):
+                joint_search(row,registry,bad)
+            row["inputs"][1]["const"] = "0x1F"
+            with self.assertRaises(ValueError):
+                joint_search(row,registry,manifest)

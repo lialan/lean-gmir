@@ -69,3 +69,17 @@ class Pilot(unittest.TestCase):
                     dict(runs, historical=dict(on,code="aa")), {"off":off}):
             with self.assertRaises(ValueError):
                 check("xor", bad)
+
+    def test_selection(self):
+        from pilot import check_selection
+        certs = [dict(status="proved", dag=d) for _,_,_,d in obligations()] + [None]*4
+        selected = selection(certs)
+        records = {i:dict(compiler="hash",retained=[]) for i in range(13)}
+        for i,(_,_,_,cert) in enumerate(selected["records"]):
+            records[i]["retained"].append(cert["dag"])
+        check_selection(selected,records,"hash")
+        with self.assertRaisesRegex(ValueError, "stale extractor"):
+            check_selection(selected,records,"stale")
+        records[8] = records[0]
+        with self.assertRaisesRegex(ValueError, "selection mismatch"):
+            check_selection(selected,records,"hash")

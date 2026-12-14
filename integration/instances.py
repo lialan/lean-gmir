@@ -11,13 +11,13 @@ from pilot import check_build
 from worker import canonical, load, unique
 
 
-def facts(source, joint):
+def facts(source, joint, binary=LLC):
     path = OUT / (source.stem + ".facts.jsonl")
     path.unlink(missing_ok=True)
     triple = "amdgpu11.00" if joint else "amdgcn"
     mode, key = ("regions", "region") if joint else ("corpus", "corpus")
     prefix = "amdgpu-prelegalizer-combiner," if source == ORD else ""
-    cmd = [LLC, "-verify-machineinstrs", "-mtriple=" + triple + "-amd-amdhsa",
+    cmd = [binary, "-verify-machineinstrs", "-mtriple=" + triple + "-amd-amdhsa",
            "-mcpu=gfx1100", "-run-pass=" + prefix + "gisel-synth-" + mode, source,
            "-gisel-synth-" + key + "-out=" + str(path), "-o", "/dev/null"]
     subprocess.run(cmd, check=True, timeout=30)

@@ -79,7 +79,8 @@ def summary():
             "baseline mismatch")
     total, statuses, missing = validate_folds(folds["counts"])
     discovery = read("discovery")
-    require(len(discovery) == 12 and all(r["evidence"]["body"]["checker"] == checker
+    require(files["discovery"] == pilot["discovery"] and len(discovery) == 13 and
+            all(r["compiler"] == code["baseline"] and r["evidence"]["body"]["checker"] == checker
             for r in discovery.values()), "stale discovery")
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     return dict(scope="research only", deployableVariants=[], consumer=PIN,

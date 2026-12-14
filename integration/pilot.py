@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from applications import digest as file_digest
+from applications import BASELINE, digest as file_digest
 from catalog import CONSUMER, PIN, TOOL, XOR, JOINT, obligations, pinned
 from emit import ordinary, joint
 from replay import run
@@ -16,6 +16,7 @@ BUILD = OUT / "pilot"
 BINARY = BUILD / "bin/llc"
 MANIFEST = OUT / "pilot.json"
 CERTS = OUT / "certificates.json"
+DISCOVERY = OUT / "discovery.json"
 INC = "include/GISelEGraphSynth/"
 
 
@@ -76,13 +77,24 @@ def check_sources(root, data):
     require(canonical(found) == canonical(data), "pilot source mismatch")
 
 
+def check_selection(selected, records, compiler):
+    recovered = []
+    for record in records.values():
+        require(record["compiler"] == compiler, "stale extractor")
+        recovered.extend(map(canonical,record["retained"]))
+    expected = [canonical(c["dag"]) for _,_,_,c in selected["records"]]
+    require(len(records) == 13 and sorted(recovered) == sorted(expected), "selection mismatch")
+
+
 def identity(data, selected):
     check_sources(SOURCE, data)
+    check_selection(selected, load(DISCOVERY), file_digest(BASELINE))
     llvm = Path(os.environ["LLVM_BUILD_DIR"]).resolve()
     require(HEADER["llvm"] in (llvm/"include/llvm/Support/VCSRevision.h").read_text(), "LLVM pin")
     paths = [BUILD/"build.ninja", BUILD/"CMakeCache.txt", llvm/"bin/llvm-tblgen", BINARY,
              *(BUILD/f"lib/GISynth{k}Combiner.inc" for k in ("AMDGPU","Joint","AArch64"))]
-    return dict(selected=selected, sources=digest(data), evidence=file_digest(CERTS),
+    return dict(selected=selected, discovery=file_digest(DISCOVERY),
+                sources=digest(data), evidence=file_digest(CERTS),
                 artifacts={str(p):file_digest(p) for p in paths})
 
 
@@ -96,6 +108,7 @@ def check_build(certs):
 def build():
     MANIFEST.unlink(missing_ok=True)
     selected = selection(run(CERTS, False))
+    check_selection(selected, load(DISCOVERY), file_digest(BASELINE))
     data = files(selected)
     # Refuse local changes in an existing tree before invoking CMake.
     if SOURCE.exists():
