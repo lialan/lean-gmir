@@ -1,0 +1,6 @@
+name = "lean-gmlir"
+version = "0.1.0"
+defaultTargets = ["GMIR"]
+
+[[lean_lib]]
+name = "GMIR"

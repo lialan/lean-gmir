@@ -1,0 +1,17 @@
+import GMIR
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
+
+open Lean GMIR
+
+run_cmd do
+  let proofs := [``maskZero, ``xorZero, ``xorObservations, ``xorCancel, ``orXor, ``absorb,
+                 ``orDist, ``xorDist, ``maskedAnd, ``weakenedMask, ``subtractMask, ``andSub,
+                 ``swapped, ``sumAndCarry, ``splitFreeze]
+  for name in proofs do
+    let .thmInfo info ← getConstInfo name | throwError "expected theorem {name}"
+    let axioms ← collectAxioms name
+    for ax in axioms do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "untrusted axiom {ax} in {name}"
+    logInfo m!"{name} {axioms} {info.type}"
