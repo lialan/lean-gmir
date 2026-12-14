@@ -50,6 +50,10 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
   match ws, args with
+  | w :: _ :: _, [a] =>
+    if op != "G_UNMERGE_VALUES" || ws.length > 8 || a.w != w * ws.length ||
+       !ws.all (· == w) then throw "unmerge shape"
+    return (List.range ws.length).map fun i => ⟨w,.part a.term i,cost⟩
   | [w,1], [a,b] =>
     if op != "G_UADDO" then throw "multi-result opcode"
     let x ← a.atWidth w

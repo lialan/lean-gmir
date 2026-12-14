@@ -43,6 +43,7 @@ inductive Expr : Nat → Type where
   | cmp (pred : Pred) (a b : Expr n) : Expr 1
   | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
+  | part (a : Expr m) (slot : Nat) : Expr n
   | sum (a b : Expr n) : Expr n
   | carry (a b : Expr n) : Expr 1
 
@@ -79,6 +80,10 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .cmp p a b => compareVal p (a.eval e) (b.eval e)
   | _, .abs x => absVal (x.eval e)
   | _, .select c a b => choose (c.eval e) (a.eval e) (b.eval e)
+  | w, .part a i =>
+    match a.eval e with
+    | .poison => .poison
+    | .val x => .val ((x >>> (i * w)).setWidth w)
   | _, .sum a b => (uaddo (a.eval e) (b.eval e)).1
   | _, .carry a b => (uaddo (a.eval e) (b.eval e)).2
 
@@ -105,6 +110,8 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | _, .cmp p a b => do node ("G_ICMP:" ++ p.name) [1] [← a.emit, ← b.emit]
   | w, .abs x => do node "G_ABS" [w] [← x.emit]
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]
+  | w, @Expr.part v _ a i => do
+    node "G_UNMERGE_VALUES" (List.replicate (v / w) w) [← a.emit] i
   | w, .sum a b => do node "G_UADDO" [w,1] [← a.emit, ← b.emit]
   | _, @Expr.carry v a b => do node "G_UADDO" [v,1] [← a.emit, ← b.emit] 1
 

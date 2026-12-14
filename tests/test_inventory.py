@@ -58,3 +58,26 @@ class Inventory(unittest.TestCase):
         rows = [({}, [d]), ({}, [d, None]), ({}, [d, dict(d, guard=["defined",32,0])])]
         qualify(rows, {canonical(d): "sumAndCarry"})
         self.assertEqual([r["status"] for r,_ in rows], ["replayed","unverified","unverified"])
+
+    def test_unmerge(self):
+        from coverage_report import inventory
+        from worker import call
+        parts = [d for r,ds in inventory() for d in ds
+                 if r["role"] == "disjuncts" and r["id"].startswith("synth_unmerge_")]
+        self.assertEqual(len(parts), 13)
+        certs = call("verifyBatch", [dict(dag=d,samples=[]) for d in parts])
+        self.assertTrue(all(c["status"] == "proved" for c in certs))
+        d = next(d for d in parts if d["inputs"] == [64,64] and len(d["outputs"]) == 8)
+        row = [["fedcba9876543210","0000000000000000","0000000000000000"],
+               ["ffffffffffffffff","0000000000000000","00000000000000ff"]]
+        def check(d):
+            return call("verifyBatch", [dict(dag=d,samples=[row])])[0]
+        values = call("evalBatch", [dict(dag=d,samples=[row])])[0]["rows"][0]["outputs"]
+        self.assertEqual(values, [[x,x] for x in "10 32 54 76 98 ba dc fe".split()])
+        short = dict(d,outputs=d["outputs"][:-1])
+        self.assertEqual(check(short)["status"], "unknown")
+        bad = deepcopy(d)
+        bad["outputs"][7][1][2] = 6
+        self.assertEqual(check(bad)["status"], "refuted")
+        bad["nodes"][1][1][-1] = 7
+        self.assertIn("diagnostic", check(bad))

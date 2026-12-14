@@ -108,7 +108,18 @@ def ordinary(r, m, commute=False, clause=None):
     if commute:
         require(r["id"] == XOR and src[0] == "G_XOR", "commutation")
         src[2].reverse()
-    return Graph().dag(ws, guard, [(src, tree(r["replacement_json"]))])
+    dag = Graph().dag(ws, guard, [(src, tree(r["replacement_json"]))])
+    if r["source_json"]["op"] == "G_UNMERGE_VALUES":
+        # The ordinary replacement is for result zero only. Keep all other
+        # observations on the original definition in the same tuple.
+        require("res" not in r["source_json"], "unexpected result")
+        index = dag["outputs"][0][0][1]
+        w = src[1]
+        count, remainder = divmod(m[r["source_json"]["args"][0]["w"]], w)
+        require(not remainder and 2 <= count <= 8, "unmerge widths")
+        dag["nodes"][index][1] = [w] * count
+        dag["outputs"].extend([[["n",index,i],["n",index,i]] for i in range(1,count)])
+    return dag
 
 
 def joint(r, m):
