@@ -132,6 +132,28 @@ class Inventory(unittest.TestCase):
         corrupted["nodes"][2][2][0][2] = "00000000"
         with self.assertRaises(subprocess.CalledProcessError):
             prove([corrupted])
+        from archive_replay import select
+        self.assertEqual(select([corrupted,d]), [d])
+        with self.assertRaises(ValueError):
+            check([d], [dict(index=True,diagnostic="inconclusive")], probe=True)
+
+    def test_historical_dags(self):
+        from archive import snapshot
+        from catalog import joint
+        from worker import call
+        rules, _ = snapshot()
+        jobs = []
+        for r in rules:
+            for m in r["plan"]["guards"]["width_maps"]:
+                d = joint(r, dict(m))
+                if any(n["op"] == "G_FREEZE" for n in r["source"]["instrs"]):
+                    self.assertIsNone(d)
+                if d:
+                    jobs.append(dict(dag=d, samples=[]))
+        self.assertTrue(any(j["dag"]["guard"][0] == "and" for j in jobs))
+        for i in range(0,len(jobs),64):
+            batch = jobs[i:i+64]
+            self.assertEqual(call("evalBatch",batch), [dict(rows=[])] * len(batch))
 
     def test_witness_miss(self):
         from coverage_report import witnesses

@@ -161,7 +161,8 @@ def joint(r, m):
             == list(range(len(src["inputs"]))), "joint guards")
     if len(defined) == 2:
         require(defined == [0,1] and ws[0] == ws[1], "joint defined")
-        guard = ["both", ws[0]]
+        guard = (["both", ws[0]] if len(ws) == 2 else
+                 ["and", ["defined", ws[0], 0], ["defined", ws[1], 1]])
     else:
         guard = ["defined", ws[defined[0]], defined[0]] if defined else ["true"]
 
@@ -172,6 +173,9 @@ def joint(r, m):
 
     for kind, nodes in [("n",src["instrs"]), ("t",dst["new_instruction_dag"])]:
         for i, n in enumerate(nodes):
+            if n["op"] == "G_FREEZE":
+                # A stable scalar DAG has no choice-site identity.
+                return None
             # The catalog statement drops poison flags on dying nodes only.
             # This cannot authorize changes to a retained instruction.
             if n.get("flags") and (kind != "n" or i in dst["reused_source_instructions"]

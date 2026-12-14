@@ -14,9 +14,11 @@ PROVER = ROOT / "integration/Batch.lean"
 CHUNK = 64
 
 
-def check(jobs, replies):
+def check(jobs, replies, *, probe=False):
     allowed = set(load(ROOT / "integration/policy.json")["allowedAxioms"])
     for i, (dag, reply) in enumerate(zip(jobs, replies, strict=True)):
+        if probe and canonical(reply) == canonical(dict(index=i, diagnostic="inconclusive")):
+            continue
         require(type(reply["index"]) is int and reply["index"] == i and
                 canonical(reply["dag"]) == canonical(dag), "wrong candidate statement")
         require(type(reply["axioms"]) is list and set(reply["axioms"]) <= allowed,
@@ -24,7 +26,7 @@ def check(jobs, replies):
         require(reply["tier"] == "kernel", "wrong trust tier")
 
 
-def prove_chunk(jobs):
+def prove_chunk(jobs, *, probe=False):
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         path = os.path.join(tmp, "jobs.json")
         with open(path, "wb") as f:
@@ -34,9 +36,10 @@ def prove_chunk(jobs):
         lean_path = subprocess.check_output(["lake","env","printenv","LEAN_PATH"],
                                             cwd=ROOT, text=True, timeout=15).strip()
         raw = subprocess.check_output(["lean", PROVER], cwd=ROOT, timeout=180,
-                                      env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=path))
+                                      env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=path,
+                                               GMIR_PROBE="1" if probe else "0"))
     replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
-    check(jobs, replies)
+    check(jobs, replies, probe=probe)
     return replies
 
 

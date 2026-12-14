@@ -1,0 +1,58 @@
+"""Probe historical tuples, then strictly reconstruct every successful proof."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+from archive import classify, snapshot
+from candidates import CHUNK, PROVER, check, prove, prove_chunk
+from catalog import joint
+from coverage_report import OUT, domain
+from worker import canonical, checked_registry, digest, identity, require
+
+
+def select(batch):
+    replies = prove_chunk(batch, probe=True)
+    return [d for d, r in zip(batch, replies, strict=True) if "diagnostic" not in r]
+
+
+def reconstruct(batch):
+    selected = select(batch)
+    if not selected:
+        return []
+    proofs = prove(selected)
+    require(proofs == prove(selected), "different historical replay")
+    return proofs
+
+
+def run():
+    OUT.mkdir(exist_ok=True)
+    path = OUT/"archive-proofs.json"
+    path.unlink(missing_ok=True)
+    registry = checked_registry()
+    rules, paths = snapshot()
+    jobs = {}
+    for r in rules:
+        for m in domain(r["plan"]["guards"]["width_maps"], r["proofs"]):
+            dag = joint(r, dict(m))
+            if dag and canonical(dag) not in registry:
+                jobs[canonical(dag)] = dag
+    dags = list(jobs.values())
+    chunks = [dags[i:i+CHUNK] for i in range(0,len(dags),CHUNK)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        proofs = [p for group in pool.map(reconstruct, chunks) for p in group]
+    for i, p in enumerate(proofs):
+        p["index"] = i
+    check([jobs[canonical(p["dag"])] for p in proofs], proofs)
+    statements = dict.fromkeys(registry, "registry")
+    for proof in proofs:
+        statements[canonical(proof["dag"])] = "kernel"
+    rows = list(classify(rules, paths, statements))
+    counts = Counter(r["coverage"] for r in rows)
+    require(len(rows) == 2366 and sum(r["present"] for r in rows) == 30, "historical maps")
+    report = dict(scope="historical scalar statements only", checker=identity(),
+                  prover=digest(PROVER.read_text()), counts=counts, proofs=proofs, obligations=rows)
+    path.write_bytes(canonical(report))
+    print(len(proofs), "unique reconstructed proofs,", dict(counts))
+
+
+if __name__ == "__main__":
+    run()

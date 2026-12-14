@@ -24,13 +24,7 @@ def classify(rules, paths, statements):
                        coverage=statements.get(key,"unproved") if dag else "unsupported")
 
 
-def archive(registry, candidates):
-    # Match complete scalar propositions only. An identical DAG says nothing
-    # about the historical match plan or the validity of a saved SMT file.
-    statements = dict.fromkeys(registry,"registry")
-    for c in candidates:
-        if c["tier"] == "kernel":
-            statements[canonical(c["dag"])] = "kernel"
+def snapshot():
     root = TOOL/"joint"
     path = root/"measured/candidates.json.gz"
     raw = subprocess.check_output(["git","-C",CONSUMER,"show",PIN+":"+str(path.relative_to(CONSUMER))])
@@ -39,7 +33,18 @@ def archive(registry, candidates):
     paths = subprocess.check_output(["git","-C",root,"ls-tree","-r","--name-only",
                                      PIN,"--","proofs"],text=True).splitlines()
     require(len({r["id"] for r in rules}) == len(rules) == 1187, "historical records")
-    rows = list(classify(rules,set(paths),statements))
+    return rules, set(paths)
+
+
+def archive(registry, candidates):
+    # Match complete scalar propositions only. An identical DAG says nothing
+    # about the historical match plan or the validity of a saved SMT file.
+    statements = dict.fromkeys(registry,"registry")
+    for c in candidates:
+        if c["tier"] == "kernel":
+            statements[canonical(c["dag"])] = "kernel"
+    rules, paths = snapshot()
+    rows = list(classify(rules,paths,statements))
     require(len(rows) == 2366 and sum(r["present"] for r in rows) == 30, "historical maps")
     return dict(scope="statement overlap only",records=len(rules),maps=len(rows),
                 missingLegacyFiles=sum(not r["present"] for r in rows),

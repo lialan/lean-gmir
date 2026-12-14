@@ -514,6 +514,17 @@ run_cmd do
   let some path ← IO.getEnv "GMIR_JOBS" | throwError "missing job file"
   let raw ← IO.FS.readFile path
   let .ok (.arr jobs) := Json.parse raw | throwError "bad jobs"
+  let probe := (← IO.getEnv "GMIR_PROBE") == some "1"
   for (j,i) in jobs.zipIdx do
     let .ok r := decode j | throwError "bad dag {i}"
-    Command.liftTermElabM (proveCandidate r i)
+    if probe then
+      -- Probe results only select jobs for a separate, strict reconstruction.
+      let initial ← get
+      try
+        Command.liftTermElabM <| withCurrHeartbeats <|
+          withTheReader Core.Context (fun c => { c with maxHeartbeats := 12000000 }) (proveCandidate r i)
+      catch _ =>
+        IO.println (Json.mkObj [("index",toJson i), ("diagnostic",.str "inconclusive")]).compress
+      set initial
+    else
+      Command.liftTermElabM (proveCandidate r i)
