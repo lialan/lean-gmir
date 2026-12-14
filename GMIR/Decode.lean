@@ -81,6 +81,27 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
 def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
   | [.str "true"] => return .always
+  | [.str "boundedOnes",w,v] =>
+    let n ← width w
+    let m ← width v
+    if ws != #[n,m] || m ≥ n then throw "boundedOnes"
+    return .boundedOnes n m
+  | [.str "lowBits",w,k,.bool o] =>
+    let n ← width w
+    let m ← width k
+    if ws != (if o then #[n,n] else #[n]) || m ≥ n then throw "lowBits"
+    return .lowBits n m o
+  | [.str "shiftAtLeast",w,k] =>
+    let n ← width w
+    let m ← width k
+    if ws != #[n,n] || m ≥ n then throw "shiftAtLeast"
+    return .shiftAtLeast n m
+  | [.str "active",w,v,i] =>
+    let n ← width w
+    let m ← width v
+    let j ← i.getNat?
+    if ws[j]? != some n || ws[1]? != some m then throw "active"
+    return .active n m j
   | [.str "signZero",w] =>
     let n ← width w
     if ws[0]? != some n then throw "signZero"

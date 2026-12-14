@@ -28,6 +28,24 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             list(ordinary_rows(r))
 
+    def test_vacuous_widths(self):
+        from coverage_report import impossible_guard, inventory
+        from worker import call
+        rows = [(r,d) for r, dags in inventory() for d in dags
+                if r["role"] == "disjuncts" and d and d["guard"][0] == "boundedOnes"]
+        self.assertEqual(len(rows), 48)
+        self.assertEqual(sum(impossible_guard(d) for _,d in rows), 24)
+        jobs = []
+        for _, d in rows:
+            w, v = d["inputs"]
+            z = "0" * (w//4)
+            one = format((1 << v) - 1, "x")
+            jobs.append(dict(dag=d, samples=[[[z,z,z], [one,"0"*len(one),one]]]))
+        for (_,d), result in zip(rows, call("evalBatch",jobs), strict=True):
+            row, = result["rows"]
+            self.assertEqual(row["guard"], not impossible_guard(d))
+            self.assertTrue(row["refines"] or not row["guard"])
+
     def test_mixed_dnf(self):
         rows = [x for r in self.rules for x in ordinary_rows(r)]
         self.assertEqual(sum(role == "dnf" and len(indices) > 1 for role, _, indices in rows), 2)

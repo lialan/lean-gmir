@@ -78,6 +78,14 @@ def inventory():
                            selectedRecord=key in selected), [joint(r, dict(m))]
 
 
+def impossible_guard(d):
+    # An all-ones observation forces umax to be at least 2^v - 1.
+    if d and d["guard"][0] == "boundedOnes":
+        _, w, v = d["guard"]
+        return (1 << v) - 1 >= w
+    return False
+
+
 def qualify(rows, registry):
     # Reuse only identical scalar propositions. A DNF is covered when every
     # applicable branch has a proof, including maps with overlapping clauses.
@@ -94,6 +102,8 @@ def qualify(rows, registry):
         manifests.append(manifest)
     for item, dags in rows:
         item["status"] = "unverified"
+        if dags and all(map(impossible_guard, dags)):
+            item["infeasibleGuard"] = True
         if dags and all(canonical(d) in jobs for d in dags):
             item.update(status="replayed", statements=[digest(d) for d in dags],
                         lemmas=[registry[canonical(d)] for d in dags])
@@ -108,13 +118,14 @@ def report():
                           joint=42, candidate=318), "wrong obligation counts")
     manifests = qualify(pairs, checked_registry())
     covered = Counter(r["role"] for r in rows if r["status"] == "replayed")
+    empty = Counter(r["role"] for r in rows if r.get("infeasibleGuard"))
     matching = sum(r["role"] == "candidate" and r["selectedRecord"] for r in rows)
     require(matching == 18 and covered["joint"] == 42, "joint coverage")
     for role, n in total.items():
-        print(role, covered[role], "/", n)
+        print(role, covered[role], "/", n, "including", empty[role], "known infeasible")
     print(matching, "candidate maps also match selected records")
     data = dict(pin=PIN, scope="pure-stable-scalar-v1", obligations=rows,
-                total=total, replayed=covered, z3Imports=imports())
+                total=total, replayed=covered, infeasibleGuards=empty, z3Imports=imports())
     (OUT / "inventory-certificates.json").write_bytes(canonical(manifests))
     (OUT / "inventory.json").write_bytes(canonical(data))
     return data

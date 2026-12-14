@@ -118,6 +118,10 @@ def bottom (x : BitVec w) (n : Nat) :=
   decide (n ≤ w) && (List.range w).all fun i => decide (n ≤ i) || x.getLsbD i
 
 inductive Guard where
+  | boundedOnes (w v : Nat)
+  | lowBits (w k : Nat) (ones : Bool)
+  | shiftAtLeast (w k : Nat)
+  | active (w v i : Nat)
   | signZero (w : Nat)
   | leadingZeros (w v : Nat)
   | ult (w i j : Nat)
@@ -136,6 +140,11 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .boundedOnes w v =>
+    (e.facts v 1).one == BitVec.allOnes v && decide ((e.facts v 1).max < w)
+  | .lowBits w k o => bottom (if o then (e.facts w 1).one else (e.facts w 0).zero) k
+  | .shiftAtLeast w k => decide (k ≤ (e.facts w 1).min)
+  | .active w v i => top (e.facts w i).zero (w - (e.facts v 1).min)
   | .signZero w => (e.facts w 0).zero.msb
   | .leadingZeros w v => top (e.facts w 0).zero (e.facts v 1).max
   | .ult w i j => decide ((e.facts w i).max < (e.facts w j).min)
@@ -166,6 +175,10 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .boundedOnes w v => toJson [toJson "boundedOnes",toJson w,toJson v]
+  | .lowBits w k o => toJson [toJson "lowBits",toJson w,toJson k,toJson o]
+  | .shiftAtLeast w k => toJson [toJson "shiftAtLeast",toJson w,toJson k]
+  | .active w v i => toJson [toJson "active",toJson w,toJson v,toJson i]
   | .signZero w => toJson [toJson "signZero",toJson w]
   | .leadingZeros w v => toJson [toJson "leadingZeros",toJson w,toJson v]
   | .ult w i j => toJson [toJson "ult",toJson w,toJson i,toJson j]

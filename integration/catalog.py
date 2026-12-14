@@ -44,8 +44,18 @@ class Graph:
         return dict(inputs=ws, guard=guard, nodes=self.nodes, outputs=outputs)
 
 
-def predicate(atoms, ws):
+def predicate(atoms, ws, result_width):
     match atoms:
+        case [["all",["O",1]],["ltw",1,0]]:
+            return ["boundedOnes",ws[0],ws[1]]
+        case [["lowones",["Z",0],"r"]]:
+            return ["lowBits",ws[0],result_width,False]
+        case [["lowones",["O",1],"r"]]:
+            return ["lowBits",ws[1],result_width,True]
+        case [["ugew",1,"r"]]:
+            return ["shiftAtLeast",ws[1],result_width]
+        case [["abits",i,1]]:
+            return ["active",ws[i],ws[1],i]
         case [["msb",["Z",0]]]:
             return ["signZero",ws[0]]
         case [["lead",["Z",0],1]]:
@@ -82,7 +92,7 @@ def ordinary(r, m, commute=False, clause=None):
     ws = [m[w] for w in r["vw"]]
     if clause is None:
         clause, = r["disjuncts"]
-    guard = predicate(clause["pred_json"], ws)
+    guard = predicate(clause["pred_json"], ws, m[r["source_json"]["w"]])
     if guard is None:
         return None
 
