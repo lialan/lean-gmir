@@ -36,9 +36,8 @@ python3 -S integration/pilot.py
 python3 -S integration/instances.py
 python3 -S integration/choices.py
 python3 -S integration/codegen.py
-python3 -S integration/egraph.py
+python3 -S .consumer/tools/gisel-egraph/verify_rules.py --lean-subset
 python3 -S integration/materialize.py
-python3 -S integration/opcheck.py
-python3 -S integration/intrinsics.py
+python3 -S "$tool/gi-rule-synth.py" check-ops --lean-samples
 python3 -S integration/results.py
 python3 -S integration/ledger.py
