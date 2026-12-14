@@ -241,6 +241,23 @@ theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
 
 theorem addLeftComm {w : Nat} (a b c : BitVec w) : a + (b + c) = b + (a + c) := by ac_rfl
 
+theorem ofBoolOne (b : Bool) : BitVec.ofBool b = 1#1 ↔ b := by cases b <;> decide
+theorem refinesEq {w : Nat} {x y : Value w} (h : x = y) : Refines x y := by subst y; cases x <;> trivial
+
+theorem satSigned {w : Nat} (x : BitVec w) : sat w true x.toInt = x := by
+  simp [sat,Int.min_eq_left (show x.toInt ≤ 2^(w-1)-1 by have := x.toInt_lt; omega), Int.max_eq_right x.le_toInt]
+
+theorem satUnsigned {w : Nat} (x : BitVec w) (h : 0 < w) : sat w false x.toNat = x := by
+  have p : (2:Int)*2^(w-1) = 2^w := by
+    cases w <;> simp_all [Int.pow_succ, Int.mul_comm]
+  have hx : (x.toNat : Int) < 2^w := by exact_mod_cast x.isLt
+  simp [sat,p,Int.min_eq_left (show (x.toNat : Int) ≤ 2^w-1 by omega)]
+
+theorem satZero (s : Bool) (w : Nat) (h : 0 < w) : sat w s 0 = 0#w := by
+  cases s
+  · simpa using satUnsigned (0#w) h
+  · simpa using satSigned (0#w)
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -266,6 +283,25 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
+    all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
+      satSigned, satUnsigned, satZero, show sat 1 true (-1) = 1#1 by decide,
+      show sat 1 false 1 = 1#1 by decide])
+    all_goals try (solve
+      | apply refinesEq
+        simp [Op.eval, strict, compareVal, choose, ofBoolOne,
+          BitVec.ult_iff_toNat_lt, BitVec.ule_iff_toNat_le,
+          BitVec.slt_iff_toInt_lt, BitVec.sle_iff_toInt_le]
+        try
+          rename_i x
+          have lo := BitVec.le_toInt x
+          have hi := BitVec.toInt_lt (x := x)
+          have hu := BitVec.isLt x
+        repeat' split
+        all_goals try simp at *
+        all_goals try intro h
+        all_goals try (solve | apply BitVec.eq_of_toInt_eq; simp; omega
+                             | apply BitVec.eq_of_toNat_eq; simp; omega)
+        all_goals first | omega | apply BitVec.eq_of_toInt_eq; omega | apply BitVec.eq_of_toNat_eq; omega)
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,

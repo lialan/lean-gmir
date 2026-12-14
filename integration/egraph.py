@@ -15,17 +15,36 @@ def patterns():
         yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", False
     for p, q in zip(("eq","ne","ugt","uge","ult","ule","sgt","sge","slt","sle"),
                     ("eq","ne","ult","ule","ugt","uge","slt","sle","sgt","sge"),strict=True):
+        value = "-1" if p == "eq" or p.endswith(("le","ge")) else "0"
+        yield "icmp-"+p+"-self", f"(G_ICMP:{p} ?a ?a)", value, True
         yield "icmp-"+p+"-swap", f"(G_ICMP:{p} ?a ?b)", f"(G_ICMP:{q} ?b ?a)", False
+    for op in ("abdu","uaddsat","saddsat","usubsat","ssubsat","ushlsat","sshlsat","rotl","rotr"):
+        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "?a", False
+    for op in ("smulh","umulh"):
+        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "0", True
+    for op in ("abds","abdu","usubsat","ssubsat","scmp","ucmp"):
+        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "0", True
+    for op in ("uavgfloor","uavgceil","savgfloor","savgceil"):
+        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "?a", False
     for op in ("add","sub","mul"):
         for sign in ("u","s"):
             name = sign + op + "o"
             yield name+"-0-to-"+op, f"(G_{name.upper()}:0 ?a ?b)", f"(G_{op.upper()} ?a ?b)", False
     for op in ("umin","umax","smin","smax"):
-        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "?a", False
-    for op in ("uavgfloor","savgfloor","uavgceil","savgceil","umulh","smulh","uaddsat","saddsat"):
+        f = "G_" + op.upper()
+        yield op + "-self", f"({f} ?a ?a)", "?a", False
+        for rel in ("le","ge","lt","gt"):
+            pred = op[0]+rel
+            args = "?a ?b" if (op[1:] == "min") == (rel[0] == "l") else "?b ?a"
+            yield op+"-from-select-"+pred, f"(G_SELECT (G_ICMP:{pred} ?a ?b) {args})", f"({f} ?a ?b)", False
+        for arg, label, low in ([("smin","signed-min",True),("smax","signed-max",False)]
+                                if op[0] == "s" else [("0","zero",True),("-1","ones",False)]):
+            drops = low == (op[1:] == "min")
+            yield op+"-"+label, f"({f} ?a {arg})", arg if drops else "?a", drops
+    for op in ("abdu","abds","uavgfloor","savgfloor","uavgceil","savgceil","umulh","smulh","uaddsat","saddsat"):
         f = "G_" + op.upper()
         yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", False
-    for op in ("add", "mul", "and", "or", "xor"):
+    for op in ("smin","smax","umin","umax","add", "mul", "and", "or", "xor"):
         f = "G_" + op.upper()
         yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", False
         yield op + "-assoc", f"({f} ({f} ?a ?b) ?c)", f"({f} ?a ({f} ?b ?c))", False
@@ -51,26 +70,28 @@ def match(lines):
 
 
 def statements(lhs, rhs, drops, w):
-    def parse(text):
+    def parse(text, width):
         tokens = iter(text.replace("(", "( ").replace(")", " )").split())
 
         def visit():
             token = next(tokens)
             if token == "(":
                 op = next(tokens)
-                node = op, 1 if op.startswith("G_ICMP:") else w, [visit(), visit()]
+                node = op, 1 if op.startswith("G_ICMP:") else w, [visit() for _ in range(3 if op == "G_SELECT" else 2)]
                 require(next(tokens) == ")", "arity")
                 return node
             if token.startswith("?"):
                 return ["in", "abc".index(token[1:]), w]
-            return literal(w, int(token))
+            if token in ("smin","smax"):
+                return literal(w, (1 << (w-1)) - (token == "smax"))
+            return literal(width, int(token))
 
         result = visit()
         require(next(tokens, None) is None, "trailing tokens")
         return result
 
     ws = [w] * len({x for x in "abc" if "?" + x in lhs})
-    a, b = parse(lhs), parse(rhs)
+    a, b = parse(lhs,w), parse(rhs,1 if lhs.startswith("(G_ICMP:") else w)
     if lhs.split()[0].endswith(":0"):
         # Keep the overflow observation with the same inputs on both sides.
         op = a[0].split(":")[0]

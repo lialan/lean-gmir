@@ -27,6 +27,24 @@ class EGraph(unittest.TestCase):
         cert, = replay(bad, issue(bad))
         self.assertEqual(cert["status"], "refuted")
 
+    def test_compare_and_select_widths(self):
+        for name, lhs, rhs, drops in patterns():
+            if name not in ("icmp-sge-self", "smin-from-select-slt", "umax-from-select-uge"):
+                continue
+            jobs = []
+            for dag in statements(lhs, rhs, drops, 8):
+                sample = [[v,"00","00"] for v in ("80","7f")[:len(dag["inputs"])]]
+                jobs.append(dict(dag=dag, samples=[sample]))
+            value = {"icmp-sge-self":"1", "smin-from-select-slt":"80", "umax-from-select-uge":"80"}[name]
+            for result in call("evalBatch",jobs):
+                self.assertEqual(result["rows"][0]["outputs"], [[value,value]])
+
+    def test_saturation_one_bit(self):
+        for op in ("G_SADDSAT","G_UADDSAT","G_SSHLSAT","G_USHLSAT"):
+            for dag in statements(f"({op} ?a 0)", "?a", False, 1):
+                result, = call("evalBatch",[dict(dag=dag,samples=[[["1","0","0"]]])])
+                self.assertEqual(result["rows"][0]["outputs"], [["1","1"]])
+
     def test_keep_overflow_slot(self):
         for dag in statements("(G_UADDO:0 ?a ?b)", "(G_ADD ?a ?b)", False, 8):
             sample = [["ff","00","00"],["01","00","00"]]
