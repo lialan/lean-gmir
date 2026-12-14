@@ -13,12 +13,16 @@ class EGraph(unittest.TestCase):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in patterns()]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
-        for bad in [[lines[0].split(" ;")[0],*lines[1:]], lines[:-1], lines + lines[:1], lines[:-1] + [lines[-1].split(" ;")[0]]]:
+        for marker in (" ; poison-exact", " ; exact-defined:"):
+            altered = [line.partition(marker)[0] for line in lines]
+            with self.assertRaises(ValueError):
+                match(altered)
+        for bad in [lines[:-1], lines + lines[:1]]:
             with self.assertRaises(ValueError):
                 match(bad)
 
     def test_report_coverage(self):
-        jobs = list(statements("(G_XOR ?a ?a)", "0", True, 8))
+        jobs = list(statements("(G_XOR ?a ?a)", "0", "a", 8))
         rows = [dict(rule="xor-self", width=8, direction=d, canonicalization=False)
                 for d in ("forward","reverse")]
         checks = [dict(row, index=i, dag=jobs[i], tier="kernel", axioms=[])
@@ -36,7 +40,7 @@ class EGraph(unittest.TestCase):
                     validate(dict(graph, checks=bad))
 
     def test_direction(self):
-        forward, reverse = statements("(G_XOR ?a ?a)", "0", True, 8)
+        forward, reverse = statements("(G_XOR ?a ?a)", "0", "a", 8)
         jobs = [dict(dag=d, samples=[[["poison","00","00"]]])
                 for d in [forward, reverse, dict(reverse,guard=["true"])]]
         rows = [r["rows"][0] for r in call("evalBatch",jobs)]
@@ -57,6 +61,15 @@ class EGraph(unittest.TestCase):
             value = {"icmp-sge-self":"1", "smin-from-select-slt":"80", "umax-from-select-uge":"80"}[name]
             for result in call("evalBatch",jobs):
                 self.assertEqual(result["rows"][0]["outputs"], [[value,value]])
+
+    def test_select_condition_guard(self):
+        for direction, dag in enumerate(statements("(G_SELECT ?c ?a ?a)", "?a", "c", 8)):
+            self.assertEqual(dag["inputs"], [1,8])
+            rows = [[[c,"0","0"],[a,"00","00"]] for c,a in
+                    [("poison","ff"),("1","poison"),("0","01")]]
+            result, = call("evalBatch",[dict(dag=dag,samples=rows)])
+            self.assertEqual([(r["guard"],r["refines"]) for r in result["rows"]],
+                             [(not direction,not direction),(True,True),(True,True)])
 
     def test_factor_select(self):
         group = [p for p in patterns() if p[0].startswith("select-factor-")]
@@ -86,7 +99,7 @@ class EGraph(unittest.TestCase):
                                  [[["80","80"]],[["poison","poison"]]])
 
     def test_usubsat_left_zero(self):
-        for i, dag in enumerate(statements("(G_USUBSAT 0 ?a)", "0", True, 1)):
+        for i, dag in enumerate(statements("(G_USUBSAT 0 ?a)", "0", "a", 1)):
             rows = [[[x,"0","0"]] for x in ("0","1","poison")]
             result, = call("evalBatch",[dict(dag=dag,samples=rows)])
             a, b, poison = result["rows"]
@@ -119,7 +132,7 @@ class EGraph(unittest.TestCase):
         self.assertEqual(widths("smulo-overflow-one"), (2,3,8,16,32,64))
         self.assertIn(1,widths("umulo-overflow-one"))
         # The bit pattern for one at i1 means -1. Its square overflows.
-        dag, _ = statements("(G_SMULO:1 ?a 1)", "0", True, 1)
+        dag, _ = statements("(G_SMULO:1 ?a 1)", "0", "a", 1)
         job = dict(dag=dag,samples=[[["1","0","0"]]])
         self.assertEqual(issue([job])["body"]["certificates"][0]["status"], "refuted")
 

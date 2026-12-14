@@ -59,6 +59,10 @@ theorem castSub {w k : Nat} (x y : BitVec w) (h : k ≤ w) :
   rw [BitVec.sub_eq_add_neg,BitVec.setWidth_add _ _ h,BitVec.sub_eq_add_neg]
   rw [BitVec.setWidth_neg_of_le h]
 
+theorem xorBoolOne (b : Bool) :
+    BitVec.ofBool b ^^^ 1#1 = BitVec.ofBool (!b) := by
+  cases b <;> decide
+
 theorem ofBoolCongr (x y : Bool) (h : x = true ↔ y = true) :
     BitVec.ofBool x = BitVec.ofBool y := congrArg _ (Bool.eq_iff_iff.mpr h)
 
@@ -265,6 +269,10 @@ theorem satUnsigned {w : Nat} (x : BitVec w) (h : 0 < w) : sat w false x.toNat =
   have hx : (x.toNat : Int) < 2^w := by exact_mod_cast x.isLt
   simp [sat,p,Int.min_eq_left (show (x.toNat : Int) ≤ 2^w-1 by omega)]
 
+theorem satAtMax {w : Nat} (n : Int) (h : 2 * 2^(w-1) - 1 ≤ n) :
+    sat w false n = BitVec.ofInt w (max 0 (2 * 2^(w-1) - 1)) := by
+  simp [sat, Int.min_eq_right h]
+
 theorem satNonpositive (w : Nat) (n : Nat) : sat w false (-↑n) = 0#w := by
   simp [sat,Int.max_eq_left (show min (-(n:Int)) (2*2^(w-1)-1) ≤ 0 from
     Int.le_trans (Int.min_le_left _ _) (by omega))]
@@ -317,7 +325,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   for (w,i) in r.inputs.zipIdx do
     if let .defined .. := r.guard then
       casesStx := casesStx.push (← `(tactic| all_goals
-        cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> simp_all [hc]))
+        cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> try simp_all [hc]))
     else if w == 1 then
       casesStx := casesStx.push (← `(tactic| all_goals
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))
@@ -328,6 +336,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     orderCases := orderCases.push (← `(tactic| all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
       satSigned, satUnsigned, satZero, satNonpositive, show sat 1 true (-1) = 1#1 by decide,
       show sat 1 false (-1) = 0#1 by decide, show sat 1 false 1 = 1#1 by decide])))
+    orderCases := orderCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := omega) [Refines, Op.eval, strict, satAtMax] <;> decide)))
     orderCases := orderCases.push (← `(tactic| all_goals try (solve
       | apply refinesEq
         simp [Op.eval, strict, compareVal, choose, ofBoolOne,
@@ -392,6 +402,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals repeat' (split <;> simp_all [Refines, strict, choose, shift, resizeVal])
     all_goals try simp (disch := decide) only [castSub,BitVec.setWidth_add,allSub,extOne,
         BitVec.sub_neg,← BitVec.sub_eq_add_neg,ultExt,signedBit] at *
+    all_goals try (solve
+      | simp only [xorBoolOne, BitVec.ule_eq_not_ult, Bool.not_not])
     all_goals try (solve
       | apply ofBoolCongr
         simp only [boolExt,boolZext,beq_iff_eq,bne_iff_ne]

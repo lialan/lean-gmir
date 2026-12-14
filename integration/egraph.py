@@ -11,27 +11,49 @@ WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 
 
 def widths(name):
+    if name in ("select-bool","select-bool-not"):
+        return (1,)
+    if name in ("select-zext","select-sext"):
+        return WIDTHS[1:]
     # The signed literal +1 must be representable (SignedLiterals).
     return WIDTHS[1:] if name == "smulo-overflow-one" else WIDTHS
 
 
 def annotation(name, drops):
-    if name.startswith("select-factor-"):
+    if name.startswith("select-factor-") or name == "select-not":
         return " ; poison-exact"
-    return " ; exact-defined: a" if drops else ""
+    if not drops:
+        return ""
+    return " ; exact-defined: " + drops
 
 
 def patterns():
+    yield "select-true", "(G_SELECT -1 ?a ?b)", "?a", None
+    yield "select-false", "(G_SELECT 0 ?a ?b)", "?b", None
+    yield "select-same", "(G_SELECT ?c ?a ?a)", "?a", "c"
+    yield "select-not", "(G_SELECT (G_XOR ?c -1) ?a ?b)", "(G_SELECT ?c ?b ?a)", None
+    yield "select-bool", "(G_SELECT ?c -1 0)", "?c", None
+    yield "select-bool-not", "(G_SELECT ?c 0 -1)", "(G_XOR ?c -1)", None
+    yield "select-sext", "(G_SELECT ?c -1 0)", "(G_SEXT ?c)", None
+    yield "select-zext", "(G_SELECT ?c 1 0)", "(G_ZEXT ?c)", None
+    yield "add-self", "(G_ADD ?a ?a)", "(G_MUL ?a 2)", None
+    yield "uaddsat-ones", "(G_UADDSAT ?a -1)", "-1", "a"
+    for pred, negated in (("eq","ne"),("ult","uge"),("ule","ugt"),("slt","sge"),("sle","sgt")):
+        for p,q in ((pred,negated),(negated,pred)):
+            yield "not-icmp-"+p, f"(G_XOR (G_ICMP:{p} ?a ?b) -1)", f"(G_ICMP:{q} ?a ?b)", None
+    for p in ("eq","ne"):
+        for op in ("xor","sub"):
+            yield f"icmp-{p}-{op}-zero", f"(G_ICMP:{p} (G_{op.upper()} ?a ?b) 0)", f"(G_ICMP:{p} ?a ?b)", None
     for op in ("add","sub","mul","and","or","xor","smin","smax","umin","umax","abds","abdu",
                "uavgfloor","uavgceil","savgfloor","savgceil","umulh","smulh","uaddsat","saddsat",
                "usubsat","ssubsat","rotl","rotr","clmul","clmulr","clmulh"):
         f = "G_" + op.upper()
         name = "select-factor-" + op
         lhs = f"(G_SELECT ?c ({f} ?a ?x) ({f} ?a ?y))"
-        yield name, lhs, f"({f} ?a (G_SELECT ?c ?x ?y))", False
+        yield name, lhs, f"({f} ?a (G_SELECT ?c ?x ?y))", None
         if op in ("sub","usubsat","ssubsat","rotl","rotr"):
             lhs = f"(G_SELECT ?c ({f} ?x ?a) ({f} ?y ?a))"
-            yield name+"-r", lhs, f"({f} (G_SELECT ?c ?x ?y) ?a)", False
+            yield name+"-r", lhs, f"({f} (G_SELECT ?c ?x ?y) ?a)", None
     for outer, inner, unit in (
         ("add","mul","1"), ("or","and","-1"), ("xor","and","-1"), ("and","or","0"),
         ("smax","smin","smax"), ("smin","smax","smin"),
@@ -39,77 +61,79 @@ def patterns():
     ):
         name = f"factor-{inner}-{outer}"
         f, g = "G_" + inner.upper(), "G_" + outer.upper()
-        yield name, f"({g} ({f} ?a ?b) ({f} ?a ?c))", f"({f} ?a ({g} ?b ?c))", False
-        yield name+"-id", f"({g} ({f} ?a ?b) ?a)", f"({f} ?a ({g} ?b {unit}))", False
+        yield name, f"({g} ({f} ?a ?b) ({f} ?a ?c))", f"({f} ?a ({g} ?b ?c))", None
+        yield name+"-id", f"({g} ({f} ?a ?b) ?a)", f"({f} ?a ({g} ?b {unit}))", None
     for name, inverse, lhs, rhs in (
         ("sub-to-add-neg","add-neg-to-sub","(G_SUB ?a ?b)","(G_ADD ?a (G_SUB 0 ?b))"),
         ("neg-add","add-negs","(G_SUB 0 (G_ADD ?a ?b))","(G_ADD (G_SUB 0 ?a) (G_SUB 0 ?b))"),
         ("neg-mul","mul-neg","(G_SUB 0 (G_MUL ?a ?b))","(G_MUL ?a (G_SUB 0 ?b))"),
     ):
-        yield name, lhs, rhs, False
-        yield inverse, rhs, lhs, False
-    yield "neg-neg", "(G_SUB 0 (G_SUB 0 ?a))", "?a", False
-    yield "neg-sub", "(G_SUB 0 (G_SUB ?a ?b))", "(G_SUB ?b ?a)", False
-    yield "xor-ones-to-sub", "(G_XOR ?a -1)", "(G_SUB -1 ?a)", False
-    yield "usubsat-left-zero", "(G_USUBSAT 0 ?a)", "0", True
+        yield name, lhs, rhs, None
+        yield inverse, rhs, lhs, None
+    yield "neg-neg", "(G_SUB 0 (G_SUB 0 ?a))", "?a", None
+    yield "neg-sub", "(G_SUB 0 (G_SUB ?a ?b))", "(G_SUB ?b ?a)", None
+    yield "xor-ones-to-sub", "(G_XOR ?a -1)", "(G_SUB -1 ?a)", None
+    yield "usubsat-left-zero", "(G_USUBSAT 0 ?a)", "0", "a"
     for op in ("uaddo","saddo","usubo","ssubo","umulo","smulo"):
         f = "G_" + op.upper()
-        yield op+"-overflow-zero", f"({f}:1 ?a 0)", "0", True
+        yield op+"-overflow-zero", f"({f}:1 ?a 0)", "0", "a"
         if "sub" in op:
-            yield op+"-overflow-self", f"({f}:1 ?a ?a)", "0", True
+            yield op+"-overflow-self", f"({f}:1 ?a ?a)", "0", "a"
             continue
         if "mul" in op:
-            yield op+"-overflow-one", f"({f}:1 ?a 1)", "0", True
+            yield op+"-overflow-one", f"({f}:1 ?a 1)", "0", "a"
         for slot in (0,1):
-            yield f"{op}-comm-{slot}", f"({f}:{slot} ?a ?b)", f"({f}:{slot} ?b ?a)", False
-    yield "usubo-overflow-to-icmp", "(G_USUBO:1 ?a ?b)", "(G_ICMP:ult ?a ?b)", False
+            yield f"{op}-comm-{slot}", f"({f}:{slot} ?a ?b)", f"({f}:{slot} ?b ?a)", None
+    yield "usubo-overflow-to-icmp", "(G_USUBO:1 ?a ?b)", "(G_ICMP:ult ?a ?b)", None
     for op in ("shl","lshr","ashr"):
-        yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", False
+        yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", None
     for p, q in zip(("eq","ne","ugt","uge","ult","ule","sgt","sge","slt","sle"),
                     ("eq","ne","ult","ule","ugt","uge","slt","sle","sgt","sge"),strict=True):
         value = "-1" if p == "eq" or p.endswith(("le","ge")) else "0"
-        yield "icmp-"+p+"-self", f"(G_ICMP:{p} ?a ?a)", value, True
-        yield "icmp-"+p+"-swap", f"(G_ICMP:{p} ?a ?b)", f"(G_ICMP:{q} ?b ?a)", False
+        yield "icmp-"+p+"-self", f"(G_ICMP:{p} ?a ?a)", value, "a"
+        yield "icmp-"+p+"-swap", f"(G_ICMP:{p} ?a ?b)", f"(G_ICMP:{q} ?b ?a)", None
     for op in ("abdu","uaddsat","saddsat","usubsat","ssubsat","ushlsat","sshlsat","rotl","rotr"):
-        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "?a", False
+        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "?a", None
     for op in ("smulh","umulh"):
-        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "0", True
+        yield op+"-zero", f"(G_{op.upper()} ?a 0)", "0", "a"
     for op in ("abds","abdu","usubsat","ssubsat","scmp","ucmp"):
-        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "0", True
+        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "0", "a"
     for op in ("uavgfloor","uavgceil","savgfloor","savgceil"):
-        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "?a", False
+        yield op+"-self", f"(G_{op.upper()} ?a ?a)", "?a", None
     for op in ("add","sub","mul"):
         for sign in ("u","s"):
             name = sign + op + "o"
-            yield name+"-0-to-"+op, f"(G_{name.upper()}:0 ?a ?b)", f"(G_{op.upper()} ?a ?b)", False
+            yield name+"-0-to-"+op, f"(G_{name.upper()}:0 ?a ?b)", f"(G_{op.upper()} ?a ?b)", None
     for op in ("umin","umax","smin","smax"):
         f = "G_" + op.upper()
-        yield op + "-self", f"({f} ?a ?a)", "?a", False
+        dual = op[0] + ("max" if op[1:] == "min" else "min")
+        yield op+"-absorb-"+dual, f"({f} ?a (G_{dual.upper()} ?a ?b))", "?a", "b"
+        yield op + "-self", f"({f} ?a ?a)", "?a", None
         for rel in ("le","ge","lt","gt"):
             pred = op[0]+rel
             args = "?a ?b" if (op[1:] == "min") == (rel[0] == "l") else "?b ?a"
-            yield op+"-from-select-"+pred, f"(G_SELECT (G_ICMP:{pred} ?a ?b) {args})", f"({f} ?a ?b)", False
+            yield op+"-from-select-"+pred, f"(G_SELECT (G_ICMP:{pred} ?a ?b) {args})", f"({f} ?a ?b)", None
         for arg, label, low in ([("smin","signed-min",True),("smax","signed-max",False)]
                                 if op[0] == "s" else [("0","zero",True),("-1","ones",False)]):
             drops = low == (op[1:] == "min")
-            yield op+"-"+label, f"({f} ?a {arg})", arg if drops else "?a", drops
+            yield op+"-"+label, f"({f} ?a {arg})", arg if drops else "?a", "a" if drops else None
     for op in ("abdu","abds","uavgfloor","savgfloor","uavgceil","savgceil","umulh","smulh","uaddsat","saddsat"):
         f = "G_" + op.upper()
-        yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", False
+        yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", None
     for op in ("smin","smax","umin","umax","add", "mul", "and", "or", "xor"):
         f = "G_" + op.upper()
-        yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", False
-        yield op + "-assoc", f"({f} ({f} ?a ?b) ?c)", f"({f} ?a ({f} ?b ?c))", False
+        yield op + "-comm", f"({f} ?a ?b)", f"({f} ?b ?a)", None
+        yield op + "-assoc", f"({f} ({f} ?a ?b) ?c)", f"({f} ?a ({f} ?b ?c))", None
     for op, arg in (("add","0"), ("sub","0"), ("mul","1"), ("and","-1"),
                     ("or","0"), ("xor","0")):
         suffix = {"0":"zero", "1":"one", "-1":"ones"}[arg]
-        yield op + "-" + suffix, f"(G_{op.upper()} ?a {arg})", "?a", False
+        yield op + "-" + suffix, f"(G_{op.upper()} ?a {arg})", "?a", None
     for op in ("and", "or", "sub", "xor"):
         drops = op in ("sub", "xor")
-        yield op + "-self", f"(G_{op.upper()} ?a ?a)", "0" if drops else "?a", drops
+        yield op + "-self", f"(G_{op.upper()} ?a ?a)", "0" if drops else "?a", "a" if drops else None
     for op in ("and", "mul", "or"):
         c = "-1" if op == "or" else "0"
-        yield op + ("-ones" if c == "-1" else "-zero"), f"(G_{op.upper()} ?a {c})", c, True
+        yield op + ("-ones" if c == "-1" else "-zero"), f"(G_{op.upper()} ?a {c})", c, "a"
 
 
 def match(lines):
@@ -122,8 +146,9 @@ def match(lines):
 
 
 def statements(lhs, rhs, drops, w):
-    if lhs.startswith("(G_SELECT ?c "):
-        names, ws = "caxy", [1,w,w,w]
+    if "?c" in lhs and "G_SELECT" in lhs:
+        names = [x for x in "cabxy" if "?" + x in lhs]
+        ws = [1] + [w] * (len(names)-1)
     else:
         names = [x for x in "abc" if "?" + x in lhs]
         ws = [w] * len(names)
@@ -131,11 +156,20 @@ def statements(lhs, rhs, drops, w):
     def parse(text, width):
         tokens = iter(text.replace("(", "( ").replace(")", " )").split())
 
-        def visit():
+        def visit(result_width):
             token = next(tokens)
             if token == "(":
                 op = next(tokens)
-                node = op, 1 if op.startswith("G_ICMP:") else w, [visit() for _ in range(3 if op == "G_SELECT" else 2)]
+                if op == "G_SELECT":
+                    args = [visit(1), visit(w), visit(w)]
+                elif op in ("G_ZEXT","G_SEXT"):
+                    args = [visit(1)]
+                elif op.startswith("G_ICMP:"):
+                    args = [visit(w),visit(w)]
+                    result_width = 1
+                else:
+                    args = [visit(result_width),visit(result_width)]
+                node = op, result_width, args
                 require(next(tokens) == ")", "arity")
                 return node
             if token.startswith("?"):
@@ -143,14 +177,19 @@ def statements(lhs, rhs, drops, w):
                 return ["in", i, ws[i]]
             if token in ("smin","smax"):
                 return literal(w, (1 << (w-1)) - (token == "smax"))
-            return literal(width, int(token))
+            return literal(result_width, int(token))
 
-        result = visit()
+        result = visit(width)
         require(next(tokens, None) is None, "trailing tokens")
         return result
 
     head = lhs.split()[0]
-    a, b = parse(lhs,w), parse(rhs,1 if head.startswith("(G_ICMP:") or head.endswith(":1") else w)
+    width = 1 if head.startswith("(G_ICMP:") or lhs.startswith("(G_XOR (G_ICMP:") else w
+    a, b = parse(lhs,width), parse(rhs,1 if head.endswith(":1") else width)
+    guard = ["true"]
+    if drops:
+        index = names.index(drops)
+        guard = ["defined",ws[index],index]
     if head.endswith((":0",":1")):
         # Rewriting either projection must leave the other observation intact.
         op, slot = a[0].split(":")
@@ -165,11 +204,10 @@ def statements(lhs, rhs, drops, w):
             src, dst = (visit(t) for t in ((b,a) if reverse else (a,b)))
             original = dst if reverse else src
             other = ["n",original[1],1-slot]
-            guard = ["defined",w,0] if reverse and drops else ["true"]
-            yield g.dag(ws,guard,[(src,dst),(other,other)])
+            yield g.dag(ws,guard if reverse else ["true"],[(src,dst),(other,other)])
         return
     yield Graph().dag(ws, ["true"], [(a,b)])
-    yield Graph().dag(ws, ["defined",w,0] if drops else ["true"], [(b,a)])
+    yield Graph().dag(ws, guard, [(b,a)])
 
 
 def inventory():
