@@ -27,6 +27,22 @@ def request (j : Json) : Result Json := do
     let p := FPBits.predicates.idxOf (← attr.getStr?)
     if v != w || out != 1 || p ≥ 16 then throw "comparison type"
     return observed (compareStrict (op == "FCMPS") p a (BitVec.ofNat w y))
+  if !strictMode && rest.isEmpty && attr == .null then
+    if ["FPTOSI","FPTOUI","FPTOSI_SAT","FPTOUI_SAT","LLROUND","LROUND",
+        "INTRINSIC_LRINT","INTRINSIC_LLRINT"].contains op then
+      if w == 32 && out == 32 && (op == "FPTOSI" || op == "FPTOUI") then
+        match Binary32.toInteger (op == "FPTOSI") (.val (a.setWidth 32)) with
+        | .val b => return observed (b,0)
+        | .poison => return toJson [Json.null,toJson 0]
+      return toJson [toJson ((integer out op a).map BitVec.toHex),toJson 0]
+    if FPBits.supported out && ((op == "FPTRUNC" && w > out) || (op == "FPEXT" && w < out)) then
+      return observed (resize out a,0)
+    if out != w then throw "conversion width"
+    if op == "FCANONICALIZE" then return observed ((if nan a then quiet a else a),0)
+    let some mode := [("FFLOOR",3),("FCEIL",2),("INTRINSIC_TRUNC",0),("FRINT",1),
+                      ("FNEARBYINT",1),("INTRINSIC_ROUNDEVEN",1),("INTRINSIC_ROUND",4)].lookup op
+      | throw "unsupported"
+    return observed (integral mode a,0)
   if out != w || attr != .null then throw "fold result"
   if op == "FLDEXP" then
     let [(v,y)] := rest | throw "ldexp"
@@ -35,6 +51,9 @@ def request (j : Json) : Result Json := do
   if !rest.all (·.1 == w) then throw "mixed operands"
   match rest.map (fun p => BitVec.ofNat w p.2) with
   | [b] =>
+    if !strictMode && ["FMINNUM","FMAXNUM","FMINNUM_IEEE","FMAXNUM_IEEE","FMINIMUM",
+                      "FMAXIMUM","FMINIMUMNUM","FMAXIMUMNUM"].contains op then
+      return observed (minmax op a b,0)
     if !["FADD","FSUB","FMUL","FDIV","FREM"].contains op then throw "unsupported"
     return observed (binary op rm a b)
   | [b,c] =>

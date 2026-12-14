@@ -17,7 +17,7 @@ class FoldSamples(unittest.TestCase):
 
     def test_profile(self):
         row = dict(w=32, ops=["32:0x3fc00000"], out="0x1")
-        self.assertEqual(compare("G_FPTOSI",[row,dict(row,w=8)]), 1)
+        self.assertEqual(compare("G_FPTOSI",[row,dict(row,w=8)]), 2)
         self.assertEqual(compare("G_STRICT_FPTOSI",[row]), 0)
         with self.assertRaises(ValueError):
             compare("G_FPTOSI",[dict(row,out="0x100000001")])
@@ -76,3 +76,11 @@ class FoldSamples(unittest.TestCase):
         rows = [[op,1,16,None,0,[[16,"3c01"],[16,"3bfe"],[16,"bc00"]]]
                 for op in ("G_FMA","G_FMAD")]
         self.assertEqual([r[0] for r in call("evalFold",rows)], ["8010","0000"])
+
+    def test_conversions_and_nan(self):
+        for op, out in (("G_FPTOSI",None),("G_FPTOSI_SAT","7f"),("G_FPTOUI_SAT","ff")):
+            self.assertEqual(compare(op,[dict(w=8,ops=["16:7c00"],out=out)]),1)
+        for op, out in (("G_FMINIMUMNUM","3c00"), ("G_FMINNUM","7f00"), ("G_FMINIMUM","7f00")):
+            self.assertEqual(compare(op,[dict(w=16,ops=["16:7d00","16:3c00"],out=out)]),1)
+        with self.assertRaisesRegex(ValueError,"G_FMINIMUM"):
+            compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])

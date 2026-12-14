@@ -14,7 +14,7 @@ OPS = {"G_" + op for op in """
     UADDSAT SADDSAT USUBSAT SSUBSAT UMULH SMULH UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL
     ABDS ABDU CLMUL CLMULH CLMULR ROTL ROTR SCMP UCMP USHLSAT SSHLSAT
     FCMP FNEG FABS FCOPYSIGN IS_FPCLASS
-    ABS SITOFP UITOFP FPTOSI FPTOUI SEXT_INREG
+    ABS SITOFP UITOFP SEXT_INREG
 """.split()}
 OVERFLOW = {"G_" + s + op + "O" for s in "SU" for op in ("ADD", "SUB", "MUL")}
 OPS.update(OVERFLOW)
@@ -29,7 +29,12 @@ def number(w, text):
 ARITHMETIC = {"FADD","FSUB","FMUL","FDIV","FREM","FMA"}
 STATUS = {"G_STRICT_" + n for n in ARITHMETIC}
 PROBES = STATUS | {"G_" + n for n in ARITHMETIC} | {
-    "G_FMAD","G_FLDEXP","G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"}
+    "G_FMAD","G_FLDEXP","G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"} | {"G_" + op for op in """
+    FMINNUM FMAXNUM FMINNUM_IEEE FMAXNUM_IEEE FMINIMUM FMAXIMUM FMINIMUMNUM FMAXIMUMNUM
+    FPTOSI FPTOUI FPTOSI_SAT FPTOUI_SAT LLROUND LROUND INTRINSIC_LRINT INTRINSIC_LLRINT
+    FPTRUNC FPEXT FCANONICALIZE FFLOOR FCEIL INTRINSIC_TRUNC FRINT FNEARBYINT
+    INTRINSIC_ROUNDEVEN INTRINSIC_ROUND
+""".split()}
 
 
 def probe(name, rows):
@@ -65,8 +70,6 @@ def compare(name, rows):
         args = [op.split(":") for op in row["ops"]]
         ws = tuple(int(w) for w, _ in args)
         w = row["w"]
-        if name in ("G_FPTOSI","G_FPTOUI") and (ws != (32,) or w != 32):
-            continue
         slot = row.get("res", 0)
         widths = [ws[0],1] if name in OVERFLOW else [w]
         require(0 <= slot < len(widths) and w == widths[slot], "fold result")
@@ -112,7 +115,7 @@ def report():
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
     total = sum(r["samples"] for r in counts.values())
     n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 136003 and
+    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 147599 and
             {k for k,r in counts.items() if r["checked"]} == OPS | PROBES, "fold inventory")
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))

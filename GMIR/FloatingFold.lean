@@ -1,3 +1,4 @@
+import GMIR.Overflow
 import GMIR.FPBits
 
 /- Concrete APFloat fold observations for the pinned consumer. The exception
@@ -121,5 +122,41 @@ def compareStrict (signaling : Bool) (p : Nat) (x y : BitVec w) : Observation 1 
   let limit := if signaling then 2 else 1
   (BitVec.ofBool (orderBit x y &&& p != 0),
    if classBit x ≤ limit ∨ classBit y ≤ limit then 1 else 0)
+
+def minmax (op : String) (x y : BitVec w) : BitVec w := Id.run do
+  let maximum := op.startsWith "FMAX"
+  if op.endsWith "IMUM" then
+    if nan x then return quiet x
+    if nan y then return quiet y
+  else
+    if !op.endsWith "IMUMNUM" then
+      if classBit x == 1 then return quiet x
+      if classBit y == 1 then return quiet y
+    if nan x then return if nan y then quiet y else y
+    if nan y then return x
+  if zero x && zero y then return if x.msb == maximum then y else x
+  return if orderBit x y == (if maximum then 4 else 2) then y else x
+
+def resize (v : Nat) (x : BitVec w) : BitVec v :=
+  if nan x then
+    let payload := (magnitude (quiet x) % hidden w) * hidden v / hidden w
+    withSign x.msb (infinity v + payload)
+  else if inf x then withSign x.msb (infinity v)
+  else (pack v 1 x.msb (units x * scale v) (scale w)).1
+
+def integral (rm : Nat) (x : BitVec w) : BitVec w :=
+  if nan x then quiet x
+  else if inf x then x
+  else (pack w rm x.msb (roundQuotient rm x.msb (units x) (scale w) * scale w) 1).1
+
+def integer (v : Nat) (op : String) (x : BitVec w) : Option (BitVec v) :=
+  let s := !op.startsWith "FPTOUI"
+  let saturate := op.endsWith "_SAT"
+  let mode := if op.startsWith "FPTO" then 0 else if op.endsWith "LROUND" then 4 else 1
+  let n := signed x.msb (if inf x then 2^v else roundQuotient mode x.msb (units x) (scale w))
+  let result := sat v s n
+  if nan x then (if saturate then some 0 else none)
+  else if saturate || (if s then result.toInt else (result.toNat : Int)) == n then some result
+  else none
 
 end GMIR.FloatingFold
