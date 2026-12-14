@@ -28,8 +28,12 @@ def prove_chunk(jobs):
         path = os.path.join(tmp, "jobs.json")
         with open(path, "wb") as f:
             f.write(canonical(jobs))
-        raw = subprocess.check_output(["lake", "env", "lean", PROVER], cwd=ROOT, timeout=180,
-                                      env=dict(os.environ, GMIR_JOBS=path))
+        # Supervise Lean itself. Killing a timed-out Lake wrapper leaves the
+        # proof process running after the temporary input has been removed.
+        lean_path = subprocess.check_output(["lake","env","printenv","LEAN_PATH"],
+                                            cwd=ROOT, text=True, timeout=15).strip()
+        raw = subprocess.check_output(["lean", PROVER], cwd=ROOT, timeout=180,
+                                      env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=path))
     replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
     check(jobs, replies)
     return replies
