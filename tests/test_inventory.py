@@ -31,3 +31,12 @@ class Inventory(unittest.TestCase):
     def test_mixed_dnf(self):
         rows = [x for r in self.rules for x in ordinary_rows(r)]
         self.assertEqual(sum(role == "dnf" and len(indices) > 1 for role, _, indices in rows), 2)
+
+    def test_all_branches_required(self):
+        from coverage_report import qualify
+        from worker import canonical
+        from catalog import carry
+        d = carry()
+        rows = [({}, [d]), ({}, [d, None]), ({}, [d, dict(d, guard=["defined",32,0])])]
+        qualify(rows, {canonical(d): "sumAndCarry"})
+        self.assertEqual([r["status"] for r,_ in rows], ["replayed","unverified","unverified"])

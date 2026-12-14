@@ -66,15 +66,18 @@ def predicate(atoms, ws):
             return ["subset", ws[0]]
         case [["all", ["Z", i]]]:
             return ["zero", ws[i], i]
+        case [["all2", ["O", i], ["Z", j]]]:
+            return ["masks", ws[j], j, i, True]
         case [["all2", ["Z", i], [kind, j]]] if kind in ("Z", "O"):
             return ["masks", ws[i], i, j, kind == "O"]
         case _:
             return None
 
 
-def ordinary(r, m, commute=False):
+def ordinary(r, m, commute=False, clause=None):
     ws = [m[w] for w in r["vw"]]
-    clause, = r["disjuncts"]
+    if clause is None:
+        clause, = r["disjuncts"]
     guard = predicate(clause["pred_json"], ws)
     if guard is None:
         return None
@@ -133,7 +136,7 @@ def joint(r, m):
                     or (n["op"],n["flags"]) not in [("G_SUB",["nsw"]),("G_SHL",["nuw"])]):
                 return None
             w, = n["ws"]
-            op = n["op"] + (":" + n["attr"] if n.get("attr") else "")
+            op = n["op"] + (":" + str(n["attr"]) if n.get("attr") else "")
             refs[kind,i,0] = op, m[w], [ref(a) for a in n["args"]]
     require([p["output"] for p in dst["output_mapping"]] == src["outputs"], "order")
     if r["id"] == JOINT:

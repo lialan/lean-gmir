@@ -3,8 +3,8 @@ import ast
 from collections import Counter
 import subprocess
 
-from catalog import CONSUMER, PIN, TOOL, pinned
-from worker import ROOT, canonical, digest, require
+from catalog import CONSUMER, PIN, TOOL, joint, ordinary, pinned
+from worker import ROOT, canonical, checked_registry, digest, issue, replay, require
 
 OUT = ROOT / ".build"
 
@@ -58,52 +58,68 @@ def ordinary_rows(r):
         yield "dnf", m, indices
 
 
-def report(checked):
-    proofs = {(r["id"], canonical(r["widths"]), r["role"]): r for r in checked}
-    rows = []
-
-    def record(r, role, m, indices, proof):
-        item = dict(id=r["id"], role=role, widths=m, clauses=indices,
-                    record=digest(r), status="unverified")
-        if proof:
-            require(proof["status"] == "replayed" and proof["statement"], "unverified evidence")
-            item.update(status="replayed", statement=proof["statement"], lemma=proof["lemma"])
-        rows.append(item)
-
+def inventory():
     rules = pinned(TOOL / "rules.json")["rules"]
     require(len({r["id"] for r in rules}) == len(rules) == 128, "ordinary inventory")
     for r in rules:
         for role, m, indices in ordinary_rows(r):
-            # A singleton DNF and its only selected clause are the very same proposition.
-            proof = None
-            if role != "unselected_disjuncts" and len(r["disjuncts"]) == 1:
-                proof = proofs.get((r["id"], canonical(m), "dnf"))
-            record(r, role, m, indices, proof)
+            clauses = r["disjuncts" if role == "dnf" else role]
+            dags = [ordinary(r, dict(m), clause=clauses[i]) for i in indices]
+            yield dict(id=r["id"], role=role, widths=m, clauses=indices, record=digest(r)), dags
 
-    joint = {}
+    selected = set()
     for role, filename in [("joint", "rules"), ("candidate", "candidates")]:
         for r in pinned(TOOL / f"joint/{filename}.json")["rules"]:
             key = canonical([r[k] for k in ("id", "schema", "kind", "source", "candidate", "plan")])
             if role == "joint":
-                joint[key] = r["id"]
+                selected.add(key)
             for m in domain(r["plan"]["guards"]["width_maps"], r["proofs"]):
-                proof = proofs.get((joint.get(key), canonical(m), "joint"))
-                record(r, role, m, [], proof)
+                yield dict(id=r["id"], role=role, widths=m, record=digest(r),
+                           selectedRecord=key in selected), [joint(r, dict(m))]
 
+
+def qualify(rows, registry):
+    # Reuse only identical scalar propositions. A DNF is covered when every
+    # applicable branch has a proof, including maps with overlapping clauses.
+    jobs = {canonical(d):dict(dag=d, samples=[]) for _, dags in rows for d in dags
+            if d and canonical(d) in registry}
+    items = list(jobs.values())
+    manifests = []
+    for i in range(0, len(items), 64):
+        batch = items[i:i+64]
+        manifest = issue(batch)
+        for c in replay(batch, manifest):
+            require(c["status"] == "proved" and registry[canonical(c["dag"])] == c["lemma"],
+                    "wrong registry theorem")
+        manifests.append(manifest)
+    for item, dags in rows:
+        item["status"] = "unverified"
+        if dags and all(canonical(d) in jobs for d in dags):
+            item.update(status="replayed", statements=[digest(d) for d in dags],
+                        lemmas=[registry[canonical(d)] for d in dags])
+    return manifests
+
+
+def report():
+    pairs = list(inventory())
+    rows = [r for r,_ in pairs]
     total = Counter(r["role"] for r in rows)
     require(total == dict(disjuncts=557, unselected_disjuncts=38, dnf=555,
                           joint=42, candidate=318), "wrong obligation counts")
+    manifests = qualify(pairs, checked_registry())
     covered = Counter(r["role"] for r in rows if r["status"] == "replayed")
+    matching = sum(r["role"] == "candidate" and r["selectedRecord"] for r in rows)
+    require(matching == 18 and covered["joint"] == 42, "joint coverage")
     for role, n in total.items():
         print(role, covered[role], "/", n)
+    print(matching, "candidate maps also match selected records")
     data = dict(pin=PIN, scope="pure-stable-scalar-v1", obligations=rows,
                 total=total, replayed=covered, z3Imports=imports())
+    (OUT / "inventory-certificates.json").write_bytes(canonical(manifests))
     (OUT / "inventory.json").write_bytes(canonical(data))
     return data
 
 
 if __name__ == "__main__":
-    from replay import run
-    from worker import load
-    run(OUT / "certificates.json", False)
-    report(load(OUT / "coverage.json"))
+    OUT.mkdir(exist_ok=True)
+    report()
