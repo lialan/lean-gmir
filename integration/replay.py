@@ -3,7 +3,7 @@ import argparse
 from collections import Counter
 from copy import deepcopy
 
-from catalog import JOINT, XOR, bits, carry, obligations
+from catalog import JOINT, XOR, TOOL, bits, carry, obligations, pinned
 from worker import ROOT, call, canonical, digest, issue, load, replay, require
 
 OUT = ROOT / ".build"
@@ -30,15 +30,20 @@ def examples(rows):
 def run(path, fresh):
     rows = list(obligations())
     require(Counter(k for _,_,k,_ in rows) == {"commuted":4,"dnf":149,"joint":42}, "coverage")
+    bindings = {r["id"]: dict(plan=r["plan"], source=r["source"],
+                                  guards=r["candidate"]["required_guards"])
+                for r in pinned(TOOL / "joint/rules.json")["rules"]}
     supported = call("capabilities", [])["checked"]
     jobs, report = [], []
     for name,m,k,d in rows:
         ok = d in supported
         report.append(dict(id=name,widths=m,role=k,statement=digest(d) if d else None,
                            status="pending" if ok else "unsupported"))
+        if k == "joint":
+            report[-1]["bindings"] = bindings[name]
         if ok:
             jobs.append(dict(dag=d,samples=[]))
-        require(ok or name not in (XOR,JOINT), "missing pilot")
+        require(ok or (name != XOR and k != "joint"), "missing pilot")
     jobs.append(dict(dag=carry(),samples=[[sample(32,0xffffffff),sample(32,1)]]))
     jobs.extend(examples(rows))
     if fresh:

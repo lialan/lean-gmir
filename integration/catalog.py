@@ -91,7 +91,11 @@ def joint(r, m):
     for i, x in enumerate(src["inputs"]):
         w = m[x["w"]]
         if i in guards["constant"]:
-            refs["in",i] = literal(w, int(x["const"],16))
+            value = int(x["const"],16)
+            if x["w"] > 1 and value == (1 << x["w"]) - 1:
+                value = -1
+            require(w == x["w"] or value in (-1, 0, 1), "nonportable constant")
+            refs["in",i] = literal(w, value)
         else:
             if i in guards["defined"]:
                 defined.append(len(ws))
@@ -113,7 +117,10 @@ def joint(r, m):
 
     for kind, nodes in [("n",src["instrs"]), ("t",dst["new_instruction_dag"])]:
         for i, n in enumerate(nodes):
-            if n.get("flags"):
+            # The pinned proof drops flags on dying nodes. The two instances
+            # are also checked with overflow by GMIR.Flagged.
+            if n.get("flags") and (kind != "n" or i in dst["reused_source_instructions"]
+                    or (n["op"],n["flags"]) not in [("G_SUB",["nsw"]),("G_SHL",["nuw"])]):
                 return None
             w, = n["ws"]
             op = n["op"] + (":" + n["attr"] if n.get("attr") else "")
