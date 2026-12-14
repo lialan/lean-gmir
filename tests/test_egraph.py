@@ -4,16 +4,16 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import validate, match, patterns, statements
+from egraph import annotation, validate, match, patterns, statements
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
-        lines = [f"{name}: {lhs} => {rhs}" + (" ; exact-defined: a" if drops else "")
+        lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in patterns()]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
-        for bad in [lines[:-1], lines + lines[:1], lines[:-1] + [lines[-1].split(" ;")[0]]]:
+        for bad in [[lines[0].split(" ;")[0],*lines[1:]], lines[:-1], lines + lines[:1], lines[:-1] + [lines[-1].split(" ;")[0]]]:
             with self.assertRaises(ValueError):
                 match(bad)
 
@@ -57,6 +57,23 @@ class EGraph(unittest.TestCase):
             value = {"icmp-sge-self":"1", "smin-from-select-slt":"80", "umax-from-select-uge":"80"}[name]
             for result in call("evalBatch",jobs):
                 self.assertEqual(result["rows"][0]["outputs"], [[value,value]])
+
+    def test_factor_select(self):
+        group = [p for p in patterns() if p[0].startswith("select-factor-")]
+        self.assertEqual(len(group), 32)
+        for name, lhs, rhs, drops in group:
+            for d in statements(lhs, rhs, drops, 8):
+                self.assertEqual(d["inputs"], [1,8,8,8])
+                rows = [[[c,"0","0"],["07","00","00"],[x,"00","00"],[y,"00","00"]]
+                        for c,x,y in [("1","03","poison"),("0","poison","03"),
+                                      ("poison","03","03"),("0","03","poison")]]
+                result, = call("evalBatch",[dict(dag=d,samples=rows)])
+                outputs = [r["outputs"][0] for r in result["rows"]]
+                self.assertTrue(all(x == y for x,y in outputs))
+                self.assertNotIn("poison",outputs[0]+outputs[1])
+                self.assertEqual(outputs[2:], [["poison","poison"]]*2)
+                if name in ("select-factor-sub","select-factor-sub-r"):
+                    self.assertEqual(outputs[0][0], "fc" if name.endswith("-r") else "04")
 
     def test_saturation_one_bit(self):
         for op in ("G_SADDSAT","G_UADDSAT","G_SSHLSAT","G_USHLSAT"):

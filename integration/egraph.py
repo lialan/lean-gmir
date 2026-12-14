@@ -15,7 +15,23 @@ def widths(name):
     return WIDTHS[1:] if name == "smulo-overflow-one" else WIDTHS
 
 
+def annotation(name, drops):
+    if name.startswith("select-factor-"):
+        return " ; poison-exact"
+    return " ; exact-defined: a" if drops else ""
+
+
 def patterns():
+    for op in ("add","sub","mul","and","or","xor","smin","smax","umin","umax","abds","abdu",
+               "uavgfloor","uavgceil","savgfloor","savgceil","umulh","smulh","uaddsat","saddsat",
+               "usubsat","ssubsat","rotl","rotr","clmul","clmulr","clmulh"):
+        f = "G_" + op.upper()
+        name = "select-factor-" + op
+        lhs = f"(G_SELECT ?c ({f} ?a ?x) ({f} ?a ?y))"
+        yield name, lhs, f"({f} ?a (G_SELECT ?c ?x ?y))", False
+        if op in ("sub","usubsat","ssubsat","rotl","rotr"):
+            lhs = f"(G_SELECT ?c ({f} ?x ?a) ({f} ?y ?a))"
+            yield name+"-r", lhs, f"({f} (G_SELECT ?c ?x ?y) ?a)", False
     for op in ("uaddo","saddo","usubo","ssubo","umulo","smulo"):
         f = "G_" + op.upper()
         yield op+"-overflow-zero", f"({f}:1 ?a 0)", "0", True
@@ -80,12 +96,18 @@ def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
     for name, lhs, rhs, drops in patterns():
-        expected = f"{name}: {lhs} => {rhs}" + (" ; exact-defined: a" if drops else "")
+        expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
 
 
 def statements(lhs, rhs, drops, w):
+    if lhs.startswith("(G_SELECT ?c "):
+        names, ws = "caxy", [1,w,w,w]
+    else:
+        names = [x for x in "abc" if "?" + x in lhs]
+        ws = [w] * len(names)
+
     def parse(text, width):
         tokens = iter(text.replace("(", "( ").replace(")", " )").split())
 
@@ -97,7 +119,8 @@ def statements(lhs, rhs, drops, w):
                 require(next(tokens) == ")", "arity")
                 return node
             if token.startswith("?"):
-                return ["in", "abc".index(token[1:]), w]
+                i = names.index(token[1:])
+                return ["in", i, ws[i]]
             if token in ("smin","smax"):
                 return literal(w, (1 << (w-1)) - (token == "smax"))
             return literal(width, int(token))
@@ -106,7 +129,6 @@ def statements(lhs, rhs, drops, w):
         require(next(tokens, None) is None, "trailing tokens")
         return result
 
-    ws = [w] * len({x for x in "abc" if "?" + x in lhs})
     head = lhs.split()[0]
     a, b = parse(lhs,w), parse(rhs,1 if head.startswith("(G_ICMP:") or head.endswith(":1") else w)
     if head.endswith((":0",":1")):

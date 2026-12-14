@@ -241,6 +241,18 @@ theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
 
 theorem addLeftComm {w : Nat} (a b c : BitVec w) : a + (b + c) = b + (a + c) := by ac_rfl
 
+theorem selectRight {w : Nat} (op : Op) (c : Value 1) (a x y : Value w) :
+    choose c (op.eval a x) (op.eval a y) = op.eval a (choose c x y) := by
+  cases c with
+  | poison => cases op <;> cases a <;> rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectLeft {w : Nat} (op : Op) (c : Value 1) (a x y : Value w) :
+    choose c (op.eval x a) (op.eval y a) = op.eval (choose c x y) a := by
+  cases c with
+  | poison => cases op <;> cases a <;> rfl
+  | val b => simp only [choose]; split <;> rfl
+
 theorem ofBoolOne (b : Bool) : BitVec.ofBool b = 1#1 ↔ b := by cases b <;> decide
 theorem refinesEq {w : Nat} {x y : Value w} (h : x = y) : Refines x y := by subst y; cases x <;> trivial
 
@@ -343,6 +355,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     repeat' first | subst o | rcases h with h | h
     all_goals simp only [GMIR.Expr.eval]
     all_goals try exact refinesRefl _
+    all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight])
     $casesStx:tactic*
     $overflowCases:tactic*
     all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
