@@ -1,0 +1,24 @@
+{
+  "profile": "research-scalar-integer-v1",
+  "deployableVariants": [],
+  "allowedAxioms": ["propext", "Quot.sound", "Classical.choice"],
+  "comparison": {
+    "status": "provisional",
+    "minimumPairs": 5,
+    "confidence": 0.95,
+    "pairedMethod": "paired bootstrap by workload family",
+    "maxThroughputLoss": 0.05,
+    "maxP95Increase": 0.10,
+    "maxPeakRSSIncrease": 0.10,
+    "maxAdditionalUnknowns": 0,
+    "maxLostCandidates": 0,
+    "maxLostProfitableRules": 0,
+    "maxAdditionalFallbacks": 0,
+    "maxPerFileInstructionIncrease": 0,
+    "maxPerFileByteIncrease": 0,
+    "campaignSeconds": 180,
+    "workers": 16,
+    "seeds": [17, 29],
+    "heldOutFamilies": []
+  }
+}
