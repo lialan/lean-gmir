@@ -1,0 +1,83 @@
+import GMIR.Overflow
+
+namespace GMIR
+
+variable {w v : Nat}
+
+inductive Count where
+  | leading | trailing | leadingNZ | trailingNZ | sign | population
+
+def Count.all : List Count := [.leading,.trailing,.leadingNZ,.trailingNZ,.sign,.population]
+
+def Count.name : Count → String
+  | .leading => "G_CTLZ"
+  | .trailing => "G_CTTZ"
+  | .leadingNZ => "G_CTLZ_ZERO_POISON"
+  | .trailingNZ => "G_CTTZ_ZERO_POISON"
+  | .sign => "G_CTLS"
+  | .population => "G_CTPOP"
+
+def Count.eval (op : Count) : Value w → Value v
+  | .poison => .poison
+  | .val x =>
+    match op with
+    | .leading => .val (x.clz.setWidth v)
+    | .trailing => .val (x.ctz.setWidth v)
+    | .leadingNZ => if x == 0 then .poison else .val (x.clz.setWidth v)
+    | .trailingNZ => if x == 0 then .poison else .val (x.ctz.setWidth v)
+    | .sign => .val (((if x.msb then ~~~x else x).clz - 1).setWidth v)
+    | .population => .val (x.cpop.setWidth v)
+
+theorem Count.dropZeroPoison (x : Value w) :
+    Refines (Count.leadingNZ.eval x : Value v) (Count.leading.eval x) ∧
+    Refines (Count.trailingNZ.eval x : Value v) (Count.trailing.eval x) := by
+  cases x with
+  | poison => exact ⟨trivial,trivial⟩
+  | val b => by_cases h : b = 0#w <;> simp [Count.eval,h,Refines]
+
+def reverseVal (bytes : Bool) : Value w → Value w
+  | .poison => .poison
+  | .val x =>
+    if bytes then
+      .val ((List.range (w / 8)).foldl (fun b i =>
+        (b <<< 8) ||| ((x >>> (8*i)) &&& 255)) (0 : BitVec w))
+    else .val x.reverse
+
+def funnel (left : Bool) : Value w → Value w → Value v → Value w
+  | .val x, .val y, .val z =>
+    let i := z.toNat % w
+    if left then .val ((x <<< i) ||| (y >>> (w-i)))
+    else .val ((x <<< (w-i)) ||| (y >>> i))
+  | _, _, _ => .poison
+
+inductive Carry where
+  | uadd | sadd | usub | ssub
+
+def Carry.all : List Carry := [.uadd,.sadd,.usub,.ssub]
+
+def Carry.name : Carry → String
+  | .uadd => "G_UADDE" | .sadd => "G_SADDE"
+  | .usub => "G_USUBE" | .ssub => "G_SSUBE"
+
+/-- Compute the exact sum or difference once. The carry input is unsigned
+    even for signed overflow, and subtraction consumes a borrow. -/
+def Carry.eval (op : Carry) : Value w → Value w → Value 1 → Value w × Value 1
+  | .val x, .val y, .val c =>
+    let read : BitVec w → Int := match op with
+      | .sadd | .ssub => BitVec.toInt
+      | _ => fun b => b.toNat
+    let rhs := read y + c.toNat
+    let exact := match op with
+      | .uadd | .sadd => read x + rhs
+      | .usub | .ssub => read x - rhs
+    let low := BitVec.ofInt w exact
+    (.val low, .val (BitVec.ofBool (read low != exact)))
+  | _, _, _ => (.poison,.poison)
+
+theorem Carry.poison (op : Carry) (x y : Value w) (c : Value 1) :
+    op.eval .poison y c = ((.poison : Value w),.poison) ∧
+    op.eval x .poison c = (.poison,.poison) ∧
+    op.eval x y .poison = (.poison,.poison) := by
+  cases x <;> cases y <;> exact ⟨rfl,rfl,rfl⟩
+
+end GMIR

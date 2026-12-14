@@ -1,6 +1,6 @@
 import GMIR.Conversion
 import GMIR.FPBits
-import GMIR.Overflow
+import GMIR.BitOps
 import Lean.Data.Json
 
 namespace GMIR
@@ -103,6 +103,11 @@ inductive Expr : Nat → Type where
   | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
   | part (a : Expr m) (slot : Nat) : Expr n
+  | count (op : Count) (a : Expr m) : Expr n
+  | reverse (bytes : Bool) (a : Expr n) : Expr n
+  | funnelShift (left : Bool) (a b : Expr n) (amount : Expr m) : Expr n
+  | carryLow (op : Carry) (a b : Expr n) (c : Expr 1) : Expr n
+  | carryOut (op : Carry) (a b : Expr n) (c : Expr 1) : Expr 1
   | wrapped (op : Overflow) (a b : Expr n) : Expr n
   | overflow (op : Overflow) (a b : Expr n) : Expr 1
 
@@ -150,6 +155,11 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     match a.eval e with
     | .poison => .poison
     | .val x => .val ((x >>> (i * w)).setWidth w)
+  | _, .count op a => op.eval (a.eval e)
+  | _, .reverse bytes a => reverseVal bytes (a.eval e)
+  | _, .funnelShift left a b c => funnel left (a.eval e) (b.eval e) (c.eval e)
+  | _, .carryLow op a b c => (op.eval (a.eval e) (b.eval e) (c.eval e)).1
+  | _, .carryOut op a b c => (op.eval (a.eval e) (b.eval e) (c.eval e)).2
   | _, .wrapped op a b => (op.eval (a.eval e) (b.eval e)).1
   | _, .overflow op a b => (op.eval (a.eval e) (b.eval e)).2
 
@@ -184,6 +194,12 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]
   | w, @Expr.part v _ a i => do
     node "G_UNMERGE_VALUES" (List.replicate (v / w) w) [← a.emit] i
+  | w, .count op a => do node op.name [w] [← a.emit]
+  | w, .reverse bytes a => do node (if bytes then "G_BSWAP" else "G_BITREVERSE") [w] [← a.emit]
+  | w, .funnelShift left a b c => do
+    node (if left then "G_FSHL" else "G_FSHR") [w] [← a.emit, ← b.emit, ← c.emit]
+  | w, .carryLow op a b c => do node op.name [w,1] [← a.emit, ← b.emit, ← c.emit]
+  | _, @Expr.carryOut v op a b c => do node op.name [v,1] [← a.emit, ← b.emit, ← c.emit] 1
   | w, .wrapped op a b => do node op.name [w,1] [← a.emit, ← b.emit]
   | _, @Expr.overflow v op a b => do node op.name [v,1] [← a.emit, ← b.emit] 1
 

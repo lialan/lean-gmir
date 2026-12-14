@@ -3,6 +3,8 @@ import Lean
 /- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
 open Lean GMIR
 deriving instance ToExpr for GMIR.Overflow
+deriving instance ToExpr for GMIR.Count
+deriving instance ToExpr for GMIR.Carry
 deriving instance ToExpr for GMIR.Op
 deriving instance ToExpr for GMIR.Pred
 deriving instance ToExpr for GMIR.Expr

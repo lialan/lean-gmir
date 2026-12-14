@@ -56,6 +56,12 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if op != "G_UNMERGE_VALUES" || ws.length > 8 || a.w != w * ws.length ||
        !ws.all (· == w) then throw "unmerge shape"
     return (List.range ws.length).map fun i => ⟨w,.part a.term i,cost⟩
+  | [w,1], [a,b,c] =>
+    let some f := Carry.all.find? (·.name == op) | throw "carry opcode"
+    let x ← a.atWidth w
+    let y ← b.atWidth w
+    let z ← c.atWidth 1
+    return [⟨w,.carryLow f x y z,cost⟩, ⟨1,.carryOut f x y z,cost⟩]
   | [w,1], [a,b] =>
     let some f := Overflow.all.find? (·.name == op) | throw "multi-result opcode"
     let x ← a.atWidth w
@@ -79,6 +85,12 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
   | [w], [a] =>
+    if let some f := Count.all.find? (·.name == op) then
+      if 2^w ≤ a.w then throw "count result too narrow"
+      return [⟨w,.count f a.term,cost⟩]
+    if op == "G_BSWAP" || op == "G_BITREVERSE" then
+      if op == "G_BSWAP" && w % 16 != 0 then throw "byte swap width"
+      return [⟨w,.reverse (op == "G_BSWAP") (← a.atWidth w),cost⟩]
     if op.startsWith "G_SEXT_INREG:" then
       let field := op.drop "G_SEXT_INREG:".length
       if field.toString.length > 3 then throw "in-register width"
@@ -105,6 +117,8 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
          (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
     return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
   | [w], [c,a,b] =>
+    if op == "G_FSHL" || op == "G_FSHR" then
+      return [⟨w,.funnelShift (op == "G_FSHL") (← c.atWidth w) (← a.atWidth w) b.term,cost⟩]
     if op != "G_SELECT" then throw "select"
     return [⟨w,.select (← c.atWidth 1) (← a.atWidth w) (← b.atWidth w),cost⟩]
   | _, _ => throw "arity"
