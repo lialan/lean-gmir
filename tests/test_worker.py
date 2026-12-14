@@ -56,6 +56,17 @@ class Protocol(unittest.TestCase):
         self.assertTrue(all("diagnostic" in r for r in call("verifyBatch", jobs)))
         self.assertEqual(call("verifyBatch", [xor(24)])[0]["status"], "unknown")
 
+    def test_sext_inreg(self):
+        a = ["in",0,8]
+        def job(k):
+            return dict(dag=dict(inputs=[8], guard=["true"],
+                                 nodes=[[f"G_SEXT_INREG:{k}",[8],[a]]],
+                                 outputs=[[["n",0,0],a]]),
+                        samples=[[[x,"00","00"]] for x in ("07","08","ff","poison")])
+        good, *bad = call("evalBatch", [job(k) for k in (4,0,8,9,"04","x")])
+        self.assertEqual([r["outputs"][0][0] for r in good["rows"]], ["07","f8","ff","poison"])
+        self.assertTrue(all("diagnostic" in r for r in bad))
+
     def test_shift_amount_and_abs(self):
         a, b = ["in",0,8], ["in",1,16]
         dag = dict(inputs=[8,16],guard=["true"],nodes=[["G_SHL",[8],[a,b]]],

@@ -26,9 +26,10 @@ def Op.eval : Op → Value w → Value w → Value w
   | .smin => strict fun x y => if x.slt y then x else y
 
 inductive Pred where
-  | eq | ne | sgt | ugt | ult
+  | eq | ne | sgt | ugt | ult | sge | sle | uge | ule
 
 def Pred.name : Pred → String
+  | .sge => "sge" | .sle => "sle" | .uge => "uge" | .ule => "ule"
   | .eq => "eq" | .ne => "ne" | .sgt => "sgt" | .ugt => "ugt" | .ult => "ult"
 
 inductive Expr : Nat → Type where
@@ -39,6 +40,7 @@ inductive Expr : Nat → Type where
   | lshr (a : Expr n) (b : Expr m) : Expr n
   | ashr (a : Expr n) (b : Expr m) : Expr n
   | toFP (signed : Bool) (a : Expr m) : Expr n
+  | sextInReg (k : Nat) (a : Expr n) : Expr n
   | resize (signed : Bool) (a : Expr m) : Expr n
   | cmp (pred : Pred) (a b : Expr n) : Expr 1
   | abs (x : Expr n) : Expr n
@@ -57,6 +59,7 @@ def resizeVal (signed : Bool) : Value v → Value w
 
 def compareVal (p : Pred) : Value w → Value w → Value 1
   | .val a, .val b => .val (BitVec.ofBool (match p with
+    | .sge => b.sle a | .sle => a.sle b | .uge => b.ule a | .ule => a.ule b
     | .eq => a == b | .ne => a != b | .sgt => b.slt a | .ugt => b.ult a | .ult => a.ult b))
   | _, _ => .poison
 
@@ -76,6 +79,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .lshr a b => shift (· >>> ·) (a.eval e) (b.eval e)
   | _, .ashr a b => shift BitVec.sshiftRight (a.eval e) (b.eval e)
   | _, .toFP s a => convert s (a.eval e)
+  | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
   | _, .resize s a => resizeVal s (a.eval e)
   | _, .cmp p a b => compareVal p (a.eval e) (b.eval e)
   | _, .abs x => absVal (x.eval e)
@@ -105,6 +109,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .lshr a b => do node "G_LSHR" [w] [← a.emit, ← b.emit]
   | w, .ashr a b => do node "G_ASHR" [w] [← a.emit, ← b.emit]
   | w, .toFP s a => do node (if s then "G_SITOFP" else "G_UITOFP") [w] [← a.emit]
+  | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]
   | w, @Expr.resize v _ s a => do
     node (if v > w then "G_TRUNC" else if s then "G_SEXT" else "G_ZEXT") [w] [← a.emit]
   | _, .cmp p a b => do node ("G_ICMP:" ++ p.name) [1] [← a.emit, ← b.emit]

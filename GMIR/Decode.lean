@@ -65,11 +65,17 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if op == "G_ASHR" then return [⟨w,.ashr (← a.atWidth w) b.term,cost⟩]
     if let some f := operations.find? (·.name == op) then
       return [⟨w,.bin f (← a.atWidth w) (← b.atWidth w),cost⟩]
-    let some p := [Pred.eq,.ne,.sgt,.ugt,.ult].find? ("G_ICMP:" ++ ·.name == op)
+    let some p := [Pred.eq,.ne,.sgt,.ugt,.ult,.sge,.sle,.uge,.ule].find? ("G_ICMP:" ++ ·.name == op)
       | throw "unsupported"
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
   | [w], [a] =>
+    if op.startsWith "G_SEXT_INREG:" then
+      let field := op.drop "G_SEXT_INREG:".length
+      if field.toString.length > 3 then throw "in-register width"
+      let some k := field.toString.toNat? | throw "in-register width"
+      if k == 0 || k ≥ w then throw "in-register width"
+      return [⟨w,.sextInReg k (← a.atWidth w),cost⟩]
     if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
     if op == "G_SITOFP" || op == "G_UITOFP" then
       if ![16,32,64].contains w || a.w > 64 then throw "unsupported"
