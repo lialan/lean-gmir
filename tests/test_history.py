@@ -41,3 +41,22 @@ class History(unittest.TestCase):
         with patch("history.call",side_effect=FileNotFoundError), self.assertRaises(FileNotFoundError):
             run(self.db,[self.job],self.registry,1)
         self.assertEqual(run(self.db,[self.job],self.registry,1)[1]["verified"],1)
+
+    def test_benchmark_cache_state(self):
+        from history_timing import measure
+        policy = dict(seeds=[17], minimumPairs=1, workers=16)
+        jobs = [{"case":n} for n in range(3)]
+        replies = [dict(status="refuted")]*3
+        empty = dict(logical=3, hits=0, verified=3, replayed=3)
+        hit = dict(empty, hits=3, verified=0)
+        def fake(path, *_):
+            return replies, empty if path.suffix == ".empty" else hit
+        with patch("history_timing.run",side_effect=fake):
+            samples = measure(self.db.parent,jobs,{},policy)["samples"]
+            self.assertEqual(sorted(p["workers"] for p in samples),[1,16])
+        with patch("history_timing.run",return_value=(replies,empty)):
+            with self.assertRaisesRegex(ValueError,"incorrect cache state"):
+                measure(self.db.parent,jobs,{},policy)
+        with patch("history_timing.run",side_effect=[(replies,empty),([],hit)]):
+            with self.assertRaisesRegex(ValueError,"changed replay"):
+                measure(self.db.parent,jobs,{},policy)

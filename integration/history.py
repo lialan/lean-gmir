@@ -59,12 +59,17 @@ def run(path, jobs, registry, workers):
                                          replayed=len(distinct), hits=len(distinct)-len(missing))
 
 
-def catalog():
-    registry = checked_registry()
+def workload():
     rows = [(r,ds) for r,ds in inventory() if r["role"] != "candidate"]
     jobs = [dict(dag=d,samples=[]) for _,ds in rows for d in ds]
     require(len(rows) == 1192, "partial schedules")
     jobs.extend(examples(list(obligations())))
+    return jobs
+
+
+def catalog():
+    registry = checked_registry()
+    jobs = workload()
     path = OUT/"history.sqlite3"
     parallel = load(ROOT/"integration/policy.json")["comparison"]["workers"]
     results, first = run(path,jobs,registry,parallel)
