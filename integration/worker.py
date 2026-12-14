@@ -69,11 +69,29 @@ def call(method, items):
 def identity():
     files = [*sorted((ROOT / "GMIR").glob("*.lean")), ROOT / "GMIR.lean", ROOT / "Main.lean",
              ROOT / "lean-toolchain", ROOT / "lakefile.toml", ROOT / "lake-manifest.json",
-             ROOT / "tests/Trust.lean", ROOT / "integration/worker.py", BIN]
+             ROOT / "tests/Trust.lean", ROOT / "tests/Registry.lean",
+             ROOT / "integration/worker.py", ROOT / "integration/catalog.py",
+             ROOT / "integration/replay.py", ROOT / "integration/policy.json", BIN]
     return dict(header=HEADER, lean=subprocess.check_output(["lean", "--version"], cwd=ROOT,
                                                             text=True).strip(),
                 files={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                        for p in files})
+
+
+def checked_registry():
+    # Replay every GMIR module in the kernel. Interpret the registry separately
+    # so a compiled worker cannot introduce its own positive statements.
+    subprocess.run(["lake", "env", "leanchecker", "GMIR"], cwd=ROOT, check=True, timeout=180)
+    report = subprocess.check_output(["lake", "env", "lean", "tests/Trust.lean"],
+                                     cwd=ROOT, timeout=90)
+    (ROOT / ".build/trust.log").write_bytes(report)
+    raw = subprocess.check_output(["lake", "env", "lean", "--run", "tests/Registry.lean"],
+                                  cwd=ROOT, timeout=90)
+    pairs = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+    registry = {canonical(c["dag"]): c["lemma"] for c in pairs}
+    require(len(registry) == len(pairs) and list(registry) ==
+            list(map(canonical, call("capabilities", [])["checked"])), "registry mismatch")
+    return registry
 
 
 def issue(items):

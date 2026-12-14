@@ -8,6 +8,7 @@ run_cmd do
   let proofs := [``maskZero, ``xorZero, ``xorObservations, ``xorCancel, ``orXor, ``absorb,
                  ``orDist, ``xorDist, ``maskedAnd, ``weakenedMask, ``subtractMask, ``andSub,
                  ``swapped, ``sumAndCarry, ``splitFreeze, ``cancelAdd, ``disjointAdd, ``singleProof,
+                 ``cubeSound, ``cubeFeasible, ``cubeImplies,
                  ``convertExtended, ``maxAbs, ``productTest, ``maskBridge, ``dropNSW, ``dropNUW, ``negShiftNSW, ``orShiftNUW]
   for name in proofs do
     let .thmInfo info ← getConstInfo name | throwError "expected theorem {name}"

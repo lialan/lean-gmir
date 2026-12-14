@@ -49,7 +49,32 @@ def evaluate (r : Rule) (row : Json) : Result Json := do
   return Json.mkObj [("guard",toJson (r.guard.holds e)), ("refines",toJson valid),
                      ("outputs",.arr vals)]
 
+def masks (w : Nat) (j : Json) : Result (Facts w) := do
+  let [.str z,.str o] := (← j.getArr?).toList | throw "masks"
+  return ⟨← hex w z,← hex w o⟩
+
+def query (method : String) (j : Json) : Result Json := do
+  let w ← width (← j.getObjVal? "width")
+  let lhs ← j.getObjVal? "lhs"
+  let f ← masks w lhs
+  let fields := [("width",toJson w),("lhs",lhs)]
+  let empty := f.zero &&& f.one != 0
+  let verdict := fun s => Json.mkObj [("status",Json.str s)]
+  let model := fun s (x : BitVec w) =>
+    Json.mkObj [("status",Json.str s),("value",Json.str x.toHex)]
+  if method == "feasible" then
+    if j != Json.mkObj fields then throw "unexpected field"
+    return if empty then verdict "infeasible" else model "feasible" f.one
+  let rhs ← j.getObjVal? "rhs"
+  if j != Json.mkObj (("rhs",rhs)::fields) then throw "unexpected field"
+  let g ← masks w rhs
+  if empty then return verdict "vacuous"
+  for x in [f.one,~~~f.zero] do
+    if !cube g x then return model "refuted" x
+  return verdict "proved"
+
 def resultOf (method : String) (j : Json) : Result Json := do
+  if method == "feasible" || method == "implies" then return ← query method j
   let dag ← j.getObjVal? "dag"
   let r ← decode dag
   let rows ← (← j.getObjVal? "samples").getArr?
@@ -82,9 +107,9 @@ def request (j : Json) : Result Json := do
   if items.size > 128 then throw "batch"
   if method == "capabilities" && items.isEmpty then
     return Json.mkObj [("profile",.str profile),("llvm",.str pin),("maxWidth",toJson 256),
-      ("maxNodes",toJson 64),("flags",toJson ([] : List String)),("effects",.str "pure"),
+      ("maxNodes",toJson 64), ("queries",toJson ["defined-mask-cube"]),("flags",toJson ([] : List String)),("effects",.str "pure"),
       ("checked",toJson (checkedRules.map fun c => c.rule.json))]
-  if !["verifyBatch","evalBatch","replay"].contains method then throw "unsupported"
+  if !["verifyBatch","evalBatch","replay","implies","feasible"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf method i with
     | .ok j => j
