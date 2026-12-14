@@ -27,6 +27,71 @@ def annotation(name, drops):
     return " ; exact-defined: " + drops
 
 
+def cast_patterns():
+    for outer, inner in (("trunc","trunc"),("zext","zext"),("sext","sext"),("sext","zext")):
+        lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
+        yield f"{outer}-of-{inner}", lhs, f"(G_{inner.upper()} ?a)", None
+    for ext in ("zext","sext"):
+        lhs = f"(G_TRUNC (G_{ext.upper()} ?a))"
+        for suffix, rhs in (("same","?a"),("narrow","(G_TRUNC ?a)"),("wide",f"(G_{ext.upper()} ?a)")):
+            yield f"trunc-of-{ext}-{suffix}", lhs, rhs, None
+    for cast in ("trunc","zext","sext"):
+        f = "G_" + cast.upper()
+        for op in ("and","or","xor"):
+            g = "G_" + op.upper()
+            lhs = f"({g} ({f} ?a) ({f} ?b))"
+            yield f"hoist-{cast}-{op}", lhs, f"({f} ({g} ?a ?b))", None
+            lhs = f"({g} ({f} ?a) #c)"
+            yield f"hoist-{cast}-{op}-const", lhs, f"({f} ({g} ?a $0))", None
+    yield "zext-of-trunc-to-and", "(G_ZEXT (G_TRUNC ?a))", "(G_AND ?a $0)", None
+
+
+def cast_instances(name, lhs, rhs):
+    def valid(op, src, dst):
+        return dst < src if op == "G_TRUNC" else dst > src
+
+    outer, inner = [token[1:] for token in lhs.split()[:2]]
+    for w in WIDTHS:
+        a = ["in",0,w]
+        for mid in WIDTHS:
+            if not valid(inner,w,mid):
+                continue
+            arg = (inner,mid,[a])
+            if name.startswith("hoist-"):
+                b = ["in",1,w]
+                constant = name.endswith("-const")
+                if constant and inner == "G_TRUNC":
+                    # The hook sign extends the matched narrow literal.
+                    c = ["in",1,mid]
+                    recipe = ("G_SEXT",w,[c])
+                else:
+                    # Every admissible extension literal is the extension
+                    # of its low bits. Quantify over all such bit patterns.
+                    c = (inner,mid,[b])
+                    recipe = ("G_TRUNC",w,[c]) if constant else b
+                src = (outer,mid,[arg,c])
+                dst = (inner,mid,[(outer,w,[a,recipe])])
+                yield [w,mid if constant and inner == "G_TRUNC" else w], mid, mid, src, dst
+                continue
+            for out in WIDTHS:
+                if not valid(outer,mid,out):
+                    continue
+                if name == "zext-of-trunc-to-and":
+                    if w != out:
+                        continue
+                    dst = ("G_AND",w,[a,literal(w,(1 << mid)-1)])
+                elif rhs == "?a":
+                    if w != out:
+                        continue
+                    dst = a
+                else:
+                    op = rhs.split()[0][1:]
+                    if not valid(op,w,out):
+                        continue
+                    dst = (op,out,[a])
+                yield [w], mid, out, (outer,out,[arg]), dst
+
+
 def patterns():
     yield "select-true", "(G_SELECT -1 ?a ?b)", "?a", None
     yield "select-false", "(G_SELECT 0 ?a ?b)", "?b", None
@@ -139,7 +204,7 @@ def patterns():
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in patterns():
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -231,6 +296,12 @@ def inventory():
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
+    for name, lhs, rhs, _ in cast_patterns():
+        for ws, mid, out, src, dst in cast_instances(name,lhs,rhs):
+            for direction, pair in (("forward",(src,dst)),("reverse",(dst,src))):
+                rows.append(dict(rule=name,width=out,inputWidth=ws[0],intermediateWidth=mid,
+                                 direction=direction,canonicalization=name in static))
+                jobs.append(Graph().dag(ws, ["true"], [pair]))
     return digest(dump), unsupported, rows, jobs
 
 

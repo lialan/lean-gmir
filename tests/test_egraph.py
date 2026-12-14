@@ -4,14 +4,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import annotation, validate, match, patterns, statements
+from egraph import annotation, cast_instances, cast_patterns, validate, match, patterns, statements
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in patterns()]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -20,6 +20,52 @@ class EGraph(unittest.TestCase):
         for bad in [lines[:-1], lines + lines[:1]]:
             with self.assertRaises(ValueError):
                 match(bad)
+
+    def test_cast_domains(self):
+        from itertools import combinations
+        from egraph import WIDTHS
+        pairs = set(combinations(WIDTHS,2))
+        triples = set(combinations(WIDTHS,3))
+        rules = list(cast_patterns())
+        self.assertEqual(len(rules),29)
+        for name, lhs, rhs, _ in rules:
+            rows = list(cast_instances(name,lhs,rhs))
+            widths = [(ws[0],mid,out) for ws,mid,out,_,_ in rows]
+            if name.endswith("-same") or name == "zext-of-trunc-to-and":
+                self.assertTrue(all(w == out for w,mid,out in widths))
+            elif name.startswith("hoist-"):
+                self.assertTrue(all(mid == out for w,mid,out in widths))
+            elif name.endswith("-wide"):
+                self.assertTrue(all(w < out < mid for w,mid,out in widths))
+            elif name.endswith("-narrow"):
+                self.assertTrue(all(out < w < mid for w,mid,out in widths))
+            domain = [tuple(sorted(set(ws))) for ws in widths]
+            two = name.startswith("hoist-") or name.endswith("-same") or name == "zext-of-trunc-to-and"
+            self.assertCountEqual(domain, pairs if two else triples)
+
+    def test_cast_values(self):
+        from catalog import Graph
+        cases = {"sext-of-zext": ([3],8,16,["7"],"0007"),
+                 "trunc-of-sext-wide": ([3],16,8,["4"],"fc"),
+                 "trunc-of-zext-narrow": ([8],16,3,["fc"],"4"),
+                 "hoist-sext-xor": ([3,3],8,8,["4","1"],"fd"),
+                 "hoist-trunc-or-const": ([8,3],3,3,["03","4"],"7"),
+                 "hoist-zext-or-const": ([3,3],8,8,["3","4"],"07"),
+                 "hoist-sext-or-const": ([3,3],8,8,["3","4"],"ff"),
+                 "zext-of-trunc-to-and": ([8],3,8,["ff"],"07")}
+        for name,lhs,rhs,_ in cast_patterns():
+            if name not in cases:
+                continue
+            ws, mid, out, args, want = cases.pop(name)
+            (src,dst), = [(a,b) for v,m,o,a,b in cast_instances(name,lhs,rhs)
+                          if (v,m,o) == (ws,mid,out)]
+            values = [[x,"0"*len(x),"0"*len(x)] for x in args]
+            poison = [["poison",*v[1:]] for v in values]
+            for pair in ((src,dst),(dst,src)):
+                job = dict(dag=Graph().dag(ws,["true"],[pair]),samples=[values,poison])
+                rows = call("evalBatch",[job])[0]["rows"]
+                self.assertEqual([r["outputs"] for r in rows],[[[want,want]],[["poison","poison"]]])
+        self.assertFalse(cases)
 
     def test_report_coverage(self):
         jobs = list(statements("(G_XOR ?a ?a)", "0", "a", 8))
