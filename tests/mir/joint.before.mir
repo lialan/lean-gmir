@@ -1,0 +1,135 @@
+--- |
+  define { i64, i64 } @commuted(i64 noundef %x) { ret { i64, i64 } poison }
+  define { i64, i64 } @literal14(i64 noundef %x) { ret { i64, i64 } poison }
+  define { i64, i64 } @flag(i64 noundef %x) { ret { i64, i64 } poison }
+  define { i64, i64 } @reversed(i64 noundef %x) { ret { i64, i64 } poison }
+  define { i64, i64 } @cross(i64 noundef %x) { ret { i64, i64 } poison }
+  define { i64, i64 } @swapped_users(i64 noundef %x) { ret { i64, i64 } poison }
+...
+---
+name: commuted
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 15
+    %4:_(i64) = G_AND %3, %2
+    %5:_(i64) = G_SUB %2, %4
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %4(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %5(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
+---
+name: literal14
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 14
+    %4:_(i64) = G_AND %2, %3
+    %5:_(i64) = G_SUB %2, %4
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %4(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %5(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
+---
+name: flag
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 15
+    %4:_(i64) = G_AND %2, %3
+    %5:_(i64) = nsw G_SUB %2, %4
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %4(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %5(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
+---
+name: reversed
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 15
+    %4:_(i64) = G_AND %2, %3
+    %5:_(i64) = G_SUB %4, %2
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %4(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %5(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
+---
+name: cross
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 15
+    %4:_(i64) = G_AND %2, %3
+  bb.1:
+    %5:_(i64) = G_SUB %2, %4
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %4(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %5(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
+---
+name: swapped_users
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)
+    %3:_(i64) = G_CONSTANT i64 15
+    %4:_(i64) = G_AND %2, %3
+    %5:_(i64) = G_SUB %2, %4
+    %6:_(i32), %7:_(i32) = G_UNMERGE_VALUES %5(i64)
+    %8:_(i32), %9:_(i32) = G_UNMERGE_VALUES %4(i64)
+    $vgpr0 = COPY %6(i32)
+    $vgpr1 = COPY %7(i32)
+    $vgpr2 = COPY %8(i32)
+    $vgpr3 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3
+...
