@@ -114,7 +114,7 @@ def selectXor (w : Nat) : Checked :=
       (bin .xor (select a c d) b), "selectXor", by
     apply singleProof
     intro e _ _
-    simp only [a,b,c,d,Expr.eval,Op.eval,choose]
+    simp only [a,b,c,d,Expr.eval,Op.eval]
     cases e.read 1 0 <;> simp only [choose]
     · split <;> cases e.read w 1 <;> cases e.read w 2 <;> cases e.read w 3 <;>
         simp [bxor,strict,Refines,BitVec.xor_comm]

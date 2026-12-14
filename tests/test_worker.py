@@ -68,6 +68,33 @@ class Protocol(unittest.TestCase):
         obs = call("evalBatch",[dict(dag=dag,samples=[[["80","00","00"]]])])
         self.assertEqual(obs[0]["rows"][0]["outputs"], [["80","80"]])
 
+    def test_float_conversions(self):
+        dags = [d for d in call("capabilities", [])["checked"]
+                if any(n[0] in ("G_SITOFP","G_UITOFP") for n in d["nodes"])]
+        self.assertEqual(len(dags), 12)
+        for d in dags:
+            v, = d["inputs"]
+            op, (w,), _ = d["nodes"][-1]
+            fmt = {16:">e",32:">f",64:">d"}[w]
+            values = list(range(256)) if v == 8 else [
+                0,1,2,(1 << v) - 1,1 << (v-1),(1 << (v-1)) - 1]
+            samples = [[[format(x, f"0{v//4}x"), "0"*(v//4), "0"*(v//4)]] for x in values]
+            rows = call("evalBatch", [dict(dag=d,samples=samples)])[0]["rows"]
+            for x, row in zip(values, rows, strict=True):
+                if op == "G_SITOFP" and x >= 1 << (v-1):
+                    x -= 1 << v
+                self.assertEqual(row["outputs"], [[struct.pack(fmt,x).hex()]*2])
+
+    def test_rounding(self):
+        a = ["in",0,32]
+        dag = dict(inputs=[32],guard=["true"],nodes=[["G_SITOFP",[16],[a]]],
+                   outputs=[[["n",0,0],["lit",16,"0000"]]])
+        xs = [2049,2051,65504,65519,65520,-65520]
+        samples = [[[format(x % (1<<32),"08x"), "00000000","00000000"]] for x in xs]
+        rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+        self.assertEqual([r["outputs"][0][0] for r in rows],
+                         ["6800","6802","7bff","7bff","7c00","fc00"])
+
     def test_tamper(self):
         jobs = [xor()]
         clean = issue(jobs)

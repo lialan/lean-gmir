@@ -7,5 +7,6 @@ import GMIR.Fixed
 import GMIR.Flagged
 import GMIR.Shifts
 import GMIR.Compare
+import GMIR.Float
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
-  GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons
+  GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions

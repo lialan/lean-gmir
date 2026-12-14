@@ -67,6 +67,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
   | [w], [a] =>
     if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
+    if op == "G_SITOFP" || op == "G_UITOFP" then
+      if ![16,32,64].contains w || a.w > 64 then throw "unsupported"
+      return [⟨w,.toFP (op == "G_SITOFP") a.term,cost⟩]
     if !(op == "G_TRUNC" && w < a.w ||
          (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
     return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
