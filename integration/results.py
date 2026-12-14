@@ -1,0 +1,99 @@
+"""Index evidence from a completed research run. This index never admits a rule."""
+import argparse
+from collections import Counter
+
+from applications import BASELINE, digest as file_digest
+from candidates import PROVER, check
+from catalog import PIN
+from codegen import CASES, check as check_codegen
+from coverage_report import OUT, inventory
+from worker import ROOT, canonical, digest, identity, load, require
+
+
+def candidates(report, checker, registry):
+    require(report["checker"] == checker and report["prover"] == digest(PROVER.read_text()),
+            "stale candidate proofs")
+    expected = [(r,ds[0]) for r,ds in inventory() if r["role"] == "candidate"]
+    pending, proofs = [], []
+    for (row, dag), proof in zip(expected,report["candidates"],strict=True):
+        require(all(canonical(row[k]) == canonical(proof[k]) for k in row) and
+                proof["statement"] == digest(dag), "wrong candidate mapping")
+        if proof["tier"] == "kernel":
+            pending.append(dag)
+            proofs.append(proof)
+        else:
+            require(proof["tier"] == "registry" and registry[canonical(dag)] == proof["lemma"], "proof tier")
+    check(pending,proofs)
+    require(len(expected) == 318 and len(pending) == 269, "incomplete candidate proofs")
+    return len(expected)
+
+
+def measurements(samples, pairs):
+    expected = Counter((case,i) for case in CASES for i in range(pairs))
+    require(Counter((s["case"],s["runs"]["off"]["pair"]) for s in samples) == expected,
+            "missing or duplicate measurement")
+    for s in samples:
+        case, runs = s["case"], s["runs"]
+        check_codegen(case,runs)
+        source = file_digest(ROOT / f"tests/codegen/{case}.ll")
+        for arm, result in runs.items():
+            require(result["arm"] == arm and result["pair"] == runs["off"]["pair"] and
+                    result["seconds"] > 0 and result["source"] == source, "measurement identity")
+
+
+def summary():
+    files = {}
+
+    def read(name):
+        path = OUT / (name + ".json")
+        files[name] = file_digest(path)
+        return load(path)
+
+    policy = load(ROOT / "integration/policy.json")
+    require(policy["deployableVariants"] == [], "no qualified production variants")
+    checker = identity()
+    catalog = read("inventory")
+    require(catalog["pin"] == PIN and catalog["scope"] == checker["header"]["profile"], "pin")
+    for name in ("certificates","inventory-certificates"):
+        manifests = read(name)
+        require(manifests and all(m["body"]["checker"] == checker and
+                digest(m["body"]) == m["sha256"] for m in manifests), "stale certificates")
+    registry = {canonical(c["dag"]):c["lemma"] for m in manifests
+                for c in m["body"]["certificates"] if c["status"] == "proved"}
+    count = candidates(read("candidate-proofs"),checker,registry)
+    pilot = read("pilot")
+    require(pilot["evidence"] == files["certificates"], "stale pilot")
+    instances = read("mir/instances")
+    code = read("codegen/measurements")
+    require(code["build"] == instances["build"] == files["pilot"] and
+            len(instances["instances"]) == 14, "stale observations")
+    measurements(code["samples"],policy["comparison"]["minimumPairs"])
+    graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
+    require(all(r["checker"] == checker for r in (graph,folds,intrinsics)) and
+            graph["prover"] == digest(PROVER.read_text()), "stale checker")
+    require(code["baseline"] == folds["compiler"] == intrinsics["llc"] == file_digest(BASELINE),
+            "baseline mismatch")
+    discovery = read("discovery")
+    require(len(discovery) == 12 and all(r["evidence"]["body"]["checker"] == checker
+            for r in discovery.values()), "stale discovery")
+    clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
+    return dict(scope="research only", deployableVariants=[], consumer=PIN,
+                checker=digest(checker), artifacts=files, registry=catalog["replayed"],
+                infeasible=catalog["infeasibleGuards"], candidateProofs=count,
+                instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
+                remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
+                uncheckedFoldSamples=sum(r["samples"]-r["checked"] for r in folds["counts"].values()))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check",action="store_true")
+    path = OUT / "results.json"
+    if parser.parse_args().check:
+        require(path.read_bytes() == canonical(summary()), "results changed")
+    else:
+        path.unlink(missing_ok=True)
+        data = summary()
+        path.write_bytes(canonical(data))
+        print("Research only.",len(data["remainingSolverImports"]),"consumer solver importers,",
+              len(data["unsupportedEgraphEntries"]),"unsupported e-graph entries.")
