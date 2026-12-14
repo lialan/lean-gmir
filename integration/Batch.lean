@@ -258,6 +258,15 @@ theorem satZero (s : Bool) (w : Nat) (h : 0 < w) : sat w s 0 = 0#w := by
   · simpa using satUnsigned (0#w) h
   · simpa using satSigned (0#w)
 
+private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
+  | _, .input _ | _, .lit _ => true
+  | _, .bin op a b =>
+    [.umin,.umax,.smin,.smax,.uaddsat,.saddsat,.usubsat,.ssubsat,
+     .ushlsat,.sshlsat,.abdu,.abds,.ucmp,.scmp].contains op && orderExpr a && orderExpr b
+  | _, .cmp _ a b => orderExpr a && orderExpr b
+  | _, .select c a b => orderExpr c && orderExpr a && orderExpr b
+  | _, _ => false
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -271,22 +280,13 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       casesStx := casesStx.push (← `(tactic| all_goals
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))
     else casesStx := casesStx.push (← `(tactic| all_goals cases GMIR.Env.read $env $(quote w) $(quote i)))
-  let proof ← `(by
-    intro $env _ hg o h
-    simp only [Guard.holds] at hg
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-    repeat' first | subst o | rcases h with h | h
-    all_goals simp only [GMIR.Expr.eval]
-    all_goals try exact refinesRefl _
-    $casesStx:tactic*
-    all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
-      compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
-    all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
-      BitVec.add_assoc,BitVec.add_comm,addLeftComm])
-    all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
+  -- Splitting all nested conditionals is expensive for unrelated mixed-width casts.
+  let mut orderCases := #[← `(tactic| skip)]
+  if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then
+    orderCases := orderCases.push (← `(tactic| all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
       satSigned, satUnsigned, satZero, show sat 1 true (-1) = 1#1 by decide,
-      show sat 1 false 1 = 1#1 by decide])
-    all_goals try (solve
+      show sat 1 false 1 = 1#1 by decide])))
+    orderCases := orderCases.push (← `(tactic| all_goals try (solve
       | apply refinesEq
         simp [Op.eval, strict, compareVal, choose, ofBoolOne,
           BitVec.ult_iff_toNat_lt, BitVec.ule_iff_toNat_le,
@@ -301,7 +301,20 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         all_goals try intro h
         all_goals try (solve | apply BitVec.eq_of_toInt_eq; simp; omega
                              | apply BitVec.eq_of_toNat_eq; simp; omega)
-        all_goals first | omega | apply BitVec.eq_of_toInt_eq; omega | apply BitVec.eq_of_toNat_eq; omega)
+        all_goals first | omega | apply BitVec.eq_of_toInt_eq; omega | apply BitVec.eq_of_toNat_eq; omega)))
+  let proof ← `(by
+    intro $env _ hg o h
+    simp only [Guard.holds] at hg
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    repeat' first | subst o | rcases h with h | h
+    all_goals simp only [GMIR.Expr.eval]
+    all_goals try exact refinesRefl _
+    $casesStx:tactic*
+    all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
+      compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
+    all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
+      BitVec.add_assoc,BitVec.add_comm,addLeftComm])
+    $orderCases:tactic*
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
