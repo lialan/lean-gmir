@@ -33,3 +33,38 @@ class EGraph(unittest.TestCase):
             result, = call("evalBatch",[dict(dag=dag,samples=[sample])])
             self.assertEqual(result["rows"][0]["outputs"], [["00","00"],["1","1"]])
             self.assertEqual([n[0] for n in dag["nodes"]].count("G_UADDO"), 1)
+
+
+class Materialization(unittest.TestCase):
+    def test_actual_mir(self):
+        from materialize import body, Graph
+        before = ["bb.0:", "liveins: $vgpr0", "%a:_(s32) = COPY $vgpr0",
+                  "%b:_(s32) = G_CONSTANT i32 16", "%c:_(s32) = G_ADD %a, %b",
+                  "$vgpr0 = COPY %c(s32)", "SI_RETURN implicit $vgpr0"]
+        _, src = body(before)
+        for i, corrupt in [(2,"COPY $vgpr1"), (3,"G_CONSTANT i64 16"), (4,"G_ADD %a, %c"),
+                           (4,"nsw G_ADD %a, %b"), (5,"$vgpr1 = COPY %c(s32)")]:
+            bad = before.copy()
+            bad[i] = bad[i].split(" = ")[0] + " = " + corrupt if i < 5 else corrupt
+            with self.assertRaises(ValueError):
+                body(bad)
+        bad = before.copy()
+        bad[3] = bad[3].replace("16","17")
+        _, dst = body(bad)
+        dag = Graph().dag([32],["true"],[(src,dst)])
+        jobs = [dict(dag=dag,samples=[[["00000000","00000000","00000000"]]])]
+        cert, = replay(jobs,issue(jobs))
+        self.assertEqual(cert["status"], "refuted")
+        self.assertEqual(cert["observed"]["outputs"], [["00000010","00000011"]])
+
+    def test_bad_export(self):
+        from materialize import exported
+        row = dict(version=3,bb=0,stage="pre-legalizer",triple="amdgpu11.00-amd-amdhsa",
+                   profitable=True,refinement=False,blocker="",roots=[dict(original=0,optimized=1)],
+                   inputs=[{"id":0,"in":0,"reg":"%0","type":"s32","def":"COPY"}],
+                   constants=[],original=[],optimized=[{"id":0,"in":0}])
+        for node in (dict(id=0,type="s32",value="0x0"),
+                     dict(id=1,type="s32",op="G_ADD",args=[1,0]),
+                     dict(id=1,type="s32",value="0x100000000")):
+            with self.assertRaises(ValueError):
+                list(exported(dict(row,optimized=row["optimized"]+[node]),["$vgpr0"]))

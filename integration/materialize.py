@@ -1,0 +1,135 @@
+"""Check the exported and materialized Add3 regions independently, offline."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from applications import BASELINE, OUT, TEST, digest
+from candidates import PROVER, check, prove
+from catalog import Graph, literal
+from instances import check_frame
+from worker import canonical, identity, require, unique
+
+SOURCE = TEST / "AMDGPU/egraph-combiner-add3.mir"
+TRIPLE = "amdgpu11.00"
+FILES = [OUT / ("add3-" + tag) for tag in ("before.mir", "after.mir", "export.jsonl")]
+REPORT = OUT / "add3.json"
+OPS = ("G_ADD", "G_AND", "G_OR")
+
+
+def body(lines):
+    require(lines[0] == "bb.0:" and lines[1].startswith("liveins: ") and
+            lines[-1] == "SI_RETURN implicit $vgpr0", "frame")
+    inputs = lines[1][9:].split(", ")
+    require(len(set(inputs)) == len(inputs) and all(re.fullmatch(r"\$[vs]gpr\d+", x)
+            for x in inputs), "live-ins")
+    values = {}
+    for i, line in enumerate(lines[2:-2]):
+        m = re.fullmatch(r"(%\w+):_\(s32\) = (.*)", line)
+        require(m and m[1] not in values, "SSA definition")
+        rhs = m[2]
+        if i < len(inputs):
+            require(rhs == "COPY " + inputs[i], "input order")
+            value = ["in", i, 32]
+        elif c := re.fullmatch(r"G_CONSTANT i32 (\d+)", rhs):
+            require(int(c[1]) < 2**31, "constant range")
+            value = literal(32, int(c[1]))
+        else:
+            op = re.fullmatch(r"(G_\w+) (%\w+), (%\w+)", rhs)
+            require(op and op[1] in OPS and op[2] in values and op[3] in values, "operand")
+            value = op[1], 32, [values[op[2]], values[op[3]]]
+        values[m[1]] = value
+    out = re.fullmatch(r"\$vgpr0 = COPY (%\w+)\(s32\)", lines[-2])
+    require(out and out[1] in values, "output")
+    return inputs, values[out[1]]
+
+
+def exported(row, inputs):
+    require(row["version"] == 3 and row["bb"] == 0 and row["stage"] == "pre-legalizer"
+            and row["triple"] == TRIPLE + "-amd-amdhsa" and row["profitable"] is True
+            and row["refinement"] is False and not row["blocker"], "unsupported region")
+    roots, = row["roots"]
+    bindings = {}
+    for i, item in enumerate(row["inputs"]):
+        require(item["in"] == i and item["type"] == "s32" and item["def"] == "COPY"
+                and item["id"] not in bindings, "input type")
+        bindings[item["id"]] = (i, item["reg"])
+    require(sorted(r for _,r in bindings.values()) == [f"%{i}" for i in range(len(inputs))],
+            "live-in mapping")
+    for side in ("original", "optimized"):
+        values = {}
+        entries = row[side] if side == "optimized" else row["inputs"] + row["constants"] + row[side]
+        for node in entries:
+            k = node["id"]
+            require(type(k) is int and k not in values, "duplicate node")
+            if "in" in node:
+                index, reg = bindings[k]
+                require(index == node["in"], "input binding")
+                value = ["in", int(reg[1:]), 32]
+            else:
+                require(node["type"] == "s32" and k not in bindings, "node type")
+                if "value" in node:
+                    require(re.fullmatch(r"0x[0-9A-Fa-f]{1,8}", node["value"]), "constant")
+                    value = literal(32, int(node["value"],16))
+                else:
+                    left, right = node["args"]
+                    require(node["op"] in OPS and left in values and right in values, "edge")
+                    value = node["op"], 32, [values[left], values[right]]
+            values[k] = value
+        yield values[roots[side]]
+
+
+def statements():
+    captures = []
+    for path in FILES[:2]:
+        text = path.read_text()
+        rows = re.findall(r"^name: +(\w+)\n.*?^body: +\|\n(.*?)^\.\.\.", text, re.M | re.S)
+        require(len(dict(rows)) == len(rows) == 7, "function inventory")
+        for name, _ in rows:
+            check_frame(text, name, TRIPLE)
+        captures.append(dict(rows))
+    before, after = captures
+    changed = sorted(k for k in before if before[k] != after[k])
+    regions = [json.loads(line, object_pairs_hook=unique) for line in FILES[2].read_bytes().splitlines()]
+    require(changed == ["add_constants","add_reassociate_banks"] == [r["fn"] for r in regions],
+            "unaccounted materialization")
+    for region in regions:
+        name = region["fn"]
+        (ins, src), (args, dst) = [body([s.strip() for s in d[name].splitlines() if s.strip()])
+                                   for d in captures]
+        original, selected = exported(region, ins)
+        require(args == ins and original == src, "wrong original")
+        pairs = [(src,selected),(selected,src),(src,dst),(dst,src),(selected,dst),(dst,selected)]
+        yield Graph().dag([32]*len(ins), ["true"], pairs)
+
+
+def validate(report):
+    require(report["checker"] == identity() and report["prover"] == digest(PROVER)
+            and report["compiler"] == digest(BASELINE) and
+            report["inputs"] == [digest(p) for p in [SOURCE,*FILES]], "stale materialization")
+    check(list(statements()), report["proofs"])
+
+
+def run():
+    REPORT.unlink(missing_ok=True)
+    FILES[2].unlink(missing_ok=True)
+    for i, passes in enumerate(("none","gisel-egraph-combiner")):
+        subprocess.run([BASELINE, "-mtriple=" + TRIPLE + "-amd-amdhsa", "-verify-machineinstrs",
+                        "-run-pass=" + passes, "-gisel-egraph-mode=rewrite",
+                        "-gisel-egraph-export=" + str(FILES[2]), SOURCE, "-o", FILES[i]],
+                       check=True, timeout=30)
+    subprocess.run([Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck", SOURCE,
+                    "--check-prefix=MIR", "--input-file=" + str(FILES[1])], check=True)
+    jobs = list(statements())
+    proofs = prove(jobs)
+    require(proofs == prove(jobs), "materialization replay")
+    report = dict(compiler=digest(BASELINE), checker=identity(), prover=digest(PROVER),
+                  inputs=[digest(p) for p in [SOURCE,*FILES]], proofs=proofs)
+    validate(report)
+    REPORT.write_bytes(canonical(report))
+    print(len(proofs), "offline Add3 materializations replayed")
+
+
+if __name__ == "__main__":
+    run()

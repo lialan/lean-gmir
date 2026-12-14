@@ -239,6 +239,8 @@ theorem constantBits (j : Nat) :
 theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
   cases a <;> trivial
 
+theorem addLeftComm {w : Nat} (a b c : BitVec w) : a + (b + c) = b + (a + c) := by ac_rfl
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -262,6 +264,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     $casesStx:tactic*
     all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
       compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
+    all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
+      BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,

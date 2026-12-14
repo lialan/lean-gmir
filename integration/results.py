@@ -7,6 +7,7 @@ from candidates import PROVER, check
 from catalog import PIN
 from codegen import CASES, RESULTS, check as check_codegen
 from coverage_report import OUT, inventory
+from materialize import validate as validate_materialization
 from opcheck import validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
 
@@ -72,6 +73,8 @@ def summary():
     require(code["build"] == instances["build"] == files["pilot"] and
             len(instances["instances"]) == 14, "stale observations")
     measurements(code["samples"],policy["comparison"]["minimumPairs"])
+    materialized = read("mir/add3")
+    validate_materialization(materialized)
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
     require(all(r["checker"] == checker for r in (graph,folds,intrinsics)) and
             graph["prover"] == digest(PROVER.read_text()), "stale checker")
@@ -86,6 +89,7 @@ def summary():
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count,
+                offlineMaterializations=len(materialized["proofs"]),
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,

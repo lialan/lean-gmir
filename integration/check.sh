@@ -28,6 +28,7 @@ python3 -S integration/pilot.py
 python3 -S integration/instances.py
 python3 -S integration/codegen.py
 python3 -S integration/egraph.py
+python3 -S integration/materialize.py
 python3 -S integration/opcheck.py
 python3 -S integration/intrinsics.py
 python3 -S integration/results.py
