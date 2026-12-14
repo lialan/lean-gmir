@@ -1,0 +1,34 @@
+---
+name: shared_literal
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0
+    %a:_(s32) = COPY $vgpr0
+    %x:_(s8) = G_TRUNC %a(s32)
+    %e:_(s16) = G_ANYEXT %x(s8)
+    %k:_(s16) = G_CONSTANT i16 4608
+    %r:_(s16) = G_XOR %e, %k
+    %out:_(s32) = G_ZEXT %r(s16)
+    $vgpr0 = COPY %out(s32)
+    %obs:_(s32) = G_ZEXT %e(s16)
+    $vgpr1 = COPY %obs(s32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1
+...
+---
+name: shared_bswap
+tracksRegLiveness: true
+body: |
+  bb.0:
+    liveins: $vgpr0
+    %a:_(s32) = COPY $vgpr0
+    %x:_(s8) = G_TRUNC %a(s32)
+    %e:_(s16) = G_ANYEXT %x(s8)
+    %s:_(s16) = G_BSWAP %e
+    %r:_(s8) = G_TRUNC %s(s16)
+    %out:_(s32) = G_ZEXT %r(s8)
+    $vgpr0 = COPY %out(s32)
+    %obs:_(s32) = G_ZEXT %e(s16)
+    $vgpr1 = COPY %obs(s32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1
+...

@@ -1,0 +1,95 @@
+diff --git a/tools/gisel-rule-synth/girs/history.py b/tools/gisel-rule-synth/girs/history.py
+index 62e117b..558ced6 100644
+--- a/tools/gisel-rule-synth/girs/history.py
++++ b/tools/gisel-rule-synth/girs/history.py
+@@ -16,7 +16,7 @@ class Proofs:
+         self.db.execute('PRAGMA journal_mode=WAL')
+         self.db.execute('CREATE TABLE IF NOT EXISTS proofs '
+                         '(key TEXT PRIMARY KEY, result TEXT NOT NULL)')
+-        self.namespace = namespace
++        self.namespace = ['exact-source-choices-v1', namespace]
+         self.hits = self.stored = 0
+ 
+     def key(self, formula, model):
+diff --git a/tools/gisel-rule-synth/girs/smt.py b/tools/gisel-rule-synth/girs/smt.py
+index e2a82a6..d812e72 100644
+--- a/tools/gisel-rule-synth/girs/smt.py
++++ b/tools/gisel-rule-synth/girs/smt.py
+@@ -34,6 +34,18 @@ class Result:
+             timeout_ms > DEFAULT_TIMEOUT_MS else None
+ 
+ 
++def has_quantifier(formula):
++    seen, todo = set(), [formula]
++    while todo:
++        t = todo.pop()
++        if z3.is_quantifier(t):
++            return True
++        if t.get_id() not in seen:
++            seen.add(t.get_id())
++            todo.extend(t.children())
++    return False
++
++
+ def abstract_products(formula):
+     """``formula`` with each product of two operands that are not constants
+     replaced by an application of an uninterpreted function (one function
+@@ -159,7 +171,8 @@ class Z3Backend:
+         # an equality of two products with equal operands, which the
+         # circuits of the products do not show in the time limit. Only
+         # 'unsat' is a result of this step.
+-        weak = None if theory else abstract_products(formula)
++        quantified = has_quantifier(formula)
++        weak = None if theory or quantified else abstract_products(formula)
+         if weak is not None:
+             s = z3.SolverFor('QF_UFBV', ctx=ctx)
+             s.set('timeout', max(1, self._time_left_ms()))
+@@ -169,7 +182,8 @@ class Z3Backend:
+                 self.seconds += dt
+                 return Result('unsat', smt2=_ABSTRACT_NOTE + s.to_smt2(),
+                               seconds=dt)
+-        s = z3.SolverFor('QF_BVFP' if theory else 'QF_BV', ctx=ctx)
++        s = z3.Solver(ctx=ctx) if quantified else \
++            z3.SolverFor('QF_BVFP' if theory else 'QF_BV', ctx=ctx)
+         s.set('timeout', max(1, self._time_left_ms()))
+         s.add(formula)
+         r = s.check()
+@@ -216,14 +230,7 @@ class Encoder:
+       are a NaN). A formula is satisfiable if some value of them shows a
+       difference.
+     * Source, unspecified bits: one variable per term (``choices``). The
+-      formula of a difference must hold for each value of it. The solver
+-      does not decide such a formula with a quantifier reliably, so
+-      ``for_all_choices`` writes it for a set of values instead: all zeros,
+-      all ones, the sign of the operand, and the inputs and the values of
+-      the replacement that have the width. If no input shows a difference
+-      for *each* of these values, then each input has a value among them
+-      for which the source gives the result of the replacement. More
+-      values prove more rules; the set never makes a proof wrong.
++      formula of a difference must hold for each value of it. Only a universal failure can refute the candidate.
+     * A NaN that an operation makes is one of the values of
+       fp.nan_member. Source, NaN: the positive quiet NaN with the payload
+       zero, a value that every operation can give. (At the root, each
+@@ -369,9 +376,8 @@ class Encoder:
+             self.mark_source(a, below)
+ 
+     def for_all_choices(self, bad, root=None):
+-        """A formula that is satisfiable only if ``bad`` holds for each
+-        value in a set of values of the unspecified bits of the source
+-        (see the class comment). ``root`` is the value of the replacement,
++        """Require failure for every source witness, including those
++        outside the finite pool. Pool instances help quantifier solving. ``root`` is the value of the replacement,
+         or the values of the replacements of a region.
+         """
+         if not self.choices:
+@@ -428,7 +434,9 @@ class Encoder:
+                        for v, cs in rest]
+                 out += expand(z3.substitute(f, (var, c)), sub)
+             return out
+-        return z3.And(expand(bad, items))
++        # A bounded witness miss alone cannot enter discovery or CEGIS.
++        return z3.And(z3.And(expand(bad, items)),
++                      z3.ForAll([v for v, _ in items], bad))
+ 
+     def enc(self, e):
+         """Returns (value, poison) z3 terms for expression ``e``; for an
