@@ -66,6 +66,12 @@ def call(method, items):
     return exchange([(method, items)])[0]
 
 
+def toolchain():
+    version = subprocess.check_output(["lean", "--version"], cwd=ROOT, text=True).strip()
+    require("commit 0b77e12952ad39077d80d8bd6b66d601f225c321," in version, "Lean revision")
+    return version
+
+
 def identity():
     files = [*sorted((ROOT / "GMIR").glob("*.lean")), ROOT / "GMIR.lean", ROOT / "Main.lean",
              ROOT / "lean-toolchain", ROOT / "lakefile.toml", ROOT / "lake-manifest.json",
@@ -73,13 +79,13 @@ def identity():
              ROOT / "integration/worker.py", ROOT / "integration/catalog.py",
              ROOT / "integration/discover.py", ROOT / "integration/coverage_report.py",
              ROOT / "integration/replay.py", ROOT / "integration/policy.json", BIN]
-    return dict(header=HEADER, lean=subprocess.check_output(["lean", "--version"], cwd=ROOT,
-                                                            text=True).strip(),
+    return dict(header=HEADER, lean=toolchain(),
                 files={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                        for p in files})
 
 
 def checked_registry():
+    toolchain()
     # Replay every GMIR module in the kernel. Interpret the registry separately
     # so a compiled worker cannot introduce its own positive statements.
     subprocess.run(["lake", "env", "leanchecker", "GMIR"], cwd=ROOT, check=True, timeout=180)

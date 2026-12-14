@@ -12,6 +12,7 @@ if find_spec("z3") or which("z3"):
     raise SystemExit("run with the optional solver off the module and executable paths")
 PY
 lake build
+lake env lean tests/TrustProbe.lean
 for suite in worker queries inventory discovery pilot; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done

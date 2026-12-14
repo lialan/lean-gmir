@@ -73,6 +73,10 @@ def query (method : String) (j : Json) : Result Json := do
     if !cube g x then return model "refuted" x
   return verdict "proved"
 
+-- Index once per worker. The key retains the entire canonical statement.
+def theoremIndex : Std.HashMap String String :=
+  Std.HashMap.ofList (checkedRules.map fun c => (c.rule.json.compress, c.lemmaName))
+
 def resultOf (method : String) (j : Json) : Result Json := do
   if method == "feasible" || method == "implies" then return ← query method j
   let dag ← j.getObjVal? "dag"
@@ -85,8 +89,8 @@ def resultOf (method : String) (j : Json) : Result Json := do
   let results ← rows.mapM (evaluate r)
   if method == "evalBatch" then return Json.mkObj [("rows",.arr results)]
   let mut answer := Json.mkObj [("status",.str "unknown")]
-  if let some c := checkedRules.find? (·.rule.json == dag) then
-    answer := Json.mkObj [("status",.str "proved"),("lemma",.str c.lemmaName),("dag",dag)]
+  if let some lemmaName := theoremIndex[dag.compress]? then
+    answer := Json.mkObj [("status",.str "proved"),("lemma",.str lemmaName),("dag",dag)]
   else
     for (row,i) in results.zipIdx do
       if (← row.getObjValAs? Bool "guard") && !(← row.getObjValAs? Bool "refines") then

@@ -125,6 +125,13 @@ class Protocol(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(jobs, manifest)
 
+    def test_revision(self):
+        from unittest.mock import patch
+        from worker import toolchain
+        with patch("worker.subprocess.check_output", return_value="Lean (version 4.37.0-rc1)"):
+            with self.assertRaisesRegex(ValueError, "Lean revision"):
+                toolchain()
+
     def test_frames(self):
         body = b'{"protocol":1,' + canonical(dict(HEADER, method="capabilities", items=[]))[1:]
         raw = subprocess.check_output([BIN], input=struct.pack(">I",len(body)) + body)
