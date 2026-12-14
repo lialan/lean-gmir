@@ -5,7 +5,7 @@ from collections import Counter
 from applications import BASELINE, digest as file_digest
 from candidates import PROVER, check
 from catalog import PIN
-from codegen import CASES, RESULTS, check as check_codegen
+from codegen import CASES, RESULTS, check as check_codegen, command, metrics
 from coverage_report import OUT, inventory
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
@@ -41,8 +41,11 @@ def measurements(samples, pairs):
         source = file_digest(ROOT / f"tests/codegen/{case}.ll")
         for arm, result in runs.items():
             prefix = RESULTS / f"{case}-{result['pair']}-{arm}"
-            require(result["assembly"] == file_digest(prefix.with_suffix(".s")) and
-                    result["log"] == file_digest(prefix.with_suffix(".log")), "changed compiler output")
+            asm = prefix.with_suffix(".s")
+            expected = metrics(asm, prefix.with_suffix(".log"))
+            expected["command"] = command(ROOT / f"tests/codegen/{case}.ll", arm, asm)
+            require(all(canonical(result[k]) == canonical(v) for k,v in expected.items()),
+                    "changed compiler output")
             require(result["arm"] == arm and result["pair"] == runs["off"]["pair"] and
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")
 

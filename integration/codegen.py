@@ -14,32 +14,41 @@ ARMS = ["off","historical","pilot"]
 RESULTS = ROOT / ".build/codegen"
 
 
-def measure(source, arm, pair):
+def command(source, arm, asm):
     enabled = ["-amdgpu-gisel-synth-combines", "-gisel-synth-joint-combines"]
     binary = BASELINE if arm == "historical" else LLC
-    prefix = RESULTS / f"{source.stem}-{pair}-{arm}"
-    asm = prefix.with_suffix(".s")
-    cmd = [str(binary), "-mcpu=gfx1100", "-global-isel", "-global-isel-abort=1",
+    return [str(binary), "-mcpu=gfx1100", "-global-isel", "-global-isel-abort=1",
            "-verify-machineinstrs", "-show-mc-encoding", "-debug-only=gisel-synth,gisel-synth-joint",
            *([] if arm == "off" else enabled), str(source), "-o", str(asm)]
-    start = time.perf_counter()
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-    seconds = time.perf_counter() - start
-    prefix.with_suffix(".log").write_text(p.stderr)
-    p.check_returncode()
-    require("fallback" not in p.stderr.lower(), "unexpected fallback")
-    fired = re.findall(r"(?:gisel-synth: guard passed: |gisel-synth-joint: applied: )(\w+)", p.stderr)
+
+
+def metrics(asm, log):
+    stderr = log.read_text()
+    require("fallback" not in stderr.lower(), "unexpected fallback")
+    fired = re.findall(r"(?:gisel-synth: guard passed: |gisel-synth-joint: applied: )(\w+)", stderr)
     text = asm.read_text()
     encodings = re.findall(r"; encoding: \[([^\]]+)\]", text)
     code = bytes(int(b,16) for e in encodings for b in e.split(","))
-    metrics = {}
+    stats = {}
     for key in ("codeLenInByte","TotalNumSgprs","NumVgprs","ScratchSize"):
         value, = re.findall(r"; " + key + r"[: =]+(\d+)", text)
-        metrics[key] = int(value)
-    require(len(code) == metrics["codeLenInByte"] > 0, "incomplete machine code")
+        stats[key] = int(value)
+    require(len(code) == stats["codeLenInByte"] > 0, "incomplete machine code")
+    return dict(assembly=digest(asm), log=digest(log), fired=fired,
+                instructions=len(encodings), code=code.hex(), **stats)
+
+
+def measure(source, arm, pair):
+    prefix = RESULTS / f"{source.stem}-{pair}-{arm}"
+    asm, log = prefix.with_suffix(".s"), prefix.with_suffix(".log")
+    cmd = command(source, arm, asm)
+    start = time.perf_counter()
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    seconds = time.perf_counter() - start
+    log.write_text(p.stderr)
+    p.check_returncode()
     return dict(command=cmd, seconds=seconds, pair=pair, arm=arm, source=digest(source),
-                assembly=digest(asm), log=digest(prefix.with_suffix(".log")), fired=fired,
-                instructions=len(encodings), code=code.hex(), **metrics)
+                **metrics(asm, log))
 
 
 def check(case, group):

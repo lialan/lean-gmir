@@ -15,9 +15,11 @@ class Measurements(unittest.TestCase):
         for case in CASES:
             for pair in range(2):
                 runs = {a:dict(arm=a,pair=pair,source="hash",seconds=0.01,
-                             assembly="hash",log="hash") for a in ARMS}
+                             command=[],instructions=2,code="abcd",assembly="hash",log="hash") for a in ARMS}
                 groups.append(dict(case=case,runs=runs))
-        with patch("results.check_codegen"), patch("results.file_digest",return_value="hash"):
+        data = dict(instructions=2,code="abcd",assembly="hash",log="hash")
+        with (patch("results.check_codegen"), patch("results.file_digest",return_value="hash"),
+              patch("results.metrics",return_value=data), patch("results.command",return_value=[])):
             measurements(groups,2)
             for bad in [groups[:-1],groups[1:]+groups[1:2]]:
                 with self.assertRaisesRegex(ValueError,"missing or duplicate"):
@@ -27,7 +29,7 @@ class Measurements(unittest.TestCase):
                 bad[0]["runs"]["pilot"][k] = v
                 with self.assertRaisesRegex(ValueError,"identity"):
                     measurements(bad,2)
-            for k in ("assembly","log"):
+            for k in ("assembly","log","instructions","code","command"):
                 bad = deepcopy(groups)
                 bad[1]["runs"]["off"][k] = "wrong"
                 with self.assertRaisesRegex(ValueError,"compiler output"):
