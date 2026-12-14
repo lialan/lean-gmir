@@ -1,6 +1,6 @@
 import GMIR.Decode
 import Lean
-/- Isolated candidate prover. Never import native proofs into the strict registry. -/
+/- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
 open Lean GMIR
 deriving instance ToExpr for GMIR.Op
 deriving instance ToExpr for GMIR.Pred
@@ -38,6 +38,203 @@ theorem selfShift {w : Nat} (x : BitVec w) :
       simp [BitVec.getLsbD_shiftLeft, Nat.not_le.mpr hn]
   · rfl
 
+theorem bitMask (n w : Nat) (h : n = 2^(n+1).log2-1) (i : Nat) :
+    (BitVec.ofNat w n).getLsbD i = (decide (i < w) && decide (i < (n+1).log2)) := by
+  generalize (n+1).log2 = k at *
+  subst n
+  simp [BitVec.getLsbD_ofNat, Nat.testBit_two_pow_sub_one]
+
+theorem allSub {w : Nat} (n : Nat) (x : BitVec w) (h : n = 2^w-1) :
+    BitVec.ofNat w n - x = ~~~x := by
+  subst n
+  rw [← BitVec.allOnes_sub_eq_not]
+  congr 1
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  simp [BitVec.getLsbD_ofNat,Nat.testBit_two_pow_sub_one,hj]
+
+theorem castSub {w k : Nat} (x y : BitVec w) (h : k ≤ w) :
+    BitVec.setWidth k (x-y) = x.setWidth k - y.setWidth k := by
+  rw [BitVec.sub_eq_add_neg,BitVec.setWidth_add _ _ h,BitVec.sub_eq_add_neg]
+  rw [BitVec.setWidth_neg_of_le h]
+
+theorem ofBoolCongr (x y : Bool) (h : x = true ↔ y = true) :
+    BitVec.ofBool x = BitVec.ofBool y := congrArg _ (Bool.eq_iff_iff.mpr h)
+
+theorem extOne (x : BitVec 32) :
+    BitVec.signExtend 32 (BitVec.setWidth 1 x) = -(x &&& 1#32) := by
+  rw [BitVec.setWidth_one, BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  cases x.getLsbD 0 <;> decide
+
+theorem boolExt {w : Nat} (b : Bool) :
+    BitVec.signExtend w (BitVec.ofBool b) =
+      if b then BitVec.allOnes w else 0 := by
+  cases b <;> apply BitVec.eq_of_getLsbD_eq <;> intro j hj <;>
+    simp [BitVec.getLsbD_signExtend,hj] <;> grind
+
+theorem boolZext {w : Nat} (b : Bool) :
+    BitVec.setWidth w (BitVec.ofBool b) = if b then 1 else 0 := by
+  cases b <;> simp [BitVec.ofBool,BitVec.setWidth_ofNat_one_eq_ofNat_one_of_lt]
+
+theorem ultExt {w v : Nat} (x y : BitVec w) (h : w ≤ v) :
+    (x.setWidth v).ult (y.setWidth v) = x.ult y := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [BitVec.ult_iff_toNat_lt,BitVec.toNat_setWidth_of_le h]
+
+theorem lowAnd {w : Nat} (x : BitVec w) : (x &&& 1#w) = BitVec.setWidth w (x.setWidth 1) := by
+  rw [BitVec.setWidth_one,BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+
+theorem signedBit {w : Nat} (x : BitVec w) (n : Nat) (h : n = 2^(w-1)) (hw : 0 < w) :
+    (x &&& BitVec.ofNat w n == 0#w) = (0#w).sle x := by
+  subst n
+  apply Bool.eq_iff_iff.mpr
+  simp only [beq_iff_eq,BitVec.sle_iff_toInt_le,BitVec.toInt_zero]
+  rw [BitVec.toInt_eq_msb_cond x]
+  have bit : (x &&& BitVec.ofNat w (2^(w-1)) = 0#w) ↔ x.msb = false := by
+    rw [BitVec.msb_eq_getLsbD_last]
+    constructor
+    · intro e
+      have a := congrArg (fun b : BitVec w => b.getLsbD (w-1)) e
+      simp only [BitVec.getLsbD_and,BitVec.getLsbD_ofNat,Nat.testBit_two_pow] at a
+      simpa [show w-1 < w by omega] using a
+    · intro e
+      apply BitVec.eq_of_getLsbD_eq
+      intro j hj
+      simp only [BitVec.getLsbD_and,BitVec.getLsbD_ofNat,Nat.testBit_two_pow]
+      grind
+  rw [bit]
+  have hlt := x.isLt
+  cases x.msb <;> simp
+  exact_mod_cast hlt
+
+theorem flipTop (x : BitVec 32) : 2147483648#32 + x = 2147483648#32 ^^^ x := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have noCarry : BitVec.carry i (BitVec.intMin 32) x false = false := by
+    induction i with
+    | zero => rw [BitVec.carry_zero]
+    | succ i ih =>
+      rw [BitVec.carry_succ, ih (by omega), BitVec.getLsbD_intMin]
+      simp [show i+1 ≠ 32 by omega]
+  rw [BitVec.getLsbD_add hi, BitVec.getLsbD_xor]
+  change BitVec.carry i 2147483648#32 x false = false at noCarry
+  simp [noCarry]
+
+theorem flipTopRight (x : BitVec 32) : x + 2147483648#32 = x ^^^ 2147483648#32 := by
+  rw [BitVec.add_comm,flipTop,BitVec.xor_comm]
+
+theorem signFill {w : Nat} (x : BitVec w) (n : Nat) (h : n+1 = w) :
+    x.sshiftRight n = if x.msb then BitVec.allOnes w else 0 := by
+  subst w
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  rw [BitVec.getLsbD_sshiftRight]
+  cases hm : x.msb <;> simp [hj,← Nat.not_lt] <;>
+    simp [BitVec.msb_eq_getLsbD_last] at hm <;> grind
+
+theorem signShift {w : Nat} (x : BitVec w) (n : Nat) (h : n+1 = w) :
+    x >>> n = if x.msb then 1 else 0 := by
+  subst w
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  by_cases hz : j = 0
+  · subst j
+    cases hm : x.msb <;> simp [BitVec.msb_eq_getLsbD_last] at hm <;> simp [hm]
+  · rw [BitVec.getLsbD_ushiftRight, BitVec.getLsbD_of_ge _ _ (by omega)]
+    split <;> simp [hz]
+
+theorem notCompare {w : Nat} (x y : BitVec w) :
+    1#1 ^^^ 1#1 &&& BitVec.ofBool (x.slt y) =
+      BitVec.ofBool ((1#1).ule (BitVec.ofBool (y.sle x))) := by
+  rw [BitVec.sle_eq_not_slt]
+  cases x.slt y <;> decide
+
+theorem zeroCompare (b : Bool) :
+    1#1 = BitVec.ofBool ((0#1).ule (BitVec.ofBool b)) := by
+  cases b <;> decide
+
+theorem smallSign (x : BitVec 32) :
+    BitVec.signExtend 8 (x.setWidth 1) = BitVec.setWidth 8 (-(x &&& 1#32)) := by
+  rw [BitVec.setWidth_one,BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  cases x.getLsbD 0 <;> decide
+
+theorem narrowCmp (x : BitVec 32) :
+    (BitVec.setWidth 32 (x.setWidth 8) != 255#32) = (x &&& 255#32).slt 255#32 := by
+  have e : x &&& 255#32 = BitVec.setWidth 32 (x.setWidth 8) := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    rw [BitVec.getLsbD_and, bitMask 255 32 (by decide)]
+    simp [BitVec.getLsbD_setWidth,hj,show (255+1).log2 = 8 by decide,Bool.and_comm]
+  rw [e]
+  apply Bool.eq_iff_iff.mpr
+  simp only [bne_iff_ne,Ne,← BitVec.toNat_inj,BitVec.slt_iff_toInt_lt,
+    BitVec.toInt_eq_msb_cond,BitVec.msb_eq_decide,BitVec.toNat_setWidth_of_le (by decide : 8 ≤ 32)]
+  simp
+  omega
+
+theorem maskedDouble (x y : BitVec 32) :
+    (x &&& 2147483647#32) * (y &&& 2#32) = x * (y &&& 2#32) := by
+  have e : y &&& 2#32 = if y.getLsbD 1 then 2#32 else 0 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    have hb : (2#32).getLsbD j = decide (1 = j) := by
+      rw [show 2#32 = BitVec.ofNat 32 (2^1) by decide,BitVec.getLsbD_ofNat,Nat.testBit_two_pow]
+      simp [hj]
+    split <;> simp only [BitVec.getLsbD_and,hb] <;> grind
+  rw [e]
+  split
+  · rw [show 2#32 = BitVec.twoPow 32 1 by decide]
+    rw [BitVec.mul_twoPow_eq_shiftLeft,BitVec.mul_twoPow_eq_shiftLeft]
+    apply BitVec.eq_of_getLsbD_eq
+    intro j hj
+    simp only [BitVec.getLsbD_shiftLeft,BitVec.getLsbD_and, bitMask 2147483647 32 (by decide),
+      show (2147483647+1).log2 = 31 by decide]
+    grind
+  · simp
+
+theorem sameSign {w : Nat} (x : BitVec w) (h : (-x).slt 0#w = x.slt 0#w) : -x = x := by
+  by_cases hm : x = BitVec.intMin w
+  · rw [hm,BitVec.neg_intMin]
+  simp only [BitVec.slt_eq_decide, BitVec.toInt_neg_of_ne_intMin hm,BitVec.toInt_zero,decide_eq_decide] at h
+  apply BitVec.eq_of_toInt_eq
+  rw [BitVec.toInt_neg_of_ne_intMin hm]
+  omega
+
+theorem loNot {w : Nat} (x : BitVec w) :
+    1#w ^^^ BitVec.setWidth w (x.setWidth 1) = 1#w - (x &&& 1#w) := by
+  rw [lowAnd,BitVec.setWidth_one]
+  cases w <;> cases x.getLsbD 0 <;> simp [BitVec.ofBool]
+
+theorem loOr {w : Nat} (x y : BitVec w) :
+    1#w ^^^ (BitVec.setWidth w (x.setWidth 1) ||| BitVec.setWidth w (y.setWidth 1)) =
+      1#w - (1#w &&& (x ||| y)) := by
+  rw [← BitVec.setWidth_or,← BitVec.setWidth_or,loNot,BitVec.and_comm]
+
+theorem loAbsorb (x : BitVec 32) :
+    1#32 ^^^ x &&& 1#32 ||| 4026515457#32 - (x &&& 1#32) = 4026515457#32 - (x &&& 1#32) := by
+  rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
+  cases x.getLsbD 0 <;> decide
+
+theorem timesFive {w : Nat} (x : BitVec w) (n : Nat) (h : n+1 = w) :
+    5#w * (x >>> n) = 5#w &&& x.sshiftRight n := by
+  rw [signShift x n h,signFill x n h]
+  split <;> simp
+
+theorem constantBits (j : Nat) :
+    (65280#32).getLsbD j = (decide (8 ≤ j) && decide (j < 16)) ∧
+    (15360#32).getLsbD j = (decide (10 ≤ j) && decide (j < 14)) ∧
+    (18#32).getLsbD j = (decide (j = 4) || decide (j = 1)) ∧
+    (16#32).getLsbD j = decide (j = 4) ∧
+    (2#32).getLsbD j = decide (j = 1) ∧
+    (2147483648#32).getLsbD j = decide (j = 31) := by
+  by_cases h : j < 32
+  · let i : Fin 32 := ⟨j,h⟩
+    rw [show j = i.val from rfl]
+    generalize i = k
+    revert k
+    decide
+  · simp [BitVec.getLsbD_of_ge _ _ (Nat.le_of_not_lt h)] <;> omega
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -69,20 +266,69 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try simp [Refines]
     all_goals try omega
     all_goals repeat' (split <;> simp_all [Refines, strict, choose, shift, resizeVal])
-    all_goals try bv_normalize
-    all_goals bv_decide)
+    all_goals try simp (disch := decide) only [castSub,BitVec.setWidth_add,allSub,extOne,
+        BitVec.sub_neg,← BitVec.sub_eq_add_neg,ultExt,signedBit] at *
+    all_goals try (solve
+      | apply ofBoolCongr
+        simp only [boolExt,boolZext,beq_iff_eq,bne_iff_ne]
+        repeat' split
+        all_goals simp [BitVec.ult_iff_toNat_lt, BitVec.ule_iff_toNat_le, bne_iff_ne] at *
+        all_goals omega)
+    all_goals try (solve
+      | simp only [Bool.eq_false_iff, BitVec.ult_iff_toNat_lt, BitVec.ule_iff_toNat_le,
+          BitVec.slt_iff_toInt_lt,BitVec.sle_iff_toInt_le,BitVec.toNat_setWidth] at *
+        repeat' split
+        all_goals omega)
+    all_goals try (solve
+      | apply BitVec.eq_of_toNat_eq
+        simp only [BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_mul, BitVec.toNat_shiftLeft,
+          BitVec.toNat_ushiftRight, BitVec.toNat_sshiftRight,BitVec.toNat_signExtend,
+          BitVec.msb_eq_decide,BitVec.toNat_setWidth, Nat.shiftRight_eq_div_pow,Nat.shiftLeft_eq]
+        repeat' split
+        all_goals omega)
+    all_goals try (solve
+      | apply BitVec.eq_of_getLsbD_eq
+        intro j hj
+        simp (disch := decide) only [bitMask,BitVec.getLsbD_not,BitVec.getLsbD_and,BitVec.getLsbD_or,BitVec.getLsbD_xor,
+          BitVec.getLsbD_sshiftRight,BitVec.getLsbD_ushiftRight,BitVec.getLsbD_setWidth,
+          BitVec.getLsbD_signExtend,BitVec.getLsbD_shiftLeft]
+        grind (branches := 6))
+    all_goals try simp (disch := decide) only [notCompare,← zeroCompare, loOr,loNot,loAbsorb,
+      maskedDouble,timesFive,smallSign,narrowCmp]
+    all_goals try (solve
+      | intro h
+        first
+        | apply sameSign
+          grind
+        | symm
+          apply sameSign
+          grind
+        | rw [BitVec.neg_slt_zero (by decide)] at h
+          grind)
+    all_goals try simp (disch := decide) only [flipTop,flipTopRight,signFill,signShift]
+    all_goals try simp only [BitVec.xor_comm,beq_comm]
+    all_goals try (solve | simp_all [BitVec.sub_eq_add_neg] <;> grind)
+    all_goals try (solve | repeat' split
+                           all_goals simp_all [BitVec.sub_eq_add_neg] <;> grind)
+    all_goals try (solve
+      | try rw [BitVec.add_eq_or_of_and_eq_zero]
+        all_goals apply BitVec.eq_of_getLsbD_eq
+        all_goals intro j hj
+        all_goals simp only [constantBits,BitVec.getLsbD_and,BitVec.getLsbD_or,
+          BitVec.getLsbD_xor,BitVec.getLsbD_setWidth,BitVec.getLsbD_shiftLeft,BitVec.getLsbD_ushiftRight]
+        all_goals grind)
+    all_goals bv_normalize)
   let term ← Term.elabTermEnsuringType proof goal
   Term.synthesizeSyntheticMVarsNoPostponing
   let value ← instantiateMVars term
   addDecl (.thmDecl {name, type := goal, value, levelParams := []})
   let axs ← collectAxioms name
   let extra := axs.filter fun a => ![``propext, ``Classical.choice, ``Quot.sound].contains a
-  for a in extra do
-    unless a.toString.contains "._native.bv_decide.ax_" do
-      throwError "unexpected axiom {a} in {name}"
+  unless extra.isEmpty do
+    throwError "unexpected axioms {extra} in {name}"
   IO.println (Json.mkObj [("dag",r.json), ("index",toJson id),
     ("axioms",toJson (axs.map Name.toString)),
-    ("tier",.str (if extra.isEmpty then "kernel" else "native"))]).compress
+    ("tier",.str "kernel")]).compress
 
 set_option maxErrors 1000
 set_option maxHeartbeats 5000000

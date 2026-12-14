@@ -16,10 +16,9 @@ def check(jobs, replies):
     for i, (dag, reply) in enumerate(zip(jobs, replies, strict=True)):
         require(type(reply["index"]) is int and reply["index"] == i and
                 canonical(reply["dag"]) == canonical(dag), "wrong candidate statement")
-        extra = set(reply["axioms"]) - allowed
-        require(all(a.startswith("_private.integration.Batch.0._native.bv_decide.ax_")
-                    and a.rsplit("_", 1)[-1].isdigit() for a in extra), "unexpected axiom")
-        require(reply["tier"] == ("native" if extra else "kernel"), "wrong trust tier")
+        require(type(reply["axioms"]) is list and set(reply["axioms"]) <= allowed,
+                "unexpected axiom")
+        require(reply["tier"] == "kernel", "wrong trust tier")
 
 
 def prove(jobs):
