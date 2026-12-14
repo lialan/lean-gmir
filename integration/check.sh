@@ -3,9 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
-rm -f .build/results.json
+rm -f .build/results.json .build/ledger.json
 unset PYTHONPATH PYTHONHOME
 export PYTHONDONTWRITEBYTECODE=1
+export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
 python3 -S - <<'PY'
 from importlib.util import find_spec
 from shutil import which
@@ -33,3 +34,4 @@ python3 -S integration/materialize.py
 python3 -S integration/opcheck.py
 python3 -S integration/intrinsics.py
 python3 -S integration/results.py
+python3 -S integration/ledger.py
