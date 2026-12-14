@@ -10,7 +10,23 @@ from worker import call, canonical, digest, identity, require
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 
 
+def widths(name):
+    # The signed literal +1 must be representable (SignedLiterals).
+    return WIDTHS[1:] if name == "smulo-overflow-one" else WIDTHS
+
+
 def patterns():
+    for op in ("uaddo","saddo","usubo","ssubo","umulo","smulo"):
+        f = "G_" + op.upper()
+        yield op+"-overflow-zero", f"({f}:1 ?a 0)", "0", True
+        if "sub" in op:
+            yield op+"-overflow-self", f"({f}:1 ?a ?a)", "0", True
+            continue
+        if "mul" in op:
+            yield op+"-overflow-one", f"({f}:1 ?a 1)", "0", True
+        for slot in (0,1):
+            yield f"{op}-comm-{slot}", f"({f}:{slot} ?a ?b)", f"({f}:{slot} ?b ?a)", False
+    yield "usubo-overflow-to-icmp", "(G_USUBO:1 ?a ?b)", "(G_ICMP:ult ?a ?b)", False
     for op in ("shl","lshr","ashr"):
         yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", False
     for p, q in zip(("eq","ne","ugt","uge","ult","ule","sgt","sge","slt","sle"),
@@ -91,22 +107,24 @@ def statements(lhs, rhs, drops, w):
         return result
 
     ws = [w] * len({x for x in "abc" if "?" + x in lhs})
-    a, b = parse(lhs,w), parse(rhs,1 if lhs.startswith("(G_ICMP:") else w)
-    if lhs.split()[0].endswith(":0"):
-        # Keep the overflow observation with the same inputs on both sides.
-        op = a[0].split(":")[0]
-        args = a[2]
+    head = lhs.split()[0]
+    a, b = parse(lhs,w), parse(rhs,1 if head.startswith("(G_ICMP:") or head.endswith(":1") else w)
+    if head.endswith((":0",":1")):
+        # Rewriting either projection must leave the other observation intact.
+        op, slot = a[0].split(":")
+        slot = int(slot)
         for reverse in (False,True):
             g = Graph()
-            if reverse:
-                dst = g.visit(b)
-            i = len(g.nodes)
-            g.nodes.append([op,[w,1],args])
-            src, flag = ["n",i,0], ["n",i,1]
-            if not reverse:
-                dst = g.visit(b)
-            pair = (dst,src) if reverse else (src,dst)
-            yield g.dag(ws,["true"],[pair,(flag,flag)])
+            def visit(tree):
+                if isinstance(tree,list) or tree[0] != a[0]:
+                    return g.visit(tree)
+                g.nodes.append([op,[w,1],tree[2]])
+                return ["n",len(g.nodes)-1,slot]
+            src, dst = (visit(t) for t in ((b,a) if reverse else (a,b)))
+            original = dst if reverse else src
+            other = ["n",original[1],1-slot]
+            guard = ["defined",w,0] if reverse and drops else ["true"]
+            yield g.dag(ws,guard,[(src,dst),(other,other)])
         return
     yield Graph().dag(ws, ["true"], [(a,b)])
     yield Graph().dag(ws, ["defined",w,0] if drops else ["true"], [(b,a)])
@@ -128,7 +146,7 @@ def inventory():
     jobs = []
     rows = []
     for name, lhs, rhs, drops in patterns():
-        for w in WIDTHS:
+        for w in widths(name):
             for direction, d in zip(("forward","reverse"), statements(lhs,rhs,drops,w), strict=True):
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
@@ -164,7 +182,7 @@ def report():
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump,
                                     checker=identity(), prover=digest(PROVER.read_text()),
                                     unsupported=unsupported, checks=rows)))
-    covered = len(rows) // (2 * len(WIDTHS))
+    covered = len({r["rule"] for r in rows})
     print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions")
 
 

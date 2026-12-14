@@ -59,6 +59,28 @@ class EGraph(unittest.TestCase):
                 result, = call("evalBatch",[dict(dag=dag,samples=[[["1","0","0"]]])])
                 self.assertEqual(result["rows"][0]["outputs"], [["1","1"]])
 
+    def test_overflow_flag_and_retained_word(self):
+        lhs = "(G_USUBO:1 ?a ?b)"
+        jobs = [dict(dag=d,samples=[[["00","00","00"],["01","00","00"]]])
+                for d in statements(lhs,"(G_ICMP:ult ?a ?b)",False,8)]
+        for result in call("evalBatch",jobs):
+            self.assertEqual(result["rows"][0]["outputs"], [["1","1"],["ff","ff"]])
+        for slot in (0,1):
+            op = f"G_UADDO:{slot}"
+            for d in statements(f"({op} ?a ?b)",f"({op} ?b ?a)",False,8):
+                job = dict(dag=d,samples=[[["ff","00","00"],["01","00","00"]]])
+                row, = call("evalBatch",[job])[0]["rows"]
+                self.assertEqual(row["outputs"], [["00","00"],["1","1"]][::1-2*slot])
+
+    def test_signed_one_domain(self):
+        from egraph import widths
+        self.assertEqual(widths("smulo-overflow-one"), (2,3,8,16,32,64))
+        self.assertIn(1,widths("umulo-overflow-one"))
+        # The bit pattern for one at i1 means -1. Its square overflows.
+        dag, _ = statements("(G_SMULO:1 ?a 1)", "0", True, 1)
+        job = dict(dag=dag,samples=[[["1","0","0"]]])
+        self.assertEqual(issue([job])["body"]["certificates"][0]["status"], "refuted")
+
     def test_keep_overflow_slot(self):
         for dag in statements("(G_UADDO:0 ?a ?b)", "(G_ADD ?a ?b)", False, 8):
             sample = [["ff","00","00"],["01","00","00"]]

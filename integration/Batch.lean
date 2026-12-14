@@ -258,6 +258,28 @@ theorem satZero (s : Bool) (w : Nat) (h : 0 < w) : sat w s 0 = 0#w := by
   · simpa using satUnsigned (0#w) h
   · simpa using satSigned (0#w)
 
+theorem overflowZero {w : Nat} (x : BitVec w) :
+    x.uaddOverflow 0#w = false ∧ x.saddOverflow 0#w = false ∧
+    x.usubOverflow 0#w = false ∧ x.ssubOverflow 0#w = false ∧
+    x.umulOverflow 0#w = false ∧ x.smulOverflow 0#w = false ∧
+    x.usubOverflow x = false ∧ x.ssubOverflow x = false := by
+  have hu := x.isLt
+  have hs := BitVec.toInt_lt (x := x)
+  have hl := x.le_toInt
+  have hz := BitVec.toInt_lt (x := 0#w)
+  have hn := BitVec.le_toInt (0#w)
+  simp [BitVec.uaddOverflow,BitVec.saddOverflow,BitVec.usubOverflow,BitVec.ssubOverflow,
+        BitVec.umulOverflow,BitVec.smulOverflow] at *
+  omega
+
+theorem unsignedMulOne {w : Nat} (x : BitVec w) (h : 0 < w) :
+    x.umulOverflow 1#w = false := by
+  simp [BitVec.umulOverflow,BitVec.toNat_one h,x.isLt]
+
+theorem signedMulOne {w : Nat} (x : BitVec w) (h : 1 < w) :
+    x.smulOverflow 1#w = false := by
+  simp [BitVec.smulOverflow,BitVec.toInt_one h,BitVec.toInt_lt,BitVec.le_toInt]
+
 private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .input _ | _, .lit _ => true
   | _, .bin op a b =>
@@ -310,6 +332,12 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals simp only [GMIR.Expr.eval]
     all_goals try exact refinesRefl _
     $casesStx:tactic*
+    all_goals try (solve
+      | simp (disch := decide) [Refines, Overflow.eval, uaddo, GMIR.add, strict, compareVal, BitVec.add_comm, BitVec.mul_comm,
+          overflowZero, unsignedMulOne, signedMulOne]
+        all_goals simp [BitVec.usubOverflow, BitVec.ult, BitVec.uaddOverflow, BitVec.saddOverflow,
+          BitVec.umulOverflow, BitVec.smulOverflow, Int.add_comm, Nat.add_comm,
+          Int.mul_comm, Nat.mul_comm])
     all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
       compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
