@@ -60,7 +60,7 @@ def resultOf (method : String) (j : Json) : Result Json := do
   let results ← rows.mapM (evaluate r)
   if method == "evalBatch" then return Json.mkObj [("rows",.arr results)]
   let mut answer := Json.mkObj [("status",.str "unknown")]
-  if let some c := catalog.find? (·.rule.json == dag) then
+  if let some c := checkedRules.find? (·.rule.json == dag) then
     answer := Json.mkObj [("status",.str "proved"),("lemma",.str c.lemmaName),("dag",dag)]
   else
     for (row,i) in results.zipIdx do
@@ -83,7 +83,7 @@ def request (j : Json) : Result Json := do
   if method == "capabilities" && items.isEmpty then
     return Json.mkObj [("profile",.str profile),("llvm",.str pin),("maxWidth",toJson 256),
       ("maxNodes",toJson 64),("flags",toJson ([] : List String)),("effects",.str "pure"),
-      ("checked",toJson (catalog.map fun c => c.rule.json))]
+      ("checked",toJson (checkedRules.map fun c => c.rule.json))]
   if !["verifyBatch","evalBatch","replay"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf method i with

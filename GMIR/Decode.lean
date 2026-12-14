@@ -44,7 +44,7 @@ def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
   | _ => throw "reference"
 
 def operations : List Op :=
-  [.and,.or,.xor,.add,.sub,.mul,.shl,.lshr,.ashr,.smax,.smin]
+  [.and,.or,.xor,.add,.sub,.mul,.smax,.smin]
 
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
@@ -56,6 +56,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let y ← b.atWidth w
     return [⟨w,.sum x y,cost⟩, ⟨1,.carry x y,cost⟩]
   | [w], [a,b] =>
+    if op == "G_SHL" then return [⟨w,.shl (← a.atWidth w) b.term,cost⟩]
+    if op == "G_LSHR" then return [⟨w,.lshr (← a.atWidth w) b.term,cost⟩]
+    if op == "G_ASHR" then return [⟨w,.ashr (← a.atWidth w) b.term,cost⟩]
     if let some f := operations.find? (·.name == op) then
       return [⟨w,.bin f (← a.atWidth w) (← b.atWidth w),cost⟩]
     let some p := [Pred.eq,.ne,.sgt,.ugt,.ult].find? ("G_ICMP:" ++ ·.name == op)
@@ -74,12 +77,26 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
 def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
   | [.str "true"] => return .always
+  | [.str "both",w] =>
+    let n ← width w
+    if ws != #[n,n] then throw "both"
+    return .both n
+  | [.str "subset",w] =>
+    let n ← width w
+    if ws != #[n,n,n] then throw "subset"
+    return .subset n
+  | [.str "low",w,k] =>
+    let n ← width w
+    let m ← width k
+    if ws != #[m,n] || m ≥ n then throw "low"
+    return .low n m
   | [.str op, w, i] =>
     let n ← width w
     let k ← i.getNat?
     if ws[k]? != some n then throw "guard operand"
     match op with
     | "defined" => return .defined n k
+    | "ones" => return .ones n k
     | "zero" => return .zero n k
     | _ => throw "guard"
   | [.str "required",w,i,.str mask] =>

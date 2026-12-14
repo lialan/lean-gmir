@@ -48,6 +48,12 @@ def predicate(atoms, ws):
     match atoms:
         case []:
             return ["true"]
+        case [["all", ["O", i]]]:
+            return ["ones", ws[i], i]
+        case [["hiones", ["Z", 1], 0], ["lowones", ["O", 1], 0]]:
+            return ["low", ws[1], ws[0]]
+        case [["all2", ["O",0], ["Z",2]], ["all2", ["Z",1], ["O",2]]]:
+            return ["subset", ws[0]]
         case [["all", ["Z", i]]]:
             return ["zero", ws[i], i]
         case [["all2", ["Z", i], [kind, j]]] if kind in ("Z", "O"):
@@ -91,9 +97,14 @@ def joint(r, m):
                 defined.append(len(ws))
             refs["in",i] = ["in",len(ws),w]
             ws.append(w)
-    if guards["distinct"] or len(defined) > 1:
-        return None
-    guard = ["defined", ws[defined[0]], defined[0]] if defined else ["true"]
+    # Independent inputs universally quantify over equal values too.
+    require(sorted(guards["distinct"] + guards["defined"] + guards["constant"])
+            == list(range(len(src["inputs"]))), "joint guards")
+    if len(defined) == 2:
+        require(defined == [0,1] and ws[0] == ws[1], "joint defined")
+        guard = ["both", ws[0]]
+    else:
+        guard = ["defined", ws[defined[0]], defined[0]] if defined else ["true"]
 
     def ref(a):
         if a[0] == "lit":

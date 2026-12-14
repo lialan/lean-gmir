@@ -15,7 +15,7 @@ run_cmd do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax} in {name}"
     logInfo m!"{name} {axioms} {info.type}"
-  for name in [``logic, ``joint, ``carryRule, ``catalog] do
+  for name in [``logic, ``joint, ``carryRule, ``checkedRules] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
