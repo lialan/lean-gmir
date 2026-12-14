@@ -18,6 +18,7 @@ for suite in worker queries inventory discovery pilot; do
 done
 python3 -S integration/replay.py
 python3 -S integration/coverage_report.py
+python3 -S integration/candidates.py
 if [[ ${1:-} == --core ]]; then exit 0; fi
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
 python3 -S integration/pilot.py

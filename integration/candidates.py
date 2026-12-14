@@ -1,0 +1,63 @@
+"""Reconstruct and prove the non-registry candidate statements in two fresh processes."""
+from collections import Counter
+import json
+import os
+import subprocess
+import tempfile
+
+from coverage_report import OUT, inventory
+from worker import ROOT, canonical, checked_registry, digest, identity, load, require, unique
+
+PROVER = ROOT / "integration/Batch.lean"
+
+
+def check(jobs, replies):
+    allowed = set(load(ROOT / "integration/policy.json")["allowedAxioms"])
+    for i, (dag, reply) in enumerate(zip(jobs, replies, strict=True)):
+        require(type(reply["index"]) is int and reply["index"] == i and
+                canonical(reply["dag"]) == canonical(dag), "wrong candidate statement")
+        extra = set(reply["axioms"]) - allowed
+        require(all(a.startswith("_private.integration.Batch.0._native.bv_decide.ax_")
+                    and a.rsplit("_", 1)[-1].isdigit() for a in extra), "unexpected axiom")
+        require(reply["tier"] == ("native" if extra else "kernel"), "wrong trust tier")
+
+
+def prove(jobs):
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        path = os.path.join(tmp, "jobs.json")
+        with open(path, "wb") as f:
+            f.write(canonical(jobs))
+        raw = subprocess.check_output(["lake", "env", "lean", PROVER], cwd=ROOT, timeout=180,
+                                      env=dict(os.environ, GMIR_JOBS=path))
+    replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+    check(jobs, replies)
+    return replies
+
+
+def report():
+    OUT.mkdir(exist_ok=True)
+    registry = checked_registry()
+    pairs = [(item, dag) for item, (dag,) in
+             ((r, ds) for r, ds in inventory() if r["role"] == "candidate")]
+    require(len(pairs) == 318 and all(d for _, d in pairs), "candidate inventory")
+    pending = [d for _, d in pairs if canonical(d) not in registry]
+    proofs = prove(pending)
+    require(proofs == prove(pending), "different proof replay")
+    results = iter(proofs)
+    for item, dag in pairs:
+        lemma = registry.get(canonical(dag))
+        item["statement"] = digest(dag)
+        if lemma:
+            item.update(tier="registry", lemma=lemma)
+        else:
+            item.update(next(results))
+    rows = [r for r, _ in pairs]
+    counts = Counter(r["tier"] for r in rows)
+    data = dict(checker=identity(), prover=digest(PROVER.read_text()), counts=counts,
+                scope="pure-stable-scalar-v1", candidates=rows)
+    (OUT / "candidate-proofs.json").write_bytes(canonical(data))
+    print("candidate proofs", dict(counts))
+
+
+if __name__ == "__main__":
+    report()

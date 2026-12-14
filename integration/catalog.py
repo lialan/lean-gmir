@@ -168,10 +168,12 @@ def joint(r, m):
 
     for kind, nodes in [("n",src["instrs"]), ("t",dst["new_instruction_dag"])]:
         for i, n in enumerate(nodes):
-            # The pinned proof drops flags on dying nodes. The two instances
-            # are also checked with overflow by GMIR.Flagged.
+            # The catalog statement drops poison flags on dying nodes only.
+            # This cannot authorize changes to a retained instruction.
             if n.get("flags") and (kind != "n" or i in dst["reused_source_instructions"]
-                    or (n["op"],n["flags"]) not in [("G_SUB",["nsw"]),("G_SHL",["nuw"])]):
+                    or (n["op"],n["flags"]) not in [("G_SUB",["nsw"]),("G_SHL",["nuw"]),
+                    ("G_SUB",["nsw","nuw"]),("G_ADD",["nsw","nuw"]),
+                    ("G_SHL",["nsw","nuw"]),("G_LSHR",["exact"])]):
                 return None
             w, = n["ws"]
             op = n["op"] + (":" + str(n["attr"]) if n.get("attr") else "")

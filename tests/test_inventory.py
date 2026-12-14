@@ -97,3 +97,19 @@ class Inventory(unittest.TestCase):
         for g in d["guard"][1:]:
             weaker = dict(job,dag=dict(d,guard=g))
             self.assertEqual(call("verifyBatch",[weaker])[0]["status"], "refuted")
+
+    def test_candidate_proofs(self):
+        import subprocess
+        from candidates import prove, check
+        from coverage_report import inventory
+        d = next(d for r,ds in inventory() for d in ds if r["id"]=="joint_1076034d2d")
+        proof, = prove([d])
+        self.assertEqual(proof["tier"], "native")
+        for changed in (dict(proof, tier="kernel"), dict(proof, axioms=["sorryAx"]),
+                        dict(proof, index=1), dict(proof, dag={})):
+            with self.assertRaises(ValueError):
+                check([d], [changed])
+        corrupted = deepcopy(d)
+        corrupted["nodes"][2][2][0][2] = "00000000"
+        with self.assertRaises(subprocess.CalledProcessError):
+            prove([corrupted])
