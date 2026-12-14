@@ -28,6 +28,25 @@ class Choices(unittest.TestCase):
             self.assertEqual([h for h in range(256) if (h << 8 | x) >> 8 == x], [x])
             self.assertFalse(any((h << 8 | x) ^ 0x1201 == x for h in range(256)))
 
+    def test_residual(self):
+        import z3
+
+        x, h = z3.BitVecs("x h", 8)
+        pool = z3.And(x == 17, x != 0)
+        solver = z3.Solver()
+        solver.add(pool)
+        self.assertEqual(solver.check(), z3.sat)
+        model = solver.model()
+        miss = z3.And(pool, z3.ForAll([h], h != x))
+        real = z3.And(pool, z3.ForAll([h], h + h != x))
+        self.assertFalse(smt.confirms_counterexample(miss, model, 1000))
+        self.assertFalse(smt.confirms_counterexample(real, model, 0))
+        self.assertTrue(smt.confirms_counterexample(real, model, 1000))
+        self.assertEqual(smt.Z3Backend().check(miss).status, "unsat")
+        result = smt.Z3Backend().check(real, [x])
+        self.assertEqual((result.status, result.model), ("sat", [17]))
+        self.assertIn("forall", result.smt2)
+
     def test_nan_payload_roundtrip(self):
         src = ("G_FPTRUNC", 32, ("G_FPEXT", 64, X))
         sched = synth.schedules(src, X, (32,), LIMIT)
