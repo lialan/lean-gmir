@@ -1,0 +1,475 @@
+diff --git a/tools/gisel-rule-synth/gi-rule-synth.py b/tools/gisel-rule-synth/gi-rule-synth.py
+index 2fc5406..bf7ffc4 100644
+--- a/tools/gisel-rule-synth/gi-rule-synth.py
++++ b/tools/gisel-rule-synth/gi-rule-synth.py
+@@ -1856,50 +1856,28 @@ def cmd_joint_recheck(args):
+     """Checks stored joint rules again: their consistency (check_rule),
+     each saved SMT-LIB2 proof with z3, and a new proof of each width map
+     from the source and the candidate. UNKNOWN is a failure."""
+-    import z3
+-    from girs import joint, smt
+-    with open(args.rules) as f:
+-        rules = json.load(f)['rules']
+-    base = os.path.dirname(os.path.abspath(args.rules))
+-    backend = smt.Z3Backend()
+-    lim = joint.Limits()
+-    out, bad = [], 0
+-    for r in rules:
+-        rec = {'id': r['id'], 'check': joint.check_rule(r), 'replayed': [],
+-               'reproved': []}
+-        for pr in r['proofs']:
+-            if 'smt2_file' in pr:
+-                s_ = z3.Solver()
+-                with open(os.path.join(base, pr['smt2_file'])) as f:
+-                    s_.from_string(f.read())
+-                rec['replayed'].append(str(s_.check()))
+-        cand = joint.candidate_from_json(r)
+-        for m in r['plan']['guards']['width_maps']:
+-            st, proofs, refuted = joint.prove(cand, lim, backend,
+-                                              [dict(map(tuple, m))])
+-            rec['reproved'].append(st)
+-        ok = not rec['check'] and all(x == 'unsat' for x in rec['replayed']) \
+-            and all(x == 'valid' for x in rec['reproved'])
+-        rec['ok'] = ok
+-        bad += not ok
+-        out.append(rec)
+-    print(json.dumps(out, indent=1))
+-    return 1 if bad else 0
++    from girs import mine_joint
++    db = mine_joint.validate(mine_joint.load(args.rules), os.path.dirname(args.rules))
++    print(json.dumps([{'id': r['id'], 'ok': True, 'check': [],
++                       'replayed': ['unsat'] * len(r['proofs']),
++                       'reproved': ['valid'] * len(r['proofs'])}
++                      for r in db['rules']], indent=1))
++    return 0
+ 
+ 
+ def cmd_joint_emit(args):
+     """Writes the TableGen records and the C++ of joint rules."""
+-    from girs import joint_emit
+-    with open(args.rules) as f:
+-        rules = json.load(f)['rules']
++    from girs import joint, joint_emit, mine_joint
++    db = mine_joint.load(args.rules)
++    rules = db['rules']
++    if db['schema'] != joint.SCHEMA or len({r['id'] for r in rules}) != len(rules):
++        raise ValueError('invalid joint catalog')
+     if args.ids:
+         want = args.ids.split(',')
+-        by = {r['id']: r for r in rules}
+-        missing = [i for i in want if i not in by]
+-        if missing:
+-            raise SystemExit('no rule %s' % ', '.join(missing))
+-        rules = [by[i] for i in want]
+-    td, inc, info = joint_emit.emit(rules)
++        rules = [r for r in rules if r['id'] in want]
++        if [r['id'] for r in rules] != want:
++            raise ValueError('joint selection mismatch')
++    td, inc, info = joint_emit.emit(rules, base=os.path.dirname(os.path.abspath(args.rules)))
+     root = os.path.dirname(os.path.dirname(HERE))
+     td_path = args.td or os.path.join(root, 'td', 'GISynthJointCombines.td')
+     inc_path = args.inc or os.path.join(
+diff --git a/tools/gisel-rule-synth/girs/admission.py b/tools/gisel-rule-synth/girs/admission.py
+new file mode 100644
+index 0000000..ff97f05
+--- /dev/null
++++ b/tools/gisel-rule-synth/girs/admission.py
+@@ -0,0 +1,165 @@
++"""Admission at the legacy solver boundary. A model stamp is never evidence."""
++import copy
++import hashlib
++import json
++from pathlib import Path
++import re
++
++import z3
++
++from . import joint, ops, smt
++
++
++def unique(items):
++    obj = {}
++    for key, value in items:
++        if key in obj:
++            raise ValueError('duplicate JSON key: ' + key)
++        obj[key] = value
++    return obj
++
++
++def canonical(obj):
++    return json.dumps(obj, sort_keys=True, allow_nan=False, separators=(',', ':'))
++
++
++def require(ok, reason):
++    if not ok:
++        raise ValueError(reason)
++
++
++def decode(rule):
++    src, dst = rule['source'], rule['candidate']
++    require(rule['schema'] == joint.SCHEMA and rule['kind'] == 'joint_region'
++            and re.fullmatch(r'joint_[a-f0-9]+(?:_v[a-f0-9]+)?', rule['id']),
++            'invalid joint identity')
++    types = {}
++
++    def width(w):
++        require(type(w) is int and 1 <= w <= 64, 'invalid scalar LLT')
++        return w
++
++    for i, x in enumerate(src['inputs']):
++        w = width(x['w'])
++        z, o = int(x['zero'], 16), int(x['one'], 16)
++        require(0 <= z < 1 << w and 0 <= o < 1 << w and not z & o and
++                0 <= int(x.get('const', '0'), 16) < 1 << w, 'invalid facts')
++        types['in', i] = w
++
++    def lookup(ref):
++        if len(ref) == 3 and ref[0] == 'lit' and ref[1] in ('0', '1', '-1'):
++            return width(ref[2])
++        require(all(type(n) is int for n in ref[1:]) and tuple(ref) in types,
++                'invalid node or result slot')
++        return types[tuple(ref)]
++
++    for kind, nodes in [('n', src['instrs']), ('t', dst['new_instruction_dag'])]:
++        for i, node in enumerate(nodes):
++            op, attr = node['op'], node.get('attr')
++            require(not joint.unsupported(op, attr), 'unsupported instruction')
++            info = ops.REGISTRY[op]
++            require(len(node['args']) == info.operands and len(node['ws']) == info.results,
++                    'invalid arity')
++            require((attr is None) == (info.attr is None), 'invalid attribute')
++            args = [lookup(a) for a in node['args']]
++            ws = [width(w) for w in node['ws']]
++            require(ws and not joint._has_ub(op, attr, ws, args), 'unsupported UB')
++            if kind == 'n':
++                require(len(node['uses']) == len(ws) and all(
++                    type(u) is int and u >= 0 for u in node['uses']), 'invalid uses')
++            for k, w in enumerate(ws):
++                require(ops.typecheck(ops.make_key(op, attr, k), w, args),
++                        'ill-typed instruction')
++                types[kind, i, k] = w
++    outputs = [m['output'] for m in dst['output_mapping']]
++    require(len(set(map(tuple, outputs))) == len(outputs), 'duplicate output')
++    require(outputs and canonical(outputs) == canonical(src['outputs']), 'output order')
++    for m in dst['output_mapping']:
++        require(lookup(['n'] + list(m['output'])) == lookup(m['value']), 'output type')
++    cand = joint.candidate_from_json(rule)
++    require(canonical(cand.win.to_json()) == canonical(src), 'noncanonical source')
++    require(canonical(dst['required_guards']) == canonical(joint.guards(cand)),
++            'candidate guards')
++    return cand
++
++
++def folded(f):
++    """Normalize only Boolean units, constants and ordered associative spines."""
++    if z3.is_true(f) or z3.is_false(f):
++        return z3.is_true(f)
++    if z3.is_not(f):
++        x = folded(f.arg(0))
++        return not x if type(x) is bool else ('not', x)
++    if not (z3.is_and(f) or z3.is_or(f)):
++        return ('atom', f.get_id())
++    unit = z3.is_and(f)
++    op = 'and' if unit else 'or'
++    terms = []
++    for child in f.children():
++        x = folded(child)
++        if x is not unit:
++            if type(x) is bool:
++                return not unit
++            terms.extend(x[1] if x[0] == op else [x])
++    if len(terms) < 2:
++        return terms[0] if terms else unit
++    return op, terms
++
++
++def replay(proof, expected, base):
++    if 'smt2_file' in proof:
++        path = proof['smt2_file']
++        require('smt2' not in proof and re.fullmatch('proofs/[a-f0-9]{16}\\.smt2', path),
++                'invalid evidence path')
++        data = (Path(base) / path).read_bytes()
++        require(hashlib.sha256(data).hexdigest()[:16] == Path(path).stem,
++                'evidence hash mismatch')
++        saved = data.decode()
++    else:
++        require('smt2' in proof, 'missing evidence')
++        saved = proof['smt2']
++    old, new = (z3.parse_smt2_string(s) for s in (saved, expected))
++    require(len(old) == len(new) == 1 and folded(old[0]) == folded(new[0]),
++            'query mismatch')
++    solver = z3.Solver()
++    solver.set(timeout=10000)
++    solver.add(old)
++    require(solver.check() == z3.unsat, 'replay failed')
++
++
++def admit(rule, base=None):
++    """Rebuild from a private snapshot and check each independently derived map."""
++    r = copy.deepcopy(rule)
++    cand = decode(r)
++    for ins in cand.win.instrs:
++        if ins.flags:
++            joint.flag_poison(ins.name, ins.flags, [
++                z3.BitVecVal(0, cand.win.width(a)) for a in ins.args])
++    limits = joint.Limits()
++    maps = joint.width_maps(cand, limits)
++    p = joint.plan(cand)
++    require(p is not None, 'no plan')
++    plan = joint.plan_json(cand, p, maps)
++    stored = dict(r['plan'])
++    stored.setdefault('original_only', False)
++    require(canonical(plan) == canonical(stored), 'plan mismatch')
++    require(canonical([pr['width_map'] for pr in r['proofs']]) ==
++            canonical(plan['guards']['width_maps']), 'proof domain mismatch')
++    errors = joint.check_rule(r)
++    require(not errors, 'inconsistent joint rule: ' + str(errors))
++    backend = smt.Z3Backend(timeout_ms=10000)
++    for m, pr in zip(maps, r['proofs']):
++        status, fresh, _ = joint.prove(cand, limits, backend, [m])
++        require(status == 'valid' and len(fresh) == 1, 'fresh proof failed')
++        replay(pr, fresh[0]['smt2'], base or Path(__file__).parents[1] / 'joint')
++    r['plan'] = json.loads(canonical(plan))
++    r['source_text'] = cand.win.text()
++    r['candidate']['text'] = cand.text()
++    return r
++
++
++def catalog(db, base=None):
++    require(db['schema'] == joint.SCHEMA, 'unsupported joint catalog schema')
++    rules = db['rules']
++    require(len({r['id'] for r in rules}) == len(rules), 'duplicate rule')
++    return [admit(r, base) for r in rules]
+diff --git a/tools/gisel-rule-synth/girs/joint_emit.py b/tools/gisel-rule-synth/girs/joint_emit.py
+index c31f3dc..af42a01 100644
+--- a/tools/gisel-rule-synth/girs/joint_emit.py
++++ b/tools/gisel-rule-synth/girs/joint_emit.py
+@@ -134,7 +134,7 @@ def _array(typ, name, items):
+     return lines, name
+ 
+ 
+-def cpp_rule(rule, targets=None):
++def _cpp_rule(rule, targets=None):
+     rid = rule['id']
+     src = rule['source']
+     plan = rule['plan']
+@@ -216,7 +216,7 @@ def cpp_rule(rule, targets=None):
+     return out
+ 
+ 
+-def td_rule(rule):
++def _td_rule(rule):
+     rid = rule['id']
+     src = rule['source']
+     plan = rule['plan']
+@@ -241,18 +241,17 @@ def td_rule(rule):
+         '']
+ 
+ 
+-def emit(rules, targets_by_rule=None):
+-    """(td text, inc text, info) of the emittable rules, in their order."""
+-    ok, skipped = [], {}
+-    for r in rules:
+-        why = why_not_emittable(r)
+-        if why:
+-            skipped[r['id']] = why
+-        else:
+-            ok.append(r)
++def emit(rules, targets_by_rule=None, base=None):
++    """All requested rules must pass before generating any output."""
++    from . import admission, joint
++    ok = admission.catalog({'schema': joint.SCHEMA, 'rules': rules}, base)
++    for r in ok:
++        reason = why_not_emittable(r)
++        if reason:
++            raise EmitError(reason)
+     td = ['// ' + HEADER, '// %d joint region rules.' % len(ok), '']
+     for r in ok:
+-        td += td_rule(r)
++        td += _td_rule(r)
+     td.append('def gi_synth_joint_combines : GICombineGroup<[')
+     for i, r in enumerate(ok):
+         td.append('  %s%s' % (r['id'], ',' if i + 1 < len(ok) else ''))
+@@ -266,11 +265,11 @@ def emit(rules, targets_by_rule=None):
+         inc += ['namespace llvm {', 'namespace gisynth {', 'namespace joint {',
+                 'namespace rules {', '']
+         for r in ok:
+-            inc += cpp_rule(r, None if targets_by_rule is None else
++            inc += _cpp_rule(r, None if targets_by_rule is None else
+                             targets_by_rule.get(r['id'], ()))
+             inc.append('')
+         inc += ['} // end namespace rules', '} // end namespace joint',
+                 '} // end namespace gisynth', '} // end namespace llvm', '']
+     inc.append('// clang-format on')
+     return '\n'.join(td) + '\n', '\n'.join(inc) + '\n', {
+-        'rules': len(ok), 'skipped': skipped}
++        'rules': len(ok), 'skipped': {}}
+diff --git a/tools/gisel-rule-synth/girs/mine.py b/tools/gisel-rule-synth/girs/mine.py
+index f7a8bac..b8e1b9a 100644
+--- a/tools/gisel-rule-synth/girs/mine.py
++++ b/tools/gisel-rule-synth/girs/mine.py
+@@ -1288,7 +1288,7 @@ def export(run, cli, log=print):
+                 raise SystemExit('mine --export: joint baseline was disabled; '
+                                  'remeasure with joint enabled before promotion')
+         if run.joint.enabled():
+-            jdb = mine_joint.validate(_load(mine_joint.catalog_path()))
++            jdb = mine_joint.validate(mine_joint.load(mine_joint.catalog_path()))
+             jlive = mine_joint.profile(jdb, run.target.name)
+             if jlive != initial.joint.baseline_profiles()[run.target.name]:
+                 raise SystemExit('mine --export: joint target baseline changed; '
+@@ -1314,7 +1314,7 @@ def export(run, cli, log=print):
+                 os.path.join(os.path.dirname(mine_joint.catalog_path()), 'proofs'),
+                 [run.joint.p('library', 'proofs')])
+             os.makedirs(os.path.dirname(mine_joint.profile_path(run.target.name)), exist_ok=True)
+-            known.write(jmerged, mine_joint.catalog_path())
++            known.write(mine_joint.validate(jmerged), mine_joint.catalog_path())
+             known.write(jp, mine_joint.profile_path(run.target.name))
+         known.write(merged, cli.DEFAULT_DB)
+         known.write(profile, run.target.profile_path)
+diff --git a/tools/gisel-rule-synth/girs/mine_joint.py b/tools/gisel-rule-synth/girs/mine_joint.py
+index 12b2a7b..87c4453 100644
+--- a/tools/gisel-rule-synth/girs/mine_joint.py
++++ b/tools/gisel-rule-synth/girs/mine_joint.py
+@@ -12,7 +12,7 @@ import os
+ from pathlib import Path
+ import shutil
+ 
+-from . import joint, joint_emit, joint_measure, known, measure, paths, select, smt, targets
++from . import admission, joint, joint_emit, joint_measure, known, measure, paths, select, smt, targets
+ 
+ 
+ DEFAULTS = {'enabled': True, 'max_window': 5, 'max_cost': 3, 'max_outputs': 3,
+@@ -50,7 +50,7 @@ def generated_paths():
+ 
+ 
+ def model():
+-    files = [joint.__file__, joint_emit.__file__] + [os.path.join(paths.REPO, p) for p in (
++    files = [admission.__file__, joint.__file__, joint_emit.__file__] + [os.path.join(paths.REPO, p) for p in (
+         'include/GISelEGraphSynth/GISynthJoint.h', 'lib/SynthJointCombiner.cpp',
+         'lib/GISynthRegionExtractor.cpp')]
+     return known.digest([known.semantics_sha()] +
+@@ -65,7 +65,7 @@ def load(path, default=None):
+     if not os.path.exists(path):
+         return default
+     with open(path) as f:
+-        return json.load(f)
++        return json.load(f, object_pairs_hook=admission.unique)
+ 
+ 
+ def pin(db, profile):
+@@ -94,21 +94,9 @@ def profile(db, name, path=None):
+     return p
+ 
+ 
+-def validate(db):
+-    """Reprove imported knowledge when it has no current semantic stamp."""
+-    if db.get('schema') != joint.SCHEMA:
+-        raise ValueError('unsupported joint catalog schema')
+-    backend = smt.Z3Backend(timeout_ms=10000)
+-    for r in db['rules']:
+-        if joint.check_rule(r):
+-            raise ValueError('inconsistent joint rule: ' + r['id'])
+-        if db.get('model') != model():
+-            cand = joint.candidate_from_json(r)
+-            for widths in r['plan']['guards']['width_maps']:
+-                status, _, _ = joint.prove(cand, joint.Limits(), backend,
+-                                          [dict(map(tuple, widths))])
+-                if status != 'valid':
+-                    raise ValueError('joint rule needs reproof: ' + r['id'])
++def validate(db, base=None):
++    admission.catalog(db, base)
++    # Preserve the original profile revision, including legacy omitted defaults.
+     return dict(db, model=model())
+ 
+ 
+@@ -153,15 +141,20 @@ def copy_proofs(db, destination, roots):
+                 raise ValueError('missing joint proof: ' + name)
+ 
+ 
+-def generated(db, profiles):
++def generated(db, profiles, base=None):
++    admission.require(len({r["id"] for r in db["rules"]}) == len(db["rules"]),
++                      "duplicate rule")
+     enabled, order = {}, []
+     for name, p in sorted(profiles.items()):
++        if name not in targets.TARGETS or p.get('target', name) != name or \
++                pin(db, p)['baseline'] != p['baseline']:
++            raise ValueError('joint profile mismatch')
+         for rid in p['baseline']['order']:
+             enabled.setdefault(rid, []).append(name)
+             if rid not in order:
+                 order.append(rid)
+     by = {r['id']: r for r in db['rules']}
+-    return joint_emit.emit([by[i] for i in sorted(order)], enabled)[:2]
++    return joint_emit.emit([by[i] for i in sorted(order)], enabled, base)[:2]
+ 
+ 
+ class Joint:
+@@ -257,7 +250,7 @@ class Joint:
+             os.makedirs(self.p('library'), exist_ok=True)
+             db = self.baseline()
+             copy_proofs(db, self.p('library', 'proofs'), [self.p('baseline', 'proofs')])
+-            _dump(db, self.p('library', 'rules.json'))
++            _dump(validate(db, self.p('library')), self.p('library', 'rules.json'))
+             return {'skipped': 'vector-only scope; joint baseline retained'}
+         identity = {'extract': r._done('extract'), 'config': r.cfg['joint'],
+                     'model': r.cli._model_sha(),
+@@ -286,7 +279,7 @@ class Joint:
+         os.makedirs(self.p('library'), exist_ok=True)
+         copy_proofs(db, self.p('library', 'proofs'),
+                     [self.p('baseline', 'proofs'), self.p('search', 'proofs')])
+-        _dump(db, self.p('library', 'rules.json'))
++        _dump(validate(db, self.p('library')), self.p('library', 'rules.json'))
+         if rc == 130 or stats.get('interrupted'):
+             raise SystemExit(130)
+         return dict(stats, incomplete=incomplete(stats),
+@@ -301,7 +294,8 @@ class Joint:
+             profiles[self.run.target.name] = pin(db, {
+                 'rules': {i: {'selection': 'emitted'} for i in self.active()},
+                 'baseline': {'order': self.active()}})
+-        return dict(zip(generated_paths(), generated(db, profiles)))
++        return dict(zip(generated_paths(), generated(
++            db, profiles, self.p('baseline' if baseline else 'library'))))
+ 
+     def ordinary_selection(self, compare):
+         """Existing ordinary eligibility/novelty checks with joint Delta off."""
+diff --git a/tools/gisel-rule-synth/tests/test_joint.py b/tools/gisel-rule-synth/tests/test_joint.py
+index de80ebe..fda4e7f 100644
+--- a/tools/gisel-rule-synth/tests/test_joint.py
++++ b/tools/gisel-rule-synth/tests/test_joint.py
+@@ -122,9 +122,8 @@ class JointTest(unittest.TestCase):
+         # A guard removed by hand: the rule is refused.
+         r['plan']['guards']['defined'] = []
+         self.assertTrue(joint.check_rule(r))
+-        td, inc, info = joint_emit.emit([r])
+-        self.assertEqual(info['rules'], 0)
+-        self.assertIn(r['id'], info['skipped'])
++        with self.assertRaises(ValueError):
++            joint_emit.emit([r])
+ 
+     def test_proofs_replay(self):
+         """A stored proof is an SMT-LIB2 query that z3 decides again."""
+@@ -439,8 +438,8 @@ class JointCandidatesTest(unittest.TestCase):
+         r = json.loads(json.dumps(eq))
+         r['plan']['original_only'] = False
+         self.assertIn('termination', joint.check_rule(r))
+-        td, inc, info = joint_emit.emit([r])
+-        self.assertEqual(info['rules'], 0)
++        with self.assertRaises(ValueError):
++            joint_emit.emit([r])
+ 
+     def test_a_budget_keeps_the_candidates_made_before(self):
+         """The helper round ends on the time budget: the candidates of the
+diff --git a/tools/gisel-rule-synth/tests/test_mine_joint.py b/tools/gisel-rule-synth/tests/test_mine_joint.py
+index ba1c629..e6802c0 100644
+--- a/tools/gisel-rule-synth/tests/test_mine_joint.py
++++ b/tools/gisel-rule-synth/tests/test_mine_joint.py
+@@ -47,6 +47,8 @@ class JointMineTest(unittest.TestCase):
+                 i: {'selection': 'emitted'} for i in pins}})
+             self.write('joint/baseline/' + n + '.json', p)
+         self.write('joint/library/rules.json', self.db)
++        mine_joint.copy_proofs(self.db, self.r.joint.p("library", "proofs"),
++            [str(Path(mine_joint.catalog_path()).parent / "proofs")])
+         mine_joint.copy_proofs(self.db, self.r.joint.p('baseline', 'proofs'),
+             [str(Path(mine_joint.catalog_path()).parent / 'proofs')])
+ 

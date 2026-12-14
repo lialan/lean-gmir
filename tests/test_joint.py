@@ -45,3 +45,48 @@ class Publication(unittest.TestCase):
 
     def test_original(self):
         self.emit()
+
+    def test_output(self):
+        self.rule["plan"]["output_replacements"][0]["value"] = ["n", 0, 0]
+        self.emit("plan mismatch")
+
+    def test_both_opcodes_and_current_stamp(self):
+        for field in ("candidate", "plan"):
+            self.rule[field]["new_instruction_dag"][0]["op"] = "G_OR"
+        self.emit("fresh proof failed")
+
+    def test_other_unsat(self):
+        first = json.loads((TOOL / "joint/rules.json").read_text())["rules"][0]
+        self.rule["proofs"][0]["smt2_file"] = first["proofs"][0]["smt2_file"]
+        self.emit("query mismatch")
+
+    def test_duplicate_slot(self):
+        slots = self.rule["candidate"]["output_mapping"]
+        slots.append(slots[-1])
+        self.emit("duplicate output")
+
+    def test_empty_domain(self):
+        self.rule["plan"]["guards"]["width_maps"] = []
+        self.rule["proofs"] = []
+        self.emit("plan mismatch")
+
+    def test_duplicate_key(self):
+        self.emit("duplicate JSON key", '{"rules":[],' + json.dumps(self.db)[1:])
+
+    def test_missing_proof(self):
+        del self.rule["proofs"][0]["smt2_file"]
+        self.emit("missing evidence")
+
+    def test_relax(self):
+        self.rule["plan"]["matched_instructions"][0]["action"] = "keep"
+        self.emit("plan mismatch")
+
+    def test_llt(self):
+        self.rule["source"]["inputs"][0]["w"] = True
+        self.emit("invalid scalar LLT")
+
+    def test_profile_order(self):
+        p = mine_joint.pin(self.db, {"rules": {self.rule["id"]: {"selection": "emitted"}}})
+        p["baseline"]["order"] = []
+        with self.assertRaisesRegex(ValueError, "profile mismatch"):
+            mine_joint.generated(self.db, {"AMDGPU": p})
