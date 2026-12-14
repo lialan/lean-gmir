@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 
 from applications import BASELINE, digest as file_digest
+from archive import archive
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
 from codegen import CASES, RESULTS, check as check_codegen, command, metrics
@@ -113,7 +114,16 @@ def summary(recheck=False):
             selected = cohorts(manifests)
     registry = {canonical(c["dag"]):c["lemma"] for m in manifests
                 for c in m["body"]["certificates"] if c["status"] == "proved"}
-    count = candidates(read("candidate-proofs"),checker,registry)
+    proofs = read("candidate-proofs")
+    count = candidates(proofs,checker,registry)
+    historical = archive(registry, proofs["candidates"])
+    path = OUT / "archive.json"
+    if recheck:
+        require(path.read_bytes() == canonical(historical), "changed historical classification")
+    else:
+        path.write_bytes(canonical(historical))
+    files["archive"] = file_digest(path)
+    del historical["obligations"]
     pilot = read("pilot")
     require(pilot["evidence"] == files["certificates"], "stale pilot")
     instances = read("mir/instances")
@@ -137,7 +147,7 @@ def summary(recheck=False):
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
-                infeasible=catalog["infeasibleGuards"], candidateProofs=count,
+                infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),

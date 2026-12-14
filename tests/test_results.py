@@ -68,3 +68,20 @@ class Measurements(unittest.TestCase):
         for name, statuses, checked in (("G_STRICT_FADD",0,1), ("G_FADD",1,1), ("G_INSERT",0,0)):
             with self.assertRaisesRegex(ValueError,"fold coverage"):
                 validate({name:dict(samples=1,checked=checked,statuses=statuses)})
+
+    def test_archive_coverage(self):
+        from archive import classify
+        from worker import canonical
+        widths = [[32,32]]
+        proof = dict(width_map=widths, result="unsat", smt2_file="a")
+        rule = dict(id="r", proofs=[proof], plan=dict(guards=dict(width_maps=[widths])))
+        statements = {canonical({"n":1}): "kernel"}
+        for dag, coverage in [({"n":1},"kernel"), ({"n":2},"unproved"), (None,"unsupported")]:
+            with patch("archive.joint",return_value=dag):
+                row, = classify([rule],set(),statements)
+                self.assertEqual(row["coverage"], coverage)
+                self.assertFalse(row["present"])
+        with self.assertRaisesRegex(ValueError,"saved domain mismatch"):
+            list(classify([dict(rule,proofs=[])],{"a"},statements))
+        with self.assertRaisesRegex(ValueError,"historical result"):
+            list(classify([dict(rule,proofs=[dict(proof,result="unknown")])],{"a"},statements))
