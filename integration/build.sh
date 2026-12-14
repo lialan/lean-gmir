@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash integration/setup.sh --check
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR to the pinned LLVM build}"
 export PLUGIN_BUILD_DIR="$PWD/.build/plugin"
 grep -q 37a1706d0eac1774701a0a44d9fb4fa542f56fde "$LLVM_BUILD_DIR/include/llvm/Support/VCSRevision.h"

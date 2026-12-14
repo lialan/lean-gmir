@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p .build
 rm -f .build/results.json .build/ledger.json
+bash integration/setup.sh --check
 unset PYTHONPATH PYTHONHOME
 export PYTHONDONTWRITEBYTECODE=1
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"

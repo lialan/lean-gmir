@@ -2,6 +2,7 @@
 # Optional legacy consumer tests, kept outside the Lean runner.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash integration/setup.sh --check
 export PYTHONDONTWRITEBYTECODE=1
 tool=.consumer/tools/gisel-rule-synth
 bash integration/extract.sh
