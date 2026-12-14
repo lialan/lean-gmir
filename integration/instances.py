@@ -4,9 +4,10 @@ import json
 import re
 import subprocess
 
-from applications import CASES, JOINT, LLC, OUT, ROOT, TEST, XOR, digest, pilot, rejected, require
+from applications import CASES, JOINT, LLC, ORD, OUT, ROOT, TEST, XOR, digest, pilot, rejected, require
 from catalog import JOINT as JOINT_ID, XOR as XOR_ID, carry, obligations
 from replay import run
+from pilot import check_build
 from worker import canonical, load, unique
 
 
@@ -15,8 +16,9 @@ def facts(source, joint):
     path.unlink(missing_ok=True)
     triple = "amdgpu11.00" if joint else "amdgcn"
     mode, key = ("regions", "region") if joint else ("corpus", "corpus")
+    prefix = "amdgpu-prelegalizer-combiner," if source == ORD else ""
     cmd = [LLC, "-verify-machineinstrs", "-mtriple=" + triple + "-amd-amdhsa",
-           "-mcpu=gfx1100", "-run-pass=gisel-synth-" + mode, source,
+           "-mcpu=gfx1100", "-run-pass=" + prefix + "gisel-synth-" + mode, source,
            "-gisel-synth-" + key + "-out=" + str(path), "-o", "/dev/null"]
     subprocess.run(cmd, check=True, timeout=30)
     rows = [json.loads(line, object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
@@ -29,11 +31,12 @@ def check_xor(row, w, reverse):
     expr = row["expr"]
     a, z = row["inputs"][::(-1 if reverse else 1)]
     last = 10 if w < 32 else 7
+    retained = "%3" if row["fn"] == "xor_known_zero_s16" else ("%1" if w < 32 else "%0")
     require(row["bb"] == expr["bb"] == 0 and row["root"] == expr["reg"] == f"%{last}"
             and expr["op"] == "G_XOR" and expr["flags"] == [] and expr["uses"] == 1
             and expr["args"] == [{"in": 0}, {"in": 1}]
             and all(x["type"] == f"s{w}" and x["w"] == w for x in (expr,a,z))
-            and a["reg"] == ("%1" if w < 32 else "%0") and z["reg"] == f"%{last-1}"
+            and a["reg"] == retained and z["reg"] == f"%{last-1}"
             and z["def"] == "G_AND" and int(z["zero"],16) == (1 << w)-1
             and int(z["one"],16) == 0, "wrong XOR binding or missing known bits")
 
@@ -66,8 +69,10 @@ def check_frame(text, fn, triple):
 
 
 def check_instances():
-    pilot()
+    (OUT / "instances.json").unlink(missing_ok=True)
     certs = run(ROOT / ".build/certificates.json", False)
+    build = check_build(certs)
+    pilot()
     proofs = {(name, m[0][1], role): c for (name,m,role,d), c in
               zip(obligations(), certs[:-4], strict=True) if name in (JOINT_ID,XOR_ID)}
     require(certs[-4]["dag"] == carry(), "carry proof")
@@ -83,6 +88,12 @@ def check_instances():
         records.append(dict(function=fn, before=before, after=after, analysis=analysis,
                             certificate=cert, additionalLemmas=lemmas))
 
+    source = ORD
+    fn = "xor_known_zero_s16"
+    row, = [r for r in facts(source, False) if r["fn"] == fn]
+    check_xor(row, 16, False)
+    record(fn, "original", "amdgcn", proofs[XOR_ID,16,"dnf"], row,
+           ["xorObservations", "extendTruncated"])
     source = XOR
     rows = facts(source, False)
     for w in (8,16,32,64):
@@ -116,7 +127,9 @@ def check_instances():
              "xor_8_fwd", "amdgcn")
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
     record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, [])
-    (OUT / "instances.json").write_bytes(canonical(dict(scope="pilot-only", instances=records)))
+    require(check_build(certs) == build, "pilot changed during capture")
+    (OUT / "instances.json").write_bytes(canonical(dict(scope="pilot-only", build=build,
+                                                       instances=records)))
     print(len(records), "pilot instances checked")
 
 

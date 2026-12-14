@@ -1,0 +1,52 @@
+from copy import deepcopy
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from pilot import INC, check_build, check_sources, files, selection
+from catalog import XOR, JOINT, obligations
+
+
+class Pilot(unittest.TestCase):
+    def test_descriptors(self):
+        data = files()
+        td = "td/GISynthCombines.td"
+        inc = INC+"GISynthGeneratedPredicates.inc"
+        joint = INC+"GISynthJointRules.inc"
+        self.assertEqual(data[td].count("GICombineRule<"), 2)
+        self.assertEqual(data[joint].count("static const RuleDesc"), 1)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for p, text in data.items():
+                (root/p).parent.mkdir(parents=True, exist_ok=True)
+                (root/p).write_text(text)
+            check_sources(root, data)
+            for p, old, new in [(td, "$x1, $x0", "$x0, $x1"), (inc, "8, 8, 8", "24, 24, 24"),
+                                (inc, "getKnownBits(X1)", "getKnownBits(X0)"),
+                                (joint, "G_XOR", "G_OR"), (joint, "Relax", "Erase"),
+                                (joint, "tgt(0, 0)", "src(0, 0)")]:
+                (root/p).write_text(data[p].replace(old, new))
+                with self.assertRaisesRegex(ValueError, "source mismatch"):
+                    check_sources(root, data)
+                (root/p).write_text(data[p])
+
+    def test_domain(self):
+        rows = list(obligations())
+        certs = [dict(status="proved", dag=d) for _,_,_,d in rows] + [None]*4
+        self.assertEqual(len(selection(certs)["records"]), 9)
+        for i,(name,_,_,_) in enumerate(rows):
+            if name in (XOR, JOINT):
+                with self.assertRaisesRegex(ValueError, "missing pilot replay"):
+                    selection(certs[:i] + [dict(status="unknown")] + certs[i+1:])
+
+    def test_stale_build(self):
+        ref = dict(artifacts={"llc":"abc", "combiner":"def"}, selected={"cpu":"gfx1100"})
+        with patch("pilot.files"), patch("pilot.selection"), patch("pilot.identity",return_value=ref):
+            for group, field in [("artifacts","llc"), ("artifacts","combiner"), ("selected","cpu")]:
+                bad = deepcopy(ref)
+                bad[group][field] = "stale"
+                with patch("pilot.load", return_value=bad), self.assertRaisesRegex(ValueError, "stale"):
+                    check_build([])

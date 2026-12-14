@@ -10,7 +10,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/mir"
 OUT.mkdir(parents=True, exist_ok=True)
-LLC = ROOT / ".build/plugin/bin/llc"
+LLC = ROOT / ".build/pilot/bin/llc"
+BASELINE = ROOT / ".build/plugin/bin/llc"
 TEST = ROOT / ".consumer/test"
 CASES = ROOT / "tests/mir"
 JOINT = TEST / "Joint/joint-rules-measured-amdgpu.mir"
@@ -96,10 +97,18 @@ def rejected(check, *args):
 def pilot():
     (OUT / "instances.json").unlink(missing_ok=True)
     pre = "amdgpu-prelegalizer-combiner"
-    run("off", ORD, pre, "OFF")
-    run("on", ORD, pre + "," + O, "ON")
+    run("off", ORD, pre, "OFF", BASELINE)
+    run("on", ORD, pre + "," + O, "ON", BASELINE)
+    run("baseline-joint", JOINT, J, "CHECK", BASELINE)
+    fn = "xor_known_zero_s16"
+    original = run("original-pre", ORD, pre, "OFF")[fn]
+    updated = run("original", ORD, pre + "," + O)[fn]
+    require(original[-4:-2] == ["%r:_(s16) = G_XOR %x, %z", "%r32:_(s32) = G_ANYEXT %r(s16)"]
+            and updated == [*original[:3], "$vgpr0 = COPY %a(s32)", original[-1]], fn)
     before = run("joint-pre", JOINT, "none")
-    after = run("joint", JOINT, J, "CHECK")
+    after = run("joint", JOINT, J)
+    require(before.keys() == after.keys() and all(before[k] == after[k] for k in before
+            if k != "and_sub"), "unexpected joint transformation")
     joint(before, after, "and_sub")
     neg = "and_sub_not_noundef"
     require(before[neg] == after[neg], neg)

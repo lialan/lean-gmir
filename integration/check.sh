@@ -12,13 +12,14 @@ if find_spec("z3") or which("z3"):
     raise SystemExit("run with the optional solver off the module and executable paths")
 PY
 lake build
-for suite in worker queries inventory discovery; do
+for suite in worker queries inventory discovery pilot; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/replay.py
 python3 -S integration/coverage_report.py
 if [[ ${1:-} == --core ]]; then exit 0; fi
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
+python3 -S integration/pilot.py
 python3 -S integration/discover.py
 python3 -S integration/discover.py --resume
 python3 -S integration/instances.py

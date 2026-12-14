@@ -1,0 +1,116 @@
+"""Build only the three reviewed matcher records, from the pinned consumer tree."""
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from applications import digest as file_digest
+from catalog import CONSUMER, PIN, TOOL, XOR, JOINT, obligations, pinned
+from replay import run
+from worker import ROOT, HEADER, canonical, digest, load, require
+
+OUT = ROOT / ".build"
+SOURCE = OUT / "pilot-src"
+BUILD = OUT / "pilot"
+BINARY = BUILD / "bin/llc"
+MANIFEST = OUT / "pilot.json"
+CERTS = OUT / "certificates.json"
+INC = "include/GISelEGraphSynth/"
+
+
+def selection(certs):
+    rows = []
+    for (name, widths, role, dag), c in zip(obligations(), certs[:-4], strict=True):
+        if name not in (XOR, JOINT):
+            continue
+        require(c["status"] == "proved" and canonical(c["dag"]) == canonical(dag),
+                "missing pilot replay")
+        rows.append([name, widths, role, c])
+    require([r[:3] for r in rows] == [[XOR, [[8,w]], k] for w in (8,16,32,64)
+            for k in ("dnf","commuted")] + [[JOINT, [[64,64]], "joint"]], "pilot domain")
+    profile = pinned(TOOL / "targets/AMDGPU.json")["baseline"]
+    require(profile["order"].count(XOR) == 1, "target selection")
+    return dict(records=rows, target="amdgcn-amd-amdhsa", cpu="gfx1100",
+                revision=profile["revisions"][XOR], stage="pre-legalizer",
+                assurance="research fixtures only", consumer=PIN, llvm=HEADER["llvm"])
+
+
+def files():
+    # The reviewed snippets are fixed by the Git object, never taken from
+    # writable templates or a supplied plan. No other synthesized rules survive.
+    paths = subprocess.check_output(["git","-C",CONSUMER,"ls-tree","-r","--name-only",
+                                     PIN,"CMakeLists.txt","lib","include","td"], text=True)
+    data = {p:subprocess.check_output(["git","-C",CONSUMER,"show",PIN+":"+p], text=True)
+            for p in paths.splitlines()}
+
+    def section(path, start, end):
+        s = data[path]
+        require(s.count(start) == 1, "ambiguous descriptor")
+        i = s.index(start)
+        return s[i:s.index(end,i)] + "\n"
+
+    td = "td/GISynthCombines.td"
+    pred = INC + "GISynthGeneratedPredicates.inc"
+    jt = "td/GISynthJointCombines.td"
+    ji = INC + "GISynthJointRules.inc"
+    data[td] = (section(td, "def "+XOR+" :", "\n\n") +
+                "def gi_synth_combines_aarch64 : GICombineGroup<[]>;\n"
+                f"def gi_synth_combines_amdgpu : GICombineGroup<[{XOR}, {XOR}_c1]>;\n")
+    data[pred] = section(pred, "inline bool guard_"+XOR+"(", "\n\n")
+    data[jt] = (section(jt, "def "+JOINT+" :", "\n\n") +
+                f"def gi_synth_joint_combines : GICombineGroup<[{JOINT}]>;\n")
+    data[ji] = ("namespace llvm::gisynth::joint::rules {\n" +
+                section(ji, "static const NodeDesc "+JOINT+"_Src", "\n} // end namespace rules") +
+                "} // namespace llvm::gisynth::joint::rules\n")
+    return data
+
+
+def check_sources(root, data):
+    found = {str(p.relative_to(root)):p.read_text() for p in root.rglob("*") if p.is_file()}
+    require(canonical(found) == canonical(data), "pilot source mismatch")
+
+
+def identity(data, selected):
+    check_sources(SOURCE, data)
+    llvm = Path(os.environ["LLVM_BUILD_DIR"]).resolve()
+    require(HEADER["llvm"] in (llvm/"include/llvm/Support/VCSRevision.h").read_text(), "LLVM pin")
+    paths = [BUILD/"build.ninja", BUILD/"CMakeCache.txt", llvm/"bin/llvm-tblgen", BINARY,
+             *(BUILD/f"lib/GISynth{k}Combiner.inc" for k in ("AMDGPU","Joint","AArch64"))]
+    return dict(selected=selected, sources=digest(data), evidence=file_digest(CERTS),
+                artifacts={str(p):file_digest(p) for p in paths})
+
+
+def check_build(certs):
+    expected = identity(files(), selection(certs))
+    require(canonical(load(MANIFEST)) == canonical(expected), "stale pilot build")
+    return digest(expected)
+
+
+def build():
+    MANIFEST.unlink(missing_ok=True)
+    selected = selection(run(CERTS, False))
+    data = files()
+    # Refuse local changes in an existing tree before invoking CMake.
+    if SOURCE.exists():
+        check_sources(SOURCE, data)
+    else:
+        with TemporaryDirectory(dir=OUT) as tmp:
+            for p, text in data.items():
+                path = Path(tmp)/p
+                path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text(text)
+            Path(tmp).rename(SOURCE)
+    llvm = Path(os.environ["LLVM_BUILD_DIR"]).resolve()
+    require(HEADER["llvm"] in (llvm/"include/llvm/Support/VCSRevision.h").read_text(), "LLVM pin")
+    subprocess.run(["cmake","-G","Ninja","-S",SOURCE,"-B",BUILD,"-DCMAKE_BUILD_TYPE=Release",
+                    "-DLLVM_DIR="+str(llvm/"lib/cmake/llvm"),"-DCMAKE_C_COMPILER=clang",
+                    "-DCMAKE_CXX_COMPILER=clang++","-DLLVM_USE_LINKER=lld",
+                    "-DGISELEGRAPHSYNTH_INCLUDE_TESTS=OFF"], check=True)
+    # Never bless a modified binary or TableGen output from an incremental build.
+    subprocess.run(["cmake","--build",BUILD,"--clean-first","-j8",
+                    "--target","gisel-egraph-synth-llc"], check=True)
+    MANIFEST.write_bytes(canonical(identity(data,selected)))
+
+
+if __name__ == "__main__":
+    build()
