@@ -24,7 +24,9 @@ import GMIR.Trailing
 import GMIR.GuardedSelect
 import GMIR.BitShift
 import GMIR.CountRules
+import GMIR.FieldRules
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++
-  GMIR.bitAdds ++ GMIR.bitXors ++ GMIR.Binary32.roundTrips ++ [1,8,16,32,64].flatMap GMIR.countRules
+  GMIR.bitAdds ++ GMIR.bitXors ++ GMIR.Binary32.roundTrips ++ [1,8,16,32,64].flatMap GMIR.countRules ++
+  [1,8,16,32,64,128].flatMap GMIR.fieldRules

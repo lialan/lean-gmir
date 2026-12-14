@@ -48,9 +48,22 @@ def operations : List Op :=
    .uaddsat,.saddsat,.usubsat,.ssubsat,.umulh,.smulh,.uavgfloor,.uavgceil,
    .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr]
 
+def offsetOf (op : String) : Result Nat := do
+  let field := (op.dropWhile (· != ':')).drop 1 |>.toString
+  if field.length > 3 then throw "field offset"
+  let some i := field.toNat? | throw "field offset"
+  return i
+
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
+  if op == "G_MERGE_VALUES" then
+    let [w] := ws | throw "merge result"
+    let a :: rest := args.reverse | throw "missing pieces"
+    if rest.isEmpty || args.length > 8 || w != a.w * args.length then throw "merge shape"
+    let mut xs := Pieces.last a.term
+    for b in rest do xs := .more (← b.atWidth a.w) xs
+    return [⟨w,.merge xs,cost⟩]
   match ws, args with
   | w :: _ :: _, [a] =>
     if op != "G_UNMERGE_VALUES" || ws.length > 8 || a.w != w * ws.length ||
@@ -68,6 +81,10 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let y ← b.atWidth w
     return [⟨w,.wrapped f x y,cost⟩, ⟨1,.overflow f x y,cost⟩]
   | [w], [a,b] =>
+    if op.startsWith "G_INSERT:" then
+      let i ← offsetOf op
+      if b.w ≥ w || i + b.w > w then throw "insert range"
+      return [⟨w,.insert i (← a.atWidth w) b.term,cost⟩]
     if op == "G_FCOPYSIGN" then
       if !FPBits.supported w || !FPBits.supported b.w then throw "floating width"
       return [⟨w,.copySign (← a.atWidth w) b.term,cost⟩]
@@ -92,6 +109,13 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
   | [w], [a] =>
+    if let some f := SaturatingTrunc.all.find? (·.name == op) then
+      if w ≥ a.w then throw "saturating truncation"
+      return [⟨w,.truncSat f a.term,cost⟩]
+    if op.startsWith "G_EXTRACT:" then
+      let i ← offsetOf op
+      if w ≥ a.w || i + w > a.w then throw "extract range"
+      return [⟨w,.extract i a.term,cost⟩]
     if let some f := Count.all.find? (·.name == op) then
       if 2^w ≤ a.w then throw "count result too narrow"
       return [⟨w,.count f a.term,cost⟩]
@@ -124,6 +148,12 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
          (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
     return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
   | [w], [c,a,b] =>
+    if op == "G_SBFX" || op == "G_UBFX" then
+      -- The LLVM operand contract requires an in-bounds, nonempty range.
+      let .lit i := a.term | throw "unsupported"
+      let .lit k := (← b.atWidth a.w) | throw "unsupported"
+      if k.toNat == 0 || i.toNat + k.toNat > w then throw "bitfield range"
+      return [⟨w,.bfx (op == "G_SBFX") (← c.atWidth w) i k,cost⟩]
     if op == "G_FSHL" || op == "G_FSHR" then
       return [⟨w,.funnelShift (op == "G_FSHL") (← c.atWidth w) (← a.atWidth w) b.term,cost⟩]
     if op != "G_SELECT" then throw "select"

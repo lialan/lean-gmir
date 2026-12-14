@@ -17,9 +17,10 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
       | return absent
     return if slot == 0 then response low else response flag
   if slot != 0 then throw "result index"
-  if ["TRUNC_SSAT_S","TRUNC_SSAT_U","TRUNC_USAT_U"].contains op then
+  if let some f := SaturatingTrunc.all.find? (·.name == "G_" ++ op) then
     if out ≥ w || !rest.isEmpty || attr != .null then throw "truncation"
-    return response (sat out (op.endsWith "_S") (if op == "TRUNC_USAT_U" then a.toNat else a.toInt))
+    let .val b := (f.eval (.val a) : Value out) | return absent
+    return response b
   if let some f := Count.all.find? (·.name == "G_" ++ op) then
     if !rest.isEmpty || attr != .null || 2^out ≤ w then throw "count operands"
     let .val b := (f.eval (.val a) : Value out) | return absent
@@ -29,8 +30,8 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
     let [(v,y)] := rest | throw "insert"
     let i ← attr.getNat?
     if i + v > w then return absent
-    let mask := BitVec.ofNat w (2^v - 1) <<< i
-    return response ((a &&& ~~~mask) ||| (BitVec.ofNat w y <<< i))
+    let .val b := insertBits i (.val a) (.val (BitVec.ofNat v y)) | return absent
+    return response b
   if op.startsWith "ASSERT_" then
     let k ← attr.getNat?
     if !rest.isEmpty || k == 0 then throw "assertion"
@@ -60,8 +61,8 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
   | [(v,y),(k,z)] =>
     if op == "SBFX" || op == "UBFX" then
       if z == 0 || y + z > w then return absent
-      let field := (a >>> y).setWidth z
-      return response (if op == "SBFX" then field.signExtend w else field.setWidth w)
+      let .val b := bitField (op == "SBFX") y z (.val a) | return absent
+      return response b
     if v != w || (op != "FSHL" && op != "FSHR") then throw "funnel shift"
     let .val b := funnel (op == "FSHL") (.val a) (.val (BitVec.ofNat w y)) (.val (BitVec.ofNat k z))
       | return absent

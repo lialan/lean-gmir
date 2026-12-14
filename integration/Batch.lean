@@ -7,7 +7,8 @@ deriving instance ToExpr for GMIR.Count
 deriving instance ToExpr for GMIR.Carry
 deriving instance ToExpr for GMIR.Op
 deriving instance ToExpr for GMIR.Pred
-deriving instance ToExpr for GMIR.Expr
+deriving instance ToExpr for GMIR.SaturatingTrunc
+deriving instance ToExpr for GMIR.Expr, GMIR.Pieces
 deriving instance ToExpr for GMIR.Guard
 deriving instance ToExpr for GMIR.Output
 deriving instance ToExpr for GMIR.Rule
@@ -412,7 +413,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     simp only [Guard.holds] at hg
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     repeat' first | subst o | rcases h with h | h
-    all_goals simp only [GMIR.Expr.eval]
+    all_goals simp only [GMIR.Expr.eval, extractBits]
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectRotateLeft, selectRotateRight])

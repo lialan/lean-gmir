@@ -80,4 +80,37 @@ theorem Carry.poison (op : Carry) (x y : Value w) (c : Value 1) :
     op.eval x y .poison = (.poison,.poison) := by
   cases x <;> cases y <;> exact ⟨rfl,rfl,rfl⟩
 
+inductive SaturatingTrunc where
+  | signed | signedToUnsigned | unsigned
+
+def SaturatingTrunc.all : List SaturatingTrunc := [.signed,.signedToUnsigned,.unsigned]
+
+def SaturatingTrunc.name : SaturatingTrunc → String
+  | .signed => "G_TRUNC_SSAT_S"
+  | .signedToUnsigned => "G_TRUNC_SSAT_U"
+  | .unsigned => "G_TRUNC_USAT_U"
+
+def SaturatingTrunc.eval (op : SaturatingTrunc) : Value w → Value v
+  | .poison => .poison
+  | .val x => .val (match op with
+    | .signed => sat v true x.toInt
+    | .signedToUnsigned => sat v false x.toInt
+    | .unsigned => sat v false x.toNat)
+
+def extractBits (offset : Nat) : Value w → Value v
+  | .poison => .poison
+  | .val x => .val ((x >>> offset).setWidth v)
+
+def insertBits (offset : Nat) : Value w → Value v → Value w
+  | .val x, .val y =>
+    let mask := (BitVec.allOnes v).setWidth w <<< offset
+    .val ((x &&& ~~~mask) ||| (y.setWidth w <<< offset))
+  | _, _ => .poison
+
+def bitField (signed : Bool) (offset size : Nat) : Value w → Value w
+  | .poison => .poison
+  | .val x =>
+    let field := (x >>> offset).setWidth size
+    .val (if signed then field.signExtend w else field.setWidth w)
+
 end GMIR

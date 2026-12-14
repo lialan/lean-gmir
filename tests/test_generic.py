@@ -78,10 +78,43 @@ class GenericIntegers(unittest.TestCase):
             rows = evaluate(op, [8, 16], [8], [(0x80, i) for i in (0, 1, 8, 256, None)])
             self.assertEqual(rows, [["80"], [expected], ["poison"], ["poison"], ["poison"]])
 
+    def test_saturating_trunc(self):
+        domain = [(i,) for i in range(-128, 128)]
+        for op, low, high in (("SSAT_S", -8, 7), ("SSAT_U", 0, 15), ("USAT_U", 0, 15)):
+            rows = evaluate("G_TRUNC_"+op, [8], [4], domain)
+            for (x,), row in zip(domain, rows, strict=True):
+                value = x % 256 if op == "USAT_U" else x
+                self.assertEqual(row, [bits(4, min(high, max(low, value)))])
+
+    def test_fields(self):
+        for i in range(6):
+            self.assertEqual(evaluate(f"G_EXTRACT:{i}", [8], [3], [(0x95,)]),
+                             [[bits(3, 0x95 >> i)]])
+            rows = evaluate(f"G_INSERT:{i}", [8,3], [8], [(0xff, 0), (0, 5), (0, None)])
+            self.assertEqual(rows, [[bits(8, 255 ^ (7 << i))], [bits(8, 5 << i)], ["poison"]])
+            for op in ("G_SBFX", "G_UBFX"):
+                rows = evaluate(op, [8], [8], [(x,) for x in range(256)], [(16, i), (16, 3)])
+                for x, row in enumerate(rows):
+                    field = (x >> i) & 7
+                    if op == "G_SBFX" and field >= 4:
+                        field -= 8
+                    self.assertEqual(row, [bits(8, field)])
+        for count in range(2, 9):
+            parts = tuple(range(count))
+            rows = evaluate("G_MERGE_VALUES", [3]*count, [3*count], [parts, parts[:-1]+(None,)])
+            self.assertEqual(rows, [[bits(3*count, sum(i << (3*i) for i in parts))], ["poison"]])
+
     def test_rejected_shapes(self):
         jobs = [operation(op, ws, out, []) for op, ws, out in (
-            ("G_SCMP", [8, 8], [1]), ("G_UCMP", [8, 4], [2]),
+            ("G_MERGE_VALUES", [4, 8], [16]), ("G_MERGE_VALUES", [4, 4], [16]),
+            ("G_MERGE_VALUES", [4], [4]), ("G_MERGE_VALUES", [1]*9, [9]),
+            ("G_EXTRACT:5", [8], [4]), ("G_INSERT:5", [8, 4], [8]),
+            ("G_INSERT:-1", [8, 4], [8]), ("G_EXTRACT:01", [8], [4]),
+            ("G_TRUNC_SSAT_U", [8], [8]), ("G_TRUNC_USAT_U", [8], [16]),
+            ("G_SBFX", [8, 8, 8], [8]), ("G_SCMP", [8, 8], [1]), ("G_UCMP", [8, 4], [2]),
             ("G_BSWAP", [24], [24]), ("G_BITREVERSE", [8], [16]), ("G_CTLZ", [8], [3]),
             ("G_FSHL", [8, 16, 8], [8]), ("G_SADDE", [8, 8, 1], [8]),
             ("G_USUBE", [8, 8, 8], [8, 1]), ("G_SSUBE", [8, 8, 1], [8, 8]))]
+        jobs.extend(operation("G_UBFX", [8], [8], [], literals) for literals in
+                    ([(8, 0), (8, 0)], [(8, 7), (8, 2)], [(8, 0), (16, 1)]))
         self.assertTrue(all("diagnostic" in r for r in call("evalBatch", jobs)))

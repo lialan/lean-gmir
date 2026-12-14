@@ -23,7 +23,7 @@ def partExtend (w m k : Nat) (h : k ≤ m) (hw : k ≤ w) : Checked :=
     "partExtend" (by
       intro e _ _
       simp only [a,Expr.eval]
-      cases e.read w 0 <;> simp [Refines,resizeVal,BitVec.setWidth_setWidth_of_le _ hw,
+      cases e.read w 0 <;> simp [Refines,extractBits,resizeVal,BitVec.setWidth_setWidth_of_le _ hw,
         BitVec.setWidth_setWidth_of_le _ h])
 
 def partAnd (w k : Nat) : Checked :=
@@ -34,7 +34,7 @@ def partAnd (w k : Nat) : Checked :=
       intro e he hg
       simp only [a,b,Expr.eval]
       cases e.read w 0 <;> cases hb : e.read w 1 <;>
-        simp [Refines,resizeVal,Op.eval,band,strict]
+        simp [Refines,extractBits,resizeVal,Op.eval,band,strict]
       have h := he w 1
       rw [hb] at h
       apply BitVec.eq_of_getLsbD_eq

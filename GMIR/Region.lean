@@ -81,6 +81,7 @@ def Pred.name : Pred → String
   | .slt => "slt" | .sge => "sge" | .sle => "sle" | .uge => "uge" | .ule => "ule"
   | .eq => "eq" | .ne => "ne" | .sgt => "sgt" | .ugt => "ugt" | .ult => "ult"
 
+mutual
 inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
   | lit (x : BitVec n) : Expr n
@@ -102,6 +103,11 @@ inductive Expr : Nat → Type where
   | cmp (pred : Pred) (a b : Expr n) : Expr 1
   | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
+  | truncSat (op : SaturatingTrunc) (a : Expr m) : Expr n
+  | extract (offset : Nat) (a : Expr m) : Expr n
+  | insert (offset : Nat) (a : Expr n) (b : Expr m) : Expr n
+  | bfx (signed : Bool) (a : Expr n) (offset size : BitVec m) : Expr n
+  | merge (xs : Pieces m) : Expr n
   | part (a : Expr m) (slot : Nat) : Expr n
   | count (op : Count) (a : Expr m) : Expr n
   | reverse (bytes : Bool) (a : Expr n) : Expr n
@@ -110,6 +116,12 @@ inductive Expr : Nat → Type where
   | carryOut (op : Carry) (a b : Expr n) (c : Expr 1) : Expr 1
   | wrapped (op : Overflow) (a b : Expr n) : Expr n
   | overflow (op : Overflow) (a b : Expr n) : Expr 1
+
+/-- Equal-sized scalar operands, least significant first. -/
+inductive Pieces : Nat → Type where
+  | last (a : Expr n) : Pieces n
+  | more (a : Expr n) (rest : Pieces n) : Pieces n
+end
 
 structure Env where
   read : (w id : Nat) → Value w
@@ -133,6 +145,7 @@ def absVal : Value w → Value w
   | .poison => .poison
   | .val x => .val (if x.slt 0 then -x else x)
 
+mutual
 def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
@@ -155,10 +168,12 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .cmp p a b => compareVal p (a.eval e) (b.eval e)
   | _, .abs x => absVal (x.eval e)
   | _, .select c a b => choose (c.eval e) (a.eval e) (b.eval e)
-  | w, .part a i =>
-    match a.eval e with
-    | .poison => .poison
-    | .val x => .val ((x >>> (i * w)).setWidth w)
+  | _, .truncSat op a => op.eval (a.eval e)
+  | _, .extract i a => extractBits i (a.eval e)
+  | _, .insert i a b => insertBits i (a.eval e) (b.eval e)
+  | _, .bfx signed a i k => bitField signed i.toNat k.toNat (a.eval e)
+  | _, .merge xs => xs.eval e
+  | w, .part a i => extractBits (i * w) (a.eval e)
   | _, .count op a => op.eval (a.eval e)
   | _, .reverse bytes a => reverseVal bytes (a.eval e)
   | _, .funnelShift left a b c => funnel left (a.eval e) (b.eval e) (c.eval e)
@@ -166,6 +181,14 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .carryOut op a b c => (op.eval (a.eval e) (b.eval e) (c.eval e)).2
   | _, .wrapped op a b => (op.eval (a.eval e) (b.eval e)).1
   | _, .overflow op a b => (op.eval (a.eval e) (b.eval e)).2
+
+def Pieces.eval (e : Env) : {v w : Nat} → Pieces v → Value w
+  | _, _, .last a => resizeVal false (a.eval e)
+  | v, w, .more a rest =>
+    match a.eval e, rest.eval (w := w) e with
+    | .val x, .val y => .val (x.setWidth w ||| (y <<< v))
+    | _, _ => .poison
+end
 
 /-- Hash-cons only pure deterministic nodes. Source and target share retained nodes. -/
 abbrev Graph := StateM (Array Json) Json
@@ -177,6 +200,7 @@ def node (op : String) (widths : List Nat) (args : List Json) (slot := 0) : Grap
   if i == ns.size then set (ns.push n)
   return toJson [toJson "n", toJson i, toJson slot]
 
+mutual
 def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .input i => pure (toJson [toJson "in", toJson i, toJson w])
   | w, .lit x => pure (toJson [toJson "lit", toJson w, toJson x.toHex])
@@ -199,6 +223,12 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | _, .cmp p a b => do node ("G_ICMP:" ++ p.name) [1] [← a.emit, ← b.emit]
   | w, .abs x => do node "G_ABS" [w] [← x.emit]
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]
+  | w, .truncSat op a => do node op.name [w] [← a.emit]
+  | w, .extract i a => do node ("G_EXTRACT:" ++ toString i) [w] [← a.emit]
+  | w, .insert i a b => do node ("G_INSERT:" ++ toString i) [w] [← a.emit, ← b.emit]
+  | w, .bfx signed a i k => do
+    node (if signed then "G_SBFX" else "G_UBFX") [w] [← a.emit, ← (Expr.lit i).emit, ← (Expr.lit k).emit]
+  | w, .merge xs => do node "G_MERGE_VALUES" [w] (← xs.emit)
   | w, @Expr.part v _ a i => do
     node "G_UNMERGE_VALUES" (List.replicate (v / w) w) [← a.emit] i
   | w, .count op a => do node op.name [w] [← a.emit]
@@ -209,6 +239,11 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | _, @Expr.carryOut v op a b c => do node op.name [v,1] [← a.emit, ← b.emit, ← c.emit] 1
   | w, .wrapped op a b => do node op.name [w,1] [← a.emit, ← b.emit]
   | _, @Expr.overflow v op a b => do node op.name [v,1] [← a.emit, ← b.emit] 1
+
+def Pieces.emit : {v : Nat} → Pieces v → StateM (Array Json) (List Json)
+  | _, .last a => do return [← a.emit]
+  | _, .more a rest => do return (← a.emit) :: (← rest.emit)
+end
 
 def Facts.max (f : Facts w) := (~~~f.zero).toNat
 def Facts.min (f : Facts w) := f.one.toNat

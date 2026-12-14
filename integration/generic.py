@@ -27,8 +27,9 @@ def inventory(llvm=None):
     return names
 
 
-def operation(op, inputs, outputs, values):
+def operation(op, inputs, outputs, values, literals=()):
     args = [["in", i, w] for i, w in enumerate(inputs)]
+    args.extend(["lit", w, bits(w, x)] for w, x in literals)
     refs = [["n", 0, i] for i in range(len(outputs))]
     dag = dict(inputs=inputs, guard=["true"], nodes=[[op, outputs, args]],
                outputs=[[ref, ref] for ref in refs])
@@ -62,6 +63,14 @@ def probes():
     yield "SEXT", [8], [16], [255], [65535]
     yield "TRUNC", [16], [8], [257], [1]
     yield "BSWAP", [16], [16], [1], [256]
+    yield "TRUNC_SSAT_S", [8], [4], [8], [7]
+    yield "TRUNC_SSAT_U", [8], [4], [255], [0]
+    yield "TRUNC_USAT_U", [8], [4], [255], [15]
+    yield "EXTRACT:4", [16], [8], [0x1234], [0x23]
+    yield "INSERT:4", [16,8], [16], [0xffff,0x12], [0xf12f]
+    yield "MERGE_VALUES", [8,8,8], [24], [1,2,3], [0x030201]
+    yield "SBFX", [8], [8], [0x10], [0xfc]
+    yield "UBFX", [8], [8], [0x10], [4]
     yield "UNMERGE_VALUES", [16], [8,8], [513], [1,2]
     yield "ICMP:ult", [8,8], [1], [1,2], [1]
     yield "SELECT", [1,8,8], [8], [1,5,2], [5]
@@ -84,8 +93,11 @@ def report():
         occurrences.update({n[0].partition(":")[0] for n in json.loads(key)["nodes"]})
     entries = {op:dict(registryStatements=occurrences[op], probe=None) for op in inventory()}
     cases = list(probes())
-    jobs = [operation("G_"+name, ws, out, [xs, [None]+xs[1:]]) for name,ws,out,xs,_ in cases]
-    for case, result in zip(cases, call("evalBatch", jobs), strict=True):
+    jobs = []
+    for name, ws, out, xs, _ in cases:
+        literals = [(8,2),(8,3)] if name in ("UBFX", "SBFX") else []
+        jobs.append(operation("G_"+name, ws, out, [xs, [None]+xs[1:]], literals))
+    for case, job, result in zip(cases, jobs, call("evalBatch", jobs), strict=True):
         name, ws, out, xs, expected = case
         op = "G_" + name.partition(":")[0]
         want = [bits(w, x) for w,x in zip(out, expected, strict=True)]
@@ -93,7 +105,8 @@ def report():
                 for values in (want, ["poison"]*len(out))]
         require(result == dict(rows=rows), f"{op} probe failed {result}")
         require(entries[op]["probe"] is None, "duplicate probe")
-        entries[op]["probe"] = dict(op="G_"+name, inputs=ws, outputs=out, values=xs, expected=want)
+        entries[op]["probe"] = dict(op="G_"+name, inputs=ws, outputs=out, values=xs, expected=want,
+                                    operands=job["dag"]["nodes"][0][2])
     require(all(entries[op]["probe"] for op in occurrences), "missing registry probe")
     path.write_bytes(canonical(dict(HEADER, registryStatements=len(registry), operators=entries)))
     print(f"{len(cases)}/{len(entries)} generic opcodes sampled in the scalar DAG, "
