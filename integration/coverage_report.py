@@ -15,6 +15,8 @@ def imports():
     scripts = [p for p in paths if p.endswith(".py")]
     changes = subprocess.check_output(["git", "-C", CONSUMER, "diff", "--name-only", PIN],
                                       text=True).splitlines()
+    changes.extend(subprocess.check_output(["git", "-C", CONSUMER, "ls-files", "--others",
+                                            "--exclude-standard"], text=True).splitlines())
     result = {}
     for version in ("original", "patched"):
         clients = []

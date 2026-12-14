@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# The research workflow uses Lean, Git, Python's standard library and the built plugin.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+unset PYTHONPATH PYTHONHOME
+export PYTHONDONTWRITEBYTECODE=1
+python3 -S - <<'PY'
+from importlib.util import find_spec
+from shutil import which
+if find_spec("z3") or which("z3"):
+    raise SystemExit("run with the optional solver off the module and executable paths")
+PY
+lake build
+for suite in worker queries inventory discovery; do
+  python3 -S -m unittest discover -s tests -p "test_$suite.py"
+done
+python3 -S integration/replay.py
+python3 -S integration/coverage_report.py
+if [[ ${1:-} == --core ]]; then exit 0; fi
+: "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
+python3 -S integration/discover.py
+python3 -S integration/discover.py --resume
+python3 -S integration/instances.py
