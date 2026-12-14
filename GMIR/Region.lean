@@ -1,5 +1,6 @@
 import GMIR.Conversion
 import GMIR.FPBits
+import GMIR.Overflow
 import Lean.Data.Json
 
 namespace GMIR
@@ -7,6 +8,9 @@ open Lean
 
 inductive Op where
   | «and» | «or» | xor | add | sub | mul | smax | smin | umax | umin
+  | uaddsat | saddsat | usubsat | ssubsat | umulh | smulh | uavgfloor | uavgceil
+  | savgfloor | savgceil | abds | abdu | clmul | clmulh | clmulr | rotl | rotr | scmp | ucmp
+  | ushlsat | sshlsat
   deriving Repr, DecidableEq
 
 def Op.name : Op → String
@@ -14,6 +18,28 @@ def Op.name : Op → String
   | .add => "G_ADD" | .sub => "G_SUB" | .mul => "G_MUL"
   | .smax => "G_SMAX" | .smin => "G_SMIN"
   | .umax => "G_UMAX" | .umin => "G_UMIN"
+
+  | .uaddsat => "G_UADDSAT"
+  | .saddsat => "G_SADDSAT"
+  | .usubsat => "G_USUBSAT"
+  | .ssubsat => "G_SSUBSAT"
+  | .umulh => "G_UMULH"
+  | .smulh => "G_SMULH"
+  | .uavgfloor => "G_UAVGFLOOR"
+  | .uavgceil => "G_UAVGCEIL"
+  | .savgfloor => "G_SAVGFLOOR"
+  | .savgceil => "G_SAVGCEIL"
+  | .abds => "G_ABDS"
+  | .abdu => "G_ABDU"
+  | .clmul => "G_CLMUL"
+  | .clmulh => "G_CLMULH"
+  | .clmulr => "G_CLMULR"
+  | .rotl => "G_ROTL"
+  | .rotr => "G_ROTR"
+  | .scmp => "G_SCMP"
+  | .ucmp => "G_UCMP"
+  | .ushlsat => "G_USHLSAT"
+  | .sshlsat => "G_SSHLSAT"
 
 variable {w v : Nat}
 
@@ -29,11 +55,33 @@ def Op.eval : Op → Value w → Value w → Value w
   | .umax => strict fun x y => if x.ult y then y else x
   | .umin => strict fun x y => if x.ult y then x else y
 
+  | .uaddsat => strict fun x y => sat w false (x.toNat + (y.toNat : Int))
+  | .saddsat => strict fun x y => sat w true (x.toInt + y.toInt)
+  | .usubsat => strict fun x y => sat w false (x.toNat - (y.toNat : Int))
+  | .ssubsat => strict fun x y => sat w true (x.toInt - y.toInt)
+  | .umulh => strict fun x y => BitVec.ofNat w ((x.toNat * y.toNat) >>> w)
+  | .smulh => strict fun x y => BitVec.ofInt w ((x.toInt * y.toInt) / 2^w)
+  | .uavgfloor => strict fun x y => BitVec.ofNat w ((x.toNat + y.toNat) / 2)
+  | .uavgceil => strict fun x y => BitVec.ofNat w ((x.toNat + y.toNat + 1) / 2)
+  | .savgfloor => strict fun x y => BitVec.ofInt w ((x.toInt + y.toInt) / 2)
+  | .savgceil => strict fun x y => BitVec.ofInt w ((x.toInt + y.toInt + 1) / 2)
+  | .abds => strict fun x y => BitVec.ofNat w (x.toInt - y.toInt).natAbs
+  | .abdu => strict fun x y => BitVec.ofNat w (Int.ofNat x.toNat - y.toNat).natAbs
+  | .clmul => strict fun x y => BitVec.ofNat w (polynomialProduct x y)
+  | .clmulh => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> w)
+  | .clmulr => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> (w-1))
+  | .rotl => strict fun x y => x.rotateLeft y.toNat
+  | .rotr => strict fun x y => x.rotateRight y.toNat
+  | .scmp => strict fun x y => if x == y then 0 else if x.slt y then -1 else 1
+  | .ucmp => strict fun x y => if x == y then 0 else if x.ult y then -1 else 1
+  | .ushlsat => shift fun x n => sat w false (x.toNat * (2 : Int)^n)
+  | .sshlsat => shift fun x n => sat w true (x.toInt * 2^n)
+
 inductive Pred where
-  | eq | ne | sgt | ugt | ult | sge | sle | uge | ule
+  | eq | ne | slt | sgt | ugt | ult | sge | sle | uge | ule
 
 def Pred.name : Pred → String
-  | .sge => "sge" | .sle => "sle" | .uge => "uge" | .ule => "ule"
+  | .slt => "slt" | .sge => "sge" | .sle => "sle" | .uge => "uge" | .ule => "ule"
   | .eq => "eq" | .ne => "ne" | .sgt => "sgt" | .ugt => "ugt" | .ult => "ult"
 
 inductive Expr : Nat → Type where
@@ -55,8 +103,8 @@ inductive Expr : Nat → Type where
   | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
   | part (a : Expr m) (slot : Nat) : Expr n
-  | sum (a b : Expr n) : Expr n
-  | carry (a b : Expr n) : Expr 1
+  | wrapped (op : Overflow) (a b : Expr n) : Expr n
+  | overflow (op : Overflow) (a b : Expr n) : Expr 1
 
 structure Env where
   read : (w id : Nat) → Value w
@@ -68,7 +116,7 @@ def resizeVal (signed : Bool) : Value v → Value w
 
 def compareVal (p : Pred) : Value w → Value w → Value 1
   | .val a, .val b => .val (BitVec.ofBool (match p with
-    | .sge => b.sle a | .sle => a.sle b | .uge => b.ule a | .ule => a.ule b
+    | .slt => a.slt b | .sge => b.sle a | .sle => a.sle b | .uge => b.ule a | .ule => a.ule b
     | .eq => a == b | .ne => a != b | .sgt => b.slt a | .ugt => b.ult a | .ult => a.ult b))
   | _, _ => .poison
 
@@ -102,8 +150,8 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     match a.eval e with
     | .poison => .poison
     | .val x => .val ((x >>> (i * w)).setWidth w)
-  | _, .sum a b => (uaddo (a.eval e) (b.eval e)).1
-  | _, .carry a b => (uaddo (a.eval e) (b.eval e)).2
+  | _, .wrapped op a b => (op.eval (a.eval e) (b.eval e)).1
+  | _, .overflow op a b => (op.eval (a.eval e) (b.eval e)).2
 
 /-- Hash-cons only pure deterministic nodes. Source and target share retained nodes. -/
 abbrev Graph := StateM (Array Json) Json
@@ -136,8 +184,8 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]
   | w, @Expr.part v _ a i => do
     node "G_UNMERGE_VALUES" (List.replicate (v / w) w) [← a.emit] i
-  | w, .sum a b => do node "G_UADDO" [w,1] [← a.emit, ← b.emit]
-  | _, @Expr.carry v a b => do node "G_UADDO" [v,1] [← a.emit, ← b.emit] 1
+  | w, .wrapped op a b => do node op.name [w,1] [← a.emit, ← b.emit]
+  | _, @Expr.overflow v op a b => do node op.name [v,1] [← a.emit, ← b.emit] 1
 
 def Facts.max (f : Facts w) := (~~~f.zero).toNat
 def Facts.min (f : Facts w) := f.one.toNat

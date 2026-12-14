@@ -36,3 +36,17 @@ class FoldSamples(unittest.TestCase):
             dict(w=16,ops=["16:7c01","32:80000000"],out="fc01")]), 1)
         with self.assertRaisesRegex(ValueError, "G_FNEG"):
             compare("G_FNEG",[dict(w=16,ops=["16:7c01"],out="fe01")])
+
+    def test_overflow_pair(self):
+        from worker import call
+        for name, result in [("G_UADDO","0"),("G_SADDO","1"),("G_SMULO","1"),
+                             ("G_UMULO","0"),("G_USUBO","1"),("G_SSUBO","0")]:
+            refs = [["n",0,i] for i in range(2)]
+            dag = dict(inputs=[8,8],guard=["true"],outputs=[[r,r] for r in refs],
+                       nodes=[[name,[8,1],[["in",0,8],["in",1,8]]]])
+            xs = ("01","02") if "SUB" in name else ("7f","02")
+            values = [["poison","00","00"],["02","00","00"]]
+            samples = [[[x,"00","00"] for x in xs], values]
+            a,b = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+            self.assertEqual(a["outputs"][1], [result,result])
+            self.assertEqual(b["outputs"], [["poison","poison"]]*2)

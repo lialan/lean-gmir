@@ -11,9 +11,13 @@ from worker import call, canonical, digest, identity, require, unique
 
 OPS = {"G_" + op for op in """
     ADD SUB MUL AND OR XOR SHL LSHR ASHR TRUNC ZEXT SEXT SMIN SMAX UMIN UMAX
+    UADDSAT SADDSAT USUBSAT SSUBSAT UMULH SMULH UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL
+    ABDS ABDU CLMUL CLMULH CLMULR ROTL ROTR SCMP UCMP USHLSAT SSHLSAT
     FCMP FNEG FABS FCOPYSIGN IS_FPCLASS
-    ABS SITOFP UITOFP FPTOSI FPTOUI SEXT_INREG UADDO
+    ABS SITOFP UITOFP FPTOSI FPTOUI SEXT_INREG
 """.split()}
+OVERFLOW = {"G_" + s + op + "O" for s in "SU" for op in ("ADD", "SUB", "MUL")}
+OPS.update(OVERFLOW)
 
 
 def number(w, text):
@@ -33,7 +37,7 @@ def compare(name, rows):
         if name in ("G_FPTOSI","G_FPTOUI") and (ws != (32,) or w != 32):
             continue
         slot = row.get("res", 0)
-        widths = [ws[0],1] if name == "G_UADDO" else [w]
+        widths = [ws[0],1] if name in OVERFLOW else [w]
         require(0 <= slot < len(widths) and w == widths[slot], "fold result")
         op = name
         if name in ("G_SEXT_INREG", "G_IS_FPCLASS"):
@@ -76,7 +80,7 @@ def report():
         counts[name] = dict(samples=len(rows), checked=compare(name, rows))
     total = sum(r["samples"] for r in counts.values())
     n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 16997 and
+    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 23197 and
             {k for k,r in counts.items() if r["checked"]} == OPS, "fold inventory")
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))

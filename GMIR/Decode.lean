@@ -44,7 +44,9 @@ def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
   | _ => throw "reference"
 
 def operations : List Op :=
-  [.and,.or,.xor,.add,.sub,.mul,.smax,.smin,.umax,.umin]
+  [.and,.or,.xor,.add,.sub,.mul,.smax,.smin,.umax,.umin,
+   .uaddsat,.saddsat,.usubsat,.ssubsat,.umulh,.smulh,.uavgfloor,.uavgceil,
+   .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr,.rotl,.rotr,.scmp,.ucmp,.ushlsat,.sshlsat]
 
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
@@ -55,10 +57,10 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
        !ws.all (· == w) then throw "unmerge shape"
     return (List.range ws.length).map fun i => ⟨w,.part a.term i,cost⟩
   | [w,1], [a,b] =>
-    if op != "G_UADDO" then throw "multi-result opcode"
+    let some f := Overflow.all.find? (·.name == op) | throw "multi-result opcode"
     let x ← a.atWidth w
     let y ← b.atWidth w
-    return [⟨w,.sum x y,cost⟩, ⟨1,.carry x y,cost⟩]
+    return [⟨w,.wrapped f x y,cost⟩, ⟨1,.overflow f x y,cost⟩]
   | [w], [a,b] =>
     if op == "G_FCOPYSIGN" then
       if !FPBits.supported w || !FPBits.supported b.w then throw "floating width"
@@ -72,7 +74,7 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if op == "G_ASHR" then return [⟨w,.ashr (← a.atWidth w) b.term,cost⟩]
     if let some f := operations.find? (·.name == op) then
       return [⟨w,.bin f (← a.atWidth w) (← b.atWidth w),cost⟩]
-    let some p := [Pred.eq,.ne,.sgt,.ugt,.ult,.sge,.sle,.uge,.ule].find? ("G_ICMP:" ++ ·.name == op)
+    let some p := [Pred.eq,.ne,.slt,.sgt,.ugt,.ult,.sge,.sle,.uge,.ule].find? ("G_ICMP:" ++ ·.name == op)
       | throw "unsupported"
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
