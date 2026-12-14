@@ -106,7 +106,7 @@ class Protocol(unittest.TestCase):
 
     def test_float_conversions(self):
         dags = [d for d in call("capabilities", [])["checked"]
-                if any(n[0] in ("G_SITOFP","G_UITOFP") for n in d["nodes"])]
+                if d["guard"] == ["true"] and any(n[0] in ("G_SITOFP","G_UITOFP") for n in d["nodes"])]
         self.assertEqual(len(dags), 12)
         for d in dags:
             v, = d["inputs"]
@@ -120,6 +120,33 @@ class Protocol(unittest.TestCase):
                 if op == "G_SITOFP" and x >= 1 << (v-1):
                     x -= 1 << v
                 self.assertEqual(row["outputs"], [[struct.pack(fmt,x).hex()]*2])
+
+    def test_round_trips(self):
+        dags = [d for d in call("capabilities", [])["checked"]
+                if d["guard"][0] in ("integral32", "fits32")]
+        self.assertEqual(len(dags), 4)
+        for d in dags:
+            fp = d["guard"] == ["integral32"]
+            xs = (["00000000","80000000","00000001","bf800000","3fc00000",
+                   "4f000000","7f800000","7fa00001","7fc00001"] if fp else
+                  ["01000000","01000001","01000002","80000000","00000001"])
+            samples = [[[x,format(int(x,16)^0xffffffff,"08x"),x]] for x in xs]
+            samples.append([["poison","00000000","00000000"]])
+            rows = call("evalBatch",[dict(dag=d,samples=samples)])[0]["rows"]
+            self.assertTrue(all(r["refines"] or not r["guard"] for r in rows))
+            self.assertEqual(rows[-1]["outputs"], [["poison","poison"]])
+            self.assertFalse(rows[1]["refines"])
+            self.assertFalse(rows[1]["guard"])
+            if fp:
+                self.assertEqual([r["guard"] for r in rows[:-1]],
+                                 [True,False,False,True,False,True,False,False,False])
+                signed = d["nodes"][0][0] == "G_FPTOSI"
+                self.assertEqual(rows[3]["outputs"][0][0], "bf800000" if signed else "poison")
+                self.assertEqual(rows[5]["outputs"][0][0], "poison" if signed else "4f000000")
+                for r in rows[6:9]:
+                    self.assertEqual(r["outputs"][0][0], "poison")
+            else:
+                self.assertEqual([r["guard"] for r in rows[:-1]], [True,False,True,True,True])
 
     def test_rounding(self):
         a = ["in",0,32]

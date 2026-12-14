@@ -42,6 +42,7 @@ inductive Expr : Nat → Type where
   | shl (a : Expr n) (b : Expr m) : Expr n
   | lshr (a : Expr n) (b : Expr m) : Expr n
   | ashr (a : Expr n) (b : Expr m) : Expr n
+  | fromFP (signed : Bool) (a : Expr 32) : Expr 32
   | toFP (signed : Bool) (a : Expr m) : Expr n
   | sextInReg (k : Nat) (a : Expr n) : Expr n
   | resize (signed : Bool) (a : Expr m) : Expr n
@@ -81,6 +82,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .shl a b => shift (· <<< ·) (a.eval e) (b.eval e)
   | _, .lshr a b => shift (· >>> ·) (a.eval e) (b.eval e)
   | _, .ashr a b => shift BitVec.sshiftRight (a.eval e) (b.eval e)
+  | _, .fromFP s a => Binary32.toInteger s (a.eval e)
   | _, .toFP s a => convert s (a.eval e)
   | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
   | _, .resize s a => resizeVal s (a.eval e)
@@ -111,6 +113,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .shl a b => do node "G_SHL" [w] [← a.emit, ← b.emit]
   | w, .lshr a b => do node "G_LSHR" [w] [← a.emit, ← b.emit]
   | w, .ashr a b => do node "G_ASHR" [w] [← a.emit, ← b.emit]
+  | _, .fromFP s a => do node (if s then "G_FPTOSI" else "G_FPTOUI") [32] [← a.emit]
   | w, .toFP s a => do node (if s then "G_SITOFP" else "G_UITOFP") [w] [← a.emit]
   | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]
   | w, @Expr.resize v _ s a => do
@@ -132,7 +135,19 @@ def top (x : BitVec w) (n : Nat) :=
 def bottom (x : BitVec w) (n : Nat) :=
   decide (n ≤ w) && (List.range w).all fun i => decide (n ≤ i) || x.getLsbD i
 
+/-- Largest possible absolute value from the two signed endpoints. -/
+def Binary32.limit (s : Bool) (f : Facts 32) :=
+  if !s || f.max < Binary32.sign then f.max
+  else if Binary32.sign ≤ f.min then 2^32 - f.min
+  else max (Binary32.sign - f.min) (f.max - Binary32.sign)
+
+def Binary32.fits (s : Bool) (f : Facts 32) :=
+  (List.range 34).any fun n =>
+    decide (limit s f ≤ 2^n) && f.zero.toNat % 2^(n-24) == 2^(n-24)-1
+
 inductive Guard where
+  | fits (s : Bool)
+  | integral
   | conj (left right : Guard)
   | cover (w i j : Nat)
   | high (w k i : Nat) (ones : Bool)
@@ -161,6 +176,8 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .fits s => Binary32.fits s (e.facts 32 0)
+  | .integral => Binary32.integral (e.read 32 0)
   | .conj l r => l.holds e && r.holds e
   | .cover w i j => (e.facts w i).one ||| (e.facts w j).one == BitVec.allOnes w
   | .high w k i o =>
@@ -206,6 +223,8 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .fits s => toJson [toJson "fits32",toJson s]
+  | .integral => toJson ["integral32"]
   | .conj l r => toJson [toJson "and",l.json,r.json]
   | .cover w i j => toJson [toJson "cover",toJson w,toJson i,toJson j]
   | .high w k i o => toJson [toJson "high",toJson w,toJson k,toJson i,toJson o]

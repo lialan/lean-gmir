@@ -10,7 +10,7 @@ run_cmd do
                  ``orDist, ``xorDist, ``maskedAnd, ``weakenedMask, ``subtractMask, ``andSub,
                  ``swapped, ``sumAndCarry, ``splitFreeze, ``cancelAdd, ``disjointAdd, ``singleProof,
                  ``cubeSound, ``cubeFeasible, ``cubeImplies,
-                 ``convertExtended, ``maxAbs, ``productTest, ``maskBridge, ``dropNSW, ``dropNUW, ``negShiftNSW, ``orShiftNUW]
+                 ``Binary32.floatIntFloat, ``Binary32.intFloatInt, ``convertExtended, ``maxAbs, ``productTest, ``maskBridge, ``dropNSW, ``dropNUW, ``negShiftNSW, ``orShiftNUW]
   for name in proofs do
     let .thmInfo info ← getConstInfo name | throwError "expected theorem {name}"
     let axioms ← collectAxioms name

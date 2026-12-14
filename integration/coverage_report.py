@@ -120,6 +120,8 @@ def report():
     covered = Counter(r["role"] for r in rows if r["status"] == "replayed")
     empty = Counter(r["role"] for r in rows if r.get("infeasibleGuard"))
     matching = sum(r["role"] == "candidate" and r["selectedRecord"] for r in rows)
+    for role in ("disjuncts", "unselected_disjuncts", "dnf"):
+        require(covered[role] == total[role], f"incomplete replay for {role}")
     require(matching == 18 and covered["joint"] == 42, "joint coverage")
     for role, n in total.items():
         print(role, covered[role], "/", n, "including", empty[role], "known infeasible")

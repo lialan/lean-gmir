@@ -46,6 +46,10 @@ class Graph:
 
 def predicate(atoms, ws, result_width):
     match atoms:
+        case [["fitsfp",0,bool(s),32]] if ws == [32] and result_width == 32:
+            return ["fits32",s]
+        case [["fpclass",0,472],["fpintegral",0]] if ws == [32] and result_width == 32:
+            return ["integral32"]
         case [["all",["O",1]],["ltw",1,0]]:
             return ["boundedOnes",ws[0],ws[1]]
         case [["lowones",["Z",0],"r"]]:

@@ -25,3 +25,36 @@ def convert {v w : Nat} (signed : Bool) : Value v → Value w
   | .val x => .val (fromInteger w (if signed then x.toInt else x.toNat))
 
 end GMIR
+
+namespace GMIR.Binary32
+
+def sign := 2^31
+def unit := 2^23
+
+def magnitude (x : BitVec 32) := x.toNat % sign
+
+/-- Finite magnitudes at least one, in units of 2^-23. -/
+def scaled (a : Nat) := (unit + a % unit) * 2^(a / unit - 127)
+
+def integral : Value 32 → Bool
+  | .poison => true
+  | .val x =>
+    let a := magnitude x
+    x == 0 || (127 * unit ≤ a && a < 255 * unit && scaled a % unit == 0)
+
+def decodeInt (x : BitVec 32) : Int :=
+  let a := magnitude x
+  let n := if a < 127 * unit then 0 else scaled a / unit
+  if x.toNat < sign then n else -(n : Int)
+
+/-- Round toward zero. NaNs, infinities and out-of-range results are poison. -/
+def toInteger (s : Bool) : Value 32 → Value 32
+  | .poison => .poison
+  | .val x =>
+    let i := decodeInt x
+    let lo : Int := if s then -2147483648 else 0
+    let hi : Int := if s then 2147483648 else 4294967296
+    if magnitude x < 255 * unit ∧ lo ≤ i ∧ i < hi then .val (BitVec.ofInt 32 i)
+    else .poison
+
+end GMIR.Binary32

@@ -9,7 +9,7 @@ from catalog import TOOL, bits, ordinary, pinned
 from worker import call
 
 sys.path.insert(0, str(TOOL))
-from girs import precond
+from girs import precond, valuefacts
 
 
 def fact_cases(widths, rng):
@@ -36,20 +36,31 @@ class GuardBridge(unittest.TestCase):
                 for widths in clause["width_maps"]:
                     m = dict(widths)
                     d = ordinary(r, m, clause=clause)
-                    if d is None:
-                        self.assertIn(r["source_json"]["op"],
-                                      ("G_FPTOSI","G_FPTOUI","G_SITOFP","G_UITOFP"))
-                        continue
+                    self.assertIsNotNone(d)
                     ws = d["inputs"]
                     out = m[r["source_json"]["w"]]
                     rows, guards = [], []
-                    for facts in fact_cases(ws, rng):
+                    cases = list(fact_cases(ws, rng))
+                    if d["guard"][0] in ("fits32", "integral32"):
+                        for value in [0x80000000, 0x3f800000, 0x3fc00000, 0xbf800000,
+                                      0x7f800000, 0x7fc00000, 0x1000000, 0x1000001,
+                                      0x1000002, 0xff000000, 0x80000100]:
+                            cases.append([(~value & 0xffffffff, value)])
+                        for _ in range(200):
+                            mask = rng.getrandbits(32)
+                            value = rng.getrandbits(32) & mask
+                            cases.append([(mask ^ value, value)])
+                    for facts in cases:
                         rows.append([[bits(w,o),bits(w,z),bits(w,o)]
                                      for w,(z,o) in zip(ws,facts,strict=True)])
+                        if d["guard"] == ["integral32"]:
+                            # The theorem quantifies concrete values. Unknown class
+                            # facts cannot discharge its premise at a use site.
+                            facts = [valuefacts.concrete(facts[0], facts[0][1], 32)]
                         guards.append(precond.eval_pred(clause["pred_json"], facts, ws, out))
                     jobs.append(dict(dag=d,samples=rows))
                     expected.append((r["id"], widths, guards))
-        self.assertEqual(len(jobs), 591)
+        self.assertEqual(len(jobs), 595)
         for i in range(0, len(jobs), 16):
             results = call("evalBatch",jobs[i:i+16])
             for result, (name, widths, guards) in zip(results,expected[i:i+16],strict=True):

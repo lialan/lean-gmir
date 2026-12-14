@@ -77,6 +77,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       if k == 0 || k ≥ w then throw "in-register width"
       return [⟨w,.sextInReg k (← a.atWidth w),cost⟩]
     if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
+    if op == "G_FPTOSI" || op == "G_FPTOUI" then
+      if w != 32 then throw "unsupported"
+      return [⟨32,.fromFP (op == "G_FPTOSI") (← a.atWidth 32),cost⟩]
     if op == "G_SITOFP" || op == "G_UITOFP" then
       if ![16,32,64].contains w || a.w > 64 then throw "unsupported"
       return [⟨w,.toFP (op == "G_SITOFP") a.term,cost⟩]
@@ -90,6 +93,12 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
 
 def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
+  | [.str "fits32",.bool s] =>
+    if ws != #[32] then throw "integer conversion guard"
+    return .fits s
+  | [.str "integral32"] =>
+    if ws != #[32] then throw "floating conversion guard"
+    return .integral
   | [.str "cover",w,i,j] | [.str "trailComplement",w,i,j] =>
     let n ← width w
     let a ← i.getNat?
