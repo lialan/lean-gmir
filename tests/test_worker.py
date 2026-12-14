@@ -20,7 +20,10 @@ class Protocol(unittest.TestCase):
         dags = call("capabilities", [])["checked"]
         self.assertEqual(len(set(map(digest, dags))), len(dags))
         items = [dict(dag=d, samples=[]) for d in dags]
-        certs = replay(items, issue(items))
+        certs = []
+        for i in range(0, len(items), 64):
+            batch = items[i:i+64]
+            certs.extend(replay(batch, issue(batch)))
         self.assertTrue(all(c["status"] == "proved" for c in certs))
 
     def test_weak(self):
