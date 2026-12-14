@@ -28,10 +28,10 @@ def Op.eval : Op → Value w → Value w → Value w
   | .smin => strict fun x y => if x.slt y then x else y
 
 inductive Pred where
-  | eq | ne | sgt | ugt
+  | eq | ne | sgt | ugt | ult
 
 def Pred.name : Pred → String
-  | .eq => "eq" | .ne => "ne" | .sgt => "sgt" | .ugt => "ugt"
+  | .eq => "eq" | .ne => "ne" | .sgt => "sgt" | .ugt => "ugt" | .ult => "ult"
 
 inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
@@ -53,7 +53,7 @@ def resizeVal (signed : Bool) : Value v → Value w
 
 def compareVal (p : Pred) : Value w → Value w → Value 1
   | .val a, .val b => .val (BitVec.ofBool (match p with
-    | .eq => a == b | .ne => a != b | .sgt => b.slt a | .ugt => b.ult a))
+    | .eq => a == b | .ne => a != b | .sgt => b.slt a | .ugt => b.ult a | .ult => a.ult b))
   | _, _ => .poison
 
 def choose : Value 1 → Value w → Value w → Value w

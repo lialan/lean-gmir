@@ -1,0 +1,147 @@
+"""Translate pinned consumer inputs independently of the worker and solver."""
+from pathlib import Path
+import subprocess
+
+from worker import ROOT, digest, load, require
+
+CONSUMER = ROOT / ".consumer"
+TOOL = CONSUMER / "tools/gisel-rule-synth"
+PIN = "a7472983dd51748e8c1a8669f1335991f7c5cd4b"
+XOR = "synth_xor_535a60d9"
+JOINT = "joint_9e28056d92"
+
+
+def pinned(path):
+    original = subprocess.check_output(["git", "-C", CONSUMER, "show",
+                                        PIN + ":" + str(path.relative_to(CONSUMER))])
+    require(path.read_bytes() == original, f"changed input {path}")
+    return load(path)
+
+
+def bits(w, x):
+    return format(x % (1 << w), f"0{(w + 3) // 4}x")
+
+
+def literal(w, n):
+    return ["lit", w, bits(w, n)]
+
+
+class Graph:
+    def __init__(self):
+        self.nodes = []
+
+    def visit(self, tree):
+        if isinstance(tree, list):
+            return tree
+        op, w, args = tree
+        node = [op, [w], [self.visit(a) for a in args]]
+        if node not in self.nodes:
+            self.nodes.append(node)
+        return ["n", self.nodes.index(node), 0]
+
+    def dag(self, ws, guard, pairs):
+        outputs = [[self.visit(a), self.visit(b)] for a, b in pairs]
+        return dict(inputs=ws, guard=guard, nodes=self.nodes, outputs=outputs)
+
+
+def predicate(atoms, ws):
+    match atoms:
+        case []:
+            return ["true"]
+        case [["all", ["Z", i]]]:
+            return ["zero", ws[i], i]
+        case [["all2", ["Z", i], [kind, j]]] if kind in ("Z", "O"):
+            return ["masks", ws[i], i, j, kind == "O"]
+        case _:
+            return None
+
+
+def ordinary(r, m, commute=False):
+    ws = [m[w] for w in r["vw"]]
+    clause, = r["disjuncts"]
+    guard = predicate(clause["pred_json"], ws)
+    if guard is None:
+        return None
+
+    def tree(t):
+        if "var" in t:
+            i = t["var"]
+            return ["in", i, ws[i]]
+        if "lit" in t:
+            return literal(m[t["w"]], int(t["lit"]))
+        return t["op"], m[t["w"]], [tree(x) for x in t["args"]]
+
+    src = tree(r["source_json"])
+    if commute:
+        require(r["id"] == XOR and src[0] == "G_XOR", "commutation")
+        src[2].reverse()
+    return Graph().dag(ws, guard, [(src, tree(r["replacement_json"]))])
+
+
+def joint(r, m):
+    src, dst, plan = r["source"], r["candidate"], r["plan"]
+    guards = dst["required_guards"]
+    ws, refs, defined = [], {}, []
+    for i, x in enumerate(src["inputs"]):
+        w = m[x["w"]]
+        if i in guards["constant"]:
+            refs["in",i] = literal(w, int(x["const"],16))
+        else:
+            if i in guards["defined"]:
+                defined.append(len(ws))
+            refs["in",i] = ["in",len(ws),w]
+            ws.append(w)
+    if guards["distinct"] or len(defined) > 1:
+        return None
+    guard = ["defined", ws[defined[0]], defined[0]] if defined else ["true"]
+
+    def ref(a):
+        if a[0] == "lit":
+            return literal(m[a[2]], int(a[1]))
+        return refs[tuple(a)]
+
+    for kind, nodes in [("n",src["instrs"]), ("t",dst["new_instruction_dag"])]:
+        for i, n in enumerate(nodes):
+            if n.get("flags"):
+                return None
+            w, = n["ws"]
+            op = n["op"] + (":" + n["attr"] if n.get("attr") else "")
+            refs[kind,i,0] = op, m[w], [ref(a) for a in n["args"]]
+    require([p["output"] for p in dst["output_mapping"]] == src["outputs"], "order")
+    if r["id"] == JOINT:
+        require(plan["original_only"] and plan["guards"]["same_block"]
+                and plan["preserved_bindings"] == [{"action":"relax","node":0}]
+                and dst["relax_flags"] == dst["reused_source_instructions"] == [0]
+                and plan["output_replacements"] == dst["output_mapping"][1:], "joint actions")
+    pairs = [(refs[("n",*p["output"])],ref(p["value"])) for p in dst["output_mapping"]]
+    return Graph().dag(ws, guard, pairs)
+
+
+def obligations():
+    profiles = [pinned(TOOL / "targets" / (name + ".json")) for name in ("AMDGPU","AArch64")]
+    selected = {x.removesuffix("_1u") for p in profiles for x in p["baseline"]["order"]}
+    require(len(selected) == 31, "target selection")
+    for r in pinned(TOOL / "rules.json")["rules"]:
+        if r["id"] not in selected:
+            continue
+        clause, = r["disjuncts"]
+        domain = clause["width_maps"]
+        require(domain and len(set(map(digest, domain))) == len(domain)
+                and sorted(domain) == sorted(p["width_map"] for p in r["semantic_status"]["dnf_proofs"]),
+                "ordinary domain")
+        for m in domain:
+            for rev in ([False,True] if r["id"] == XOR else [False]):
+                yield r["id"], m, "commuted" if rev else "dnf", ordinary(r, dict(m), rev)
+    for r in pinned(TOOL / "joint/rules.json")["rules"]:
+        domain = r["plan"]["guards"]["width_maps"]
+        require(domain and sorted(domain) == sorted(p["width_map"] for p in r["proofs"]),
+                "joint domain")
+        for m in domain:
+            yield r["id"], m, "joint", joint(r, dict(m))
+
+
+def carry():
+    a, b, s, u, c = ["in",0,32], ["in",1,32], ["n",0,0], ["n",1,0], ["n",1,1]
+    return dict(inputs=[32,32], guard=["true"],
+                nodes=[["G_ADD",[32],[a,b]], ["G_UADDO",[32,1],[a,b]],
+                       ["G_ICMP:ult",[1],[s,a]]], outputs=[[s,u],[["n",2,0],c]])

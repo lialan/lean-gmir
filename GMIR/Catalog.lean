@@ -101,7 +101,7 @@ def carryRule (w : Nat) : Checked :=
   let a : Expr w := input 0
   let b : Expr w := input 1
   let s := bin .add a b
-  ⟨⟨[w,w], .always, [⟨w,s,sum a b⟩, ⟨1,cmp .ugt a s,carry a b⟩]⟩, "sumAndCarry", by
+  ⟨⟨[w,w], .always, [⟨w,s,sum a b⟩, ⟨1,cmp .ult s a,carry a b⟩]⟩, "sumAndCarry", by
     intro e _ _ o ho
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ho
     rcases ho with rfl | rfl <;>

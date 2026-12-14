@@ -58,7 +58,7 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
   | [w], [a,b] =>
     if let some f := operations.find? (·.name == op) then
       return [⟨w,.bin f (← a.atWidth w) (← b.atWidth w),cost⟩]
-    let some p := [Pred.eq,.ne,.sgt,.ugt].find? ("G_ICMP:" ++ ·.name == op)
+    let some p := [Pred.eq,.ne,.sgt,.ugt,.ult].find? ("G_ICMP:" ++ ·.name == op)
       | throw "unsupported"
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
