@@ -280,6 +280,10 @@ theorem signedMulOne {w : Nat} (x : BitVec w) (h : 1 < w) :
     x.smulOverflow 1#w = false := by
   simp [BitVec.smulOverflow,BitVec.toInt_one h,BitVec.toInt_lt,BitVec.le_toInt]
 
+private def overflowExpr : {w : Nat} → GMIR.Expr w → Bool
+  | _, .overflow .. | _, .wrapped .. => true
+  | _, _ => false
+
 private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .input _ | _, .lit _ => true
   | _, .bin op a b =>
@@ -324,6 +328,14 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         all_goals try (solve | apply BitVec.eq_of_toInt_eq; simp; omega
                              | apply BitVec.eq_of_toNat_eq; simp; omega)
         all_goals first | omega | apply BitVec.eq_of_toInt_eq; omega | apply BitVec.eq_of_toNat_eq; omega)))
+  let mut overflowCases := #[← `(tactic| skip)]
+  if r.outputs.any (fun o => overflowExpr o.src || overflowExpr o.dst) then
+    overflowCases := overflowCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := decide) [Refines, Overflow.eval, uaddo, GMIR.add, strict, compareVal, BitVec.add_comm, BitVec.mul_comm,
+          overflowZero, unsignedMulOne, signedMulOne]
+        all_goals simp [BitVec.usubOverflow, BitVec.ult, BitVec.uaddOverflow, BitVec.saddOverflow,
+          BitVec.umulOverflow, BitVec.smulOverflow, Int.add_comm, Nat.add_comm,
+          Int.mul_comm, Nat.mul_comm])))
   let proof ← `(by
     intro $env _ hg o h
     simp only [Guard.holds] at hg
@@ -332,12 +344,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals simp only [GMIR.Expr.eval]
     all_goals try exact refinesRefl _
     $casesStx:tactic*
-    all_goals try (solve
-      | simp (disch := decide) [Refines, Overflow.eval, uaddo, GMIR.add, strict, compareVal, BitVec.add_comm, BitVec.mul_comm,
-          overflowZero, unsignedMulOne, signedMulOne]
-        all_goals simp [BitVec.usubOverflow, BitVec.ult, BitVec.uaddOverflow, BitVec.saddOverflow,
-          BitVec.umulOverflow, BitVec.smulOverflow, Int.add_comm, Nat.add_comm,
-          Int.mul_comm, Nat.mul_comm])
+    $overflowCases:tactic*
     all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
       compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
