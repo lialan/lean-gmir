@@ -1,0 +1,264 @@
+diff --git a/tools/gisel-rule-synth/gi-rule-synth.py b/tools/gisel-rule-synth/gi-rule-synth.py
+index bf7ffc4..60b48f5 100644
+--- a/tools/gisel-rule-synth/gi-rule-synth.py
++++ b/tools/gisel-rule-synth/gi-rule-synth.py
+@@ -1372,8 +1372,9 @@ def _cmd_synth(args, session=None, resources=None):
+ # --------------------------------------------------------------- emit ---
+ 
+ def _load_db(path):
++    from girs.admission import unique
+     with open(path) as f:
+-        db = json.load(f)
++        db = json.load(f, object_pairs_hook=unique)
+     if db.get('format') != 'gi-rule-synth-library-v2':
+         sys.exit('%s: not a v2 rule library (rerun synth)' % path)
+     return db
+@@ -1387,6 +1388,8 @@ def cmd_emit(args):
+     if not args.all_candidates:
+         for name, p in profiles.items():
+             known.validate_profile(db, p, targets.get(name))
++    from girs import smt
++    db = known.refresh(db, smt.Z3Backend(timeout_ms=60000), None)
+     td, inc, info = emit.emit(db, profiles, args.all_candidates)
+     generated = [(args.td, td), (args.inc, inc)]
+     # After mine has promoted a joint target profile, the standard emitter
+@@ -1428,75 +1431,17 @@ def cmd_emit(args):
+ # ------------------------------------------------------------ recheck ---
+ 
+ def cmd_recheck(args):
+-    """Re-proves every rule in the library from its JSON form: every
+-    disjunct for each of its width schedules, and the emitted disjunction
+-    as a whole."""
+-    from girs import ir, precond, region, sibling, smt, synth, vector
++    from collections import Counter
++    from girs import known, smt
+     db = _load_db(args.db)
+     backend = smt.Z3Backend(timeout_ms=args.timeout_ms)
+-    bad = n = 0
+-    for r in db['rules']:
+-        src = ir.from_json(r['source_json'])
+-        tgt = ir.from_json(r['replacement_json'])
+-        cv = tuple(r.get('const_vars', ()))
+-        if r.get('region'):
+-            # Every output in one query, for each width map. The
+-            # replacements read inputs of the region only, each once.
+-            ok = not cv and (
+-                sibling.structural(r) if r['region'].get('siblings')
+-                else region.structural(r))
+-        else:
+-            ok = (set(ir.variables(tgt)) <= set(ir.variables(src)) and
+-                  vector.linear(tgt, r['vw'], cv))
+-        # A value below the root with bits that are not specified: the
+-        # proof is for each value of them, or the rule has the guard that
+-        # the values below the root have no other user.
+-        choice = None if r.get('region') else \
+-            synth.interior_choice(src, r['vw'])
+-        strong = choice == 'value' and not r['needs_one_use']
+-        if (choice == 'model' or synth.repeated_choice(src, r['vw'])) and \
+-                not r['needs_one_use']:
+-            ok = False
+-        status = 'valid' if ok else 'structural'
+-        slow = max([p.get('timeout_ms', 0)
+-                    for d in r['disjuncts'] +
+-                    r.get('unselected_disjuncts', [])
+-                    for p in d['proofs']] +
+-                   [p.get('timeout_ms', 0) for p in
+-                    r['semantic_status'].get('dnf_proofs', [])])
+-        checks = []
+-        for d in r['disjuncts'] + r.get('unselected_disjuncts', []):
+-            pred = tuple(precond.atom_from_json(a) for a in d['pred_json'])
+-            checks.append((d['width_maps'], [pred]))
+-        maps = {}
+-        for d in r['disjuncts']:
+-            for m in d['width_maps']:
+-                maps.setdefault(tuple(map(tuple, m)), []).append(tuple(
+-                    precond.atom_from_json(a) for a in d['pred_json']))
+-        checks += [([list(map(list, m))], dnf) for m, dnf in maps.items()]
+-        for wmaps, dnf in checks:
+-            if status != 'valid':
+-                break
+-            n += 1
+-            if r.get('region'):
+-                sched = region.schedules(r, wmaps)
+-                status = 'structural' if None in sched else \
+-                    region.verify(sched, dnf, backend)[0]
+-                continue
+-            sched = synth.rule_schedules(r, wmaps)
+-            status, _ = synth.verify(sched, dnf, backend, cv, strong)
+-            if status == 'unknown' and slow > backend.timeout_ms:
+-                # A proof of the rule had a longer time limit.
+-                with backend.limit(slow, slow / 1000.0 * len(sched)):
+-                    status, _ = synth.verify(sched, dnf, backend, cv,
+-                                             strong)
+-        if status != 'valid':
+-            bad += 1
+-            print('FAIL %s: %s' % (r['id'], status))
+-    print('recheck: %d/%d rules re-proved (%d proof obligations, %d solver '
+-          'calls)' % (len(db['rules']) - bad, len(db['rules']), n,
+-                      backend.calls))
+-    return 1 if bad else 0
++    audit = []
++    known.refresh(db, backend, None, audit)
++    counts = Counter(row[1] for row in audit)
++    print('recheck: %d rules, %d selected, %d unselected, %d DNF, %d calls'
++          % (len(db['rules']), counts['disjuncts'], counts['unselected_disjuncts'],
++             counts['dnf'], backend.calls))
++    return 0
+ 
+ 
+ def cmd_refresh_known(args):
+diff --git a/tools/gisel-rule-synth/girs/known.py b/tools/gisel-rule-synth/girs/known.py
+index b1558de..d0a2ed4 100644
+--- a/tools/gisel-rule-synth/girs/known.py
++++ b/tools/gisel-rule-synth/girs/known.py
+@@ -260,62 +260,87 @@ class Index:
+         return None
+ 
+ 
+-def refresh(db, backend, proof_dir):
+-    """Revalidate all stored obligations; a failed refresh is not publishable."""
++def obligations(rule):
++    """Yield each mandatory role, clause index, full map and predicate group."""
+     from . import region, sibling, vector
+-    out = copy.deepcopy(db)
+-    failures = []
+-    for original in out['rules']:
+-        r = private(original)
+-        src, tgt = (ir.from_json(r[k]) for k in
+-                    ('source_json', 'replacement_json'))
+-        cv = tuple(r.get('const_vars', ()))
+-        reg = r.get('region')
+-        structural = (not cv and (sibling.structural(r) if
+-                       reg.get('siblings') else region.structural(r))) if reg \
+-            else (set(ir.variables(tgt)) <= set(ir.variables(src)) and
+-                  vector.linear(tgt, r['vw'], cv))
+-        if not structural or ir.repeated_nondet(src):
+-            failures.append((r['id'], 'structural'))
+-            continue
+-        choice = None if reg else synth.interior_choice(src, r['vw'])
+-        if choice == 'model':
+-            r['needs_one_use'] = True
+-        strong = choice == 'value' and not r['needs_one_use']
+-        checks = []
+-        for d in r['disjuncts'] + r.get('unselected_disjuncts', []):
+-            checks.append((d, d['width_maps'], [d['_pred']]))
+-        maps = {}
+-        for d in r['disjuncts']:
++    r = private(rule)
++    src, tgt = (ir.from_json(r[k]) for k in ('source_json', 'replacement_json'))
++    cv, reg = tuple(r.get('const_vars', ())), r.get('region')
++    pairs = region.pairs_of(r) if reg else [(src, tgt)]
++    structural = (not cv and (sibling.structural(r) if
++                  reg.get('siblings') else region.structural(r))) if reg else (
++        set(ir.variables(tgt)) <= set(ir.variables(src)) and
++        vector.linear(tgt, r['vw'], cv))
++    choice = None if reg else synth.interior_choice(src, r['vw'])
++    if (not structural or any(ir.repeated_nondet(s) for s, _ in pairs)
++            or type(r['needs_one_use']) is not bool
++            or (choice == 'model' and not r['needs_one_use'])
++            or not r['disjuncts']):
++        raise ValueError('structural failure: ' + r['id'])
++    strong = choice == 'value' and not r['needs_one_use']
++    widths = set().union(*(synth.all_widths(s, t, r['vw']) for s, t in pairs))
++    groups = {}
++    for role in ('disjuncts', 'unselected_disjuncts'):
++        for i, d in enumerate(r.get(role, [])):
++            seen = set()
+             for m in d['width_maps']:
+-                maps.setdefault(synth._map_key(m), []).append(d['_pred'])
++                key = synth._map_key(m)
++                if (key in seen or len(key) != len(widths) or set(dict(key)) != widths
++                        or any(type(w) is not int or w <= 0 for p in key for w in p)):
++                    raise ValueError('invalid width map')
++                seen.add(key)
++                if role == 'disjuncts':
++                    groups.setdefault(key, []).append(d['_pred'])
++                yield role, i, key, [d['_pred']], strong
++            if not seen:
++                raise ValueError('empty width domain')
++    for key, dnf in groups.items():
++        yield 'dnf', None, key, dnf, strong
++
++
++def refresh(db, backend, proof_dir, audit=None):
++    """Validate the entire domain before publishing any proof files."""
++    from . import region
++    out = copy.deepcopy(db)
++    failures, pending = [], []
++    if len({r['id'] for r in out['rules']}) != len(out['rules']):
++        raise ValueError('duplicate rule')
++    for r in out['rules']:
++        checks = list(obligations(r))
+         r['semantic_status']['dnf_proofs'] = []
+-        checks += [(None, [list(m)], dnf) for m, dnf in maps.items()]
+-        status = 'valid'
+-        for d, wmaps, dnf in checks:
+-            sched = region.schedules(r, wmaps) if reg else \
+-                synth.rule_schedules(r, wmaps)
+-            status, proofs = (('structural', []) if None in sched else
+-                              region.verify(sched, dnf, backend)) if reg else \
+-                synth.verify(sched, dnf, backend, cv, strong)
+-            if status != 'valid':
+-                break
+-            saved = synth.save_proofs(proofs, proof_dir)
+-            if d is None:
+-                r['semantic_status']['dnf_proofs'] += saved
++        for d in r['disjuncts'] + r.get('unselected_disjuncts', []):
++            d['proofs'] = []
++        for role, i, key, dnf, strong in checks:
++            if r.get('region'):
++                sched = region.schedules(r, [key])
++                status, proofs = ('structural', []) if None in sched else \
++                    region.verify(sched, dnf, backend)
+             else:
+-                d['proofs'] = saved
+-        if status != 'valid':
+-            failures.append((r['id'], status))
+-            continue
++                sched = synth.rule_schedules(r, [key])
++                s, t, v, _ = sched[0]
++                if not ir.well_typed(s, v) or not ir.well_typed(t, v):
++                    raise ValueError('ill-typed schedule')
++                status, proofs = synth.verify(sched, dnf, backend,
++                                              tuple(r.get('const_vars', ())), strong)
++            if status == 'valid' and (len(proofs) != 1 or
++                    synth._map_key(proofs[0]['width_map']) != key or
++                    proofs[0]['result'] != 'unsat'):
++                status = 'missing evidence'
++            record = (r['id'], role, i, key, status)
++            if audit is not None:
++                audit.append(record)
++            if status != 'valid':
++                failures.append(record)
++                continue
++            dest = r['semantic_status']['dnf_proofs'] if role == 'dnf' else \
++                r[role][i]['proofs']
++            pending.append((dest, proofs))
+         r['semantic_status'].update(kind='verified_refinement',
+                                     model=synth.SEMANTIC_MODEL,
+-                                    solver='%s %s' % (backend.name,
+-                                                      backend.version))
+-        original.clear()
+-        original.update(synth.strip_private(r))
++                                    solver='%s %s' % (backend.name, backend.version))
+     if failures:
+-        raise ValueError('catalog was not changed; refresh failed: ' +
+-                         repr(failures))
++        raise ValueError('catalog was not changed; refresh failed: ' + repr(failures))
++    for dest, proofs in pending:
++        dest.extend(synth.save_proofs(proofs, proof_dir))
+     out['semantic_model'] = synth.SEMANTIC_MODEL
+     return stamp(out)
+diff --git a/tools/gisel-rule-synth/girs/mine.py b/tools/gisel-rule-synth/girs/mine.py
+index b8e1b9a..89a3ce3 100644
+--- a/tools/gisel-rule-synth/girs/mine.py
++++ b/tools/gisel-rule-synth/girs/mine.py
+@@ -1306,6 +1306,8 @@ def export(run, cli, log=print):
+         for name, t in targets.TARGETS.items():
+             if name != run.target.name:
+                 known.validate_profile(merged, _load(t.profile_path), t)
++        from . import smt
++        known.refresh(merged, smt.Z3Backend(timeout_ms=60000), None)
+         known.copy_proofs(merged, cli.DEFAULT_PROOFS,
+                          [run.p('library', 'proofs')])
+         if joint_export:
