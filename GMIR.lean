@@ -5,5 +5,6 @@ import GMIR.Integer
 import GMIR.Tuples
 import GMIR.Fixed
 import GMIR.Flagged
+import GMIR.Shifts
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
-  GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless
+  GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts

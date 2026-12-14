@@ -56,6 +56,18 @@ class Protocol(unittest.TestCase):
         self.assertTrue(all("diagnostic" in r for r in call("verifyBatch", jobs)))
         self.assertEqual(call("verifyBatch", [xor(24)])[0]["status"], "unknown")
 
+    def test_shift_amount_and_abs(self):
+        a, b = ["in",0,8], ["in",1,16]
+        dag = dict(inputs=[8,16],guard=["true"],nodes=[["G_SHL",[8],[a,b]]],
+                   outputs=[[["n",0,0],a]])
+        samples = [[["01","00","00"],[format(i,"04x"),"0000","0000"]]
+                   for i in (0,7,8,256)]
+        rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+        self.assertEqual([x["outputs"][0][0] for x in rows], ["01","80","poison","poison"])
+        dag.update(inputs=[8],nodes=[["G_ABS",[8],[a]]])
+        obs = call("evalBatch",[dict(dag=dag,samples=[[["80","00","00"]]])])
+        self.assertEqual(obs[0]["rows"][0]["outputs"], [["80","80"]])
+
     def test_tamper(self):
         jobs = [xor()]
         clean = issue(jobs)

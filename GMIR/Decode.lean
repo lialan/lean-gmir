@@ -66,6 +66,7 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     if w != 1 then throw "comparison width"
     return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
   | [w], [a] =>
+    if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
     if !(op == "G_TRUNC" && w < a.w ||
          (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
     return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
@@ -77,6 +78,25 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
 def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
   | [.str "true"] => return .always
+  | [.str "ult",w,i,j] =>
+    let n ← width w
+    let l ← i.getNat?
+    let r ← j.getNat?
+    if ws[l]? != some n || ws[r]? != some n then throw "range"
+    return .ult n l r
+  | [.str "ashrMask",w,v] =>
+    let n ← width w
+    let m ← width v
+    if ws != #[n,m,n] then throw "ashrMask"
+    return .ashrMask n m
+  | [.str "absRange",w] =>
+    let n ← width w
+    if ws != #[n,n] then throw "absRange"
+    return .absRange n
+  | [.str "shlMask",w] | [.str "doubleShift",w] =>
+    let n ← width w
+    if ws != #[n,n,n] then throw "shift guard"
+    return if (← g.getArr?)[0]! == .str "shlMask" then .shlMask n else .doubleShift n
   | [.str "both",w] =>
     let n ← width w
     if ws != #[n,n] then throw "both"

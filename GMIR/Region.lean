@@ -40,6 +40,7 @@ inductive Expr : Nat → Type where
   | ashr (a : Expr n) (b : Expr m) : Expr n
   | resize (signed : Bool) (a : Expr m) : Expr n
   | cmp (pred : Pred) (a b : Expr n) : Expr 1
+  | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
   | sum (a b : Expr n) : Expr n
   | carry (a b : Expr n) : Expr 1
@@ -61,6 +62,10 @@ def choose : Value 1 → Value w → Value w → Value w
   | .val c, x, y => if c = 1 then x else y
   | .poison, _, _ => .poison
 
+def absVal : Value w → Value w
+  | .poison => .poison
+  | .val x => .val (if x.slt 0 then -x else x)
+
 def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
@@ -70,6 +75,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .ashr a b => shift BitVec.sshiftRight (a.eval e) (b.eval e)
   | _, .resize s a => resizeVal s (a.eval e)
   | _, .cmp p a b => compareVal p (a.eval e) (b.eval e)
+  | _, .abs x => absVal (x.eval e)
   | _, .select c a b => choose (c.eval e) (a.eval e) (b.eval e)
   | _, .sum a b => (uaddo (a.eval e) (b.eval e)).1
   | _, .carry a b => (uaddo (a.eval e) (b.eval e)).2
@@ -94,11 +100,26 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, @Expr.resize v _ s a => do
     node (if v > w then "G_TRUNC" else if s then "G_SEXT" else "G_ZEXT") [w] [← a.emit]
   | _, .cmp p a b => do node ("G_ICMP:" ++ p.name) [1] [← a.emit, ← b.emit]
+  | w, .abs x => do node "G_ABS" [w] [← x.emit]
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]
   | w, .sum a b => do node "G_UADDO" [w,1] [← a.emit, ← b.emit]
   | _, @Expr.carry v a b => do node "G_UADDO" [v,1] [← a.emit, ← b.emit] 1
 
+def Facts.max (f : Facts w) := (~~~f.zero).toNat
+def Facts.min (f : Facts w) := f.one.toNat
+
+def top (x : BitVec w) (n : Nat) :=
+  decide (n ≤ w) && (List.range w).all fun i => decide (i + n < w) || x.getLsbD i
+
+def bottom (x : BitVec w) (n : Nat) :=
+  decide (n ≤ w) && (List.range w).all fun i => decide (n ≤ i) || x.getLsbD i
+
 inductive Guard where
+  | ult (w i j : Nat)
+  | ashrMask (w v : Nat)
+  | shlMask (w : Nat)
+  | doubleShift (w : Nat)
+  | absRange (w : Nat)
   | always
   | both (w : Nat)
   | ones (w i : Nat)
@@ -110,6 +131,17 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .ult w i j => decide ((e.facts w i).max < (e.facts w j).min)
+  | .ashrMask w v =>
+    top (e.facts w 2).zero (e.facts v 1).max &&
+    bottom (e.facts w 2).one (w - (e.facts v 1).min)
+  | .shlMask w => bottom (e.facts w 1).one (w - (e.facts w 2).min)
+  | .doubleShift w =>
+    bottom (e.facts w 2).one (e.facts w 1).max &&
+    bottom (e.facts w 1).zero (w - (e.facts w 2).min)
+  | .absRange w =>
+    top (e.facts w 1).zero (e.facts w 0).max &&
+    decide ((e.facts w 0).max ≤ (e.facts w 1).min)
   | .always => true
   | .both w => e.read w 0 != .poison && e.read w 1 != .poison
   | .ones w i => (e.facts w i).one == BitVec.allOnes w
@@ -127,6 +159,11 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .ult w i j => toJson [toJson "ult",toJson w,toJson i,toJson j]
+  | .ashrMask w v => toJson [toJson "ashrMask",toJson w,toJson v]
+  | .shlMask w => toJson [toJson "shlMask",toJson w]
+  | .doubleShift w => toJson [toJson "doubleShift",toJson w]
+  | .absRange w => toJson [toJson "absRange",toJson w]
   | .both w => toJson [toJson "both",toJson w]
   | .ones w i => toJson [toJson "ones",toJson w,toJson i]
   | .low w k => toJson [toJson "low",toJson w,toJson k]
