@@ -1,4 +1,5 @@
 import GMIR.FloatingFold
+import GMIR.IntegerFold
 import GMIR.Decode
 
 namespace GMIR.FoldRequest
@@ -20,8 +21,11 @@ def request (j : Json) : Result Json := do
   let a := BitVec.ofNat w x
   let strictMode := name.startsWith "G_STRICT_"
   let op := (name.drop (if strictMode then 9 else 2)).toString
-  if !name.startsWith "G_" || !FPBits.supported w || rm > 4 ||
-     (!strictMode && rm != 1) || slot != toJson 0 then throw "fold profile"
+  if !name.startsWith "G_" || rm > 4 || (!strictMode && rm != 1) then throw "fold profile"
+  if !strictMode && (!op.startsWith "F" || op == "FSHL" || op == "FSHR") && !op.startsWith "INTRINSIC_" &&
+     op != "LLROUND" && op != "LROUND" then
+    return ← IntegerFold.request op a out (← slot.getNat?) attr rest
+  if !FPBits.supported w || slot != toJson 0 then throw "fold profile"
   if strictMode && (op == "FCMP" || op == "FCMPS") then
     let [(v,y)] := rest | throw "comparison"
     let p := FPBits.predicates.idxOf (← attr.getStr?)

@@ -84,3 +84,21 @@ class FoldSamples(unittest.TestCase):
             self.assertEqual(compare(op,[dict(w=16,ops=["16:7d00","16:3c00"],out=out)]),1)
         with self.assertRaisesRegex(ValueError,"G_FMINIMUM"):
             compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])
+
+    def test_integer_probes(self):
+        rows = [
+            ("G_INSERT",dict(w=8,ops=["8:ff","4:5"],imm=2,out="d7")),
+            ("G_SBFX",dict(w=8,ops=["8:80","8:04","8:04"],out="f8")),
+            ("G_BSWAP",dict(w=16,ops=["16:1234"],out="3412")),
+            ("G_SREM",dict(w=8,ops=["8:80","8:ff"],out=None)),
+            ("G_FSHL",dict(w=8,ops=["8:11","8:22","8:0c"],out="12")),
+            ("G_ASSERT_SEXT",dict(w=8,ops=["8:f0"],imm=4,out=None)),
+            ("G_SADDE",dict(w=1,ops=["8:7f","8:00","1:1"],res=1,out="1")),
+            ("G_USUBE",dict(w=8,ops=["8:00","8:00","1:1"],res=0,out="ff")),
+        ]
+        for name, row in rows:
+            self.assertEqual(compare(name,[row]),1)
+            with self.assertRaisesRegex(ValueError,name):
+                compare(name,[dict(row,out="0")])
+        with self.assertRaises(ValueError):
+            compare("G_USUBE",[dict(rows[-1][1],res=1)])

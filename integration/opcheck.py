@@ -30,6 +30,8 @@ ARITHMETIC = {"FADD","FSUB","FMUL","FDIV","FREM","FMA"}
 STATUS = {"G_STRICT_" + n for n in ARITHMETIC}
 PROBES = STATUS | {"G_" + n for n in ARITHMETIC} | {
     "G_FMAD","G_FLDEXP","G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"} | {"G_" + op for op in """
+    ASSERT_ALIGN ASSERT_ZEXT ASSERT_SEXT BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR
+    INSERT SADDE SBFX SDIV SREM SSUBE TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U UADDE UBFX UDIV UREM USUBE
     FMINNUM FMAXNUM FMINNUM_IEEE FMAXNUM_IEEE FMINIMUM FMAXIMUM FMINIMUMNUM FMAXIMUMNUM
     FPTOSI FPTOUI FPTOSI_SAT FPTOUI_SAT LLROUND LROUND INTRINSIC_LRINT INTRINSIC_LLRINT
     FPTRUNC FPEXT FCANONICALIZE FFLOOR FCEIL INTRINSIC_TRUNC FRINT FNEARBYINT
@@ -115,7 +117,7 @@ def report():
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
     total = sum(r["samples"] for r in counts.values())
     n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 147599 and
+    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == total and
             {k for k,r in counts.items() if r["checked"]} == OPS | PROBES, "fold inventory")
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))
