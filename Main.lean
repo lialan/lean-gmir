@@ -1,0 +1,138 @@
+import GMIR
+import GMIR.Decode
+
+open Lean GMIR
+
+def pin := "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
+def profile := "pure-stable-scalar-v1"
+
+structure Sample where
+  bits : Option Nat
+  zero : Nat
+  one : Nat
+
+def sample (w : Nat) (j : Json) : Result Sample := do
+  let [.str v, .str z, .str o] := (← j.getArr?).toList | throw "sample"
+  let a ← hex w z
+  let b ← hex w o
+  if a &&& b != 0 then throw "conflicting masks"
+  if v == "poison" then return ⟨none,a.toNat,b.toNat⟩
+  let x ← hex w v
+  if x &&& a != 0 || x &&& b != b then throw "inadmissible sample"
+  return ⟨some x.toNat,a.toNat,b.toNat⟩
+
+def env (r : Rule) (row : Json) : Result Env := do
+  let xs ← row.getArr?
+  if xs.size != r.inputs.length then throw "sample arity"
+  let vs ← r.inputs.mapIdxM fun i w => sample w xs[i]!
+  return {
+    read := fun w i => match vs[i]?.bind Sample.bits with
+      | some n => .val (BitVec.ofNat w n)
+      | none => .poison
+    facts := fun w i => match vs[i]? with
+      | some s => ⟨BitVec.ofNat w s.zero,BitVec.ofNat w s.one⟩
+      | none => ⟨0,0⟩ }
+
+def value {w : Nat} : Value w → Json
+  | .poison => .str "poison"
+  | .val x => .str x.toHex
+
+def evaluate (r : Rule) (row : Json) : Result Json := do
+  let e ← env r row
+  let mut valid := true
+  let mut vals := #[]
+  for o in r.outputs do
+    let a := o.src.eval e
+    let b := o.dst.eval e
+    if a != .poison && a != b then valid := false
+    vals := vals.push (toJson [value a,value b])
+  return Json.mkObj [("guard",toJson (r.guard.holds e)), ("refines",toJson valid),
+                     ("outputs",.arr vals)]
+
+def resultOf (method : String) (j : Json) : Result Json := do
+  let dag ← j.getObjVal? "dag"
+  let r ← decode dag
+  let rows ← (← j.getObjVal? "samples").getArr?
+  if rows.size > 256 then throw "samples"
+  let mut fields := [("dag",dag),("samples",.arr rows)]
+  if method == "replay" then fields := ("certificate",← j.getObjVal? "certificate") :: fields
+  if j != Json.mkObj fields then throw "unexpected field"
+  let results ← rows.mapM (evaluate r)
+  if method == "evalBatch" then return Json.mkObj [("rows",.arr results)]
+  let mut answer := Json.mkObj [("status",.str "unknown")]
+  if let some c := catalog.find? (·.rule.json == dag) then
+    answer := Json.mkObj [("status",.str "proved"),("lemma",.str c.lemmaName),("dag",dag)]
+  else
+    for (row,i) in results.zipIdx do
+      if (← row.getObjValAs? Bool "guard") && !(← row.getObjValAs? Bool "refines") then
+        answer := Json.mkObj [("status",.str "refuted"),("dag",dag),
+                              ("witness",rows[i]!),("observed",row)]
+        break
+  if method == "replay" then
+    if (← answer.getObjVal? "status") == .str "unknown" ||
+       (← j.getObjVal? "certificate") != answer then throw "evidence mismatch"
+    return Json.mkObj [("status",.str "replay_accepted"),("checked",answer)]
+  return answer
+
+def request (j : Json) : Result Json := do
+  let method ← j.getObjValAs? String "method"
+  let items ← (← j.getObjVal? "items").getArr?
+  if j != Json.mkObj [("protocol",toJson 1),("llvm",.str pin),("profile",.str profile),
+                       ("method",.str method),("items",.arr items)] then throw "header"
+  if items.size > 128 then throw "batch"
+  if method == "capabilities" && items.isEmpty then
+    return Json.mkObj [("profile",.str profile),("llvm",.str pin),("maxWidth",toJson 256),
+      ("maxNodes",toJson 64),("flags",toJson ([] : List String)),("effects",.str "pure"),
+      ("checked",toJson (catalog.map fun c => c.rule.json))]
+  if !["verifyBatch","evalBatch","replay"].contains method then throw "unsupported"
+  if items.isEmpty then throw "empty"
+  return .arr (items.map fun i => match resultOf method i with
+    | .ok j => j
+    | .error msg => Json.mkObj [("diagnostic", .str (if msg == "unsupported" then msg else "malformed")),
+                               ("reason", .str msg)])
+
+def readBytes (s : IO.FS.Stream) (n : Nat) : IO ByteArray := do
+  let mut b := ByteArray.empty
+  while b.size < n do
+    let chunk ← s.read (n - b.size).toUSize
+    if chunk.size == 0 then break
+    b := b ++ chunk
+  return b
+
+def parse (b : ByteArray) : Result Json := do
+  let some s := String.fromUTF8? b | throw "utf8"
+  -- The wire alphabet excludes escapes, fractions and exponents.
+  let mut quoted := false
+  let mut depth := 0
+  let mut digits := 0
+  for c in s.toList do
+    if c == '\\' then throw "escape"
+    if c == '"' then quoted := !quoted
+    else if !quoted then
+      if c == '[' || c == '{' then depth := depth + 1
+      if c == ']' || c == '}' then depth := depth - 1
+      if digits > 0 && c == 'e' then throw "exponent"
+      digits := if c.isDigit then digits + 1 else 0
+      if depth > 24 || digits > 6 || c == '.' || c == 'E' || c == '-' then throw "bounds"
+  let j ← Json.parse s
+  if j.compress != s then throw "noncanonical"
+  return j
+
+def main : IO Unit := do
+  let input ← IO.getStdin
+  let output ← IO.getStdout
+  for _ in [:256] do
+    let h ← readBytes input 4
+    if h.size == 0 then return
+    let n := h.foldl (fun a b => a * 256 + b.toNat) 0
+    if h.size != 4 || n == 0 || n > 262144 then throw (IO.userError "frame")
+    let payload ← readBytes input n
+    if payload.size != n then throw (IO.userError "short frame")
+    let result := match (parse payload).bind request with
+      | .ok j => j
+      | .error _ => Json.mkObj [("diagnostic",.str "invalid request")]
+    let body := result.compress.toUTF8
+    if body.size > 4194304 then throw (IO.userError "response")
+    let hdr := ByteArray.mk (#[24,16,8,0].map fun i => (body.size >>> i).toUInt8)
+    output.write (hdr ++ body)
+    output.flush

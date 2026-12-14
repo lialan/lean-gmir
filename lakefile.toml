@@ -1,6 +1,10 @@
 name = "lean-gmlir"
 version = "0.1.0"
-defaultTargets = ["GMIR"]
+defaultTargets = ["GMIR", "gmir"]
 
 [[lean_lib]]
 name = "GMIR"
+
+[[lean_exe]]
+name = "gmir"
+root = "Main"

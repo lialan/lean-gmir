@@ -93,12 +93,14 @@ def Expr.emit : {w : Nat} → Expr w → Graph
 
 inductive Guard where
   | always
+  | required (w i : Nat) (mask : BitVec w)
   | zero (w i : Nat)
   | masks (w i j : Nat) (ones : Bool)
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
   | .always => true
+  | .required w i mask => (e.facts w i).zero &&& mask == mask
   | .zero w i => (e.facts w i).zero == BitVec.allOnes w
   | .masks w i j ones =>
     let f := e.facts w j
@@ -107,6 +109,7 @@ def Guard.holds (e : Env) : Guard → Bool
 
 def Guard.json : Guard → Json
   | .always => toJson ["true"]
+  | .required w i mask => toJson [toJson "required", toJson w, toJson i, toJson mask.toHex]
   | .zero w i => toJson [toJson "zero", toJson w, toJson i]
   | .masks w i j o => toJson [toJson "masks", toJson w, toJson i, toJson j, toJson o]
   | .defined w i => toJson [toJson "defined", toJson w, toJson i]

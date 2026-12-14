@@ -1,0 +1,119 @@
+import GMIR.Region
+namespace GMIR
+open Lean
+
+abbrev Result := Except String
+
+def hex (w : Nat) (s : String) : Result (BitVec w) := do
+  if s.length != (w + 3) / 4 then throw "hex width"
+  let mut n := 0
+  for c in s.toList do
+    let d := "0123456789abcdef".toList.idxOf c
+    if d ≥ 16 then throw "hex digit"
+    n := 16 * n + d
+  if n ≥ 2^w then throw "literal overflow"
+  return BitVec.ofNat w n
+
+structure Term where
+  w : Nat
+  term : Expr w
+  cost : Nat := 1
+
+def Term.atWidth (t : Term) (w : Nat) : Result (Expr w) :=
+  if h : t.w = w then .ok (h ▸ t.term) else .error "operand width"
+
+def width (j : Json) : Result Nat := do
+  let w ← j.getNat?
+  if w == 0 || w > 256 then throw "width"
+  return w
+
+def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
+  match (← j.getArr?).toList with
+  | [.str "in", i, w] =>
+    let k ← i.getNat?
+    let n ← width w
+    if ws[k]? != some n then throw "input"
+    return ⟨n, .input k, 1⟩
+  | [.str "lit", w, .str x] =>
+    let n ← width w
+    return ⟨n, .lit (← hex n x), 1⟩
+  | [.str "n", i, slot] =>
+    let some results := ns[← i.getNat?]? | throw "forward reference"
+    let some t := results[← slot.getNat?]? | throw "slot"
+    return t
+  | _ => throw "reference"
+
+def operations : List Op :=
+  [.and,.or,.xor,.add,.sub,.mul,.shl,.lshr,.ashr,.smax,.smin]
+
+def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
+  let cost := 1 + (args.map Term.cost).sum
+  if cost > 256 then throw "expression budget"
+  match ws, args with
+  | [w,1], [a,b] =>
+    if op != "G_UADDO" then throw "multi-result opcode"
+    let x ← a.atWidth w
+    let y ← b.atWidth w
+    return [⟨w,.sum x y,cost⟩, ⟨1,.carry x y,cost⟩]
+  | [w], [a,b] =>
+    if let some f := operations.find? (·.name == op) then
+      return [⟨w,.bin f (← a.atWidth w) (← b.atWidth w),cost⟩]
+    let some p := [Pred.eq,.ne,.sgt,.ugt].find? ("G_ICMP:" ++ ·.name == op)
+      | throw "unsupported"
+    if w != 1 then throw "comparison width"
+    return [⟨1,.cmp p a.term (← b.atWidth a.w),cost⟩]
+  | [w], [a] =>
+    if !(op == "G_TRUNC" && w < a.w ||
+         (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
+    return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
+  | [w], [c,a,b] =>
+    if op != "G_SELECT" then throw "select"
+    return [⟨w,.select (← c.atWidth 1) (← a.atWidth w) (← b.atWidth w),cost⟩]
+  | _, _ => throw "arity"
+
+def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
+  match (← g.getArr?).toList with
+  | [.str "true"] => return .always
+  | [.str op, w, i] =>
+    let n ← width w
+    let k ← i.getNat?
+    if ws[k]? != some n then throw "guard operand"
+    match op with
+    | "defined" => return .defined n k
+    | "zero" => return .zero n k
+    | _ => throw "guard"
+  | [.str "required",w,i,.str mask] =>
+    let n ← width w
+    let k ← i.getNat?
+    if ws[k]? != some n then throw "guard operand"
+    return .required n k (← hex n mask)
+  | [.str "masks",w,i,j,.bool o] =>
+    let n ← width w
+    let k ← i.getNat?
+    let l ← j.getNat?
+    if ws[k]? != some n || ws[l]? != some n then throw "guard operands"
+    return .masks n k l o
+  | _ => throw "guard shape"
+
+def decode (j : Json) : Result Rule := do
+  let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
+  let nodes ← (← j.getObjVal? "nodes").getArr?
+  let outputs ← (← j.getObjVal? "outputs").getArr?
+  if ws.size > 16 || nodes.size > 64 || outputs.isEmpty || outputs.size > 8 then throw "size"
+  let g ← decodeGuard ws (← j.getObjVal? "guard")
+  let mut ns := #[]
+  for n in nodes do
+    let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"
+    let ts ← instruction op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
+    ns := ns.push ts
+  let mut os := []
+  for o in outputs do
+    let [s,t] := (← o.getArr?).toList | throw "output"
+    let x ← ref ws ns s
+    let y ← ref ws ns t
+    os := os ++ [Output.mk x.w x.term (← y.atWidth x.w)]
+  let r := Rule.mk ws.toList g os
+  if r.json != j then throw "noncanonical DAG"
+  return r
+
+end GMIR
