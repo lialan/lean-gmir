@@ -241,7 +241,10 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let env := mkIdent `e
   let mut casesStx := #[]
   for (w,i) in r.inputs.zipIdx do
-    if w == 1 then
+    if let .defined .. := r.guard then
+      casesStx := casesStx.push (← `(tactic| all_goals
+        cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> simp_all [hc]))
+    else if w == 1 then
       casesStx := casesStx.push (← `(tactic| all_goals
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))
     else casesStx := casesStx.push (← `(tactic| all_goals cases GMIR.Env.read $env $(quote w) $(quote i)))
@@ -259,6 +262,9 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try simp only [andOneNat,BitVec.toNat_ofBool, Bool.toNat]
     all_goals try simp [strict, choose,
         resizeVal, shift, compareVal, BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)]
+    all_goals try (solve | simp [Refines, BitVec.mul_comm, BitVec.add_comm,
+      BitVec.and_comm, BitVec.or_comm, BitVec.xor_comm, BitVec.mul_assoc, BitVec.add_assoc,
+      BitVec.and_assoc, BitVec.or_assoc, BitVec.xor_assoc])
     all_goals try omega
     all_goals try split <;> simp_all [strict, choose, resizeVal, shift, compareVal, bne_iff_ne]
     all_goals try omega
