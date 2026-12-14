@@ -8,6 +8,7 @@ import subprocess
 
 from catalog import CONSUMER, PIN
 from coverage_report import OUT, inventory
+from generic import TABLE, inventory as generic_inventory
 from worker import HEADER, call, canonical, digest, identity, load, require
 
 
@@ -30,7 +31,7 @@ def ledger():
     directory, = re.findall("^LLVM_SOURCE_DIR:STATIC=(.+)$",cache,re.M)
     llvm = Path(directory).parent
     rev = HEADER["llvm"]
-    td = "llvm/include/llvm/Target/GenericOpcodes.td"
+    td = TABLE
     docs = "llvm/docs/GlobalISel/GenericOpcode.md"
     tracking = "llvm/lib/CodeGen/GlobalISel/GISelValueTracking.cpp"
     mi = "llvm/include/llvm/CodeGen/MachineInstr.h"
@@ -51,10 +52,11 @@ def ledger():
             and results["artifacts"]["folds"] == digest(folds), "stale fold evidence")
     require(len(folds["counts"]) == 189, "incomplete operator inventory")
     entries = {}
-    for op, counts in folds["counts"].items():
+    for op in generic_inventory(llvm):
         entries[op] = dict(declaration={td:decls[op]},
-                           mentions={k:v[op] for k,v in refs.items()}, folds=counts,
+                           mentions={k:v[op] for k,v in refs.items()}, folds=folds["counts"].get(op),
                            catalogStatements={}, deployment=False)
+    require(folds["counts"].keys() <= entries.keys(), "unknown consumer opcode")
     for row, dags in inventory():
         for d in dags:
             for op, widths, _ in d["nodes"]:

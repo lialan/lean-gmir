@@ -6,16 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import bits
 from worker import call, issue, replay
-
-
-def operation(op, inputs, outputs, values):
-    args = [["in", i, w] for i, w in enumerate(inputs)]
-    refs = [["n", 0, i] for i in range(len(outputs))]
-    dag = dict(inputs=inputs, guard=["true"], nodes=[[op, outputs, args]],
-               outputs=[[ref, ref] for ref in refs])
-    samples = [[["poison" if x is None else bits(w, x), bits(w, 0), bits(w, 0)]
-                for x, w in zip(row, inputs, strict=True)] for row in values]
-    return dict(dag=dag, samples=samples)
+from generic import operation
 
 
 def evaluate(*args):
