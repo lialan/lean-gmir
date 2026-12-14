@@ -50,3 +50,14 @@ class Pilot(unittest.TestCase):
                 bad[group][field] = "stale"
                 with patch("pilot.load", return_value=bad), self.assertRaisesRegex(ValueError, "stale"):
                     check_build([])
+
+    def test_codegen(self):
+        from codegen import check
+        off = dict(fired=[], code="ff00", codeLenInByte=2, instructions=2)
+        on = dict(fired=[XOR], code="ff", codeLenInByte=1, instructions=1)
+        runs = dict(off=off, historical=on, pilot=on)
+        check("xor", runs)
+        for bad in (dict(runs, pilot=off), dict(runs, off=dict(off,codeLenInByte=1)),
+                    dict(runs, historical=dict(on,code="aa")), {"off":off}):
+            with self.assertRaises(ValueError):
+                check("xor", bad)

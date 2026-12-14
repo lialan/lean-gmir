@@ -23,3 +23,4 @@ python3 -S integration/pilot.py
 python3 -S integration/discover.py
 python3 -S integration/discover.py --resume
 python3 -S integration/instances.py
+python3 -S integration/codegen.py
