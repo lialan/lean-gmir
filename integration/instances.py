@@ -10,6 +10,8 @@ from replay import run
 from pilot import check_build
 from worker import canonical, load, unique
 
+PILOT_PROOF = ROOT / "integration/Pilot.lean"
+
 
 def facts(source, joint, binary=LLC):
     path = OUT / (source.stem + ".facts.jsonl")
@@ -72,6 +74,8 @@ def check_instances(check=False):
     path = OUT / "instances.json"
     if not check:
         path.unlink(missing_ok=True)
+    proof_hash = digest(PILOT_PROOF)
+    subprocess.run(["lake", "env", "lean", PILOT_PROOF], check=True, cwd=ROOT, timeout=90)
     certs = run(ROOT / ".build/certificates.json", False)
     build = check_build(certs)
     pilot(check)
@@ -95,7 +99,7 @@ def check_instances(check=False):
     row, = [r for r in facts(source, False) if r["fn"] == fn]
     check_xor(row, 16, False)
     record(fn, "original", "amdgcn", proofs[XOR_ID,16,"dnf"], row,
-           ["xorObservations", "extendTruncated"])
+           ["GMIR.Pilot.narrow"])
     source = XOR
     rows = facts(source, False)
     for w in (8,16,32,64):
@@ -110,7 +114,7 @@ def check_instances(check=False):
                     rejected(check_xor, bad, w, rev)
             proof = proofs[XOR_ID,w,"commuted" if rev else "dnf"]
             record(fn, "xor", "amdgcn", proof, row,
-                   ["xorObservations"] + (["extendTruncated"] if w < 32 else []))
+                   ["GMIR.Pilot.narrow" if w < 32 else "GMIR.Pilot.wide"])
     for source, tag, names in [(JOINT,"joint",["and_sub"]),
                                (CASES/"joint.before.mir","extra",["commuted","flag","swapped_users"])]:
         rows = facts(source, True)
@@ -130,7 +134,8 @@ def check_instances(check=False):
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
     record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, [])
     require(check_build(certs) == build, "pilot changed during capture")
-    data = canonical(dict(scope="pilot-only", build=build, instances=records))
+    require(digest(PILOT_PROOF) == proof_hash, "changed instance theorem")
+    data = canonical(dict(scope="pilot-only", build=build, instances=records, proof=proof_hash))
     if check:
         require(path.read_bytes() == data, "changed instance evidence")
     else:

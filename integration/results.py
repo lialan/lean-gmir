@@ -9,7 +9,7 @@ from catalog import PIN, obligations
 from codegen import CASES, RESULTS, check as check_codegen, command, metrics
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
-from instances import check_instances
+from instances import PILOT_PROOF, check_instances
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
 from intrinsics import collect as collect_intrinsics
@@ -128,6 +128,7 @@ def summary(recheck=False):
     instances = read("mir/instances")
     code = read("codegen/measurements")
     require(code["build"] == instances["build"] == files["pilot"] and
+            instances["proof"] == file_digest(PILOT_PROOF) and
             len(instances["instances"]) == 14, "stale observations")
     measurements(code["samples"],policy["comparison"]["minimumPairs"])
     materialized = read("mir/add3")

@@ -79,7 +79,40 @@ def joint(before, after, fn):
     require(expected == after[fn], fn + " operand, frame or outside use")
 
 
+def shifted_xor(src, result, w, reverse, original=False):
+    # Match the complete input slice used by GMIR.Pilot.wide or .narrow.
+    # In particular, an ANYEXT with another observer cannot use this proof.
+    regs = (["$vgpr0_vgpr1", "$vgpr2_vgpr3", "$vgpr4_vgpr5"] if w == 64
+            else ["$vgpr0", "$vgpr1", "$vgpr2"])
+    expected = ["bb.0:", "liveins: " + ", ".join(regs)]
+    width = max(32, w)
+    full = [f"%{n}" + ("full" if w < 32 and not original else "") for n in "abc"]
+    a, b, c = ["%x", "%b16", "%c16"] if original else ["%a", "%b", "%c"]
+    copies = [f"{n}:_(s{width}) = COPY {r}" for n,r in zip(full,regs)]
+    if w < 32:
+        truncs = [f"{t}:_(s{w}) = G_TRUNC {n}(s32)" for t,n in zip([a,b,c],full)]
+        expected.extend(copies + truncs if original else [s for p in zip(copies,truncs) for s in p])
+    else:
+        expected.extend(copies)
+    args = f"%z, {a}" if reverse else f"{a}, %z"
+    expected.extend([f"%k:_(s{w}) = G_CONSTANT i{w} {w // 2}",
+                     f"%p:_(s{w}) = G_SHL {b}, %k(s{w})",
+                     f"%q:_(s{w}) = G_LSHR {c}, %k(s{w})",
+                     f"%z:_(s{w}) = G_AND %p, %q",
+                     f"%r:_(s{w}) = G_XOR {args}"])
+    out = "%r"
+    if w < 32:
+        out = "%r32" if original else "%res"
+        expected.append(f"{out}:_(s32) = G_ANYEXT %r(s{w})")
+    ret = f"SI_RETURN implicit {regs[0]}"
+    expected.extend([f"{regs[0]} = COPY {out}(s{width})", ret])
+    require(w in (8,16,32,64) and src == expected, "wrong XOR source or observer")
+    require(result == [*src[:3], f"{regs[0]} = COPY {full[0]}(s{width})", ret],
+            "wrong XOR replacement")
+
+
 def ordinary(before, after):
+    require(before.keys() == after.keys() and len(before) == 15, "changed function set")
     for w in (8, 16, 24, 32, 64):
         for kind in ("fwd", "rev", "overlap"):
             fn = f"xor_{w}_{kind}"
@@ -89,11 +122,7 @@ def ordinary(before, after):
             if w == 24 or kind == "overlap":
                 require(src == after[fn], fn + " unexpected fold")
                 continue
-            require(f"%k:_(s{w}) = G_CONSTANT i{w} {w // 2}" in src, fn)
-            a, ty = ("%afull", 32) if w < 32 else ("%a", w)
-            dst = src[-2].split()[0]
-            require(after[fn] == [*src[:3], f"{dst} = COPY {a}(s{ty})", src[-1]],
-                    fn + " wrong replacement")
+            shifted_xor(src, after[fn], w, kind == "rev")
 
 
 def rejected(check, *args):
@@ -116,8 +145,7 @@ def pilot(check=False):
     fn = "xor_known_zero_s16"
     original = run("original-pre", ORD, pre, "OFF")[fn]
     updated = run("original", ORD, pre + "," + O)[fn]
-    require(original[-4:-2] == ["%r:_(s16) = G_XOR %x, %z", "%r32:_(s32) = G_ANYEXT %r(s16)"]
-            and updated == [*original[:3], "$vgpr0 = COPY %a(s32)", original[-1]], fn)
+    shifted_xor(original, updated, 16, False, original=True)
     before = run("joint-pre", JOINT, "none")
     after = run("joint", JOINT, J)
     require(before.keys() == after.keys() and all(before[k] == after[k] for k in before
@@ -138,6 +166,12 @@ def pilot(check=False):
     bx = run("xor-pre", XOR, "none")
     ax = run("xor", XOR, O)
     ordinary(bx, ax)
+    for old, new in [("G_LSHR", "G_ASHR"), ("G_AND", "G_OR"), ("i8 4", "i8 3"),
+                     ("G_SHL", "nuw G_SHL"), ("G_TRUNC %afull", "G_TRUNC %bfull")]:
+        bad = [s.replace(old, new) for s in bx["xor_8_rev"]]
+        rejected(shifted_xor, bad, ax["xor_8_rev"], 8, True)
+    rejected(shifted_xor, bx["xor_8_rev"] + ["$vgpr1 = COPY %res(s32)"],
+             ax["xor_8_rev"], 8, True)
     for old, new in [("%a(s32)", "%b(s32)"), ("COPY %a", "COPY %z")]:
         bad = dict(ax, xor_32_rev=[s.replace(old,new) for s in ax["xor_32_rev"]])
         rejected(ordinary, bx, bad)
