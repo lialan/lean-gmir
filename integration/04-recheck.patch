@@ -1,0 +1,33 @@
+diff --git a/tools/gisel-rule-synth/gi-rule-synth.py b/tools/gisel-rule-synth/gi-rule-synth.py
+index 60b48f5..192e21d 100644
+--- a/tools/gisel-rule-synth/gi-rule-synth.py
++++ b/tools/gisel-rule-synth/gi-rule-synth.py
+@@ -2037,6 +2037,8 @@ def build_parser():
+     p = sub.add_parser('recheck', help='re-prove every rule in the database')
+     p.add_argument('db', nargs='?', default=DEFAULT_DB)
+     p.add_argument('--timeout-ms', type=int, default=60000)
++    p.add_argument('--lean', action='store_true',
++                   help='replay saved lean-gmlir scalar evidence for the pinned catalog')
+     p.set_defaults(fn=cmd_recheck)
+ 
+     p = sub.add_parser('select', help='write a target profile: coverage, '
+@@ -2176,6 +2178,8 @@ def build_parser():
+     p = sub.add_parser('joint-recheck', help='check stored joint rules and '
+                        'their proofs again')
+     p.add_argument('--rules', required=True)
++    p.add_argument('--lean', action='store_true',
++                   help='replay saved lean-gmlir scalar evidence for the pinned catalog')
+     p.set_defaults(fn=cmd_joint_recheck)
+ 
+     p = sub.add_parser('joint-emit', help='generate TableGen and C++ of '
+@@ -2195,6 +2199,10 @@ def build_parser():
+ 
+ def main():
+     args = build_parser().parse_args()
++    if getattr(args, 'lean', False):
++        script = os.path.join(os.path.dirname(paths.REPO), 'integration', 'recheck.py')
++        db = args.db if args.cmd == 'recheck' else args.rules
++        sys.exit(subprocess.call([sys.executable, '-S', script, args.cmd, db]))
+     sys.exit(args.fn(args) or 0)
+ 
+ 

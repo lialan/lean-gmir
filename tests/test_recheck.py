@@ -1,0 +1,33 @@
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from recheck import TOOL, recheck
+
+
+class Recheck(unittest.TestCase):
+    def test_wrong_database(self):
+        cli = TOOL / "gi-rule-synth.py"
+        for args in (["recheck", TOOL / "joint/rules.json"],
+                     ["joint-recheck", "--rules", TOOL / "rules.json"]):
+            p = subprocess.run([sys.executable, "-S", cli, *args, "--lean"],
+                               capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("unsupported catalog for Lean replay", p.stderr)
+
+    @patch("recheck.candidates")
+    @patch("recheck.inventory")
+    def test_replay_only(self, inventory, candidates):
+        path = TOOL / "joint/candidates.json"
+        candidates.side_effect = ValueError("corrupt proof")
+        with self.assertRaisesRegex(ValueError, "corrupt proof"):
+            recheck("joint-recheck", path)
+        inventory.assert_called_once_with(check=True)
+        candidates.assert_called_once_with(recheck=True)
+        inventory.side_effect = ValueError("missing mapping")
+        with self.assertRaisesRegex(ValueError, "missing mapping"):
+            recheck("joint-recheck", path)
+        candidates.assert_called_once()
