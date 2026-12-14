@@ -28,6 +28,11 @@ class Choices(unittest.TestCase):
             self.assertEqual([h for h in range(256) if (h << 8 | x) >> 8 == x], [x])
             self.assertFalse(any((h << 8 | x) ^ 0x1201 == x for h in range(256)))
 
+    def test_nan_payload_roundtrip(self):
+        src = ("G_FPTRUNC", 32, ("G_FPEXT", 64, X))
+        sched = synth.schedules(src, X, (32,), LIMIT)
+        self.assertEqual(synth.verify(sched, [()], smt.Z3Backend())[0], "valid")
+
     def test_extracted(self):
         for name in ("choices", "choices3", "shared3"):
             instances, _ = corpus.load([str(ROOT / ".build" / (name + ".jsonl"))])

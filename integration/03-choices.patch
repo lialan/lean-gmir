@@ -12,10 +12,10 @@ index 62e117b..558ced6 100644
  
      def key(self, formula, model):
 diff --git a/tools/gisel-rule-synth/girs/smt.py b/tools/gisel-rule-synth/girs/smt.py
-index e2a82a6..d812e72 100644
+index e2a82a6..6c52909 100644
 --- a/tools/gisel-rule-synth/girs/smt.py
 +++ b/tools/gisel-rule-synth/girs/smt.py
-@@ -34,6 +34,18 @@ class Result:
+@@ -34,6 +34,27 @@ class Result:
              timeout_ms > DEFAULT_TIMEOUT_MS else None
  
  
@@ -31,30 +31,55 @@ index e2a82a6..d812e72 100644
 +    return False
 +
 +
++def drop_quantified_conjuncts(t):
++    """Weaken only conjunctions. A model of this query proves nothing."""
++    if z3.is_quantifier(t):
++        return z3.BoolVal(True, ctx=t.ctx)
++    if z3.is_and(t):
++        return z3.And([drop_quantified_conjuncts(c) for c in t.children()])
++    return t
++
++
  def abstract_products(formula):
      """``formula`` with each product of two operands that are not constants
      replaced by an application of an uninterpreted function (one function
-@@ -159,7 +171,8 @@ class Z3Backend:
+@@ -159,7 +180,20 @@ class Z3Backend:
          # an equality of two products with equal operands, which the
          # circuits of the products do not show in the time limit. Only
          # 'unsat' is a result of this step.
 -        weak = None if theory else abstract_products(formula)
 +        quantified = has_quantifier(formula)
 +        weak = None if theory or quantified else abstract_products(formula)
++        if quantified:
++            # Try the finite witness instances first. Many NaN payload
++            # proofs are cheap here and time out with quantifiers.
++            pool = drop_quantified_conjuncts(formula)
++            if not has_quantifier(pool):
++                s = z3.SolverFor('QF_BVFP' if theory else 'QF_BV', ctx=ctx)
++                s.set('timeout', max(1, self._time_left_ms() // 4))
++                s.add(pool)
++                if s.check() == z3.unsat:
++                    dt = time.monotonic() - t0
++                    self.seconds += dt
++                    return Result('unsat', smt2=s.to_smt2(), seconds=dt)
          if weak is not None:
              s = z3.SolverFor('QF_UFBV', ctx=ctx)
              s.set('timeout', max(1, self._time_left_ms()))
-@@ -169,7 +182,8 @@ class Z3Backend:
+@@ -169,8 +203,11 @@ class Z3Backend:
                  self.seconds += dt
                  return Result('unsat', smt2=_ABSTRACT_NOTE + s.to_smt2(),
                                seconds=dt)
 -        s = z3.SolverFor('QF_BVFP' if theory else 'QF_BV', ctx=ctx)
+-        s.set('timeout', max(1, self._time_left_ms()))
 +        s = z3.Solver(ctx=ctx) if quantified else \
 +            z3.SolverFor('QF_BVFP' if theory else 'QF_BV', ctx=ctx)
-         s.set('timeout', max(1, self._time_left_ms()))
++        left = min(self._time_left_ms(), self.timeout_ms -
++                   int((time.monotonic() - t0) * 1000))
++        s.set('timeout', max(1, left))
          s.add(formula)
          r = s.check()
-@@ -216,14 +230,7 @@ class Encoder:
+         dt = time.monotonic() - t0
+@@ -216,14 +253,7 @@ class Encoder:
        are a NaN). A formula is satisfiable if some value of them shows a
        difference.
      * Source, unspecified bits: one variable per term (``choices``). The
@@ -70,7 +95,7 @@ index e2a82a6..d812e72 100644
      * A NaN that an operation makes is one of the values of
        fp.nan_member. Source, NaN: the positive quiet NaN with the payload
        zero, a value that every operation can give. (At the root, each
-@@ -369,9 +376,8 @@ class Encoder:
+@@ -369,9 +399,8 @@ class Encoder:
              self.mark_source(a, below)
  
      def for_all_choices(self, bad, root=None):
@@ -82,7 +107,7 @@ index e2a82a6..d812e72 100644
          or the values of the replacements of a region.
          """
          if not self.choices:
-@@ -428,7 +434,9 @@ class Encoder:
+@@ -428,7 +457,9 @@ class Encoder:
                         for v, cs in rest]
                  out += expand(z3.substitute(f, (var, c)), sub)
              return out
