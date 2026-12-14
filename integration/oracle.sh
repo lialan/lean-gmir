@@ -14,3 +14,4 @@ done
 python3 "$tool/gi-rule-synth.py" joint-emit --rules "$tool/joint/rules.json" --check
 python3 integration/historical.py > .build/historical.jsonl
 python3 integration/freeze.py
+python3 integration/paired.py
