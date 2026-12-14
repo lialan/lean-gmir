@@ -259,6 +259,18 @@ theorem selectLeft {w : Nat} (op : Op) (c : Value 1) (a x y : Value w) :
   | poison => cases op <;> cases a <;> rfl
   | val b => simp only [choose]; split <;> rfl
 
+theorem selectRotateLeft {w v : Nat} (l : Bool) (c : Value 1) (x y : Value w) (a : Value v) :
+    choose c (rotate l x a) (rotate l y a) = rotate l (choose c x y) a := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectRotateRight {w v : Nat} (l : Bool) (c : Value 1) (a : Value w) (x y : Value v) :
+    choose c (rotate l a x) (rotate l a y) = rotate l a (choose c x y) := by
+  cases c with
+  | poison => cases a <;> rfl
+  | val b => simp only [choose]; split <;> rfl
+
 theorem selectCompare {w : Nat} (p : Pred) (c : Value 1) (x y a : Value w) :
     choose c (compareVal p x a) (compareVal p y a) = compareVal p (choose c x y) a := by
   cases c with
@@ -339,8 +351,8 @@ private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .input _ | _, .lit _ => true
   | _, .bin op a b =>
     [.umin,.umax,.smin,.smax,.uaddsat,.saddsat,.usubsat,.ssubsat,
-     .ushlsat,.sshlsat,.abdu,.abds,.ucmp,.scmp].contains op && orderExpr a && orderExpr b
-  | _, .cmp _ a b => orderExpr a && orderExpr b
+     .abdu,.abds].contains op && orderExpr a && orderExpr b
+  | _, .shlSat _ a b | _, .cmp3 _ a b | _, .cmp _ a b => orderExpr a && orderExpr b
   | _, .select c a b => orderExpr c && orderExpr a && orderExpr b
   | _, _ => false
 
@@ -360,7 +372,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   -- Splitting all nested conditionals is expensive for unrelated mixed-width casts.
   let mut orderCases := #[← `(tactic| skip)]
   if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then
-    orderCases := orderCases.push (← `(tactic| all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
+    orderCases := orderCases.push (← `(tactic| all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift, threeWay,
       satSigned, satUnsigned, satZero, satNonpositive, show sat 1 true (-1) = 1#1 by decide,
       show sat 1 false (-1) = 0#1 by decide, show sat 1 false 1 = 1#1 by decide])))
     orderCases := orderCases.push (← `(tactic| all_goals try (solve
@@ -403,17 +415,17 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals simp only [GMIR.Expr.eval]
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
-      selectCompare, selectShift, selectCast, selectAbs])
+      selectCompare, selectShift, selectCast, selectAbs, selectRotateLeft, selectRotateRight])
     $casesStx:tactic*
     $overflowCases:tactic*
-    all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
+    all_goals try (solve | simp [Refines, rotate, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
       compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     $orderCases:tactic*
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
-    all_goals try simp only [Op.eval,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
+    all_goals try simp only [Op.eval,rotate,threeWay,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
       GMIR.add,sub,strict]
     all_goals try simp only [andOneNat,BitVec.toNat_ofBool, Bool.toNat]
     all_goals try simp [strict, choose,

@@ -77,8 +77,19 @@ class GenericIntegers(unittest.TestCase):
                 self.assertEqual(row, [bits(7, ((37 << 7) | 91) >> offset)])
             self.assertEqual(rows[-1], ["poison"])
 
+    def test_mixed_binary(self):
+        for op, expected in (("G_SCMP", ["3","0","1"]), ("G_UCMP", ["1","0","3"])):
+            rows = evaluate(op, [8, 8], [2], [(255, 0), (0, 0), (0, 255), (None, 1)])
+            self.assertEqual(rows, [[x] for x in expected + ["poison"]])
+        for op, expected in (("G_ROTL", "10"), ("G_ROTR", "08")):
+            self.assertEqual(evaluate(op, [7, 16], [7], [(1, 256)]), [[expected]])
+        for op, expected in (("G_USHLSAT", "ff"), ("G_SSHLSAT", "80")):
+            rows = evaluate(op, [8, 16], [8], [(0x80, i) for i in (0, 1, 8, 256, None)])
+            self.assertEqual(rows, [["80"], [expected], ["poison"], ["poison"], ["poison"]])
+
     def test_rejected_shapes(self):
         jobs = [operation(op, ws, out, []) for op, ws, out in (
+            ("G_SCMP", [8, 8], [1]), ("G_UCMP", [8, 4], [2]),
             ("G_BSWAP", [24], [24]), ("G_BITREVERSE", [8], [16]), ("G_CTLZ", [8], [3]),
             ("G_FSHL", [8, 16, 8], [8]), ("G_SADDE", [8, 8, 1], [8]),
             ("G_USUBE", [8, 8, 8], [8, 1]), ("G_SSUBE", [8, 8, 1], [8, 8]))]

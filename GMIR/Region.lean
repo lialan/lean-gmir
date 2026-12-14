@@ -9,8 +9,7 @@ open Lean
 inductive Op where
   | «and» | «or» | xor | add | sub | mul | smax | smin | umax | umin
   | uaddsat | saddsat | usubsat | ssubsat | umulh | smulh | uavgfloor | uavgceil
-  | savgfloor | savgceil | abds | abdu | clmul | clmulh | clmulr | rotl | rotr | scmp | ucmp
-  | ushlsat | sshlsat
+  | savgfloor | savgceil | abds | abdu | clmul | clmulh | clmulr
   deriving Repr, DecidableEq
 
 def Op.name : Op → String
@@ -34,12 +33,6 @@ def Op.name : Op → String
   | .clmul => "G_CLMUL"
   | .clmulh => "G_CLMULH"
   | .clmulr => "G_CLMULR"
-  | .rotl => "G_ROTL"
-  | .rotr => "G_ROTR"
-  | .scmp => "G_SCMP"
-  | .ucmp => "G_UCMP"
-  | .ushlsat => "G_USHLSAT"
-  | .sshlsat => "G_SSHLSAT"
 
 variable {w v : Nat}
 
@@ -70,12 +63,16 @@ def Op.eval : Op → Value w → Value w → Value w
   | .clmul => strict fun x y => BitVec.ofNat w (polynomialProduct x y)
   | .clmulh => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> w)
   | .clmulr => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> (w-1))
-  | .rotl => strict fun x y => x.rotateLeft y.toNat
-  | .rotr => strict fun x y => x.rotateRight y.toNat
-  | .scmp => strict fun x y => if x == y then 0 else if x.slt y then -1 else 1
-  | .ucmp => strict fun x y => if x == y then 0 else if x.ult y then -1 else 1
-  | .ushlsat => shift fun x n => sat w false (x.toNat * (2 : Int)^n)
-  | .sshlsat => shift fun x n => sat w true (x.toInt * 2^n)
+
+def rotate (left : Bool) : Value w → Value v → Value w
+  | .val x, .val n => .val (if left then x.rotateLeft n.toNat else x.rotateRight n.toNat)
+  | _, _ => .poison
+
+def threeWay (signed : Bool) : Value w → Value w → Value v
+  | .val x, .val y =>
+    let less := if signed then x.slt y else x.ult y
+    .val (if x == y then 0 else if less then -1 else 1)
+  | _, _ => .poison
 
 inductive Pred where
   | eq | ne | slt | sgt | ugt | ult | sge | sle | uge | ule
@@ -88,6 +85,9 @@ inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
   | lit (x : BitVec n) : Expr n
   | bin (op : Op) (a b : Expr n) : Expr n
+  | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
+  | shlSat (signed : Bool) (a : Expr n) (b : Expr m) : Expr n
+  | cmp3 (signed : Bool) (a b : Expr m) : Expr n
   | shl (a : Expr n) (b : Expr m) : Expr n
   | lshr (a : Expr n) (b : Expr m) : Expr n
   | ashr (a : Expr n) (b : Expr m) : Expr n
@@ -137,6 +137,10 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
   | _, .bin op a b => op.eval (a.eval e) (b.eval e)
+  | _, .rotateBy left a b => rotate left (a.eval e) (b.eval e)
+  | w, .shlSat s a b =>
+    shift (fun x n => sat w s ((if s then x.toInt else (x.toNat : Int)) * 2^n)) (a.eval e) (b.eval e)
+  | _, .cmp3 s a b => threeWay s (a.eval e) (b.eval e)
   | _, .shl a b => shift (· <<< ·) (a.eval e) (b.eval e)
   | _, .lshr a b => shift (· >>> ·) (a.eval e) (b.eval e)
   | _, .ashr a b => shift BitVec.sshiftRight (a.eval e) (b.eval e)
@@ -177,6 +181,9 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .input i => pure (toJson [toJson "in", toJson i, toJson w])
   | w, .lit x => pure (toJson [toJson "lit", toJson w, toJson x.toHex])
   | w, .bin op a b => do node op.name [w] [← a.emit, ← b.emit]
+  | w, .rotateBy left a b => do node (if left then "G_ROTL" else "G_ROTR") [w] [← a.emit, ← b.emit]
+  | w, .shlSat s a b => do node (if s then "G_SSHLSAT" else "G_USHLSAT") [w] [← a.emit, ← b.emit]
+  | w, .cmp3 s a b => do node (if s then "G_SCMP" else "G_UCMP") [w] [← a.emit, ← b.emit]
   | w, .shl a b => do node "G_SHL" [w] [← a.emit, ← b.emit]
   | w, .lshr a b => do node "G_LSHR" [w] [← a.emit, ← b.emit]
   | w, .ashr a b => do node "G_ASHR" [w] [← a.emit, ← b.emit]

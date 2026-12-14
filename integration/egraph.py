@@ -13,7 +13,7 @@ WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 def widths(name):
     if name in ("select-bool","select-bool-not"):
         return (1,)
-    if name in ("select-zext","select-sext"):
+    if name in ("select-zext","select-sext","scmp-self","ucmp-self"):
         return WIDTHS[1:]
     # The signed literal +1 must be representable (SignedLiterals).
     return WIDTHS[1:] if name == "smulo-overflow-one" else WIDTHS

@@ -46,7 +46,7 @@ def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
 def operations : List Op :=
   [.and,.or,.xor,.add,.sub,.mul,.smax,.smin,.umax,.umin,
    .uaddsat,.saddsat,.usubsat,.ssubsat,.umulh,.smulh,.uavgfloor,.uavgceil,
-   .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr,.rotl,.rotr,.scmp,.ucmp,.ushlsat,.sshlsat]
+   .savgfloor,.savgceil,.abds,.abdu,.clmul,.clmulh,.clmulr]
 
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
@@ -75,6 +75,13 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       let p := FPBits.predicates.idxOf (op.drop 7).toString
       if w != 1 || !FPBits.supported a.w || p ≥ 16 then throw "floating predicate"
       return [⟨1,.fcmp p a.term (← b.atWidth a.w),cost⟩]
+    if op == "G_ROTL" || op == "G_ROTR" then
+      return [⟨w,.rotateBy (op == "G_ROTL") (← a.atWidth w) b.term,cost⟩]
+    if op == "G_SSHLSAT" || op == "G_USHLSAT" then
+      return [⟨w,.shlSat (op == "G_SSHLSAT") (← a.atWidth w) b.term,cost⟩]
+    if op == "G_SCMP" || op == "G_UCMP" then
+      if w < 2 then throw "three-way comparison result"
+      return [⟨w,.cmp3 (op == "G_SCMP") a.term (← b.atWidth a.w),cost⟩]
     if op == "G_SHL" then return [⟨w,.shl (← a.atWidth w) b.term,cost⟩]
     if op == "G_LSHR" then return [⟨w,.lshr (← a.atWidth w) b.term,cost⟩]
     if op == "G_ASHR" then return [⟨w,.ashr (← a.atWidth w) b.term,cost⟩]
