@@ -1,9 +1,10 @@
 """Reproduce both historical target selections after exact scalar replay."""
+import argparse
 import subprocess
 import sys
 
 from catalog import CONSUMER, PIN, TOOL, pinned
-from coverage_report import report
+from coverage_report import OUT, publish, report
 from worker import require
 
 sys.path.insert(0, str(TOOL))
@@ -24,8 +25,9 @@ def render(db, profiles):
     return td, inc
 
 
-def check():
-    report(check=True)
+def check(refresh=False):
+    OUT.mkdir(exist_ok=True)
+    inventory = report(check=not refresh)
     db = pinned(TOOL / "rules.json")
     profiles = {t: pinned(TOOL / "targets" / (t + ".json")) for t in targets.TARGETS}
     td, inc = render(db, profiles)
@@ -33,8 +35,12 @@ def check():
                        ("include/GISelEGraphSynth/GISynthGeneratedPredicates.inc", inc)]:
         expected = subprocess.check_output(["git", "-C", CONSUMER, "show", PIN + ":" + name])
         require(expected == data.encode() == (CONSUMER/name).read_bytes(), "ordinary emission " + name)
+    if refresh:
+        publish(inventory)
     print("34 historical ordinary rules and 99 matcher records match after scalar replay")
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--refresh", action="store_true")
+    check(parser.parse_args().refresh)

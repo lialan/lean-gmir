@@ -2,7 +2,9 @@
 import argparse
 import ast
 from collections import Counter
+from pathlib import Path
 import subprocess
+from tempfile import TemporaryDirectory
 
 from catalog import CONSUMER, PIN, TOOL, joint, ordinary, pinned
 from replay import sample
@@ -155,9 +157,8 @@ def report(check=False):
     total = Counter(r["role"] for r in rows)
     require(total == dict(disjuncts=557, unselected_disjuncts=38, dnf=555,
                           joint=42, candidate=318), "wrong obligation counts")
-    certificates = OUT / "inventory-certificates.json"
     path = OUT / "inventory.json"
-    saved = load(certificates) if check else None
+    saved = load(path)["manifests"] if check else None
     require(not check or type(saved) is list, "invalid inventory certificates")
     manifests = qualify(pairs, checked_registry(), saved)
     witnesses(pairs)
@@ -172,17 +173,25 @@ def report(check=False):
         print(role, covered[role], "/", n, "including", empty[role], "known infeasible")
     print(matching, "candidate maps also match selected records")
     data = dict(pin=PIN, scope="pure-stable-scalar-v1", obligations=rows,
-                total=total, replayed=covered, infeasibleGuards=empty, z3Imports=imports())
+                manifests=manifests, total=total, replayed=covered, infeasibleGuards=empty, z3Imports=imports())
     if check:
         require(path.read_bytes() == canonical(data), "changed inventory")
-    else:
-        certificates.write_bytes(canonical(manifests))
-        path.write_bytes(canonical(data))
     return data
+
+
+def publish(data):
+    # Publish the evidence and the exact inventory as one generation.
+    with TemporaryDirectory(dir=OUT) as tmp:
+        staged = Path(tmp) / "inventory.json"
+        staged.write_bytes(canonical(data))
+        staged.replace(OUT / staged.name)
 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
-    report(parser.parse_args().check)
+    check = parser.parse_args().check
+    data = report(check)
+    if not check:
+        publish(data)

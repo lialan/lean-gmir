@@ -2,6 +2,7 @@ from copy import deepcopy
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,35 @@ class OrdinaryCheck(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing schedule"):
                 check()
             generate.assert_not_called()
+
+    @patch("ordinary_check.report")
+    def test_refresh_publication(self, replay):
+        with TemporaryDirectory() as tmp, patch("coverage_report.OUT", Path(tmp)):
+            path = Path(tmp) / "inventory.json"
+            path.write_bytes(b"previous")
+            replay.side_effect = ValueError("missing schedule")
+            with self.assertRaisesRegex(ValueError, "missing schedule"):
+                check(refresh=True)
+            replay.assert_called_once_with(check=False)
+            replay.side_effect = None
+            replay.return_value = {"manifests": ["fresh"]}
+            with patch("ordinary_check.render", return_value=("forged", "")):
+                with self.assertRaisesRegex(ValueError, "ordinary emission"):
+                    check(refresh=True)
+            with patch.object(Path, "replace", side_effect=OSError("interrupted")):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    check(refresh=True)
+            self.assertEqual(path.read_bytes(), b"previous")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+            check(refresh=True)
+            self.assertEqual(path.read_bytes(), b'{"manifests":["fresh"]}')
+
+    def test_refresh_rejects_custom_paths(self):
+        p = subprocess.run([sys.executable, "-S", TOOL / "gi-rule-synth.py",
+                            "refresh-known", "--lean", "--db", "other"],
+                           capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("without other options", p.stderr)
 
     def test_read_only(self):
         for option in (["--td", "other"], ["--profiles", "other"], ["--all-candidates"]):

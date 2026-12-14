@@ -1,0 +1,19 @@
+--- a/tools/gisel-rule-synth/gi-rule-synth.py
++++ b/tools/gisel-rule-synth/gi-rule-synth.py
+@@ -1460,4 +1460,9 @@
+ def cmd_refresh_known(args):
+     """Explicitly refresh shared proofs and pin target baseline contents."""
++    if args.lean_refresh:
++        if sys.argv[1:] != ['refresh-known', '--lean']:
++            sys.exit('expected refresh-known --lean without other options')
++        script = os.path.join(os.path.dirname(paths.REPO), 'integration', 'ordinary_check.py')
++        return subprocess.call([sys.executable, '-S', script, '--refresh'])
+     from girs import known, smt, targets
+     db = known.refresh(_load_db(args.db),
+@@ -2050,4 +2055,6 @@
+     p.add_argument('--profiles', default=os.path.join(HERE, 'targets'))
+     p.add_argument('--timeout-ms', type=int, default=10000)
++    p.add_argument('--lean', dest='lean_refresh', action='store_true',
++                   help='refresh the local Lean registry evidence for the pinned catalogs')
+     p.set_defaults(fn=cmd_refresh_known)
+ 

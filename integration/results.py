@@ -106,13 +106,12 @@ def summary(recheck=False):
     checker = identity()
     catalog = read("inventory")
     require(catalog["pin"] == PIN and catalog["scope"] == checker["header"]["profile"], "pin")
-    for name in ("certificates","inventory-certificates"):
-        manifests = read(name)
+    pilot_proofs = read("certificates")
+    for manifests in (pilot_proofs, catalog["manifests"]):
         require(manifests and all(m["body"]["checker"] == checker and
                 digest(m["body"]) == m["sha256"] for m in manifests), "stale certificates")
-        if name == "certificates":
-            selected = cohorts(manifests)
-    registry = {canonical(c["dag"]):c["lemma"] for m in manifests
+    selected = cohorts(pilot_proofs)
+    registry = {canonical(c["dag"]):c["lemma"] for m in catalog["manifests"]
                 for c in m["body"]["certificates"] if c["status"] == "proved"}
     proofs = read("candidate-proofs")
     count = candidates(proofs,checker,registry)
