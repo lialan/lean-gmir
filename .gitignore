@@ -1,0 +1,5 @@
+.consumer/
+.lake/
+.build/
+__pycache__/
+.venv/
