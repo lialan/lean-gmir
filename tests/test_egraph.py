@@ -26,3 +26,10 @@ class EGraph(unittest.TestCase):
         bad = jobs[-1:]
         cert, = replay(bad, issue(bad))
         self.assertEqual(cert["status"], "refuted")
+
+    def test_keep_overflow_slot(self):
+        for dag in statements("(G_UADDO:0 ?a ?b)", "(G_ADD ?a ?b)", False, 8):
+            sample = [["ff","00","00"],["01","00","00"]]
+            result, = call("evalBatch",[dict(dag=dag,samples=[sample])])
+            self.assertEqual(result["rows"][0]["outputs"], [["00","00"],["1","1"]])
+            self.assertEqual([n[0] for n in dag["nodes"]].count("G_UADDO"), 1)

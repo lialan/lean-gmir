@@ -236,6 +236,9 @@ theorem constantBits (j : Nat) :
     decide
   · simp [BitVec.getLsbD_of_ge _ _ (Nat.le_of_not_lt h)] <;> omega
 
+theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
+  cases a <;> trivial
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -255,7 +258,10 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     repeat' first | subst o | rcases h with h | h
     all_goals simp only [GMIR.Expr.eval]
+    all_goals try exact refinesRefl _
     $casesStx:tactic*
+    all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
+      compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
