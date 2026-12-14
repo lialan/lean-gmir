@@ -50,7 +50,8 @@ def scan():
     original = {p for p in raw.splitlines() if p.endswith(".py")}
     working = {str(p.relative_to(CONSUMER)) for root in ("tools","test")
                for p in (CONSUMER/root).rglob("*.py")}
-    require(working == original | {str((TOOL/"girs/admission.py").relative_to(CONSUMER))},
+    require(working == original | {str((TOOL/"girs"/name).relative_to(CONSUMER))
+                                  for name in ("admission.py","oracle.py")},
             "changed Python inventory")
     result = {}
     for version, files in [("original", original), ("patched", working)]:

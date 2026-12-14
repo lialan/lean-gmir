@@ -1,0 +1,49 @@
+from copy import deepcopy
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from ordinary_check import TOOL, check, pinned, render
+
+
+class OrdinaryCheck(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.db = pinned(TOOL / "rules.json")
+        cls.profiles = {t: pinned(TOOL / f"targets/{t}.json") for t in ("AMDGPU", "AArch64")}
+
+    def test_profiles(self):
+        with self.assertRaisesRegex(ValueError, "missing target"):
+            render(self.db, {"AMDGPU": self.profiles["AMDGPU"]})
+        for key in ("order", "revisions"):
+            profiles = deepcopy(self.profiles)
+            baseline = profiles["AMDGPU"]["baseline"]
+            if key == "order":
+                baseline[key].append(baseline[key][0])
+            else:
+                baseline[key][baseline["order"][0]] = "stale"
+            with self.assertRaisesRegex(ValueError, "order|content"):
+                render(self.db, profiles)
+
+    @patch("ordinary_check.report")
+    def test_changed_generation(self, replay):
+        with patch("ordinary_check.render", return_value=("forged", "")):
+            with self.assertRaisesRegex(ValueError, "ordinary emission"):
+                check()
+        replay.assert_called_once_with(check=True)
+        replay.side_effect = ValueError("missing schedule")
+        with patch("ordinary_check.render") as generate:
+            with self.assertRaisesRegex(ValueError, "missing schedule"):
+                check()
+            generate.assert_not_called()
+
+    def test_read_only(self):
+        for option in (["--td", "other"], ["--profiles", "other"], ["--all-candidates"]):
+            p = subprocess.run([sys.executable, "-S", TOOL / "gi-rule-synth.py",
+                                "emit", "--lean-check", *option],
+                               capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("without other options", p.stderr)

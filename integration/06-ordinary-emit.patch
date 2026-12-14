@@ -1,0 +1,124 @@
+--- a/tools/gisel-rule-synth/gi-rule-synth.py
++++ b/tools/gisel-rule-synth/gi-rule-synth.py
+@@ -1390,4 +1390,9 @@
+ 
+ def cmd_emit(args):
++    if getattr(args, 'lean_emit_check', False):
++        if sys.argv[1:] != ['emit', '--lean-check']:
++            sys.exit('expected emit --lean-check without other options')
++        script = os.path.join(os.path.dirname(paths.REPO), 'integration', 'ordinary_check.py')
++        return subprocess.call([sys.executable, '-S', script])
+     from girs import emit, known, targets
+     db = _load_db(args.db)
+@@ -2035,4 +2040,6 @@
+                    help='ignore the profiles and emit every candidate for '
+                    'every target (the build `select` measures)')
++    p.add_argument('--lean-check', dest='lean_emit_check', action='store_true',
++                   help='check the pinned target profiles after Lean replay')
+     p.set_defaults(fn=cmd_emit)
+ 
+--- a/tools/gisel-rule-synth/girs/amdgcn.py
++++ b/tools/gisel-rule-synth/girs/amdgcn.py
+@@ -23,5 +23,5 @@
+ import struct
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+--- a/tools/gisel-rule-synth/girs/fp.py
++++ b/tools/gisel-rule-synth/girs/fp.py
+@@ -22,5 +22,5 @@
+ import math
+ 
+-import z3
++from . import oracle as z3
+ 
+ # width -> (exponent bits, precision: significand bits with the hidden bit)
+@@ -574,6 +574,7 @@
+ 
+ 
+-_Z3_RM = {'floor': z3.RTN, 'ceil': z3.RTP, 'trunc': z3.RTZ,
+-          'even': z3.RNE, 'away': z3.RNA}
++def _z3_rm(mode):
++    return {'floor': z3.RTN, 'ceil': z3.RTP, 'trunc': z3.RTZ,
++            'even': z3.RNE, 'away': z3.RNA}[mode]()
+ 
+ 
+@@ -676,5 +677,5 @@
+ 
+ def z3_round_integral(x, mode):
+-    return z3_bits(z3.fpRoundToIntegral(_Z3_RM[mode](), z3_value(x)))
++    return z3_bits(z3.fpRoundToIntegral(_z3_rm(mode), z3_value(x)))
+ 
+ 
+@@ -683,5 +684,5 @@
+     f = z3_value(x)
+     sort = f.sort()
+-    r = z3.fpRoundToIntegral(_Z3_RM[mode](), f)
++    r = z3.fpRoundToIntegral(_z3_rm(mode), f)
+     lo = _z3_pow2(w - 1, sort, negative=True)
+     hi = _z3_pow2(w - 1, sort)
+--- a/tools/gisel-rule-synth/girs/known.py
++++ b/tools/gisel-rule-synth/girs/known.py
+@@ -37,5 +37,5 @@
+                    'vector.py', 'amdgcn.py', 'precond.py', 'valuefacts.py', 'synth.py',
+                    'region.py', 'sibling.py', 'corpus.py', 'emit.py',
+-                   'match.py'))
++                   'match.py', 'oracle.py'))
+     contracts = ('lib/GISynthCorpusExtractor.cpp', 'lib/SynthCombiner.inc',
+                  'include/GISelEGraphSynth/GISynthPredicates.h',
+--- a/tools/gisel-rule-synth/girs/ops.py
++++ b/tools/gisel-rule-synth/girs/ops.py
+@@ -45,5 +45,5 @@
+ import re
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+--- /dev/null
++++ b/tools/gisel-rule-synth/girs/oracle.py
+@@ -0,0 +1,6 @@
++"""Load the legacy solver only when a symbolic operation needs it."""
++
++
++def __getattr__(name):
++    import z3
++    return getattr(z3, name)
+--- a/tools/gisel-rule-synth/girs/precond.py
++++ b/tools/gisel-rule-synth/girs/precond.py
+@@ -70,5 +70,5 @@
+ import itertools
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+--- a/tools/gisel-rule-synth/girs/smt.py
++++ b/tools/gisel-rule-synth/girs/smt.py
+@@ -12,5 +12,5 @@
+ import time
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+--- a/tools/gisel-rule-synth/girs/valuefacts.py
++++ b/tools/gisel-rule-synth/girs/valuefacts.py
+@@ -7,5 +7,5 @@
+ omitted, so older corpora remain usable. No target profitability is assumed.
+ """
+-import z3
++from . import oracle as z3
+ from . import fp, ops
+ 
+--- a/tools/gisel-rule-synth/girs/vector.py
++++ b/tools/gisel-rule-synth/girs/vector.py
+@@ -37,5 +37,5 @@
+ """
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import ir
