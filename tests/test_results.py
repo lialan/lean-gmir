@@ -14,7 +14,8 @@ class Measurements(unittest.TestCase):
         groups = []
         for case in CASES:
             for pair in range(2):
-                runs = {a:dict(arm=a,pair=pair,source="hash",seconds=0.01) for a in ARMS}
+                runs = {a:dict(arm=a,pair=pair,source="hash",seconds=0.01,
+                             assembly="hash",log="hash") for a in ARMS}
                 groups.append(dict(case=case,runs=runs))
         with patch("results.check_codegen"), patch("results.file_digest",return_value="hash"):
             measurements(groups,2)
@@ -26,3 +27,14 @@ class Measurements(unittest.TestCase):
                 bad[0]["runs"]["pilot"][k] = v
                 with self.assertRaisesRegex(ValueError,"identity"):
                     measurements(bad,2)
+            for k in ("assembly","log"):
+                bad = deepcopy(groups)
+                bad[1]["runs"]["off"][k] = "wrong"
+                with self.assertRaisesRegex(ValueError,"compiler output"):
+                    measurements(bad,2)
+
+    def test_fold_coverage(self):
+        from opcheck import validate
+        for name, statuses, checked in (("G_STRICT_FADD",0,1), ("G_FADD",1,1), ("G_INSERT",0,0)):
+            with self.assertRaisesRegex(ValueError,"fold coverage"):
+                validate({name:dict(samples=1,checked=checked,statuses=statuses)})

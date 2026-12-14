@@ -5,8 +5,9 @@ from collections import Counter
 from applications import BASELINE, digest as file_digest
 from candidates import PROVER, check
 from catalog import PIN
-from codegen import CASES, check as check_codegen
+from codegen import CASES, RESULTS, check as check_codegen
 from coverage_report import OUT, inventory
+from opcheck import validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
 
 
@@ -37,6 +38,9 @@ def measurements(samples, pairs):
         check_codegen(case,runs)
         source = file_digest(ROOT / f"tests/codegen/{case}.ll")
         for arm, result in runs.items():
+            prefix = RESULTS / f"{case}-{result['pair']}-{arm}"
+            require(result["assembly"] == file_digest(prefix.with_suffix(".s")) and
+                    result["log"] == file_digest(prefix.with_suffix(".log")), "changed compiler output")
             require(result["arm"] == arm and result["pair"] == runs["off"]["pair"] and
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")
 
@@ -73,6 +77,7 @@ def summary():
             graph["prover"] == digest(PROVER.read_text()), "stale checker")
     require(code["baseline"] == folds["compiler"] == intrinsics["llc"] == file_digest(BASELINE),
             "baseline mismatch")
+    total, statuses, missing = validate_folds(folds["counts"])
     discovery = read("discovery")
     require(len(discovery) == 12 and all(r["evidence"]["body"]["checker"] == checker
             for r in discovery.values()), "stale discovery")
@@ -82,7 +87,8 @@ def summary():
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count,
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
-                uncheckedFoldSamples=sum(r["samples"]-r["checked"] for r in folds["counts"].values()))
+                checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,
+                uncheckedFoldSamples=0)
 
 
 if __name__ == "__main__":

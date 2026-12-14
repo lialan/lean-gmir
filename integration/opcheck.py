@@ -99,6 +99,21 @@ def compare(name, rows):
     return checked
 
 
+def validate(counts):
+    sampled = set()
+    for name, row in counts.items():
+        n = row["samples"]
+        require(type(n) is int and n >= 0 and row["checked"] == n and
+                row["statuses"] == (n if name in STATUS else 0), "fold coverage " + name)
+        if n:
+            sampled.add(name)
+    total = sum(r["checked"] for r in counts.values())
+    statuses = sum(r["statuses"] for r in counts.values())
+    require(len(counts) == 189 and total == 150123 and statuses == 58320 and
+            sampled == OPS | PROBES, "fold inventory")
+    return total, statuses, sorted(counts.keys() - sampled)
+
+
 def report():
     path = OUT / "folds.json"
     path.unlink(missing_ok=True)
@@ -108,6 +123,7 @@ def report():
         "-gisel-egraph-print-op-samples", "-o", "/dev/null", "-"],
         input=b"---\nname: f\nbody: |\n  bb.0:\n...\n", timeout=30)
     table = json.loads(data, object_pairs_hook=unique)
+    require(table['version'] == 1, 'fold version')
     counts = {}
     for entry in table["operators"]:
         name = entry["name"]
@@ -115,13 +131,10 @@ def report():
         require(name not in counts, "duplicate operator")
         counts[name] = dict(samples=len(rows), checked=compare(name, rows),
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
-    total = sum(r["samples"] for r in counts.values())
-    n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == total and
-            {k for k,r in counts.items() if r["checked"]} == OPS | PROBES, "fold inventory")
+    checked, _, _ = validate(counts)
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))
-    print("compiler folds", n, "/", total, "samples across", len(OPS | PROBES), "operators")
+    print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
 
 
 if __name__ == "__main__":
