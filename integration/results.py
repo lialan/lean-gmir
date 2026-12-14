@@ -16,7 +16,8 @@ from materialize import validate as validate_materialization
 from parallel import render
 from intrinsics import collect as collect_intrinsics
 from opcheck import collect as collect_folds, validate as validate_folds
-from worker import ROOT, canonical, digest, identity, load, require
+from roundtrips import collect as roundtrips
+from worker import ROOT, canonical, checked_registry, digest, identity, load, require
 
 
 def cohorts(manifests):
@@ -161,6 +162,9 @@ def summary(recheck=False):
             "baseline mismatch")
     total, statuses, missing = validate_folds(folds["counts"])
     intrinsic_count = probes(folds, intrinsics)
+    conversions = read("roundtrips")
+    require(canonical(conversions) == canonical(roundtrips(checked_registry() if recheck else registry)),
+            "changed conversion evidence")
     discovery = read("discovery")
     require(files["discovery"] == pilot["discovery"] and len(discovery) == 13 and
             all(r["compiler"] == code["baseline"] and r["evidence"]["body"]["checker"] == checker

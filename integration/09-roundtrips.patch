@@ -1,0 +1,30 @@
+diff --git a/tools/gisel-rule-synth/eval_fp_conversions.py b/tools/gisel-rule-synth/eval_fp_conversions.py
+index cfa838a..e9b4d9a 100644
+--- a/tools/gisel-rule-synth/eval_fp_conversions.py
++++ b/tools/gisel-rule-synth/eval_fp_conversions.py
+@@ -15,10 +15,9 @@ import json
+ from pathlib import Path
+ import shutil
+ import subprocess
++import sys
+ import time
+ 
+-from girs import corpus, discover, emit, ir, known, measure, paths, smt, synth, targets
+-
+ 
+ def dump(p, obj):
+     p.write_text(json.dumps(obj, indent=2, sort_keys=True) + '\n')
+@@ -57,6 +56,13 @@ body: |
+ 
+ 
+ def main():
++    if '--lean-roundtrips' in sys.argv:
++        if sys.argv[1:] != ['--lean-roundtrips']:
++            sys.exit('expected --lean-roundtrips without other options')
++        script = Path(__file__).resolve().parents[3] / 'integration/roundtrips.py'
++        sys.exit(subprocess.call([sys.executable, '-S', script]))
++
++    from girs import corpus, discover, emit, ir, known, measure, paths, smt, synth, targets
+     ap = argparse.ArgumentParser(description=__doc__)
+     ap.add_argument('--llc', default=paths.llc())
+     ap.add_argument('--build-dir', default=paths.PLUGIN_BUILD)
