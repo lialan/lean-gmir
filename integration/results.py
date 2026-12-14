@@ -7,6 +7,7 @@ from candidates import PROVER, check
 from catalog import PIN
 from codegen import CASES, RESULTS, check as check_codegen
 from coverage_report import OUT, inventory
+from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
 from opcheck import validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
@@ -89,6 +90,7 @@ def summary():
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count,
+                offlineEgraphChecks=validate_graph(graph),
                 offlineMaterializations=len(materialized["proofs"]),
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],

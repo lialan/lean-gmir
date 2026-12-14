@@ -1,7 +1,7 @@
 """Offline checks on the actual llc dump. Never authorize a dynamic merge."""
 import subprocess
 
-from candidates import PROVER, prove
+from candidates import PROVER, check, prove
 from catalog import Graph, literal
 from coverage_report import OUT
 from replay import sample
@@ -112,9 +112,7 @@ def statements(lhs, rhs, drops, w):
     yield Graph().dag(ws, ["defined",w,0] if drops else ["true"], [(b,a)])
 
 
-def report():
-    path = OUT / "egraph.json"
-    path.unlink(missing_ok=True)
+def inventory():
     binary = OUT / "plugin/bin/llc"
     dump = subprocess.run([binary, "-mtriple=amdgcn-amd-amdhsa", "-x", "mir",
                            "-run-pass=gisel-egraph-combiner", "-gisel-egraph-print-rules",
@@ -135,6 +133,23 @@ def report():
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
+    return digest(dump), unsupported, rows, jobs
+
+
+def validate(graph):
+    dump, unsupported, rows, jobs = inventory()
+    require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
+    for row, proof in zip(rows, graph["checks"], strict=True):
+        require(all(canonical(proof[k]) == canonical(v) for k,v in row.items()),
+                "e-graph mapping")
+    check(jobs, graph["checks"])
+    return len(rows)
+
+
+def report():
+    path = OUT / "egraph.json"
+    path.unlink(missing_ok=True)
+    dump, unsupported, rows, jobs = inventory()
     # Exhibit a defined input separately for each guard and orientation.
     for i in range(0,len(jobs),64):
         items = [dict(dag=d,samples=[[sample(w,0) for w in d["inputs"]]]) for d in jobs[i:i+64]]
@@ -146,10 +161,11 @@ def report():
     require(proofs == prove(jobs), "e-graph replay mismatch")
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)
-    path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=digest(dump),
+    path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump,
                                     checker=identity(), prover=digest(PROVER.read_text()),
                                     unsupported=unsupported, checks=rows)))
-    print("e-graph", len(lines)-len(unsupported), "/", len(lines), "entries,", len(rows), "directions")
+    covered = len(rows) // (2 * len(WIDTHS))
+    print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions")
 
 
 if __name__ == "__main__":

@@ -3,7 +3,8 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from egraph import match, patterns, statements
+from unittest.mock import patch
+from egraph import validate, match, patterns, statements
 from worker import call, issue, replay
 
 
@@ -15,6 +16,19 @@ class EGraph(unittest.TestCase):
         for bad in [lines[:-1], lines + lines[:1], lines[:-1] + [lines[-1].split(" ;")[0]]]:
             with self.assertRaises(ValueError):
                 match(bad)
+
+    def test_report_coverage(self):
+        jobs = list(statements("(G_XOR ?a ?a)", "0", True, 8))
+        rows = [dict(rule="xor-self", width=8, direction=d, canonicalization=False)
+                for d in ("forward","reverse")]
+        checks = [dict(row, index=i, dag=jobs[i], tier="kernel", axioms=[])
+                  for i,row in enumerate(rows)]
+        with patch("egraph.inventory",return_value=("dump",[],rows,jobs)):
+            graph = dict(dump="dump", unsupported=[], checks=checks)
+            self.assertEqual(validate(graph), 2)
+            for bad in (checks[:1], checks[::-1], checks[:1] + [dict(checks[1], dag=jobs[0])]):
+                with self.assertRaises(ValueError):
+                    validate(dict(graph, checks=bad))
 
     def test_direction(self):
         forward, reverse = statements("(G_XOR ?a ?a)", "0", True, 8)
