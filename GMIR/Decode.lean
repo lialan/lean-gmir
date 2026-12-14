@@ -44,7 +44,7 @@ def ref (ws : Array Nat) (ns : Array (List Term)) (j : Json) : Result Term := do
   | _ => throw "reference"
 
 def operations : List Op :=
-  [.and,.or,.xor,.add,.sub,.mul,.smax,.smin]
+  [.and,.or,.xor,.add,.sub,.mul,.smax,.smin,.umax,.umin]
 
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum

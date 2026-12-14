@@ -5,13 +5,14 @@ namespace GMIR
 open Lean
 
 inductive Op where
-  | «and» | «or» | xor | add | sub | mul | smax | smin
+  | «and» | «or» | xor | add | sub | mul | smax | smin | umax | umin
   deriving Repr, DecidableEq
 
 def Op.name : Op → String
   | .and => "G_AND" | .or => "G_OR" | .xor => "G_XOR"
   | .add => "G_ADD" | .sub => "G_SUB" | .mul => "G_MUL"
   | .smax => "G_SMAX" | .smin => "G_SMIN"
+  | .umax => "G_UMAX" | .umin => "G_UMIN"
 
 variable {w v : Nat}
 
@@ -24,6 +25,8 @@ def Op.eval : Op → Value w → Value w → Value w
   | .mul => strict (· * ·)
   | .smax => strict fun x y => if x.slt y then y else x
   | .smin => strict fun x y => if x.slt y then x else y
+  | .umax => strict fun x y => if x.ult y then y else x
+  | .umin => strict fun x y => if x.ult y then x else y
 
 inductive Pred where
   | eq | ne | sgt | ugt | ult | sge | sle | uge | ule

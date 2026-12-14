@@ -93,6 +93,17 @@ class Protocol(unittest.TestCase):
         dag["guard"] = ["signZero",16]
         self.assertIn("diagnostic", call("verifyBatch",[dict(dag=dag,samples=[])])[0])
 
+    def test_unsigned_minmax(self):
+        x, y = ["in",0,8], ["in",1,8]
+        d = dict(inputs=[8,8],guard=["true"],
+                 nodes=[[op,[8],[x,y]] for op in ("G_UMIN","G_UMAX")],
+                 outputs=[[["n",0,0],["n",1,0]]])
+        rows = [[[a,"00","00"],[b,"00","00"]] for a,b in
+                [("ff","01"),("80","7f"),("00","00"),("poison","01")]]
+        result = call("evalBatch",[dict(dag=d,samples=rows)])[0]
+        self.assertEqual([r["outputs"][0] for r in result["rows"]],
+                         [["01","ff"],["7f","80"],["00","00"],["poison","poison"]])
+
     def test_float_conversions(self):
         dags = [d for d in call("capabilities", [])["checked"]
                 if any(n[0] in ("G_SITOFP","G_UITOFP") for n in d["nodes"])]
