@@ -1,4 +1,5 @@
 """Reconstruct non-registry proofs twice in fresh, bounded Lean processes."""
+import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -54,7 +55,7 @@ def prove(jobs):
     return replies
 
 
-def report():
+def report(recheck=False):
     OUT.mkdir(exist_ok=True)
     registry = checked_registry()
     pairs = [(item, dag) for item, (dag,) in
@@ -62,7 +63,8 @@ def report():
     require(len(pairs) == 318 and all(d for _, d in pairs), "candidate inventory")
     pending = [d for _, d in pairs if canonical(d) not in registry]
     proofs = prove(pending)
-    require(proofs == prove(pending), "different proof replay")
+    if not recheck:
+        require(proofs == prove(pending), "different proof replay")
     results = iter(proofs)
     for item, dag in pairs:
         lemma = registry.get(canonical(dag))
@@ -75,9 +77,15 @@ def report():
     counts = Counter(r["tier"] for r in rows)
     data = dict(checker=identity(), prover=digest(PROVER.read_text()), counts=counts,
                 scope="pure-stable-scalar-v1", candidates=rows)
-    (OUT / "candidate-proofs.json").write_bytes(canonical(data))
+    path = OUT / "candidate-proofs.json"
+    if recheck:
+        require(path.read_bytes() == canonical(data), "changed candidate proofs")
+    else:
+        path.write_bytes(canonical(data))
     print("candidate proofs", dict(counts))
 
 
 if __name__ == "__main__":
-    report()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    report(parser.parse_args().check)

@@ -59,6 +59,24 @@ class Inventory(unittest.TestCase):
         qualify(rows, {canonical(d): "sumAndCarry"})
         self.assertEqual([r["status"] for r,_ in rows], ["replayed","unverified","unverified"])
 
+    def test_saved_batches(self):
+        from coverage_report import qualify
+        from worker import canonical, digest
+        from catalog import carry
+        dag = carry()
+        registry = {canonical(dag): "sumAndCarry"}
+        rows = [({}, [dag])]
+        saved = qualify(rows, registry)
+        self.assertEqual(qualify(rows, registry, saved), saved)
+        for bad in ([], saved + saved):
+            with self.assertRaisesRegex(ValueError, "manifest coverage"):
+                qualify(rows, registry, bad)
+        saved = deepcopy(saved)
+        saved[0]["body"]["requests"][0]["dag"]["outputs"].pop()
+        saved[0]["sha256"] = digest(saved[0]["body"])
+        with self.assertRaisesRegex(ValueError, "stale or corrupt"):
+            qualify(rows, registry, saved)
+
     def test_unmerge(self):
         from coverage_report import inventory
         from worker import call

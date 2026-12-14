@@ -78,7 +78,9 @@ def run(path, fresh):
             [dict(status="feasible",value=results[1]["value"])], "infeasible feedback")
     if fresh:
         path.write_bytes(canonical(manifests))
-    (OUT/"coverage.json").write_bytes(canonical(report))
+        (OUT/"coverage.json").write_bytes(canonical(report))
+    else:
+        require((OUT/"coverage.json").read_bytes() == canonical(report), "changed pilot coverage")
     for role in ("dnf","commuted","joint"):
         subset = [r for r in report if r["role"] == role]
         proved = [r for r in subset if r["status"] == "replayed"]

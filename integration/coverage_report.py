@@ -1,11 +1,12 @@
 """Account for every stored obligation independently of target selection."""
+import argparse
 import ast
 from collections import Counter
 import subprocess
 
 from catalog import CONSUMER, PIN, TOOL, joint, ordinary, pinned
 from replay import sample
-from worker import ROOT, call, canonical, checked_registry, digest, issue, replay, require
+from worker import ROOT, call, canonical, checked_registry, digest, issue, load, replay, require
 
 OUT = ROOT / ".build"
 
@@ -121,16 +122,19 @@ def witnesses(pairs):
         item["witnesses"] = [found.get(canonical(d)) for d in ds]
 
 
-def qualify(rows, registry):
+def qualify(rows, registry, saved=None):
     # Reuse only identical scalar propositions. A DNF is covered when every
     # applicable branch has a proof, including maps with overlapping clauses.
     jobs = {canonical(d):dict(dag=d, samples=[]) for _, dags in rows for d in dags
             if d and canonical(d) in registry}
     items = list(jobs.values())
     manifests = []
-    for i in range(0, len(items), 64):
+    starts = range(0, len(items), 64)
+    if saved is not None:
+        require(type(saved) is list and len(saved) == len(starts), "manifest coverage")
+    for i in starts:
         batch = items[i:i+64]
-        manifest = issue(batch)
+        manifest = issue(batch) if saved is None else saved[len(manifests)]
         for c in replay(batch, manifest):
             require(c["status"] == "proved" and registry[canonical(c["dag"])] == c["lemma"],
                     "wrong registry theorem")
@@ -145,13 +149,17 @@ def qualify(rows, registry):
     return manifests
 
 
-def report():
+def report(check=False):
     pairs = list(inventory())
     rows = [r for r,_ in pairs]
     total = Counter(r["role"] for r in rows)
     require(total == dict(disjuncts=557, unselected_disjuncts=38, dnf=555,
                           joint=42, candidate=318), "wrong obligation counts")
-    manifests = qualify(pairs, checked_registry())
+    certificates = OUT / "inventory-certificates.json"
+    path = OUT / "inventory.json"
+    saved = load(certificates) if check else None
+    require(not check or type(saved) is list, "invalid inventory certificates")
+    manifests = qualify(pairs, checked_registry(), saved)
     witnesses(pairs)
     covered = Counter(r["role"] for r in rows if r["status"] == "replayed")
     empty = Counter(r["role"] for r in rows if r.get("infeasibleGuard"))
@@ -165,11 +173,16 @@ def report():
     print(matching, "candidate maps also match selected records")
     data = dict(pin=PIN, scope="pure-stable-scalar-v1", obligations=rows,
                 total=total, replayed=covered, infeasibleGuards=empty, z3Imports=imports())
-    (OUT / "inventory-certificates.json").write_bytes(canonical(manifests))
-    (OUT / "inventory.json").write_bytes(canonical(data))
+    if check:
+        require(path.read_bytes() == canonical(data), "changed inventory")
+    else:
+        certificates.write_bytes(canonical(manifests))
+        path.write_bytes(canonical(data))
     return data
 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    report()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    report(parser.parse_args().check)
