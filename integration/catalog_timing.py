@@ -2,6 +2,7 @@
 from collections import Counter
 import json
 from math import ceil
+import os
 import random
 import resource
 import statistics
@@ -89,6 +90,7 @@ def compare(pairs, policy):
 
 
 def run():
+    threads = os.environ.setdefault("LEAN_NUM_THREADS", "2")
     path = OUT/"catalog-timing.json"
     path.unlink(missing_ok=True)
     policy = load(ROOT/"integration/policy.json")["comparison"]
@@ -114,7 +116,7 @@ def run():
                              branches=sum(len(ds) for _,ds in rows), pairs=pairs,
                              summary=compare(pairs,policy))
     path.write_bytes(canonical(dict(scope="cold processes, pinned scalar catalog only",
-                                     checker=identity(),policy=policy,results=results)))
+                                     checker=identity(),leanThreads=int(threads),policy=policy,results=results)))
 
 
 if __name__ == "__main__":
