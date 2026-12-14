@@ -4,7 +4,8 @@ from collections import Counter
 import subprocess
 
 from catalog import CONSUMER, PIN, TOOL, joint, ordinary, pinned
-from worker import ROOT, canonical, checked_registry, digest, issue, replay, require
+from replay import sample
+from worker import ROOT, call, canonical, checked_registry, digest, issue, replay, require
 
 OUT = ROOT / ".build"
 
@@ -86,6 +87,40 @@ def impossible_guard(d):
     return False
 
 
+def trials(d):
+    # Probe zero, then vary a single input at width and mask boundaries.
+    ws = d["inputs"]
+    sizes = set(ws).union(*(n[1] for n in d["nodes"]))
+    zero = [0] * len(ws)
+    yield zero
+    for i,w in enumerate(ws):
+        for value in sorted({1, *sizes, *((1 << k) - 1 for k in sizes)}):
+            if value < 1 << w:
+                xs = zero.copy()
+                xs[i] = value
+                yield xs
+
+
+def witnesses(pairs):
+    unique = {canonical(d): d for _,ds in pairs for d in ds if d and not impossible_guard(d)}
+    jobs = [dict(dag=d, samples=[[sample(w,v,~v,v) for w,v in zip(d["inputs"],xs,strict=True)]
+                                 for xs in trials(d)]) for d in unique.values()]
+    found = {}
+    for i in range(0,len(jobs),32):
+        group = jobs[i:i+32]
+        for job, result in zip(group,call("evalBatch",group),strict=True):
+            d = job["dag"]
+            for inputs,row in zip(job["samples"],result["rows"],strict=True):
+                if row["guard"] and all("poison" not in pair for pair in row["outputs"]):
+                    require(row["refines"], "defined counterexample")
+                    found[canonical(d)] = inputs
+                    break
+            else:
+                raise ValueError(f"missing defined witness for {d}")
+    for item,ds in pairs:
+        item["witnesses"] = [found.get(canonical(d)) for d in ds]
+
+
 def qualify(rows, registry):
     # Reuse only identical scalar propositions. A DNF is covered when every
     # applicable branch has a proof, including maps with overlapping clauses.
@@ -117,8 +152,10 @@ def report():
     require(total == dict(disjuncts=557, unselected_disjuncts=38, dnf=555,
                           joint=42, candidate=318), "wrong obligation counts")
     manifests = qualify(pairs, checked_registry())
+    witnesses(pairs)
     covered = Counter(r["role"] for r in rows if r["status"] == "replayed")
     empty = Counter(r["role"] for r in rows if r.get("infeasibleGuard"))
+    require(empty == {"disjuncts":24, "dnf":24}, "unexpected infeasible domain")
     matching = sum(r["role"] == "candidate" and r["selectedRecord"] for r in rows)
     for role in ("disjuncts", "unselected_disjuncts", "dnf"):
         require(covered[role] == total[role], f"incomplete replay for {role}")

@@ -114,3 +114,13 @@ class Inventory(unittest.TestCase):
         corrupted["nodes"][2][2][0][2] = "00000000"
         with self.assertRaises(subprocess.CalledProcessError):
             prove([corrupted])
+
+    def test_witness_miss(self):
+        from coverage_report import witnesses
+        from catalog import carry
+        d = carry()
+        witnesses([({}, [d])])
+        # No trial assigns a nonzero value to both operands.
+        g = ["and",["ones",32,0],["ones",32,1]]
+        with self.assertRaisesRegex(ValueError,"missing defined witness"):
+            witnesses([({}, [dict(d,guard=g)])])

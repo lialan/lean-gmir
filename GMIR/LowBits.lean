@@ -113,6 +113,16 @@ theorem lowMaskEq (a : BitVec w) :
     a &&& 1#w = (a.setWidth 1).setWidth w := by
   rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD,BitVec.setWidth_one]
 
+theorem boundedOnesImpossible (e : Env) (he : e.Sound) (le : w ≤ 2^v - 1) :
+    ¬ Guard.holds e (.boundedOnes w v) := by
+  intro h
+  simp only [Guard.holds,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at h
+  have z := (he v 1).1
+  rw [h.1, BitVec.and_allOnes] at z
+  have lt := h.2
+  simp [Facts.max,z] at lt
+  omega
+
 def toggle (w v : Nat) (hv : v = 1 ∨ w ≤ (BitVec.allOnes v).toNat)
     (f : Expr w → Expr w) (k : BitVec w → BitVec w)
     (hf : ∀ e : Env, ∀ x, e.read w 0 = .val x → (f (input 0)).eval e = .val (k x))
