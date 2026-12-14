@@ -50,13 +50,6 @@ def fixedCasts : List Checked :=
   let v : Expr 32 := resize false z
   let f := bin .and b (bin .add (lit 0xffffffff) (resize false x))
   [extendMask 3 (by decide),extendMask 7 (by decide),
-   ⟨single [32,32] .always (bin .add t (resize false b)) (resize false (bin .add a b)),
-      "truncateSum", by
-      apply singleProof
-      intro e _ _
-      simp only [t,a,b,Expr.eval]
-      cases e.read 32 0 <;> cases e.read 32 1 <;>
-        simp [Op.eval,resizeVal,Refines,add,strict,BitVec.setWidth_add _ _ (by decide : 16 ≤ 32)]⟩,
    ⟨single [32] .always (lshr (resize false t : Expr 8) k)
       (resize false (bin .and (lit 1) (lshr a k))), "extractBit", by
       apply singleProof

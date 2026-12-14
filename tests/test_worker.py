@@ -68,6 +68,20 @@ class Protocol(unittest.TestCase):
         obs = call("evalBatch",[dict(dag=dag,samples=[[["80","00","00"]]])])
         self.assertEqual(obs[0]["rows"][0]["outputs"], [["80","80"]])
 
+    def test_shift_guards(self):
+        x, y = ["in",0,8], ["in",1,16]
+        dag = dict(inputs=[8,16], guard=["leadingZeros",8,16],
+                   nodes=[[op,[8],[x,y]] for op in ("G_LSHR","G_ASHR")],
+                   outputs=[[["n",0,0],["n",1,0]]])
+        samples = [[["80","00","00"],["0000","ffff","0000"]],
+                   [["80","00","00"],["0001","fffe","0000"]],
+                   [["00","ff","00"],["0100","feff","0000"]]]
+        rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+        self.assertEqual([r["guard"] for r in rows], [True,False,False])
+        self.assertEqual([r["refines"] for r in rows], [True,False,True])
+        dag["guard"] = ["signZero",16]
+        self.assertIn("diagnostic", call("verifyBatch",[dict(dag=dag,samples=[])])[0])
+
     def test_float_conversions(self):
         dags = [d for d in call("capabilities", [])["checked"]
                 if any(n[0] in ("G_SITOFP","G_UITOFP") for n in d["nodes"])]

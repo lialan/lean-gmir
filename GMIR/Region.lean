@@ -118,6 +118,8 @@ def bottom (x : BitVec w) (n : Nat) :=
   decide (n ≤ w) && (List.range w).all fun i => decide (n ≤ i) || x.getLsbD i
 
 inductive Guard where
+  | signZero (w : Nat)
+  | leadingZeros (w v : Nat)
   | ult (w i j : Nat)
   | ashrMask (w v : Nat)
   | shlMask (w : Nat)
@@ -134,6 +136,8 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .signZero w => (e.facts w 0).zero.msb
+  | .leadingZeros w v => top (e.facts w 0).zero (e.facts v 1).max
   | .ult w i j => decide ((e.facts w i).max < (e.facts w j).min)
   | .ashrMask w v =>
     top (e.facts w 2).zero (e.facts v 1).max &&
@@ -162,6 +166,8 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .signZero w => toJson [toJson "signZero",toJson w]
+  | .leadingZeros w v => toJson [toJson "leadingZeros",toJson w,toJson v]
   | .ult w i j => toJson [toJson "ult",toJson w,toJson i,toJson j]
   | .ashrMask w v => toJson [toJson "ashrMask",toJson w,toJson v]
   | .shlMask w => toJson [toJson "shlMask",toJson w]

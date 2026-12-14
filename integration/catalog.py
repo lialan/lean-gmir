@@ -46,6 +46,10 @@ class Graph:
 
 def predicate(atoms, ws):
     match atoms:
+        case [["msb",["Z",0]]]:
+            return ["signZero",ws[0]]
+        case [["lead",["Z",0],1]]:
+            return ["leadingZeros",ws[0],ws[1]]
         case [["ult",i,j]]:
             return ["ult",ws[i],i,j]
         case [["lead",["Z",2],1],["trailc",["O",2],1]]:

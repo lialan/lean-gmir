@@ -81,6 +81,15 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
 def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
   | [.str "true"] => return .always
+  | [.str "signZero",w] =>
+    let n ← width w
+    if ws[0]? != some n then throw "signZero"
+    return .signZero n
+  | [.str "leadingZeros",w,v] =>
+    let n ← width w
+    let m ← width v
+    if ws != #[n,m] then throw "leadingZeros"
+    return .leadingZeros n m
   | [.str "ult",w,i,j] =>
     let n ← width w
     let l ← i.getNat?
