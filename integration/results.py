@@ -1,6 +1,7 @@
 """Index evidence from a completed research run. This index never admits a rule."""
 import argparse
 from collections import Counter
+from math import isfinite
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
@@ -12,6 +13,7 @@ from discover import run as discover
 from instances import PILOT_PROOF, check_instances
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
+from parallel import render
 from intrinsics import collect as collect_intrinsics
 from opcheck import collect as collect_folds, validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
@@ -82,6 +84,25 @@ def measurements(samples, pairs):
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")
 
 
+def parallel_runs(data, discovery, pilot, policy, checker):
+    require(data["checker"] == checker and data["corpus"] == digest(discovery)
+            and data["pilot"] == digest(pilot), "stale parallel search")
+    groups = [r["evidence"]["body"]["certificates"] for r in discovery.values()]
+    proofs = digest(groups)
+    generated = digest(render(groups, pilot["selected"]["records"]))
+    expected = {(i,n) for i in range(policy["minimumPairs"]) for n in (1,policy["workers"])}
+    for row in data["samples"]:
+        key = row["pair"], row["workers"]
+        require(key in expected, "unexpected or duplicate parallel run")
+        expected.remove(key)
+        require(row["proofs"] == proofs and row["generated"] == generated,
+                "changed parallel result")
+        seconds = row["seconds"]
+        require(type(seconds) is float and isfinite(seconds) and seconds > 0, "bad search time")
+    require(not expected, "missing parallel run")
+    return len(data["samples"])
+
+
 def probes(folds, intrinsics):
     require(canonical(intrinsics) == canonical(collect_intrinsics()), "changed intrinsic samples")
     require(canonical(folds) == canonical(collect_folds()), "changed fold samples")
@@ -144,13 +165,14 @@ def summary(recheck=False):
     require(files["discovery"] == pilot["discovery"] and len(discovery) == 13 and
             all(r["compiler"] == code["baseline"] and r["evidence"]["body"]["checker"] == checker
             for r in discovery.values()), "stale discovery")
+    runs = parallel_runs(read("parallel"), discovery, pilot, policy["comparison"], checker)
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),
-                instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
+                parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,
                 uncheckedFoldSamples=0)

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from codegen import ARMS, CASES
-from results import cohorts, measurements, probes
+from results import cohorts, measurements, parallel_runs, probes
 
 
 class Measurements(unittest.TestCase):
@@ -48,6 +48,29 @@ class Measurements(unittest.TestCase):
                 bad[1]["runs"]["off"][k] = "wrong"
                 with self.assertRaisesRegex(ValueError,"compiler output"):
                     measurements(bad,2)
+
+    @patch("results.render", return_value=["matcher"])
+    def test_parallel_runs(self, render):
+        from worker import digest
+        records = {"a":dict(evidence=dict(body=dict(certificates=[1])))}
+        pilot = dict(selected=dict(records=[]))
+        policy = dict(minimumPairs=1, workers=16)
+        samples = [dict(pair=0, workers=n, proofs=digest([[1]]),
+                        generated=digest(["matcher"]), seconds=0.01) for n in (1,16)]
+        data = dict(checker="a", corpus=digest(records), pilot=digest(pilot), samples=samples)
+        args = records, pilot, policy, "a"
+        self.assertEqual(parallel_runs(data,*args),2)
+        render.assert_called_once_with([[1]], [])
+        for key in ("checker","corpus","pilot"):
+            with self.assertRaisesRegex(ValueError,"stale"):
+                parallel_runs({**data,key:"changed"},*args)
+        for other in [samples[:1], samples * 2]:
+            with self.assertRaisesRegex(ValueError,"parallel run"):
+                parallel_runs(dict(data,samples=other),*args)
+        for k,v in (("pair",1),("workers",2),("seconds",float("inf")),
+                    ("proofs","other"),("generated","other")):
+            with self.assertRaises(ValueError):
+                parallel_runs(dict(data,samples=[samples[0],{**samples[1],k:v}]),*args)
 
     def test_probe_evidence(self):
         folds = dict(dump="original",counts={"G_ADD":1})
