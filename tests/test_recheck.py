@@ -13,6 +13,7 @@ class Recheck(unittest.TestCase):
         cli = TOOL / "gi-rule-synth.py"
         verifier = TOOL.parent / "gisel-egraph/verify_rules.py"
         for args in ([cli, "check-ops", "--lean-samples", "--update"],
+                     [TOOL / "eval_parallel.py", "--lean-pilot", "--jobs", "1"],
                      [cli, "check-ops", "--lean-samples", "--seed", "0"],
                      [verifier, "--lean-subset", "--dump", "other"]):
             p = subprocess.run([sys.executable, "-S", *args], capture_output=True,

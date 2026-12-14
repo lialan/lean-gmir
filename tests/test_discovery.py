@@ -63,3 +63,28 @@ class Search(unittest.TestCase):
             row["inputs"][1]["const"] = "0x1F"
             with self.assertRaises(ValueError):
                 joint_search(row,registry,manifest)
+
+    def test_parallel_evidence(self):
+        from parallel import recover
+        (_, dag, mask), = propose(self.row)
+        record = dict(search(dag, mask, self.registry), window=self.row, dropped=1)
+        self.assertEqual(recover(record, self.registry), record["evidence"]["body"]["certificates"])
+        for key, bad in (("counterexamples", 7), ("retained", []), ("evidence", {})):
+            with self.assertRaisesRegex(ValueError, "changed search " + key):
+                recover({**record, key:bad}, self.registry)
+        with patch("parallel.search", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            recover(record, self.registry)
+
+    def test_parallel_emission(self):
+        from catalog import obligations
+        from parallel import render
+        from pilot import selection
+        certs = [dict(status="proved", dag=d) for _,_,_,d in obligations()] + [None]*4
+        rows = selection(certs)["records"]
+        proofs = [r[-1] for r in rows]
+        self.assertEqual(render([proofs], rows), render([proofs[::-1]], rows))
+        for group in (proofs[1:], proofs + proofs[:1], proofs[1:] + proofs[1:2]):
+            with self.assertRaisesRegex(ValueError, "pilot search coverage"):
+                render([group], rows)
+        with self.assertRaisesRegex(ValueError, "pilot proof changed"):
+            render([[dict(proofs[0],lemma="wrong"), *proofs[1:]]], rows)

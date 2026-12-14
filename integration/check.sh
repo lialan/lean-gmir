@@ -34,8 +34,8 @@ python3 -S "$tool/gi-rule-synth.py" joint-emit --lean-check --rules "$tool/joint
 if [[ ${1:-} == --core ]]; then exit 0; fi
 : "${LLVM_BUILD_DIR:?set LLVM_BUILD_DIR and run integration/build.sh first}"
 python3 -S integration/discover.py
-python3 -S integration/discover.py --resume
 python3 -S integration/pilot.py
+python3 -S "$tool/eval_parallel.py" --lean-pilot
 python3 -S integration/instances.py
 python3 -S integration/choices.py
 python3 -S integration/codegen.py

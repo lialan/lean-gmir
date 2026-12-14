@@ -1,0 +1,23 @@
+--- a/tools/gisel-rule-synth/eval_parallel.py
++++ b/tools/gisel-rule-synth/eval_parallel.py
+@@ -4,13 +4,19 @@
+ import hashlib
+ import json
+ import platform
+-import z3
+ from pathlib import Path
+ import statistics
+ import subprocess
+ import sys
+ import time
+ 
++if __name__ == '__main__' and '--lean-pilot' in sys.argv:
++    if sys.argv[1:] != ['--lean-pilot']:
++        sys.exit('expected --lean-pilot without other options')
++    script = Path(__file__).resolve().parents[3] / 'integration/parallel.py'
++    sys.exit(subprocess.call([sys.executable, '-S', script]))
++
++import z3
+ from girs import emit, known
+ 
+ 
