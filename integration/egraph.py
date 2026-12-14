@@ -40,8 +40,9 @@ def fold_patterns():
             yield name+"-l", f"(G_{op.upper()} #d {x})", rhs, None
     for pred in ("eq","ne","ult","ule","ugt","uge","slt","sle","sgt","sge"):
         yield "select-fold-icmp-"+pred, f"(G_ICMP:{pred} {x} #d)", rhs, None
-    for op in ("abs","trunc","zext","sext"):
-        yield "select-fold-"+op, f"(G_{op.upper()} {x})", rhs, None
+    for op in ("abs","trunc","zext","sext","bswap","bitreverse","ctpop","ctlz","cttz","ctls",
+               "trunc_ssat_s","trunc_ssat_u","trunc_usat_u"):
+        yield "select-fold-"+op.replace("_",""), f"(G_{op.upper()} {x})", rhs, None
 
 
 def fold_instances(name, lhs):
@@ -51,7 +52,11 @@ def fold_instances(name, lhs):
     for w in WIDTHS:
         ws = [1,w,w] + ([w] if "#d" in lhs else [])
         c, a, b, *other = [["in",i,v] for i,v in enumerate(ws)]
-        if op == "G_TRUNC":
+        if op == "G_BSWAP" and w % 16:
+            continue
+        if op in ("G_CTPOP","G_CTLZ","G_CTTZ","G_CTLS"):
+            results = [v for v in WIDTHS if 2**v > w]
+        elif op.startswith("G_TRUNC"):
             results = [v for v in WIDTHS if v < w]
         elif op in ("G_SEXT","G_ZEXT"):
             results = [v for v in WIDTHS if v > w]

@@ -26,14 +26,16 @@ class EGraph(unittest.TestCase):
         from copy import deepcopy
         from egraph import fold_instances
         rules = list(fold_patterns())
-        self.assertEqual(len(rules),51)
+        self.assertEqual(len(rules),60)
         for name, lhs, _, _ in rules:
-            out = 1 if "icmp" in name else 16 if name.endswith(("zext","sext")) else 3 if name.endswith("trunc") else 8
+            w = 16 if name.endswith("bswap") else 8
+            out = 1 if "icmp" in name else 16 if name.endswith(("zext","sext")) else 3 if "trunc" in name else w
             ws, _, _, src, dst = next(row for row in fold_instances(name,lhs)
-                                      if row[0][1] == 8 and row[2] == out)
+                                      if row[0][1] == w and row[2] == out)
             dag = Graph().dag(ws,["true"],[(src,dst)])
             d = "01" if name.endswith(("shl","lshr","ashr","shlsat")) else "0a"
-            samples = [[[c,"0","0"]] + [[x,"00","00"] for x in ["80","03",d][:len(ws)-1]]
+            samples = [[[c,"0","0"]] + [
+                [x.zfill(w//4), "0"*(w//4), "0"*(w//4)] for x in ["80","03",d][:len(ws)-1]]
                        for c in ("0","1","poison")]
             rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
             self.assertTrue(all(row["refines"] for row in rows), name)

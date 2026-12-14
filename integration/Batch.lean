@@ -291,6 +291,24 @@ theorem selectCast {w v : Nat} (s : Bool) (c : Value 1) (x y : Value w) :
   | poison => rfl
   | val b => simp only [choose]; split <;> rfl
 
+theorem selectCount {w v : Nat} (op : Count) (c : Value 1) (x y : Value w) :
+    choose c (Count.eval op x) (Count.eval op y) = (Count.eval op (choose c x y) : Value v) := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectReverse {w : Nat} (op : Bool) (c : Value 1) (x y : Value w) :
+    choose c (reverseVal op x) (reverseVal op y) = (reverseVal op (choose c x y) : Value w) := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectSat {w v : Nat} (op : SaturatingTrunc) (c : Value 1) (x y : Value w) :
+    choose c (SaturatingTrunc.eval op x) (SaturatingTrunc.eval op y) = (SaturatingTrunc.eval op (choose c x y) : Value v) := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
 theorem selectAbs {w : Nat} (c : Value 1) (x y : Value w) :
     choose c (absVal x) (absVal y) = absVal (choose c x y) := by
   cases c with
@@ -416,7 +434,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals simp only [GMIR.Expr.eval, extractBits]
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
-      selectCompare, selectShift, selectCast, selectAbs, selectRotateLeft, selectRotateRight])
+      selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
+      selectRotateLeft, selectRotateRight])
     $casesStx:tactic*
     $overflowCases:tactic*
     all_goals try (solve | simp [Refines, rotate, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
