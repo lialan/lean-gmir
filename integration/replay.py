@@ -43,7 +43,8 @@ def run(path, fresh):
             report[-1]["bindings"] = bindings[name]
         if ok:
             jobs.append(dict(dag=d,samples=[]))
-        require(ok or (name != XOR and k != "joint"), "missing pilot")
+        require(ok or name in ("synth_sitofp_9bd751dd", "synth_uitofp_1e203d50"),
+                "missing integer proof")
     jobs.append(dict(dag=carry(),samples=[[sample(32,0xffffffff),sample(32,1)]]))
     jobs.extend(examples(rows))
     if fresh:
