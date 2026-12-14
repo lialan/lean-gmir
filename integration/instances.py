@@ -1,0 +1,124 @@
+"""Join fresh pre-pass analysis, independent MIR checks and replayed pilot proofs."""
+from copy import deepcopy
+import json
+import re
+import subprocess
+
+from applications import CASES, JOINT, LLC, OUT, ROOT, TEST, XOR, digest, pilot, rejected, require
+from catalog import JOINT as JOINT_ID, XOR as XOR_ID, carry, obligations
+from replay import run
+from worker import canonical, load, unique
+
+
+def facts(source, joint):
+    path = OUT / (source.stem + ".facts.jsonl")
+    path.unlink(missing_ok=True)
+    triple = "amdgpu11.00" if joint else "amdgcn"
+    mode, key = ("regions", "region") if joint else ("corpus", "corpus")
+    cmd = [LLC, "-verify-machineinstrs", "-mtriple=" + triple + "-amd-amdhsa",
+           "-mcpu=gfx1100", "-run-pass=gisel-synth-" + mode, source,
+           "-gisel-synth-" + key + "-out=" + str(path), "-o", "/dev/null"]
+    subprocess.run(cmd, check=True, timeout=30)
+    rows = [json.loads(line, object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
+    if not joint:
+        rows = [r for r in rows if r["interior"] == 1 and r["expr"]["op"] == "G_XOR"]
+    return rows
+
+
+def check_xor(row, w, reverse):
+    expr = row["expr"]
+    a, z = row["inputs"][::(-1 if reverse else 1)]
+    last = 10 if w < 32 else 7
+    require(row["bb"] == expr["bb"] == 0 and row["root"] == expr["reg"] == f"%{last}"
+            and expr["op"] == "G_XOR" and expr["flags"] == [] and expr["uses"] == 1
+            and expr["args"] == [{"in": 0}, {"in": 1}]
+            and all(x["type"] == f"s{w}" and x["w"] == w for x in (expr,a,z))
+            and a["reg"] == ("%1" if w < 32 else "%0") and z["reg"] == f"%{last-1}"
+            and z["def"] == "G_AND" and int(z["zero"],16) == (1 << w)-1
+            and int(z["one"],16) == 0, "wrong XOR binding or missing known bits")
+
+
+def check_joint(row, fn):
+    # The joint matcher uses isStableValue. The less precise ordinary
+    # isGuaranteedNotToBeUndefOrPoison fact can be false on this very input.
+    i = int(fn == "commuted")
+    x, c = row["inputs"][i], row["inputs"][1-i]
+    m, s = row["instrs"]
+    md, = m["defs"]
+    sd, = s["defs"]
+    require(row["bb"] == row["chunk"] == 0 and row["args_noundef"] is True
+            and x["defined"] is True and x["reg"] == "%2" and x["def"] == "G_MERGE_VALUES"
+            and c["reg"] == "%3" and c["def"] == "G_CONSTANT" and int(c["const"],16) == 15
+            and all(v["type"] == "i64" and v["w"] == 64 for v in (x,c,md,sd))
+            and [v["uses"] for v in (x,c,md,sd)] == [2,1,2,1]
+            and md["reg"] == "%4" and sd["reg"] == "%5"
+            and m["op"] == "G_AND" and m["args"] == [{"in":0},{"in":1}] and not m["flags"]
+            and s["op"] == "G_SUB" and s["args"] == [{"in":i},{"node":0,"res":0}]
+            and s["flags"] == (["nsw"] if fn == "flag" else []), "joint guard or frame")
+
+
+def check_frame(text, fn, triple):
+    require(f'target triple = "{triple}-amd-amdhsa"' in text, "target")
+    header = re.search(r"^name: +" + re.escape(fn) + r"\n(.*?)^body:", text, re.M | re.S)
+    require(header and all(re.search("^" + key + ": +" + val + "$", header[1], re.M)
+            for key,val in [("isSSA","true"),("legalized","false"),
+                            ("tracksRegLiveness","true"),("selected","false")]), "stage or SSA")
+
+
+def check_instances():
+    pilot()
+    certs = run(ROOT / ".build/certificates.json", False)
+    proofs = {(name, m[0][1], role): c for (name,m,role,d), c in
+              zip(obligations(), certs[:-4], strict=True) if name in (JOINT_ID,XOR_ID)}
+    require(certs[-4]["dag"] == carry(), "carry proof")
+    records = []
+
+    def record(fn, tag, triple, cert, analysis, lemmas):
+        before, after = [load(OUT / (t + ".json")) for t in (tag+"-pre",tag)]
+        for t, r in [(tag+"-pre",before), (tag,after)]:
+            path = OUT / (t + ".mir")
+            require(r["binary"] == digest(LLC) and r["source"] == digest(source)
+                    and r["result"] == digest(path), "stale capture")
+            check_frame(path.read_text(), fn, triple)
+        records.append(dict(function=fn, before=before, after=after, analysis=analysis,
+                            certificate=cert, additionalLemmas=lemmas))
+
+    source = XOR
+    rows = facts(source, False)
+    for w in (8,16,32,64):
+        for rev in (False,True):
+            fn = f"xor_{w}_" + ("rev" if rev else "fwd")
+            row, = [r for r in rows if r["fn"] == fn]
+            check_xor(row, w, rev)
+            if w == 8 and not rev:
+                for field, val in [("zero","0xFE"), ("reg","%1"), ("type","<1 x s8>")]:
+                    bad = deepcopy(row)
+                    bad["inputs"][1][field] = val
+                    rejected(check_xor, bad, w, rev)
+            proof = proofs[XOR_ID,w,"commuted" if rev else "dnf"]
+            record(fn, "xor", "amdgcn", proof, row,
+                   ["xorObservations"] + (["extendTruncated"] if w < 32 else []))
+    for source, tag, names in [(JOINT,"joint",["and_sub"]),
+                               (CASES/"joint.before.mir","extra",["commuted","flag","swapped_users"])]:
+        rows = facts(source, True)
+        for fn in names:
+            row, = [r for r in rows if r["fn"] == fn]
+            check_joint(row, fn)
+            record(fn, tag, "amdgpu11.00", proofs[JOINT_ID,64,"joint"], row,
+                   ["andSubNSW"] if fn == "flag" else [])
+        if source == JOINT:
+            neg, = [r for r in rows if r["fn"] == "and_sub_not_noundef"]
+            rejected(check_joint, neg, "and_sub")
+            require(neg["inputs"][0]["defined"] is False, "negative guard fired")
+    pre = (OUT / "xor-pre.mir").read_text()
+    rejected(check_frame, pre, "xor_8_fwd", "aarch64")
+    rejected(check_frame, pre.replace("tracksRegLiveness: true", "tracksRegLiveness: false"),
+             "xor_8_fwd", "amdgcn")
+    source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
+    record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, [])
+    (OUT / "instances.json").write_bytes(canonical(dict(scope="pilot-only", instances=records)))
+    print(len(records), "pilot instances checked")
+
+
+if __name__ == "__main__":
+    check_instances()

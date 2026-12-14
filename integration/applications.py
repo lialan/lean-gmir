@@ -9,11 +9,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/mir"
-OUT.mkdir(exist_ok=True)
+OUT.mkdir(parents=True, exist_ok=True)
 LLC = ROOT / ".build/plugin/bin/llc"
 TEST = ROOT / ".consumer/test"
 CASES = ROOT / "tests/mir"
-FC = Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck"
 JOINT = TEST / "Joint/joint-rules-measured-amdgpu.mir"
 XOR = CASES / "xor.before.mir"
 ORD = TEST / "AMDGPU/synth-combines.mir"
@@ -44,7 +43,8 @@ def run(tag, src, passes, prefix=None, binary=LLC):
                 binary=digest(binary), source=digest(src), result=digest(dst))
     (OUT / (tag + ".json")).write_text(json.dumps(meta))
     if prefix:
-        subprocess.run([FC, src, "--check-prefix=" + prefix, "--input-file=" + str(dst)],
+        fc = Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck"
+        subprocess.run([fc, src, "--check-prefix=" + prefix, "--input-file=" + str(dst)],
                        check=True)
     bodies = re.findall(r"^name: +(\w+)\n.*?^body: +\|\n(.*?)^\.\.\.", dst.read_text(), re.M | re.S)
     require(bodies and len(dict(bodies)) == len(bodies), tag)
@@ -58,6 +58,10 @@ def joint(before, after, fn):
             and sum(s.startswith("bb.") for s in expected) == 1
             and sum("G_UNMERGE_VALUES" in s for s in expected) == 2
             and sum("%5" in s for s in expected) == 2, fn + " pre-state")
+    require(expected[4:7] == ["%2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)",
+            "%3:_(i64) = G_CONSTANT i64 15", "%4:_(i64) = G_AND " +
+            ("%3, %2" if fn == "commuted" else "%2, %3")], fn + " inputs")
+    require(len(expected) == 15 and expected[7] == old, fn + " extra observer")
     expected[expected.index(old)] = "%10:_(i64) = G_XOR %2, %4"
     expected = [s.replace("G_UNMERGE_VALUES %5(", "G_UNMERGE_VALUES %10(") for s in expected]
     require(expected == after[fn], fn + " operand, frame or outside use")
@@ -89,7 +93,8 @@ def rejected(check, *args):
     raise ValueError("accepted corrupted application")
 
 
-if __name__ == "__main__":
+def pilot():
+    (OUT / "instances.json").unlink(missing_ok=True)
     pre = "amdgpu-prelegalizer-combiner"
     run("off", ORD, pre, "OFF")
     run("on", ORD, pre + "," + O, "ON")
@@ -109,11 +114,21 @@ if __name__ == "__main__":
         bad = [s.replace(old, new) for s in after["and_sub"]]
         rejected(joint, before, {"and_sub": bad}, "and_sub")
     bx = run("xor-pre", XOR, "none")
-    ordinary(bx, run("xor", XOR, O))
-    u = run("uaddo", TEST / "AMDGPU/egraph-combiner-uaddo.mir",
-            "gisel-egraph-combiner,machineverifier", "CHECK")["add_cmp_both"]
-    require(u[-5:-1] == ["%5:_(s32), %6:_(s1) = G_UADDO %a, %b", "%7:_(s32) = G_ZEXT %6(s1)",
-                         "$vgpr0 = COPY %5(s32)", "$vgpr1 = COPY %7(s32)"], "lost sum or carry")
+    ax = run("xor", XOR, O)
+    ordinary(bx, ax)
+    for old, new in [("%a(s32)", "%b(s32)"), ("COPY %a", "COPY %z")]:
+        bad = dict(ax, xor_32_rev=[s.replace(old,new) for s in ax["xor_32_rev"]])
+        rejected(ordinary, bx, bad)
+    source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
+    original = run("uaddo-pre", source, "none")["add_cmp_both"]
+    u = run("uaddo", source, "gisel-egraph-combiner,machineverifier", "CHECK")["add_cmp_both"]
+    require(original[4:-1] == ["%s:_(s32) = G_ADD %a, %b",
+            "%c:_(s1) = G_ICMP intpred(ult), %s(s32), %a", "%z:_(s32) = G_ZEXT %c(s1)",
+            "$vgpr0 = COPY %s(s32)", "$vgpr1 = COPY %z(s32)"], "wrong carry source")
+    expected = [*original[:4], "%5:_(s32), %6:_(s1) = G_UADDO %a, %b",
+                "%7:_(s32) = G_ZEXT %6(s1)", "$vgpr0 = COPY %5(s32)",
+                "$vgpr1 = COPY %7(s32)", original[-1]]
+    require(u == expected, "lost sum or carry")
     if "MUTANT_DIR" in os.environ:
         for tag in ("plan_op", "plan_output", "wrong_binding", "wrong_commute"):
             binary = Path(os.environ["MUTANT_DIR"]) / tag / "llc"
@@ -121,4 +136,3 @@ if __name__ == "__main__":
                 rejected(ordinary, bx, run(tag, XOR, O, binary=binary))
             else:
                 rejected(joint, before, run(tag, JOINT, J, binary=binary), "and_sub")
-    print("MIR pilot passed")

@@ -84,6 +84,7 @@ def run(path, fresh):
         proved = [r for r in subset if r["status"] == "replayed"]
         print(role, len(set(r["id"] for r in proved)), "IDs", len(proved), "/", len(subset))
     print("UADDO and three refutations replayed")
+    return certs
 
 
 if __name__ == "__main__":
