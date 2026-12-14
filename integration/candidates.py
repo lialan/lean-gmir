@@ -1,5 +1,6 @@
-"""Reconstruct and prove the non-registry candidate statements in two fresh processes."""
+"""Reconstruct non-registry proofs twice in fresh, bounded Lean processes."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
@@ -9,6 +10,7 @@ from coverage_report import OUT, inventory
 from worker import ROOT, canonical, checked_registry, digest, identity, load, require, unique
 
 PROVER = ROOT / "integration/Batch.lean"
+CHUNK = 64
 
 
 def check(jobs, replies):
@@ -21,7 +23,7 @@ def check(jobs, replies):
         require(reply["tier"] == "kernel", "wrong trust tier")
 
 
-def prove(jobs):
+def prove_chunk(jobs):
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         path = os.path.join(tmp, "jobs.json")
         with open(path, "wb") as f:
@@ -29,6 +31,21 @@ def prove(jobs):
         raw = subprocess.check_output(["lake", "env", "lean", PROVER], cwd=ROOT, timeout=180,
                                       env=dict(os.environ, GMIR_JOBS=path))
     replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+    check(jobs, replies)
+    return replies
+
+
+def prove(jobs):
+    # Limit the number of declarations retained by each Lean environment.
+    if len(jobs) <= CHUNK:
+        return prove_chunk(jobs)
+    chunks = [jobs[i:i+CHUNK] for i in range(0,len(jobs),CHUNK)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        batches = pool.map(prove_chunk, chunks)
+        replies = [r for batch in batches for r in batch]
+    # Each local index has already been checked against its own input slice.
+    for i, reply in enumerate(replies):
+        reply["index"] = i
     check(jobs, replies)
     return replies
 
