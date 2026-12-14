@@ -4,14 +4,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import annotation, cast_instances, cast_patterns, validate, match, patterns, statements
+from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -20,6 +20,33 @@ class EGraph(unittest.TestCase):
         for bad in [lines[:-1], lines + lines[:1]]:
             with self.assertRaises(ValueError):
                 match(bad)
+
+    def test_select_folds(self):
+        from catalog import Graph
+        from copy import deepcopy
+        from egraph import fold_instances
+        rules = list(fold_patterns())
+        self.assertEqual(len(rules),51)
+        for name, lhs, _, _ in rules:
+            out = 1 if "icmp" in name else 16 if name.endswith(("zext","sext")) else 3 if name.endswith("trunc") else 8
+            ws, _, _, src, dst = next(row for row in fold_instances(name,lhs)
+                                      if row[0][1] == 8 and row[2] == out)
+            dag = Graph().dag(ws,["true"],[(src,dst)])
+            d = "01" if name.endswith(("shl","lshr","ashr","shlsat")) else "0a"
+            samples = [[[c,"0","0"]] + [[x,"00","00"] for x in ["80","03",d][:len(ws)-1]]
+                       for c in ("0","1","poison")]
+            rows = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+            self.assertTrue(all(row["refines"] for row in rows), name)
+            self.assertEqual(rows[-1]["outputs"], [["poison","poison"]])
+            if name in ("select-fold-sub-l","select-fold-sub"):
+                self.assertEqual(rows[0]["outputs"][0][0], "07" if name.endswith("-l") else "f9")
+                for swap_branches in (True,False):
+                    target = deepcopy(dst)
+                    args = target[2] if swap_branches else target[2][2][2]
+                    args[-2:] = reversed(args[-2:])
+                    bad = Graph().dag(ws,["true"],[(src,target)])
+                    cert, = issue([dict(dag=bad,samples=samples)])["body"]["certificates"]
+                    self.assertEqual(cert["status"], "refuted")
 
     def test_cast_domains(self):
         from itertools import combinations

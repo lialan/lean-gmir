@@ -257,6 +257,31 @@ theorem selectLeft {w : Nat} (op : Op) (c : Value 1) (a x y : Value w) :
   | poison => cases op <;> cases a <;> rfl
   | val b => simp only [choose]; split <;> rfl
 
+theorem selectCompare {w : Nat} (p : Pred) (c : Value 1) (x y a : Value w) :
+    choose c (compareVal p x a) (compareVal p y a) = compareVal p (choose c x y) a := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectShift {w v : Nat} (f : BitVec w → Nat → BitVec w) (c : Value 1)
+    (x y : Value w) (a : Value v) :
+    choose c (shift f x a) (shift f y a) = shift f (choose c x y) a := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectCast {w v : Nat} (s : Bool) (c : Value 1) (x y : Value w) :
+    choose c (resizeVal s x) (resizeVal s y) = resizeVal (w := v) s (choose c x y) := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
+theorem selectAbs {w : Nat} (c : Value 1) (x y : Value w) :
+    choose c (absVal x) (absVal y) = absVal (choose c x y) := by
+  cases c with
+  | poison => rfl
+  | val b => simp only [choose]; split <;> rfl
+
 theorem ofBoolOne (b : Bool) : BitVec.ofBool b = 1#1 ↔ b := by cases b <;> decide
 theorem refinesEq {w : Nat} {x y : Value w} (h : x = y) : Refines x y := by subst y; cases x <;> trivial
 
@@ -375,7 +400,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     repeat' first | subst o | rcases h with h | h
     all_goals simp only [GMIR.Expr.eval]
     all_goals try exact refinesRefl _
-    all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight])
+    all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
+      selectCompare, selectShift, selectCast, selectAbs])
     $casesStx:tactic*
     $overflowCases:tactic*
     all_goals try (solve | simp [Refines, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,

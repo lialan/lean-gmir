@@ -27,6 +27,45 @@ def annotation(name, drops):
     return " ; exact-defined: " + drops
 
 
+def fold_patterns():
+    x = "(G_SELECT ?c #a #b)"
+    rhs = "(G_SELECT ?c $0 $1)"
+    for op in ("add","sub","mul","and","or","xor","shl","lshr","ashr","smin","smax",
+               "umin","umax","abds","abdu","uavgfloor","uavgceil","savgfloor","savgceil",
+               "umulh","smulh","uaddsat","saddsat","usubsat","ssubsat","ushlsat","sshlsat",
+               "rotl","rotr","clmul","clmulr","clmulh"):
+        name = "select-fold-" + op
+        yield name, f"(G_{op.upper()} {x} #d)", rhs, None
+        if op in ("sub","usubsat","ssubsat","rotl","rotr"):
+            yield name+"-l", f"(G_{op.upper()} #d {x})", rhs, None
+    for pred in ("eq","ne","ult","ule","ugt","uge","slt","sle","sgt","sge"):
+        yield "select-fold-icmp-"+pred, f"(G_ICMP:{pred} {x} #d)", rhs, None
+    for op in ("abs","trunc","zext","sext"):
+        yield "select-fold-"+op, f"(G_{op.upper()} {x})", rhs, None
+
+
+def fold_instances(name, lhs):
+    # Quantify over the matched constants and expand both computed slots.
+    # This proves the distribution law independently of the C++ folder.
+    op = lhs.split()[0][1:]
+    for w in WIDTHS:
+        ws = [1,w,w] + ([w] if "#d" in lhs else [])
+        c, a, b, *other = [["in",i,v] for i,v in enumerate(ws)]
+        if op == "G_TRUNC":
+            results = [v for v in WIDTHS if v < w]
+        elif op in ("G_SEXT","G_ZEXT"):
+            results = [v for v in WIDTHS if v > w]
+        else:
+            results = [1 if op.startswith("G_ICMP:") else w]
+        for out in results:
+            def apply(x):
+                args = other + [x] if name.endswith("-l") else [x] + other
+                return op, out, args
+            src = apply(("G_SELECT",w,[c,a,b]))
+            dst = "G_SELECT",out,[c,apply(a),apply(b)]
+            yield ws, w, out, src, dst
+
+
 def cast_patterns():
     for outer, inner in (("trunc","trunc"),("zext","zext"),("sext","sext"),("sext","zext")):
         lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
@@ -204,7 +243,7 @@ def patterns():
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -296,10 +335,13 @@ def inventory():
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
-    for name, lhs, rhs, _ in cast_patterns():
-        for ws, mid, out, src, dst in cast_instances(name,lhs,rhs):
+    mixed = [(name, cast_instances(name,lhs,rhs)) for name,lhs,rhs,_ in cast_patterns()]
+    mixed.extend((name, fold_instances(name,lhs)) for name,lhs,_,_ in fold_patterns())
+    for name, instances in mixed:
+        for ws, mid, out, src, dst in instances:
             for direction, pair in (("forward",(src,dst)),("reverse",(dst,src))):
-                rows.append(dict(rule=name,width=out,inputWidth=ws[0],intermediateWidth=mid,
+                rows.append(dict(rule=name,width=out,inputWidth=ws[1] if name.startswith("select-fold-") else ws[0],
+                                 intermediateWidth=mid,
                                  direction=direction,canonicalization=name in static))
                 jobs.append(Graph().dag(ws, ["true"], [pair]))
     return digest(dump), unsupported, rows, jobs
