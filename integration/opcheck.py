@@ -114,9 +114,7 @@ def validate(counts):
     return total, statuses, sorted(counts.keys() - sampled)
 
 
-def report():
-    path = OUT / "folds.json"
-    path.unlink(missing_ok=True)
+def collect():
     binary = OUT / "plugin/bin/llc"
     data = subprocess.check_output([binary, "-mtriple=amdgcn-amd-amdhsa", "-x", "mir",
         "-run-pass=gisel-egraph-combiner", "-gisel-egraph-print-ops",
@@ -132,10 +130,11 @@ def report():
         counts[name] = dict(samples=len(rows), checked=compare(name, rows),
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
     checked, _, _ = validate(counts)
-    path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
-                                    dump=digest(table), counts=counts)))
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
+    return dict(checker=identity(),compiler=file_digest(binary),dump=digest(table),counts=counts)
 
 
 if __name__ == "__main__":
-    report()
+    path = OUT / "folds.json"
+    path.unlink(missing_ok=True)
+    path.write_bytes(canonical(collect()))

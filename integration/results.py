@@ -9,7 +9,8 @@ from codegen import CASES, RESULTS, check as check_codegen, command, metrics
 from coverage_report import OUT, inventory
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
-from opcheck import validate as validate_folds
+from intrinsics import collect as collect_intrinsics
+from opcheck import collect as collect_folds, validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
 
 
@@ -50,6 +51,12 @@ def measurements(samples, pairs):
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")
 
 
+def probes(folds, intrinsics):
+    require(canonical(intrinsics) == canonical(collect_intrinsics()), "changed intrinsic samples")
+    require(canonical(folds) == canonical(collect_folds()), "changed fold samples")
+    return len(intrinsics["records"])
+
+
 def summary():
     files = {}
 
@@ -85,6 +92,7 @@ def summary():
     require(code["baseline"] == folds["compiler"] == intrinsics["llc"] == file_digest(BASELINE),
             "baseline mismatch")
     total, statuses, missing = validate_folds(folds["counts"])
+    intrinsic_count = probes(folds, intrinsics)
     discovery = read("discovery")
     require(files["discovery"] == pilot["discovery"] and len(discovery) == 13 and
             all(r["compiler"] == code["baseline"] and r["evidence"]["body"]["checker"] == checker
@@ -97,7 +105,7 @@ def summary():
                 offlineMaterializations=len(materialized["proofs"]),
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
-                checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,
+                checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,
                 uncheckedFoldSamples=0)
 
 

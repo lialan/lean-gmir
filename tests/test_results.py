@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from codegen import ARMS, CASES
-from results import measurements
+from results import measurements, probes
 
 
 class Measurements(unittest.TestCase):
@@ -34,6 +34,20 @@ class Measurements(unittest.TestCase):
                 bad[1]["runs"]["off"][k] = "wrong"
                 with self.assertRaisesRegex(ValueError,"compiler output"):
                     measurements(bad,2)
+
+    def test_probe_evidence(self):
+        folds = dict(dump="original",counts={"G_ADD":1})
+        intrinsics = dict(opt="compiler",records=[["query","result"]])
+        with (patch("results.collect_folds",return_value=folds),
+              patch("results.collect_intrinsics",return_value=intrinsics)):
+            self.assertEqual(probes(folds,intrinsics),1)
+            for bad in (dict(intrinsics,records=[]),dict(intrinsics,opt="other"),
+                        dict(intrinsics,records=[["query","wrong"]])):
+                with self.assertRaisesRegex(ValueError,"intrinsic samples"):
+                    probes(folds,bad)
+            for bad in (dict(folds,dump="other"),dict(folds,counts={"G_SUB":1})):
+                with self.assertRaisesRegex(ValueError,"fold samples"):
+                    probes(bad,intrinsics)
 
     def test_fold_coverage(self):
         from opcheck import validate

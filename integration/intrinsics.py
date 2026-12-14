@@ -62,9 +62,7 @@ def fold(opt, op, name, w, ws, samples):
             for i in range(len(samples)) for v in [results[str(i)]]]
 
 
-def run():
-    out = ROOT / ".build/intrinsics.json"
-    out.unlink(missing_ok=True)
+def collect():
     llvm = Path(os.environ["LLVM_BUILD_DIR"])
     require(HEADER["llvm"] in (llvm/"include/llvm/Support/VCSRevision.h").read_text(), "LLVM pin")
     llc = ROOT / ".build/plugin/bin/llc"
@@ -90,9 +88,10 @@ def run():
             require(reply["value"] == bits(w,ref), f"{job} got {reply} expected {bits(w,ref)}")
             records.append([job,reply])
     print(len(records), "AMDGPU samples across 8 intrinsics")
-    out.write_bytes(canonical(dict(checker=identity(),llc=file_digest(llc),opt=file_digest(opt),
-                                   records=records)))
+    return dict(checker=identity(),llc=file_digest(llc),opt=file_digest(opt),records=records)
 
 
 if __name__ == "__main__":
-    run()
+    out = ROOT / ".build/intrinsics.json"
+    out.unlink(missing_ok=True)
+    out.write_bytes(canonical(collect()))
