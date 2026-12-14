@@ -8,3 +8,6 @@ name = "GMIR"
 [[lean_exe]]
 name = "gmir"
 root = "Main"
+
+[[lean_lib]]
+name = "AMDGCN"

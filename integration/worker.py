@@ -73,7 +73,7 @@ def toolchain():
 
 
 def identity():
-    files = [*sorted((ROOT / "GMIR").glob("*.lean")), ROOT / "GMIR.lean", ROOT / "Main.lean",
+    files = [*sorted((ROOT / "GMIR").glob("*.lean")), ROOT / "GMIR.lean", ROOT / "Main.lean", ROOT / "AMDGCN.lean",
              ROOT / "lean-toolchain", ROOT / "lakefile.toml", ROOT / "lake-manifest.json",
              ROOT / "tests/Trust.lean", ROOT / "tests/Registry.lean",
              ROOT / "integration/worker.py", ROOT / "integration/catalog.py",

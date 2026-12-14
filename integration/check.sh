@@ -13,7 +13,7 @@ if find_spec("z3") or which("z3"):
 PY
 lake build
 lake env lean tests/TrustProbe.lean
-for suite in worker queries inventory discovery pilot egraph opcheck; do
+for suite in worker queries inventory discovery pilot egraph opcheck amdgcn; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/replay.py
@@ -28,3 +28,4 @@ python3 -S integration/instances.py
 python3 -S integration/codegen.py
 python3 -S integration/egraph.py
 python3 -S integration/opcheck.py
+python3 -S integration/intrinsics.py
