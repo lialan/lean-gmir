@@ -7,7 +7,7 @@ from applications import digest as file_digest
 from catalog import bits
 from coverage_report import OUT
 from replay import sample
-from worker import call, canonical, digest, identity, require, unique
+from worker import call, canonical, digest, exchange, identity, require, unique
 
 OPS = {"G_" + op for op in """
     ADD SUB MUL AND OR XOR SHL LSHR ASHR TRUNC ZEXT SEXT SMIN SMAX UMIN UMAX
@@ -26,7 +26,38 @@ def number(w, text):
     return x
 
 
+ARITHMETIC = {"FADD","FSUB","FMUL","FDIV","FREM","FMA"}
+STATUS = {"G_STRICT_" + n for n in ARITHMETIC}
+PROBES = STATUS | {"G_" + n for n in ARITHMETIC} | {
+    "G_FMAD","G_FLDEXP","G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"}
+
+
+def probe(name, rows):
+    jobs = []
+    for row in rows:
+        operands = []
+        for encoded in row["ops"]:
+            w, x = encoded.split(":")
+            operands.append([int(w),bits(int(w), number(int(w),x))])
+        require(("rm" in row) == name.startswith("G_STRICT_") and
+                ("status" in row) == (name in STATUS), "fold environment")
+        jobs.append([name,row.get("rm",1),row["w"],row.get("pred",row.get("imm")),
+                     row.get("res",0),operands])
+    for i in range(0,len(jobs),4096):
+        requests = [("evalFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
+        results = (r for batch in exchange(requests) for r in batch)
+        for row, got in zip(rows[i:i+4096],results,strict=True):
+            w, expected = row["w"], row["out"]
+            want = None if expected is None else bits(w,number(w,expected))
+            require(type(got) is list and len(got) == 2 and got[0] == want and
+                    ("status" not in row or got[1] == row["status"]),
+                    f"{name} {row} evaluated to {got}")
+    return len(rows)
+
+
 def compare(name, rows):
+    if name in PROBES:
+        return probe(name, rows)
     if name not in OPS:
         return 0
     groups = defaultdict(list)
@@ -77,14 +108,15 @@ def report():
         name = entry["name"]
         rows = entry.get("samples", [])
         require(name not in counts, "duplicate operator")
-        counts[name] = dict(samples=len(rows), checked=compare(name, rows))
+        counts[name] = dict(samples=len(rows), checked=compare(name, rows),
+                            statuses=sum("status" in r for r in rows) if name in STATUS else 0)
     total = sum(r["samples"] for r in counts.values())
     n = sum(r["checked"] for r in counts.values())
-    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 23197 and
-            {k for k,r in counts.items() if r["checked"]} == OPS, "fold inventory")
+    require(table["version"] == 1 and len(counts) == 189 and total == 150123 and n == 136003 and
+            {k for k,r in counts.items() if r["checked"]} == OPS | PROBES, "fold inventory")
     path.write_bytes(canonical(dict(checker=identity(), compiler=file_digest(binary),
                                     dump=digest(table), counts=counts)))
-    print("compiler folds", n, "/", total, "samples across", len(OPS), "operators")
+    print("compiler folds", n, "/", total, "samples across", len(OPS | PROBES), "operators")
 
 
 if __name__ == "__main__":

@@ -28,7 +28,7 @@ class FoldSamples(unittest.TestCase):
         rows = [cmp("oeq","8000","0","1"), cmp("ole","fc00","8001","1"),
                 cmp("uno","7c01","3c00","1"), cmp("one","fe01","0","0")]
         self.assertEqual(compare("G_FCMP",rows), 4)
-        self.assertEqual(compare("G_STRICT_FCMP",rows), 0)
+        self.assertEqual(compare("G_STRICT_FCMP",[dict(r,rm=1) for r in rows]), 4)
         self.assertEqual(compare("G_IS_FPCLASS",[
             dict(w=1,imm=1,ops=["16:7c01"],out="1"),
             dict(w=1,imm=2,ops=["16:7e01"],out="1")]), 2)
@@ -50,3 +50,29 @@ class FoldSamples(unittest.TestCase):
             a,b = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
             self.assertEqual(a["outputs"][1], [result,result])
             self.assertEqual(b["outputs"], [["poison","poison"]]*2)
+
+    def test_strict_status(self):
+        from worker import call
+        a = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
+        self.assertEqual(compare("G_STRICT_FDIV",[a]),1)
+        for key, val in (("rm",5),("out","fc00"),("status",0)):
+            with self.assertRaisesRegex(ValueError, "G_STRICT_FDIV"):
+                compare("G_STRICT_FDIV",[dict(a,**{key:val})])
+        with self.assertRaisesRegex(ValueError,"environment"):
+            compare("G_STRICT_FDIV",[{k:v for k,v in a.items() if k != "status"}])
+        probes = [[name,1,1,"uno",0,[[16,x],[16,"0000"]]]
+                  for name in ("G_STRICT_FCMP","G_STRICT_FCMPS")
+                  for x in ("7d00","7e00")]
+        self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
+
+    def test_rounding(self):
+        from worker import call
+        # Halfway between 1 and its successor in binary16.
+        rows = [["G_STRICT_FADD",rm,16,None,0,[[16,"3c00"],[16,"1000"]]]
+                for rm in range(5)]
+        self.assertEqual(call("evalFold",rows),[[x,16] for x in
+                         ("3c00","3c00","3c01","3c00","3c01")])
+        # (1 + 2^-10) * (1 - 2^-10) - 1 cancels only after double rounding.
+        rows = [[op,1,16,None,0,[[16,"3c01"],[16,"3bfe"],[16,"bc00"]]]
+                for op in ("G_FMA","G_FMAD")]
+        self.assertEqual([r[0] for r in call("evalFold",rows)], ["8010","0000"])

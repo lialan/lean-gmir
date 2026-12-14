@@ -1,3 +1,4 @@
+import GMIR.FoldRequest
 import AMDGCN
 import GMIR
 import GMIR.Decode
@@ -79,6 +80,7 @@ def theoremIndex : Std.HashMap String String :=
   Std.HashMap.ofList (checkedRules.map fun c => (c.rule.json.compress, c.lemmaName))
 
 def resultOf (method : String) (j : Json) : Result Json := do
+  if method == "evalFold" then return ← FoldRequest.request j
   if method == "evalIntrinsic" then return ← AMDGCN.request j
   if method == "feasible" || method == "implies" then return ← query method j
   let dag ← j.getObjVal? "dag"
@@ -116,7 +118,7 @@ def request (j : Json) : Result Json := do
       ("maxNodes",toJson 64), ("queries",toJson ["defined-mask-cube"]),("flags",toJson ([] : List String)),("effects",.str "pure"),
       ("gfx1100IEEE",toJson AMDGCN.names),
       ("checked",toJson (checkedRules.map fun c => c.rule.json))]
-  if !["evalIntrinsic","verifyBatch","evalBatch","replay","implies","feasible"].contains method then throw "unsupported"
+  if !["evalFold","evalIntrinsic","verifyBatch","evalBatch","replay","implies","feasible"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf method i with
     | .ok j => j
