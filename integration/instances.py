@@ -68,11 +68,13 @@ def check_frame(text, fn, triple):
                             ("tracksRegLiveness","true"),("selected","false")]), "stage or SSA")
 
 
-def check_instances():
-    (OUT / "instances.json").unlink(missing_ok=True)
+def check_instances(check=False):
+    path = OUT / "instances.json"
+    if not check:
+        path.unlink(missing_ok=True)
     certs = run(ROOT / ".build/certificates.json", False)
     build = check_build(certs)
-    pilot()
+    pilot(check)
     proofs = {(name, m[0][1], role): c for (name,m,role,d), c in
               zip(obligations(), certs[:-4], strict=True) if name in (JOINT_ID,XOR_ID)}
     require(certs[-4]["dag"] == carry(), "carry proof")
@@ -128,8 +130,11 @@ def check_instances():
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
     record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, [])
     require(check_build(certs) == build, "pilot changed during capture")
-    (OUT / "instances.json").write_bytes(canonical(dict(scope="pilot-only", build=build,
-                                                       instances=records)))
+    data = canonical(dict(scope="pilot-only", build=build, instances=records))
+    if check:
+        require(path.read_bytes() == data, "changed instance evidence")
+    else:
+        path.write_bytes(data)
     print(len(records), "pilot instances checked")
 
 

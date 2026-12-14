@@ -25,7 +25,12 @@ class EGraph(unittest.TestCase):
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)):
             graph = dict(dump="dump", unsupported=[], checks=checks)
-            self.assertEqual(validate(graph), 2)
+            fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]
+            with patch("egraph.prove",return_value=fresh):
+                self.assertEqual(validate(graph, recheck=True), 2)
+                forged = [dict(checks[0], axioms=["propext"]), checks[1]]
+                with self.assertRaisesRegex(ValueError,"changed e-graph proof"):
+                    validate(dict(graph, checks=forged), recheck=True)
             for bad in (checks[:1], checks[::-1], checks[:1] + [dict(checks[1], dag=jobs[0])]):
                 with self.assertRaises(ValueError):
                     validate(dict(graph, checks=bad))

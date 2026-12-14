@@ -59,6 +59,30 @@ class Pilot(unittest.TestCase):
                 with patch("pilot.load", return_value=bad), self.assertRaisesRegex(ValueError, "stale"):
                     check_build([])
 
+    def test_capture_replay(self):
+        import json
+        from applications import capture
+        with TemporaryDirectory() as tmp, patch("applications.OUT",Path(tmp)):
+            binary = Path(tmp)/"llc"
+            binary.write_bytes(b"pinned")
+            src = Path(tmp)/"test.mir"
+            src.write_bytes(b"input")
+            result = b"name: test\nbody: |\n  bb.0:\n...\n"
+            (Path(tmp)/"capture.mir").write_bytes(result)
+            def run(check):
+                return capture("capture",src,"none",binary=binary,check=check)
+            with patch("applications.subprocess.run"):
+                run(False)
+            with patch("applications.subprocess.check_output",return_value=result+b"extra"):
+                with self.assertRaisesRegex(ValueError,"changed MIR capture"):
+                    run(True)
+            with patch("applications.subprocess.check_output",return_value=result):
+                self.assertEqual(run(True), {"test":["bb.0:"]})
+                path = Path(tmp)/"capture.json"
+                path.write_text(json.dumps(dict(json.loads(path.read_text()),command=[])))
+                with self.assertRaisesRegex(ValueError,"changed capture identity"):
+                    run(True)
+
     def test_codegen(self):
         from codegen import check
         off = dict(fired=[], code="ff00", codeLenInByte=2, instructions=2)

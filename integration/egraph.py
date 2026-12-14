@@ -154,13 +154,16 @@ def inventory():
     return digest(dump), unsupported, rows, jobs
 
 
-def validate(graph):
+def validate(graph, recheck=False):
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
     for row, proof in zip(rows, graph["checks"], strict=True):
         require(all(canonical(proof[k]) == canonical(v) for k,v in row.items()),
                 "e-graph mapping")
     check(jobs, graph["checks"])
+    if recheck:
+        expected = [dict(row, **proof) for row, proof in zip(rows, prove(jobs), strict=True)]
+        require(canonical(expected) == canonical(graph["checks"]), "changed e-graph proof")
     return len(rows)
 
 

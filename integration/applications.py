@@ -1,4 +1,5 @@
 """Independent whole-body checks for the pinned AMDGPU pilot fixtures only."""
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -30,7 +31,7 @@ def digest(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def run(tag, src, passes, prefix=None, binary=LLC):
+def capture(tag, src, passes, prefix=None, binary=LLC, *, check=False):
     triple = "amdgpu11.00" if src == JOINT or src.name.startswith("joint.") else "amdgcn"
     flags = ["-mcpu=gfx1100"]
     if "uaddo" in src.name:
@@ -39,10 +40,20 @@ def run(tag, src, passes, prefix=None, binary=LLC):
     cmd = [binary, "-mtriple=" + triple + "-amd-amdhsa", *flags,
            "-verify-machineinstrs", "-run-pass=" + passes, src, "-o", dst]
     start = time.monotonic()
-    subprocess.run(cmd, check=True, timeout=30)
+    if check:
+        fresh = subprocess.check_output([*cmd[:-1], "-"], timeout=30)
+        require(fresh == dst.read_bytes(), "changed MIR capture " + tag)
+    else:
+        subprocess.run(cmd, check=True, timeout=30)
     meta = dict(command=list(map(str, cmd)), seconds=time.monotonic() - start,
                 binary=digest(binary), source=digest(src), result=digest(dst))
-    (OUT / (tag + ".json")).write_text(json.dumps(meta))
+    path = OUT / (tag + ".json")
+    if check:
+        saved = json.loads(path.read_text())
+        require(saved["seconds"] > 0 and dict(saved, seconds=meta["seconds"]) == meta,
+                "changed capture identity " + tag)
+    else:
+        path.write_text(json.dumps(meta))
     if prefix:
         fc = Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck"
         subprocess.run([fc, src, "--check-prefix=" + prefix, "--input-file=" + str(dst)],
@@ -94,8 +105,10 @@ def rejected(check, *args):
     raise ValueError("accepted corrupted application")
 
 
-def pilot():
-    (OUT / "instances.json").unlink(missing_ok=True)
+def pilot(check=False):
+    run = partial(capture, check=check)
+    if not check:
+        (OUT / "instances.json").unlink(missing_ok=True)
     pre = "amdgpu-prelegalizer-combiner"
     run("off", ORD, pre, "OFF", BASELINE)
     run("on", ORD, pre + "," + O, "ON", BASELINE)

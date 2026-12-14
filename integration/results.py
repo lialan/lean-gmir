@@ -3,10 +3,12 @@ import argparse
 from collections import Counter
 
 from applications import BASELINE, digest as file_digest
-from candidates import PROVER, check
+from candidates import PROVER, check, report as check_candidates
 from catalog import PIN
 from codegen import CASES, RESULTS, check as check_codegen, command, metrics
-from coverage_report import OUT, inventory
+from coverage_report import OUT, inventory, report as check_inventory
+from discover import run as discover
+from instances import check_instances
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
 from intrinsics import collect as collect_intrinsics
@@ -57,7 +59,12 @@ def probes(folds, intrinsics):
     return len(intrinsics["records"])
 
 
-def summary():
+def summary(recheck=False):
+    if recheck:
+        check_inventory(check=True)
+        check_candidates(recheck=True)
+        discover(resume=True)
+        check_instances(check=True)
     files = {}
 
     def read(name):
@@ -85,7 +92,7 @@ def summary():
             len(instances["instances"]) == 14, "stale observations")
     measurements(code["samples"],policy["comparison"]["minimumPairs"])
     materialized = read("mir/add3")
-    validate_materialization(materialized)
+    validate_materialization(materialized, recheck)
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
     require(all(r["checker"] == checker for r in (graph,folds,intrinsics)) and
             graph["prover"] == digest(PROVER.read_text()), "stale checker")
@@ -101,7 +108,7 @@ def summary():
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count,
-                offlineEgraphChecks=validate_graph(graph),
+                offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),
                 instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
@@ -114,7 +121,7 @@ if __name__ == "__main__":
     parser.add_argument("--check",action="store_true")
     path = OUT / "results.json"
     if parser.parse_args().check:
-        require(path.read_bytes() == canonical(summary()), "results changed")
+        require(path.read_bytes() == canonical(summary(recheck=True)), "results changed")
     else:
         path.unlink(missing_ok=True)
         data = summary()

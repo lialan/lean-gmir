@@ -104,11 +104,14 @@ def statements():
         yield Graph().dag([32]*len(ins), ["true"], pairs)
 
 
-def validate(report):
+def validate(report, recheck=False):
     require(report["checker"] == identity() and report["prover"] == digest(PROVER)
             and report["compiler"] == digest(BASELINE) and
             report["inputs"] == [digest(p) for p in [SOURCE,*FILES]], "stale materialization")
-    check(list(statements()), report["proofs"])
+    jobs = list(statements())
+    check(jobs, report["proofs"])
+    if recheck:
+        require(canonical(prove(jobs)) == canonical(report["proofs"]), "changed Add3 proof")
 
 
 def run():
