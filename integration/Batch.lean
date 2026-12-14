@@ -265,6 +265,10 @@ theorem satUnsigned {w : Nat} (x : BitVec w) (h : 0 < w) : sat w false x.toNat =
   have hx : (x.toNat : Int) < 2^w := by exact_mod_cast x.isLt
   simp [sat,p,Int.min_eq_left (show (x.toNat : Int) ≤ 2^w-1 by omega)]
 
+theorem satNonpositive (w : Nat) (n : Nat) : sat w false (-↑n) = 0#w := by
+  simp [sat,Int.max_eq_left (show min (-(n:Int)) (2*2^(w-1)-1) ≤ 0 from
+    Int.le_trans (Int.min_le_left _ _) (by omega))]
+
 theorem satZero (s : Bool) (w : Nat) (h : 0 < w) : sat w s 0 = 0#w := by
   cases s
   · simpa using satUnsigned (0#w) h
@@ -322,13 +326,19 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let mut orderCases := #[← `(tactic| skip)]
   if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then
     orderCases := orderCases.push (← `(tactic| all_goals try (solve | simp (disch := decide) [Refines, Op.eval, strict, shift,
-      satSigned, satUnsigned, satZero, show sat 1 true (-1) = 1#1 by decide,
-      show sat 1 false 1 = 1#1 by decide])))
+      satSigned, satUnsigned, satZero, satNonpositive, show sat 1 true (-1) = 1#1 by decide,
+      show sat 1 false (-1) = 0#1 by decide, show sat 1 false 1 = 1#1 by decide])))
     orderCases := orderCases.push (← `(tactic| all_goals try (solve
       | apply refinesEq
         simp [Op.eval, strict, compareVal, choose, ofBoolOne,
           BitVec.ult_iff_toNat_lt, BitVec.ule_iff_toNat_le,
           BitVec.slt_iff_toInt_lt, BitVec.sle_iff_toInt_le]
+        try
+          rename_i a b
+          have la := BitVec.le_toInt a
+          have ha := BitVec.toInt_lt (x := a)
+          have lb := BitVec.le_toInt b
+          have hb := BitVec.toInt_lt (x := b)
         try
           rename_i x
           have lo := BitVec.le_toInt x

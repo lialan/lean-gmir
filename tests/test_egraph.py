@@ -75,6 +75,26 @@ class EGraph(unittest.TestCase):
                 if name in ("select-factor-sub","select-factor-sub-r"):
                     self.assertEqual(outputs[0][0], "fc" if name.endswith("-r") else "04")
 
+    def test_factor_signed_bound(self):
+        for name, lhs, rhs, drops in patterns():
+            if name not in ("factor-smin-smax-id","factor-smax-smin-id"):
+                continue
+            for dag in statements(lhs,rhs,drops,8):
+                rows = [[["80","00","00"],[b,"00","00"]] for b in ("7f","poison")]
+                result, = call("evalBatch",[dict(dag=dag,samples=rows)])
+                self.assertEqual([r["outputs"] for r in result["rows"]],
+                                 [[["80","80"]],[["poison","poison"]]])
+
+    def test_usubsat_left_zero(self):
+        for i, dag in enumerate(statements("(G_USUBSAT 0 ?a)", "0", True, 1)):
+            rows = [[[x,"0","0"]] for x in ("0","1","poison")]
+            result, = call("evalBatch",[dict(dag=dag,samples=rows)])
+            a, b, poison = result["rows"]
+            self.assertEqual(a["outputs"], [["0","0"]])
+            self.assertEqual(b["outputs"], a["outputs"])
+            self.assertEqual(poison["guard"], i == 0)
+            self.assertEqual(poison["outputs"], [["poison","0"][::1-2*i]])
+
     def test_saturation_one_bit(self):
         for op in ("G_SADDSAT","G_UADDSAT","G_SSHLSAT","G_USHLSAT"):
             for dag in statements(f"({op} ?a 0)", "?a", False, 1):

@@ -32,6 +32,26 @@ def patterns():
         if op in ("sub","usubsat","ssubsat","rotl","rotr"):
             lhs = f"(G_SELECT ?c ({f} ?x ?a) ({f} ?y ?a))"
             yield name+"-r", lhs, f"({f} (G_SELECT ?c ?x ?y) ?a)", False
+    for outer, inner, unit in (
+        ("add","mul","1"), ("or","and","-1"), ("xor","and","-1"), ("and","or","0"),
+        ("smax","smin","smax"), ("smin","smax","smin"),
+        ("umax","umin","-1"), ("umin","umax","0"),
+    ):
+        name = f"factor-{inner}-{outer}"
+        f, g = "G_" + inner.upper(), "G_" + outer.upper()
+        yield name, f"({g} ({f} ?a ?b) ({f} ?a ?c))", f"({f} ?a ({g} ?b ?c))", False
+        yield name+"-id", f"({g} ({f} ?a ?b) ?a)", f"({f} ?a ({g} ?b {unit}))", False
+    for name, inverse, lhs, rhs in (
+        ("sub-to-add-neg","add-neg-to-sub","(G_SUB ?a ?b)","(G_ADD ?a (G_SUB 0 ?b))"),
+        ("neg-add","add-negs","(G_SUB 0 (G_ADD ?a ?b))","(G_ADD (G_SUB 0 ?a) (G_SUB 0 ?b))"),
+        ("neg-mul","mul-neg","(G_SUB 0 (G_MUL ?a ?b))","(G_MUL ?a (G_SUB 0 ?b))"),
+    ):
+        yield name, lhs, rhs, False
+        yield inverse, rhs, lhs, False
+    yield "neg-neg", "(G_SUB 0 (G_SUB 0 ?a))", "?a", False
+    yield "neg-sub", "(G_SUB 0 (G_SUB ?a ?b))", "(G_SUB ?b ?a)", False
+    yield "xor-ones-to-sub", "(G_XOR ?a -1)", "(G_SUB -1 ?a)", False
+    yield "usubsat-left-zero", "(G_USUBSAT 0 ?a)", "0", True
     for op in ("uaddo","saddo","usubo","ssubo","umulo","smulo"):
         f = "G_" + op.upper()
         yield op+"-overflow-zero", f"({f}:1 ?a 0)", "0", True
