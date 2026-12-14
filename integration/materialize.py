@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 
 from applications import BASELINE, OUT, TEST, digest
 from candidates import PROVER, check, prove
@@ -80,15 +81,25 @@ def exported(row, inputs):
         yield values[roots[side]]
 
 
+def frame(text):
+    # Only unnamed virtual register declarations may be added outside bodies.
+    text = re.sub(r"^body: +\|\n.*?^\.\.\.$", "body: |\n...", text, flags=re.M | re.S)
+    return re.sub(r"^registers:(?:\n  - \{ id: \d+, class: _, preferred-register: '', flags: \[  \] \})+$",
+                  "registers:       []", text, flags=re.M)
+
+
 def statements():
     captures = []
+    frames = []
     for path in FILES[:2]:
         text = path.read_text()
+        frames.append(frame(text))
         rows = re.findall(r"^name: +(\w+)\n.*?^body: +\|\n(.*?)^\.\.\.", text, re.M | re.S)
         require(len(dict(rows)) == len(rows) == 7, "function inventory")
         for name, _ in rows:
             check_frame(text, name, TRIPLE)
         captures.append(dict(rows))
+    require(frames[0] == frames[1], "changed Add3 frame")
     before, after = captures
     changed = sorted(k for k in before if before[k] != after[k])
     regions = [json.loads(line, object_pairs_hook=unique) for line in FILES[2].read_bytes().splitlines()]
@@ -111,19 +122,32 @@ def validate(report, recheck=False):
     jobs = list(statements())
     check(jobs, report["proofs"])
     if recheck:
+        with TemporaryDirectory(dir=OUT) as tmp:
+            fresh = [Path(tmp)/p.name for p in FILES]
+            capture(fresh)
+            compare_captures(FILES, fresh)
         require(canonical(prove(jobs)) == canonical(report["proofs"]), "changed Add3 proof")
+
+
+def compare_captures(saved, fresh):
+    for a, b in zip(saved, fresh, strict=True):
+        require(a.read_bytes() == b.read_bytes(), "different fresh Add3 capture " + a.name)
+
+
+def capture(files):
+    files[2].unlink(missing_ok=True)
+    for i, passes in enumerate(("none","gisel-egraph-combiner")):
+        subprocess.run([BASELINE, "-mtriple=" + TRIPLE + "-amd-amdhsa", "-verify-machineinstrs",
+                        "-run-pass=" + passes, "-gisel-egraph-mode=rewrite",
+                        "-gisel-egraph-export=" + str(files[2]), SOURCE, "-o", files[i]],
+                       check=True, timeout=30)
+    subprocess.run([Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck", SOURCE,
+                    "--check-prefix=MIR", "--input-file=" + str(files[1])], check=True, timeout=30)
 
 
 def run():
     REPORT.unlink(missing_ok=True)
-    FILES[2].unlink(missing_ok=True)
-    for i, passes in enumerate(("none","gisel-egraph-combiner")):
-        subprocess.run([BASELINE, "-mtriple=" + TRIPLE + "-amd-amdhsa", "-verify-machineinstrs",
-                        "-run-pass=" + passes, "-gisel-egraph-mode=rewrite",
-                        "-gisel-egraph-export=" + str(FILES[2]), SOURCE, "-o", FILES[i]],
-                       check=True, timeout=30)
-    subprocess.run([Path(os.environ["LLVM_BUILD_DIR"]) / "bin/FileCheck", SOURCE,
-                    "--check-prefix=MIR", "--input-file=" + str(FILES[1])], check=True)
+    capture(FILES)
     jobs = list(statements())
     proofs = prove(jobs)
     require(proofs == prove(jobs), "materialization replay")

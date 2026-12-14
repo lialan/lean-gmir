@@ -144,3 +144,27 @@ class Materialization(unittest.TestCase):
                      dict(id=1,type="s32",value="0x100000000")):
             with self.assertRaises(ValueError):
                 list(exported(dict(row,optimized=row["optimized"]+[node]),["$vgpr0"]))
+
+    def test_frame(self):
+        from materialize import frame
+        before = "name: f\nregisters:       []\nliveins: []\nbody: |\n  OLD\n...\n"
+        entry = "  - { id: 7, class: _, preferred-register: '', flags: [  ] }"
+        after = before.replace("       []", "\n" + entry).replace("OLD","NEW")
+        self.assertEqual(frame(before),frame(after))
+        for bad in (after.replace("id: 7","id: 7, extra: true"),
+                    after.replace("liveins: []","liveins: [$vgpr1]"),after+"more"):
+            self.assertNotEqual(frame(before),frame(bad))
+
+    def test_replay_captures(self):
+        import tempfile
+        from materialize import compare_captures
+        with tempfile.TemporaryDirectory() as directory:
+            src, dst = [Path(directory)/p for p in ("src","dst")]
+            src.write_text("before")
+            dst.write_text("before")
+            compare_captures([src],[dst])
+            with self.assertRaises(ValueError):
+                compare_captures([src],[])
+            dst.write_text("changed")
+            with self.assertRaisesRegex(ValueError,"fresh"):
+                compare_captures([src],[dst])
