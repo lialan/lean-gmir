@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 
 from applications import digest as file_digest
 from catalog import CONSUMER, PIN, TOOL, XOR, JOINT, obligations, pinned
+from emit import ordinary, joint
 from replay import run
 from worker import ROOT, HEADER, canonical, digest, load, require
 
@@ -35,9 +36,9 @@ def selection(certs):
                 assurance="research fixtures only", consumer=PIN, llvm=HEADER["llvm"])
 
 
-def files():
-    # The reviewed snippets are fixed by the Git object, never taken from
-    # writable templates or a supplied plan. No other synthesized rules survive.
+def files(selected):
+    rules, guard = ordinary(selected["records"][:-1])
+    joint_rule, descriptor = joint(selected["records"][-1])
     paths = subprocess.check_output(["git","-C",CONSUMER,"ls-tree","-r","--name-only",
                                      PIN,"CMakeLists.txt","lib","include","td"], text=True)
     data = {p:subprocess.check_output(["git","-C",CONSUMER,"show",PIN+":"+p], text=True)
@@ -53,14 +54,19 @@ def files():
     pred = INC + "GISynthGeneratedPredicates.inc"
     jt = "td/GISynthJointCombines.td"
     ji = INC + "GISynthJointRules.inc"
-    data[td] = (section(td, "def "+XOR+" :", "\n\n") +
+    require(rules == section(td, "def "+XOR+" :", "\n\n") and
+            guard == section(pred, "inline bool guard_"+XOR+"(", "\n\n") and
+            joint_rule == section(jt, "def "+JOINT+" :", "\n\n") and
+            descriptor == section(ji, "static const NodeDesc "+JOINT+"_Src", "\n} // end namespace rules"),
+            "generated descriptor differs from pinned compiler")
+    data[td] = (rules +
                 "def gi_synth_combines_aarch64 : GICombineGroup<[]>;\n"
                 f"def gi_synth_combines_amdgpu : GICombineGroup<[{XOR}, {XOR}_c1]>;\n")
-    data[pred] = section(pred, "inline bool guard_"+XOR+"(", "\n\n")
-    data[jt] = (section(jt, "def "+JOINT+" :", "\n\n") +
+    data[pred] = guard
+    data[jt] = (joint_rule +
                 f"def gi_synth_joint_combines : GICombineGroup<[{JOINT}]>;\n")
     data[ji] = ("namespace llvm::gisynth::joint::rules {\n" +
-                section(ji, "static const NodeDesc "+JOINT+"_Src", "\n} // end namespace rules") +
+                descriptor +
                 "} // namespace llvm::gisynth::joint::rules\n")
     return data
 
@@ -81,7 +87,8 @@ def identity(data, selected):
 
 
 def check_build(certs):
-    expected = identity(files(), selection(certs))
+    selected = selection(certs)
+    expected = identity(files(selected), selected)
     require(canonical(load(MANIFEST)) == canonical(expected), "stale pilot build")
     return digest(expected)
 
@@ -89,7 +96,7 @@ def check_build(certs):
 def build():
     MANIFEST.unlink(missing_ok=True)
     selected = selection(run(CERTS, False))
-    data = files()
+    data = files(selected)
     # Refuse local changes in an existing tree before invoking CMake.
     if SOURCE.exists():
         check_sources(SOURCE, data)

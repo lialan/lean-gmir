@@ -12,7 +12,15 @@ from catalog import XOR, JOINT, obligations
 
 class Pilot(unittest.TestCase):
     def test_descriptors(self):
-        data = files()
+        certs = [dict(status="proved", dag=d) for _,_,_,d in obligations()] + [None]*4
+        selected = selection(certs)
+        data = files(selected)
+        for i, field, value in [(0,"guard",["true"]), (1,"outputs",[[["n",0,0],["in",1,8]]]),
+                                (-1,"guard",["true"]), (-1,"outputs",[[["n",1,0],["n",0,0]]])]:
+            bad = deepcopy(selected)
+            bad["records"][i][3]["dag"][field] = value
+            with self.assertRaisesRegex(ValueError, "unsupported"):
+                files(bad)
         td = "td/GISynthCombines.td"
         inc = INC+"GISynthGeneratedPredicates.inc"
         joint = INC+"GISynthJointRules.inc"
