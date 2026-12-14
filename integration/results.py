@@ -4,7 +4,7 @@ from collections import Counter
 
 from applications import BASELINE, digest as file_digest
 from candidates import PROVER, check, report as check_candidates
-from catalog import PIN
+from catalog import PIN, obligations
 from codegen import CASES, RESULTS, check as check_codegen, command, metrics
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
@@ -14,6 +14,34 @@ from materialize import validate as validate_materialization
 from intrinsics import collect as collect_intrinsics
 from opcheck import collect as collect_folds, validate as validate_folds
 from worker import ROOT, canonical, digest, identity, load, require
+
+
+def cohorts(manifests):
+    # Classify the entire statement, including replacement nodes. A commuted
+    # proof is required, but must not count twice toward the DNF population.
+    certs = [c for m in manifests for c in m["body"]["certificates"]]
+    members = []
+    for (name, widths, role, dag), c in zip(obligations(), certs[:-4], strict=True):
+        require(c["status"] == "proved" and canonical(c["dag"]) == canonical(dag),
+                "wrong target proof")
+        if role != "commuted":
+            ops = {op.partition(":")[0] for op, _, _ in dag["nodes"]}
+            members.append((name, role, ops))
+    result = {}
+    allowed = set()
+    for label, additions, ordinary, joint in [
+            ("logic", "AND OR XOR", (7,29), (0,0)),
+            ("arithmetic", "ADD SUB MUL SEXT ZEXT TRUNC", (14,73), (8,17)),
+            ("shifts", "SHL LSHR ASHR", (20,98), (15,30)),
+            ("integer", "ICMP SELECT SMIN SMAX ABS", (29,137), (21,42)),
+            ("conversions", "SITOFP UITOFP", (31,149), (21,42))]:
+        allowed.update("G_" + op for op in additions.split())
+        result[label] = {}
+        for role, expected in [("dnf",ordinary), ("joint",joint)]:
+            ids = [name for name, kind, ops in members if kind == role and ops <= allowed]
+            require((len(set(ids)),len(ids)) == expected, f"{label} {role} coverage")
+            result[label][role] = dict(ids=len(set(ids)), maps=len(ids))
+    return result
 
 
 def candidates(report, checker, registry):
@@ -81,6 +109,8 @@ def summary(recheck=False):
         manifests = read(name)
         require(manifests and all(m["body"]["checker"] == checker and
                 digest(m["body"]) == m["sha256"] for m in manifests), "stale certificates")
+        if name == "certificates":
+            selected = cohorts(manifests)
     registry = {canonical(c["dag"]):c["lemma"] for m in manifests
                 for c in m["body"]["certificates"] if c["status"] == "proved"}
     count = candidates(read("candidate-proofs"),checker,registry)
@@ -106,7 +136,7 @@ def summary(recheck=False):
             for r in discovery.values()), "stale discovery")
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
-                checker=digest(checker), artifacts=files, registry=catalog["replayed"],
+                checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),

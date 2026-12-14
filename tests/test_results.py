@@ -6,10 +6,24 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from codegen import ARMS, CASES
-from results import measurements, probes
+from results import cohorts, measurements, probes
 
 
 class Measurements(unittest.TestCase):
+    def test_target_coverage(self):
+        from catalog import obligations
+        certs = [dict(dag=d, status="proved") for _,_,_,d in obligations()]
+        data = [dict(body=dict(certificates=certs + [{}]*4))]
+        report = cohorts(data)
+        self.assertEqual(report["integer"]["dnf"], dict(ids=29,maps=137))
+        self.assertEqual(report["logic"]["joint"], dict(ids=0,maps=0))
+        certs[0]["status"] = "unknown"
+        with self.assertRaisesRegex(ValueError,"wrong target proof"):
+            cohorts(data)
+        data[0]["body"]["certificates"].pop(0)
+        with self.assertRaises(ValueError):
+            cohorts(data)
+
     def test_incomplete_or_mixed(self):
         groups = []
         for case in CASES:
