@@ -859,6 +859,11 @@ current registry and candidate set accounts for 74 registry matches and
 269 candidate proofs, leaving 2,021 unproved and two unsupported.
 Independent scalar replay reconstructs 1,798 distinct proofs covering
 2,150 maps. With the same 74 registry matches, 142 maps remain unproved.
+In `results.json`, `historical.replay.unresolved` lists these maps in
+archive order with the rule ID, width substitution and hashes of the
+record and statement. The list includes 106 distinct rules and 132
+distinct statements. A missed proof leaves validity open.
+
 The checker compares every mapping across the two reports. It sends
 known candidates directly to strict proof reconstruction, since the
 bounded search can miss a provable statement. On recheck it also sends

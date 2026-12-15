@@ -88,7 +88,8 @@ def historical_replay(overlap, replayed):
         if expected["coverage"] == "unproved" and new["coverage"] == "kernel":
             expected["coverage"] = "kernel"
         require(canonical(new) == canonical(expected), "changed historical mapping or lost proof")
-    return Counter(row["coverage"] for row in replayed)
+    return dict(coverage=Counter(row["coverage"] for row in replayed),
+                unresolved=[r for r in replayed if r["coverage"] not in ("registry","kernel")])
 
 
 def measurements(samples, pairs, seed, recheck=False):
@@ -214,8 +215,8 @@ def summary(recheck=False):
     require(replayed["checker"] == checker and replayed["prover"] == proofs["prover"],
             "stale historical proofs")
     files["archive-proofs"] = digest(replayed)
-    counts = historical_replay(historical.pop("obligations"), replayed["obligations"])
-    historical["replay"] = dict(scope=replayed["scope"], coverage=counts,
+    review = historical_replay(historical.pop("obligations"), replayed["obligations"])
+    historical["replay"] = dict(scope=replayed["scope"], **review,
                                 uniqueReconstructed=len(replayed["proofs"]))
     pilot = read("pilot")
     require(pilot["evidence"] == files["certificates"], "stale pilot")

@@ -256,7 +256,14 @@ class Measurements(unittest.TestCase):
         overlap = [row("a","registry"), row("b","kernel"), row("c","unproved"),
                    dict(row("d","unsupported"), statement=None)]
         full = [*overlap[:2], row("c","kernel"), dict(row("d","kernel"),retainedOutput=0)]
-        self.assertEqual(historical_replay(overlap,full), {"registry":1,"kernel":3})
+        self.assertEqual(historical_replay(overlap,full),
+                         dict(coverage={"registry":1,"kernel":3}, unresolved=[]))
+        # Two maps can share a statement. Keep both in the review list.
+        other = dict(overlap[2], widths=[[8,16]])
+        partial = [*overlap[:3], full[3], other]
+        self.assertEqual(historical_replay([*overlap,other],partial),
+                         dict(coverage={"registry":1,"kernel":2,"unproved":2},
+                              unresolved=[overlap[2],other]))
         for bad in [full[:-1], full[::-1], [full[0], dict(full[1],coverage="unproved"), *full[2:]],
                     [dict(full[0],statement="z"), *full[1:]],
                     [*full[:3], dict(full[3],retainedOutput=1)],
