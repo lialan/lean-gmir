@@ -73,6 +73,13 @@ These populations overlap. The target groups contain 34 variants and 99
 matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
 
+[vectors.py](integration/vectors.py) uses the pinned consumer's lane
+expansion for integer build, concat, constant extract, insert and shuffle
+expressions with stable inputs. Each proof checks one tuple of up to eight
+outputs and sixteen scalar inputs. Dynamic indices and undefined shuffle
+entries are rejected. Run the focused tests with
+`python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
+
 ## Reproduce the compiler experiments
 
 Install CMake, Ninja, clang, lld and LLVM build prerequisites. Either export

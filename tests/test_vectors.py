@@ -1,0 +1,65 @@
+from copy import deepcopy
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from replay import sample
+from vectors import lower, verify
+from worker import call
+from girs import ops
+
+
+V2, V4 = ops.vec(2,8), ops.vec(4,8)
+X, Y = ("var",0), ("var",1)
+MIX = ("G_SHUFFLE_VECTOR:3.0.5.3",V4,X,Y)
+BUILD = ("G_BUILD_VECTOR",V4,("G_EXTRACT_VECTOR_ELT:3",8,X),
+         ("G_EXTRACT_VECTOR_ELT:0",8,X),("G_EXTRACT_VECTOR_ELT:1",8,Y),
+         ("G_EXTRACT_VECTOR_ELT:3",8,X))
+
+
+class Vectors(unittest.TestCase):
+    def test_joint_replay(self):
+        saved = verify([V4,V4], BUILD, MIX)
+        self.assertEqual(saved["dag"]["outputs"],
+                         [[["in",i,8]] * 2 for i in (3,0,5,3)])
+        changed = deepcopy(saved)
+        changed["origins"][5] = [1,0]
+        with self.assertRaisesRegex(ValueError, "vector evidence"):
+            verify([V4,V4], BUILD, MIX, changed)
+
+    def test_permutation(self):
+        wrong = ("G_SHUFFLE_VECTOR:3.0.3.5",V4,X,Y)
+        dag, _ = lower([V4,V4], BUILD, wrong)
+        xs = [sample(8,k) for k in range(8)]
+        xs[5] = ["poison","00","00"]
+        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
+        row, = result["rows"]
+        self.assertFalse(row["refines"])
+        self.assertEqual(row["outputs"], [["03","03"],["00","00"],
+                                          ["poison","03"],["03","poison"]])
+
+    def test_shared_scalar(self):
+        src = ("G_INSERT_VECTOR_ELT:1",V2,("G_BUILD_VECTOR",V2,X,X),Y)
+        dst = ("G_BUILD_VECTOR",V2,X,Y)
+        self.assertEqual(verify([8,8],src,dst)["dag"]["inputs"], [8,8])
+
+    def test_shared_arithmetic(self):
+        a = ("G_ADD",V2,X,Y)
+        src = ("G_CONCAT_VECTORS",V4,a,a)
+        dst = ("G_SHUFFLE_VECTOR:0.1.0.1",V4,a,a)
+        dag = verify([V2,V2],src,dst)["dag"]
+        self.assertEqual(len(dag["nodes"]), 2)
+        self.assertEqual(dag["outputs"][:2], dag["outputs"][2:])
+
+    def test_unsupported(self):
+        for expr in [("G_SHUFFLE_VECTOR:3.u.5.3",V4,X,Y),
+                     ("G_SHUFFLE_VECTOR:3.0.5.8",V4,X,Y),
+                     ("G_SHUFFLE_VECTOR:3.0.5.3#1",V4,X,Y),
+                     ("G_SHUFFLE_VECTOR:3.0.5.3",V4,X,("var",False)),
+                     ("G_SHUFFLE_VECTOR:3.0.5.3",V4,X,("var",-1)),
+                     ("G_EXTRACT_SUBVECTOR:0",V2,X),
+                     ("G_IMPLICIT_DEF",V4), ("G_BITCAST:r",V4,X),
+                     ("G_INSERT_VECTOR_ELT",V4,X,("var",2),("var",3))]:
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                lower([V4,V4,8,8], expr, MIX)

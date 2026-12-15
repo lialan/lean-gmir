@@ -1,0 +1,64 @@
+"""Lower fixed integer girs expressions into one ordered, stable scalar tuple."""
+import sys
+
+from candidates import proof_identity, prove
+from catalog import Graph, TOOL
+from worker import canonical, require
+
+sys.path.insert(0, str(TOOL))
+from girs import ir, ops, vector
+
+
+BASIC = {"G_AND", "G_OR", "G_XOR", "G_ADD", "G_SUB", "G_MUL",
+         "G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
+INDEXED = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT",
+           "G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
+
+
+def lower(widths, source, target):
+    def check_type(t):
+        require(type(t) is int and 1 <= ops.elem(t) <= 256 and
+                (ops.lanes(t) == 0 or 2 <= ops.lanes(t) <= 8), "unsupported scalar or vector type")
+
+    def check(expr):
+        key, t, *args = expr
+        if key == "var":
+            require(not args and type(t) is int and 0 <= t < len(widths), "vector input")
+            return widths[t]
+        check_type(t)
+        name, sep, attr = key.partition(":")
+        if name == "G_SHUFFLE_VECTOR":
+            require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
+        else:
+            require((name in INDEXED and attr.isdecimal()) or
+                    (name in BASIC and not sep), "unsupported vector operator")
+        require(ops.typecheck(key,t,[check(a) for a in args]), "vector signature")
+        return t
+
+    for w in widths:
+        check_type(w)
+    require(check(source) == check(target) and vector.has_vector(widths,source,target),
+            "vector result type")
+    lanes = vector.Lanes(widths)
+    require(len(lanes.svw) <= 16, "scalar input budget")
+
+    def scalar(expr):
+        if ir.is_var(expr):
+            return ["in",expr[1],lanes.svw[expr[1]]]
+        key, w, *args = expr
+        require(key in BASIC and not ops.lanes(w), "unexpected scalar expression")
+        return key, w, [scalar(a) for a in args]
+
+    pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]
+    require(len(pairs) == max(1,ops.lanes(ir.width(source,widths))), "missing result lane")
+    return Graph().dag(lanes.svw, ["true"], pairs), lanes.origin
+
+
+def verify(widths, source, target, saved=None):
+    dag, origins = lower(widths, source, target)
+    request = dict(widths=widths, source=source, target=target)
+    result = dict(**proof_identity(), request=request, origins=origins, dag=dag, proofs=prove([dag]))
+    if saved is None:
+        saved = dict(result, proofs=prove([dag]))
+    require(canonical(saved) == canonical(result), "changed vector evidence")
+    return result

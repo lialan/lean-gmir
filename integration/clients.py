@@ -21,7 +21,7 @@ ROLES = {
     "guards": ("precond valuefacts", "queries", "Defined mask cubes", "Full fact implication and ranges"),
     "synthesis": ("synth", "discovery", "Mask minimization and catalog replay", "General CEGIS and dominance"),
     "recipes": ("ir discover smt emit", "recipes", "Closed integer bindings", "Parametric recipes and emission"),
-    "regions": ("region sibling vector", "lanes", "Common shuffles of independent lanes", "Cross-lane sharing and sibling discovery"),
+    "regions": ("region sibling vector", "vectors", "Stable integer lane tuples and constant permutations", "Dynamic indices, choices and sibling discovery"),
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
     "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
     "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets", "All modes and target proofs"),
