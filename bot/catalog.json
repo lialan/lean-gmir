@@ -16,6 +16,7 @@
   },
   "6ddc9451bcc430ffc5eff77a3e75c53728aa9139e71a7ea47b21a57015d82acf": {
     "file": "icmp.lean",
+    "group": "canonicalize_icmp_bool",
     "scope": "all ten scalar `i1` comparison folds",
     "reference": "a865d225344bf2d36c22aa4dded4e2d2ced9f073"
   },
