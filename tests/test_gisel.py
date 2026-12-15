@@ -36,7 +36,8 @@ class Review(unittest.TestCase):
         args = gisel.options(line)
         self.assertEqual(args, ["-global-isel", "-mtriple=amdgcn"])
         self.assertEqual(gisel.cuts(args, ""), ["legalizer", "amdgpu-reg-bank-select"])
-        for value in ["-load=plugin", "@args", "$(touch file)", "-o path", "-global-isel=0"]:
+        self.assertEqual(gisel.options("llc -global-isel %s 2>&1 | FileCheck %s"), ["-global-isel"])
+        for value in ["2>file", "-load=plugin", "@args", "$(touch file)", "-o path", "-global-isel=0"]:
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 
@@ -73,6 +74,20 @@ class Review(unittest.TestCase):
         with self.assertRaises(ValueError):
             gisel.options("llc -run-pass=legalizer -load=library %s", True)
         self.assertIsNone(gisel.functions(BODY, "-run-pass=legalizer")["f"])
+
+    def test_output_copy_fixture(self):
+        lines = gisel.functions(BODY, "-run-pass=combiner")["f"]
+        fragment = lines[:-1]
+        sig, _, code = gisel.computation(fragment, fixture=True)
+        self.assertEqual(sig, (None, [("$w0", "i32")], [("$w0", "i32")]))
+        self.assertTrue(code.endswith("ret %v1\n"))
+        with self.assertRaises(gisel.Unsupported):
+            gisel.computation(fragment)
+        for other in (lines, fragment[:-1] + ["$w1 = COPY %1(i32)"],
+                      fragment[:-1], fragment + ["UNKNOWN_TERMINATOR"],
+                      fragment + ["%3:_(i32) = COPY $w1", "$w1 = COPY %3(i32)"]):
+            result = gisel.compare(fragment, other, None, {}, False, True, fixture=True)
+            self.assertEqual(result["status"], "UNSUPPORTED")
 
     def test_stage(self):
         self.assertTrue(gisel.functions(BODY, "legalizer")["f"])

@@ -76,7 +76,9 @@ def options(line, mir=False):
     out = []
     it = iter(tokens[1:])
     for arg in it:
-        if arg in ("<", "%s"):
+        # Some lit commands merge stderr into the FileCheck stream. Keep
+        # diagnostics separate from the MIR we parse.
+        if arg in ("<", "%s", "2>&1"):
             continue
         if arg == "-o":
             require(next(it, None) in ("-", "/dev/null"), "unsupported output")
@@ -164,16 +166,20 @@ def compile_side(binary, args, path, cut, dest):
     return info, functions(text, cut)
 
 
-def computation(lines):
+def computation(lines, *, fixture=False):
     if not lines or not re.fullmatch(r"bb\.[^:]+:", lines[0]):
         raise Unsupported("expected a single basic block")
     live, code, outputs = {}, [], {}
-    for line in lines[1:-1]:
-        if line.startswith("liveins:") and not code:
+    # A single-pass MIR fixture can end with explicit output copies.
+    # Keep this boundary distinct from a function with a real return.
+    output_copy = re.compile(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)")
+    ret = None if fixture and output_copy.fullmatch(lines[-1]) else lines[-1]
+    for line in (lines[1:] if ret is None else lines[1:-1]):
+        if line.startswith("liveins:") and not code and not outputs:
             continue
         src = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", line)
-        dst = re.fullmatch(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)", line)
-        if src and not code and src[3] not in live:
+        dst = output_copy.fullmatch(line)
+        if src and not code and not outputs and src[3] not in live:
             live[src[3]] = (src[1], src[2])
         elif dst and dst[1] not in outputs:
             outputs[dst[1]] = (dst[2], dst[3])
@@ -184,8 +190,9 @@ def computation(lines):
             code.append(line)
         else:
             raise Unsupported("unmodeled instruction " + line)
-    ret = lines[-1]
-    if (not outputs or not re.fullmatch(r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN)( implicit \$\w+(, implicit \$\w+)*)?", ret)
+    if not outputs:
+        raise Unsupported("missing output copies")
+    if ret is not None and (not re.fullmatch(r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN)( implicit \$\w+(, implicit \$\w+)*)?", ret)
             or set(re.findall(r"\$\w+", ret)) not in (set(), set(outputs))):
         raise Unsupported("unmodeled return boundary")
     signature = (ret, sorted((p,t) for p,(_,t) in live.items()),
@@ -225,7 +232,7 @@ def verify(directory, text, cache):
     return item
 
 
-def compare(left, right, directory, cache, diff_only, little):
+def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
     if not left or not right:
         return dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
     if left == right:
@@ -233,8 +240,8 @@ def compare(left, right, directory, cache, diff_only, little):
     if diff_only:
         return dict(status="GMIR_CHANGE")
     try:
-        a, inputs, src = computation(left)
-        b, _, dst = computation(right)
+        a, inputs, src = computation(left, fixture=fixture)
+        b, _, dst = computation(right, fixture=fixture)
         if a != b:
             raise Unsupported("different physical boundaries")
         if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
@@ -290,7 +297,7 @@ def review(args):
                     little = all(run[k]["littleEndian"] for k in builds)
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
                         item = compare(sides["base"].get(fn), sides["head"].get(fn),
-                                       directory, cache, args.diff_only, little)
+                                       directory, cache, args.diff_only, little, fixture=mir)
                         run["functions"][fn] = item
                         counts[item["status"]] += 1
                     continue
