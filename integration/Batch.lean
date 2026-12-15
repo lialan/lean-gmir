@@ -610,7 +610,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try simp [Refines]
     all_goals try omega
     all_goals repeat' (split <;> simp_all [Refines, strict, choose, shift, resizeVal])
-    all_goals try simp (disch := decide) only [castSub,BitVec.setWidth_add,allSub,extOne,
+    all_goals try simp (disch := decide) only [castSub,BitVec.setWidth_add,allSub,
         BitVec.sub_neg,← BitVec.sub_eq_add_neg,ultExt,signedBit] at *
     all_goals try (solve
       | simp only [xorBoolOne, BitVec.ule_eq_not_ult, Bool.not_not])
@@ -639,7 +639,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
           BitVec.getLsbD_sshiftRight,BitVec.getLsbD_ushiftRight,BitVec.getLsbD_setWidth,
           BitVec.getLsbD_signExtend,BitVec.getLsbD_shiftLeft]
         grind (branches := 6))
-    all_goals try simp (disch := decide) only [notCompare,← zeroCompare, loOr,loNot,loAbsorb,
+    all_goals try simp (disch := decide) only [extOne,notCompare,← zeroCompare, loOr,loNot,loAbsorb,
       maskedDouble,timesFive,smallSign,narrowCmp]
     all_goals try (solve
       | intro h

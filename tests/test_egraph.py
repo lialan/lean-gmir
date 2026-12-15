@@ -5,14 +5,14 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -168,6 +168,63 @@ class EGraph(unittest.TestCase):
                     bad = Graph().dag(ws,["true"],[(src,target)])
                     cert, = issue([dict(dag=bad,samples=samples)])["body"]["certificates"]
                     self.assertEqual(cert["status"], "refuted")
+
+    def test_computed_witnesses(self):
+        from egraph import witness_inputs, WIDTHS
+        for w in WIDTHS[1:]:
+            for rule in ("add-negconst", "mul-negconst"):
+                _, constant = witness_inputs(rule, [w,w])
+                self.assertTrue(1 << (w-1) < int(constant[0],16) < 1 << w)
+
+    def test_sext_low_bit(self):
+        from candidates import prove_chunk
+        from catalog import Graph
+        from egraph import computed_instances
+        proofs = [Graph().dag(ws, ["true"], [pair])
+                  for ws,k,_,src,dst in computed_instances("sextinreg-to-shifts") if k == 1
+                  for pair in ((src,dst),(dst,src))]
+        self.assertEqual(len(prove_chunk(proofs)), 12)
+
+    def test_computed_operands(self):
+        from candidates import prove_chunk
+        from catalog import Graph, literal
+        from egraph import computed_instances, WIDTHS
+        expected = {
+            "add-negconst":"7c", "mul-negconst":"83", "factor-shl-add":"80",
+            "mul-pow2-to-shl":"e0", "shl-to-mul":"e0",
+            "sext-of-trunc-to-sextinreg":"ff", "sextinreg-to-shifts":"ff",
+            "extract-to-trunc-lshr":"3",
+        }
+        proofs = []
+        for name, *_ in computed_patterns():
+            cases = list(computed_instances(name))
+            if name.endswith("-negconst"):
+                domain = [(w, None, w) for w in WIDTHS if w > 1]
+                key = (8, None, 8)
+            elif name == "extract-to-trunc-lshr":
+                domain = [(w,i,k) for w in WIDTHS for k in WIDTHS for i in range(1,w-k+1)]
+                key = (8,5,3)
+            else:
+                domain = [(w,k,w) for w in WIDTHS for k in range(int(name != "factor-shl-add"),w)]
+                key = (8,5,8)
+            self.assertCountEqual([(ws[0],n,out) for ws,n,out,_,_ in cases],domain)
+            ws, _, _, src, dst = next(row for row in cases if (row[0][0],*row[1:3]) == key)
+            samples = [[["7f","00","00"],["fd","00","00"]][:len(ws)],
+                       [["poison","00","00"],["fd","00","00"]][:len(ws)]]
+            want = expected.pop(name)
+            for pair in [(src,dst),(dst,src)]:
+                dag = Graph().dag(ws,["true"],[pair])
+                proofs.append(dag)
+                good, bad = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                self.assertEqual(good["outputs"], [[want,want]], name)
+                self.assertEqual(bad["outputs"], [["poison","poison"]])
+            if name == "extract-to-trunc-lshr":
+                dst[2][0][2][1] = literal(8,4)
+                wrong = Graph().dag(ws,["true"],[(src,dst)])
+                cert, = issue([dict(dag=wrong,samples=samples)])["body"]["certificates"]
+                self.assertEqual(cert["status"], "refuted")
+        self.assertFalse(expected)
+        self.assertEqual(len(prove_chunk(proofs)),16)
 
     def test_cast_domains(self):
         from itertools import combinations

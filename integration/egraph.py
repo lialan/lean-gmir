@@ -113,6 +113,57 @@ def permutation_instances(name, lhs, rhs):
             yield [w] * (2+len(args)), w, w, src, dst
 
 
+def computed_patterns():
+    yield "add-negconst", "(G_ADD ?a #c)", "(G_SUB ?a $0)", None
+    yield "mul-negconst", "(G_MUL ?a #c)", "(G_SUB 0 (G_MUL ?a $0))", None
+    yield "mul-pow2-to-shl", "(G_MUL ?a #c)", "(G_SHL ?a $0)", None
+    yield "shl-to-mul", "(G_SHL ?a #k)", "(G_MUL ?a $0)", None
+    yield "factor-shl-add", "(G_ADD (G_SHL ?a #k) (G_SHL ?b #k))", "(G_SHL (G_ADD ?a ?b) #k)", None
+    yield "sext-of-trunc-to-sextinreg", "(G_SEXT (G_TRUNC ?a))", "(G_SEXT_INREG:$0 ?a)", None
+    yield "sextinreg-to-shifts", "(G_SEXT_INREG ?a)", "(G_ASHR (G_SHL ?a $0) $0)", None
+    yield "extract-to-trunc-lshr", "(G_EXTRACT ?a)", "(G_TRUNC (G_LSHR ?a $0))", None
+
+
+def computed_instances(name):
+    for w in WIDTHS:
+        a, b = ["in",0,w], ["in",1,w]
+        if name.endswith("-negconst"):
+            if w == 1:
+                continue
+            # Quantifying over the matched literal proves the identity even
+            # outside the hook's negative, non-minimum constant domain.
+            zero = literal(w,0)
+            neg = ("G_SUB",w,[zero,b])
+            if name == "add-negconst":
+                yield [w,w], None, w, ("G_ADD",w,[a,b]), ("G_SUB",w,[a,neg])
+            else:
+                yield [w,w], None, w, ("G_MUL",w,[a,b]), ("G_SUB",w,[zero,("G_MUL",w,[a,neg])])
+            continue
+        if name == "extract-to-trunc-lshr":
+            for out in WIDTHS:
+                for offset in range(1,w-out+1):
+                    shifted = ("G_LSHR",w,[a,literal(w,offset)])
+                    yield [w], offset, out, (f"G_EXTRACT:{offset}",out,[a]), ("G_TRUNC",out,[shifted])
+            continue
+        for k in range(0 if name == "factor-shl-add" else 1,w):
+            amount = literal(w,k)
+            shl = ("G_SHL",w,[a,amount])
+            if name == "factor-shl-add":
+                src = ("G_ADD",w,[shl,("G_SHL",w,[b,amount])])
+                yield [w,w], k, w, src, ("G_SHL",w,[("G_ADD",w,[a,b]),amount])
+            elif name in ("mul-pow2-to-shl","shl-to-mul"):
+                mul = ("G_MUL",w,[a,literal(w,1 << k)])
+                src, dst = (mul,shl) if name == "mul-pow2-to-shl" else (shl,mul)
+                yield [w], k, w, src, dst
+            else:
+                ext = (f"G_SEXT_INREG:{k}",w,[a])
+                if name == "sext-of-trunc-to-sextinreg":
+                    yield [w], k, w, ("G_SEXT",w,[("G_TRUNC",k,[a])]), ext
+                else:
+                    shift = literal(w,w-k)
+                    yield [w], k, w, ext, ("G_ASHR",w,[("G_SHL",w,[a,shift]),shift])
+
+
 def piece_patterns():
     yield "extract-zero-to-trunc", "(G_EXTRACT:0 ?a)", "(G_TRUNC ?a)", None
     yield "unmerge-0-to-trunc", "(G_UNMERGE_VALUES:0 ?a)", "(G_TRUNC ?a)", None
@@ -377,7 +428,7 @@ def patterns():
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -493,13 +544,29 @@ def inventory():
             rows.append(dict(rule=name,width=dst,inputWidth=src,
                              direction="reverse" if reverse else "forward",canonicalization=name in static))
             jobs.append(dag)
+    for name, *_ in computed_patterns():
+        for ws, parameter, out, src, dst in computed_instances(name):
+            for direction, pair in (("forward",(src,dst)),("reverse",(dst,src))):
+                rows.append(dict(rule=name,width=out,inputWidth=ws[0],parameter=parameter,
+                                 direction=direction,canonicalization=name in static))
+                jobs.append(Graph().dag(ws, ["true"], [pair]))
     return digest(dump), unsupported, rows, jobs
 
 
-def check_witnesses(jobs):
+def witness_inputs(rule, widths):
+    # The negation identities are unconditional, but zero would not match
+    # the hook. Minus one is negative and non-minimal at every admitted width.
+    values = [sample(w,0) for w in widths]
+    if rule in ("add-negconst","mul-negconst"):
+        values[1] = sample(widths[1],-1)
+    return values
+
+
+def check_witnesses(rows, jobs):
     # Exhibit a defined input separately for each guard and orientation.
     for i in range(0,len(jobs),64):
-        items = [dict(dag=d,samples=[[sample(w,0) for w in d["inputs"]]]) for d in jobs[i:i+64]]
+        items = [dict(dag=d, samples=[witness_inputs(r["rule"],d["inputs"])])
+                 for r,d in zip(rows[i:i+64],jobs[i:i+64],strict=True)]
         for item, result in zip(items, call("evalBatch",items), strict=True):
             witness, = result["rows"]
             outputs = witness["outputs"]
@@ -517,7 +584,7 @@ def validate(graph, recheck=False):
                 "e-graph mapping")
     check(jobs, graph["checks"])
     if recheck:
-        check_witnesses(jobs)
+        check_witnesses(rows, jobs)
         expected = [dict(row, **proof) for row, proof in zip(rows, prove(jobs), strict=True)]
         require(canonical(expected) == canonical(graph["checks"]), "changed e-graph proof")
     return len(rows)
@@ -528,7 +595,7 @@ def report():
     path.unlink(missing_ok=True)
     initial = proof_identity()
     dump, unsupported, rows, jobs = inventory()
-    check_witnesses(jobs)
+    check_witnesses(rows, jobs)
     proofs = prove(jobs, run_chunk=partial(checkpoint, OUT/"history.sqlite3", initial))
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)
