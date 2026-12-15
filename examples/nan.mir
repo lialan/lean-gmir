@@ -1,0 +1,10 @@
+{
+  "inputs": [["%x", 16]],
+  "guard": ["true"],
+  "source": [
+    ["%wide", "G_FPEXT", [32], ["%x"]],
+    ["%back", "G_FPTRUNC", [16], ["%wide"]]
+  ],
+  "target": [],
+  "outputs": [["%back", "%x"]]
+}

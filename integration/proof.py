@@ -95,8 +95,14 @@ def trials(widths, guard):
 
     for n in (0, 1, -1, 17, None):
         yield [binding(w, n) for w in widths]
+    # All-ones is a quiet NaN. A signaling payload detects conversions
+    # that preserve numerical values while changing observable bits.
+    signaling = {16: 0x7c01, 32: 0x7f800001, 64: 0x7ff0000000000001}
     for i,w in enumerate(widths):
-        for n in (1, -1, 1 << (w-1), None):
+        values = [1, -1, 1 << (w-1), None]
+        if w in signaling:
+            values.append(signaling[w])
+        for n in values:
             yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
 
     # Ask Lean for a value allowed by the mask that need not be zero.

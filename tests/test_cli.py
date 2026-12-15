@@ -115,6 +115,18 @@ class Commands(unittest.TestCase):
         self.assertEqual(reply["status"], "PROVED")
         self.assertEqual(self.cli("replay", self.path.with_suffix(".gmir"))["status"], "PROVED")
 
+    def test_signaling_nan(self):
+        path = EX/"nan.mir"
+        cert = self.work/"nan.gmir"
+        result = self.cli("prove",path,"--certificate",cert)
+        self.assertEqual(result["status"], "REFUTED")
+        proof = result["proof"]
+        self.assertEqual(proof["observed"]["outputs"], [["7e01","7c01"]])
+        self.assertEqual(self.cli("replay",cert)["proof"], proof)
+        self.path.write_text(json.dumps(proof["witness"]))
+        self.assertEqual(self.cli("eval",path,"--inputs",self.path),
+                         dict(status="EVALUATED", **proof["observed"]))
+
     def test_fp_profile(self):
         def conversion(op, src, dst):
             self.path.write_text(json.dumps(dict(

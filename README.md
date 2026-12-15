@@ -29,6 +29,7 @@ gmir prove examples/products.mir
 gmir prove examples/commute.mir
 gmir prove examples/sign.mir
 gmir prove examples/convert.mir
+gmir prove examples/nan.mir
 gmir prove examples/divrem.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
@@ -143,7 +144,14 @@ extension produces 255 (`5bf8`). Direct signed conversion would produce
 −1 (`bc00`). The proof instead uses direct unsigned conversion for that output.
 
 When the initial proofs miss, the checker searches a finite set of
-assignments for a violation. In [products.mir](examples/products.mir)
+assignments for a violation. These include signaling NaNs at widths
+16, 32 and 64. In [nan.mir](examples/nan.mir), extending binary16
+to binary32 and truncating back changes `7c01` to `7e01`. The original
+value on the target side still signals. This refutes the identity under
+the CLI's bitwise observation. The legacy e-graph verifier considers
+all NaNs equal. Its result cannot justify the identity in this profile.
+
+In [products.mir](examples/products.mir)
 both the 13-bit and 64-bit multiplications swap their operands. Lean
 proves commutativity including poison and transports equality through
 the zero extension. A failed congruence check alone never refutes a rule.
