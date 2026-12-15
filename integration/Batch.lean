@@ -71,6 +71,15 @@ theorem lowBitCases {w : Nat} (x : BitVec w) :
   rw [andOneNat]
   cases w <;> cases h : x.getLsbD 0 <;> simp_all
 
+private theorem lowBitLeft {w : Nat} (x : BitVec w) :
+    1#w &&& x = if x.getLsbD 0 then 1#w else 0#w := by
+  rw [BitVec.and_comm, lowBitCases]
+
+private theorem lowAdd {w : Nat} (x y : BitVec w) (h : 0 < w) :
+    (x + y).setWidth 1 = x.setWidth 1 ^^^ y.setWidth 1 := by
+  rw [BitVec.setWidth_add _ _ h]
+  exact (by decide : ∀ a b : BitVec 1, a + b = a ^^^ b) _ _
+
 theorem selfShift {w : Nat} (x : BitVec w) :
     resizeVal (w := 1) false (shift (· <<< ·) (.val x) (.val x)) =
     if x.toNat < w then .val 0 else .poison := by
@@ -801,6 +810,25 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       | exact refinesRefl _
       | simp only [Op.eval, GMIR.sub, strict, Refines, Bool.false_eq_true, ite_false, ite_true,
           unsignedRemainder, signedRemainder])))
+  let mut lowCases := #[← `(tactic| skip)]
+  if r.outputs.any (fun o => o.width == 1 && (o.dst matches .resize _ _)) then
+    lowCases := lowCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := decide) only [Op.eval, strict, bor, bxor, GMIR.add, resizeVal,
+          Bool.false_eq_true, ite_false, Refines, lowAdd]
+        all_goals rfl)))
+  if r.inputs.length == 1 && r.outputs.any (fun o =>
+      o.src matches .resize .. | .bin .and .. | .select ..) then
+    -- Reduce all uses to the same bit before splitting. Each branch must
+    -- still prove the complete value, including any poison from shifts.
+    lowCases := lowCases.push (← `(tactic| all_goals try (solve
+      | simp only [Op.eval, strict, BitVec.reduceAnd, BitVec.reduceOr, bor, bxor, band,
+          GMIR.add, sub, resizeVal, Bool.false_eq_true, ite_false, ite_true]
+        try trivial
+        rename_i x
+        simp (disch := decide) only [lowBitCases, lowBitLeft, BitVec.setWidth_one,
+          BitVec.carry_zero, BitVec.getLsbD_add, BitVec.getLsbD_sub, BitVec.getLsbD_not,
+          BitVec.getLsbD_xor, BitVec.getLsbD_setWidth, BitVec.getLsbD_or, BitVec.getLsbD_and]
+        cases x.getLsbD 0 <;> apply refinesEq <;> decide)))
   -- Splitting all nested conditionals is expensive for unrelated mixed-width casts.
   let mut orderCases := #[← `(tactic| skip)]
   if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then
@@ -925,6 +953,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     $orderCases:tactic*
+    $lowCases:tactic*
     -- Expose the defined-count branch before unfolding Refines. The
     -- replacement must not introduce poison for any in-range source.
     all_goals try (solve

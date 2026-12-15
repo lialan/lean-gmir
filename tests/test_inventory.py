@@ -192,6 +192,30 @@ class Inventory(unittest.TestCase):
         self.assertEqual(select([*jobs, wrong_mask, wrong_sum, wrong_cmp]), jobs)
         self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
 
+    def test_low_bit_rewrites(self):
+        from archive import snapshot
+        from archive_replay import select
+        from candidates import prove
+        from catalog import joint
+        rules = {r["id"]: r for r in snapshot()[0]}
+        jobs = []
+        for suffix in ("1b3ed6d57d", "38d62ce141", "4ecbdb23ba", "c1ae5ba3b4",
+                       "ff0bd07a85", "427c851d1b", "6b34329c1d", "99c2ef10c5",
+                       "25123b4988", "ac2a4b1e2b", "327cdaba77", "64194e8c68",
+                       "76cb481cf1", "9eb30683cf", "b45f7ea6b3", "a24732f83d",
+                       "e18f32f4d8"):
+            rule = rules["joint_" + suffix]
+            jobs.extend(joint(rule, dict(m)) for m in rule["plan"]["guards"]["width_maps"])
+        self.assertEqual(len(jobs), 23)
+        mask, count, addend = deepcopy([jobs[0], jobs[0], jobs[9]])
+        # At x = 1 the wrong mask keeps the low bit clear, while the
+        # excessive shift makes the target poison. Zero inputs expose ADD 2.
+        mask["nodes"][3][2][1][2] = "02"
+        count["nodes"][4][2][1][2] = "05"
+        addend["nodes"][3][2][0][2] = "00000002"
+        self.assertEqual(select([*jobs, mask, count, addend]), jobs)
+        self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
+
     def test_disjoint_operands(self):
         from archive import snapshot
         from archive_replay import select
