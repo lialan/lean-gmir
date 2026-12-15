@@ -88,3 +88,47 @@ class History(unittest.TestCase):
         with patch("history_timing.run",side_effect=[(replies,empty),([],hit)]):
             with self.assertRaisesRegex(ValueError,"changed replay"):
                 measure(self.db.parent,jobs,{},policy)
+
+    def test_candidate_resume(self):
+        from candidates import checkpoint
+        dag = self.job["dag"]
+        key = dict(prover="batch1")
+        result = [dict(index=0,dag=dag,axioms=[],tier="kernel")]
+        def resume():
+            return checkpoint(self.db, key, [dag])
+        with patch("candidates.prove_chunk", return_value=result) as prove, \
+                patch("candidates.proof_identity", return_value=key):
+            self.assertEqual(resume(),result)
+            self.assertEqual(prove.call_count,2)
+            self.assertEqual(resume(),result)
+            self.assertEqual(prove.call_count,3)
+            prove.side_effect = subprocess.TimeoutExpired("lean",180)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                resume()
+            prove.side_effect = None
+            with sqlite3.connect(self.db) as db:
+                db.execute("UPDATE candidate_v1 SET payload=?", (b'{}',))
+            db.close()
+            with self.assertRaisesRegex(ValueError,"changed candidate checkpoint"):
+                resume()
+            key["prover"] = "batch2"
+            prove.reset_mock()
+            self.assertEqual(resume(),result)
+            self.assertEqual(prove.call_count,2)
+
+    def test_candidate_interruption(self):
+        from candidates import checkpoint
+        key = dict(prover="batch1")
+        first, second = call("capabilities",[])["checked"][:2]
+        def result(dag):
+            return [dict(index=0,dag=dag,axioms=[],tier="kernel")]
+        with patch("candidates.proof_identity", return_value=key), \
+                patch("candidates.prove_chunk", side_effect=[
+                    result(first), result(first), result(second), FileNotFoundError,
+                    result(first), result(second), result(second)]) as prove:
+            checkpoint(self.db,key,[first])
+            with self.assertRaises(FileNotFoundError):
+                checkpoint(self.db,key,[second])
+            self.assertEqual(checkpoint(self.db,key,[first]),result(first))
+            self.assertEqual(checkpoint(self.db,key,[second]),result(second))
+            self.assertEqual(prove.call_count,7)

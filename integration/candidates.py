@@ -1,9 +1,12 @@
-"""Reconstruct non-registry proofs twice in fresh, bounded Lean processes."""
+"""Checkpoint candidate batches and replay each in a fresh Lean process."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from functools import partial
 import json
 import os
+import sqlite3
 import subprocess
 import tempfile
 
@@ -49,13 +52,33 @@ def prove_chunk(jobs, *, probe=False):
     return replies
 
 
-def prove(jobs):
+def checkpoint(path, initial, jobs):
+    # A hit saves only the first pass. Always reconstruct the proof in Lean
+    # and compare every statement and axiom before using a completed chunk.
+    key = digest([initial, jobs])
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.execute("CREATE TABLE IF NOT EXISTS candidate_v1 (key TEXT PRIMARY KEY, payload BLOB NOT NULL)")
+        query = "SELECT payload FROM candidate_v1 WHERE key=?"
+        saved = db.execute(query, (key,)).fetchone()
+        replies = prove_chunk(jobs)
+        payload = canonical(dict(identity=initial, jobs=jobs, replies=replies))
+        if saved is None:
+            require(canonical(replies) == canonical(prove_chunk(jobs)), "different proof replay")
+            require(initial == proof_identity(), "checker changed during candidate replay")
+            with db:
+                db.execute("INSERT OR IGNORE INTO candidate_v1 VALUES (?, ?)", (key,payload))
+                saved = db.execute(query, (key,)).fetchone()
+        require(saved == (payload,), "changed candidate checkpoint")
+    return replies
+
+
+def prove(jobs, *, run_chunk=prove_chunk):
     # Limit the number of declarations retained by each Lean environment.
     if len(jobs) <= CHUNK:
-        return prove_chunk(jobs)
+        return run_chunk(jobs)
     chunks = [jobs[i:i+CHUNK] for i in range(0,len(jobs),CHUNK)]
     with ThreadPoolExecutor(max_workers=4) as pool:
-        batches = pool.map(prove_chunk, chunks)
+        batches = pool.map(run_chunk, chunks)
         replies = [r for batch in batches for r in batch]
     # Each local index has already been checked against its own input slice.
     for i, reply in enumerate(replies):
@@ -72,9 +95,10 @@ def report(recheck=False):
              ((r, ds) for r, ds in inventory() if r["role"] == "candidate")]
     require(len(pairs) == 318 and all(d for _, d in pairs), "candidate inventory")
     pending = [d for _, d in pairs if canonical(d) not in registry]
-    proofs = prove(pending)
-    if not recheck:
-        require(proofs == prove(pending), "different proof replay")
+    if recheck:
+        proofs = prove(pending)
+    else:
+        proofs = prove(pending, run_chunk=partial(checkpoint, OUT/"history.sqlite3", initial))
     results = iter(proofs)
     for item, dag in pairs:
         lemma = registry.get(canonical(dag))

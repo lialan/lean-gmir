@@ -211,6 +211,12 @@ both recheck and emission paths without compiling LLVM.
 | Joint catalog | 21 rules, 42 mappings |
 | Joint candidates | 177 records, 318 mappings including 49 registry hits and 269 reconstructed proofs |
 
+Re-running `python3 -S integration/candidates.py` resumes completed batches
+from `.build/history.sqlite3`. A fresh Lean process still checks each batch.
+The first run saves a batch only after two matching proofs. Use
+`python3 -S integration/candidates.py --check` to ignore the database and
+compare a full replay against the saved report.
+
 These populations overlap. The target groups contain 34 variants and 99
 matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
