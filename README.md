@@ -329,6 +329,15 @@ Passing samples without a proof leave the query undecided.
 Run the focused tests with
 `python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
 
+[siblings.py](integration/siblings.py) checks unconditional integer proposals
+from the consumer's sibling representation. Pass one replacement per sibling.
+A retained sibling uses `None` and appears on both sides of the ordered tuple.
+Every requested width map must cover the entire pattern. The adapter shares
+the two result slots of a single `G_UADDO` or `G_USUBO` instruction. It checks
+the proposed tuple under stable inputs. It does not discover sibling groups
+or establish that a machine instruction has no other users.
+Run `python3 -S -m unittest discover -s tests -p test_siblings.py` after setup.
+
 ## Reproduce the compiler experiments
 
 Install CMake, Ninja, clang, lld and LLVM build prerequisites. Either export

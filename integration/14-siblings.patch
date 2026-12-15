@@ -1,0 +1,81 @@
+--- a/tools/gisel-rule-synth/girs/region.py
++++ b/tools/gisel-rule-synth/girs/region.py
+@@ -42,17 +42,12 @@
+ import itertools
+ import time
+ 
+-from . import discover
+ from . import ir
+ from . import ops
+ from . import precond
+ from . import smt
+ from . import synth
+ 
+-import numpy as np
+-
+-U64 = np.uint64
+-
+ # Replacements of one output that are proved, cheapest first.
+ MAX_TRIES = 4
+ 
+@@ -162,6 +157,8 @@
+     operands are inputs of the source, each read once. The result is a
+     list of expressions that agree with the root on the samples; they are
+     proved like every other candidate."""
++    from . import discover
++
+     outs = interior_outputs(inst)
+     sig = discover.signature(inst)
+     if not outs or sig is None:
+@@ -220,6 +217,10 @@
+     replacements cheaper than the kept ``node``. ``tgt0`` is the
+     replacement of the root, ``others`` the replacements of the outputs
+     that were decided before. Cheapest set first."""
++    from . import discover
++    import numpy as np
++    U64 = np.uint64
++
+     sig = discover.signature(inst)
+     if sig is None:
+         return []
+--- a/tools/gisel-rule-synth/girs/sibling.py
++++ b/tools/gisel-rule-synth/girs/sibling.py
+@@ -62,7 +62,6 @@
+ import json
+ 
+ from . import corpus
+-from . import discover
+ from . import ir
+ from . import ops
+ from . import precond
+@@ -70,10 +69,6 @@
+ from . import smt
+ from . import synth
+ 
+-import numpy as np
+-
+-U64 = np.uint64
+-
+ # Replacements of one group that are proved, cheapest first.
+ MAX_TRIES = 4
+ # Leaves that one bank has next to the inputs.
+@@ -472,6 +467,10 @@
+     a sibling that stays is None; with one sibling the third element is
+     that replacement, not a tuple. ``best`` is the cost that a result
+     must be cheaper than (default: the cost of the roots as they are)."""
++    from . import discover
++    import numpy as np
++    U64 = np.uint64
++
+     inst, sibs = pair.inst, pair.sibs
+     sig = discover.signature(inst)
+     refs = operand_refs(inst.expr, sibs)
+@@ -1014,6 +1013,8 @@
+     maps the key of an instance to the replacements of its root that the
+     single-root search proved: a group must be cheaper than those rules.
+     Returns the statistics of the step."""
++    from . import discover
++
+     stats = {'pairs': 0, 'pairs_with_candidates': 0, 'candidates': 0,
+              'smt_checks': 0, 'refuted_concrete': 0, 'counterexamples': 0,
+              'unknown': 0, 'no_precondition': 0, 'bank_full': 0,
