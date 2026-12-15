@@ -439,10 +439,29 @@ def range_statements(lhs, w):
     return statements(lhs.replace("#c",bound), result, "a", w)
 
 
+def fact_patterns():
+    for op, other in (("add","or"),("or","add"),("xor","or")):
+        yield f"{op}-disjoint-to-{other}", f"(G_{op.upper()} ?a ?b)", f"(G_{other.upper()} ?a ?b)", None
+    yield "and-mask-of-known-zeros", "(G_AND ?a #c)", "?a", None
+    yield "or-mask-of-known-ones", "(G_OR ?a #c)", "?a", None
+
+
+def fact_statements(lhs, rhs, w):
+    if "#c" in lhs:
+        # A matched constant is defined. Quantify over its value with sound
+        # facts, including the exact masks (zero = ~c, one = c) used by llc.
+        i = int(lhs.startswith("(G_OR"))
+        guard = ["and",["masks",w,i,1-i,True],["defined",w,1]]
+    else:
+        guard = ["masks",w,0,1,False]
+    for d in statements(lhs.replace("#c","?b"),rhs,None,w):
+        yield dict(d,guard=guard)
+
+
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -570,10 +589,24 @@ def inventory():
                 rows.append(dict(rule=name,width=1,inputWidth=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
+    for name, lhs, rhs, _ in fact_patterns():
+        # The disjoint hook excludes all-zero operands. At width one
+        # there are no two disjoint nonzero values.
+        for w in WIDTHS if "#c" in lhs else WIDTHS[1:]:
+            for direction, d in zip(("forward","reverse"), fact_statements(lhs,rhs,w), strict=True):
+                rows.append(dict(rule=name,width=w,direction=direction,
+                                 canonicalization=name in static))
+                jobs.append(d)
     return digest(dump), unsupported, rows, jobs
 
 
 def witness_inputs(rule, widths):
+    if "-disjoint-to-" in rule:
+        w = widths[0]
+        return [sample(w,1,-2), sample(w,2,-3)]
+    if "-mask-of-known-" in rule:
+        w = widths[0]
+        return [sample(w,1,-2,1), sample(w,1,-2,1)]
     # The negation identities are unconditional, but zero would not match
     # the hook. Minus one is negative and non-minimal at every admitted width.
     values = [sample(w,0) for w in widths]

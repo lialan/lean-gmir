@@ -1,3 +1,4 @@
+import GMIR.MaskFolds
 import GMIR.Quote
 /- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
 open Lean GMIR
@@ -490,6 +491,38 @@ private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .select c a b => orderExpr c && orderExpr a && orderExpr b
   | _, _ => false
 
+theorem disjointOps {w : Nat} (e : Env) (he : e.Sound)
+    (hg : (Guard.masks w 0 1 false).holds e)
+    (op : Op) (h : op = .add ∨ op = .xor ∨ op = .or) :
+    op.eval (e.read w 0) (e.read w 1) = bor (e.read w 0) (e.read w 1) := by
+  cases ha : e.read w 0 <;> cases hb : e.read w 1
+  · have m := disjoint (ha ▸ he w 0) (hb ▸ he w 1) (eq_of_beq hg)
+    rcases h with rfl | rfl | rfl
+    · exact congrArg Value.val (BitVec.add_eq_or_of_and_eq_zero _ _ m)
+    · exact congrArg Value.val (disjointXor m)
+    · rfl
+  all_goals rcases h with rfl | rfl | rfl <;> rfl
+
+theorem knownMask {w : Nat} (e : Env) (he : e.Sound) (op : Op)
+    (h : op = .and ∨ op = .or)
+    (hg : (Guard.conj (if op == .and then .masks w 0 1 true else .masks w 1 0 true)
+      (.defined w 1)).holds e) :
+    op.eval (e.read w 0) (e.read w 1) = e.read w 0 := by
+  obtain ⟨hm, hd⟩ := Bool.and_eq_true_iff.mp hg
+  cases hb : e.read w 1
+  · cases ha : e.read w 0
+    · rcases h with rfl | rfl
+      · exact congrArg Value.val (contained (hb ▸ he w 1) (ha ▸ he w 0) (eq_of_beq hm))
+      · have bits := contained (ha ▸ he w 0) (hb ▸ he w 1) (eq_of_beq hm)
+        apply congrArg Value.val
+        apply BitVec.eq_of_getLsbD_eq
+        intro i _
+        have hh := congrArg (·.getLsbD i) bits
+        simp at hh ⊢
+        grind
+    · rcases h with rfl | rfl <;> rfl
+  · simp [Guard.holds, hb] at hd
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -576,7 +609,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
           BitVec.umulOverflow, BitVec.smulOverflow, Int.add_comm, Nat.add_comm,
           Int.mul_comm, Nat.mul_comm])))
   let proof ← `(by
-    intro $env _ hg o h
+    intro $env he hg o h
     simp only [Guard.holds] at hg
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     repeat' first | subst o | rcases h with h | h
@@ -585,6 +618,12 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
       selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt])
+    all_goals try (solve
+      | apply refinesEq
+        first
+        | exact (disjointOps $env he hg _ (by decide)).trans (disjointOps $env he hg _ (by decide)).symm
+        | exact knownMask $env he _ (by decide) hg
+        | symm; exact knownMask $env he _ (by decide) hg)
     $casesStx:tactic*
     $pieceCases:tactic*
     $permutationCases:tactic*

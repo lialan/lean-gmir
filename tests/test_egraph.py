@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
@@ -41,9 +41,40 @@ class EGraph(unittest.TestCase):
         for cert in replay(bad,issue(bad)):
             self.assertEqual(cert["status"], "refuted")
 
+    def test_known_bits_hooks(self):
+        from candidates import prove
+        from egraph import WIDTHS, fact_statements, witness_inputs
+        jobs, good, blocked, bad = [], [], [], []
+        for name, lhs, rhs, _ in fact_patterns():
+            for w in WIDTHS if "#c" in lhs else WIDTHS[1:]:
+                sample = witness_inputs(name,[w,w])
+                for d in fact_statements(lhs,rhs,w):
+                    jobs.append(d)
+                    good.append(dict(dag=d,samples=[sample]))
+            forward, reverse = fact_statements(lhs,rhs,8)
+            x, zero = ["01","fe","01"], ["00","ff","00"]
+            sample = [zero,x] if lhs.startswith("(G_OR") and "#c" in lhs else (
+                [x,zero] if "#c" in lhs else [x,x])
+            for d in (forward,reverse):
+                blocked.append(dict(dag=d,samples=[sample]))
+                bad.append(dict(dag=dict(d,guard=["true"]),samples=[sample]))
+            if "#c" in lhs:
+                # Dropping definedness admits a poison mask in the reverse rule.
+                bad.append(dict(dag=dict(reverse,guard=reverse["guard"][1]),
+                                samples=[[x,["poison","fe","01"]]]))
+        self.assertEqual(len(prove(jobs)), 64)
+        for expected, group in [(True,good), (False,blocked)]:
+            for result in call("evalBatch",group):
+                row, = result["rows"]
+                self.assertIs(row["guard"], expected)
+                self.assertIs(row["refines"], expected)
+        self.assertEqual(len(bad),12)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"], "refuted")
+
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
