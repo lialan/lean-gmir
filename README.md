@@ -235,6 +235,15 @@ both recheck and emission paths without compiling LLVM.
 | Joint catalog | 21 rules, 42 mappings |
 | Joint candidates | 177 records, 318 mappings including 49 registry hits and 269 reconstructed proofs |
 
+For the first seven logic rules, the core run also writes 29 concrete
+theorems to `.build/Logic.lean`. The index proposed by the worker must
+supply a proof of the exact statement decoded from the consumer. Each
+row in `.build/logic.json` records the rule ID, width map, DAG, theorem
+and transitive axioms. The proofs reference the shared catalog, so their
+axiom sets include its dependencies. Run `lake env lean .build/Logic.lean`
+to check the file independently, or `python3 -S integration/logic_audit.py --check`
+to reconstruct both files and check their contents.
+
 Re-running `python3 -S integration/candidates.py` resumes completed batches
 from `.build/history.sqlite3`. A fresh Lean process still checks each batch.
 The first run saves a batch only after two matching proofs. Use
