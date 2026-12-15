@@ -304,6 +304,13 @@ def known_and(dag, src, dst):
     return None
 
 
+def binary_boolean(dag):
+    return (dag["inputs"] == [1, 1] and dag["guard"] == ["true"]
+            and len(dag["outputs"]) == 1
+            and all(ws == [1] and (op in ("G_AND", "G_OR", "G_XOR") or op.startswith("G_ICMP:"))
+                    for op, ws, _ in dag["nodes"]))
+
+
 def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
@@ -316,7 +323,12 @@ def search(names, dag):
                  for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if all(steps):
         return dict(steps=steps)
-    rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
+    boolean = binary_boolean(dag)
+    if boolean:
+        values = [["0","1","0"], ["1","0","1"], ["poison","0","0"]]
+        rows = [[x, y] for x in values for y in values]
+    else:
+        rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
     for row, result in zip(rows, evaluate(dag, rows), strict=True):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
@@ -326,6 +338,8 @@ def search(names, dag):
             # expression again under the universally quantified environment.
             return dict(steps=["sourcePoison" if s == "poison" else "sameValue"
                                for s, _ in result["outputs"]])
+    if boolean:
+        return dict(steps=["binaryBoolean"])
     for i, (guard, _) in enumerate(consequences(dag["guard"])):
         if proof := specialize(dict(dag, guard=guard)):
             return dict(proof, premise=i)
@@ -442,6 +456,7 @@ theorem {op}LeftComm {{w : Nat}} (x y z : Value w) :
   rw [← {op}Assoc, {op}Comm x y, {op}Assoc]
 """
             laws = ", ".join(op+law for op in ops for law in ("Assoc","Comm","LeftComm"))
+        if "commuteCongr" in steps or "binaryBoolean" in steps:
             source += "\nset_option linter.unusedSimpArgs false in\n"
         source += """
 theorem verified : rewrite.Valid := by
@@ -471,6 +486,13 @@ theorem verified : rewrite.Valid := by
                     demand(rule == "xorZero" and side in (1,2) and dst[0] == "in")
                     hz = f"eq_of_beq {h}" if atom[0] == "zero" else f"knownZero e {w} {j} {h}"
                     source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) ({hz})).{side}\n"
+                continue
+            if step == "binaryBoolean":
+                demand(binary_boolean(dag))
+                source += """  · simp only [Expr.eval, Op.eval, band, bxor, bor]
+    cases e.read 1 0 <;> cases e.read 1 1 <;>
+      simp [strict, compareVal, Refines] <;> decide +revert
+"""
                 continue
             if step == "refineExpr":
                 term = refine_expr(dag["nodes"], src, dst)

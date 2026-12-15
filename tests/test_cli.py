@@ -826,6 +826,23 @@ ret i8 0, %x
         self.path.write_text(json.dumps(case))
         self.assertEqual(self.cli("prove", self.path)["status"], "UNKNOWN")
 
+    def test_boolean_compare(self):
+        rewrite = """inputs %lhs:_(i1), %rhs:_(i1)
+%dst:_(i1) = G_ICMP intpred(sgt), %lhs, %rhs
+ret %dst
+=>
+%inv:_(i1) = G_XOR %lhs, i1 -1
+%dst:_(i1) = G_AND %inv, %rhs
+ret %dst
+"""
+        for op, status in [("G_AND", "PROVED"), ("G_OR", "REFUTED")]:
+            self.path.write_text(rewrite.replace("G_AND", op))
+            cert = self.work / (op + ".gmir")
+            result = self.cli("prove", self.path, "--certificate", cert)
+            self.assertEqual(result["status"], status)
+            replay = self.cli("replay", cert, "--rewrite", self.path)
+            self.assertEqual((replay["status"], replay["replay"]), (status, "ACCEPTED"))
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),
