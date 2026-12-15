@@ -273,6 +273,47 @@ class Vectors(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lower(widths,src,src)
 
+    def test_unmerge_parts(self):
+        def part(w,j):
+            return (ops.make_key("G_UNMERGE_VALUES",None,j),w,X)
+        jobs = []
+        for w,n in [(4,8),(8,4),(16,2),(V2,2)]:
+            for i in range(n):
+                if w == V2:
+                    expected = ("G_EXTRACT_SUBVECTOR:"+str(i*2),V2,X)
+                else:
+                    grouped = X if w == 8 else ("G_BITCAST:r",ops.vec(n,w),X)
+                    expected = ("G_EXTRACT_VECTOR_ELT:"+str(i),w,grouped)
+                dag, _ = lower([V4],part(w,i),expected)
+                jobs.append(dag)
+                self.assertTrue(all(a == b for a,b in dag["outputs"]))
+            with self.assertRaises(ValueError):
+                lower([V4],part(w,n),part(w,n))
+        self.assertEqual(len(prove(jobs)),16)
+        for key in ("G_UNMERGE_VALUES#-1","G_UNMERGE_VALUES#1#0","G_UNMERGE_VALUES:x"):
+            with self.assertRaises(ValueError):
+                lower([V4],(key,8,X),(key,8,X))
+        for w in (3,12,32):
+            with self.assertRaises(ValueError):
+                lower([V4],part(w,0),part(w,0))
+
+        with self.assertRaisesRegex(ValueError,"scalar result budget"):
+            lower([ops.vec(2,128)],part(1,0),part(1,0))
+
+    def test_damaged_unmerge(self):
+        from unittest.mock import patch
+        from girs import vector
+        original = vector.Lanes._of
+        def wrong_slot(lanes, expr):
+            if expr[0] == "G_UNMERGE_VALUES#1":
+                expr = ("G_UNMERGE_VALUES",*expr[1:])
+            return original(lanes,expr)
+        with patch.object(vector.Lanes,"_of",wrong_slot):
+            for w in (4,8,16,V2):
+                expr = ("G_UNMERGE_VALUES#1",w,X)
+                with self.subTest(w=w), self.assertRaisesRegex(ValueError,"regroup"):
+                    lower([V4],expr,expr)
+
     def test_regroup(self):
         halves = ops.vec(2,16)
         split = ("G_BITCAST:r",V4,X)

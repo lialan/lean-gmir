@@ -386,8 +386,9 @@ i1 per lane. The nine integer reductions require a result as wide as one
 lane. This excludes the unspecified high bits of wider results. Each proof
 checks one tuple of up to eight outputs and sixteen scalar inputs.
 For little-endian targets, `G_BITCAST:r` can join whole lanes or split
-them into equal parts. The adapter checks the lane order and shares all
-result slots of each split. Packing a poison lane poisons the entire
+them into equal parts. `G_UNMERGE_VALUES` can select an equal part of a
+lane, a whole lane, a packed group or a subvector. The adapter checks
+the lane order and result index and shares the scalar split across slots. Packing a poison lane poisons the entire
 packed word. Splitting it again can lose a defined neighbor, so the
 round trip refines to the original vector in only one direction.
 

@@ -41,17 +41,23 @@ class Lanes(vector.Lanes):
                     expected = flat
             require(result == expected, "unexpected lane routing")
             return result
-        if expr[0] == "G_BITCAST:r":
+        if expr[0] == "G_BITCAST:r" or name.partition("#")[0] == "G_UNMERGE_VALUES":
             _, t, source = expr
             lanes = self.of(source)
             a, b = ops.elem(ir.width(source,self.vw)), ops.elem(t)
-            if a > b:
+            if a == b:
+                expected = lanes
+            elif a > b:
                 expected = tuple((ops.make_key("G_UNMERGE_VALUES",None,j),b,x)
                                  for x in lanes for j in range(a//b))
             else:
                 n = b//a
                 expected = tuple(("G_MERGE_VALUES",b,*lanes[j:j+n])
                                  for j in range(0,len(lanes),n))
+            if name != "G_BITCAST":
+                count = max(1,ops.lanes(t))
+                start = ops.parse(name)[2] * count
+                expected = expected[start:start+count]
             require(result == expected, "unexpected little-endian regroup")
             return result
         if expr[0] not in ELEMENT:
@@ -102,12 +108,17 @@ def lower(widths, source, target, *, defined=None):
                     and 0 <= args[0] < 1 << t, "vector scalar literal")
             return t
         name, sep, attr = key.partition(":")
-        if name == "G_SHUFFLE_VECTOR":
+        if name.partition("#")[0] == "G_UNMERGE_VALUES":
+            _, marker, slot = name.partition("#")
+            require(not sep and (not marker or slot.isdecimal()), "invalid unmerge slot")
+        elif name == "G_SHUFFLE_VECTOR":
             require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
         else:
             require(key == "G_BITCAST:r" or (name in INDEXED and attr.isdecimal()) or
                     (name in BASIC | ELEMENT and not sep), "unsupported vector operator")
         types = [check(a) for a in args]
+        if name.partition("#")[0] == "G_UNMERGE_VALUES":
+            require(len(types) == 1 and ops.lanes(types[0]), "expected vector input")
         require(ops.typecheck(key,t,types), "vector signature")
         if name in ELEMENT and not sep:
             n, limit = ops.lanes(types[0]), 1 << types[-1]
@@ -140,6 +151,7 @@ def lower(widths, source, target, *, defined=None):
             src, = args
             slot = ops.parse(key)[2]
             count = lanes.scalar_width(src) // w
+            require(2 <= count <= 64, "scalar result budget")
             node = ["G_UNMERGE_VALUES",[w]*count,[scalar(src)]]
             if node not in graph.nodes:
                 graph.nodes.append(node)
