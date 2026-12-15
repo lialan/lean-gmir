@@ -55,6 +55,23 @@ class FoldSamples(unittest.TestCase):
         jobs = list(fold_jobs("G_SITOFP",rows))
         self.assertEqual([d["nodes"][0][1] for d in jobs], [[16],[32],[64]])
 
+    def test_all_conversion_results(self):
+        from candidates import prove_chunk
+        from worker import call
+
+        rows = [dict(w=8,ops=["16:"+x],out=y) for x,y in
+                [("7c00","7f"),("fc00","80"),("7e01","00")]]
+        jobs = list(fold_jobs("G_FPTOSI_SAT",rows))
+        self.assertEqual(len(jobs),3)
+        jobs.extend(fold_jobs("G_FPTRUNC",[dict(w=16,ops=["32:3f801000"],out="3c00")]))
+        self.assertEqual(len(prove_chunk(jobs)),4)
+        wrong, = fold_jobs("G_FPTOUI_SAT",rows[:1])
+        result, = call("evalBatch",[dict(dag=wrong,samples=[[]])])
+        self.assertFalse(result["rows"][0]["refines"])
+        for bad in (rows + rows[:1], [dict(rows[0],out=None)]):
+            with self.assertRaises(ValueError):
+                list(fold_jobs("G_FPTOSI_SAT",bad))
+
     def test_exact_result(self):
         shift = dict(w=8, ops=["8:0x01","8:0x08"], out=None)
         carry = dict(w=1, res=1, ops=["8:0xff","8:0x1"], out="0x1")

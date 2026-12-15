@@ -103,19 +103,21 @@ def compare(name, rows):
 
 MULTI = OVERFLOW | {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVISION = {"G_"+s+op for s in "SU" for op in ("DIV","REM","DIVREM")}
-CLOSED = OPS | MULTI | DIVISION | {"G_" + op for op in """
+CONVERSIONS = {"G_FPEXT","G_FPTRUNC","G_FPTOSI_SAT","G_FPTOUI_SAT"}
+CLOSED = OPS | MULTI | DIVISION | CONVERSIONS | {"G_" + op for op in """
     BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR TRUNC_SSAT_S TRUNC_SSAT_U
     TRUNC_USAT_U UBFX SBFX FPTOSI FPTOUI
 """.split()}
 
 
 def fold_jobs(name, rows):
-    """Choose one defined LLVM example per DAG signature and immediate."""
+    """Keep every resize and saturating FP conversion, sample other signatures."""
     if name not in CLOSED or name in DIVISION:
         return
     groups = defaultdict(dict)
     for row in rows:
         if row["out"] is None:
+            require(name not in CONVERSIONS, "missing conversion result")
             continue
         xs = tuple(row["ops"])
         if name in ("G_FPTOSI", "G_FPTOUI") and (row["w"] != 32 or not xs[0].startswith("32:")):
@@ -133,7 +135,7 @@ def fold_jobs(name, rows):
         outs = [slots[i] for i in range(len(slots))]
         widths = [x[1] for x in outs]
         op = name if imm is None else f"{name}:{imm}"
-        signature = op, tuple(x[1] for x in args), tuple(widths)
+        signature = op, xs if name in CONVERSIONS else tuple(x[1] for x in args), tuple(widths)
         # Prefer nonzero examples with distinct operands over all-zero identities.
         score = sum(int(x[2],16) != 0 for x in args + outs), len(set(xs))
         if signature in chosen and chosen[signature][0] >= score:
@@ -178,7 +180,9 @@ def division_jobs(samples):
 
 def check_closed(jobs):
     names = {op.partition(":")[0] for d in jobs for op,_,_ in d["nodes"]}
-    require(names == CLOSED and len(jobs) == 611, "closed fold inventory")
+    casts = [d for d in jobs if d["nodes"][0][0] in CONVERSIONS]
+    require(len(casts) == len({canonical(d) for d in casts}) == 2004, "conversion inventory")
+    require(names == CLOSED and len(jobs) == 2615, "closed fold inventory")
     for i in range(0,len(jobs),CHUNK):
         batch = jobs[i:i+CHUNK]
         replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])

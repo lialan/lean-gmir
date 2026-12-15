@@ -398,7 +398,10 @@ results. Of these, 58,320 include the compiler's exception masks. The
 comparison and scaling samples expose only result bits. These counts
 overlap and apply only to the sampled operands and environments.
 
-The kernel also checks 611 closed scalar rewrites. Of these, 271 use
+The kernel also checks 2,615 closed scalar rewrites across 81 operators.
+These include every sampled `G_FPEXT` (139), `G_FPTRUNC` (195),
+`G_FPTOSI_SAT` (835) and `G_FPTOUI_SAT` (835) result. Each proof compares
+the exact bit patterns in both directions. Another 271 use
 one example per selected operation signature and immediate. Another
 340 use paired quotient and remainder observations for identical
 8-bit or 32-bit operands with safe divisors. Each checks the separate
