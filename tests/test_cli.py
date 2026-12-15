@@ -106,6 +106,23 @@ class Commands(unittest.TestCase):
                 proof["specialization"][0] = -1
                 self.reject(body)
 
+    def test_required_mask(self):
+        case = json.loads((EX/"xor.mir").read_bytes())
+        for mask, expected in [("fb","REFUTED"), ("ff","PROVED")]:
+            with self.subTest(mask=mask):
+                case["guard"] = ["and",["defined","%x"],["required","%y",mask]]
+                self.path.write_text(json.dumps(case))
+                result = self.cli("prove", self.path)
+                self.assertEqual(result["status"], expected)
+                body = result["certificate"]["body"]
+                self.package(body)
+                self.assertEqual(self.cli("replay", self.path)["status"], expected)
+                if expected == "REFUTED":
+                    self.assertEqual(body["proof"]["witness"]["%y"], ["04","fb","00"])
+                else:
+                    body["proof"]["premise"] = -1
+                    self.reject(body)
+
     def test_truncate_sum(self):
         self.path.write_text(json.dumps(dict(
             inputs=[["%a",23],["%b",23]], guard=["true"],

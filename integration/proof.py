@@ -37,7 +37,11 @@ def local_step(nodes, src, dst):
     return None
 
 
-def trials(widths):
+def atoms(guard):
+    return guard[1:] if guard[0] == "and" else [guard]
+
+
+def trials(widths, guard):
     # These rows only propose witnesses. The kernel checks the exact assignment.
     def binding(w, n):
         mask = (1 << w)-1
@@ -52,6 +56,23 @@ def trials(widths):
     for i,w in enumerate(widths):
         for n in (1, -1, 1 << (w-1), None):
             yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
+
+    # Ask Lean for a value allowed by the mask that need not be zero.
+    # This only proposes a row. Evaluation still checks the entire guard.
+    for atom in atoms(guard):
+        if atom[0] != "required":
+            continue
+        _, w, i, mask = atom
+        zero = binding(w,0)
+        query = dict(width=w, lhs=[mask,zero[0]], rhs=zero[1:])
+        result, = call("implies", [query])
+        if result == {"status":"proved"}:
+            continue
+        if result.get("status") != "refuted" or "value" not in result:
+            raise RuntimeError("inconclusive mask query")
+        row = [binding(v,0) for v in widths]
+        row[i] = [result["value"], *query["lhs"]]
+        yield row
 
 
 def families(dag):
@@ -98,6 +119,25 @@ def specialize(dag):
     return dict(specialization=match) if match is not None else None
 
 
+def consequences(guard):
+    # Pair each candidate precondition with a term deriving it from hg.
+    yield guard, "hg"
+    for i, atom in enumerate(atoms(guard), 1):
+        h = "hg"
+        if guard[0] == "and":
+            h = f"(Bool.and_eq_true_iff.mp hg).{i}"
+            yield atom, h
+        if atom[0] == "required":
+            _, w, j, mask = atom
+            if int(mask,16) == (1 << w)-1:
+                yield ["zero",w,j], f"""by
+      have h : ((e.facts {w} {j}).zero &&& BitVec.allOnes {w} == BitVec.allOnes {w}) = true := {h}
+      rw [BitVec.and_allOnes] at h
+      exact h"""
+    if guard != ["true"]:
+        yield ["true"], "rfl"
+
+
 def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
@@ -105,12 +145,15 @@ def search(names, dag):
     steps = [local_step(dag["nodes"], s, t) for s,t in dag["outputs"]]
     if all(steps):
         return dict(steps=steps)
-    rows = list(trials(dag["inputs"]))
+    rows = list(trials(dag["inputs"], dag["guard"]))
     for row, result in zip(rows, evaluate(dag, rows), strict=True):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
             return dict(witness=dict(zip(names,row,strict=True)), observed=result, output=i)
-    return specialize(dag)
+    for i, (guard, _) in enumerate(consequences(dag["guard"])):
+        if proof := specialize(dict(dag, guard=guard)):
+            return dict(proof, premise=i)
+    return None
 
 
 def statement(dag):
@@ -148,15 +191,19 @@ def proof_source(names, dag, proof):
 theorem verified : rewrite.Valid :=
   (checkedRules[{index}]'(by decide)).proof
 """
-    elif proof.keys() == {"specialization"}:
+    elif proof.keys() == {"specialization", "premise"}:
         hit = proof["specialization"]
         demand(type(hit) is list and len(hit) == 2 and all(type(i) is int for i in hit))
         i, j = hit
         terms = families(dag)
         demand(0 <= i < len(terms) and 0 <= j < 256)
+        k = proof["premise"]
+        options = list(consequences(dag["guard"]))
+        demand(type(k) is int and 0 <= k < len(options))
         source += f"""
-theorem verified : rewrite.Valid :=
-  (({terms[i]})[{j}]'(by decide)).proof
+theorem verified : rewrite.Valid := by
+  intro e he hg
+  exact (({terms[i]})[{j}]'(by decide)).proof e he ({options[k][1]})
 """
     elif proof.keys() == {"steps"}:
         steps = proof["steps"]

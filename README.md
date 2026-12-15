@@ -105,10 +105,15 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-then searches a finite set of assignments for a violation. If these checks
+then searches a finite set of assignments for a violation. For a `required`
+guard it also asks Lean for a nonzero value allowed by the mask. For example,
+replacing the XOR guard with `["required","%y","fb"]` lets y be `04`.
+Every proposed witness must satisfy the entire guard. If these checks
 are inconclusive, it tries specializing existing Lean theorems to the
 input and result widths. For example, changing every width in the XOR
-example to 24 still gives a proof. Replay checks the recorded theorem
+example to 24 still gives a proof. A theorem can also use one conjunct
+or an all-bits `required` mask when Lean proves that the input guard
+implies its precondition. Replay checks the recorded theorem
 instance directly. The fixed consumer schedules are unchanged.
 
 The command returns
