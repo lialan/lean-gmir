@@ -475,7 +475,7 @@ operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
 separate observations only. Its sampler has no direct `DIVREM` results.
 
-The offline e-graph check covers 459 of 578 entries.
+The offline e-graph check covers 471 of 578 entries.
 [EGraphLaws.lean](integration/EGraphLaws.lean) proves 29 rules for
 arbitrary widths. Truncating an ANYEXT to the original width or less
 discards every possible fill. Removing FREEZE requires a defined stable
@@ -514,6 +514,16 @@ or clamp it to four bits according to the signedness of each operation.
 The checker compares the exported typed statements with the expected
 DAGs. These results cover only the specified width combinations.
 
+[EGraphRoundTrip.lean](integration/EGraphRoundTrip.lean) checks the
+12 non-saturating conversions from every signed or unsigned byte through
+binary16 to a signed or unsigned 4-, 8- or 16-bit result. The forward
+rewrite is valid for all 12. Zero is a defined witness for each.
+Only five are reversible. For the other seven, input `0x80` makes the
+conversion back to an integer poison, while the direct integer result
+is defined. The index records these reverse counterexamples separately.
+This proof uses the non-strict fold model. It does not enable an
+unconditional e-class merge or change the scalar worker's supported types.
+
 The other 418 entries have 11,004 fixed-width directional proofs.
 The four `DIVREM` projections account for 252 of these. Each projection
 preserves the other slot as a live-out. The proofs quantify
@@ -540,8 +550,8 @@ Two further entries have unsatisfiable hooks. The compiler folds
 `icmp-eq-range` and `icmp-ne-range` only when the exact comparison region
 is empty or full. For every positive width, the constant itself and its
 bitwise complement give opposite answers. The results index lists these
-two proofs of unreachability separately from the 459 rewrites, one
-refuted rule and 116 unsupported entries.
+two proofs of unreachability separately from the 471 rewrites, one
+refuted rule and 104 unsupported entries.
 
 For `fptrunc-of-fpext-same`, the checker binds the exact rule text to
 six refutations under bitwise observation. It checks both directions of
@@ -575,7 +585,7 @@ The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
 four corresponding names unobserved. These fixtures do not establish
-universal folding laws or add to the 459 offline entries.
+universal folding laws or add to the 471 offline entries.
 
 Before timing, the runner replays the 18 instances and binds their digest
 to the measurements. For each compilation, a separate untimed run dumps the complete

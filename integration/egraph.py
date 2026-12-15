@@ -80,6 +80,38 @@ def cast_evidence():
     return dict(source=initial, lemma=lemma, axioms=axioms, statements=expected)
 
 
+def integer_trips():
+    for inner in ("SITOFP", "UITOFP"):
+        for outer in ("FPTOSI", "FPTOUI"):
+            ext = "SEXT" if (inner,outer) == ("SITOFP","FPTOSI") else "ZEXT"
+            for width, suffix, op in [(4,"narrow","TRUNC"), (8,"same",None), (16,"wide",ext)]:
+                name = f"{outer.lower()}-of-{inner.lower()}-{suffix}"
+                rhs = f"(G_{op} ?a)" if op else "?a"
+                line = f"{name}: (G_{outer} (G_{inner} ?a)) => {rhs}"
+                yield name, line, (inner == "SITOFP", outer == "FPTOSI", width)
+
+
+def trip_evidence():
+    source = ROOT / "integration/EGraphRoundTrip.lean"
+    initial = digest(source.read_text())
+    output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
+    proofs, cases = json.loads(output)
+    require([p[0] for p in proofs] == ["GMIR.EGraph." + n for n in ("forward","exact","witnesses")],
+            "changed integer conversion proofs")
+    rules = {}
+    for (name, _, (s,t,w)), case in zip(integer_trips(), cases, strict=True):
+        # A signed source needs a signed destination. An unsigned source
+        # needs a ninth bit when the result is signed.
+        exact = (not s or t) and w >= 8 + int(t and not s)
+        require(canonical(case) == canonical([s,[t,[w,exact]]]), "changed integer conversion theorem")
+        row = dict(widths=[8,16,w], forward="proved", reverse="proved" if exact else "refuted")
+        if not exact:
+            row["counterexample"] = "80"
+        rules[name] = row
+    require(initial == digest(source.read_text()), "changed conversion source")
+    return dict(source=initial, proofs=proofs, rules=rules)
+
+
 def laws():
     source = ROOT / "integration/EGraphLaws.lean"
     initial = digest(source.read_text())
@@ -678,7 +710,7 @@ def match(lines):
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     require(by_name.pop(ROUNDTRIP, None) == f"{ROUNDTRIP}: (G_FPTRUNC (G_FPEXT ?a)) => ?a",
             "changed rule " + ROUNDTRIP)
-    for name, line, _ in byte_casts():
+    for name, line, _ in (*byte_casts(), *integer_trips()):
         require(by_name.pop(name, None) == line, "changed rule " + name)
     for line in LAWS:
         name = line.partition(": ")[0]
@@ -873,6 +905,7 @@ def validate(graph, recheck=False):
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
     require(canonical(graph["laws"]) == canonical(laws()), "changed universal evidence")
     require(canonical(graph["byteCasts"]) == canonical(cast_evidence()), "changed byte casts")
+    require(canonical(graph["integerTrips"]) == canonical(trip_evidence()), "changed integer round trips")
     require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
     check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
@@ -900,14 +933,16 @@ def report():
     require(initial == proof_identity(), "checker changed during e-graph replay")
     evidence = laws()
     casts = cast_evidence()
+    trips = trip_evidence()
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
                                     unsupported=unsupported, checks=rows, laws=evidence, byteCasts=casts,
-                                    refuted={ROUNDTRIP: refutation})))
-    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"])
+                                    integerTrips=trips, refuted={ROUNDTRIP: refutation})))
+    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"]) + len(trips["rules"])
     unreachable = len(evidence["unreachable"])
     print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
-          len(casts["statements"]), "byte casts,", unreachable, "unreachable, 1 refuted")
+          len(casts["statements"]), "byte casts,", len(trips["rules"]), "integer round trips,",
+          unreachable, "unreachable, 1 refuted")
 
 
 if __name__ == "__main__":

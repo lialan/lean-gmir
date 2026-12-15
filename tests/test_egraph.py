@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import byte_casts, cast_evidence
+from egraph import byte_casts, cast_evidence, integer_trips, trip_evidence
 from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
@@ -111,11 +111,31 @@ class EGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "byte conversion theorem"):
                 cast_evidence()
 
+    def test_integer_trips(self):
+        from worker import canonical
+        data = trip_evidence()
+        rules = data["rules"]
+        self.assertEqual(len(rules), 12)
+        self.assertEqual({name for name,row in rules.items() if row["reverse"] == "proved"},
+                         {"fptosi-of-sitofp-same", "fptosi-of-sitofp-wide", "fptosi-of-uitofp-wide",
+                          "fptoui-of-uitofp-same", "fptoui-of-uitofp-wide"})
+        for row in rules.values():
+            if row["reverse"] == "refuted":
+                self.assertEqual(row["counterexample"], "80")
+        cases = [[s,[t,[w,True]]] for s in (True,False) for t in (True,False) for w in (4,8,16)]
+        with patch("egraph.subprocess.check_output", return_value=canonical([data["proofs"],cases])):
+            with self.assertRaisesRegex(ValueError, "integer conversion theorem"):
+                trip_evidence()
+
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
         lines.extend(line for _,line,_ in byte_casts())
         lines.append("fptrunc-of-fpext-same: (G_FPTRUNC (G_FPEXT ?a)) => ?a")
+        lines.extend(line for _,line,_ in integer_trips())
+        with self.assertRaisesRegex(ValueError, "changed rule fptoui-of-sitofp-wide"):
+            match([line.replace("G_ZEXT", "G_SEXT") if line.startswith("fptoui-of-sitofp-wide:")
+                   else line for line in lines])
         with self.assertRaisesRegex(ValueError, "changed rule fptouisat-of-sitofp-narrow"):
             match([line.replace("G_TRUNC_SSAT_U", "G_TRUNC_SSAT_S")
                    if line.startswith("fptouisat-of-sitofp-narrow:") else line for line in lines])
@@ -570,9 +590,12 @@ class EGraph(unittest.TestCase):
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)), \
                 patch("egraph.laws", return_value=laws()), \
+                patch("egraph.trip_evidence", return_value=trip_evidence()), \
                 patch("egraph.cast_evidence", return_value=cast_evidence()):
             graph = dict(dump="dump", unsupported=[], checks=checks, laws=laws(), byteCasts=cast_evidence(),
-                         refuted={ROUNDTRIP: issue(roundtrip_jobs())})
+                         integerTrips=trip_evidence(), refuted={ROUNDTRIP: issue(roundtrip_jobs())})
+            with self.assertRaisesRegex(ValueError, "integer round trips"):
+                validate(dict(graph, integerTrips={}))
             with self.assertRaisesRegex(ValueError, "byte casts"):
                 validate(dict(graph, byteCasts={}))
             with self.assertRaisesRegex(ValueError, "refuted rules"):
