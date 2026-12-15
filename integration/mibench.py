@@ -1,6 +1,8 @@
 """Paired AArch64 regression measurements on the historical corpus."""
 import argparse
 from collections import Counter
+from hashlib import sha256
+import subprocess
 from math import isfinite
 from pathlib import Path
 import random
@@ -12,6 +14,48 @@ from coverage_report import OUT
 from ordinary_check import check
 from worker import ROOT, canonical, load, require
 from girs import measure, targets
+
+
+SHIFT_FILE = "discovery/automotive-bitcount/bstr_i.ll"
+SHIFT_RULE = "synth_shl_a7bba6d0_1u"
+PRE_STATE = "3b7fb7ff6691604670e02dcfe2b210e346e0c57b86cfb527b375799faf10da8c"
+
+
+def check_shift(before, after, fingerprint):
+    require(sha256(before.encode()).hexdigest() == fingerprint, "changed shift pre-state")
+    source = ("  %12:_(i64) = nneg G_ZEXT %10:_(i32)\n"
+              "  %16:_(i64) = nuw G_SHL %15:_, %12:_(i64)\n")
+    target = "  %16:_(i64) = G_SHL %15:_, %10:_(i32)\n"
+    require(before.count(source) == 1 and before.replace(source, target) == after,
+            "unexpected AArch64 pass effect")
+
+
+def shift_instance(root, target, samples):
+    hits = [(s["file"],s["runs"]["historical"]["passed"]) for s in samples
+            if s["runs"]["historical"].get("passed")]
+    require(hits == [(SHIFT_FILE, {SHIFT_RULE:1})] * (len(samples)//33), "unexpected guard passes")
+    proof = ROOT/"integration/AArch64.lean"
+    subprocess.run(["lake","env","lean",proof], cwd=ROOT, check=True, timeout=90)
+    cmd = [BASELINE, *target.ll_flags, "-verify-machineinstrs", *measure.synth_flags(target),
+           root/SHIFT_FILE, "-o", "-"]
+    flags = ["-print-before=gisynth-aarch64-combiner", "-print-after=gisynth-aarch64-combiner"]
+    clean = subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+    traced = subprocess.run([cmd[0], *flags, *cmd[1:]], capture_output=True, check=True, timeout=30)
+    log = f"gisel-synth: matched: {SHIFT_RULE}\ngisel-synth: guard passed: {SHIFT_RULE}\n"
+    require(clean.stderr.decode() == log and clean.stdout == traced.stdout, "changed shift compilation")
+    tag = " GISynthAArch64Combiner (gisynth-aarch64-combiner) ***:\n"
+    first = "# *** IR Dump Before" + tag
+    last = "\n" + log + "# *** IR Dump After" + tag
+    trace = traced.stderr.decode()
+    require(trace.startswith(first) and trace.endswith("\n\n"), "incomplete shift trace")
+    before, after = trace[len(first):-1].split(last)
+    check_shift(before, after, PRE_STATE)
+    return dict(file=SHIFT_FILE, rule=SHIFT_RULE, before=PRE_STATE, proof=digest(proof),
+                trace=sha256(traced.stderr).hexdigest(), assembly=sha256(clean.stdout).hexdigest())
+
+
+def compile_metrics(result):
+    return {k:v for k,v in result.items() if k not in ("seconds","user","metric_user")}
 
 
 def inputs(root, manifest):
@@ -61,8 +105,7 @@ def summarize(samples, files, repetitions, allowed, seed):
                 and set(sample["runs"]) == set(expected[2]), "changed compiler schedule")
         pair = sample["runs"]
         deltas[name] = compare(pair, allowed)
-        state = [{k:r.get(k) for k in ("insns","code_bytes","fallback","matched","passed")}
-                 for r in (pair["off"], pair["historical"])]
+        state = [compile_metrics(pair[arm]) for arm in ("off","historical")]
         require(observations.setdefault(name, state) == state, "unstable output " + name)
         if sample["pair"] == 0:
             firings.update(pair["historical"].get("passed", {}))
@@ -98,12 +141,21 @@ def run(root, recheck=False):
                 pair[arm] = dict(result, seconds=time.monotonic()-start)
             samples.append(dict(file=name, pair=i, order=order, runs=pair))
     deltas, firings = summarize(samples, files, repetitions, allowed, seed)
+    if recheck:
+        # All repetitions already agree. Recompile both arms once per file.
+        for sample in samples[:len(files)]:
+            for arm, saved in sample["runs"].items():
+                fresh = measure.compile_ll(str(BASELINE), target, str(root/sample["file"]),
+                                           synth=arm == "historical")
+                require(canonical(compile_metrics(fresh)) == canonical(compile_metrics(saved)),
+                        "changed compilation " + sample["file"])
+    shift = shift_instance(root, target, samples)
     require(compiler == digest(BASELINE) and files == inputs(root, manifest), "changed workload")
     report = dict(scope="historical AArch64 replay only", seed=seed, pin=PIN, binary=compiler,
                   inventory=digest(OUT/"inventory.json"), manifest=manifest,
                   flags=target.ll_flags + ["-verify-machineinstrs"],
                   enabled=measure.synth_flags(target), selection=profile["baseline"],
-                  samples=samples, deltas=deltas, firings=dict(firings))
+                  samples=samples, deltas=deltas, guardPasses=dict(firings), shift=shift)
     if recheck:
         require(path.read_bytes() == canonical(report), "changed MiBench report")
     else:

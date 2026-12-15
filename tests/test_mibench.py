@@ -42,3 +42,20 @@ class MiBench(unittest.TestCase):
                      [first,dict(second,runs=dict(second["runs"],extra=self.off))]]:
             with self.assertRaises(ValueError):
                 summarize(rows, *args)
+
+    def test_shift_effect(self):
+        from hashlib import sha256
+        from mibench import check_shift
+        before = ("  %12:_(i64) = nneg G_ZEXT %10:_(i32)\n"
+                  "  %16:_(i64) = nuw G_SHL %15:_, %12:_(i64)\n"
+                  "  %18:_(i64) = G_AND %16:_, %17:_\n")
+        after = ("  %16:_(i64) = G_SHL %15:_, %10:_(i32)\n"
+                 "  %18:_(i64) = G_AND %16:_, %17:_\n")
+        fingerprint = sha256(before.encode()).hexdigest()
+        check_shift(before, after, fingerprint)
+        for body in [before, after.replace("%10:", "%11:"), after.replace("%16:_", "%15:_"),
+                     after.replace("G_SHL", "nuw G_SHL"), after + "  RET\n"]:
+            with self.assertRaises(ValueError):
+                check_shift(before, body, fingerprint)
+        with self.assertRaises(ValueError):
+            check_shift(before + "  RET\n", after + "  RET\n", fingerprint)
