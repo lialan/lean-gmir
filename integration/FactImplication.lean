@@ -114,6 +114,7 @@ theorem conjunct_sound (goal p : Formula) (f : Facts) :
 def covers (p : Formula) : Formula → Bool
   | yes => true
   | both q r => covers p q && covers p r
+  | either q r => containsConjunct (either q r) p || covers p q || covers p r
   | q => containsConjunct q p
 
 theorem covers_sound (p q : Formula) (f : Facts) :
@@ -121,10 +122,19 @@ theorem covers_sound (p q : Formula) (f : Facts) :
   induction q with
   | yes => simp [holds]
   | both q r iq ir => simp [covers, holds]; grind
+  | either q r iq ir =>
+    intro h hp
+    simp only [covers, Bool.or_eq_true] at h
+    rcases h with (h | h) | h
+    · exact conjunct_sound _ p f h hp
+    · simp [holds, iq h hp]
+    · simp [holds, ir h hp]
   | _ => exact conjunct_sound _ p f
 
 def counterexample (p q : Formula) : Option Facts :=
-  if p = q then none else if covers p q then none else seek q p [] fun g => if q.holds g then none else some g
+  if p = q then none else
+  if covers p q then none else
+  seek q p [] fun g => if q.holds g then none else some g
 
 theorem implication (p q : Formula) :
     counterexample p q = none ↔ ∀ g : Facts, consistent g → p.holds g → q.holds g := by

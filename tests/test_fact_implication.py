@@ -56,7 +56,12 @@ class Facts(unittest.TestCase):
         right = ("all2", ("Z", 0), ("O", 3))
         cross = ("all2", ("O", 1), ("O", 3))
         jobs = [([64]*4, 64, [left,right], [q]) for q in [[left], [cross,left]]]
-        self.assertEqual([r["status"] for r in check(jobs)], ["proved", "refuted"])
+        # Either side of the union suffices, even when a second wide
+        # condition has exponentially many minimal satisfying assignments.
+        for i in (1,3):
+            jobs.append(([64]*4, 64, [("all",("O",i)),left], [[cross,left]]))
+        self.assertEqual([r["status"] for r in check(jobs)],
+                         ["proved", "refuted", "proved", "proved"])
 
     def test_fp_analysis(self):
         # Concrete integral values are finite. Reporting integrality need not
