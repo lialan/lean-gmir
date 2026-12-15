@@ -179,25 +179,37 @@ class Measurements(unittest.TestCase):
     @patch("results.render", return_value=["matcher"])
     def test_parallel_runs(self, render):
         from worker import digest
-        records = {"a":dict(evidence=dict(body=dict(certificates=[1])))}
+        records = {key:dict(evidence=dict(body=dict(certificates=[key]))) for key in "abc"}
         pilot = dict(selected=dict(records=[]))
-        policy = dict(minimumPairs=1, workers=16, seeds=[17])
-        samples = [dict(pair=0, workers=n, proofs=digest([[1]]),
-                        generated=digest(["matcher"]), seconds=0.01) for n in (16,1)]
-        data = dict(checker="a", corpus=digest(records), pilot=digest(pilot), samples=samples)
+        policy = dict(minimumPairs=2, workers=16, seeds=[17,29], confidence=0.95)
+        samples = []
+        for seed in policy["seeds"]:
+            rng = random.Random(seed)
+            for i in range(2):
+                windows = rng.sample(list(records), 3)
+                for n in rng.sample([1,16], 2):
+                    samples.append(dict(seed=seed, pair=i, workers=n, windows=windows,
+                                        proofs=digest([[key] for key in windows]),
+                                        generated=digest(["matcher"]), seconds=1.0 if n == 1 else 0.5))
+        data = dict(scope="frozen XOR and joint windows only", checker="a",
+                    corpus=digest(records), pilot=digest(pilot), samples=samples)
         args = records, pilot, policy, "a"
-        self.assertEqual(parallel_runs(data,*args),2)
-        render.assert_called_once_with([[1]], [])
-        for key in ("checker","corpus","pilot"):
+        summary = parallel_runs(data,*args)
+        self.assertEqual(summary["runs"],8)
+        for seed in ("17","29"):
+            self.assertEqual(summary["seconds"][seed],dict(mean=-0.5,interval=[-0.5,-0.5]))
+        render.assert_called_once_with([["a"],["b"],["c"]], [])
+        for key in ("checker","corpus","pilot","scope"):
             with self.assertRaisesRegex(ValueError,"stale"):
                 parallel_runs({**data,key:"changed"},*args)
-        for other in [samples[:1], samples * 2, samples[::-1]]:
+        for other in [samples[:4], samples[:4]*2, samples[::-1]]:
             with self.assertRaisesRegex(ValueError,"parallel run"):
                 parallel_runs(dict(data,samples=other),*args)
         for k,v in (("pair",1),("pair",False),("workers",True),("workers",2),("seconds",float("inf")),
+                    ("windows",samples[0]["windows"][::-1]),("seed",17.0),("seed",29),
                     ("proofs","other"),("generated","other")):
-            with self.assertRaises(ValueError):
-                parallel_runs(dict(data,samples=[samples[0],{**samples[1],k:v}]),*args)
+            with self.subTest(k=k,v=v), self.assertRaises(ValueError):
+                parallel_runs(dict(data,samples=[{**samples[0],k:v}, *samples[1:]]),*args)
 
     def test_probe_evidence(self):
         folds = dict(dump="original",counts={"G_ADD":1})

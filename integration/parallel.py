@@ -33,6 +33,17 @@ def render(groups, selection):
     return [*ordinary(rows[:-1]), *joint(rows[-1])]
 
 
+def schedule(records, policy):
+    # Hold the window order fixed within a pair and vary it between pairs.
+    keys = sorted(records)
+    for seed in policy["seeds"]:
+        rng = random.Random(seed)
+        for pair in range(policy["minimumPairs"]):
+            windows = rng.sample(keys, len(keys))
+            for workers in rng.sample([1, policy["workers"]], 2):
+                yield dict(seed=seed, pair=pair, workers=workers, windows=windows)
+
+
 def main():
     path = OUT / "parallel.json"
     path.unlink(missing_ok=True)
@@ -46,18 +57,17 @@ def main():
     checker = identity()
     registry = checked_registry()
     policy = load(ROOT / "integration/policy.json")["comparison"]
-    rng = random.Random(policy["seeds"][0])
     samples = []
-    for pair in range(policy["minimumPairs"]):
-        for workers in rng.sample([1, policy["workers"]], 2):
-            start = perf_counter()
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                groups = list(pool.map(lambda r: recover(r, registry), records.values()))
-            generated = render(groups, selection)
-            elapsed = perf_counter() - start
-            require(generated == reference, "changed matcher bytes")
-            samples.append(dict(pair=pair, workers=workers, seconds=elapsed,
-                                proofs=digest(groups), generated=digest(generated)))
+    for trial in schedule(records, policy):
+        batch = [records[key] for key in trial["windows"]]
+        start = perf_counter()
+        with ThreadPoolExecutor(max_workers=trial["workers"]) as pool:
+            groups = list(pool.map(lambda r: recover(r, registry), batch))
+        generated = render(groups, selection)
+        elapsed = perf_counter() - start
+        require(generated == reference, "changed matcher bytes")
+        samples.append(dict(**trial, seconds=elapsed,
+                            proofs=digest(groups), generated=digest(generated)))
     require(checker == identity() and records == load(PATH) and pilot == load(MANIFEST),
             "pilot changed during search")
     path.write_bytes(canonical(dict(scope="frozen XOR and joint windows only", samples=samples,

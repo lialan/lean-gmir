@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 from math import isfinite
 import random
+from statistics import mean
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
@@ -19,7 +20,8 @@ from fold_regions import collect as collect_regions, fold_coverage
 from instances import check_instances, proof_hashes
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
-from parallel import render
+from paired import interval
+from parallel import render, schedule as parallel_schedule
 from intrinsics import collect as collect_intrinsics
 from opcheck import collect as collect_folds, validate as validate_folds
 from roundtrips import collect as roundtrips
@@ -101,22 +103,28 @@ def measurements(samples, pairs, seed, recheck=False):
 
 
 def parallel_runs(data, discovery, pilot, policy, checker):
-    require(data["checker"] == checker and data["corpus"] == digest(discovery)
-            and data["pilot"] == digest(pilot), "stale parallel search")
-    groups = [r["evidence"]["body"]["certificates"] for r in discovery.values()]
-    proofs = digest(groups)
-    generated = digest(render(groups, pilot["selected"]["records"]))
-    rng = random.Random(policy["seeds"][0])
-    schedule = [[i,n] for i in range(policy["minimumPairs"])
-                for n in rng.sample([1, policy["workers"]], 2)]
-    observed = [[row["pair"],row["workers"]] for row in data["samples"]]
-    require(canonical(observed) == canonical(schedule), "changed parallel run schedule")
+    require(data["scope"] == "frozen XOR and joint windows only" and data["checker"] == checker
+            and data["corpus"] == digest(discovery) and data["pilot"] == digest(pilot),
+            "stale parallel search")
+    groups = {k:r["evidence"]["body"]["certificates"] for k,r in discovery.items()}
+    generated = digest(render(list(groups.values()), pilot["selected"]["records"]))
+    expected = list(parallel_schedule(discovery, policy))
+    observed = [{k:row[k] for k in ("seed","pair","workers","windows")} for row in data["samples"]]
+    require(canonical(observed) == canonical(expected), "changed parallel run schedule")
+    times = {}
     for row in data["samples"]:
+        proofs = digest([groups[key] for key in row["windows"]])
         require(row["proofs"] == proofs and row["generated"] == generated,
                 "changed parallel result")
         seconds = row["seconds"]
         require(type(seconds) is float and isfinite(seconds) and seconds > 0, "bad search time")
-    return len(data["samples"])
+        times[row["seed"],row["pair"],row["workers"]] = seconds
+    summary = {}
+    for seed in policy["seeds"]:
+        deltas = [times[seed,i,policy["workers"]] - times[seed,i,1]
+                  for i in range(policy["minimumPairs"])]
+        summary[str(seed)] = dict(mean=mean(deltas), interval=interval(deltas,policy["confidence"],seed))
+    return dict(runs=len(expected), seconds=summary)
 
 
 def probes(folds, intrinsics):
@@ -244,7 +252,8 @@ def summary(recheck=False):
                 foldEvents=fold_coverage(regions["regions"], graph["foldHooks"]["witnesses"]),
                 foldWitnesses=graph["foldHooks"]["witnesses"],
                 excludedFoldTypes=excluded,
-                parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
+                parallelRuns=runs["runs"], parallelVsSerial=runs["seconds"],
+                instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 codegenVsOff=dict(confidence=confidence, cases=comparison),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
