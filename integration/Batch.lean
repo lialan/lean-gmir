@@ -362,6 +362,55 @@ theorem signedMulOne {w : Nat} (x : BitVec w) (h : 1 < w) :
     x.smulOverflow 1#w = false := by
   simp [BitVec.smulOverflow,BitVec.toInt_one h,BitVec.toInt_lt,BitVec.le_toInt]
 
+theorem zeroCarry {w : Nat} (a b : Value w) :
+    Carry.uadd.eval a b (.val 0#1) = Overflow.uadd.eval a b ∧
+    Carry.usub.eval a b (.val 0#1) = Overflow.usub.eval a b ∧
+    Carry.sadd.eval a b (.val 0#1) = Overflow.sadd.eval a b ∧
+    Carry.ssub.eval a b (.val 0#1) = Overflow.ssub.eval a b := by
+  cases a with
+  | poison => cases b <;> exact ⟨rfl,rfl,rfl,rfl⟩
+  | val x =>
+    cases b with
+    | poison => exact ⟨rfl,rfl,rfl,rfl⟩
+    | val y =>
+      have ha : ((↑(x + y).toNat : Int) != ↑x.toNat + ↑y.toNat) = x.uaddOverflow y := by
+        by_cases h : x.uaddOverflow y
+        · have := (x + y).isLt
+          rw [h, bne_iff_ne]
+          simp [BitVec.uaddOverflow] at h
+          omega
+        · simp [BitVec.toNat_add_of_not_uaddOverflow h, h]
+      have hs : ((↑(x - y).toNat : Int) != ↑x.toNat - ↑y.toNat) = x.usubOverflow y := by
+        by_cases h : x.usubOverflow y
+        · rw [h, bne_iff_ne]
+          simp [BitVec.usubOverflow] at h
+          omega
+        · rw [BitVec.toNat_sub_of_not_usubOverflow h, Bool.eq_false_iff.mpr h]
+          simp [BitVec.usubOverflow] at h
+          simp [Int.ofNat_sub h]
+      have hsa : ((x + y).toInt != x.toInt + y.toInt) = x.saddOverflow y := by
+        by_cases h : x.saddOverflow y
+        · have := (x + y).toInt_lt
+          have := (x + y).le_toInt
+          rw [h, bne_iff_ne]
+          simp [BitVec.saddOverflow] at h
+          omega
+        · simp [BitVec.toInt_add_of_not_saddOverflow h, h]
+      have hss : ((x - y).toInt != x.toInt - y.toInt) = x.ssubOverflow y := by
+        by_cases h : x.ssubOverflow y
+        · have := (x - y).toInt_lt
+          have := (x - y).le_toInt
+          rw [h, bne_iff_ne]
+          simp [BitVec.ssubOverflow] at h
+          omega
+        · simp [BitVec.toInt_sub_of_not_ssubOverflow h, h]
+      have diff (i j : Int) : BitVec.ofInt w (i - j) = BitVec.ofInt w i - BitVec.ofInt w j := by
+        rw [Int.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg, BitVec.sub_eq_add_neg]
+      simp only [Carry.eval, Overflow.eval, uaddo, add, strict, show ((0#1).toNat : Int) = 0 by rfl,
+        Int.add_zero, BitVec.ofInt_add, diff, BitVec.ofInt_toInt,
+        BitVec.ofInt_natCast, BitVec.ofNat_toNat, BitVec.setWidth_eq, ha, hs, hsa, hss]
+      simp
+
 private def overflowExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .overflow .. | _, .wrapped .. => true
   | _, _ => false
@@ -435,7 +484,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
-      selectRotateLeft, selectRotateRight])
+      selectRotateLeft, selectRotateRight, zeroCarry])
     $casesStx:tactic*
     $overflowCases:tactic*
     all_goals try (solve | simp [Refines, rotate, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,

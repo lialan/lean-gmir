@@ -193,6 +193,10 @@ def patterns():
             yield op+"-overflow-one", f"({f}:1 ?a 1)", "0", "a"
         for slot in (0,1):
             yield f"{op}-comm-{slot}", f"({f}:{slot} ?a ?b)", f"({f}:{slot} ?b ?a)", None
+    for op in ("uadd","sadd","usub","ssub"):
+        for slot in (0,1):
+            f = "G_" + op.upper()
+            yield f"{op}e-no-carry-{slot}", f"({f}E:{slot} ?a ?b 0)", f"({f}O:{slot} ?a ?b)", None
     yield "usubo-overflow-to-icmp", "(G_USUBO:1 ?a ?b)", "(G_ICMP:ult ?a ?b)", None
     for op in ("shl","lshr","ashr"):
         yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", None
@@ -269,7 +273,9 @@ def statements(lhs, rhs, drops, w):
             token = next(tokens)
             if token == "(":
                 op = next(tokens)
-                if op == "G_SELECT":
+                if op.partition(":")[0] in ("G_UADDE","G_SADDE","G_USUBE","G_SSUBE"):
+                    args = [visit(w), visit(w), visit(1)]
+                elif op == "G_SELECT":
                     args = [visit(1), visit(w), visit(w)]
                 elif op in ("G_ZEXT","G_SEXT"):
                     args = [visit(1)]
@@ -294,21 +300,24 @@ def statements(lhs, rhs, drops, w):
 
     head = lhs.split()[0]
     width = 1 if head.startswith("(G_ICMP:") or lhs.startswith("(G_XOR (G_ICMP:") else w
-    a, b = parse(lhs,width), parse(rhs,1 if head.endswith(":1") else width)
+    a = parse(lhs,width)
+    b = parse(rhs,1 if head.endswith(":1") and not rhs.split()[0].endswith(":1") else width)
     guard = ["true"]
     if drops:
         index = names.index(drops)
         guard = ["defined",ws[index],index]
     if head.endswith((":0",":1")):
         # Rewriting either projection must leave the other observation intact.
-        op, slot = a[0].split(":")
+        _, slot = a[0].split(":")
         slot = int(slot)
         for reverse in (False,True):
             g = Graph()
             def visit(tree):
-                if isinstance(tree,list) or tree[0] != a[0]:
+                if isinstance(tree,list) or not tree[0].endswith((":0",":1")):
                     return g.visit(tree)
-                g.nodes.append([op,[w,1],tree[2]])
+                opcode, index = tree[0].split(":")
+                require(int(index) == slot, "mismatched result slots")
+                g.nodes.append([opcode,[w,1],tree[2]])
                 return ["n",len(g.nodes)-1,slot]
             src, dst = (visit(t) for t in ((b,a) if reverse else (a,b)))
             original = dst if reverse else src

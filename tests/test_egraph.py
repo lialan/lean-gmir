@@ -202,6 +202,37 @@ class EGraph(unittest.TestCase):
                 row, = call("evalBatch",[job])[0]["rows"]
                 self.assertEqual(row["outputs"], [["00","00"],["1","1"]][::1-2*slot])
 
+    def test_zero_carry(self):
+        from copy import deepcopy
+        from candidates import prove_chunk
+        cases = {"UADD": ("ff","01","00"), "SADD": ("7f","01","80"),
+                 "USUB": ("00","01","ff"), "SSUB": ("80","01","7f")}
+        proofs = []
+        for op, (x,y,word) in cases.items():
+            for slot in (0,1):
+                lhs = f"(G_{op}E:{slot} ?a ?b 0)"
+                rhs = f"(G_{op}O:{slot} ?a ?b)"
+                for dag in statements(lhs, rhs, None, 8):
+                    proofs.append(dag)
+                    samples = [[[a,"00","00"],[y,"00","00"]] for a in (x,"poison")]
+                    row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                    self.assertEqual(row["outputs"], [[word,word],["1","1"]][::1-2*slot])
+                    self.assertEqual(poison["outputs"], [["poison","poison"]]*2)
+                    retained = dag["outputs"][1]
+                    self.assertEqual(retained[0], retained[1])
+                    self.assertEqual(dag["nodes"][retained[0][1]][0], "G_"+op+"E")
+                with self.assertRaisesRegex(ValueError,"result slots"):
+                    list(statements(lhs, f"(G_{op}O:{1-slot} ?a ?b)", None, 8))
+        self.assertEqual(len(prove_chunk(proofs)),16)
+        # At i1 a slot swap type-checks. 1 + 1 gives word 0 and carry 1.
+        dag, _ = statements("(G_UADDE:0 ?a ?b 0)", "(G_UADDO:0 ?a ?b)", None, 1)
+        swapped = deepcopy(dag)
+        swapped["outputs"][0][1][2] = 1
+        dag["nodes"][0][2][2][2] = "1"
+        jobs = [dict(dag=d,samples=[[["1","0","0"]]*2]) for d in (swapped,dag)]
+        for cert in replay(jobs,issue(jobs)):
+            self.assertEqual(cert["status"],"refuted")
+
     def test_signed_one_domain(self):
         from egraph import widths
         self.assertEqual(widths("smulo-overflow-one"), (2,3,8,16,32,64))
