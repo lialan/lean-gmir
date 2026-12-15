@@ -52,6 +52,7 @@ def inputs(sources, report):
         again = github(endpoint)
         require(len(files) == pr["changed_files"] and head == again["head"]["sha"]
                 and base == again["base"]["sha"], "incomplete or changing PR file list")
+        report["passHints"] = pass_hints(item["filename"] for item in files)
         for item in files:
             name = item["filename"]
             if (item["status"] != "removed" and name.startswith("llvm/test/CodeGen/")
@@ -89,8 +90,14 @@ def options(line, mir=False):
         key, value = match.groups()
         if key in ("stop-before", "stop-after", "simplify-mir"):
             require(not mir, "unexpected cut on MIR input")
-            if key == "stop-after" and value == "ir-translator":
-                out.append("-stop-after=ir-translator")
+            if key != "simplify-mir":
+                value = value or next(it, "")
+                require((key, value) in {
+                    ("stop-after", "ir-translator"), ("stop-before", "legalizer"),
+                    ("stop-after", "legalizer"), ("stop-before", "reg-bank-select"),
+                    ("stop-before", "amdgpu-reg-bank-select")}, "unsupported pass boundary " + value)
+                require(not any(x.startswith("-stop-") for x in out), "multiple pass boundaries")
+                out.append(f"-{key}={value}")
             continue
         if key == "run-pass" and mir:
             value = value or next(it, "")
@@ -111,15 +118,40 @@ def options(line, mir=False):
     return out
 
 
-def cuts(args, text):
-    if "-stop-after=ir-translator" in args:
-        return ["ir-translator"]
+def pass_hints(paths):
+    stages = set()
+    for path in paths:
+        if not path.startswith("llvm/lib/"):
+            continue
+        name = Path(path).name.lower()
+        if "irtranslator" in name:
+            stages.add("ir-translator")
+        elif "prelegalizer" in name:
+            stages.add("legalizer")
+        elif "postlegalizer" in name:
+            stages.add("post")
+        elif "legalizer" in name:
+            stages.update(("legalizer", "after-legalizer"))
+        elif "combiner" in name:
+            stages.update(("legalizer", "post"))
+    return sorted(stages)
+
+
+def cuts(args, text, hints=()):
+    for flag in args:
+        if flag.startswith("-stop-before="):
+            return [flag.split("=")[1]]
+        if flag.startswith("-stop-after="):
+            return ["ir-translator" if flag.endswith("ir-translator") else "after-legalizer"]
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
     match = re.search(r'^target triple = "([^"]+)"', text, re.M)
     triple = next((a.split("=")[1] for a in reversed(args) if a.startswith("-mtriple=")),
                   match[1] if match else "")
     bank = "amdgpu-reg-bank-select" if triple.startswith(("amdgcn", "amdgpu")) else "reg-bank-select"
+    if hints:
+        return [bank if s == "post" else s for s in
+                ("ir-translator", "legalizer", "after-legalizer", "post") if s in hints]
     return ["legalizer", bank]
 
 
@@ -152,7 +184,10 @@ def sha(path):
 
 
 def compile_side(binary, args, path, cut, dest):
-    stop = [] if cut == "ir-translator" or cut.startswith("-run-pass=") else ["-stop-before=" + cut]
+    stop = []
+    if not cut.startswith("-run-pass=") and not any(x.startswith("-stop-") for x in args):
+        after = {"ir-translator": "ir-translator", "after-legalizer": "legalizer"}
+        stop = ["-stop-after=" + after[cut] if cut in after else "-stop-before=" + cut]
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]
     info = dict(argv=argv, dump=dest.name)
     try:
@@ -325,7 +360,7 @@ def review(args):
                 counts["UNSUPPORTED"] += 1
                 report["runs"].append(dict(test=i, run=line, status="UNSUPPORTED", reason=str(exc)))
                 continue
-            for cut in cuts(flags, text):
+            for cut in cuts(flags, text, report.get("passHints", ())):
                 index = len(report["runs"])
                 run = dict(test=i, run=line, cut=cut, functions={})
                 report["runs"].append(run)

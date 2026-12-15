@@ -119,6 +119,32 @@ def refine_expr(nodes, src, dst):
     return None
 
 
+def bit_equality(nodes, src, dst):
+    for a,b,reverse in ((src,dst,False), (dst,src,True)):
+        if a[0] != "n":
+            continue
+        op, widths, args = nodes[a[1]]
+        other = nodes[b[1]] if b[0] == "n" else None
+        term = None
+        if op == "G_MUL" and args[1][0] == "lit" and other and other[0] == "G_SHL":
+            x,k = other[2]
+            if (args[0] == x and k[0] == "lit" and int(k[2],16) < widths[0]
+                    and int(args[1][2],16) == 1 << int(k[2],16)):
+                term = "mulShift _ _ _ (by decide) (by decide)"
+        if op == "G_UBFX" and int(args[1][2],16) == 0:
+            x, size = args[0], int(args[2][2],16)
+            if b == x and size == widths[0]:
+                term = "fullField _"
+            elif other and other[0] == "G_AND" and other[2][1][0] == "lit":
+                mask = int(other[2][1][2],16)
+                if other[2][0] == x and mask == (1 << size)-1:
+                    term = f"lowField _ {size} _ (by decide)"
+                elif b == x and mask < 1 << size:
+                    term = f"lowFieldMasked _ {size} _ (by decide)"
+        if term:
+            return f"Eq.symm ({term})" if reverse else term
+
+
 def reverse_neutral(nodes, src, dst):
     step = local_step(nodes, dst, src)
     if step in ("neutralLeft", "neutralRight"):
@@ -148,6 +174,7 @@ def congruence_steps(dag):
         factors.append(operands)
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
     return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
+            or ("bitEquality" if bit_equality(dag["nodes"], s, t) else None)
             or reverse_neutral(dag["nodes"], s, t)
             or ("refineExpr" if refine_expr(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
@@ -501,6 +528,11 @@ theorem verified : rewrite.Valid := by
     cases e.read 1 0 <;> cases e.read 1 1 <;>
       simp [strict, compareVal, Refines] <;> decide +revert
 """
+                continue
+            if step == "bitEquality":
+                term = bit_equality(dag["nodes"], src, dst)
+                demand(term)
+                source += f"  · simp only [Expr.eval]\n    exact refineEq ({term})\n"
                 continue
             if step == "refineExpr":
                 term = refine_expr(dag["nodes"], src, dst)

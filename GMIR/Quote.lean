@@ -155,4 +155,29 @@ theorem introduceNeutralLeft (op : Op) (c : BitVec w) (x : Value w)
   cases op <;> simp at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, strict]
 
+theorem refineEq {x y : Value w} (h : x = y) : Refines x y :=
+  h ▸ sameValue x
+
+theorem mulShift {v : Nat} (x : Value w) (c : BitVec w) (k : BitVec v)
+    (hk : k.toNat < w) (hc : c = BitVec.twoPow w k.toNat) :
+    Op.mul.eval x (.val c) = shift (· <<< ·) x (.val k) := by
+  cases x <;> simp [Op.eval, strict, shift, hk, hc]
+
+theorem lowField (x : Value w) (size : Nat) (c : BitVec w)
+    (hc : c = (BitVec.allOnes size).setWidth w) :
+    bitField false 0 size x = Op.and.eval x (.val c) := by
+  cases x <;> simp [Op.eval, band, strict, bitField, hc]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [hi, Bool.and_comm]
+
+theorem lowFieldMasked (x : Value w) (size : Nat) (c : BitVec w)
+    (hc : c &&& (BitVec.allOnes size).setWidth w = c) :
+    bitField false 0 size (Op.and.eval x (.val c)) = Op.and.eval x (.val c) := by
+  rw [lowField _ _ _ rfl]
+  cases x <;> simp [Op.eval, band, strict, BitVec.and_assoc, hc]
+
+theorem fullField (x : Value w) : bitField false 0 w x = x := by
+  cases x <;> simp [bitField]
+
 end GMIR

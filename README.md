@@ -410,6 +410,13 @@ explicit `-stop-after=ir-translator`. If one side fails, the report records
   --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC" --output "$work/comparison"
 ```
 
+An explicit test cut takes precedence. For a PR without one, filenames
+under `llvm/lib/` supply hints for IR translation, pre-legalization,
+legalization and post-legalization. Inspect `passHints` and the actual
+`argv` for each run. Without a hint, the defaults are before legalization
+and before register bank selection. An unsupported explicit cut is
+reported instead of silently substituting another stage.
+
 In [scalable-gep.mir](examples/scalable-gep.mir), the source models
 index 3 with a four-byte stride. The target comes from the function's
 `body`. Turn the incoming `%0:_(<vscale x 2 x p0>) = COPY $z0` into

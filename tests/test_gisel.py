@@ -34,10 +34,15 @@ class Review(unittest.TestCase):
         line, = gisel.runs("; RUN: llc -global-isel=0 %s\n; RUN: llc < %s -global-isel \\\n"
                            "; RUN: -mtriple amdgcn -stop-after=legalizer -o - | FileCheck %s")
         args = gisel.options(line)
-        self.assertEqual(args, ["-global-isel", "-mtriple=amdgcn"])
-        self.assertEqual(gisel.cuts(args, ""), ["legalizer", "amdgpu-reg-bank-select"])
+        self.assertEqual(args, ["-global-isel", "-mtriple=amdgcn", "-stop-after=legalizer"])
+        self.assertEqual(gisel.cuts(args, ""), ["after-legalizer"])
+        hints = gisel.pass_hints(["llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp",
+                                  "llvm/lib/Target/AMDGPU/AMDGPUPostLegalizerCombiner.cpp"])
+        self.assertEqual(gisel.cuts(args[:-1], "", hints), ["ir-translator", "amdgpu-reg-bank-select"])
+        self.assertEqual(gisel.cuts(args[:-1], ""), ["legalizer", "amdgpu-reg-bank-select"])
+        self.assertEqual(gisel.cuts(args, "", hints), ["after-legalizer"])
         self.assertEqual(gisel.options("llc -global-isel %s 2>&1 | FileCheck %s"), ["-global-isel"])
-        for value in ["2>file", "-load=plugin", "@args", "$(touch file)", "-o path", "-global-isel=0"]:
+        for value in ["-stop-after=bogus", "-stop-after=legalizer -stop-before=legalizer", "2>file", "-load=plugin", "@args", "$(touch file)", "-o path", "-global-isel=0"]:
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 

@@ -68,3 +68,13 @@ class Slices(unittest.TestCase):
         result = gisel.compare(left, right, None, {}, False, True)
         self.assertEqual(result["status"], "MEMORY_OPERAND_CHANGE")
         self.assertEqual(result["changes"][0]["line"], 4)
+
+    def test_bit_equalities(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            for a,b in [("G_MUL %x, i32 8", "G_SHL %x, i16 3"),
+                        ("G_UBFX %x, i32 0, i32 8", "G_AND %x, i32 255")]:
+                result = gisel.directions(d, {}, "inputs %x:_(i32)\n",
+                                          f"%a:_(i32) = {a}\nret %a\n",
+                                          f"%b:_(i32) = {b}\nret %b\n")
+                self.assertEqual(result["status"], "PROVED")
