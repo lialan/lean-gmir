@@ -1,0 +1,101 @@
+--- a/tools/gisel-rule-synth/girs/synth.py
++++ b/tools/gisel-rule-synth/girs/synth.py
+@@ -322,19 +322,44 @@
+ 
+ 
++def _dominated(preds, domains, backend):
++    """Only replace a guard if its entire proved domain is covered.
++    A comparison at the training width can miss a counterexample."""
++    queries = {}
++    for i, a in enumerate(domains):
++        for j, b in enumerate(domains):
++            if i != j and a and a.keys() <= b.keys():
++                queries[i, j] = [(vw, rw, preds[i], [preds[j]])
++                                 for vw, rw in a.values()]
++    if not queries:
++        return
++    if hasattr(backend, 'implies_batch'):
++        jobs = [q for group in queries.values() for q in group]
++        answers = backend.implies_batch(jobs)
++        pairs = (pair for pair, group in queries.items() for _ in group)
++        covers = dict.fromkeys(queries, True)
++        for pair, answer in zip(pairs, answers, strict=True):
++            covers[pair] &= answer is True
++    else:
++        covers = {pair: all(precond.implies_dnf(p, d, vw, backend, rw)
++                            for vw, rw, p, d in group)
++                  for pair, group in queries.items()}
++
++    # Prefer the earlier guard on ties. Skip already removed guards, even
++    # if a timeout in the opposite direction obscures an equivalence.
++    removed = set()
++    for i, j in queries:
++        if i in removed or j in removed or not covers[i, j]:
++            continue
++        if j < i or not covers.get((j, i)):
++            removed.add(i)
++            yield i, j
++
++
+ def weakest(valid, vw, backend, rw=None):
+-    """Drops preconditions strictly stronger than another valid one. The
+-    rest is ordered deterministically."""
+-    keep = []
+-    for i, (p, pr) in enumerate(valid):
+-        dominated = False
+-        for j, (q, _) in enumerate(valid):
+-            if i == j:
+-                continue
+-            if precond.implies(p, q, vw, backend, rw):
+-                if not precond.implies(q, p, vw, backend, rw) or j < i:
+-                    dominated = True   # strictly stronger, or equivalent
+-                    break              # to an earlier one
+-        if not dominated:
+-            keep.append((p, pr))
++    """Keep the weakest preconditions across all verified schedules."""
++    domains = [{_map_key(r['width_map']): (r['vw'], r['root_w'])
++                for r in proofs} for _, proofs in valid]
++    dropped = dict(_dominated([p for p, _ in valid], domains, backend))
++    keep = [v for i, v in enumerate(valid) if i not in dropped]
+     keep.sort(key=lambda x: precond.pred_str(x[0]))
+     return keep
+@@ -746,26 +771,17 @@
+         vw = tuple(rule['vw'])
+         rw = rule['source_json']['w']
+-        keep = []
+-        for i, a in enumerate(ds):
+-            ma = {_map_key(m) for m in a['width_maps']}
+-            dominated = False
+-            for j, b in enumerate(ds):
+-                if i == j or not ma <= {_map_key(m)
+-                                        for m in b['width_maps']}:
+-                    continue
+-                if precond.implies(a['_pred'], b['_pred'], vw, self.backend,
+-                                   rw) and (
+-                        j < i or not precond.implies(
+-                            b['_pred'], a['_pred'], vw, self.backend, rw)):
+-                    dominated = True
+-                    b['support']['instances'] += a['support']['instances']
+-                    b['support']['occurrences'] += \
+-                        a['support']['occurrences']
+-                    break
+-            if not dominated:
+-                keep.append(a)
+-        dropped = len(ds) - len(keep)
+-        rule['disjuncts'] = keep
+-        return dropped
++        domains = []
++        for d in ds:
++            domain = {}
++            for m in d['width_maps']:
++                widths = dict(m)
++                domain[_map_key(m)] = (tuple(widths[w] for w in vw), widths[rw])
++            domains.append(domain)
++        dropped = dict(_dominated([d['_pred'] for d in ds], domains, self.backend))
++        for i, j in dropped.items():
++            for key in ('instances', 'occurrences'):
++                ds[j]['support'][key] += ds[i]['support'][key]
++        rule['disjuncts'] = [d for i, d in enumerate(ds) if i not in dropped]
++        return len(dropped)
+ 
+     def finalize(self, insts, preserve_alternatives=False):

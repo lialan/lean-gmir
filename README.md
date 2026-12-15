@@ -87,6 +87,13 @@ remaining facts still imply the guard. The other 543 yield counterexamples
 checked against the consumer predicates. The rewrite itself might still be
 valid. The optional oracle checks each verdict.
 
+Patch 11 checks both consumer guard filters over the entire proved width
+domain. For example, a zero sign bit implies an unsigned value below eight
+at width four. At width eight it permits 127. The filters retain a guard
+when a replacement lacks a schedule or an implication is inconclusive.
+Run `python3 -S integration/dominance.py` to replay the 86 distinct
+comparisons across the nine multi-clause rules.
+
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle
 expressions with stable inputs. Each proof checks one tuple of up to eight
