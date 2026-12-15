@@ -22,6 +22,13 @@ def command(source, arm, asm):
            *([] if arm == "off" else enabled), str(source), "-o", str(asm)]
 
 
+def replay_output(cmd, asm, log):
+    # Compile to stdout to keep the original measurement files intact.
+    fresh = subprocess.run([*cmd[:-1], "-"], capture_output=True, check=True, timeout=30)
+    require(fresh.stdout == asm.read_bytes() and fresh.stderr == log.read_bytes(),
+            "changed codegen replay " + asm.name)
+
+
 def metrics(asm, log):
     stderr = log.read_text()
     require("fallback" not in stderr.lower(), "unexpected fallback")

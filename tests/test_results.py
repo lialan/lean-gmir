@@ -58,6 +58,27 @@ class Measurements(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"compiler output"):
                     measurements(bad,2,17)
 
+    def test_compiler_replay(self):
+        from codegen import replay_output, command
+        from tempfile import TemporaryDirectory
+        from subprocess import CompletedProcess
+        with TemporaryDirectory() as tmp:
+            asm, log = Path(tmp)/"case.s", Path(tmp)/"case.log"
+            asm.write_bytes(b"code")
+            log.write_bytes(b"firing")
+            cmd = command("case.ll","pilot",asm)
+            result = CompletedProcess(cmd,0,b"code",b"firing")
+            with patch("codegen.subprocess.run", return_value=result) as run:
+                replay_output(cmd,asm,log)
+                self.assertEqual(run.call_args.args[0],command("case.ll","pilot","-"))
+                for path in (asm,log):
+                    saved = path.read_bytes()
+                    path.write_bytes(b"changed")
+                    with self.assertRaisesRegex(ValueError,"codegen replay"):
+                        replay_output(cmd,asm,log)
+                    self.assertEqual(path.read_bytes(),b"changed")
+                    path.write_bytes(saved)
+
     @patch("results.render", return_value=["matcher"])
     def test_parallel_runs(self, render):
         from worker import digest
