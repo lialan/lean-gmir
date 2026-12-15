@@ -137,7 +137,28 @@ def Mask.atLeast (t : Mask) (n : Nat) : Formula :=
 /-- ~Zero < n iff Zero ≥ 2^w - n. -/
 def Mask.below (t : Mask) (n : Nat) := t.atLeast (2^t.w - n)
 
+/-- Both endpoints of the KnownBits interval must have magnitude ≤ bound.
+    For a negative number the magnitude decreases with the unsigned low bits. -/
+def Mask.magnitudeLE (z : Mask) (signed : Bool) (bound : Nat) : Formula :=
+  if !signed then z.below (bound+1) else
+  let n := z.w-1
+  let lo := {z with w := n}
+  let o := {z with one := true}
+  both (either (z.bit n) ({o with w := n}.atLeast (2^n-bound)))
+       (either (o.bit n) (lo.below (bound+1)))
+
+def Mask.fits (z : Mask) (signed : Bool) (precision emax : Nat) : Formula :=
+  let largest := (2^precision-1) * 2^(emax+1-precision)
+  -- Smaller bounds with no required trailing zeros are subsumed.
+  let cases := (List.range (min z.w (emax+1) - precision + 1)).map fun low =>
+    both (z.magnitudeLE signed (min largest (2^(low+precision))))
+         (conjunction ((List.range low).map z.bit))
+  cases.foldr either no
+
 inductive Guard where
+  | fits (t : Mask) (signed : Bool) (precision emax : Nat)
+  | classes (t : Mask) (allowed : Nat)
+  | integral (t : Mask)
   | defined (t : Mask)
   | span (t : Mask) (start stop : Nat)
   | union (t u : Mask)
@@ -148,6 +169,12 @@ inductive Guard where
   deriving FromJson
 
 def Guard.formula : Guard → Formula
+  -- After the definedness bit, ten independent exclusions encode the
+  -- possible class mask. Integrality is a separate analysis result.
+  | classes t allowed => conjunction ((List.range 10).map fun k =>
+      if allowed.testBit k then yes else t.bit (t.w+1+k))
+  | integral t => t.bit (t.w+11)
+  | fits t signed precision emax => t.fits signed precision emax
   | defined t => t.bit t.w
   | span t start stop => conjunction ((List.range' start (stop-start)).map t.bit)
   | union t u => conjunction ((List.range t.w).map fun k => either (t.bit k) (u.bit k))

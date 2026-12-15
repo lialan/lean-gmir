@@ -74,14 +74,16 @@ matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
 
 [FactImplication.lean](integration/FactImplication.lean) checks implication
-over consistent known bits and definedness, independently of concrete values.
+over consistent known bits, definedness and FP analysis facts.
 The Lean search splits positive formulas into consistent extensions. The
-adapter supports masks, flag-free unsigned range comparisons and bit counts
-on 591 of 595 clause maps. The four remaining maps need FP facts. Of the
-591 guards, 24 are infeasible. Removing one atom at a time produces 561
-queries. In 24 the remaining facts still imply the guard. The other 537
-yield counterexamples checked against the consumer predicates. The rewrite
-itself might still be valid. The optional oracle checks each verdict.
+adapter supports all 595 clause maps, including integer precision, FP class
+masks and integrality. The legacy implication check incorrectly used properties
+of actual values for these FP facts. A finite integer need not have a reported
+finite class mask. Patch 10 separates the two queries. Of 595 guards, 24 are
+infeasible. Removing one atom at a time produces 567 queries. In 24 the
+remaining facts still imply the guard. The other 543 yield counterexamples
+checked against the consumer predicates. The rewrite itself might still be
+valid. The optional oracle checks each verdict.
 
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle

@@ -1,4 +1,4 @@
-"""Optional independent comparison for the catalog's integer fact queries."""
+"""Optional independent comparison for the catalog's fact queries."""
 from fact_implication import check, precond, queries
 from girs import smt
 from worker import require
@@ -7,12 +7,15 @@ from worker import require
 def compare():
     original, removals = queries()
     jobs = original + removals
+    jobs += [([w],w,p,[q]) for w in [16,32,64] for p,q in [
+        ([("fpintegral",0)],[("fpclass",0,504)]),
+        ([("fpclass",0,264)],[("fpclass",0,504)]),
+        ([("fpclass",0,264)],[("fpintegral",0)])]]
     backend = smt.Z3Backend(timeout_ms=10000)
     for job,result in zip(jobs,check(jobs),strict=True):
         vw,rw,p,d = job
-        enc = smt.Encoder(vw,rw)
-        premise = smt.z3.And(enc.fact_consistency(),precond.z3_pred(p,enc))
-        failure = smt.z3.And(premise,smt.z3.Not(precond.z3_dnf(d,enc)))
+        premise,conclusion = precond.fact_query(p,d,vw,rw)
+        failure = smt.z3.And(premise,smt.z3.Not(conclusion))
         actual = backend.check(premise).status,backend.check(failure).status
         expected = {"proved":("sat","unsat"), "vacuous":("unsat","unsat"),
                     "refuted":("sat","sat")}[result["status"]]

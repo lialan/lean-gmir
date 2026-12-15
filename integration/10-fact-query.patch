@@ -1,0 +1,68 @@
+--- a/tools/gisel-rule-synth/girs/precond.py
++++ b/tools/gisel-rule-synth/girs/precond.py
+@@ -681,21 +681,51 @@
+ 
+ # ------------------------------------------------------ implication ---
+ 
++def fact_query(p, dnf, vw, rw=None):
++    """Analysis facts can be less precise than the values they describe.
++    Do not infer a reported class mask from integrality, poison or bounds."""
++    from .smt import Encoder
++    widths, root = lane_widths(vw, rw)
++    enc = Encoder(widths, root)
++    constraints = [enc.fact_consistency()]
++    bounds = {}
++
++    def atom(a):
++        if a[0] not in _FP_VALUE_ATOMS:
++            return z3_atom(a, enc)
++        i = a[1]
++        w = widths[i]
++        if not fp.is_format(w):
++            raise ValueError('invalid FP fact width')
++        if a[0] == 'fpclass':
++            return z3.BitVec('classes%d' % i, 10) & ~a[2] == 0
++        if a[0] == 'fpintegral':
++            return z3.Bool('integral%d' % i)
++        if i not in bounds:
++            lo, hi = (fp.z3_value(z3.BitVec(name + str(i), w))
++                      for name in ('lower', 'upper'))
++            constraints.extend([z3.fpLEQ(lo, hi), z3.Not(z3.fpIsInf(lo)),
++                                z3.Not(z3.fpIsInf(hi))])
++            bounds[i] = lo, hi
++        lo, hi = bounds[i]
++        l, h = valuefacts.int_range(w, a[2], a[3])
++        return z3.And(z3.Bool('bounded%d' % i),
++                      z3.fpGEQ(lo, fp.z3_value(z3.BitVecVal(l, w))),
++                      z3.fpLEQ(hi, fp.z3_value(z3.BitVecVal(h, w))))
++
++    def predicate(atoms):
++        return z3.And([atom(a) for a in atoms] or [z3.BoolVal(True)])
++
++    premise = predicate(p)
++    conclusion = z3.Or([predicate(q) for q in dnf])
++    return z3.And(*constraints, premise), conclusion
++
++
+ def implies_dnf(p, dnf, vw, backend, rw=None):
+-    """True iff, for every consistent fact assignment, the conjunction p
+-    implies the disjunction ``dnf`` (a list of conjunctions)."""
+-    from .smt import Encoder
+-    enc = Encoder(*lane_widths(vw, rw))
+-    f = z3.And(enc.fact_consistency(), z3_pred(p, enc),
+-               z3.Not(z3_dnf(dnf, enc)))
+-    return backend.check(f).status == 'unsat'
++    """True iff every consistent fact assignment satisfying p satisfies dnf."""
++    premise, conclusion = fact_query(p, dnf, vw, rw)
++    return backend.check(z3.And(premise, z3.Not(conclusion))).status == 'unsat'
+ 
+ 
+ def implies(p, q, vw, backend, rw=None):
+-    """True iff, for every consistent fact assignment, p => q (facts only,
+-    no values involved). Decided by SMT; unknown counts as False."""
+-    from .smt import Encoder
+-    enc = Encoder(*lane_widths(vw, rw))
+-    f = z3.And(enc.fact_consistency(), z3_pred(p, enc),
+-               z3.Not(z3_pred(q, enc)))
+-    return backend.check(f).status == 'unsat'
++    return implies_dnf(p, [q], vw, backend, rw)

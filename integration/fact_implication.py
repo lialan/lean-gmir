@@ -8,10 +8,10 @@ from catalog import TOOL, pinned
 from worker import ROOT, canonical, require, toolchain
 
 sys.path.insert(0, str(TOOL))
-from girs import precond
+from girs import fp, precond, valuefacts
 
 
-SUPPORTED = {"def", "one", "all", "msb", "lowones", "hiones", "all2",
+SUPPORTED = {"fpclass", "fpintegral", "fitsfp", "def", "one", "all", "msb", "lowones", "hiones", "all2",
              "ule", "ult", "ltw", "ugew", "abits", "lead", "trail", "leadc", "trailc"}
 
 
@@ -27,6 +27,17 @@ def clause(vw, rw, pred):
     fixed, other = [], []
     for atom in pred:
         match atom:
+            case ("fpclass", i, allowed):
+                require(fp.is_format(width(i)) and type(allowed) is int and
+                        0 <= allowed <= valuefacts.ALL, "FP class")
+                fixed.append(dict(classes=dict(t=mask("O",i),allowed=allowed)))
+            case ("fpintegral", i):
+                require(fp.is_format(width(i)), "FP integral")
+                fixed.append(dict(integral=dict(t=mask("O",i))))
+            case ("fitsfp", i, signed, fw):
+                require(type(signed) is bool and type(fw) is int and fp.is_format(fw), "FP format")
+                e,p = fp.FORMATS[fw]
+                other.append(dict(fits=dict(t=mask("Z",i),signed=signed,precision=p,emax=(1<<(e-1))-1)))
             case ("def", i):
                 fixed.append(dict(defined=dict(t=mask("O",i))))
             case ("one", i):
@@ -86,14 +97,23 @@ def check(jobs):
             facts = [[0,0,False] for _ in vw]
             for (i,k), value in model:
                 require(type(i) is int and 0 <= i < len(vw) and type(k) is int and
-                        0 <= k <= vw[i] and type(value) is bool, "fact model")
+                        0 <= k <= vw[i]+11 and type(value) is bool, "fact model")
+                if k > vw[i]:
+                    require(value and fp.is_format(vw[i]), "FP model")
+                    if len(facts[i]) == 3:
+                        facts[i] = list(valuefacts.pack(facts[i]))
+                    if k == vw[i]+11:
+                        facts[i][4] = True
+                    else:
+                        facts[i][3] &= ~(1 << (k-vw[i]-1))
+                    continue
                 if k == vw[i]:
                     require(value, "negative definedness")
                     facts[i][2] = True
                 else:
                     facts[i][int(value)] |= 1 << k
             facts = list(map(tuple,facts))
-            require(all(not z & o for z,o,_ in facts) and precond.eval_pred(p,facts,vw,rw)
+            require(all(not z & o for z,o,*_ in facts) and precond.eval_pred(p,facts,vw,rw)
                     and not precond.eval_dnf(d,facts,vw,rw), "invalid fact counterexample")
             result["facts"] = facts
         results.append(result)
@@ -116,7 +136,7 @@ def queries():
                 # Is the original guard still guaranteed after dropping one atom?
                 for i in range(len(p)):
                     removals.append((vw,rw,p[:i]+p[i+1:],[p]))
-    require(len(jobs) == 591 and len(removals) == 561, "fact coverage")
+    require(len(jobs) == 595 and len(removals) == 567, "fact coverage")
     return jobs, removals
 
 
@@ -125,8 +145,8 @@ def catalog():
     results = check(jobs + removals)
     status = Counter(r["status"] for r in results[:len(jobs)])
     changed = Counter(r["status"] for r in results[len(jobs):])
-    require(status == {"proved":567,"vacuous":24}, "guard feasibility")
-    require(changed == {"refuted":537,"proved":24}, "guard implication")
+    require(status == {"proved":571,"vacuous":24}, "guard feasibility")
+    require(changed == {"refuted":543,"proved":24}, "guard implication")
     print(len(jobs), "of 595 clause maps", status, len(removals), "atom removals", changed)
 
 
