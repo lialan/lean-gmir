@@ -207,6 +207,7 @@ def summary(recheck=False):
                 guardFeasibility=guards["feasibility"], guardRemovals=guards["removals"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
+                byteCastEgraphChecks=list(graph["byteCasts"]["statements"]),
                 universalEgraphLaws=graph["laws"]["theorems"],
                 refutedEgraphDirections={k:len(v["body"]["certificates"]) for k,v in graph["refuted"].items()},
                 unreachableEgraphEntries=graph["laws"]["unreachable"],

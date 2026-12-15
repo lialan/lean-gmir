@@ -49,6 +49,36 @@ LAWS = {
 }
 
 
+def byte_casts():
+    """Exact integer inputs for the compiler's FP composition hooks."""
+    a = ["in",0,8]
+    for i, f, ext, trunc, cross in [
+            ("SITOFP", "FPTOSI_SAT", "SEXT", "TRUNC_SSAT_S", ("FPTOUI_SAT",4,"TRUNC_SSAT_U")),
+            ("UITOFP", "FPTOUI_SAT", "ZEXT", "TRUNC_USAT_U", ("FPTOSI_SAT",16,"ZEXT"))]:
+        for outer, out, result in [("FPEXT",32,i), ("FPTRUNC",16,i), (f,8,None),
+                                   (f,16,ext), (f,4,trunc), cross]:
+            mid = 32 if outer == "FPTRUNC" else 16
+            suffix = {4:"-narrow",8:"-same",16:"-wide"}[out] if outer.endswith("_SAT") else ""
+            name = outer.lower().replace("_","") + "-of-" + i.lower() + suffix
+            rhs = f"(G_{result} ?a)" if result else "?a"
+            line = f"{name}: (G_{outer} (G_{i} ?a)) => {rhs}"
+            src = ("G_" + outer,out,[("G_" + i,mid,[a])])
+            dst = ("G_" + result,out,[a]) if result else a
+            yield name, line, Graph().dag([8], ["true"], [(src,dst)])
+
+
+def cast_evidence():
+    source = ROOT / "integration/EGraphCasts.lean"
+    initial = digest(source.read_text())
+    output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
+    lemma, (axioms, dags) = json.loads(output)
+    expected = {name:dag for name, _, dag in byte_casts()}
+    require(lemma == "GMIR.EGraph.exactByte" and canonical(dags) == canonical(list(expected.values())),
+            "changed byte conversion theorem")
+    require(initial == digest(source.read_text()), "changed conversion source")
+    return dict(source=initial, lemma=lemma, axioms=axioms, statements=expected)
+
+
 def laws():
     source = ROOT / "integration/EGraphLaws.lean"
     initial = digest(source.read_text())
@@ -647,6 +677,8 @@ def match(lines):
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     require(by_name.pop(ROUNDTRIP, None) == f"{ROUNDTRIP}: (G_FPTRUNC (G_FPEXT ?a)) => ?a",
             "changed rule " + ROUNDTRIP)
+    for name, line, _ in byte_casts():
+        require(by_name.pop(name, None) == line, "changed rule " + name)
     for line in LAWS:
         name = line.partition(": ")[0]
         require(by_name.pop(name, None) == line, "changed rule " + name)
@@ -838,6 +870,7 @@ def validate(graph, recheck=False):
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
     require(canonical(graph["laws"]) == canonical(laws()), "changed universal evidence")
+    require(canonical(graph["byteCasts"]) == canonical(cast_evidence()), "changed byte casts")
     require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
     check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
@@ -864,14 +897,15 @@ def report():
         row.update(p)
     require(initial == proof_identity(), "checker changed during e-graph replay")
     evidence = laws()
+    casts = cast_evidence()
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
-                                    unsupported=unsupported, checks=rows, laws=evidence,
+                                    unsupported=unsupported, checks=rows, laws=evidence, byteCasts=casts,
                                     refuted={ROUNDTRIP: refutation})))
-    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"])
+    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"])
     unreachable = len(evidence["unreachable"])
     print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
-          unreachable, "unreachable, 1 refuted")
+          len(casts["statements"]), "byte casts,", unreachable, "unreachable, 1 refuted")
 
 
 if __name__ == "__main__":
