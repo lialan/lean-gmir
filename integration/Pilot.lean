@@ -6,6 +6,44 @@ namespace GMIR.Pilot
 
 variable {w : Nat}
 
+/-- Filling only unknown bits describes exactly the defined values of a
+    consistent KnownBits pair. It makes no assertion of definedness. -/
+theorem fillKnown (f : Facts w) (disjoint : f.zero &&& f.one = 0) (x : BitVec w) :
+    f.Contains (.val x) ↔ ∃ fill, x = f.one ||| (fill &&& ~~~(f.zero ||| f.one)) := by
+  constructor
+  · rintro ⟨_, hz, ho⟩
+    refine ⟨x, BitVec.eq_of_getLsbD_eq ?_⟩
+    intro i hi
+    have z := congrArg (·.getLsbD i) hz
+    have o := congrArg (·.getLsbD i) ho
+    simp [hi] at z o ⊢
+    grind
+  · rintro ⟨fill, rfl⟩
+    refine ⟨disjoint, ?_, ?_⟩ <;> apply BitVec.eq_of_getLsbD_eq <;> intro i hi <;>
+      have h := congrArg (·.getLsbD i) disjoint <;> simp [hi] at h ⊢ <;> grind
+
+/-- Retaining an operand projects away the dropped reads. The same frame
+    constrains both assignments, including aliases and outside observers.
+    Equal sites share a read. Distinct sites can vary per use. -/
+theorem xorUses {Frame Site Use : Type} (frame : Frame) (site : Use → Site)
+    (allowed : Frame → (Site → Value w) → (Site → Value w) → Prop) (f : Facts w)
+    (sound : ∀ a b, allowed frame a b → ∀ i, f.Contains (b i))
+    (zero : f.zero = BitVec.allOnes w) :
+    ∀ target, (∃ b, allowed frame target b) →
+      ∃ b, allowed frame target b ∧ ∀ u,
+        Refines (bxor (target (site u)) (b (site u))) (target (site u)) ∧
+        Refines (bxor (b (site u)) (target (site u))) (target (site u)) := by
+  rintro target ⟨b, h⟩
+  exact ⟨b, h, fun u => xorZero _ _ f (sound target b h (site u)) zero⟩
+
+/-- A shared defined XOR cannot witness two independent reads of its
+    replacement. The known-zero guard alone does not imply this coupling. -/
+theorem incompatibleReads :
+    (Facts.mk 255#8 0).Contains (.val 0) ∧
+    ¬ ∃ a : BitVec 8, let x := bxor (.val a) (.val 0)
+                      PairRefines (x, x) (.val 0, .val 1) := by
+  simp [Facts.Contains, PairRefines, bxor, strict, Refines]
+
 def mask (b c : Value w) (k : BitVec w) :=
   band (shift (· <<< ·) b (.val k)) (shift (· >>> ·) c (.val k))
 
@@ -27,6 +65,17 @@ theorem maskFacts (b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
 theorem wide (a b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
     Refines (bxor a (mask b c k)) a ∧ Refines (bxor (mask b c k) a) a :=
   xorZero a _ _ (maskFacts b c k h) rfl
+
+theorem shared (a b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
+    let z := mask b c k
+    PairRefines (bxor a z, bxor a z) (a, a) ∧
+    PairRefines (bxor z a, bxor z a) (a, a) := by
+  let allowed := fun (z : Value w) (_ y : Unit → Value w) => y () = z
+  obtain ⟨y, hy, both⟩ := xorUses (mask b c k) (fun _ : Bool => ()) allowed _
+    (fun _ y eq _ => by rw [show y () = _ from eq]; exact maskFacts b c k h)
+    rfl (fun _ => a) ⟨fun _ => mask b c k, rfl⟩
+  rw [← show y () = _ from hy]
+  exact ⟨⟨(both false).1, (both true).1⟩, ⟨(both false).2, (both true).2⟩⟩
 
 /-- One fill witnesses the sole observable COPY in either commutation. -/
 theorem narrow (a : Value 32) (b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
@@ -51,7 +100,7 @@ theorem narrow (a : Value 32) (b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.to
 
 open Lean in
 run_cmd do
-  for name in [``wide, ``narrow] do
+  for name in [``fillKnown, ``xorUses, ``incompatibleReads, ``wide, ``shared, ``narrow] do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax} in {name}"

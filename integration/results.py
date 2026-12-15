@@ -162,7 +162,7 @@ def summary(recheck=False):
     code = read("codegen/measurements")
     require(code["build"] == instances["build"] == files["pilot"] and
             instances["proof"] == file_digest(PILOT_PROOF) and
-            len(instances["instances"]) == 14, "stale observations")
+            len(instances["instances"]) == 16, "stale observations")
     require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")
     measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)
     materialized = read("mir/add3")

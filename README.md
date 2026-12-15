@@ -253,9 +253,18 @@ bash integration/check.sh
 
 For a Linux file and process trace, run `bash integration/audit.sh` in place
 of the final command with `strace` installed. The full run includes the core
-checks, extraction and search, regeneration, plugin builds, 14 MIR instances,
+checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
+[Pilot.lean](integration/Pilot.lean) proves the XOR replacement for both
+operand orders when retained reads have the same sharing on both sides.
+The proof keeps one assignment for all observers, including aliases.
+The [two-use fixtures](tests/mir/xor.shared.mir) check both returned registers
+and the extractor's use count. A shared source XOR cannot produce two
+different defined observations of the same result. Lean checks this
+counterexample to treating the replacement reads as independent. Whether
+the compiler preserves the required sharing in general remains open.
+
 The following commands recheck saved evidence in the same build.
 
 ```sh

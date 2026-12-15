@@ -4,7 +4,7 @@ import json
 import re
 import subprocess
 
-from applications import CASES, JOINT, LLC, ORD, OUT, ROOT, TEST, XOR, digest, pilot, rejected, require
+from applications import CASES, JOINT, LLC, ORD, OUT, ROOT, SHARED, TEST, XOR, digest, pilot, rejected, require
 from catalog import JOINT as JOINT_ID, XOR as XOR_ID, carry, obligations
 from replay import run
 from pilot import check_build
@@ -34,11 +34,15 @@ def check_xor(row, w, reverse):
     a, z = row["inputs"][::(-1 if reverse else 1)]
     last = 10 if w < 32 else 7
     retained = "%3" if row["fn"] == "xor_known_zero_s16" else ("%1" if w < 32 else "%0")
-    require(canonical([row["bb"],expr["bb"],row["interior"],expr["uses"]]) == b"[0,0,1,1]"
+    shared = row["fn"] in ("xor_shared", "xor_shared_rev")
+    ty = "i32" if shared else f"s{w}"
+    require((not shared or w == 32)
+            and canonical([row["bb"],expr["bb"],row["interior"],expr["uses"]])
+                == canonical([0,0,1,2 if shared else 1])
             and row["root"] == expr["reg"] == f"%{last}"
             and expr["op"] == "G_XOR" and expr["flags"] == []
             and canonical(expr["args"]) == canonical([{"in":0},{"in":1}])
-            and all(x["type"] == f"s{w}" and x["w"] == w for x in (expr,a,z))
+            and all(x["type"] == ty and x["w"] == w for x in (expr,a,z))
             and a["def"] == ("G_TRUNC" if w < 32 else "COPY")
             and a["reg"] == retained and z["reg"] == f"%{last-1}"
             and z["def"] == "G_AND" and int(z["zero"],16) == (1 << w)-1
@@ -123,6 +127,14 @@ def check_instances(check=False):
             proof = proofs[XOR_ID,w,"commuted" if rev else "dnf"]
             record(fn, "xor", "amdgcn", proof, row,
                    ["GMIR.Pilot.narrow" if w < 32 else "GMIR.Pilot.wide"])
+    source = SHARED
+    rows = facts(source, False)
+    for fn, rev in [("xor_shared", False), ("xor_shared_rev", True)]:
+        row, = [r for r in rows if r["fn"] == fn]
+        check_xor(row, 32, rev)
+        rejected(check_xor, dict(row, expr=dict(row["expr"], uses=1)), 32, rev)
+        record(fn, "shared", "amdgcn", proofs[XOR_ID,32,"commuted" if rev else "dnf"], row,
+               ["GMIR.Pilot.shared"])
     for source, tag, names in [(JOINT,"joint",["and_sub"]),
                                (CASES/"joint.before.mir","extra",["commuted","flag","swapped_users"])]:
         rows = facts(source, True)

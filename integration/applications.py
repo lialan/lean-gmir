@@ -20,6 +20,7 @@ TEST = ROOT / ".consumer/test"
 CASES = ROOT / "tests/mir"
 JOINT = TEST / "Joint/joint-rules-measured-amdgpu.mir"
 XOR = CASES / "xor.before.mir"
+SHARED = CASES / "xor.shared.mir"
 ORD = TEST / "AMDGPU/synth-combines.mir"
 J = "gisynth-joint-combiner"
 O = "gisynth-amdgpu-combiner"
@@ -84,7 +85,7 @@ def joint(before, after, fn):
     require(expected == after[fn], fn + " operand, frame or outside use")
 
 
-def shifted_xor(src, result, w, reverse, original=False):
+def shifted_xor(src, result, w, reverse, original=False, shared=False):
     # Match the complete input slice used by GMIR.Pilot.wide or .narrow.
     # In particular, an ANYEXT with another observer cannot use this proof.
     regs = (["$vgpr0_vgpr1", "$vgpr2_vgpr3", "$vgpr4_vgpr5"] if w == 64
@@ -111,9 +112,14 @@ def shifted_xor(src, result, w, reverse, original=False):
         expected.append(f"{out}:_(s32) = G_ANYEXT %r(s{w})")
     ret = f"SI_RETURN implicit {regs[0]}"
     expected.extend([f"{regs[0]} = COPY {out}(s{width})", ret])
+    replacement = [*expected[:3], f"{regs[0]} = COPY {full[0]}(s{width})", ret]
+    if shared:
+        require(w == 32 and not original, "unsupported shared fixture")
+        for body, value in [(expected, "%r"), (replacement, "%a")]:
+            body[-1:] = [f"$vgpr1 = COPY {value}(s32)", ret + ", implicit $vgpr1"]
+            body[:] = [line.replace("(s32)", "(i32)") for line in body]
     require(w in (8,16,32,64) and src == expected, "wrong XOR source or observer")
-    require(result == [*src[:3], f"{regs[0]} = COPY {full[0]}(s{width})", ret],
-            "wrong XOR replacement")
+    require(result == replacement, "wrong XOR replacement")
 
 
 def ordinary(before, after):
@@ -171,6 +177,15 @@ def pilot(check=False):
     bx = run("xor-pre", XOR, "none")
     ax = run("xor", XOR, O)
     ordinary(bx, ax)
+    bs = run("shared-pre", SHARED, "none")
+    updated = run("shared", SHARED, O)
+    require(bs.keys() == updated.keys() == {"xor_shared", "xor_shared_rev"}, "shared functions")
+    for fn in bs:
+        rev = fn == "xor_shared_rev"
+        shifted_xor(bs[fn], updated[fn], 32, rev, shared=True)
+        bad = list(updated[fn])
+        bad[-2] = "$vgpr1 = COPY %b(i32)"
+        rejected(partial(shifted_xor, shared=True), bs[fn], bad, 32, rev)
     for old, new in [("G_LSHR", "G_ASHR"), ("G_AND", "G_OR"), ("i8 4", "i8 3"),
                      ("G_SHL", "nuw G_SHL"), ("G_TRUNC %afull", "G_TRUNC %bfull")]:
         bad = [s.replace(old, new) for s in bx["xor_8_rev"]]
