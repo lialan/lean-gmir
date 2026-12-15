@@ -251,6 +251,17 @@ class FoldSamples(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"G_FMINIMUM"):
             compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])
 
+    def test_bitfield_index_types(self):
+        from worker import call
+        for op, expected in [("G_SBFX","f8"), ("G_UBFX","08")]:
+            for i,k in [(8,16), (16,8), (16,16)]:
+                args = [[8,"80"],[i,"04".zfill(i//4)],[k,"04".zfill(k//4)]]
+                result, = call("evalFold", [[op,1,8,None,0,args]])
+                if i == k:
+                    self.assertEqual(result,[expected,0])
+                else:
+                    self.assertEqual(result["diagnostic"],"malformed")
+
     def test_integer_probes(self):
         rows = [
             ("G_INSERT",dict(w=8,ops=["8:ff","4:5"],imm=2,out="d7")),

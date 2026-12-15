@@ -58,6 +58,7 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
     return response (if op == "G_SREM" || op == "G_UREM" then qr.2 else qr.1)
   | [(v,y),(k,z)] =>
     if op == "G_SBFX" || op == "G_UBFX" then
+      if v != k then throw "bitfield index widths"
       if z == 0 || y + z > w then return absent
       let .val b := bitField (op == "G_SBFX") y z (.val a) | return absent
       return response b
