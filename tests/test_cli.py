@@ -73,7 +73,7 @@ class Commands(unittest.TestCase):
                 row, = evaluate(dag, case["samples"])
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1
-        self.assertEqual(count, 85)
+        self.assertEqual(count, 89)
 
     def test_divrem(self):
         original = (EX/"divrem.mir").read_text()
@@ -107,10 +107,12 @@ class Commands(unittest.TestCase):
             self.path.write_text(json.dumps(dict(
                 inputs=[["%x",src]], guard=["true"], target=[],
                 source=[["%r",op,[dst],["%x"]]], outputs=[["%r",["lit",dst,"0"*((dst+3)//4)]]])))
-        for op, src, dst in [("G_IS_FPCLASS:1024",32,1),("G_IS_FPCLASS:01",32,1),("G_FNEG",32,16)]:
+        for op, src, dst in [("G_IS_FPCLASS:1024",32,1),("G_IS_FPCLASS:01",32,1),("G_FNEG",32,16),
+                             ("G_FPEXT",32,16),("G_FPTRUNC",32,32),("G_FPTRUNC",16,64)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
-        for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32),("G_UITOFP",128,32)]:
+        for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32),("G_UITOFP",128,32),
+                             ("G_FPEXT",16,128),("G_FPTOSI_SAT",8,32)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
         conversion("G_FPTOSI",32,32)

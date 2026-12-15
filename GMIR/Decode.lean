@@ -148,6 +148,13 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       if !FPBits.supported w then throw "floating width"
       return [⟨w,.fpSign (op == "G_FNEG") (← a.atWidth w),cost⟩]
     if op == "G_ABS" then return [⟨w,.abs (← a.atWidth w),cost⟩]
+    if op == "G_FPEXT" || op == "G_FPTRUNC" then
+      if !FPBits.supported w || !FPBits.supported a.w then throw "unsupported"
+      if (if op == "G_FPEXT" then a.w ≥ w else a.w ≤ w) then throw "floating cast"
+      return [⟨w,.fpResize a.term,cost⟩]
+    if op == "G_FPTOSI_SAT" || op == "G_FPTOUI_SAT" then
+      if !FPBits.supported a.w then throw "unsupported"
+      return [⟨w,.fromFPSat (op == "G_FPTOSI_SAT") a.term,cost⟩]
     if op == "G_FPTOSI" || op == "G_FPTOUI" then
       if w != 32 then throw "unsupported"
       return [⟨32,.fromFP (op == "G_FPTOSI") (← a.atWidth 32),cost⟩]

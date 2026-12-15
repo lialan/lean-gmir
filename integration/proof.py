@@ -200,6 +200,7 @@ def statement(dag):
     return f'''import GMIR
 open GMIR
 
+set_option exponentiation.threshold 1074
 set_option maxRecDepth 4096
 set_option maxHeartbeats 5000000
 

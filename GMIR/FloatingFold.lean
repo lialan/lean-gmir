@@ -149,14 +149,20 @@ def integral (rm : Nat) (x : BitVec w) : BitVec w :=
   else if inf x then x
   else (pack w rm x.msb (roundQuotient rm x.msb (units x) (scale w) * scale w) 1).1
 
+def toInt (v mode : Nat) (x : BitVec w) : Int :=
+  signed x.msb (if inf x then 2^v else roundQuotient mode x.msb (units x) (scale w))
+
+def saturatingInteger (v : Nat) (s : Bool) (x : BitVec w) : BitVec v :=
+  if nan x then 0 else sat v s (toInt v 0 x)
+
 def integer (v : Nat) (op : String) (x : BitVec w) : Option (BitVec v) :=
   let s := !op.startsWith "FPTOUI"
-  let saturate := op.endsWith "_SAT"
-  let mode := if op.startsWith "FPTO" then 0 else if op.endsWith "LROUND" then 4 else 1
-  let n := signed x.msb (if inf x then 2^v else roundQuotient mode x.msb (units x) (scale w))
-  let result := sat v s n
-  if nan x then (if saturate then some 0 else none)
-  else if saturate || (if s then result.toInt else (result.toNat : Int)) == n then some result
-  else none
+  if op.endsWith "_SAT" then some (saturatingInteger v s x)
+  else if nan x then none
+  else
+    let mode := if op.startsWith "FPTO" then 0 else if op.endsWith "LROUND" then 4 else 1
+    let n := toInt v mode x
+    let result := sat v s n
+    if (if s then result.toInt else (result.toNat : Int)) == n then some result else none
 
 end GMIR.FloatingFold

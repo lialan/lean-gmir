@@ -88,9 +88,15 @@ FSHL FSHR SBFX UBFX TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U
 BSWAP BITREVERSE TRUNC ZEXT SEXT SELECT MERGE_VALUES UNMERGE_VALUES
 UADDO SADDO USUBO SSUBO UMULO SMULO UADDE SADDE USUBE SSUBE
 CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON
-FNEG FABS FCOPYSIGN FPTOSI FPTOUI SITOFP UITOFP
+FNEG FABS FCOPYSIGN
 """.split()}
 OPS.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
+
+
+CONVERSIONS = {"G_" + op for op in """
+FPTOSI FPTOUI SITOFP UITOFP FPTOSI_SAT FPTOUI_SAT FPEXT FPTRUNC
+""".split()}
+OPS.update(CONVERSIONS)
 
 
 def check_conversion(op, ws, args, nodes):
@@ -101,6 +107,9 @@ def check_conversion(op, ws, args, nodes):
     if op in ("G_FPTOSI","G_FPTOUI"):
         if src != 32 or ws != [32]:
             raise Unsupported("expected binary32 to i32")
+    elif op in ("G_FPEXT","G_FPTRUNC","G_FPTOSI_SAT","G_FPTOUI_SAT"):
+        if src not in (16,32,64) or (op in ("G_FPEXT","G_FPTRUNC") and ws[0] not in (16,32,64)):
+            raise Unsupported("expected binary16, binary32 or binary64")
     elif src > 64 or ws[0] not in (16,32,64):
         raise Unsupported("expected at most 64 bits to binary16, binary32 or binary64")
 
@@ -164,7 +173,7 @@ def lower(text):
             expect(slot < len(ws), f"invalid result slot {a}")
             if x not in emitted:
                 node = [op, ws, [ref(arg) for arg in args]]
-                if op in ("G_FPTOSI","G_FPTOUI","G_SITOFP","G_UITOFP"):
+                if op in CONVERSIONS:
                     check_conversion(op, ws, node[2], nodes)
                 k = canonical(node)
                 if k not in indices:

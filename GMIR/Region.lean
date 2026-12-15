@@ -1,5 +1,5 @@
 import GMIR.Conversion
-import GMIR.FPBits
+import GMIR.FloatingFold
 import GMIR.BitOps
 import Lean.Data.Json
 
@@ -102,6 +102,8 @@ inductive Expr : Nat → Type where
   | copySign (a : Expr n) (b : Expr m) : Expr n
   | fpClass (mask : Nat) (a : Expr n) : Expr 1
   | fcmp (p : Nat) (a b : Expr n) : Expr 1
+  | fpResize (a : Expr m) : Expr n
+  | fromFPSat (signed : Bool) (a : Expr m) : Expr n
   | fromFP (signed : Bool) (a : Expr 32) : Expr 32
   | toFP (signed : Bool) (a : Expr m) : Expr n
   | sextInReg (k : Nat) (a : Expr n) : Expr n
@@ -171,6 +173,14 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .copySign a b => FPBits.copySign (a.eval e) (b.eval e)
   | _, .fpClass mask a => FPBits.classify mask (a.eval e)
   | _, .fcmp p a b => FPBits.compare p (a.eval e) (b.eval e)
+  | w, .fpResize a =>
+    match a.eval e with
+    | .poison => .poison
+    | .val x => .val (FloatingFold.resize w x)
+  | w, .fromFPSat s a =>
+    match a.eval e with
+    | .poison => .poison
+    | .val x => .val (FloatingFold.saturatingInteger w s x)
   | _, .fromFP s a => Binary32.toInteger s (a.eval e)
   | _, .toFP s a => convert s (a.eval e)
   | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
@@ -230,6 +240,8 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .copySign a b => do node "G_FCOPYSIGN" [w] [← a.emit, ← b.emit]
   | _, .fpClass mask a => do node ("G_IS_FPCLASS:" ++ toString mask) [1] [← a.emit]
   | _, .fcmp p a b => do node ("G_FCMP:" ++ FPBits.predicates[p]!) [1] [← a.emit, ← b.emit]
+  | w, @Expr.fpResize v _ a => do node (if v < w then "G_FPEXT" else "G_FPTRUNC") [w] [← a.emit]
+  | w, .fromFPSat s a => do node (if s then "G_FPTOSI_SAT" else "G_FPTOUI_SAT") [w] [← a.emit]
   | _, .fromFP s a => do node (if s then "G_FPTOSI" else "G_FPTOUI") [32] [← a.emit]
   | w, .toFP s a => do node (if s then "G_SITOFP" else "G_UITOFP") [w] [← a.emit]
   | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]

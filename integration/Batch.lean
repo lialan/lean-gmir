@@ -714,6 +714,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     ("axioms",toJson (axs.map Name.toString)),
     ("tier",.str "kernel")]).compress
 
+-- Binary64 subnormal units are scaled by 2^1074.
+set_option exponentiation.threshold 1074
 set_option maxRecDepth 4096
 set_option maxErrors 1000
 set_option maxHeartbeats 5000000

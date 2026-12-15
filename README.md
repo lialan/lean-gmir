@@ -84,7 +84,7 @@ flags, undef, vectors, memory and control flow are outside this interface.
   pairs separate signed operations with the quotient in result slot 0 and
   the remainder in slot 1 of a single `G_SDIVREM`.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
-- Nine additional operations use floating-point bit patterns. `G_FNEG`,
+- Thirteen additional operations use floating-point bit patterns. `G_FNEG`,
   `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS:mask` and `G_FCMP:predicate`
   support binary16, binary32 and binary64. Use a decimal class mask from
   0 to 1023. The comparison predicates are
@@ -92,7 +92,11 @@ flags, undef, vectors, memory and control flow are outside this interface.
   Classification and comparison return i1. `G_SITOFP` and `G_UITOFP`
   accept up to 64 input bits and round to nearest with ties to even.
   `G_FPTOSI` and `G_FPTOUI` convert binary32 to i32, truncate toward
-  zero and give poison for nonfinite or out-of-range results. This
+  zero and give poison for nonfinite or out-of-range results.
+  `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
+  NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
+  three binary formats. The pinned fold model quiets NaNs and rounds
+  finite results to nearest with ties to even. This
   interface has no exception state or fast-math flags.
 - For `G_ICMP:predicate`, use `eq ne slt sgt ult ugt sle sge ule uge`.
   The result, select conditions and carry bits use i1. Three-way comparisons
@@ -141,7 +145,9 @@ Lean can reduce every output directly. In [fold.mir](examples/fold.mir),
 adding 255 and 1 produces an eight-bit zero and a carry of one. Shifting
 by the word width gives source poison, so the replacement may use a
 defined value there. Changing the carry to zero yields a refutation with
-the empty input assignment.
+the empty input assignment. The same tuple checks a binary64 halfway
+value rounded to binary32 and widened back, plus saturating conversions
+of positive infinity and NaN.
 
 For a `required` guard the search also asks Lean for a nonzero value
 allowed by the mask. For example,
@@ -200,7 +206,7 @@ PY
 The script builds with Lake, checks the proof registry and exercises the
 worker. It writes `.build/generic.json`. The opcode inventory covers the 283
 declarations at the LLVM pin. The scalar DAG currently has executable probes
-for 85 of them. A probe checks concrete inputs. Registry entries record
+for 89 of them. A probe checks concrete inputs. Registry entries record
 specific proved statements.
 
 [Decode.lean](GMIR/Decode.lean) validates the DAG. [Main.lean](Main.lean)

@@ -15,6 +15,18 @@ def evaluate(*args):
 
 
 class GenericIntegers(unittest.TestCase):
+    def test_fp_conversions(self):
+        values = [(x,) for x in (0x7fc00001,0xff800000,0x7f800000,0xbff00000,0x3ff00000,None)]
+        for op, expected in [("G_FPTOSI_SAT",["00","80","7f","ff","01","poison"]),
+                             ("G_FPTOUI_SAT",["00","00","ff","00","01","poison"])]:
+            self.assertEqual(evaluate(op,[32],[8],values), [[x] for x in expected])
+        # Ties at 1 and its successor round to the even binary16 mantissa.
+        values = [(x,) for x in (0x3f801000,0x3f803000,0x80000000,0x7f800001,None)]
+        self.assertEqual(evaluate("G_FPTRUNC",[32],[16],values),
+                         [["3c00"],["3c02"],["8000"],["7e00"],["poison"]])
+        self.assertEqual(evaluate("G_FPEXT",[16],[32],[(1,),(0x8000,),(0x7c05,),(None,)]),
+                         [["33800000"],["80000000"],["7fc0a000"],["poison"]])
+
     def test_division(self):
         for w in (1,2,3,4):
             for signed in (True,False):

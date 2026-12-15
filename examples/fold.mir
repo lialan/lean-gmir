@@ -3,12 +3,19 @@
   "guard": ["true"],
   "source": [
     ["%sum", "G_UADDO", [8, 1], [["lit", 8, "ff"], ["lit", 8, "01"]]],
-    ["%bad", "G_SHL", [8], [["lit", 8, "01"], ["lit", 8, "08"]]]
+    ["%bad", "G_SHL", [8], [["lit", 8, "01"], ["lit", 8, "08"]]],
+    ["%halfway", "G_FPTRUNC", [32], [["lit", 64, "3ff0000010000000"]]],
+    ["%wide", "G_FPEXT", [64], ["%halfway"]],
+    ["%signed", "G_FPTOSI_SAT", [8], [["lit", 32, "7f800000"]]],
+    ["%unsigned", "G_FPTOUI_SAT", [8], [["lit", 16, "7e00"]]]
   ],
   "target": [],
   "outputs": [
     ["%sum.0", ["lit", 8, "00"]],
     ["%sum.1", ["lit", 1, "1"]],
-    ["%bad", ["lit", 8, "11"]]
+    ["%bad", ["lit", 8, "11"]],
+    ["%wide", ["lit", 64, "3ff0000000000000"]],
+    ["%signed", ["lit", 8, "7f"]],
+    ["%unsigned", ["lit", 8, "00"]]
   ]
 }
