@@ -124,12 +124,12 @@ def compareStrict (signaling : Bool) (p : Nat) (x y : BitVec w) : Observation 1 
    if classBit x ≤ limit ∨ classBit y ≤ limit then 1 else 0)
 
 def minmax (op : String) (x y : BitVec w) : BitVec w := Id.run do
-  let maximum := op.startsWith "FMAX"
-  if op.endsWith "IMUM" then
+  let maximum := ["FMAXNUM","FMAXNUM_IEEE","FMAXIMUM","FMAXIMUMNUM"].contains op
+  if op == "FMINIMUM" || op == "FMAXIMUM" then
     if nan x then return quiet x
     if nan y then return quiet y
   else
-    if !op.endsWith "IMUMNUM" then
+    if op != "FMINIMUMNUM" && op != "FMAXIMUMNUM" then
       if classBit x == 1 then return quiet x
       if classBit y == 1 then return quiet y
     if nan x then return if nan y then quiet y else y

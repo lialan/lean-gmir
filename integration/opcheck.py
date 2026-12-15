@@ -30,11 +30,14 @@ def number(w, text):
 
 ARITHMETIC = {"FADD","FSUB","FMUL","FDIV","FREM","FMA"}
 STATUS = {"G_STRICT_" + n for n in ARITHMETIC}
-PROBES = STATUS | {"G_" + n for n in ARITHMETIC} | {
-    "G_FMAD","G_FLDEXP","G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"} | {"G_" + op for op in """
+MINMAX = {"G_" + op for op in """
+    FMINNUM FMAXNUM FMINNUM_IEEE FMAXNUM_IEEE FMINIMUM FMAXIMUM FMINIMUMNUM FMAXIMUMNUM
+""".split()}
+NON_STRICT = MINMAX | {"G_" + n for n in ARITHMETIC} | {"G_FMAD","G_FLDEXP"}
+PROBES = STATUS | NON_STRICT | {
+    "G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"} | {"G_" + op for op in """
     ASSERT_ALIGN ASSERT_ZEXT ASSERT_SEXT BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR
     INSERT SADDE SBFX SDIV SREM SSUBE TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U UADDE UBFX UDIV UREM USUBE
-    FMINNUM FMAXNUM FMINNUM_IEEE FMAXNUM_IEEE FMINIMUM FMAXIMUM FMINIMUMNUM FMAXIMUMNUM
     FPTOSI FPTOUI FPTOSI_SAT FPTOUI_SAT LLROUND LROUND INTRINSIC_LRINT INTRINSIC_LLRINT
     FPTRUNC FPEXT FCANONICALIZE FFLOOR FCEIL INTRINSIC_TRUNC FRINT FNEARBYINT
     INTRINSIC_ROUNDEVEN INTRINSIC_ROUND
@@ -192,32 +195,35 @@ def check_closed(jobs):
     return prove(jobs)
 
 
-def strict_jobs(name, rows):
-    """Prove exactly the observations returned by the compiler's strict folder."""
+def floating_jobs(name, rows):
+    """Prove the result bits and any reported exception mask."""
     comparison = name in ("G_STRICT_FCMP","G_STRICT_FCMPS")
-    scale = name == "G_STRICT_FLDEXP"
-    if name not in STATUS and not comparison and not scale:
+    scale = name in ("G_FLDEXP","G_STRICT_FLDEXP")
+    strict = name.startswith("G_STRICT_")
+    if name not in STATUS | NON_STRICT and not (comparison or scale):
         return []
     statements = []
-    op = name.removeprefix("G_STRICT_")
-    fields = {"w","rm","ops","out"}
+    op = name.removeprefix("G_STRICT_" if strict else "G_")
+    fields = {"w","ops","out"}
+    if strict:
+        fields.add("rm")
     if comparison:
         fields.add("pred")
     if name in STATUS:
         fields.add("status")
     for row in rows:
-        require(row.keys() == fields, "strict fold fields")
-        out, rm = row["w"], row["rm"]
-        require(type(out) is int and type(rm) is int and 0 <= rm < 5, "strict fold environment")
+        require(row.keys() == fields, "floating fold fields")
+        out, rm = row["w"], row.get("rm",1)
+        require(type(out) is int and type(rm) is int and 0 <= rm < 5, "floating fold environment")
         operands = row["ops"]
-        require(len(operands) == (3 if op == "FMA" else 2), "strict fold arity")
+        require(len(operands) == (3 if op in ("FMA","FMAD") else 2), "floating fold arity")
         w = int(operands[0].split(":")[0])
-        require(w in (16,32,64) and out == (1 if comparison else w), "strict fold width")
+        require(w in (16,32,64) and out == (1 if comparison else w), "floating fold width")
         args = []
         for index, operand in enumerate(operands):
             width, x = operand.split(":")
             v = int(width)
-            require(v in (32,64) if scale and index == 1 else v == w, "strict fold operand width")
+            require(v in (32,64) if scale and index == 1 else v == w, "floating fold operand width")
             args.append(f"({number(v,x)}#{v})")
         value = number(out,row["out"])
         xs = " ".join(args)
@@ -231,11 +237,19 @@ def strict_jobs(name, rows):
             signal = "true" if op == "FCMPS" else "false"
             p = f'(GMIR.FPBits.predicates.idxOf "{pred}")'
             eq = f"(decide ({p} < 16), (compareStrict {signal} {p} {xs}).1) = (true, {value}#1)"
+        elif name in MINMAX:
+            eq = f'minmax "{op}" {xs} = {value}#{out}'
+        elif op == "FMAD":
+            a,b,c = args
+            eq = f'(binary "FADD" 1 (binary "FMUL" 1 {a} {b}).1 {c}).1 = {value}#{out}'
         else:
-            status = row["status"]
-            require(type(status) is int and 0 <= status < 32, "strict fold status")
             fn = "fused" if op == "FMA" else f'binary "{op}"'
-            eq = f"{fn} {rm} {xs} = ({value}#{out}, {status})"
+            if strict:
+                status = row["status"]
+                require(type(status) is int and 0 <= status < 32, "strict fold status")
+                eq = f"{fn} {rm} {xs} = ({value}#{out}, {status})"
+            else:
+                eq = f"({fn} 1 {xs}).1 = {value}#{out}"
         statements.append(eq)
     return statements
 
@@ -295,7 +309,7 @@ def collect():
     require(table['version'] == 1, 'fold version')
     counts = {}
     jobs = []
-    strict = []
+    strict, ordinary = [], []
     for entry in table["operators"]:
         name = entry["name"]
         rows = entry.get("samples", [])
@@ -303,23 +317,36 @@ def collect():
         counts[name] = dict(samples=len(rows), checked=compare(name, rows),
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
         jobs.extend(fold_jobs(name, rows))
-        strict.extend(strict_jobs(name, rows))
+        observations = floating_jobs(name, rows)
+        if name in NON_STRICT:
+            # The compiler repeats 42 FLDEXP samples. Prove every occurrence.
+            expected = 8232 if name in ("G_FMA","G_FMAD") else 1008 if name == "G_FLDEXP" else 588
+            distinct = 966 if name == "G_FLDEXP" else expected
+            require(len(observations) == expected and len(set(observations)) == distinct,
+                    "non-strict fold inventory " + name)
+            ordinary.extend(observations)
+        else:
+            strict.extend(observations)
     checked, statuses, _ = validate(counts)
     pairs = list(division_jobs({e["name"]:e.get("samples",[]) for e in table["operators"]}))
     require(len(pairs) == 340, "paired division inventory")
     jobs.extend(pairs)
     require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
+    require(len(set(ordinary)) == 25074 and len(ordinary) == 25116, "non-strict fold inventory")
     # Always regenerate source from the compiler dump, never from cached proofs.
     with ThreadPoolExecutor(max_workers=8) as pool:
         chunks = (strict[i:i+512] for i in range(0,len(strict),512))
         list(pool.map(check_strict, chunks))
+        chunks = (ordinary[i:i+512] for i in range(0,len(ordinary),512))
+        list(pool.map(lambda batch: check_observations(batch, "GMIR.FloatingFold", "non-strict fold"), chunks))
+    print(len(ordinary), "non-strict FP result proofs")
     print(len(strict), "strict FP result proofs including", statuses, "exception masks")
     proofs = check_closed(jobs)
     require(initial == proof_identity(), "changed fold checker")
     print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
     return dict(**initial,compiler=file_digest(binary),dump=digest(table),
-                counts=counts,proofs=proofs,strictProofs=strict)
+                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary)
 
 
 if __name__ == "__main__":
