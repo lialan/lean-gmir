@@ -41,10 +41,9 @@ message = 'z3.Not'
         data = dict(sources=sources, direct=["oracle.py"], lazy=["fp.py"])
         rows = dispositions(data)
         self.assertEqual(len(rows), 18)
-        for role, row in rows.items():
+        for row in rows.values():
             self.assertTrue(row["unresolved"])
-            if role != "projections":
-                self.assertTrue((Path(__file__).resolve().parents[1] / row["regression"]).is_file())
+            self.assertTrue((Path(__file__).resolve().parents[1] / row["regression"]).is_file())
         for key in ("direct", "lazy"):
             with self.assertRaisesRegex(ValueError, "unclassified"):
                 dispositions({**data, key:["unmapped.py"]})

@@ -25,7 +25,7 @@ ROLES = {
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
     "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
     "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets", "All modes and target proofs"),
-    "projections": ("ops", None, "No CFG or memory admission", "PHI, pointer and memory contracts"),
+    "projections": ("ops ir", "projections", "Enumerated scalar PHI predecessors", "CFG, pointer and memory contracts"),
     "egraph": ("verify_rules", "egraph", "Offline rules and Add3 captures", "Remaining hooks and dynamic extractions"),
     "history": ("history parallel agenda joint_tasks mine", "history", "Pilot SQL replay", "Full campaign resume"),
     "catalog": ("known mine_joint gi-rule-synth admission", "recheck", "Pinned scalar import and recheck", "General refresh and import"),
@@ -43,7 +43,7 @@ def dispositions(clients):
         sources = [modules[n] for n in names.split()]
         covered.update(sources)
         result[role] = dict(sources=sources, scope=checked, unresolved=remaining,
-                            regression=f"tests/test_{test}.py" if test else None)
+                            regression=f"tests/test_{test}.py")
     require(set(clients["direct"] + clients["lazy"]) <= covered, "unclassified solver client")
     return result
 
