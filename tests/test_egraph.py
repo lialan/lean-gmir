@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
+from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
@@ -80,9 +80,23 @@ class EGraph(unittest.TestCase):
         for cert in replay(bad,issue(bad)):
             self.assertEqual(cert["status"], "refuted")
 
+    def test_bitwise_roundtrip(self):
+        jobs = roundtrip_jobs()
+        evidence = issue(jobs)
+        checked = check_roundtrip(evidence)
+        self.assertEqual([cert["observed"]["outputs"][0] for cert in checked],
+                         [["7e01","7c01"],["7c01","7e01"]]*2 +
+                         [["7fc00001","7f800001"],["7f800001","7fc00001"]])
+        self.assertEqual([job["dag"]["nodes"][0][1] for job in jobs], [[32]]*2 + [[64]]*4)
+        with self.assertRaisesRegex(ValueError, "stale or corrupt"):
+            check_roundtrip(issue(jobs[::-1]))
+
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
+        lines.append("fptrunc-of-fpext-same: (G_FPTRUNC (G_FPEXT ?a)) => ?a")
+        with self.assertRaisesRegex(ValueError, "changed rule fptrunc-of-fpext-same"):
+            match([line.replace("G_FPTRUNC", "G_FPEXT") for line in lines] + list(LAWS))
         for before, after in [(" ; refine-defined: a", ""), ("G_ASHR", "G_LSHR"),
                               ("G_SMULFIX:0", "G_SMULFIX:1"), ("G_ICMP:eq ", "G_ICMP:ne "),
                               ("G_SDIV ", "G_UDIV "), ("G_CLMUL ", "G_MUL "), ("G_ANYEXT", "G_ZEXT"), ("$1", "$0")]:
@@ -531,7 +545,10 @@ class EGraph(unittest.TestCase):
         checks = [dict(row, index=i, dag=jobs[i], tier="kernel", axioms=[])
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)):
-            graph = dict(dump="dump", unsupported=[], checks=checks, laws=laws())
+            graph = dict(dump="dump", unsupported=[], checks=checks, laws=laws(),
+                         refuted={ROUNDTRIP: issue(roundtrip_jobs())})
+            with self.assertRaisesRegex(ValueError, "refuted rules"):
+                validate(dict(graph, refuted={}))
             with self.assertRaisesRegex(ValueError, "universal"):
                 validate(dict(graph, laws={}))
             fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]

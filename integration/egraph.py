@@ -7,7 +7,7 @@ from candidates import check, checkpoint, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
 from replay import sample
-from worker import ROOT, call, canonical, digest, require
+from worker import ROOT, call, canonical, digest, issue, replay, require
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 
@@ -618,12 +618,35 @@ def fact_statements(lhs, rhs, w):
         yield dict(d,guard=guard)
 
 
+ROUNDTRIP = "fptrunc-of-fpext-same"
+
+
+def roundtrip_jobs():
+    # Unlike the legacy floating comparison, this profile observes NaN bits.
+    jobs = []
+    for w, mid, snan in [(16,32,0x7c01), (16,64,0x7c01), (32,64,0x7f800001)]:
+        x = ["in",0,w]
+        cast = ("G_FPTRUNC",w,[("G_FPEXT",mid,[x])])
+        for pair in [(cast,x),(x,cast)]:
+            dag = Graph().dag([w], ["true"], [pair])
+            jobs.append(dict(dag=dag, samples=[[sample(w,snan)]]))
+    return jobs
+
+
+def check_roundtrip(evidence):
+    certs = replay(roundtrip_jobs(), evidence)
+    require(all(c["status"] == "refuted" for c in certs), "missing bitwise refutation")
+    return certs
+
+
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
     for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
+    require(by_name.pop(ROUNDTRIP, None) == f"{ROUNDTRIP}: (G_FPTRUNC (G_FPEXT ?a)) => ?a",
+            "changed rule " + ROUNDTRIP)
     for line in LAWS:
         name = line.partition(": ")[0]
         require(by_name.pop(name, None) == line, "changed rule " + name)
@@ -815,6 +838,8 @@ def validate(graph, recheck=False):
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
     require(canonical(graph["laws"]) == canonical(laws()), "changed universal evidence")
+    require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
+    check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
         require(all(canonical(proof[k]) == canonical(v) for k,v in row.items()),
                 "e-graph mapping")
@@ -831,6 +856,8 @@ def report():
     path.unlink(missing_ok=True)
     initial = proof_identity()
     dump, unsupported, rows, jobs = inventory()
+    refutation = issue(roundtrip_jobs())
+    check_roundtrip(refutation)
     check_witnesses(rows, jobs)
     proofs = prove(jobs, run_chunk=partial(checkpoint, OUT/"history.sqlite3", initial))
     for row, p in zip(rows,proofs,strict=True):
@@ -838,12 +865,13 @@ def report():
     require(initial == proof_identity(), "checker changed during e-graph replay")
     evidence = laws()
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
-                                    unsupported=unsupported, checks=rows, laws=evidence)))
+                                    unsupported=unsupported, checks=rows, laws=evidence,
+                                    refuted={ROUNDTRIP: refutation})))
     covered = len({r["rule"] for r in rows}) + len(evidence["theorems"])
     unreachable = len(evidence["unreachable"])
-    print("e-graph", covered, "/", covered + unreachable + len(unsupported), "entries,",
+    print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
-          unreachable, "unreachable")
+          unreachable, "unreachable, 1 refuted")
 
 
 if __name__ == "__main__":

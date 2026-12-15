@@ -531,8 +531,16 @@ Two further entries have unsatisfiable hooks. The compiler folds
 `icmp-eq-range` and `icmp-ne-range` only when the exact comparison region
 is empty or full. For every positive width, the constant itself and its
 bitwise complement give opposite answers. The results index lists these
-two proofs of unreachability separately from the 447 rewrites and the
-129 unsupported entries.
+two proofs of unreachability separately from the 447 rewrites, one
+refuted rule and 128 unsupported entries.
+
+For `fptrunc-of-fpext-same`, the checker binds the exact rule text to
+six refutations under bitwise observation. It checks both directions of
+binary16 through binary32 or binary64 and binary32 through binary64.
+The kernel replays the three signaling NaN witnesses and observes a
+changed quiet bit each time. This excludes the unconditional rule from
+this profile. It makes no claim about a compiler context that permits
+different NaN results.
 
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions
