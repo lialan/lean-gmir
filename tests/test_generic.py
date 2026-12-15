@@ -27,6 +27,17 @@ class GenericIntegers(unittest.TestCase):
         self.assertEqual(evaluate("G_FPEXT",[16],[32],[(1,),(0x8000,),(0x7c05,),(None,)]),
                          [["33800000"],["80000000"],["7fc0a000"],["poison"]])
 
+    def test_truncate_toward_zero(self):
+        values = [(x,) for x in (0xbc00,0xb800,0x57ff,0x5800,0x5bff,0x5c00,0x7c00,0x7e01,None)]
+        for op, head in [("G_FPTOSI",["ff","00","7f","poison","poison"]),
+                         ("G_FPTOUI",["poison","00","7f","80","ff"])]:
+            self.assertEqual(evaluate(op,[16],[8],values), [[x] for x in head + ["poison"]*4])
+        values = [(x,) for x in (0xc3e0000000000000,0x43e0000000000000,0x43f0000000000000)]
+        self.assertEqual(evaluate("G_FPTOSI",[64],[64],values),
+                         [["8000000000000000"],["poison"],["poison"]])
+        self.assertEqual(evaluate("G_FPTOUI",[64],[64],values),
+                         [["poison"],["8000000000000000"],["poison"]])
+
     def test_division(self):
         for w in (1,2,3,4):
             for signed in (True,False):

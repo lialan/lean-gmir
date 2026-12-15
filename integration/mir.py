@@ -105,10 +105,7 @@ def check_conversion(op, ws, args, nodes):
         raise Invalid("conversion signature")
     kind, i, slot = args[0]
     src = nodes[i][1][slot] if kind == "n" else i if kind == "lit" else slot
-    if op in ("G_FPTOSI","G_FPTOUI"):
-        if src != 32 or ws != [32]:
-            raise Unsupported("expected binary32 to i32")
-    elif op in ("G_FPEXT","G_FPTRUNC","G_FPTOSI_SAT","G_FPTOUI_SAT"):
+    if op in ("G_FPEXT","G_FPTRUNC","G_FPTOSI","G_FPTOUI","G_FPTOSI_SAT","G_FPTOUI_SAT"):
         if src not in (16,32,64) or (op in ("G_FPEXT","G_FPTRUNC") and ws[0] not in (16,32,64)):
             raise Unsupported("expected binary16, binary32 or binary64")
     elif src > 64 or ws[0] not in (16,32,64):

@@ -109,14 +109,15 @@ def compare(name, rows):
 MULTI = OVERFLOW | {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVISION = {"G_"+s+op for s in "SU" for op in ("DIV","REM","DIVREM")}
 CONVERSIONS = {"G_FPEXT","G_FPTRUNC","G_FPTOSI_SAT","G_FPTOUI_SAT"}
-CLOSED = OPS | MULTI | DIVISION | CONVERSIONS | {"G_" + op for op in """
+TRUNCATING = {"G_FPTOSI","G_FPTOUI"}
+CLOSED = OPS | MULTI | DIVISION | CONVERSIONS | TRUNCATING | {"G_" + op for op in """
     BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR TRUNC_SSAT_S TRUNC_SSAT_U
-    TRUNC_USAT_U UBFX SBFX FPTOSI FPTOUI
+    TRUNC_USAT_U UBFX SBFX
 """.split()}
 
 
 def fold_jobs(name, rows):
-    """Keep every resize and saturating FP conversion, sample other signatures."""
+    """Keep every defined FP conversion to integer and resize, sample other signatures."""
     if name not in CLOSED or name in DIVISION:
         return
     groups = defaultdict(dict)
@@ -125,8 +126,6 @@ def fold_jobs(name, rows):
             require(name not in CONVERSIONS, "missing conversion result")
             continue
         xs = tuple(row["ops"])
-        if name in ("G_FPTOSI", "G_FPTOUI") and (row["w"] != 32 or not xs[0].startswith("32:")):
-            continue
         width = None if name in MULTI else row["w"]
         slots = groups[xs, row.get("imm", row.get("pred")), width]
         slot = row.get("res", 0)
@@ -140,7 +139,7 @@ def fold_jobs(name, rows):
         outs = [slots[i] for i in range(len(slots))]
         widths = [x[1] for x in outs]
         op = name if imm is None else f"{name}:{imm}"
-        signature = op, xs if name in CONVERSIONS else tuple(x[1] for x in args), tuple(widths)
+        signature = op, xs if name in CONVERSIONS | TRUNCATING else tuple(x[1] for x in args), tuple(widths)
         # Prefer nonzero examples with distinct operands over all-zero identities.
         score = sum(int(x[2],16) != 0 for x in args + outs), len(set(xs))
         if signature in chosen and chosen[signature][0] >= score:
@@ -187,7 +186,10 @@ def check_closed(jobs):
     names = {op.partition(":")[0] for d in jobs for op,_,_ in d["nodes"]}
     casts = [d for d in jobs if d["nodes"][0][0] in CONVERSIONS]
     require(len(casts) == len({canonical(d) for d in casts}) == 2004, "conversion inventory")
-    require(names == CLOSED and len(jobs) == 2615, "closed fold inventory")
+    for name, expected in [("G_FPTOSI",455),("G_FPTOUI",302)]:
+        conversions = [d for d in jobs if d["nodes"][0][0] == name]
+        require(len(conversions) == len({canonical(d) for d in conversions}) == expected, name)
+    require(names == CLOSED and len(jobs) == 3370, "closed fold inventory")
     for i in range(0,len(jobs),CHUNK):
         batch = jobs[i:i+CHUNK]
         replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])

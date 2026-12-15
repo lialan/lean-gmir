@@ -18,13 +18,13 @@ class FoldRegions(unittest.TestCase):
         jobs = [dag for _,dag,_ in cases if dag]
         skipped = [s for _,_,s in cases if s]
         self.assertEqual(len(cases), 1950)
-        self.assertEqual(len({canonical(d) for d in jobs}), 1259)
-        self.assertEqual(len({canonical(s) for s in skipped}), 691)
+        self.assertEqual(len({canonical(d) for d in jobs}), 1299)
+        self.assertEqual(len({canonical(s) for s in skipped}), 651)
         self.assertEqual(len({name for name,d,_ in cases if d}), 90)
-        self.assertEqual(sum(len(d["outputs"]) for d in jobs), 1361)
+        self.assertEqual(sum(len(d["outputs"]) for d in jobs), 1401)
         self.assertEqual(Counter(s["reason"] for s in skipped), {
             "different bit-field index widths":588, "count result cannot represent input width":56,
-            "non-saturating conversion outside f32 to i32":40, "more than eight split results":5,
+            "more than eight split results":5,
             "only nonzero divisor is signed minus one":2})
         split = next(d for name,d,_ in cases if name == "fold-unmerge" and d and len(d["outputs"]) == 8)
         propose([split])

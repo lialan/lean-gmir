@@ -93,8 +93,9 @@ flags, undef, vectors, memory and control flow are outside this interface.
   `false oeq ogt oge olt ole one ord uno ueq ugt uge ult ule une true`.
   Classification and comparison return i1. `G_SITOFP` and `G_UITOFP`
   accept up to 64 input bits and round to nearest with ties to even.
-  `G_FPTOSI` and `G_FPTOUI` convert binary32 to i32, truncate toward
-  zero and give poison for nonfinite or out-of-range results.
+  `G_FPTOSI` and `G_FPTOUI` truncate binary16, binary32 and binary64
+  toward zero to produce integers of 1 to 256 bits. Nonfinite inputs
+  and out-of-range truncated results give poison.
   `G_FPTOSI_SAT` and `G_FPTOUI_SAT` clamp to the result range and map
   NaNs to zero. `G_FPEXT` and `G_FPTRUNC` widen and narrow between the
   three binary formats. The pinned fold model quiets NaNs and rounds
@@ -484,10 +485,12 @@ returns no constant. A concrete zero would fail those proofs.
 These proof counts overlap the sampler total and apply only to the
 sampled operands and environments.
 
-The kernel also checks 2,615 closed scalar rewrites across 81 operators.
+The kernel also checks 3,370 closed scalar rewrites across 81 operators.
 These include every sampled `G_FPEXT` (139), `G_FPTRUNC` (195),
-`G_FPTOSI_SAT` (835) and `G_FPTOUI_SAT` (835) result. Each proof compares
-the exact bit patterns in both directions. Another 271 use
+`G_FPTOSI_SAT` (835) and `G_FPTOUI_SAT` (835) result, plus every defined
+`G_FPTOSI` (455) and `G_FPTOUI` (302) result. The latter two groups also
+appear in the unary checks above. Each proof compares the exact bit
+patterns in both directions. Another 269 use
 one example per selected operation signature and immediate. Another
 340 use paired quotient and remainder observations for identical
 8-bit or 32-bit operands with safe divisors. Each checks the separate
@@ -596,21 +599,20 @@ refuted rule and 90 constant folding hooks.
 [fold_hooks.py](integration/fold_hooks.py) enumerates 1,950 combinations
 of operand widths, result tuples and immediates for those 90 hooks.
 The legacy verifier defines the proposed constant by evaluating the
-left side. For each of 1,259 combinations the Lean evaluator proposes
+left side. For each of 1,299 combinations the Lean evaluator proposes
 one concrete result tuple. The kernel then proves defined equality
-for all 1,361 slots. Every hook has at least one such witness.
+for all 1,401 slots. Every hook has at least one such witness.
 This checks applicability on those inputs. The separate MIR tests
 below inspect actual C++ results.
 
-The other 691 combinations are listed in `excludedFoldTypes`.
+The other 651 combinations are listed in `excludedFoldTypes`.
 The legacy verifier allows 588 with different bit-field index widths,
 although the pinned LLVM `GenericOpcodes.td` assigns both operands
 to `type1`. The scalar profile excludes 56 count types too narrow
-for the input width, 40 non-saturating FP conversions outside f32
-to i32, five splits with more than eight results and two signed
+for the input width, five splits with more than eight results and two signed
 one-bit divisions or remainders. Their only nonzero divisor is −1.
 The optional [oracle comparison](integration/fold_oracle.py) checks
-the full enumeration and compares values for 1,349 projections.
+the full enumeration and compares values for 1,389 projections.
 The older verifier tests at most four slots per instruction, so it
 omits 12 slots of three eight-way splits.
 

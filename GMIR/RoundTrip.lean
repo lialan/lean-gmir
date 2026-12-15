@@ -223,11 +223,11 @@ open Expr
 
 def roundTrips := [true,false].flatMap fun s =>
   let a : Expr 32 := input 0
-  [Checked.mk (single [32] (.fits s) (fromFP s (toFP s a)) a) "intFloatInt" (by
+  [Checked.mk (single [32] (.fits s) (fromFP s (toFP s a : Expr 32)) a) "intFloatInt" (by
       apply singleProof
       intro e h g
       exact intFloatInt s _ _ (h 32 0) g),
-   Checked.mk (single [32] .integral (toFP s (fromFP s a)) a) "floatIntFloat" (by
+   Checked.mk (single [32] .integral (toFP s (fromFP s a : Expr 32)) a) "floatIntFloat" (by
       apply singleProof
       intro e _ g
       exact floatIntFloat s _ g)]

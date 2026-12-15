@@ -64,7 +64,11 @@ class FoldSamples(unittest.TestCase):
         jobs = list(fold_jobs("G_FPTOSI_SAT",rows))
         self.assertEqual(len(jobs),3)
         jobs.extend(fold_jobs("G_FPTRUNC",[dict(w=16,ops=["32:3f801000"],out="3c00")]))
-        self.assertEqual(len(prove_chunk(jobs)),4)
+        for op in ("G_FPTOSI","G_FPTOUI"):
+            samples = [dict(w=8,ops=["16:"+x],out=y) for x,y in
+                       [("3c00","01"),("4000","02"),("7c00",None)]]
+            jobs.extend(fold_jobs(op,samples))
+        self.assertEqual(len(prove_chunk(jobs)),8)
         wrong, = fold_jobs("G_FPTOUI_SAT",rows[:1])
         result, = call("evalBatch",[dict(dag=wrong,samples=[[]])])
         self.assertFalse(result["rows"][0]["refines"])

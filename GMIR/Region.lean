@@ -104,7 +104,7 @@ inductive Expr : Nat → Type where
   | fcmp (p : Nat) (a b : Expr n) : Expr 1
   | fpResize (a : Expr m) : Expr n
   | fromFPSat (signed : Bool) (a : Expr m) : Expr n
-  | fromFP (signed : Bool) (a : Expr 32) : Expr 32
+  | fromFP (signed : Bool) (a : Expr m) : Expr n
   | toFP (signed : Bool) (a : Expr m) : Expr n
   | sextInReg (k : Nat) (a : Expr n) : Expr n
   | resize (signed : Bool) (a : Expr m) : Expr n
@@ -149,6 +149,20 @@ def choose : Value 1 → Value w → Value w → Value w
   | .val c, x, y => if c = 1 then x else y
   | .poison, _, _ => .poison
 
+/-- Keep the binary32 round-trip theorems on their original definition. -/
+def truncateFP (s : Bool) (a : Value v) : Value w :=
+  if hv : v = 32 then
+    if hw : w = 32 then hw.symm ▸ Binary32.toInteger s (hv ▸ a)
+    else generic a
+  else generic a
+where
+  generic : Value v → Value w
+    | .poison => .poison
+    | .val x =>
+      match FloatingFold.integer w (if s then "FPTOSI" else "FPTOUI") x with
+      | none => .poison
+      | some y => .val y
+
 def absVal : Value w → Value w
   | .poison => .poison
   | .val x => .val (if x.slt 0 then -x else x)
@@ -181,7 +195,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     match a.eval e with
     | .poison => .poison
     | .val x => .val (FloatingFold.saturatingInteger w s x)
-  | _, .fromFP s a => Binary32.toInteger s (a.eval e)
+  | _, .fromFP s a => truncateFP s (a.eval e)
   | _, .toFP s a => convert s (a.eval e)
   | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
   | _, .resize s a => resizeVal s (a.eval e)
@@ -242,7 +256,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | _, .fcmp p a b => do node ("G_FCMP:" ++ FPBits.predicates[p]!) [1] [← a.emit, ← b.emit]
   | w, @Expr.fpResize v _ a => do node (if v < w then "G_FPEXT" else "G_FPTRUNC") [w] [← a.emit]
   | w, .fromFPSat s a => do node (if s then "G_FPTOSI_SAT" else "G_FPTOUI_SAT") [w] [← a.emit]
-  | _, .fromFP s a => do node (if s then "G_FPTOSI" else "G_FPTOUI") [32] [← a.emit]
+  | w, .fromFP s a => do node (if s then "G_FPTOSI" else "G_FPTOUI") [w] [← a.emit]
   | w, .toFP s a => do node (if s then "G_SITOFP" else "G_UITOFP") [w] [← a.emit]
   | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]
   | w, @Expr.resize v _ s a => do

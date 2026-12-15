@@ -75,8 +75,6 @@ def restriction(op, args, results):
         return "only nonzero divisor is signed minus one"
     if op in COUNTS and 1 << results[0] <= args[0]:
         return "count result cannot represent input width"
-    if op in ("G_FPTOSI","G_FPTOUI") and (args != [32] or results != [32]):
-        return "non-saturating conversion outside f32 to i32"
     if len(results) > 8:
         return "more than eight split results"
 

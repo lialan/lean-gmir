@@ -156,8 +156,8 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       if !FPBits.supported a.w then throw "unsupported"
       return [⟨w,.fromFPSat (op == "G_FPTOSI_SAT") a.term,cost⟩]
     if op == "G_FPTOSI" || op == "G_FPTOUI" then
-      if w != 32 then throw "unsupported"
-      return [⟨32,.fromFP (op == "G_FPTOSI") (← a.atWidth 32),cost⟩]
+      if !FPBits.supported a.w then throw "unsupported"
+      return [⟨w,.fromFP (op == "G_FPTOSI") a.term,cost⟩]
     if op == "G_SITOFP" || op == "G_UITOFP" then
       if ![16,32,64].contains w || a.w > 64 then throw "unsupported"
       return [⟨w,.toFP (op == "G_SITOFP") a.term,cost⟩]

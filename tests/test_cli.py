@@ -136,10 +136,13 @@ class Commands(unittest.TestCase):
                              ("G_FPEXT",32,16),("G_FPTRUNC",32,32),("G_FPTRUNC",16,64)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
-        for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32),("G_UITOFP",128,32),
+        for op, src, dst in [("G_FPTOSI",8,64),("G_FPTOUI",128,32),("G_UITOFP",128,32),
                              ("G_FPEXT",16,128),("G_FPTOSI_SAT",8,32)]:
             conversion(op,src,dst)
             self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+        for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32)]:
+            conversion(op,src,dst)
+            self.assertEqual(self.cli("check",self.path)["status"],"CHECKED")
         conversion("G_FPTOSI",32,32)
         data = self.work/"inputs.json"
         data.write_text('{"%x":"7fc00000"}')

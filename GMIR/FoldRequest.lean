@@ -14,9 +14,9 @@ def unary (op : String) (out : Nat) {w : Nat} (a : BitVec w) :
   if !FPBits.supported w then throw "input width"
   if ["FPTOSI","FPTOUI","FPTOSI_SAT","FPTOUI_SAT","LLROUND","LROUND",
       "INTRINSIC_LRINT","INTRINSIC_LLRINT"].contains op then
-    if w == 32 && out == 32 && (op == "FPTOSI" || op == "FPTOUI") then
-      match Binary32.toInteger (op == "FPTOSI") (.val (a.setWidth 32)) with
-      | .val b => return some (b.setWidth out)
+    if op == "FPTOSI" || op == "FPTOUI" then
+      match truncateFP (w := out) (op == "FPTOSI") (.val a) with
+      | .val b => return some b
       | .poison => return none
     return integer out op a
   if FPBits.supported out && ((op == "FPTRUNC" && w > out) || (op == "FPEXT" && w < out)) then
