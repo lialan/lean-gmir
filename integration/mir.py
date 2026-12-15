@@ -38,20 +38,28 @@ def array(value, size=None):
 
 
 REGISTER = r"%(?:[a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)"
-TYPE = r"([isf][1-9][0-9]{0,2}|<[^<>]+>)"
+TYPE = r"(p[0-9]+|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
+
+
+def pointer(t):
+    return t == "p0" or t.endswith("p0>")
 
 
 def shape(text):
+    if text.startswith("p"):
+        if text != "p0":
+            raise Unsupported("only integral 64-bit p0 pointers")
+        return 64
     if not text.startswith("<"):
         return width(int(text[1:]))
     if "vscale" in text or " x f" in text:
-        raise Unsupported("expected fixed integer vector")
-    m = re.fullmatch(r"<([1-9][0-9]{0,2})\s+x\s+[is]([1-9][0-9]{0,2})>", text)
+        raise Unsupported("expected fixed integer or p0 vector")
+    m = re.fullmatch(r"<([1-9][0-9]{0,2})\s+x\s+([is][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
     n = int(m[1])
     if not 2 <= n <= 64:
         raise Unsupported("expected 2 to 64 lanes")
-    return n, width(int(m[2]))
+    return n, shape(m[2])
 
 
 def bindings(text):
@@ -148,6 +156,36 @@ FLAGS = {
 }
 
 
+POINTER_OPS = {"G_PTR_ADD", "G_PTRMASK", "G_INTTOPTR", "G_PTRTOINT"}
+COPIES = {"COPY", "G_CONSTANT_FOLD_BARRIER", "G_BITCAST"}
+
+
+def check_pointers(op, defs, types):
+    dst = pointer(defs[0][1])
+    ps = [pointer(t) for t in types]
+    if not any(pointer(t) for _,t in defs) and not any(ps) and op not in POINTER_OPS:
+        return
+    expect(len(defs) == 1, "pointer result count")
+    if op in ("G_PTR_ADD", "G_PTRMASK"):
+        valid = dst and ps == [True,False] and shape(types[1]) == shape(defs[0][1])
+    elif op in ("G_INTTOPTR", "G_PTRTOINT"):
+        valid = dst == (op == "G_INTTOPTR") and ps == [not dst]
+    elif op.startswith("G_ICMP:"):
+        valid = not dst and ps == [True,True]
+    elif op == "G_SELECT":
+        valid = dst and ps == [False,True,True]
+    elif op == "G_EXTRACT_VECTOR_ELT":
+        valid = dst and ps == [True,False]
+    elif op == "G_INSERT_VECTOR_ELT":
+        valid = dst and ps == [True,True,False]
+    elif op in ("G_SPLAT_VECTOR","G_BUILD_VECTOR","G_CONCAT_VECTORS","COPY",
+                "G_CONSTANT_FOLD_BARRIER") or op.startswith("G_SHUFFLE_VECTOR:"):
+        valid = dst and all(ps)
+    else:
+        valid = False
+    expect(valid, "invalid pointer signature for " + op)
+
+
 def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, t) for x, t in inputs.items()}
@@ -157,7 +195,7 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
 
     def operand(text):
         if not text.startswith("%"):
-            return literal(text)
+            return literal(text), text.split()[0]
         match = re.fullmatch(rf"{USE}(?:\s+{KNOWN})?", text)
         expect(match, f"invalid register {text}")
         x, annotation, pattern = match.groups()
@@ -172,14 +210,14 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
         ref, t = registers[x]
         expect(not annotation or annotation.split() == t.split(), f"inconsistent type for {text}")
         unused.discard(ref.partition(".")[0] if isinstance(ref, str) else x)
-        return ref
+        return ref, t
 
     while lines:
         number, line = lines.popleft()
         if line.startswith("ret "):
             outputs = [operand(item.strip()) for item in line[4:].split(",")]
             expect(not unused, "dead definition")
-            return statements, outputs
+            return statements, [r for r,_ in outputs], [pointer(t) for _,t in outputs]
         count += 1
         if count > 64:
             raise Unsupported("too many instructions")
@@ -203,6 +241,7 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             flags.add("nusw")
         expect(op not in ("require", "within"), "reserved opcode")
         if op == "G_CONSTANT":
+            expect(not pointer(defs[0][1]), "use G_INTTOPTR for integer addresses")
             value = literal(arguments)
             expect(len(defs) == 1 and widths[0] == value[1], "constant width mismatch")
             refs = [value]
@@ -231,8 +270,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 op += ":" + pred[1]
             elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
                 op += ":" + args.pop()
+            operands = [operand(a) for a in args]
+            check_pointers(op, defs, [t for _,t in operands])
             op = " ".join([*(f for f in FLAGS if f in flags), op])
-            statements.append([base, op, widths, [operand(a) for a in args]])
+            statements.append([base, op, widths, [r for r,_ in operands]])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
         unused.add(base)
         for (x, t), ref in zip(defs, refs, strict=True):
@@ -257,19 +298,25 @@ def parse_text(text):
     guards = []
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
-    source, src = parse_side(lines, types, profile, infer=not explicit, guards=guards)
+    source, src, src_ptrs = parse_side(lines, types, profile, infer=not explicit, guards=guards)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst = parse_side(lines, types, profile)
+    target, dst, dst_ptrs = parse_side(lines, types, profile)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
+    expect(src_ptrs == dst_ptrs, "live-out pointer mismatch")
+    pointers = [x for x,t in types.items() if pointer(t)]
+    if profile and (pointers or any(src_ptrs) or any(
+            op.split()[-1] in POINTER_OPS for _,op,_,_ in source+target)):
+        raise Unsupported("pointer layout for target profile")
     return dict(inputs=inputs, guard=condition, source=source, target=target,
+                pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_ptrs) if p],
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
 
 
 def name(value, expanded=False):
-    pattern = REGISTER + (r"(?:\[[0-9]+\])?" if expanded else "")
+    pattern = REGISTER + (r"(?:\.(?:lo|hi))?(?:\[[0-9]+\])?" if expanded else "")
     expect(type(value) is str and re.fullmatch(pattern, value),
            "expected SSA name")
     return value
@@ -361,10 +408,12 @@ def read_rewrite(text):
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
-        if any(isinstance(w, tuple) for w in types) or any(
-                " " in op for key in ("source","target") for _,op,_,_ in obj[key]):
+        pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
+        if pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
+                " " in op or op in POINTER_OPS | COPIES
+                for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
-            obj, layout = expand(obj)
+            obj, layout = expand(obj, pointers, ptr_out)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}

@@ -212,6 +212,39 @@ The same operand restrictions apply as for unflagged instructions.
 The trusted reader lowers flags into ordinary scalar operations and
 `require` nodes. Lean checks each condition and result in the expanded DAG.
 
+### Integral pointer addresses
+
+The standalone text reader accepts scalar `p0` and fixed vectors such as
+`<2 x p0>` with 64-bit addresses and 64-bit indices. Use this profile
+only for integral address space zero with those widths. It compares
+addresses and poison. It does not establish pointer provenance, aliasing,
+memory safety or equivalence of accesses. Other address spaces and
+target-specific pointer layouts are unsupported.
+
+- `G_PTR_ADD` adds an i64 byte displacement per lane. `nuw` checks unsigned
+  addition. `nusw` checks that adding a signed displacement to the unsigned
+  base address stays in the unsigned address range.
+- `inbounds` implies `nusw`. For a nonzero displacement, both addresses
+  must lie in the original object's inclusive interval, ending at its
+  one-past address. A zero displacement needs no valid object. Supply
+  additional inputs `%p.lo` and `%p.hi` for each such pointer live-in
+  `%p`, with the same lane shape. A zero lower bound denotes no object.
+  The reader tracks bounds through splats, copies and chained additions.
+  It rejects an inbounds check if the originating input is unknown.
+- `G_PTRMASK` computes a bitwise AND. `G_PTRTOINT` and `G_INTTOPTR`
+  truncate or zero-extend the address when widths differ.
+
+[ptr.mir](examples/ptr.mir) drops the flags and replaces splats with
+explicit builds. In [the sample](examples/ptr-inputs.json), the first
+lane reaches the one-past address and the second exceeds it. The second
+source lane is poison, so a defined target is a valid refinement.
+
+```sh
+gmir eval examples/ptr.mir --inputs examples/ptr-inputs.json
+gmir prove examples/ptr.mir --certificate "$work/ptr.gmir"
+gmir replay "$work/ptr.gmir" --rewrite examples/ptr.mir
+```
+
 ### Fixed integer vectors
 
 [vector.mir](examples/vector.mir) commutes an addition of two four-lane

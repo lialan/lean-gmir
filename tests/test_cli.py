@@ -344,6 +344,70 @@ ret i8 0x48, %0
             self.path.write_text(text.replace(old,new))
             self.cli("check", self.path, code=code)
 
+    def test_pointer_flags(self):
+        sample = self.work / "inputs.json"
+        mask = (1 << 64) - 1
+        for flags, base, off, poison in [
+                ("nuw", 0, -1, False), ("nusw", 0, -1, True),
+                ("nuw", 1, -1, True), ("nusw", 1, -1, False),
+                ("nusw", mask, 1, True), ("nuw", mask, 1, True),
+                ("inbounds", 0, 0, False), ("inbounds", 0, 16, True),
+                ("inbounds", 15, 1, True), ("inbounds", 16, 16, False),
+                ("inbounds", 32, -16, False), ("inbounds", 32, 1, True),
+                ("inbounds", 33, -1, True), ("inbounds", 33, 0, False),
+                ("nusw inbounds", 16, -1, True), ("nuw inbounds", 32, -1, True)]:
+            with self.subTest(flags=flags, base=base, off=off):
+                side = f"%r:_(p0) = G_PTR_ADD %p(p0), i64 {off}\nret %r\n"
+                self.path.write_text(side.replace("G_PTR", flags+" G_PTR") + "=>\n" + side)
+                inputs = {"%p":f"{base:016x}"}
+                if "inbounds" in flags:
+                    inputs.update({"%p.lo":f"{16:016x}", "%p.hi":f"{32:016x}"})
+                sample.write_text(json.dumps(inputs))
+                value = f"{(base+off)&mask:016x}"
+                self.assertEqual(self.cli("eval", self.path, "--inputs", sample)["outputs"],
+                                 [["poison" if poison else value, value]])
+
+    def test_pointer_lanes(self):
+        path = EX/"ptr.mir"
+        result = self.cli("eval", path, "--inputs", EX/"ptr-inputs.json")
+        self.assertEqual(result["outputs"], [["0000000000001010"]*2, ["poison","0000000000001014"]])
+        self.assertEqual(self.cli("prove", path, "--certificate", self.path)["status"], "PROVED")
+        self.assertEqual(self.cli("replay", self.path, "--rewrite", path)["status"], "PROVED")
+        self.path.write_text("""%a:_(<2 x p0>) = inbounds G_PTR_ADD %x(<2 x p0>), %d(<2 x i64>)
+%b:_(<2 x p0>) = inbounds G_PTR_ADD %a, %d
+ret %b
+=>
+ret %x
+""")
+        sample = self.work / "inputs.json"
+        sample.write_text(json.dumps({k:[f"{x:016x}" for x in v] for k,v in
+                                      [("%x",[8,8]),("%d",[1,1]),("%x.lo",[4,4]),("%x.hi",[9,10])]}))
+        outputs = self.cli("eval", self.path, "--inputs", sample)["outputs"]
+        self.assertEqual([s for s,_ in outputs], ["poison","000000000000000a"])
+
+    def test_pointer_types(self):
+        text = """%p:_(p0) = G_INTTOPTR %x(i32)
+%q:_(p0) = G_PTRMASK %p, i64 -4
+%r:_(i32) = G_PTRTOINT %q
+ret %r
+=>
+%r:_(i32) = G_AND %x, i32 -4
+ret %r
+"""
+        sample = self.work / "inputs.json"
+        sample.write_text('{"%x":"fffffffb"}')
+        self.path.write_text(text)
+        self.assertEqual(self.cli("eval", self.path, "--inputs", sample)["outputs"],
+                         [["fffffff8"]*2])
+        for old, new, code in [("G_PTRMASK", "G_ADD", 2), ("p0", "p1", 3),
+                               ("G_INTTOPTR %x(i32)", "G_CONSTANT i64 0", 2),
+                               ("i64 -4", "i32 -4", 2), ("G_PTRTOINT", "G_INTTOPTR", 2),
+                               ("ret %r\n=>", "ret %q\n=>", 2),
+                               ("G_PTRMASK", "nsw G_PTR_ADD", 2),
+                               ("G_PTRMASK", "inbounds G_PTR_ADD", 3)]:
+            self.path.write_text(text.replace(old, new))
+            self.cli("check", self.path, code=code)
+
     def test_vector_types(self):
         text = (EX/"vector.mir").read_text()
         for old, new, code in [("%x(<4 x i32>)", "%x(<2 x i64>)", 2),

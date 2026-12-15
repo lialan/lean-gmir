@@ -1,5 +1,5 @@
-"""Expand fixed integer vectors to ordered scalar SSA, without the consumer."""
-from mir import Invalid, Unsupported, array, expect
+"""Expand fixed vectors, integral pointers and poison flags to scalar SSA."""
+from mir import COPIES, Unsupported, array, expect
 
 
 REDUCTIONS = {"G_VECREDUCE_"+op: "G_"+op for op in
@@ -42,10 +42,13 @@ def expand_guard(g, inputs):
     return result
 
 
-def expand_side(statements, inputs, returns):
+def expand_side(statements, inputs, returns, pointers, objects):
     values = {x:(shape(t), lanes(x,shape(t)[0])) for x,t in inputs.items()}
     out = []
     bounds = {}
+    # Lane permutations and splats retain scalar references, so they also
+    # retain the originating object's identity across both rewrite sides.
+    origins = {ref:ref for x in pointers for ref in values[x][1]}
 
     def read(a):
         if isinstance(a, list):
@@ -93,10 +96,25 @@ def expand_side(statements, inputs, returns):
         def scalar(name, bits, *xs):
             return emit(name, [bits], list(xs))[0]
 
-        value = scalar(op, w, *args)
+        if op in ("G_PTR_ADD", "G_PTRMASK"):
+            value = scalar("G_ADD" if op == "G_PTR_ADD" else "G_AND", w, a, b)
+        else:
+            value = scalar(op, w, *args)
         result = value
         for flag in flags:
-            if op in ("G_ADD", "G_SUB", "G_MUL"):
+            if flag == "inbounds":
+                if not isinstance(a, str) or a not in origins:
+                    raise Unsupported("inbounds needs a tracked pointer live-in")
+                base, _, lane = origins[a].partition("[")
+                objects.add(base)
+                suffix = "[" + lane if lane else ""
+                ok = scalar("within", 1, a, value, base+".lo"+suffix, base+".hi"+suffix)
+            elif op == "G_PTR_ADD":
+                # For a negative signed offset, unsigned carry is required.
+                _, carry = emit("G_UADDO", [w,1], args)
+                sign = scalar("G_ICMP:slt", 1, b, zero) if flag == "nusw" else ["lit",1,"0"]
+                ok = scalar("G_ICMP:eq", 1, carry, sign)
+            elif op in ("G_ADD", "G_SUB", "G_MUL"):
                 kind = "U" if flag == "nuw" else "S"
                 _, overflow = emit("G_"+kind+op[2:]+"O", [w,1], args)
                 ok = scalar("G_ICMP:eq", 1, overflow, ["lit",1,"0"])
@@ -120,12 +138,32 @@ def expand_side(statements, inputs, returns):
             else:
                 raise Unsupported(flag + " " + op)
             result = scalar("require", w, ok, result)
+        if op in ("G_PTR_ADD", "G_PTRMASK") and isinstance(a, str) and a in origins:
+            origins[result] = origins[a]
         return result
 
     def instruction(op, results, args):
         *flags, op = op.split()
         types, groups = zip(*(read(a) for a in args), strict=True)
         n,w = results[0]
+        if op in COPIES:
+            expect(len(results) == len(args) == 1, "copy arity")
+            if op == "G_BITCAST" and types[0] != (n,w):
+                raise Unsupported("bitcast with lane regrouping")
+            expect(types[0] == (n,w), "copy type")
+            return groups
+        if op in ("G_INTTOPTR", "G_PTRTOINT"):
+            expect(len(results) == len(args) == 1 and types[0][0] == n, "pointer cast shape")
+            if types[0][1] == w:
+                return groups
+            op = "G_TRUNC" if types[0][1] > w else "G_ZEXT"
+        if op == "G_SPLAT_VECTOR":
+            expect(len(results) == len(args) == 1 and n > 1 and
+                   types[0][0] == 1 and types[0][1] >= w, "splat shape")
+            x, = groups[0]
+            if types[0][1] > w:
+                x, = emit("G_TRUNC", [w], [x])
+            return [[x]*n]
         if op in ("G_BUILD_VECTOR","G_BUILD_VECTOR_TRUNC"):
             expect(len(results) == 1 and n > 1 and len(args) == n and
                    all(t == types[0] and t[0] == 1 for t in types), "build shape")
@@ -181,7 +219,7 @@ def expand_side(statements, inputs, returns):
         expect(all(m == n for m,_ in results), "result lane mismatch")
         for i,(m,_) in enumerate(types):
             expect(m == n or (op == "G_SELECT" and i == 0 and m == 1), "operand lane mismatch")
-        if flags:
+        if flags or op in ("G_PTR_ADD", "G_PTRMASK"):
             expect(len(results) == 1, "flagged result count")
             return [[flagged(op, flags, w, types[0][1], list(row))
                      for row in zip(*groups, strict=True)]]
@@ -206,22 +244,28 @@ def expand_side(statements, inputs, returns):
     return out, [read(a) for a in returns]
 
 
-def expand(obj):
+def expand(obj, pointers, ptr_out):
     inputs = dict(obj["inputs"])
     expect(len(inputs) == len(obj["inputs"]), "duplicate input")
+    objects = set()
+    source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]], pointers, objects)
+    target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]], pointers, objects)
+    for x in pointers:
+        if x in objects:
+            inputs[x+".lo"] = inputs[x+".hi"] = inputs[x]
     flat = []
     for x,t in inputs.items():
         n,w = shape(t)
         flat.extend([a,w] for a in lanes(x,n))
     if len(flat) > 16:
         raise Unsupported("more than 16 scalar inputs")
-    source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]])
-    target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]])
     types, outputs = [], []
     for ((n,w), a), (t,b) in zip(src,dst,strict=True):
         expect((n,w) == t, "live-out type mismatch")
         types.append([n,w])
         outputs.extend([s,d] for s,d in zip(a,b,strict=True))
     layout = dict(inputs=[[x,*shape(t)] for x,t in inputs.items()], outputs=types)
+    if pointers or ptr_out:
+        layout.update(pointer_inputs=pointers, pointer_outputs=ptr_out)
     return dict(inputs=flat, source=source, target=target, guard=expand_guard(obj["guard"], inputs),
                 outputs=outputs), layout

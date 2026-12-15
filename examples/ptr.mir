@@ -1,0 +1,13 @@
+; Fixed two-lane instance of scalar_base_vec_idx from LLVM PR 249683.
+%2:_(<2 x p0>) = G_SPLAT_VECTOR %0(p0)
+%3:_(i64) = G_CONSTANT i64 4
+%4:_(<2 x i64>) = G_SPLAT_VECTOR %3(i64)
+%5:_(<2 x i64>) = nuw nsw G_MUL %1(<2 x i64>), %4
+%6:_(<2 x p0>) = nuw nusw inbounds G_PTR_ADD %2, %5(<2 x i64>)
+ret %6
+=>
+%base:_(<2 x p0>) = G_BUILD_VECTOR %0, %0
+%stride:_(<2 x i64>) = G_BUILD_VECTOR i64 4, i64 4
+%offset:_(<2 x i64>) = G_MUL %1, %stride
+%addr:_(<2 x p0>) = G_PTR_ADD %base, %offset
+ret %addr
