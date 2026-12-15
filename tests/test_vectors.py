@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from candidates import prove
 from replay import sample
-from vectors import feedback, lower, synthesize, verify
+from vectors import feedback, lower, lower_pairs, synthesize, verify
 from worker import call
 from girs import ops
 
@@ -492,3 +492,54 @@ class Vectors(unittest.TestCase):
         for key in ("G_ICMP:", "G_ICMP:bad", "G_SEXT_INREG:03", "G_SEXT_INREG:8", "G_SHL:1"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 lower([V2,V2],(key,V2,X) if "SEXT" in key else (key,V2,X,Y),X)
+
+    def test_overflow_lanes(self):
+        jobs = []
+        mask = ops.vec(2,1)
+        for op, x, y, expected in [("UADDO",255,1,0),("SADDO",127,1,128),
+                                   ("USUBO",0,1,255),("SSUBO",128,1,127),
+                                   ("UMULO",128,2,0),("SMULO",64,2,128)]:
+            name = "G_"+op
+            value, flag = (name,V2,X,Y), (name+"#1",mask,X,Y)
+            wrapped = ("G_"+op[1:4],V2,X,Y)
+            if op == "UADDO":
+                carry = ("G_ICMP:ult",mask,wrapped,X)
+            elif op == "USUBO":
+                carry = ("G_ICMP:ult",mask,X,Y)
+            else:
+                carry = flag
+            dag, _ = lower_pairs([V2,V2],[(wrapped,value),(carry,flag)])
+            jobs.append(dag)
+            nodes = [i for i,n in enumerate(dag["nodes"]) if n[0] == name]
+            self.assertEqual(len(nodes),2)
+            self.assertEqual([b for _,b in dag["outputs"]],
+                             [["n",i,j] for j in (0,1) for i in nodes])
+            xs = [sample(8,x),["poison","00","00"],sample(8,y),sample(8,y)]
+            result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
+            self.assertEqual(result["rows"][0]["outputs"],
+                             [[x,x] for x in (f"{expected:02x}","poison","1","poison")])
+        self.assertEqual(len(prove(jobs)),6)
+
+    def test_bad_overflow_slots(self):
+        mask = ops.vec(2,1)
+        for key, t in [("G_SADDO#-1",mask),("G_SADDO#2",mask),("G_SADDO#1",V2),
+                       ("G_SADDO",mask),("G_SADDO#1#1",mask),("G_SADDO#01",mask)]:
+            expr = (key,t,X,Y)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                lower([V2,V2],expr,expr)
+        for outputs in ([],[(X,X),(X,("G_UADDO#1",mask,X,Y))],[(X,X)]*33):
+            with self.assertRaises(ValueError):
+                lower_pairs([V2,V2],outputs)
+
+    def test_swapped_overflow_flag(self):
+        mask = ops.vec(2,1)
+        total = ("G_UADDO",V2,X,Y)
+        carry = ("G_UADDO#1",mask,X,Y)
+        swapped = ("G_SHUFFLE_VECTOR:1.0",mask,carry,carry)
+        dag, _ = lower_pairs([V2,V2],[(total,total),(carry,swapped)])
+        xs = [sample(8,x) for x in (255,0,1,1)]
+        from worker import issue, replay
+        jobs = [dict(dag=dag,samples=[xs])]
+        cert, = replay(jobs,issue(jobs))
+        self.assertEqual(cert["status"],"refuted")
+        self.assertEqual(cert["witness"],xs)

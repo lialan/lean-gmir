@@ -390,7 +390,13 @@ For `G_BUILD_VECTOR_TRUNC` it checks a separate truncation of each operand.
 Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
 lane. This excludes the unspecified high bits of wider results. Each proof
-checks one tuple of up to eight outputs and sixteen scalar inputs.
+checks one tuple of up to 64 scalar outputs and sixteen scalar inputs.
+
+For signed and unsigned add, subtract and multiply with overflow,
+`lower_pairs` flattens live-outs in result order and then in lane order.
+Each lane shares one instruction between its wrapped result and i1 flag.
+Tests prove six two-lane examples and replay a counterexample that leaves
+the sums unchanged and swaps the two carry bits.
 For little-endian targets, `G_BITCAST:r` can join whole lanes or split
 them into equal parts. `G_UNMERGE_VALUES` can select an equal part of a
 lane, a whole lane, a packed group or a subvector. The adapter checks

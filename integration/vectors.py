@@ -18,6 +18,9 @@ UAVGFLOOR SAVGFLOOR UAVGCEIL SAVGCEIL SHL USHLSAT SSHLSAT ROTL ROTR LSHR ASHR
 SCMP UCMP BITREVERSE CTLZ CTLZ_ZERO_POISON CTTZ CTTZ_ZERO_POISON CTLS CTPOP
 ZEXT SEXT TRUNC BSWAP TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U FSHL FSHR
 """.split()}
+OVERFLOW = {"G_" + op for op in ("UADDO","SADDO","USUBO","SSUBO","UMULO","SMULO")}
+SCALAR.update(OVERFLOW)
+SCALAR.update(op+"#1" for op in OVERFLOW)
 SCALAR.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
 BUILD = {"G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS"}
 BASIC = REDUCTIONS | BUILD | {"G_VECTOR_COMPRESS"}
@@ -147,6 +150,11 @@ class Lanes(vector.Lanes):
 
 
 def lower(widths, source, target, *, defined=None):
+    return lower_pairs(widths, [(source,target)], defined=defined)
+
+
+def lower_pairs(widths, outputs, *, defined=None):
+    """Flatten live-outs in result order, then lane order, sharing one graph."""
     def check_type(t):
         require(type(t) is int and 1 <= ops.elem(t) <= 256 and
                 (ops.lanes(t) == 0 or 2 <= ops.lanes(t) <= 8), "unsupported scalar or vector type")
@@ -188,8 +196,14 @@ def lower(widths, source, target, *, defined=None):
 
     for w in widths:
         check_type(w)
-    require(check(source) == check(target) and vector.has_vector(widths,source,target),
-            "vector result type")
+    count = 0
+    outputs = list(outputs)
+    for source, target in outputs:
+        t = check(source)
+        require(t == check(target), "vector result type")
+        count += max(1,ops.lanes(t))
+    require(1 <= count <= 64 and vector.has_vector(widths,*(x for pair in outputs for x in pair)),
+            "vector output domain")
     lanes = Lanes(widths)
     require(len(lanes.svw) <= 16, "scalar input budget")
 
@@ -201,12 +215,17 @@ def lower(widths, source, target, *, defined=None):
         key, w, *args = expr
         if key == "const":
             return literal(w,args[0])
-        if key.partition("#")[0] == "G_UNMERGE_VALUES":
-            src, = args
+        op = key.partition("#")[0]
+        if op == "G_UNMERGE_VALUES" or op in OVERFLOW:
             slot = ops.parse(key)[2]
-            count = lanes.scalar_width(src) // w
-            require(2 <= count <= 64, "scalar result budget")
-            node = ["G_UNMERGE_VALUES",[w]*count,[scalar(src)]]
+            width = lanes.scalar_width(args[0])
+            if op == "G_UNMERGE_VALUES":
+                require(2 <= width // w <= 64, "scalar result budget")
+                results = [w] * (width // w)
+            else:
+                results = [width,1]
+            require(0 <= slot < len(results) and results[slot] == w, "scalar result slot")
+            node = [op,results,[scalar(a) for a in args]]
             if node not in graph.nodes:
                 graph.nodes.append(node)
             return ["n",graph.nodes.index(node),slot]
@@ -214,8 +233,9 @@ def lower(widths, source, target, *, defined=None):
                 not ops.lanes(w), "unexpected scalar expression")
         return graph.visit((key, w, [scalar(a) for a in args]))
 
-    pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]
-    require(len(pairs) == max(1,ops.lanes(ir.width(source,widths))), "missing result lane")
+    pairs = [(scalar(a),scalar(b)) for source,target in outputs
+             for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]
+    require(len(pairs) == count, "missing result lane")
     guard = ["true"]
     if defined is not None:
         require(type(defined) is int and 0 <= defined < len(widths), "guard register")
