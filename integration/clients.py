@@ -21,7 +21,7 @@ ROLES = {
     "guards": ("precond valuefacts", "fact_implication", "Catalog KnownBits, class, integral and precision facts", "General guard synthesis and FP literal predicates"),
     "synthesis": ("synth", "dominance", "Mask minimization, clause and rule dominance on the pinned catalog", "General CEGIS and target eligibility"),
     "recipes": ("ir discover smt emit", "recipes", "Closed integers and 38 symbolic catalog mappings", "FP constants and general application bindings"),
-    "regions": ("region sibling vector", "vectors", "Stable integer lane tuples and constant permutations", "Dynamic indices, choices and sibling discovery"),
+    "regions": ("region sibling vector", "vectors", "Stable integer tuples, reductions and exhaustive indices", "Out-of-range indices, choices and sibling discovery"),
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
     "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
     "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets", "All modes and target proofs"),

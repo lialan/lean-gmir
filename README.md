@@ -312,9 +312,13 @@ and profitability to separate checks.
 expansion for integer build, concat, constant extract, insert and shuffle
 expressions with stable inputs. Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
-lane. This excludes the unspecified high bits of wider results. Each proof checks one tuple of up to eight
-outputs and sixteen scalar inputs. Dynamic indices and undefined shuffle
-entries are rejected. Run the focused tests with
+lane. This excludes the unspecified high bits of wider results. Each proof
+checks one tuple of up to eight outputs and sixteen scalar inputs.
+Dynamic element indices require exactly two, four or eight lanes and an
+index of one, two or three bits respectively. [VectorIndex.lean](integration/VectorIndex.lean)
+proves the extract fallback unobservable for every bit pattern and poison.
+The adapter checks the full comparison chain before replacing that fallback.
+Other dynamic domains and undefined shuffle entries are rejected. Run the focused tests with
 `python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
 
 ## Reproduce the compiler experiments

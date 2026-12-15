@@ -2,7 +2,7 @@
 import sys
 
 from candidates import proof_identity, prove
-from catalog import Graph, TOOL
+from catalog import Graph, TOOL, literal
 from worker import canonical, require
 
 sys.path.insert(0, str(TOOL))
@@ -12,8 +12,28 @@ from girs import ir, ops, vector
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
 SCALAR = {"G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
 BASIC = SCALAR | REDUCTIONS | {"G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
-INDEXED = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT",
-           "G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
+ELEMENT = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"}
+INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
+
+
+class Lanes(vector.Lanes):
+    def _of(self, expr):
+        result = super()._of(expr)
+        if expr[0] != "G_EXTRACT_VECTOR_ELT":
+            return result
+        # Match exactly the exhaustive chain proved in VectorIndex.lean
+        # before replacing the unreachable undefined fallback.
+        _, w, v, index = expr
+        idx, = self.of(index)
+        iw = self.scalar_width(idx)
+        expected = ("G_IMPLICIT_DEF",w)
+        defined = ("const",w,0)
+        for j, lane in reversed(list(enumerate(self.of(v)))):
+            test = ("G_ICMP:eq",1,idx,("const",iw,j))
+            expected = ("G_SELECT",w,test,lane,expected)
+            defined = ("G_SELECT",w,test,lane,defined)
+        require(result == (expected,), "non-exhaustive lane expansion")
+        return (defined,)
 
 
 def lower(widths, source, target):
@@ -32,9 +52,11 @@ def lower(widths, source, target):
             require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
         else:
             require((name in INDEXED and attr.isdecimal()) or
-                    (name in BASIC and not sep), "unsupported vector operator")
+                    (name in BASIC | ELEMENT and not sep), "unsupported vector operator")
         types = [check(a) for a in args]
         require(ops.typecheck(key,t,types), "vector signature")
+        if name in ELEMENT and not sep:
+            require(1 << types[-1] == ops.lanes(types[0]), "non-exhaustive index domain")
         if name in REDUCTIONS:
             require(t == ops.elem(types[0]), "undefined high reduction bits")
         if name == "G_SELECT":
@@ -45,14 +67,16 @@ def lower(widths, source, target):
         check_type(w)
     require(check(source) == check(target) and vector.has_vector(widths,source,target),
             "vector result type")
-    lanes = vector.Lanes(widths)
+    lanes = Lanes(widths)
     require(len(lanes.svw) <= 16, "scalar input budget")
 
     def scalar(expr):
         if ir.is_var(expr):
             return ["in",expr[1],lanes.svw[expr[1]]]
         key, w, *args = expr
-        require(key in SCALAR and not ops.lanes(w), "unexpected scalar expression")
+        if key == "const":
+            return literal(w,args[0])
+        require((key in SCALAR or key == "G_ICMP:eq") and not ops.lanes(w), "unexpected scalar expression")
         return key, w, [scalar(a) for a in args]
 
     pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]

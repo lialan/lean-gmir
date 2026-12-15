@@ -4,6 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
+from candidates import prove
 from replay import sample
 from vectors import lower, verify
 from worker import call
@@ -53,7 +54,6 @@ class Vectors(unittest.TestCase):
         self.assertEqual(dag["outputs"][:2], dag["outputs"][2:])
 
     def test_integer_reductions(self):
-        from candidates import prove
         jobs = []
         for op in ("ADD","MUL","AND","OR","XOR","SMAX","SMIN","UMAX","UMIN"):
             reduction = ("G_VECREDUCE_"+op,8,X)
@@ -88,6 +88,53 @@ class Vectors(unittest.TestCase):
         for ty in [8,ops.vec(2,8),ops.vec(4,1)]:
             with self.assertRaises(ValueError):
                 lower([V2,V2,ty],src,src)
+
+    def test_dynamic_indices(self):
+        poison = ["poison","00","00"]
+        jobs = []
+        for iw in (1,2,3):
+            n = 1 << iw
+            vec = ops.vec(n,8)
+            xs = [sample(8,k+1) for k in range(n)]
+            xs[1] = poison
+            for insert in (False,True):
+                e = (("G_INSERT_VECTOR_ELT",vec,X,("var",2),Y) if insert
+                     else ("G_EXTRACT_VECTOR_ELT",8,X,Y))
+                dag, _ = lower([vec,iw,8],e,e)
+                jobs.append(dag)
+                samples = [xs+[sample(iw,i),sample(8,42)] for i in range(n)]
+                samples.append(xs+[["poison","0","0"],sample(8,42)])
+                results, = call("evalBatch",[dict(dag=dag,samples=samples)])
+                for i, row in enumerate(results["rows"]):
+                    if i == n:
+                        expected = [poison] * (n if insert else 1)
+                    elif insert:
+                        expected = xs[:i] + [sample(8,42)] + xs[i+1:]
+                    else:
+                        expected = [xs[i]]
+                    self.assertEqual(row["outputs"],[[x[0],x[0]] for x in expected])
+                for wrong in (iw+1,8):
+                    with self.assertRaisesRegex(ValueError,"index domain"):
+                        lower([vec,wrong,8],e,e)
+        self.assertEqual(len(prove(jobs)),6)
+
+    def test_damaged_extract(self):
+        from unittest.mock import patch
+        from girs import vector
+        def damaged(lanes, info, w, ws, attr, args):
+            chain, = vector._v_extract_elt(lanes,info,w,ws,attr,args)
+            return (chain[-1],)
+        expr = ("G_EXTRACT_VECTOR_ELT",8,X,Y)
+        with patch.dict(vector._VECTOR, G_EXTRACT_VECTOR_ELT=damaged):
+            with self.assertRaisesRegex(ValueError,"lane expansion"):
+                lower([V2,1],expr,expr)
+
+    def test_indexed_rewrite(self):
+        # Inserting a lane and reading it back refines to the inserted value.
+        index = ("var",2)
+        src = ("G_EXTRACT_VECTOR_ELT",8,("G_INSERT_VECTOR_ELT",V2,X,Y,index),index)
+        dag, _ = lower([V2,8,1],src,Y)
+        self.assertEqual(len(prove([dag])),1)
 
     def test_unsupported(self):
         for expr in [("G_SHUFFLE_VECTOR:3.u.5.3",V4,X,Y),

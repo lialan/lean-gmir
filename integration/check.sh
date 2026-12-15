@@ -16,6 +16,7 @@ if find_spec("z3") or which("z3"):
 PY
 lake build
 lake env lean tests/TrustProbe.lean
+lake env lean integration/VectorIndex.lean
 for suite in generic logic_audit ordinary_check joint_check worker history queries fact_implication dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors recipes projections results compare mibench; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
