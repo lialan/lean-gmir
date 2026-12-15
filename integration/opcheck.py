@@ -241,10 +241,14 @@ def strict_jobs(name, rows):
 
 
 def check_strict(statements):
-    source = """import GMIR.FloatingFold
+    check_observations(statements, "GMIR.FloatingFold", "strict fold")
+
+
+def check_observations(statements, module, label):
+    source = f"""import {module}
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
-open GMIR.FloatingFold Lean
+open {module} Lean
 """
     source += "\n".join(f"theorem observation{i} : {eq} := rfl" for i,eq in enumerate(statements))
     source += f"""
@@ -262,7 +266,7 @@ run_cmd do
                            "-Dexponentiation.threshold=4096","--stdin"], input=source, text=True,
                           capture_output=True, cwd=OUT.parent, timeout=90)
     require(proc.returncode == 0 and proc.stdout == f"checked {len(statements)}\n" and not proc.stderr,
-            "strict fold proof failed: " + (proc.stdout + proc.stderr)[:1024])
+            label + " proof failed: " + (proc.stdout + proc.stderr)[:1024])
 
 
 def validate(counts):

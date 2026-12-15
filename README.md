@@ -402,7 +402,11 @@ The paired `frexp` proof checks mantissa and exponent against the exact
 magnitude in least-subnormal units for binary16, binary32 and binary64.
 It covers signed zero, infinities, NaN quieting and exponent storage.
 Run `lake env lean integration/Intrinsic.lean` after building.
-The LLVM differential checks for all eight operations cover samples only.
+The LLVM differential checks generate 2,106 closed equalities from
+`llc` and `opt` results, including all ten class mask bits at each
+floating-point boundary. Rebuilding the results index regenerates the
+samples and checks the equalities in Lean. These checks cover the
+sampled inputs only.
 
 [choices.py](integration/choices.py) keeps the original unfrozen MIR
 for the extraction regression. It also generates four controls with

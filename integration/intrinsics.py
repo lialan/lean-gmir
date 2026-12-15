@@ -7,6 +7,7 @@ import subprocess
 
 from applications import digest as file_digest
 from catalog import bits
+from opcheck import check_observations
 from worker import ROOT, HEADER, call, canonical, identity, require
 
 TARGET = "amdgcn-amd-amdhsa"
@@ -62,6 +63,13 @@ def fold(opt, op, name, w, ws, samples):
             for i in range(len(samples)) for v in [results[str(i)]]]
 
 
+def observation(op, w, ws, xs, ref):
+    require(any((op,w,ws) == s[:3] for s in signatures()), "intrinsic signature")
+    require(type(ref) is int and 0 <= ref < 1 << w and len(xs) == len(ws) and
+            all(type(x) is int and 0 <= x < 1 << k for k,x in zip(ws,xs)), "intrinsic literal")
+    return f'AMDGCN.eval "{op}" {w} {ws} {xs} = Except.ok ({ref}#{w})'
+
+
 def collect():
     llvm = Path(os.environ["LLVM_BUILD_DIR"])
     require(HEADER["llvm"] in (llvm/"include/llvm/Support/VCSRevision.h").read_text(), "LLVM pin")
@@ -69,6 +77,7 @@ def collect():
     opt = llvm / "bin/opt"
     rng = random.Random(17)
     records = []
+    statements = []
     require(set(call("capabilities",[])["gfx1100IEEE"]) == {s[0] for s in signatures()}, "operators")
     for op,w,ws,suffix in signatures():
         name = "llvm.amdgcn." + op
@@ -78,17 +87,28 @@ def collect():
             f = {16:10,32:23,64:52}[ws[0]]
             sign = 1 << (ws[0]-1)
             inf = sign - (1<<f)
-            samples += [[s+x] + ([1<<bit] if op == "class" else []) for s in (0,sign)
-                        for bit,x in enumerate([0,1,(1<<f)-1,1<<f,inf-1,inf,inf+1,inf+(1<<(f-1))])]
+            edges = [s+x for s in (0,sign)
+                     for x in [0,1,(1<<f)-1,1<<f,inf-1,inf,inf+1,inf+(1<<(f-1))]]
+            if op == "class":
+                samples += [[x,1<<bit] for x in edges for bit in range(10)]
+            else:
+                samples += [[x] for x in edges]
         jobs = [dict(target=TARGET,cpu="gfx1100",mode="ieee-preserve",op=name,width=w,inputs=ws,
                      values=[bits(k,x) for k,x in zip(ws,xs,strict=True)]) for xs in samples]
         refs = (known(llc,name,w,samples) if op.startswith("mul.") else
                 fold(opt,op,name+suffix,w,ws,samples))
-        for job,ref,reply in zip(jobs,refs,call("evalIntrinsic",jobs),strict=True):
+        replies = [reply for i in range(0,len(jobs),128)
+                   for reply in call("evalIntrinsic",jobs[i:i+128])]
+        for job,xs,ref,reply in zip(jobs,samples,refs,replies,strict=True):
             require(reply["value"] == bits(w,ref), f"{job} got {reply} expected {bits(w,ref)}")
             records.append([job,reply])
-    print(len(records), "AMDGPU samples across 8 intrinsics")
-    return dict(checker=identity(),llc=file_digest(llc),opt=file_digest(opt),records=records)
+            statements.append(observation(op,w,ws,xs,ref))
+    require(len(statements) == 2106, "intrinsic sample count")
+    for i in range(0,len(statements),512):
+        check_observations(statements[i:i+512], "AMDGCN", "intrinsic")
+    print(len(records), "AMDGPU sample proofs across 8 intrinsics")
+    return dict(checker=identity(),llc=file_digest(llc),opt=file_digest(opt),records=records,
+                proofs=statements)
 
 
 if __name__ == "__main__":
