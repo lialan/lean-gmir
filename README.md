@@ -267,6 +267,14 @@ of the final command with `strace` installed. The full run includes the core
 checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
+
+For each timed compilation, a separate untimed run dumps the complete
+machine function before and after each synth pass. The runner compares
+the emitted assembly and matcher logs between the runs. It checks the
+dump against the pinned pre-state and the expected change to all uses.
+The two negative controls must stay unchanged. The report separates
+ordinary guard passes, joint application messages and observed changes.
+These checks apply only to the four code generation fixtures.
 [Pilot.lean](integration/Pilot.lean) proves the XOR replacement for both
 operand orders when retained reads have the same sharing on both sides.
 The proof keeps one assignment for all observers, including aliases.

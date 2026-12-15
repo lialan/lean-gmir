@@ -8,7 +8,7 @@ from applications import BASELINE, digest as file_digest
 from archive import archive
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
-from codegen import ARMS, CASES, RESULTS, check as check_codegen, command, metrics, replay_output
+from codegen import ARMS, CASES, RESULTS, capture_trace, check as check_codegen, command, metrics, replay_output
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
 from fact_implication import validate as validate_guards
@@ -83,12 +83,13 @@ def measurements(samples, pairs, seed, recheck=False):
             prefix = RESULTS / f"{case}-{result['pair']}-{arm}"
             asm = prefix.with_suffix(".s")
             log = prefix.with_suffix(".log")
-            expected = metrics(asm, log)
+            expected = metrics(asm, log, case, arm)
             expected["command"] = command(ROOT / f"tests/codegen/{case}.ll", arm, asm)
             require(all(canonical(result[k]) == canonical(v) for k,v in expected.items()),
                     "changed compiler output")
             if recheck:
                 replay_output(expected["command"], asm, log)
+                capture_trace(expected["command"], asm, replay=True)
             require(result["arm"] == arm and type(result["pair"]) is int and result["pair"] == pair and
                     type(result["seconds"]) is float and isfinite(result["seconds"]) and
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")

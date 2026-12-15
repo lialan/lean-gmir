@@ -58,6 +58,30 @@ class Measurements(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"compiler output"):
                     measurements(bad,2,17)
 
+    def test_guard_alone_cannot_establish_a_change(self):
+        from codegen import ROOT, XOR, check_trace
+        before = (ROOT / "tests/codegen/xor.before").read_text()
+        after = before.split("  %1:")[0] + (
+            "  $vgpr0 = COPY %0:_(i32)\n  SI_RETURN implicit $vgpr0\n\n"
+            "# End machine code for function xor_known_zero.\n")
+        log = f"gisel-synth: guard passed: {XOR}\n"
+
+        def trace(result):
+            joint = "GISynthJointCombiner (gisynth-joint-combiner) ***:\n"
+            ordinary = "GISynthAMDGPUCombiner (gisynth-amdgpu-combiner) ***:\n"
+            return (f"# *** IR Dump Before {joint}{before}\n# *** IR Dump After {joint}{before}\n"
+                    f"# *** IR Dump Before {ordinary}{before}\n{log}# *** IR Dump After {ordinary}{result}\n")
+
+        self.assertEqual(check_trace("xor", "pilot", trace(after), log), ["amdgpu"])
+        for body in [before, "", after.replace("COPY %0", "COPY %1"),
+                     after.replace("SI_RETURN", "$vgpr1 = COPY %0:_(i32)\n  SI_RETURN")]:
+            with self.assertRaisesRegex(ValueError, "pass effect"):
+                check_trace("xor", "pilot", trace(body), log)
+        with self.assertRaisesRegex(ValueError, "matcher trace"):
+            check_trace("xor", "pilot", trace(after), "")
+        with self.assertRaisesRegex(ValueError, "disabled"):
+            check_trace("xor", "off", trace(after), log)
+
     def test_compiler_replay(self):
         from codegen import replay_output, command
         from tempfile import TemporaryDirectory

@@ -29,10 +29,61 @@ def replay_output(cmd, asm, log):
             "changed codegen replay " + asm.name)
 
 
-def metrics(asm, log):
+def trace_command(cmd):
+    passes = "gisynth-joint-combiner,gisynth-amdgpu-combiner"
+    return [cmd[0], "-print-before="+passes, "-print-after="+passes, *cmd[1:-1], "-"]
+
+
+def check_trace(case, arm, trace, log):
+    # Compare entire pinned bodies, including untouched uses and returns.
+    if arm == "off":
+        require(not trace and not log, "unexpected disabled pass")
+        return []
+    base = "joint" if case == "unstable" else case
+    before = (ROOT / f"tests/codegen/{base}.before").read_text()
+    if case == "unstable":
+        before = before.replace("and_sub", "unstable")
+    joint = ordinary = before
+    if case == "joint":
+        joint = ordinary = before.replace("%13:_(i64) = G_SUB", "%19:_(i64) = G_XOR").replace(
+            "G_UNMERGE_VALUES %13:", "G_UNMERGE_VALUES %19:")
+    if case == "xor":
+        ordinary = before[:before.index("  %1:_(i32)")] + "  $vgpr0 = COPY %0:_(i32)\n" + \
+                   before[before.index("  SI_RETURN"):]
+    expected = ""
+    changed = []
+    for name, key, src, dst in [("Joint", "joint", before, joint),
+                                ("AMDGPU", "amdgpu", joint, ordinary)]:
+        if src != dst:
+            changed.append(key)
+        tag = f"GISynth{name}Combiner (gisynth-{key}-combiner) ***:\n"
+        expected += "# *** IR Dump Before " + tag + src + "\n"
+        expected += "# *** IR Dump After " + tag + dst + "\n"
+    lines = trace.splitlines(keepends=True)
+    debug = "".join(s for s in lines if s.startswith("gisel-synth"))
+    bodies = "".join(s for s in lines if not s.startswith("gisel-synth"))
+    require(debug == log, "different matcher trace")
+    require(bodies == expected, "unexpected pass effect " + case)
+    return changed
+
+
+def capture_trace(cmd, asm, *, replay=False):
+    fresh = subprocess.run(trace_command(cmd), capture_output=True, check=True, timeout=30)
+    path = asm.with_suffix(".trace")
+    require(fresh.stdout == asm.read_bytes(), "instrumentation changed assembly")
+    if replay:
+        require(fresh.stderr == path.read_bytes(), "changed pass trace")
+    else:
+        path.write_bytes(fresh.stderr)
+
+
+def metrics(asm, log, case, arm):
     stderr = log.read_text()
     require("fallback" not in stderr.lower(), "unexpected fallback")
-    fired = re.findall(r"(?:gisel-synth: guard passed: |gisel-synth-joint: applied: )(\w+)", stderr)
+    trace = asm.with_suffix(".trace")
+    changed = check_trace(case, arm, trace.read_text(), stderr)
+    guards = re.findall(r"^gisel-synth: guard passed: (\w+)$", stderr, re.M)
+    applied = re.findall(r"^gisel-synth-joint: applied: (\w+)$", stderr, re.M)
     text = asm.read_text()
     encodings = re.findall(r"; encoding: \[([^\]]+)\]", text)
     code = bytes(int(b,16) for e in encodings for b in e.split(","))
@@ -41,7 +92,8 @@ def metrics(asm, log):
         value, = re.findall(r"; " + key + r"[: =]+(\d+)", text)
         stats[key] = int(value)
     require(len(code) == stats["codeLenInByte"] > 0, "incomplete machine code")
-    return dict(assembly=digest(asm), log=digest(log), fired=fired,
+    return dict(assembly=digest(asm), log=digest(log), trace=digest(trace),
+                guards=guards, jointApplied=applied, changedPasses=changed,
                 instructions=len(encodings), code=code.hex(), **stats)
 
 
@@ -54,14 +106,19 @@ def measure(source, arm, pair):
     seconds = time.perf_counter() - start
     log.write_text(p.stderr)
     p.check_returncode()
+    capture_trace(cmd, asm)
     return dict(command=cmd, seconds=seconds, pair=pair, arm=arm, source=digest(source),
-                **metrics(asm, log))
+                **metrics(asm, log, source.stem, arm))
 
 
 def check(case, group):
     require(set(group) == set(ARMS), "missing arm")
     off, old, pilot = [group[k] for k in ARMS]
-    require(not off["fired"] and old["fired"] == pilot["fired"] == CASES[case], "firing mismatch")
+    for arm, record in group.items():
+        active = arm != "off"
+        require(record["guards"] == ([XOR] if active and case == "xor" else []) and
+                record["jointApplied"] == ([JOINT] if active and case == "joint" else []),
+                "matcher mismatch")
     require(old["code"] == pilot["code"], "changed historical result")
     if CASES[case]:
         require(pilot["codeLenInByte"] < off["codeLenInByte"] and
