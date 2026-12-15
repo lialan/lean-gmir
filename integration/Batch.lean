@@ -507,6 +507,58 @@ private theorem swappedBit {w : Nat} (x : BitVec w) (n i : Nat) (hw : 8*n ≤ w)
       congr 1
       omega
 
+private theorem countExtended {w v u : Nat} (x : Value w) (h : w ≤ v) :
+    Count.population.eval (resizeVal false x : Value v) =
+      (Count.population.eval x : Value u) := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    simp only [resizeVal, Bool.false_eq_true, ite_false, Count.eval, Value.val.injEq]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_setWidth, BitVec.toNat_setWidth, BitVec.toNat_cpop_setWidth_eq_of_le h]
+
+private theorem countReversed {w u : Nat} (x : Value w) :
+    Count.population.eval (reverseVal false x) = (Count.population.eval x : Value u) := by
+  cases x <;> simp [Count.eval, reverseVal, BitVec.cpop_reverse]
+
+private theorem sameBitCount {w : Nat} (x y : BitVec w) (i j n : Nat)
+    (h : ∀ k < n, x.getLsbD (i+k) = y.getLsbD (j+k)) :
+    x.cpopNatRec (i+n) 0 + y.cpopNatRec j 0 = y.cpopNatRec (j+n) 0 + x.cpopNatRec i 0 := by
+  induction n with
+  | zero => exact Nat.add_comm _ _
+  | succ n ih =>
+    specialize ih (fun k hk => h k (by omega))
+    rw [← Nat.add_assoc, ← Nat.add_assoc j, BitVec.cpopNatRec_succ, BitVec.cpopNatRec_succ,
+        BitVec.cpopNatRec_add, BitVec.cpopNatRec_add, h n (by omega)]
+    omega
+
+private theorem countSwapped {w u : Nat} (x : Value w) (h : w % 8 = 0) :
+    Count.population.eval (reverseVal true x) = (Count.population.eval x : Value u) := by
+  cases x with
+  | poison => rfl
+  | val a =>
+    let b := (List.range (w / 8)).foldl (fun (b : BitVec w) i =>
+      (b <<< 8) ||| ((a >>> (8*i)) &&& 255)) 0
+    suffices b.cpop = a.cpop from congrArg (fun v : BitVec w => Value.val (v.setWidth u)) this
+    -- The first n swapped bytes and the remaining low bytes partition the input.
+    have inv (n : Nat) (hn : 8*n ≤ w) :
+        b.cpopNatRec (8*n) 0 + a.cpopNatRec (w-8*n) 0 = a.cpopNatRec w 0 := by
+      induction n with
+      | zero => simp
+      | succ n ih =>
+        specialize ih (by omega)
+        have step := sameBitCount b a (8*n) (w-8*(n+1)) 8 (by
+          intro k hk
+          rw [show b.getLsbD (8*n+k) = _ from swappedBit a (w/8) (8*n+k) (by omega) (by omega)]
+          congr 1
+          omega)
+        rw [show w-8*(n+1)+8 = w-8*n by omega] at step
+        rw [← Nat.mul_succ] at step
+        rw [step, Nat.add_comm, ih]
+    apply BitVec.eq_of_toNat_eq
+    rw [BitVec.toNat_cpop, BitVec.toNat_cpop]
+    simpa [show 8*(w/8) = w by omega] using inv (w/8) (by omega)
+
 private def carryless : {w : Nat} → GMIR.Expr w → Bool
   | _, .bin .clmul .. | _, .bin .clmulh .. | _, .bin .clmulr .. => true
   | _, _ => false
@@ -659,7 +711,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
       selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt,
-      convertExtended, convertZeroExtended, carryLt, uaddsatAssoc])
+      convertExtended, convertZeroExtended, carryLt, uaddsatAssoc,
+      countExtended, countReversed, countSwapped])
     all_goals try (solve
       | apply refinesEq
         first

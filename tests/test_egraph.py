@@ -180,12 +180,17 @@ class EGraph(unittest.TestCase):
     def test_permutations(self):
         from catalog import Graph
         rules = list(permutation_patterns())
-        self.assertEqual(len(rules), 22)
+        self.assertEqual(len(rules), 24)
         total = 0
         for name, lhs, rhs, _ in rules:
             instances = list(permutation_instances(name, lhs, rhs))
             total += len(instances)
-            if "bswap" in name:
+            if name.startswith("ctpop-"):
+                from egraph import WIDTHS
+                domain = (16,32,64) if "bswap" in name else WIDTHS
+                self.assertCountEqual([(w,o) for _,w,o,_,_ in instances],
+                                      [(w,o) for w in domain for o in WIDTHS if o >= w.bit_length()])
+            elif "bswap" in name:
                 self.assertEqual([row[1] for row in instances], [16,32,64])
             ws, _, _, src, dst = next(row for row in instances if row[1:3] == (16,16))
             values = [[v,"0000","0000"] for v in ["0123","4080","0013"][:len(ws)]]
@@ -200,7 +205,7 @@ class EGraph(unittest.TestCase):
                 dag = Graph().dag(ws,["true"],[(src,dst)])
                 result, = call("evalBatch",[dict(dag=dag,samples=[values])])
                 self.assertFalse(result["rows"][0]["refines"], name)
-        self.assertEqual(total, 182)
+        self.assertEqual(total, 229)
 
     def test_select_folds(self):
         from catalog import Graph
@@ -351,10 +356,14 @@ class EGraph(unittest.TestCase):
         pairs = set(combinations(WIDTHS,2))
         triples = set(combinations(WIDTHS,3))
         rules = list(cast_patterns())
-        self.assertEqual(len(rules),32)
+        self.assertEqual(len(rules),33)
         for name, lhs, rhs, _ in rules:
             rows = list(cast_instances(name,lhs,rhs))
             widths = [(ws[0],mid,out) for ws,mid,out,_,_ in rows]
+            if name == "ctpop-of-zext":
+                self.assertCountEqual(widths, [(w,m,o) for w,m in pairs for o in WIDTHS
+                                              if o >= m.bit_length()])
+                continue
             if name.startswith(("sitofp-","uitofp-")):
                 self.assertCountEqual(widths, [(w,m,o) for w,m in pairs for o in (16,32,64)])
                 continue
@@ -370,9 +379,22 @@ class EGraph(unittest.TestCase):
             two = name.startswith("hoist-") or name.endswith("-same") or name == "zext-of-trunc-to-and"
             self.assertCountEqual(domain, pairs if two else triples)
 
+    def test_ctpop_sign_extension(self):
+        from catalog import Graph
+        name, lhs, rhs, _ = next(rule for rule in cast_patterns() if rule[0] == "ctpop-of-zext")
+        (src,dst), = [(a,b) for v,m,o,a,b in cast_instances(name,lhs,rhs)
+                      if (v,m,o) == ([8],32,8)]
+        _, width, args = src[2][0]
+        src[2][0] = ("G_SEXT",width,args)
+        jobs = [dict(dag=Graph().dag([8],["true"],[pair]),samples=[[["ff","00","00"]]])
+                for pair in ((src,dst),(dst,src))]
+        for cert in replay(jobs,issue(jobs)):
+            self.assertEqual(cert["status"], "refuted")
+
     def test_cast_values(self):
         from catalog import Graph
-        cases = {"sitofp-of-sext": ([8],32,16,["ff"],"bc00"),
+        cases = {"ctpop-of-zext": ([8],32,8,["ff"],"08"),
+                 "sitofp-of-sext": ([8],32,16,["ff"],"bc00"),
                  "sitofp-of-zext": ([8],32,16,["ff"],"5bf8"),
                  "uitofp-of-zext": ([8],32,16,["ff"],"5bf8"),
                  "sext-of-zext": ([3],8,16,["7"],"0007"),

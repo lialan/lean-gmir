@@ -75,6 +75,7 @@ def fold_instances(name, lhs):
 def permutation_patterns():
     for op in ("bswap", "bitreverse"):
         f = "G_" + op.upper()
+        yield "ctpop-of-"+op, f"(G_CTPOP ({f} ?a))", "(G_CTPOP ?a)", None
         yield op+"-involution", f"({f} ({f} ?a))", "?a", None
         for bit in ("and", "or", "xor"):
             g = "G_" + bit.upper()
@@ -98,7 +99,7 @@ def permutation_instances(name, lhs, rhs):
         op, inner = [token[1:] for token in lhs.split()[:2]]
         if name.endswith("-involution"):
             yield [w], w, w, (op,w,[(op,w,[a])]), a
-        elif name.endswith("-of-bitreverse"):
+        elif name.endswith(("-of-bitreverse","-of-bswap")):
             for out in WIDTHS:
                 if 2**out > w:
                     yield [w], w, out, (op,out,[(inner,w,[a])]), (rhs.split()[0][1:],out,[a])
@@ -240,6 +241,7 @@ def piece_instances(name, drops):
 
 
 def cast_patterns():
+    yield "ctpop-of-zext", "(G_CTPOP (G_ZEXT ?a))", "(G_CTPOP ?a)", None
     for outer, inner, result in (("sitofp","sext","sitofp"), ("sitofp","zext","uitofp"),
                                  ("uitofp","zext","uitofp")):
         lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
@@ -273,6 +275,11 @@ def cast_instances(name, lhs, rhs):
             if not valid(inner,w,mid):
                 continue
             arg = (inner,mid,[a])
+            if outer == "G_CTPOP":
+                for out in WIDTHS:
+                    if 2**out > mid:
+                        yield [w], mid, out, (outer,out,[arg]), (outer,out,[a])
+                continue
             if outer in ("G_SITOFP","G_UITOFP"):
                 op = rhs.split()[0][1:]
                 for out in (16,32,64):
