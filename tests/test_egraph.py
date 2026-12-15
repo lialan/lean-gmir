@@ -276,3 +276,27 @@ class Materialization(unittest.TestCase):
             dst.write_text("changed")
             with self.assertRaisesRegex(ValueError,"fresh"):
                 compare_captures([src],[dst])
+
+    def test_reject_before_publish(self):
+        import tempfile
+        import materialize as m
+
+        def capture(paths):
+            for p in paths:
+                p.write_bytes(b"unverified")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            files = [root/p.name for p in m.FILES]
+            report = root/m.REPORT.name
+            for p in [*files, report]:
+                p.write_bytes(b"previous")
+            with (patch.object(m,"OUT",root), patch.object(m,"FILES",files),
+                  patch.object(m,"REPORT",report), patch.object(m,"capture",capture),
+                  patch.object(m,"statements",return_value=[{}]),
+                  patch.object(m,"identity",return_value={}), patch.object(m,"digest",return_value="h"),
+                  patch.object(m,"prove",side_effect=[[{"index":0}],[]])):
+                with self.assertRaisesRegex(ValueError,"materialization replay"):
+                    m.run()
+            for p in [*files, report]:
+                self.assertEqual(p.read_bytes(), b"previous")

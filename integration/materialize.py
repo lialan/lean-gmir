@@ -88,10 +88,10 @@ def frame(text):
                   "registers:       []", text, flags=re.M)
 
 
-def statements():
+def statements(files):
     captures = []
     frames = []
-    for path in FILES[:2]:
+    for path in files[:2]:
         text = path.read_text()
         frames.append(frame(text))
         rows = re.findall(r"^name: +(\w+)\n.*?^body: +\|\n(.*?)^\.\.\.", text, re.M | re.S)
@@ -102,7 +102,7 @@ def statements():
     require(frames[0] == frames[1], "changed Add3 frame")
     before, after = captures
     changed = sorted(k for k in before if before[k] != after[k])
-    regions = [json.loads(line, object_pairs_hook=unique) for line in FILES[2].read_bytes().splitlines()]
+    regions = [json.loads(line, object_pairs_hook=unique) for line in files[2].read_bytes().splitlines()]
     require(changed == ["add_constants","add_reassociate_banks"] == [r["fn"] for r in regions],
             "unaccounted materialization")
     for region in regions:
@@ -115,17 +115,17 @@ def statements():
         yield Graph().dag([32]*len(ins), ["true"], pairs)
 
 
-def validate(report, recheck=False):
+def validate(report, recheck=False, *, files=FILES):
     require(report["checker"] == identity() and report["prover"] == digest(PROVER)
             and report["compiler"] == digest(BASELINE) and
-            report["inputs"] == [digest(p) for p in [SOURCE,*FILES]], "stale materialization")
-    jobs = list(statements())
+            report["inputs"] == [digest(p) for p in [SOURCE,*files]], "stale materialization")
+    jobs = list(statements(files))
     check(jobs, report["proofs"])
     if recheck:
         with TemporaryDirectory(dir=OUT) as tmp:
-            fresh = [Path(tmp)/p.name for p in FILES]
+            fresh = [Path(tmp)/p.name for p in files]
             capture(fresh)
-            compare_captures(FILES, fresh)
+            compare_captures(files, fresh)
         require(canonical(prove(jobs)) == canonical(report["proofs"]), "changed Add3 proof")
 
 
@@ -146,16 +146,21 @@ def capture(files):
 
 
 def run():
-    REPORT.unlink(missing_ok=True)
-    checker, prover = identity(), digest(PROVER)
-    capture(FILES)
-    jobs = list(statements())
-    proofs = prove(jobs)
-    require(proofs == prove(jobs), "materialization replay")
-    report = dict(compiler=digest(BASELINE), checker=checker, prover=prover,
-                  inputs=[digest(p) for p in [SOURCE,*FILES]], proofs=proofs)
-    validate(report)
-    REPORT.write_bytes(canonical(report))
+    with TemporaryDirectory(dir=OUT) as tmp:
+        files = [Path(tmp)/p.name for p in FILES]
+        checker, prover = identity(), digest(PROVER)
+        capture(files)
+        jobs = list(statements(files))
+        proofs = prove(jobs)
+        require(proofs == prove(jobs), "materialization replay")
+        report = dict(compiler=digest(BASELINE), checker=checker, prover=prover,
+                      inputs=[digest(p) for p in [SOURCE,*files]], proofs=proofs)
+        validate(report, files=files)
+        manifest = Path(tmp)/REPORT.name
+        manifest.write_bytes(canonical(report))
+        for src, dst in zip(files, FILES, strict=True):
+            src.replace(dst)
+        manifest.replace(REPORT)
     print(len(proofs), "offline Add3 materializations replayed")
 
 
