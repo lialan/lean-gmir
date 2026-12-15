@@ -244,6 +244,35 @@ class Vectors(unittest.TestCase):
         self.assertEqual(len(proofs),5)
         self.assertEqual(prove(jobs),proofs)
 
+    def test_damaged_routing(self):
+        from unittest.mock import patch
+        from girs import vector
+        for expr in [MIX, BUILD, ("G_CONCAT_VECTORS",ops.vec(8,8),X,Y),
+                     ("G_EXTRACT_VECTOR_ELT:1",8,X),
+                     ("G_INSERT_VECTOR_ELT:1",V4,X,("const",8,2)),
+                     ("G_EXTRACT_SUBVECTOR:2",V2,X),
+                     ("G_INSERT_SUBVECTOR:0",V4,X,("G_EXTRACT_SUBVECTOR:2",V2,Y))]:
+            op = expr[0].partition(":")[0]
+            original = vector._VECTOR[op]
+            def damaged(lanes, info, w, ws, attr, args):
+                result = original(lanes, info, w, ws, attr, args)
+                return result[::-1] if len(result) > 1 else args[0][:1]
+            with self.subTest(op=op), patch.dict(vector._VECTOR,{op:damaged}):
+                with self.assertRaisesRegex(ValueError,"lane routing"):
+                    lower([V4,V4],expr,expr)
+
+    def test_build_trunc(self):
+        src = ("G_BUILD_VECTOR_TRUNC",V2,X,Y)
+        dst = ("G_BUILD_VECTOR",V2,("G_TRUNC",8,X),("G_TRUNC",8,Y))
+        dag, _ = lower([16,16],src,dst)
+        self.assertEqual(len(prove([dag])),1)
+        xs = [sample(16,0xabcd),["poison","0000","0000"]]
+        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
+        self.assertEqual(result["rows"][0]["outputs"],[["cd"]*2,["poison"]*2])
+        for widths in [[8,8],[16,32]]:
+            with self.assertRaises(ValueError):
+                lower(widths,src,src)
+
     def test_regroup(self):
         halves = ops.vec(2,16)
         split = ("G_BITCAST:r",V4,X)

@@ -378,8 +378,10 @@ shared uses. This comparison uses generic costs and leaves target eligibility
 and profitability to separate checks.
 
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
-expansion for integer build, concat, constant extract, insert and shuffle
-expressions with stable inputs. Selects take a shared i1 condition or one
+expansion for stable integer inputs. It checks the order of every lane
+for builds, concatenation, constant extractions, insertions and shuffles.
+For `G_BUILD_VECTOR_TRUNC` it checks a separate truncation of each operand.
+Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
 lane. This excludes the unspecified high bits of wider results. Each proof
 checks one tuple of up to eight outputs and sixteen scalar inputs.

@@ -10,8 +10,9 @@ from girs import ir, ops, synth, vector
 
 
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
-SCALAR = {"G_ZEXT", "G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
-BASIC = SCALAR | REDUCTIONS | {"G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
+SCALAR = {"G_TRUNC", "G_ZEXT", "G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
+BUILD = {"G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS"}
+BASIC = SCALAR | REDUCTIONS | BUILD
 ELEMENT = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"}
 INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 
@@ -19,6 +20,27 @@ INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 class Lanes(vector.Lanes):
     def _of(self, expr):
         result = super()._of(expr)
+        name, _, attr = expr[0].partition(":")
+        if name in BUILD or name == "G_SHUFFLE_VECTOR" or (name in INDEXED and attr):
+            groups = [self.of(arg) for arg in expr[2:]]
+            if name in INDEXED:
+                start = int(attr)
+                if name.startswith("G_EXTRACT_"):
+                    count = max(1,ops.lanes(expr[1]))
+                    expected = groups[0][start:start+count]
+                else:
+                    base, part = groups
+                    expected = base[:start] + part + base[start+len(part):]
+            else:
+                flat = tuple(x for group in groups for x in group)
+                if name == "G_SHUFFLE_VECTOR":
+                    expected = tuple(flat[int(i)] for i in attr.split("."))
+                elif name == "G_BUILD_VECTOR_TRUNC":
+                    expected = tuple(("G_TRUNC",ops.elem(expr[1]),x) for x in flat)
+                else:
+                    expected = flat
+            require(result == expected, "unexpected lane routing")
+            return result
         if expr[0] == "G_BITCAST:r":
             _, t, source = expr
             lanes = self.of(source)
