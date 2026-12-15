@@ -210,6 +210,7 @@ def summary(recheck=False):
                 byteCastEgraphChecks=list(graph["byteCasts"]["statements"]),
                 integerEgraphRoundTrips=graph["integerTrips"]["rules"],
                 projectedEgraphChecks=graph["projections"]["rules"],
+                conditionalEgraphExtensions=graph["extensions"]["rules"],
                 universalEgraphLaws=graph["laws"]["theorems"],
                 refutedEgraphDirections={k:len(v["body"]["certificates"]) for k,v in graph["refuted"].items()},
                 unreachableEgraphEntries=graph["laws"]["unreachable"],

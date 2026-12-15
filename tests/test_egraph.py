@@ -4,6 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
+from egraph import EXTENSIONS, extension_evidence
 from egraph import PROJECTIONS, SCOPE, projection_evidence
 from egraph import byte_casts, cast_evidence, integer_trips, trip_evidence
 from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
@@ -30,6 +31,19 @@ class EGraph(unittest.TestCase):
         with patch("egraph.subprocess.check_output", return_value=b'["ptradd-zero",["wrong",[]]]'):
             with self.assertRaisesRegex(ValueError, "projection theorem"):
                 projection_evidence()
+
+    def test_extensions(self):
+        data = extension_evidence()
+        rules = data["rules"]
+        self.assertEqual(len(rules), 7)
+        self.assertNotIn(ROUNDTRIP, rules)
+        for name, row in rules.items():
+            self.assertEqual(row["requires"], "GMIR.EGraph.ExactExtension")
+            self.assertIn(row["lemma"], data["proofs"])
+            self.assertTrue(row["lemma"].endswith("integerExact" if "fpto" in name else "resizeExact"))
+        with patch("egraph.subprocess.check_output", return_value=b'["wrong",[]]'):
+            with self.assertRaisesRegex(ValueError, "extension theorem"):
+                extension_evidence()
 
     def test_extreme_comparisons(self):
         from candidates import prove
@@ -164,6 +178,10 @@ class EGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed rule"):
                 match(lines + [line.replace(before, after) for line in PROJECTIONS])
         lines.extend(PROJECTIONS)
+        for before, after in [(" ; poison-exact",""), ("G_FPTRUNC","G_FPEXT"), ("G_FPTOUI","G_FPTOSI")]:
+            with self.assertRaisesRegex(ValueError, "changed rule"):
+                match(lines + [line.replace(before,after) for line in EXTENSIONS])
+        lines.extend(EXTENSIONS)
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -607,13 +625,16 @@ class EGraph(unittest.TestCase):
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)), \
                 patch("egraph.laws", return_value=laws()), \
+                patch("egraph.extension_evidence", return_value=extension_evidence()), \
                 patch("egraph.trip_evidence", return_value=trip_evidence()), \
                 patch("egraph.cast_evidence", return_value=cast_evidence()):
             graph = dict(scope=SCOPE, dump="dump", unsupported=[], checks=checks, laws=laws(), byteCasts=cast_evidence(),
-                         projections=projection_evidence(),
+                         projections=projection_evidence(), extensions=extension_evidence(),
                          integerTrips=trip_evidence(), refuted={ROUNDTRIP: issue(roundtrip_jobs())})
             with self.assertRaisesRegex(ValueError, "wrong e-graph scope"):
                 validate(dict(graph, scope="unrestricted"))
+            with self.assertRaisesRegex(ValueError, "changed exact extensions"):
+                validate(dict(graph, extensions={}))
             with self.assertRaisesRegex(ValueError, "changed projections"):
                 validate(dict(graph, projections={}))
             with self.assertRaisesRegex(ValueError, "integer round trips"):

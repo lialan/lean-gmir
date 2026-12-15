@@ -82,6 +82,34 @@ def projection_evidence():
     return dict(source=initial, rules=rules, witnesses=witnesses)
 
 
+EXTENSIONS = {
+    "fpext-of-fpext: (G_FPEXT (G_FPEXT ?a)) => (G_FPEXT ?a)": "resizeExact",
+    "fptrunc-of-fpext-narrow: (G_FPTRUNC (G_FPEXT ?a)) => (G_FPTRUNC ?a)": "resizeExact",
+    "fptrunc-of-fpext-wide: (G_FPTRUNC (G_FPEXT ?a)) => (G_FPEXT ?a)": "resizeExact",
+    "fptosi-of-fpext: (G_FPTOSI (G_FPEXT ?a)) => (G_FPTOSI ?a) ; poison-exact": "integerExact",
+    "fptoui-of-fpext: (G_FPTOUI (G_FPEXT ?a)) => (G_FPTOUI ?a) ; poison-exact": "integerExact",
+    "fptosisat-of-fpext: (G_FPTOSI_SAT (G_FPEXT ?a)) => (G_FPTOSI_SAT ?a)": "integerExact",
+    "fptouisat-of-fpext: (G_FPTOUI_SAT (G_FPEXT ?a)) => (G_FPTOUI_SAT ?a)": "integerExact",
+}
+
+
+def extension_evidence():
+    source = ROOT / "integration/EGraphExtension.lean"
+    initial = digest(source.read_text())
+    output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
+    proofs = {}
+    expected = ("resizeExact", "integerExact", "preserved", "extensionWitnesses")
+    for lemma, raw in zip(expected, output.splitlines(), strict=True):
+        name, axioms = json.loads(raw)
+        require(name == "GMIR.EGraph." + lemma, "changed extension theorem")
+        proofs[name] = axioms
+    rules = {line.partition(": ")[0]: dict(lemma="GMIR.EGraph." + lemma,
+                                           requires="GMIR.EGraph.ExactExtension")
+             for line, lemma in EXTENSIONS.items()}
+    require(initial == digest(source.read_text()), "changed extension source")
+    return dict(source=initial, proofs=proofs, rules=rules)
+
+
 def byte_casts():
     """Exact integer inputs for the compiler's FP composition hooks."""
     a = ["in",0,8]
@@ -744,7 +772,7 @@ def match(lines):
             "changed rule " + ROUNDTRIP)
     for name, line, _ in (*byte_casts(), *integer_trips()):
         require(by_name.pop(name, None) == line, "changed rule " + name)
-    for line in (*LAWS, *PROJECTIONS):
+    for line in (*LAWS, *PROJECTIONS, *EXTENSIONS):
         name = line.partition(": ")[0]
         require(by_name.pop(name, None) == line, "changed rule " + name)
     return sorted(by_name)
@@ -940,6 +968,7 @@ def validate(graph, recheck=False):
     require(canonical(graph["byteCasts"]) == canonical(cast_evidence()), "changed byte casts")
     require(canonical(graph["integerTrips"]) == canonical(trip_evidence()), "changed integer round trips")
     require(canonical(graph["projections"]) == canonical(projection_evidence()), "changed projections")
+    require(canonical(graph["extensions"]) == canonical(extension_evidence()), "changed exact extensions")
     require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
     check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
@@ -969,17 +998,19 @@ def report():
     casts = cast_evidence()
     trips = trip_evidence()
     projections = projection_evidence()
+    extensions = extension_evidence()
     path.write_bytes(canonical(dict(scope=SCOPE, dump=dump, **initial,
                                     unsupported=unsupported, checks=rows, laws=evidence, byteCasts=casts,
-                                    integerTrips=trips, projections=projections,
+                                    integerTrips=trips, projections=projections, extensions=extensions,
                                     refuted={ROUNDTRIP: refutation})))
     covered = (len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"])
-               + len(trips["rules"]) + len(projections["rules"]))
+               + len(trips["rules"]) + len(projections["rules"]) + len(extensions["rules"]))
     unreachable = len(evidence["unreachable"])
     print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
           len(casts["statements"]), "byte casts,", len(trips["rules"]), "integer round trips,",
-          len(projections["rules"]), "projections,", unreachable, "unreachable, 1 refuted")
+          len(projections["rules"]), "projections,", len(extensions["rules"]), "conditional extensions,",
+          unreachable, "unreachable, 1 refuted")
 
 
 if __name__ == "__main__":
