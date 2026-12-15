@@ -238,6 +238,61 @@ class Vectors(unittest.TestCase):
                 with self.subTest(field=field), self.assertRaisesRegex(ValueError,"lane bindings"):
                     lower([V2,ops.vec(2,16)],X,X)
 
+    def test_compress(self):
+        passthrough = ("var",2)
+        jobs = []
+        for n in range(2,6):
+            ty = ops.vec(n,8)
+            widths = [ty,ops.vec(n,1),ty]
+            expr = ("G_VECTOR_COMPRESS",ty,X,Y,passthrough)
+            dag, _ = lower(widths,expr,expr)
+            jobs.append(dag)
+            xs = [sample(8,j) for j in range(n)]
+            ps = [sample(8,16+j) for j in range(n)]
+            rows, expected = [], []
+            for bits in range(1 << n):
+                mask = [(bits >> j) & 1 for j in range(n)]
+                rows.append(xs + [sample(1,m) for m in mask] + ps)
+                kept = [x for x,m in zip(xs,mask) if m]
+                expected.append([[x[0]]*2 for x in kept + ps[len(kept):]])
+            reply, = call("evalBatch",[dict(dag=dag,samples=rows)])
+            self.assertEqual([r["outputs"] for r in reply["rows"]],expected)
+        self.assertEqual(len(prove(jobs)),4)
+        expr = ("G_VECTOR_COMPRESS",V2,X,Y,passthrough)
+        widths = [V2,ops.vec(2,1),V2]
+        xs = [sample(8,3),sample(8,5),sample(1,1),["poison","0","0"],
+              sample(8,7),sample(8,9)]
+        saved = feedback(widths,X,expr,xs)
+        self.assertEqual(saved["env"],((3,5),(1,None),(7,9)))
+        for invalid in ([V2,1,V2],[V2,V2,V2],[V2,ops.vec(2,1),V4]):
+            with self.assertRaisesRegex(ValueError,"signature"):
+                lower(invalid,expr,expr)
+
+    def test_compress_rewrites(self):
+        jobs = []
+        for n in range(2,6):
+            ty = ops.vec(n,8)
+            for bits in range(1 << n):
+                mask = [(bits >> j) & 1 for j in range(n)]
+                cond = ("G_BUILD_VECTOR",ops.vec(n,1),*(("const",1,m) for m in mask))
+                src = ("G_VECTOR_COMPRESS",ty,X,cond,Y)
+                selected = [j for j,m in enumerate(mask) if m]
+                indices = selected + list(range(n+len(selected),2*n))
+                dst = ("G_SHUFFLE_VECTOR:"+ops.mask_attr(indices),ty,X,Y)
+                jobs.append(lower([ty,ty],src,dst)[0])
+        self.assertEqual(len(prove(jobs)),60)
+
+    def test_damaged_compress(self):
+        from unittest.mock import patch
+        from girs import vector
+        def damaged(lanes, info, w, ws, attr, args):
+            v, mask, fill = args
+            return vector._v_compress(lanes,info,w,ws,attr,[v,mask,fill[::-1]])
+        with patch.dict(vector._VECTOR,G_VECTOR_COMPRESS=damaged):
+            expr = ("G_VECTOR_COMPRESS",V2,X,Y,("var",2))
+            with self.assertRaisesRegex(ValueError,"compression"):
+                lower([V2,ops.vec(2,1),V2],expr,expr)
+
     def test_damaged_extract(self):
         from unittest.mock import patch
         from girs import vector

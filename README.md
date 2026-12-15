@@ -394,6 +394,12 @@ the lane order and result index and shares the scalar split across slots. Packin
 packed word. Splitting it again can lose a defined neighbor, so the
 round trip refines to the original vector in only one direction.
 
+For `G_VECTOR_COMPRESS`, a vector of i1 masks selects elements in their
+original order. Unfilled output slots retain the corresponding passthrough
+lane. The adapter checks the consumer's select tree against a backwards
+scan. Tests prove equivalence to a shuffle for all 60 constant masks
+across two to five lanes and replay a poison-mask counterexample.
+
 For dynamic insert and extract, the index can cover exactly the lane
 numbers. A wider index must be masked by a literal smaller than the lane
 count or zero-extended from a type whose entire range fits.

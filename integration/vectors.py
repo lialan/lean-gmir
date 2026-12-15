@@ -12,7 +12,7 @@ from girs import ir, ops, synth, vector
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
 SCALAR = {"G_TRUNC", "G_ZEXT", "G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
 BUILD = {"G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS"}
-BASIC = SCALAR | REDUCTIONS | BUILD
+BASIC = SCALAR | REDUCTIONS | BUILD | {"G_VECTOR_COMPRESS"}
 ELEMENT = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"}
 INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 
@@ -70,6 +70,20 @@ class Lanes(vector.Lanes):
                 start = ops.parse(name)[2] * count
                 expected = expected[start:start+count]
             require(result == expected, "unexpected little-endian regroup")
+            return result
+        if name == "G_VECTOR_COMPRESS":
+            values, mask, fill = (self.of(arg) for arg in expr[2:])
+            w = ops.elem(expr[1])
+            # At each suffix, track the first j+1 selected lanes. If there
+            # are too few, output j retains its own passthrough value.
+            require(len(result) == len(fill), "incomplete vector compression")
+            choices = list(zip(mask,values,strict=True))
+            for j, fallback in enumerate(fill):
+                suffix = [fallback] * (j+1)
+                for bit, value in reversed(choices):
+                    suffix = [("G_SELECT",w,bit,t,f)
+                              for t,f in zip([value]+suffix[:-1],suffix,strict=True)]
+                require(result[j] == suffix[j], "unexpected vector compression")
             return result
         if expr[0] not in ELEMENT:
             if name == "var":
