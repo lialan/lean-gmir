@@ -4,10 +4,11 @@ import json
 import subprocess
 
 from applications import digest as file_digest
-from catalog import bits
+from candidates import CHUNK, proof_identity, prove
+from catalog import bits, literal
 from coverage_report import OUT
 from replay import sample
-from worker import call, canonical, digest, exchange, identity, require, unique
+from worker import call, canonical, digest, exchange, require, unique
 
 OPS = {"G_" + op for op in """
     ADD SUB MUL AND OR XOR SHL LSHR ASHR TRUNC ZEXT SEXT SMIN SMAX UMIN UMAX
@@ -99,6 +100,63 @@ def compare(name, rows):
     return checked
 
 
+MULTI = OVERFLOW | {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
+CLOSED = OPS | MULTI | {"G_" + op for op in """
+    BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR TRUNC_SSAT_S TRUNC_SSAT_U
+    TRUNC_USAT_U UBFX SBFX FPTOSI FPTOUI
+""".split()}
+
+
+def fold_jobs(name, rows):
+    """Choose one defined LLVM example per DAG signature and immediate."""
+    if name not in CLOSED:
+        return
+    groups = defaultdict(dict)
+    for row in rows:
+        if row["out"] is None:
+            continue
+        xs = tuple(row["ops"])
+        if name in ("G_FPTOSI", "G_FPTOUI") and (row["w"] != 32 or not xs[0].startswith("32:")):
+            continue
+        width = None if name in MULTI else row["w"]
+        slots = groups[xs, row.get("imm", row.get("pred")), width]
+        slot = row.get("res", 0)
+        require(type(slot) is int and slot not in slots, "duplicate fold result")
+        slots[slot] = literal(row["w"], number(row["w"], row["out"]))
+
+    chosen = {}
+    for (xs, imm, _), slots in groups.items():
+        require(slots.keys() == ({0,1} if name in MULTI else {0}), "incomplete fold results")
+        args = [literal(int(w), number(int(w), x)) for w,x in (s.split(":") for s in xs)]
+        outs = [slots[i] for i in range(len(slots))]
+        widths = [x[1] for x in outs]
+        op = name if imm is None else f"{name}:{imm}"
+        signature = op, tuple(x[1] for x in args), tuple(widths)
+        # Prefer nonzero examples with distinct operands over all-zero identities.
+        score = sum(int(x[2],16) != 0 for x in args + outs), len(set(xs))
+        if signature in chosen and chosen[signature][0] >= score:
+            continue
+        # The literal-to-node direction also rules out a poison result.
+        pairs = [[x, ["n",0,i]] for i,x in enumerate(outs)]
+        dag = dict(nodes=[[op,widths,args]], inputs=[], guard=["true"],
+                   outputs=pairs + [p[::-1] for p in pairs])
+        chosen[signature] = score, dag
+    for _, dag in chosen.values():
+        yield dag
+
+
+def check_closed(jobs):
+    names = {d["nodes"][0][0].partition(":")[0] for d in jobs}
+    require(names == CLOSED and len(jobs) == 271, "closed fold inventory")
+    for i in range(0,len(jobs),CHUNK):
+        batch = jobs[i:i+CHUNK]
+        replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])
+        for dag, reply in zip(batch,replies,strict=True):
+            row, = reply["rows"]
+            require(row["guard"] is True and row["refines"] is True, f"fold mismatch {dag}")
+    return prove(jobs)
+
+
 def validate(counts):
     sampled = set()
     for name, row in counts.items():
@@ -115,6 +173,7 @@ def validate(counts):
 
 
 def collect():
+    initial = proof_identity()
     binary = OUT / "plugin/bin/llc"
     data = subprocess.check_output([binary, "-mtriple=amdgcn-amd-amdhsa", "-x", "mir",
         "-run-pass=gisel-egraph-combiner", "-gisel-egraph-print-ops",
@@ -123,15 +182,20 @@ def collect():
     table = json.loads(data, object_pairs_hook=unique)
     require(table['version'] == 1, 'fold version')
     counts = {}
+    jobs = []
     for entry in table["operators"]:
         name = entry["name"]
         rows = entry.get("samples", [])
         require(name not in counts, "duplicate operator")
         counts[name] = dict(samples=len(rows), checked=compare(name, rows),
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
+        jobs.extend(fold_jobs(name, rows))
     checked, _, _ = validate(counts)
+    proofs = check_closed(jobs)
+    require(initial == proof_identity(), "changed fold checker")
+    print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
-    return dict(checker=identity(),compiler=file_digest(binary),dump=digest(table),counts=counts)
+    return dict(**initial,compiler=file_digest(binary),dump=digest(table),counts=counts,proofs=proofs)
 
 
 if __name__ == "__main__":

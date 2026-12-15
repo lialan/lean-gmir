@@ -39,7 +39,9 @@ def prove_chunk(jobs, *, probe=False):
         # proof process running after the temporary input has been removed.
         lean_path = subprocess.check_output(["lake","env","printenv","LEAN_PATH"],
                                             cwd=ROOT, text=True, timeout=15).strip()
-        raw = subprocess.check_output(["lean", PROVER], cwd=ROOT, timeout=180,
+        # Reducing a closed 32-bit BITREVERSE exceeds Lean's default depth.
+        options = ["-DmaxRecDepth=4096"] if all(not d["inputs"] for d in jobs) else []
+        raw = subprocess.check_output(["lean", *options, PROVER], cwd=ROOT, timeout=180,
                                       env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=path,
                                                GMIR_PROBE="1" if probe else "0"))
     replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]

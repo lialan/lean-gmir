@@ -184,7 +184,8 @@ def summary(recheck=False):
                 offlineMaterializations=len(materialized["proofs"]),
                 parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
-                checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total, checkedFPStatuses=statuses, unsampledOperators=missing,
+                checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
+                closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses, unsampledOperators=missing,
                 uncheckedFoldSamples=0)
 
 

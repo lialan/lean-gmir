@@ -3,10 +3,33 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from opcheck import compare
+from opcheck import compare, fold_jobs
 
 
 class FoldSamples(unittest.TestCase):
+    def test_closed_results(self):
+        from candidates import prove_chunk
+        from worker import call
+
+        low = dict(w=8, ops=["8:ff","8:01"], res=0, out="00")
+        carry = dict(low, w=1, res=1, out="1")
+        for rows in ([low], [low,carry,carry], [low,dict(carry,res=True)]):
+            with self.assertRaises(ValueError):
+                list(fold_jobs("G_UADDO",rows))
+        pair, = fold_jobs("G_UADDO",[carry,low])
+        self.assertEqual(pair["nodes"][0][1], [8,1])
+        wrong, = fold_jobs("G_UADDO",[low,dict(carry,out="0")])
+        result, = call("evalBatch",[dict(dag=wrong,samples=[[]])])
+        self.assertFalse(result["rows"][0]["refines"])
+        reverse, = fold_jobs("G_BITREVERSE",[dict(w=32,ops=["32:1"],out="80000000")])
+        self.assertEqual(len(prove_chunk([pair,reverse])),2)
+
+    def test_conversion_widths(self):
+        rows = [dict(w=w,ops=["8:01"],out=x) for w,x in
+                [(16,"3c00"),(32,"3f800000"),(64,"3ff0000000000000")]]
+        jobs = list(fold_jobs("G_SITOFP",rows))
+        self.assertEqual([d["nodes"][0][1] for d in jobs], [[16],[32],[64]])
+
     def test_exact_result(self):
         shift = dict(w=8, ops=["8:0x01","8:0x08"], out=None)
         carry = dict(w=1, res=1, ops=["8:0xff","8:0x1"], out="0x1")
