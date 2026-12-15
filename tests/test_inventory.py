@@ -207,6 +207,14 @@ class Inventory(unittest.TestCase):
             rule = rules["joint_" + suffix]
             jobs.extend(joint(rule, dict(m)) for m in rule["plan"]["guards"]["width_maps"])
         self.assertEqual(len(jobs), 23)
+        # The low-bit simplifier must leave the existing proofs for masked
+        # additions, shifted addends, truncated shifts and wider masks intact.
+        jobs.extend(joint(rules[name], widths) for name, widths in [
+            ("joint_6ccd2a9ecb", {8:64}),
+            ("joint_8f36d5715a", {1:1,32:32}),
+            ("joint_0aa830797e", {16:16,64:64}),
+            ("joint_52cab6a3cd", {16:16,32:32}),
+        ])
         mask, count, addend = deepcopy([jobs[0], jobs[0], jobs[9]])
         # At x = 1 the wrong mask keeps the low bit clear, while the
         # excessive shift makes the target poison. Zero inputs expose ADD 2.

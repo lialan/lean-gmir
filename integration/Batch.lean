@@ -792,6 +792,13 @@ theorem knownMask {w : Nat} (e : Env) (he : e.Sound) (op : Op)
     · rcases h with rfl | rfl <;> rfl
   · simp [Guard.holds, hb] at hd
 
+-- Inspect only an actual low-bit test. Unfolding arbitrary shifts or
+-- additions under a mask can exhaust recursion before other tactics run.
+private def lowBitTest : {w : Nat} → GMIR.Expr w → Bool
+  | _, .resize _ (.bin .and (.lit m) _) | _, .bin .and (.lit m) _ => m == 1
+  | _, .select (.resize ..) .. => true
+  | _, _ => false
+
 def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let name := Name.mkSimple s!"case_{id}"
   let goal := mkApp (mkConst ``Rule.Valid) (toExpr r)
@@ -811,13 +818,14 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       | simp only [Op.eval, GMIR.sub, strict, Refines, Bool.false_eq_true, ite_false, ite_true,
           unsignedRemainder, signedRemainder])))
   let mut lowCases := #[← `(tactic| skip)]
-  if r.outputs.any (fun o => o.width == 1 && (o.dst matches .resize _ _)) then
+  if r.outputs.any (fun o => o.width == 1 &&
+      (o.dst matches .resize _ (.bin .add ..)) && maskExpr o.dst) then
     lowCases := lowCases.push (← `(tactic| all_goals try (solve
       | simp (disch := decide) only [Op.eval, strict, bor, bxor, GMIR.add, resizeVal,
           Bool.false_eq_true, ite_false, Refines, lowAdd]
         all_goals rfl)))
   if r.inputs.length == 1 && r.outputs.any (fun o =>
-      o.src matches .resize .. | .bin .and .. | .select ..) then
+      lowBitTest o.src && !(o.dst matches .bin .and _ (.bin .add ..))) then
     -- Reduce all uses to the same bit before splitting. Each branch must
     -- still prove the complete value, including any poison from shifts.
     lowCases := lowCases.push (← `(tactic| all_goals try (solve
