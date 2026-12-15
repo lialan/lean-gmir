@@ -1,5 +1,6 @@
 from copy import deepcopy
 from pathlib import Path
+import random
 import sys
 import unittest
 from unittest.mock import patch
@@ -25,29 +26,37 @@ class Measurements(unittest.TestCase):
             cohorts(data)
 
     def test_incomplete_or_mixed(self):
+        rng = random.Random(17)
         groups = []
         for case in CASES:
             for pair in range(2):
                 runs = {a:dict(arm=a,pair=pair,source="hash",seconds=0.01,
                              command=[],instructions=2,code="abcd",assembly="hash",log="hash") for a in ARMS}
-                groups.append(dict(case=case,runs=runs))
+                groups.append(dict(case=case,order=rng.sample(ARMS,len(ARMS)),runs=runs))
         data = dict(instructions=2,code="abcd",assembly="hash",log="hash")
         with (patch("results.check_codegen"), patch("results.file_digest",return_value="hash"),
               patch("results.metrics",return_value=data), patch("results.command",return_value=[])):
-            measurements(groups,2)
+            measurements(groups,2,17)
+            for seed in [29, True]:
+                with self.assertRaisesRegex(ValueError,"order"):
+                    measurements(groups,2,seed)
+            for order in [ARMS[:-1], ARMS[:1]*3, groups[0]["order"][::-1]]:
+                with self.assertRaisesRegex(ValueError,"order"):
+                    measurements([dict(groups[0], order=order), *groups[1:]],2,17)
             for bad in [groups[:-1],groups[1:]+groups[1:2]]:
                 with self.assertRaisesRegex(ValueError,"missing or duplicate"):
-                    measurements(bad,2)
-            for k,v in (("seconds",0),("arm","off"),("pair",1),("source","changed")):
+                    measurements(bad,2,17)
+            for k,v in (("seconds",0),("seconds",True),("seconds",float("inf")),
+                        ("pair",False),("arm","off"),("pair",1),("source","changed")):
                 bad = deepcopy(groups)
                 bad[0]["runs"]["pilot"][k] = v
                 with self.assertRaisesRegex(ValueError,"identity"):
-                    measurements(bad,2)
+                    measurements(bad,2,17)
             for k in ("assembly","log","instructions","code","command"):
                 bad = deepcopy(groups)
                 bad[1]["runs"]["off"][k] = "wrong"
                 with self.assertRaisesRegex(ValueError,"compiler output"):
-                    measurements(bad,2)
+                    measurements(bad,2,17)
 
     @patch("results.render", return_value=["matcher"])
     def test_parallel_runs(self, render):

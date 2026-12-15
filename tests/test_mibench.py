@@ -18,7 +18,8 @@ class MiBench(unittest.TestCase):
             inputs(ROOT, manifest)
 
     def test_incomplete(self):
-        for change in [dict(rc=-1), dict(fallback=["f"]), dict(seconds=0),
+        for change in [dict(rc=-1), dict(fallback=["f"]), dict(seconds=0), dict(seconds=True),
+                       dict(seconds=float("inf")),
                        dict(passed={"r":2}), dict(passed={"unexpected":1})]:
             with self.assertRaises(ValueError):
                 compare(dict(off=self.off, historical=dict(self.on, **change)), {"r"})

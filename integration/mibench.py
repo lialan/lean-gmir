@@ -1,6 +1,7 @@
 """Paired AArch64 regression measurements on the historical corpus."""
 import argparse
 from collections import Counter
+from math import isfinite
 from pathlib import Path
 import random
 import time
@@ -30,7 +31,8 @@ def inputs(root, manifest):
 def compare(pair, allowed):
     off, on = pair["off"], pair["historical"]
     for result in (off, on):
-        require(result["rc"] == 0 and result["seconds"] > 0 and
+        require(result["rc"] == 0 and type(result["seconds"]) in (int,float) and
+                isfinite(result["seconds"]) and result["seconds"] > 0 and
                 result["insns"] >= 0 and result["code_bytes"] >= 0, "incomplete compilation")
     require(off["fallback"] == on["fallback"], "changed fallback")
     require(not off.get("passed") and set(on.get("passed", {})) <= allowed, "unexpected rule")

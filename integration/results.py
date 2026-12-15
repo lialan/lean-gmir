@@ -2,12 +2,13 @@
 import argparse
 from collections import Counter
 from math import isfinite
+import random
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
-from codegen import CASES, RESULTS, check as check_codegen, command, metrics
+from codegen import ARMS, CASES, RESULTS, check as check_codegen, command, metrics
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
 from instances import PILOT_PROOF, check_instances
@@ -66,12 +67,15 @@ def candidates(report, checker, registry):
     return len(expected)
 
 
-def measurements(samples, pairs):
-    expected = Counter((case,i) for case in CASES for i in range(pairs))
-    require(Counter((s["case"],s["runs"]["off"]["pair"]) for s in samples) == expected,
+def measurements(samples, pairs, seed):
+    schedule = [(case,i) for case in CASES for i in range(pairs)]
+    require(Counter((s["case"],s["runs"]["off"]["pair"]) for s in samples) == Counter(schedule),
             "missing or duplicate measurement")
-    for s in samples:
-        case, runs = s["case"], s["runs"]
+    rng = random.Random(seed)
+    for s, (case, pair) in zip(samples, schedule, strict=True):
+        require(s["case"] == case and s["order"] == rng.sample(ARMS,len(ARMS)),
+                "changed measurement order")
+        runs = s["runs"]
         check_codegen(case,runs)
         source = file_digest(ROOT / f"tests/codegen/{case}.ll")
         for arm, result in runs.items():
@@ -81,7 +85,8 @@ def measurements(samples, pairs):
             expected["command"] = command(ROOT / f"tests/codegen/{case}.ll", arm, asm)
             require(all(canonical(result[k]) == canonical(v) for k,v in expected.items()),
                     "changed compiler output")
-            require(result["arm"] == arm and result["pair"] == runs["off"]["pair"] and
+            require(result["arm"] == arm and type(result["pair"]) is int and result["pair"] == pair and
+                    type(result["seconds"]) is float and isfinite(result["seconds"]) and
                     result["seconds"] > 0 and result["source"] == source, "measurement identity")
 
 
@@ -152,7 +157,8 @@ def summary(recheck=False):
     require(code["build"] == instances["build"] == files["pilot"] and
             instances["proof"] == file_digest(PILOT_PROOF) and
             len(instances["instances"]) == 14, "stale observations")
-    measurements(code["samples"],policy["comparison"]["minimumPairs"])
+    require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")
+    measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"])
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
