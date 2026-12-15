@@ -1,12 +1,15 @@
 """Local data-only transport. Each exchange has one supervised process."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
+FEEDBACK = ROOT / "integration/Feedback.lean"
 HEADER = dict(protocol=1, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde",
               profile="pure-stable-scalar-v1")
 
@@ -116,7 +119,7 @@ def identity():
              ROOT / "tests/Trust.lean", ROOT / "tests/Registry.lean",
              ROOT / "integration/worker.py", ROOT / "integration/catalog.py",
              ROOT / "integration/discover.py", ROOT / "integration/coverage_report.py",
-             ROOT / "integration/replay.py", ROOT / "integration/policy.json", BIN]
+             ROOT / "integration/replay.py", ROOT / "integration/policy.json", FEEDBACK, BIN]
     return dict(header=HEADER, lean=toolchain(),
                 files={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                        for p in files})
@@ -148,6 +151,31 @@ def issue(items):
     return dict(body=body, sha256=digest(body))
 
 
+def check_refutations(certs):
+    jobs = []
+    for cert in certs:
+        if cert["status"] == "proved":
+            continue
+        require(cert["status"] == "refuted", "inconclusive feedback")
+        row = cert["observed"]
+        failures = [i for i, (s, t) in enumerate(row["outputs"]) if s != "poison" and s != t]
+        require(row["guard"] is True and row["refines"] is False and failures, "no failing output")
+        jobs.append(dict(dag=cert["dag"], witness=cert["witness"], output=failures[0]))
+    if not jobs:
+        return
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "feedback.json"
+        path.write_bytes(canonical(jobs))
+        lean_path = subprocess.check_output(["lake", "env", "printenv", "LEAN_PATH"],
+                                            cwd=ROOT, text=True, timeout=15).strip()
+        result = subprocess.run(["lean", FEEDBACK], cwd=ROOT, timeout=90, stdout=subprocess.PIPE,
+                                env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=str(path)))
+    if result.returncode == 1 and b"error:" in result.stdout:
+        raise ValueError("kernel rejected feedback: " + result.stdout.decode()[-1200:])
+    result.check_returncode()
+    require(result.stdout.splitlines() == list(map(canonical, jobs)), "wrong feedback replay")
+
+
 def replay(items, manifest):
     body = manifest["body"]
     certs = body["certificates"]
@@ -156,7 +184,9 @@ def replay(items, manifest):
             "stale or corrupt evidence")
     jobs = [dict(j, certificate=c) for j, c in zip(items, certs, strict=True)]
     replies = call("replay", jobs)
-    for c, r in zip(certs, replies, strict=True):
+    for item, c, r in zip(items, certs, replies, strict=True):
+        require(canonical(item["dag"]) == canonical(c["dag"]), "wrong replay statement")
         require(canonical(r) == canonical(dict(status="replay_accepted", checked=c)),
                 "replay rejected")
+    check_refutations(certs)
     return certs

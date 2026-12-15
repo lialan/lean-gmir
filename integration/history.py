@@ -8,8 +8,8 @@ import subprocess
 from coverage_report import OUT, inventory
 from replay import examples
 from catalog import obligations
-from worker import (HEADER, call, canonical, checked_registry, digest, exchange, identity, load,
-                    require, ROOT, unique)
+from worker import (HEADER, call, canonical, check_refutations, checked_registry, digest, exchange,
+                    identity, load, require, ROOT, unique)
 
 
 def chunks(method, items):
@@ -80,6 +80,7 @@ def run(path, jobs, registry, workers):
         for k, reply in replies.items():
             require(canonical(reply) == canonical(dict(status="replay_accepted",checked=certs[k])),
                     "invalid cached evidence")
+        check_refutations(certs.values())
         require(checker == identity(), "checker changed during replay")
         with db:
             for k in missing:

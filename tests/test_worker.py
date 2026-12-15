@@ -60,6 +60,28 @@ class Protocol(unittest.TestCase):
         replies = call("replay", [dict(job, certificate=c) for c in invalid])
         self.assertTrue(all("diagnostic" in reply for reply in replies))
 
+    def test_kernel_rejects_false_feedback_even_if_worker_agrees(self):
+        from unittest.mock import patch
+        job = xor()
+        job["dag"]["guard"] = ["required",8,1,"fe"]
+        job["dag"]["outputs"].append([["in",0,8],["in",0,8]])
+        job["samples"] = [[["00","00","00"],["01","fe","01"]]]
+        good = issue([job])
+        replay([job], good)
+        for y in (["00","ff","00"], ["01","00","00"], ["01","ff","00"],
+                  ["poison","fe","00"], None):
+            manifest = deepcopy(good)
+            cert, = manifest["body"]["certificates"]
+            if y is None:
+                cert["observed"]["outputs"].reverse()
+            else:
+                cert["witness"][1] = y
+            manifest["sha256"] = digest(manifest["body"])
+            reply = dict(status="replay_accepted", checked=cert)
+            with self.subTest(binding=y), patch("worker.call", return_value=[reply]):
+                with self.assertRaisesRegex(ValueError, "kernel rejected"):
+                    replay([job], manifest)
+
     def test_poison_and_masks(self):
         job = xor()
         job["samples"] = [[["ff","00","00"],["poison","ff","00"]]]

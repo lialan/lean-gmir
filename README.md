@@ -176,7 +176,11 @@ specific proved statements.
 [Decode.lean](GMIR/Decode.lean) validates the DAG. [Main.lean](Main.lean)
 handles length-prefixed JSON. [worker.py](integration/worker.py) checks
 framing and checker identities. [test_worker.py](tests/test_worker.py) has
-examples including corrupted certificates. Registry replay uses
+examples including corrupted certificates. Before a refutation enters
+search feedback or the history database, [Feedback.lean](integration/Feedback.lean)
+reconstructs the assignment from the witness. It proves that the masks
+permit the inputs, the guard holds and the named output fails refinement.
+This check runs again on resume. Registry replay uses
 `leanchecker GMIR` and a separately interpreted registry. Other supported
 statements are reconstructed in fresh Lean processes by
 [Batch.lean](integration/Batch.lean). The axiom allowlist contains
