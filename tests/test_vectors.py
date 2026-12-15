@@ -448,3 +448,47 @@ class Vectors(unittest.TestCase):
                      ("G_INSERT_VECTOR_ELT",V4,X,("var",2),("var",3))]:
             with self.subTest(expr=expr), self.assertRaises(ValueError):
                 lower([V4,V4,8,8], expr, MIX)
+
+    def test_integer_lanes(self):
+        from generic import probes, probe_literals
+        from catalog import bits
+        jobs, expected = [], []
+        for op, ins, outs, xs, values in probes():
+            if (len(outs) != 1 or probe_literals(op) or op.startswith("F") and not op.startswith("FSH")
+                    or op in ("SITOFP","UITOFP","IS_FPCLASS:64","MERGE_VALUES","EXTRACT:4","INSERT:4")):
+                continue
+            w, = outs
+            args = [("var",i) for i in range(len(ins))]
+            src = ("G_"+op,ops.vec(2,w),*args)
+            def lane(j):
+                return ("G_"+op,w,*(("G_EXTRACT_VECTOR_ELT:"+str(j),width,a)
+                                    for width,a in zip(ins,args,strict=True)))
+            dst = ("G_BUILD_VECTOR",ops.vec(2,w),lane(0),lane(1))
+            dag, _ = lower([ops.vec(2,width) for width in ins],src,dst)
+            samples = [sample(width,x) for width,x in zip(ins,xs,strict=True) for _ in range(2)]
+            samples[1][0] = "poison"
+            jobs.append(dict(dag=dag,samples=[samples]))
+            expected.append([[bits(w,values[0])]*2,["poison"]*2])
+        self.assertEqual(len(jobs),54)
+        for result, want in zip(call("evalBatch",jobs),expected,strict=True):
+            self.assertEqual(result["rows"][0]["outputs"],want)
+        self.assertEqual(len(prove([job["dag"] for job in jobs])),len(jobs))
+
+    def test_compare_lanes(self):
+        from unittest.mock import patch
+        from girs import vector
+        original = vector.Lanes._of
+        def changed(lanes,expr):
+            if expr[0] == "G_ICMP:slt":
+                expr = ("G_ICMP:ult",*expr[1:])
+            return original(lanes,expr)
+        src = ("G_ICMP:slt",ops.vec(2,1),X,Y)
+        dst = ("G_ICMP:ult",ops.vec(2,1),X,Y)
+        with patch.object(vector.Lanes,"_of",changed), self.assertRaisesRegex(ValueError,"lane expansion"):
+            lower([V2,V2],src,dst)
+        xs = [sample(8,x) for x in (0,128,0,1)]
+        evidence = feedback([V2,V2],src,dst,xs)
+        self.assertEqual(evidence["env"], ((0,128),(0,1)))
+        for key in ("G_ICMP:", "G_ICMP:bad", "G_SEXT_INREG:03", "G_SEXT_INREG:8", "G_SHL:1"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                lower([V2,V2],(key,V2,X) if "SEXT" in key else (key,V2,X,Y),X)

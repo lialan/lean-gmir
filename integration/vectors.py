@@ -1,4 +1,5 @@
 """Lower fixed integer girs expressions into one ordered, stable scalar tuple."""
+import re
 import sys
 
 from candidates import proof_identity, prove, prove_chunk
@@ -10,11 +11,22 @@ from girs import ir, ops, synth, vector
 
 
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
-SCALAR = {"G_TRUNC", "G_ZEXT", "G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
+SCALAR = {"G_" + name for name in """
+ADD SUB MUL AND OR XOR SMAX SMIN UMAX UMIN SELECT ABS
+UADDSAT SADDSAT USUBSAT SSUBSAT ABDS ABDU UMULH SMULH CLMUL CLMULH CLMULR
+UAVGFLOOR SAVGFLOOR UAVGCEIL SAVGCEIL SHL USHLSAT SSHLSAT ROTL ROTR LSHR ASHR
+SCMP UCMP BITREVERSE CTLZ CTLZ_ZERO_POISON CTTZ CTTZ_ZERO_POISON CTLS CTPOP
+ZEXT SEXT TRUNC BSWAP TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U FSHL FSHR
+""".split()}
+SCALAR.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
 BUILD = {"G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS"}
-BASIC = SCALAR | REDUCTIONS | BUILD | {"G_VECTOR_COMPRESS"}
+BASIC = REDUCTIONS | BUILD | {"G_VECTOR_COMPRESS"}
 ELEMENT = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"}
 INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
+
+
+def scalar_op(key):
+    return key in SCALAR or bool(re.fullmatch(r"G_SEXT_INREG:[1-9][0-9]{0,2}",key))
 
 
 class Lanes(vector.Lanes):
@@ -97,9 +109,9 @@ class Lanes(vector.Lanes):
                     acc = (op,expr[1],acc,lane)
                 expected = (acc,)
             else:
-                require(name in SCALAR, "unexpected lane operator")
+                require(scalar_op(expr[0]), "unexpected lane operator")
                 groups = [self.of(arg) for arg in expr[2:]]
-                expected = tuple((name,ops.elem(expr[1]),
+                expected = tuple((expr[0],ops.elem(expr[1]),
                                   *(g[i] if len(g) > 1 else g[0] for g in groups))
                                  for i in range(max(1,ops.lanes(expr[1]))))
             require(result == expected, "unexpected lane expansion")
@@ -156,7 +168,7 @@ def lower(widths, source, target, *, defined=None):
         elif name == "G_SHUFFLE_VECTOR":
             require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
         else:
-            require(key == "G_BITCAST:r" or (name in INDEXED and attr.isdecimal()) or
+            require(scalar_op(key) or key == "G_BITCAST:r" or (name in INDEXED and attr.isdecimal()) or
                     (name in BASIC | ELEMENT and not sep), "unsupported vector operator")
         types = [check(a) for a in args]
         if name.partition("#")[0] == "G_UNMERGE_VALUES":
@@ -198,7 +210,7 @@ def lower(widths, source, target, *, defined=None):
             if node not in graph.nodes:
                 graph.nodes.append(node)
             return ["n",graph.nodes.index(node),slot]
-        require((key in SCALAR or key in ("G_ICMP:eq","G_MERGE_VALUES")) and
+        require((scalar_op(key) or key == "G_MERGE_VALUES") and
                 not ops.lanes(w), "unexpected scalar expression")
         return graph.visit((key, w, [scalar(a) for a in args]))
 

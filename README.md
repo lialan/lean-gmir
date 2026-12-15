@@ -381,7 +381,11 @@ and profitability to separate checks.
 expansion for stable integer inputs. It independently checks each scalar
 input binding, the operands of each lane operation and the left-to-right
 order of reductions. It also checks lane order for builds, concatenation,
-constant extractions, insertions and shuffles.
+constant extractions, insertions and shuffles. For 54 integer opcodes,
+including shifts, comparisons, saturating arithmetic and casts, the tests
+compare a two-lane instruction with a build from two scalar instructions.
+They prove tuple refinement and check both a defined and a poison lane.
+The adapter checks the exact comparison predicate and in-register width.
 For `G_BUILD_VECTOR_TRUNC` it checks a separate truncation of each operand.
 Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
