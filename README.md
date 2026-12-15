@@ -196,6 +196,13 @@ These populations overlap. The target groups contain 34 variants and 99
 matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
 
+For seven rules the replacement computes an integer constant.
+[recipe_emit.py](integration/recipe_emit.py) checks the generated APInt
+expression and ordered shift bounds for all 38 selected mappings. Lean
+proves the value for arbitrary defined constant bindings satisfying those
+bounds. This checks the expression against a model of APInt. The C++
+implementation and the actual binding of registers remain review boundaries.
+
 [FactImplication.lean](integration/FactImplication.lean) checks implication
 over consistent known bits, definedness and FP analysis facts.
 The Lean search splits positive formulas into consistent extensions. The

@@ -55,6 +55,10 @@ class OrdinaryCheck(unittest.TestCase):
             with patch("ordinary_check.render", return_value=("forged", "")):
                 with self.assertRaisesRegex(ValueError, "ordinary emission"):
                     check(refresh=True)
+            with patch("ordinary_check.check_catalog", side_effect=ValueError("bad recipe")):
+                with self.assertRaisesRegex(ValueError, "bad recipe"):
+                    check(refresh=True)
+            self.assertEqual(path.read_bytes(), b"previous")
             with patch.object(Path, "replace", side_effect=OSError("interrupted")):
                 with self.assertRaisesRegex(OSError, "interrupted"):
                     check(refresh=True)
