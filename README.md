@@ -105,8 +105,9 @@ ret %q, %r
 ret %q, %r
 ```
 
-To use instructions from a dump, copy the assignments and add a `ret` on each side. The standalone
-checker accepts one rewrite per UTF-8 file. It does not read full LLVM MIR
+To use instructions from a dump, copy the assignments and add a `ret` on
+each side. The checker accepts one rewrite per UTF-8 file. It does not
+read full LLVM MIR
 YAML, physical registers, implicit operands, flags, undef, memory
 or control flow.
 
@@ -126,15 +127,16 @@ or control flow.
   Lean checks all corresponding `ret` positions together under one input
   environment. Swapping only the target returns in the example above
   yields a counterexample.
-- Put an optional `pre` line after the inputs. For example,
-  [xor.mir](examples/xor.mir) uses `pre zero(%y)`. Blank lines and text
-  following `;` are ignored.
+- Put optional `pre` lines before the source and after any `inputs`.
+  Each line adds a requirement. Use up to three predicates in total,
+  including inline annotations. Blank lines and text following `;` are ignored.
 
 | Predicate after `pre` | Requirement |
 | --- | --- |
-| Omit the line | Unconditional |
-| `defined(%x)` | x is defined |
-| `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
+| Omit all predicates and inline annotations | Unconditional |
+| `%x defined` or `defined(%x)` | x is defined |
+| `%x(i8) KnownBits:01??10??` | Bits 7 and 2 are zero, bits 6 and 3 are one |
+| `%x zero`, `%x ones`, `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
 | `required(%x, 0xfe)` | Known-zero mask contains the requested bits |
 | `masks(%x, %y, true)` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
 | `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
@@ -143,6 +145,44 @@ or control flow.
 The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmlir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
 search. Certificates bind the exact input text, including comments.
+
+### Inline KnownBits
+
+[knownbits.mir](examples/knownbits.mir) needs no header. The source
+uses one external register, `%0`. The mask selects exactly the bits whose
+values are fixed, so the result refines to `0x48`.
+
+```text
+%1:_(i8) = G_AND %0(i8) KnownBits:01??10??, i8 0xcc
+ret %1
+=>
+ret i8 0x48
+```
+
+The [LLVM analysis printer](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/CodeGen/GlobalISel/GISelValueTracking.cpp#L3235-L3240)
+prints `KnownBits:` separately from the instruction. Placing the field
+directly after a source live-in is a CLI extension. You can instead put
+`pre %0(i8) KnownBits:01??10??` above the source and remove the inline
+field. The first source use still supplies the input type.
+
+Read the pattern most significant bit first. Each `?` leaves a bit
+unconstrained. Use exactly one character per bit of the scalar or vector
+element. A vector pattern applies to every lane. Conflicts (`!`), different
+patterns on repeated uses, facts on local results and target annotations
+are rejected. Known bits alone allow poison. Add `pre %0 defined` to
+exclude it.
+
+```sh
+gmir eval examples/knownbits.mir --inputs examples/knownbits-inputs.json
+gmir prove examples/knownbits.mir --certificate "$work/knownbits.gmir"
+gmir replay "$work/knownbits.gmir" --rewrite examples/knownbits.mir
+sed 's/01??10??/0???10??/' examples/knownbits.mir > "$work/weaker.mir"
+gmir prove "$work/weaker.mir"
+```
+
+The input `{"%0":["5b","01??10??"]}` satisfies the guard. Both sides
+return `48`. Relaxing bit 6 allows `08` as an input, yielding `08` on
+the source and `48` on the target. Lean checks that counterexample.
 
 ### Fixed integer vectors
 
@@ -168,7 +208,7 @@ ret %r
 ```
 
 Write one JSON array per vector input, in increasing lane order. Each
-entry takes the same value or mask triple as a scalar. The example gives
+entry takes the same input forms as a scalar. The example gives
 3, poison, 0 and 9 on both sides. The second lane alone is poison.
 `check` and `eval` include a `layout` with `[name, lanes, bits]` per input
 and `[lanes, bits]` per return. Scalars have one lane. Output pairs and
@@ -269,7 +309,8 @@ model-level proofs. They do not verify instruction selection or hardware.
   operands after the value for the offset and nonzero field width.
 
 The JSON input file for `eval` maps every shared name to a hexadecimal string,
-`"poison"`, or `[value,knownZero,knownOne]`. Omitted masks are zero.
+`"poison"`, `[value,"pattern"]` or `[value,knownZero,knownOne]`. The pattern
+uses the KnownBits syntax above. Omitted masks are zero.
 Masks must be disjoint and agree with each defined value. Poison may carry
 consistent masks. A numeric zero alone gives no known-zero facts.
 
