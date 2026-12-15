@@ -494,8 +494,13 @@ python3 -m venv .venv
 )
 ```
 
-The repaired legacy paths still use Z3. The static inventory identifies nine
-direct non-test importers. The Lean pilot checks a restricted search, selected
+The repaired legacy paths still use Z3. Outside tests the static inventory
+finds nine direct importers and 43 indirect importers, including seven
+modules that use the lazy oracle. The results index checks the source
+hashes, import paths and 18 client roles again against the consumer.
+Its `solverSurface` field records indirect paths and outstanding work
+by role. Static paths include functions the research runner never calls.
+The Lean pilot checks a restricted search, selected
 MIR applications and a subset of the offline e-graph. General choices, flags,
 FP and vector queries, dynamic applications and the full mining campaigns
 remain unqualified. The AArch64 historical comparison uses external inputs

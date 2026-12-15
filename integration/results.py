@@ -9,6 +9,7 @@ from archive import archive
 from borrow import CASES as MIR, search as check_borrow
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
+from clients import scan
 from codegen import compare as compare_codegen
 from codegen import ARMS, CASES, RESULTS, capture_trace, check as check_codegen, command, metrics, replay_output
 from coverage_report import OUT, inventory, report as check_inventory
@@ -123,6 +124,14 @@ def probes(folds, intrinsics):
     return len(intrinsics["records"])
 
 
+def solver_clients(matrix, direct):
+    require(canonical(matrix) == canonical(scan()), "changed client inventory")
+    current = matrix["clients"]["patched"]
+    require(current["direct"] == direct, "changed solver imports")
+    return dict(indirect=current["indirect"], lazy=current["lazy"],
+                unresolved={k:r["unresolved"] for k,r in matrix["roles"].items() if r["unresolved"]})
+
+
 def summary(recheck=False):
     if recheck:
         check_inventory(check=True)
@@ -192,7 +201,8 @@ def summary(recheck=False):
             for r in discovery.values()), "stale discovery")
     runs = parallel_runs(read("parallel"), discovery, pilot, policy["comparison"], checker)
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
-    return dict(scope="research only", deployableVariants=[], consumer=PIN,
+    migration = solver_clients(read("clients"), clients)
+    return dict(scope="research only", deployableVariants=[], consumer=PIN, solverSurface=migration,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
                 guardFeasibility=guards["feasibility"], guardRemovals=guards["removals"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,

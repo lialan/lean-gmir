@@ -11,6 +11,22 @@ from results import cohorts, measurements, parallel_runs, probes
 
 
 class Measurements(unittest.TestCase):
+    def test_client_inventory(self):
+        from results import solver_clients
+        direct = ["tools/oracle.py"]
+        clients = dict(direct=direct, indirect={"tools/fp.py":["tools/fp.py", *direct]},
+                       lazy=["tools/fp.py"])
+        matrix = dict(clients=dict(patched=clients), roles={"fp":dict(unresolved="strict effects")})
+        with patch("results.scan",return_value=matrix):
+            self.assertEqual(solver_clients(matrix, direct),
+                             dict(indirect=clients["indirect"], lazy=clients["lazy"],
+                                  unresolved={"fp":"strict effects"}))
+            for field, altered in [("roles",{}), ("clients",dict(patched=dict(clients,lazy=[])))]:
+                with self.assertRaisesRegex(ValueError, "client inventory"):
+                    solver_clients({**matrix,field:altered},direct)
+            with self.assertRaisesRegex(ValueError, "solver imports"):
+                solver_clients(matrix,[])
+
     def test_target_coverage(self):
         from catalog import obligations
         certs = [dict(dag=d, status="proved") for _,_,_,d in obligations()]
