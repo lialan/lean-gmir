@@ -109,8 +109,8 @@ def inputs(root, manifest):
 def compare(off, on, allowed):
     for result in (off, on):
         require(type(result["rc"]) is int and result["rc"] == 0 and
-                type(result["seconds"]) in (int,float) and
-                isfinite(result["seconds"]) and result["seconds"] > 0 and
+                all(type(result.get(k)) in (int,float) and isfinite(result[k]) and result[k] > 0
+                    for k in ("seconds","user","metric_user")) and
                 all(type(result[k]) is int and result[k] >= 0 for k in ("insns","code_bytes")),
                 "incomplete compilation")
         for key in ("matched","passed"):
@@ -145,13 +145,15 @@ def summarize(samples, files, repetitions, allowed, seed):
                     "unexpected guard passes")
             require(all(v <= 0 for v in delta.values()), "per-file regression " + name)
             deltas[name][arm] = delta
+        for key, value in deltas[name]["pilot"].items():
+            require(value <= deltas[name]["historical"][key], "lost historical improvement " + name)
         state = canonical([compile_metrics(pair[arm]) for arm in ARMS])
         require(observations.setdefault(name, state) == state, "unstable output " + name)
     require(SHIFT_FILE in deltas, "inactive combiner")
     return deltas
 
 
-def timing(samples, confidence, seed):
+def timing(samples, confidence, seed, metric="seconds"):
     # Each family gets one vote, regardless of the number of translation units.
     groups = {}
     for row in samples:
@@ -159,7 +161,7 @@ def timing(samples, confidence, seed):
         group = groups.setdefault(role, {arm:defaultdict(list) for arm in ARMS[1:]})
         runs = row["runs"]
         for arm, families in group.items():
-            families[project].append(runs[arm]["seconds"] - runs["off"]["seconds"])
+            families[project].append(runs[arm][metric] - runs["off"][metric])
     result = {}
     for role, arms in groups.items():
         result[role] = {}
@@ -216,7 +218,9 @@ def run(root, recheck=False):
                   enabled={a:measure.synth_flags(target, disabled[a]) for a in ARMS[1:]},
                   selection=profile["baseline"],
                   samples=samples, deltas=deltas, shift=shift, confidence=policy["confidence"],
-                  pairedSeconds=timing(samples, policy["confidence"], seed))
+                  pairedSeconds=timing(samples, policy["confidence"], seed),
+                  pairedAssemblyCPUSeconds=timing(samples, policy["confidence"], seed, "user"),
+                  pairedObjectCPUSeconds=timing(samples, policy["confidence"], seed, "metric_user"))
     if recheck:
         require(path.read_bytes() == canonical(report), "changed MiBench report")
     else:

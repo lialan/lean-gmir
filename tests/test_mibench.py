@@ -8,7 +8,7 @@ from worker import ROOT, load
 
 
 class MiBench(unittest.TestCase):
-    off = dict(rc=0, seconds=1, insns=7, code_bytes=28, fallback=[])
+    off = dict(rc=0, seconds=1, user=0.6, metric_user=0.3, insns=7, code_bytes=28, fallback=[])
     on = dict(off, insns=6, code_bytes=24, matched={"r":1}, passed={"r":1})
 
     def test_inputs(self):
@@ -18,6 +18,12 @@ class MiBench(unittest.TestCase):
             inputs(ROOT, manifest)
 
     def test_incomplete(self):
+        for key in ("user","metric_user","seconds"):
+            for bad in (None,True,-1,float("inf")):
+                with self.assertRaises(ValueError):
+                    compare(self.off, dict(self.on, **{key:bad}), {"r"})
+            with self.assertRaises(ValueError):
+                compare({k:v for k,v in self.off.items() if k != key}, self.on, {"r"})
         for change in [dict(rc=-1), dict(fallback=["f"]), dict(seconds=0), dict(seconds=True),
                        dict(seconds=float("inf")), dict(insns=True), dict(code_bytes=1.5),
                        dict(rc=False), dict(passed={"r":True}), dict(matched={"r":1.5}),
@@ -44,7 +50,7 @@ class MiBench(unittest.TestCase):
                      [dict(first,runs=dict(first["runs"],extra=self.off)),second]]:
             with self.assertRaises(ValueError):
                 summarize(rows, *args)
-        for change in [dict(insns=8),dict(code_bytes=29),dict(matched={SHIFT_RULE:1,"r":1})]:
+        for change in [dict(insns=7),dict(code_bytes=28),dict(insns=8),dict(code_bytes=29),dict(matched={SHIFT_RULE:1,"r":1})]:
             with self.assertRaises(ValueError):
                 summarize([sample(i,dict(on, **change)) for i in range(2)], *args)
 
@@ -61,6 +67,13 @@ class MiBench(unittest.TestCase):
         self.assertEqual(report["validation"]["pilot"]["interval"], [-1,-1])
         self.assertEqual(report["heldout"]["historical"]["mean"], 0)
         self.assertEqual(timing(rows[::-1], 0.95, 17), report)
+        for row in rows:
+            for arm, run in row["runs"].items():
+                run.update(user=1 if arm == "pilot" else 2, metric_user=0.5)
+        assembly = timing(rows, 0.95, 17, "user")
+        objects = timing(rows, 0.95, 17, "metric_user")
+        self.assertEqual(assembly["validation"]["pilot"]["mean"], -1)
+        self.assertEqual(objects["validation"]["pilot"]["mean"], 0)
 
     def test_pass_trace(self):
         tag = " GISynthAArch64Combiner (gisynth-aarch64-combiner) ***:\n"
