@@ -1,7 +1,9 @@
-{
-  "inputs": [["%x", 8], ["%y", 8]],
-  "guard": ["required", "%y", "fe"],
-  "source": [["%r", "G_XOR", [8], ["%x", "%y"]]],
-  "target": [],
-  "outputs": [["%r", "%x"]]
-}
+inputs %x:_(i8), %y:_(i8)
+pre required(%y, 0xfe)
+
+%r:_(i8) = G_XOR %x, %y
+ret %r
+
+=>
+
+ret %x

@@ -1,7 +1,8 @@
-{
-  "inputs": [["%a", 13]],
-  "guard": ["true"],
-  "source": [["%b", "G_ADD", [13], ["%a", ["lit", 13, "0000"]]]],
-  "target": [],
-  "outputs": [["%b", "%a"], ["%a", "%a"]]
-}
+inputs %a:_(i13)
+
+%b:_(i13) = G_ADD %a, i13 0
+ret %b, %a
+
+=>
+
+ret %a, %a

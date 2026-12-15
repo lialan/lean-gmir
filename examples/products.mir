@@ -1,15 +1,13 @@
-{
-  "inputs": [["%x", 13], ["%y", 13], ["%z", 64]],
-  "guard": ["true"],
-  "source": [
-    ["%p", "G_MUL", [13], ["%x", "%y"]],
-    ["%wide", "G_ZEXT", [64], ["%p"]],
-    ["%r", "G_MUL", [64], ["%wide", "%z"]]
-  ],
-  "target": [
-    ["%q", "G_MUL", [13], ["%y", "%x"]],
-    ["%extend", "G_ZEXT", [64], ["%q"]],
-    ["%s", "G_MUL", [64], ["%z", "%extend"]]
-  ],
-  "outputs": [["%p", "%q"], ["%r", "%s"]]
-}
+inputs %x:_(i13), %y:_(i13), %z:_(i64)
+
+%p:_(i13) = G_MUL %x, %y
+%wide:_(i64) = G_ZEXT %p
+%r:_(i64) = G_MUL %wide, %z
+ret %p, %r
+
+=>
+
+%q:_(i13) = G_MUL %y, %x
+%extend:_(i64) = G_ZEXT %q
+%s:_(i64) = G_MUL %z, %extend
+ret %q, %s

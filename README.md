@@ -85,31 +85,64 @@ Its samples pass and search returns `UNKNOWN`.
 
 ### Standalone MIR syntax
 
-Use UTF-8 JSON with exactly the five fields shown below. This is a pure
-scalar SSA subset of GMIR. LLVM MIR YAML, implicit operands, instruction
-flags, undef, vectors, memory and control flow are outside this interface.
+Write the source and target as two scalar GMIR fragments separated by
+`=>`. Each `ret` lists the observable values in order. For example,
+[divrem.mir](examples/divrem.mir) checks that one instruction can produce
+both the quotient and the remainder.
 
-```json
-{
-  "inputs": [["%x", 8], ["%y", 8]],
-  "guard": ["zero", "%y"],
-  "source": [["%r", "G_XOR", [8], ["%x", "%y"]]],
-  "target": [],
-  "outputs": [["%r", "%x"]]
-}
+```text
+inputs %x:_(i8)
+
+%q:_(i8) = G_SDIV %x, i8 -3
+%r:_(i8) = G_SREM %x, i8 -3
+ret %q, %r
+
+=>
+
+%q:_(i8), %r:_(i8) = G_SDIVREM %x, i8 -3
+ret %q, %r
 ```
 
-- Inputs bind shared, stable values in declaration order. Names match
-  `%[A-Za-z_][A-Za-z_0-9]*`. Each side defines its own local instructions
-  in topological order. Use each definition on a path to a live-out.
-- Each instruction is `[name, opcode, resultWidths, operands]`. Widths are
-  integers from 1 to 256. Refer to a local result by `%name.slot`, starting
-  at zero. A bare name selects slot zero. Inputs have no suffix.
-  A literal like `["lit",13,"0001"]` uses exactly ceil(width/4) lowercase
-  hexadecimal digits with zero padding and no overflow.
-- Each output is a same-width pair in source, target order. The whole list
-  is checked under one environment. See [carry.mir](examples/carry.mir)
-  for both results of a single instruction.
+To use instructions from a dump, copy the scalar assignments, declare
+their live-ins with `inputs` and add a `ret` on each side. The standalone
+checker accepts one rewrite per UTF-8 file. It does not read full LLVM MIR
+YAML, physical registers, implicit operands, flags, undef, vectors, memory
+or control flow.
+
+- Declare shared inputs once in binding order. Omit `inputs` for a constant
+  rewrite. Both numeric registers like `%0` and names like `%x` work.
+  Each side has its own definitions, which must precede their uses.
+  Each instruction must contribute to a returned value.
+- Widths range from 1 to 256. The scalar checker reads `i32`, `s32` and
+  `f32` as 32 bits. The opcode determines how to interpret them.
+  Optional use annotations such as `%0(i32)` must agree in width.
+- Write a literal inline as `i8 -3`, `i8 253` or `i8 0xfd`. All three
+  encode the same bits. You can also copy `%k:_(i8) = G_CONSTANT i8 -3`
+  and use `%k` on that side. Floating-point literals use raw bits.
+- Give each result its own register, as in [carry.mir](examples/carry.mir).
+  Lean checks all corresponding `ret` positions together under one input
+  environment. Swapping only the target returns in the example above
+  yields a counterexample.
+- Put an optional `pre` line after the inputs. For example,
+  [xor.mir](examples/xor.mir) uses `pre zero(%y)`. Blank lines and text
+  following `;` are ignored.
+
+| Predicate after `pre` | Requirement |
+| --- | --- |
+| Omit the line | Unconditional |
+| `defined(%x)` | x is defined |
+| `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
+| `required(%x, 0xfe)` | Known-zero mask contains the requested bits |
+| `masks(%x, %y, true)` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
+| `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
+| `defined(%x) && zero(%y)` | All predicates hold. Combine up to three with `&&` |
+
+The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmlir/blob/eb78fb5/README.md#standalone-mir-syntax)
+for generated rewrites. Both formats use the same DAG checks and proof
+search. Certificates bind the exact input text, including comments.
+
+### Scalar operations and limits
+
 - The limits are 64 KiB, 16 inputs, 1–64 live-outs, 8 operands and up
   to 64 results per instruction, 64 instructions per side and 64 distinct
   nodes after sharing. Expanded expressions have at most 256 occurrences
@@ -121,14 +154,12 @@ flags, undef, vectors, memory and control flow are outside this interface.
   a same-width nonzero literal divisor. A signed divisor of −1 requires
   a literal dividend other than the signed minimum. Count operations require
   enough result bits for the input width or, for a literal, its actual count.
-  [divrem.mir](examples/divrem.mir)
-  pairs separate signed operations with the quotient in result slot 0 and
-  the remainder in slot 1 of a single `G_SDIVREM`.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
 - Thirteen additional operations use floating-point bit patterns. `G_FNEG`,
-  `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS:mask` and `G_FCMP:predicate`
-  support binary16, binary32 and binary64. Use a decimal class mask from
-  0 to 1023. The comparison predicates are
+  `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS` and `G_FCMP`
+  support binary16, binary32 and binary64. Use a final decimal class mask
+  from 0 to 1023, as in `G_IS_FPCLASS %x, 64`. Write comparisons as
+  `G_FCMP floatpred(oeq), %x, %y`. The predicates are
   `false oeq ogt oge olt ole one ord uno ueq ugt uge ult ule une true`.
   Classification and comparison return i1. `G_SITOFP` and `G_UITOFP`
   accept up to 64 input bits and round to nearest with ties to even.
@@ -140,29 +171,20 @@ flags, undef, vectors, memory and control flow are outside this interface.
   three binary formats. The pinned fold model quiets NaNs and rounds
   finite results to nearest with ties to even. This
   interface has no exception state or fast-math flags.
-- For `G_ICMP:predicate`, use `eq ne slt sgt ult ugt sle sge ule uge`.
+- For `G_ICMP intpred(ult), %x, %y`, choose the predicate from
+  `eq ne slt sgt ult ugt sle sge ule uge`.
   The result, select conditions and carry bits use i1. Three-way comparisons
   `G_SCMP` and `G_UCMP` require a result of at least two bits.
-- Write bit offsets after `G_INSERT:` or `G_EXTRACT:`, and the narrow
-  width after `G_SEXT_INREG:`, as unsigned decimal without leading zeros.
-  For example, `["%lo","G_EXTRACT:0",[8],["%x"]]` takes the low byte
+- Write the bit offset of `G_INSERT` or `G_EXTRACT` and the narrow width
+  of `G_SEXT_INREG` as a final unsigned decimal operand without leading zeros.
+  For example, `%lo:_(i8) = G_EXTRACT %x, 0` takes the low byte
   of a wider input. `G_SBFX` and `G_UBFX` use two equal-width literal
   operands after the value for the offset and nonzero field width.
 
-The input file for `eval` maps every shared name to a hexadecimal string,
+The JSON input file for `eval` maps every shared name to a hexadecimal string,
 `"poison"`, or `[value,knownZero,knownOne]`. Omitted masks are zero.
 Masks must be disjoint and agree with each defined value. Poison may carry
 consistent masks. A numeric zero alone gives no known-zero facts.
-
-| Guard | Requirement |
-| --- | --- |
-| `["true"]` | Unconditional |
-| `["defined","%x"]` | x is defined |
-| `["zero","%x"]`, `["ones","%x"]` | Known-zero or known-one mask covers every bit |
-| `["required","%x","fe"]` | Known-zero mask contains the requested bits |
-| `["masks","%x","%y",true]` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
-| `["ult","%x","%y"]` | Unsigned maximum of x is below the minimum of y according to their masks |
-| `["and",a,b]` | Both atomic guards hold. For three atoms use `["and",a,["and",b,c]]` |
 
 ### Results and replay
 
@@ -211,7 +233,7 @@ of positive infinity and NaN.
 
 For a `required` guard the search also asks Lean for a nonzero value
 allowed by the mask. For example,
-replacing the XOR guard with `["required","%y","fb"]` lets y be `04`.
+replacing the XOR guard with `pre required(%y, 0xfb)` lets y be `04`.
 Every proposed witness must satisfy the entire guard. If these checks
 are inconclusive, it tries specializing existing Lean theorems to the
 input and result widths. For example, changing every width in the XOR

@@ -1,21 +1,11 @@
-{
-  "inputs": [],
-  "guard": ["true"],
-  "source": [
-    ["%sum", "G_UADDO", [8, 1], [["lit", 8, "ff"], ["lit", 8, "01"]]],
-    ["%bad", "G_SHL", [8], [["lit", 8, "01"], ["lit", 8, "08"]]],
-    ["%halfway", "G_FPTRUNC", [32], [["lit", 64, "3ff0000010000000"]]],
-    ["%wide", "G_FPEXT", [64], ["%halfway"]],
-    ["%signed", "G_FPTOSI_SAT", [8], [["lit", 32, "7f800000"]]],
-    ["%unsigned", "G_FPTOUI_SAT", [8], [["lit", 16, "7e00"]]]
-  ],
-  "target": [],
-  "outputs": [
-    ["%sum.0", ["lit", 8, "00"]],
-    ["%sum.1", ["lit", 1, "1"]],
-    ["%bad", ["lit", 8, "11"]],
-    ["%wide", ["lit", 64, "3ff0000000000000"]],
-    ["%signed", ["lit", 8, "7f"]],
-    ["%unsigned", ["lit", 8, "00"]]
-  ]
-}
+%sum:_(i8), %carry:_(i1) = G_UADDO i8 255, i8 1
+%bad:_(i8) = G_SHL i8 1, i8 8
+%halfway:_(f32) = G_FPTRUNC i64 0x3ff0000010000000
+%wide:_(f64) = G_FPEXT %halfway
+%signed:_(i8) = G_FPTOSI_SAT i32 0x7f800000
+%unsigned:_(i8) = G_FPTOUI_SAT i16 0x7e00
+ret %sum, %carry, %bad, %wide, %signed, %unsigned
+
+=>
+
+ret i8 0, i1 1, i8 17, i64 0x3ff0000000000000, i8 127, i8 0

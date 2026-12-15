@@ -1,13 +1,11 @@
-{
-  "inputs": [["%x", 32]],
-  "guard": ["true"],
-  "source": [
-    ["%n", "G_FNEG", [32], ["%x"]],
-    ["%r", "G_FNEG", [32], ["%n"]],
-    ["%s", "G_FABS", [32], ["%n"]]
-  ],
-  "target": [
-    ["%a", "G_FABS", [32], ["%x"]]
-  ],
-  "outputs": [["%r", "%x"], ["%s", "%a"]]
-}
+inputs %x:_(f32)
+
+%n:_(f32) = G_FNEG %x
+%r:_(f32) = G_FNEG %n
+%s:_(f32) = G_FABS %n
+ret %r, %s
+
+=>
+
+%a:_(f32) = G_FABS %x
+ret %x, %a

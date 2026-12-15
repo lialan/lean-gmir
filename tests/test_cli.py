@@ -112,7 +112,15 @@ ret %y
             self.assertEqual(reply["status"], "INVALID_INPUT")
 
     def test_shapes(self):
-        original = (EX/"carry.mir").read_text()
+        original = """{
+          "inputs": [["%x", 32], ["%y", 32]], "guard": ["true"],
+          "source": [["%s", "G_ADD", [32], ["%x", "%y"]],
+                     ["%c", "G_ICMP:ult", [1], ["%s", "%x"]]],
+          "target": [["%pair", "G_UADDO", [32, 1], ["%x", "%y"]]],
+          "outputs": [["%s", "%pair.0"], ["%c", "%pair.1"]]
+        }"""
+        self.path.write_text(original)
+        self.assertEqual(self.cli("check", self.path), self.cli("check", EX/"carry.mir"))
         for old, new in [('"%pair.1"', '"%pair.2"'), ("[32, 1]", "[8, 1]"),
                          ('"%s", "%x"', '"%c", "%x"'), ('"%pair.0"', '"%s"'),
                          ('"inputs":', '"inputs": [], "inputs":'), ("[32]", "[true]")]:
@@ -167,21 +175,20 @@ ret %y
         proof = self.work/"div.gmir"
         self.assertEqual(self.cli("prove",self.path,"--certificate",proof)["status"],"PROVED")
         self.assertEqual(self.cli("replay",proof)["status"],"PROVED")
-        case = json.loads(original)
-        case["outputs"][0][1], case["outputs"][1][1] = "%pair.1", "%pair.0"
-        self.path.write_text(json.dumps(case))
+        swapped = original.removesuffix("ret %q, %r\n") + "ret %r, %q\n"
+        self.path.write_text(swapped)
         self.assertEqual(self.cli("prove",self.path)["status"],"REFUTED")
-        for operand in ['["lit", 8, "00"]', '["lit", 8, "ff"]', '"%x"']:
-            self.path.write_text(original.replace('["lit", 8, "fd"]',operand))
+        for operand in ["i8 0", "i8 -1", "%x"]:
+            self.path.write_text(original.replace("i8 -3", operand))
             self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
-        for old,new in [("[8, 8]","[8, 1]"), ('8, "fd"', '4, "d"')]:
+        for old,new in [("%r:_(i8) = G_SDIVREM", "%r:_(i1) = G_SDIVREM"), ("i8 -3", "i4 -3")]:
             self.path.write_text(original.replace(old,new))
             self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
 
     def test_extended_conversion(self):
-        data = json.loads((EX/"convert.mir").read_text())
+        data = (EX/"convert.mir").read_text()
         for status in ("PROVED", "REFUTED"):
-            self.path.write_text(json.dumps(data))
+            self.path.write_text(data)
             proof = self.work/(status+".gmir")
             reply = self.cli("prove", self.path, "--certificate", proof)
             self.assertEqual(reply["status"], status)
@@ -189,7 +196,7 @@ ret %y
             if status == "REFUTED":
                 self.assertEqual(reply["proof"]["output"], 1)
                 self.assertEqual(reply["proof"]["observed"]["outputs"][1], ["5bf8","bc00"])
-            data["outputs"][1][1] = "%signed"
+            data = data.replace("ret %signed, %unsigned,", "ret %signed, %signed,")
 
     def test_sign_bits(self):
         path = EX/"sign.mir"
@@ -236,18 +243,13 @@ ret %y
         self.assertEqual(row["outputs"],[["poison","00000000"]])
 
     def test_invalid_operands(self):
-        for op, status, code in [("G_ABS","INVALID_INPUT",2),
-                                 ("G_EXTRACT:0","INVALID_INPUT",2),
-                                 ("G_SEXT_INREG:13","INVALID_INPUT",2),
-                                 ("G_UBFX","UNSUPPORTED",3)]:
-            case = json.loads((EX/"unknown.mir").read_bytes())
-            stmt = case["source"][0]
-            stmt[1] = op
-            if ":" in op:
-                stmt[3] = ["%x"]
-            if op == "G_UBFX":
-                stmt[3].append("%x")
-            self.path.write_text(json.dumps(case))
+        original = (EX/"unknown.mir").read_text()
+        for statement, status, code in [("G_ABS %x, %y", "INVALID_INPUT", 2),
+                                        ("G_EXTRACT %x, 0", "INVALID_INPUT", 2),
+                                        ("G_SEXT_INREG %x, 13", "INVALID_INPUT", 2),
+                                        ("G_UBFX %x, %y, %x", "UNSUPPORTED", 3),
+                                        ("G_LOAD %x", "UNSUPPORTED", 3)]:
+            self.path.write_text(original.replace("G_ADD %x, %y", statement))
             self.assertEqual(self.cli("check", self.path, code=code)["status"], status)
 
     def test_specializations(self):
@@ -265,11 +267,11 @@ ret %y
                 self.reject(body)
 
     def test_required_mask(self):
-        case = json.loads((EX/"xor.mir").read_bytes())
+        original = (EX/"xor.mir").read_text()
         for mask, expected in [("fb","REFUTED"), ("ff","PROVED")]:
             with self.subTest(mask=mask):
-                case["guard"] = ["and",["defined","%x"],["required","%y",mask]]
-                self.path.write_text(json.dumps(case))
+                guard = f"defined(%x) && required(%y, 0x{mask})"
+                self.path.write_text(original.replace("zero(%y)", guard))
                 result = self.cli("prove", self.path)
                 self.assertEqual(result["status"], expected)
                 body = result["certificate"]["body"]
@@ -282,7 +284,8 @@ ret %y
                     self.reject(body)
 
     def test_three_guards(self):
-        case = json.loads((EX/"xor.mir").read_bytes())
+        case = dict(inputs=[["%x",8],["%y",8]], source=[["%r","G_XOR",[8],["%x","%y"]]],
+                    target=[], outputs=[["%r","%x"]])
         x, y = ["defined","%x"], ["defined","%y"]
         for guard in (["and",["and",x,y],x], ["and",x,["and",y,["and",x,y]]]):
             case["guard"] = guard
@@ -310,11 +313,10 @@ ret %y
         self.assertIn("specialization", result["proof"])
 
     def test_constant_outputs(self):
-        case = json.loads((EX/"fold.mir").read_bytes())
+        original = (EX/"fold.mir").read_text()
         for carry, expected in [("1","PROVED"), ("0","REFUTED")]:
             with self.subTest(carry=carry):
-                case["outputs"][1][1][2] = carry
-                self.path.write_text(json.dumps(case))
+                self.path.write_text(original.replace("i1 1,", f"i1 {carry},"))
                 result = self.cli("prove", self.path)
                 self.assertEqual(result["status"], expected)
                 if expected == "REFUTED":
@@ -359,9 +361,7 @@ ret %y
         self.assertEqual(result["proof"]["steps"], ["commuteCongr"]*2)
         self.package(result["certificate"]["body"])
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
-        case = json.loads(path.read_bytes())
-        case["target"][2][3][0] = "%extend"
-        self.path.write_text(json.dumps(case))
+        self.path.write_text(path.read_text().replace("G_MUL %z, %extend", "G_MUL %extend, %extend"))
         bad = self.cli("prove", self.path)
         self.assertEqual(bad["status"], "REFUTED")
         self.assertEqual(bad["proof"]["output"], 1)
@@ -406,9 +406,7 @@ ret %y
         self.addCleanup(sys.path.pop, 0)
         from proof import Rejected, certify, kernel
         from mir import lower
-        case = json.loads((EX/"weak.mir").read_text())
-        case["outputs"].append(["%y", "%y"])
-        text = json.dumps(case)
+        text = (EX/"weak.mir").read_text().replace("ret %r", "ret %r, %y").replace("ret %x", "ret %x, %y")
         names, dag = lower(text)
         row = dict(guard=True, refines=False, outputs=[["00","01"], ["01","01"]])
         proof = dict(witness={"%x":"01","%y":["01","fe","01"]}, output=0, observed=row)
@@ -457,12 +455,11 @@ ret %y
         for corrupted in (original[:-4], b"{}", b"\xff", original.replace(b"PROVED", b"REFUTED")):
             self.path.write_bytes(corrupted)
             self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
-        for field, value in (("guard", ["defined","%x"]), ("outputs", [["%c","%pair.1"],["%s","%pair.0"]]),
-                             ("inputs", [["%y",32],["%x",32]])):
+        for old, new in [("\n\n%s:", "\npre defined(%x)\n\n%s:"),
+                         ("ret %s, %c", "ret %c, %s"),
+                         ("%x:_(i32), %y:_(i32)", "%y:_(i32), %x:_(i32)")]:
             body = json.loads(original)["body"]
-            change = json.loads(body["rewrite"])
-            change[field] = value
-            body["rewrite"] = json.dumps(change)
+            body["rewrite"] = body["rewrite"].replace(old, new, 1)
             self.reject(body)
         body = json.loads(original)["body"]
         body["dependencies"]["lean"] = "other"

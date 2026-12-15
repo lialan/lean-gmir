@@ -1,13 +1,11 @@
-{
-  "inputs": [["%x", 13], ["%y", 13]],
-  "guard": ["true"],
-  "source": [
-    ["%a", "G_ADD", [13], ["%x", "%y"]],
-    ["%b", "G_ADD", [13], ["%a", "%y"]]
-  ],
-  "target": [
-    ["%c", "G_ADD", [13], ["%y", "%y"]],
-    ["%d", "G_ADD", [13], ["%x", "%c"]]
-  ],
-  "outputs": [["%b", "%d"]]
-}
+inputs %x:_(i13), %y:_(i13)
+
+%a:_(i13) = G_ADD %x, %y
+%b:_(i13) = G_ADD %a, %y
+ret %b
+
+=>
+
+%c:_(i13) = G_ADD %y, %y
+%d:_(i13) = G_ADD %x, %c
+ret %d

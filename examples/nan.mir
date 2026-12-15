@@ -1,10 +1,9 @@
-{
-  "inputs": [["%x", 16]],
-  "guard": ["true"],
-  "source": [
-    ["%wide", "G_FPEXT", [32], ["%x"]],
-    ["%back", "G_FPTRUNC", [16], ["%wide"]]
-  ],
-  "target": [],
-  "outputs": [["%back", "%x"]]
-}
+inputs %x:_(f16)
+
+%wide:_(f32) = G_FPEXT %x
+%back:_(f16) = G_FPTRUNC %wide
+ret %back
+
+=>
+
+ret %x
