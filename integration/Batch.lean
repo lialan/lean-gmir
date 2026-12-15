@@ -470,7 +470,7 @@ private def carryless : {w : Nat} → GMIR.Expr w → Bool
   | _, _ => false
 
 private def permuted : {w : Nat} → GMIR.Expr w → Bool
-  | _, .reverse .. | _, .rotateBy .. | _, .count _ (.reverse ..) => true
+  | _, .reverse .. | _, .rotateBy .. | _, .funnelShift .. | _, .count _ (.reverse ..) => true
   | _, _ => false
 
 private def overflowExpr : {w : Nat} → GMIR.Expr w → Bool
@@ -535,6 +535,9 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       | simp (disch := decide) [Refines, Op.eval, strict, polyZero, polyOne])))
   let mut permutationCases := #[← `(tactic| skip)]
   if r.outputs.any (fun o => permuted o.src || permuted o.dst) then
+    permutationCases := permutationCases.push (← `(tactic| all_goals try (solve
+      | simp [Refines, funnel, rotate, BitVec.rotateLeft, BitVec.rotateRight,
+          BitVec.rotateLeftAux, BitVec.rotateRightAux, BitVec.ushiftRight_eq_zero, BitVec.or_comm])))
     permutationCases := permutationCases.push (← `(tactic| all_goals try (solve
       | simp only [Refines, Op.eval, band, bor, bxor, strict, rotate, reverseVal, Count.eval,
           Bool.false_eq_true, ite_false, ite_true, BitVec.ctz_eq_reverse_clz, BitVec.reverse_reverse_eq]

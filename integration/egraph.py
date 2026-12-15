@@ -178,6 +178,10 @@ def cast_instances(name, lhs, rhs):
 
 
 def patterns():
+    for side, keep, drop in (("l","a","b"),("r","b","a")):
+        op = "G_FSH" + side.upper()
+        yield f"fsh{side}-self-to-rot{side}", f"({op} ?a ?a ?c)", f"(G_ROT{side.upper()} ?a ?c)", None
+        yield f"fsh{side}-zero", f"({op} ?a ?b 0)", "?"+keep, drop
     yield "clmul-one", "(G_CLMUL ?a 1)", "?a", None
     yield "clmul-zero", "(G_CLMUL ?a 0)", "0", "a"
     yield "clmulr-zero", "(G_CLMULR ?a 0)", "0", "a"
@@ -326,6 +330,8 @@ def statements(lhs, rhs, drops, w):
                 op = next(tokens)
                 if op.partition(":")[0] in ("G_UADDE","G_SADDE","G_USUBE","G_SSUBE"):
                     args = [visit(w), visit(w), visit(1)]
+                elif op in ("G_FSHL","G_FSHR"):
+                    args = [visit(w), visit(w), visit(w)]
                 elif op == "G_SELECT":
                     args = [visit(1), visit(w), visit(w)]
                 elif op == "G_ABS":

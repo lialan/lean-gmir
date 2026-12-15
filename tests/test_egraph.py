@@ -46,6 +46,34 @@ class EGraph(unittest.TestCase):
         self.assertFalse(cases)
         self.assertEqual(len(prove_chunk(proofs)), 20)
 
+    def test_funnel_shifts(self):
+        from candidates import prove_chunk
+        rules = [r for r in patterns() if r[0].startswith(("fshl-","fshr-"))]
+        self.assertEqual(len(rules), 4)
+        proofs = []
+        from egraph import WIDTHS
+        for name, lhs, rhs, drops in rules:
+            for w in WIDTHS:
+                proofs.extend(statements(lhs, rhs, drops, w))
+            for reverse, dag in enumerate(statements(lhs, rhs, drops, 8)):
+                # Nine modulo eight rotates by one. At zero the retained
+                # operand is the high half for FSHL and the low half for FSHR.
+                samples = [[["81","00","00"],["09","00","00"]]]
+                if drops:
+                    samples.append([["poison" if c == drops else "23","00","00"] for c in "ab"])
+                else:
+                    samples.append([["81","00","00"],["poison","00","00"]])
+                result, = call("evalBatch", [dict(dag=dag,samples=samples)])
+                good, bad = result["rows"]
+                expected = {"fshl-zero":"81","fshr-zero":"09",
+                            "fshl-self-to-rotl":"03","fshr-self-to-rotr":"c0"}[name]
+                self.assertEqual(good["outputs"], [[expected,expected]])
+                if drops:
+                    self.assertEqual((bad["guard"],bad["refines"]), (not reverse,not reverse))
+                else:
+                    self.assertEqual(bad["outputs"], [["poison","poison"]])
+        self.assertEqual(len(prove_chunk(proofs)), 56)
+
     def test_permutations(self):
         from catalog import Graph
         rules = list(permutation_patterns())
