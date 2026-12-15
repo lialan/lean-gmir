@@ -391,6 +391,9 @@ def patterns():
         for slot in (0,1):
             f = "G_" + op.upper()
             yield f"{op}e-no-carry-{slot}", f"({f}E:{slot} ?a ?b 0)", f"({f}O:{slot} ?a ?b)", None
+    yield "uaddo-carry-from-icmp", "(G_ICMP:ult (G_ADD ?a ?b) ?a)", "(G_UADDO:1 ?a ?b)", None
+    yield "umulh-one", "(G_UMULH ?a 1)", "0", "a"
+    yield "uaddsat-assoc", "(G_UADDSAT (G_UADDSAT ?a ?b) ?c)", "(G_UADDSAT ?a (G_UADDSAT ?b ?c))", None
     yield "usubo-overflow-to-icmp", "(G_USUBO:1 ?a ?b)", "(G_ICMP:ult ?a ?b)", None
     for op in ("shl","lshr","ashr"):
         yield op + "-zero", f"(G_{op.upper()} ?a 0)", "?a", None
@@ -570,9 +573,10 @@ def statements(lhs, rhs, drops, w):
     if drops:
         index = names.index(drops)
         guard = ["defined",ws[index],index]
-    if head.endswith((":0",":1")):
+    carry = head == "(G_ICMP:ult" and b[0] == "G_UADDO:1"
+    if carry or head.endswith((":0",":1")):
         # Rewriting either projection must leave the other observation intact.
-        _, slot = a[0].split(":")
+        _, slot = (b if carry else a)[0].split(":")
         slot = int(slot)
         for reverse in (False,True):
             g = Graph()
@@ -584,6 +588,13 @@ def statements(lhs, rhs, drops, w):
                 g.nodes.append([opcode,[w,1],tree[2]])
                 return ["n",len(g.nodes)-1,slot]
             src, dst = (visit(t) for t in ((b,a) if reverse else (a,b)))
+            if carry:
+                # Couple the compared sum to the wrapped result of UADDO.
+                total = g.visit(a[2][0])
+                wrapped = ["n",(src if reverse else dst)[1],0]
+                pair = (wrapped,total) if reverse else (total,wrapped)
+                yield g.dag(ws,guard,[(src,dst),pair])
+                continue
             original = dst if reverse else src
             other = ["n",original[1],1-slot]
             yield g.dag(ws,guard if reverse else ["true"],[(src,dst),(other,other)])

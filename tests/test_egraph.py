@@ -532,6 +532,35 @@ class EGraph(unittest.TestCase):
                 result, = call("evalBatch",[dict(dag=dag,samples=[[["1","0","0"]]])])
                 self.assertEqual(result["rows"][0]["outputs"], [["1","1"]])
 
+    def test_carry_saturation_and_high_product(self):
+        from candidates import prove_chunk
+        from egraph import WIDTHS
+        cases = {"uaddo-carry-from-icmp": (["ff","01"], ["1","00"]),
+                 "uaddsat-assoc": (["fe","01","01"], ["ff"]),
+                 "umulh-one": (["ff"], ["00"])}
+        proofs, bad = [], []
+        for name, lhs, rhs, drops in patterns():
+            if name not in cases:
+                continue
+            values, expected = cases.pop(name)
+            for w in WIDTHS:
+                proofs.extend(statements(lhs,rhs,drops,w))
+            for reverse, dag in enumerate(statements(lhs,rhs,drops,8)):
+                inputs = [[v,"00","00"] for v in values]
+                poison = [["poison","00","00"], *inputs[1:]]
+                job = dict(dag=dag,samples=[inputs,poison])
+                good, blocked = call("evalBatch",[job])[0]["rows"]
+                self.assertEqual(good["outputs"], [[x,x] for x in expected])
+                if name == "umulh-one" and reverse:
+                    self.assertFalse(blocked["guard"])
+                    bad.append(dict(dag=dict(dag,guard=["true"]),samples=[poison]))
+                elif not drops:
+                    self.assertEqual(blocked["outputs"], [["poison","poison"]]*len(expected))
+        self.assertFalse(cases)
+        self.assertEqual(len(prove_chunk(proofs)), 42)
+        cert, = replay(bad,issue(bad))
+        self.assertEqual(cert["status"], "refuted")
+
     def test_overflow_flag_and_retained_word(self):
         lhs = "(G_USUBO:1 ?a ?b)"
         jobs = [dict(dag=d,samples=[[["00","00","00"],["01","00","00"]]])

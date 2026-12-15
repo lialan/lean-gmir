@@ -412,7 +412,7 @@ operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
 separate observations only. Its sampler has no direct `DIVREM` results.
 
-The offline e-graph check covers 406 of 578 entries with 10,310 directional
+The offline e-graph check covers 409 of 578 entries with 10,352 directional
 proofs. The four `DIVREM` projections account for 252 of these. Each
 projection preserves the other slot as a live-out. The proofs quantify
 over the dividend and use every admitted divisor at widths one through
@@ -420,8 +420,12 @@ three, then selected safe constants at larger widths. They do not cover
 variable divisors. Three integer-to-float rules account for 378 directions.
 Lean checks all 21 widening integer width pairs with binary16, binary32
 and binary64 results. Signed conversion after zero extension must use
-unsigned conversion when dropping the extension. The report lists the
-172 remaining entries separately.
+unsigned conversion when dropping the extension. Another 42 directions
+cover unsigned saturating
+addition associativity, the high product with one and carry detection
+by unsigned comparison. The carry proof preserves the wrapped sum too.
+Reversing the high product rule requires a defined operand. The report
+lists the 169 remaining entries separately.
 
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions

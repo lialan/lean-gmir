@@ -1,10 +1,44 @@
 import GMIR.Float
+import GMIR.Joint
 import GMIR.MaskFolds
 import GMIR.Quote
 /- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
 open Lean GMIR
 
 open Lean.Elab Lean.Meta
+
+theorem carryLt {w : Nat} (x y : Value w) :
+    compareVal .ult (Op.add.eval x y) x = (Overflow.uadd.eval x y).2 := by
+  cases x <;> cases y <;> try rfl
+  rename_i a b
+  exact congrArg Value.val (show BitVec.ofBool ((a+b).ult a) =
+    BitVec.ofBool (a.uaddOverflow b) from (sumAndCarry a b).2)
+
+theorem umulhOne {w : Nat} (a : Value w) (h : 0 < w) (ha : (a != .poison) = true) :
+    Op.umulh.eval a (.val 1#w) = .val 0 := by
+  cases a with
+  | poison => contradiction
+  | val x =>
+    simp [Op.eval, strict, BitVec.toNat_one h, Nat.shiftRight_eq_div_pow, Nat.div_eq_of_lt x.isLt]
+
+theorem unsignedSatNat {w a : Nat} (h : 0 < w) :
+    (sat w false a).toNat = min a (2^w - 1) := by
+  have he : 2 * (2 : Int)^(w-1) = 2^w := by
+    rw [← Int.pow_succ', Nat.sub_add_cancel h]
+  simp [sat, he, BitVec.toNat_ofInt]
+  have hw : (0 : Int) < 2^w := by exact_mod_cast Nat.two_pow_pos w
+  rw [Int.emod_eq_of_lt (by omega) (by omega)]
+  have : (2 : Int)^w = ((2^w : Nat) : Int) := by simp
+  omega
+
+theorem uaddsatAssoc {w : Nat} (a b c : Value w) (h : 0 < w) :
+    Op.uaddsat.eval (Op.uaddsat.eval a b) c =
+      Op.uaddsat.eval a (Op.uaddsat.eval b c) := by
+  cases a <;> cases b <;> cases c <;> try rfl
+  simp only [Op.eval, strict, Value.val.injEq, ← Int.natCast_add]
+  apply BitVec.eq_of_toNat_eq
+  simp only [unsignedSatNat h]
+  omega
 
 theorem oneCases (x : Value 1) :
     x = .val 0 ∨ x = .val 1 ∨ x = .poison := by
@@ -619,18 +653,20 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
       selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt,
-      convertExtended, convertZeroExtended])
+      convertExtended, convertZeroExtended, carryLt, uaddsatAssoc])
     all_goals try (solve
       | apply refinesEq
         first
         | exact (disjointOps $env he hg _ (by decide)).trans (disjointOps $env he hg _ (by decide)).symm
         | exact knownMask $env he _ (by decide) hg
         | symm; exact knownMask $env he _ (by decide) hg)
+    all_goals try (solve | apply refinesEq; symm; exact umulhOne _ (by decide) hg)
     $casesStx:tactic*
     $pieceCases:tactic*
     $permutationCases:tactic*
     $overflowCases:tactic*
     $polyCases:tactic*
+    all_goals try (solve | simp (disch := decide) only [umulhOne, Refines])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     $orderCases:tactic*
