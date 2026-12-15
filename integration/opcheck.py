@@ -1,5 +1,6 @@
 """Compare the Lean evaluator to the pinned compiler's constant folds."""
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import json
 import subprocess
 
@@ -157,6 +158,56 @@ def check_closed(jobs):
     return prove(jobs)
 
 
+def strict_jobs(name, rows):
+    """Decode the compiler's complete set of strict arithmetic observations."""
+    if name not in STATUS:
+        return []
+    statements = []
+    op = name.removeprefix("G_STRICT_")
+    fn = "fused" if op == "FMA" else f'binary "{op}"'
+    for row in rows:
+        require(row.keys() == {"w","rm","ops","out","status"}, "strict fold fields")
+        w, rm, status = row["w"], row["rm"], row["status"]
+        require(all(type(n) is int for n in (w,rm,status)) and w in (16,32,64)
+                and 0 <= rm < 5 and 0 <= status < 32, "strict fold environment")
+        args = []
+        for operand in row["ops"]:
+            width, value = operand.split(":")
+            require(width == str(w), "strict fold operand width")
+            args.append(number(w,value))
+        require(len(args) == (3 if op == "FMA" else 2), "strict fold arity")
+        value = number(w,row["out"])
+        # Only interpolate the allowlisted opcode and decoded integers.
+        xs = " ".join(f"({x}#{w})" for x in args)
+        statements.append(f"{fn} {rm} {xs} = ({value}#{w}, {status})")
+    return statements
+
+
+def check_strict(statements):
+    source = """import GMIR.FloatingFold
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
+open GMIR.FloatingFold Lean
+"""
+    source += "\n".join(f"theorem observation{i} : {eq} := rfl" for i,eq in enumerate(statements))
+    source += f"""
+run_cmd do
+  for i in [:{len(statements)}] do
+    let name := ("observation" ++ toString i).toName
+    let .thmInfo _ ← getConstInfo name | throwError "expected theorem"
+    for ax in (← collectAxioms name) do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "untrusted axiom {{ax}}"
+  IO.println "checked {len(statements)}"
+"""
+    # Scaling binary64 uses powers of two up to 1074 and deep Nat reductions.
+    proc = subprocess.run(["lake","env","lean","-DmaxRecDepth=16384","-DmaxHeartbeats=4000000",
+                           "-Dexponentiation.threshold=4096","--stdin"], input=source, text=True,
+                          capture_output=True, cwd=OUT.parent, timeout=90)
+    require(proc.returncode == 0 and proc.stdout == f"checked {len(statements)}\n" and not proc.stderr,
+            "strict fold proof failed: " + (proc.stdout + proc.stderr)[:1024])
+
+
 def validate(counts):
     sampled = set()
     for name, row in counts.items():
@@ -183,6 +234,7 @@ def collect():
     require(table['version'] == 1, 'fold version')
     counts = {}
     jobs = []
+    strict = []
     for entry in table["operators"]:
         name = entry["name"]
         rows = entry.get("samples", [])
@@ -190,12 +242,20 @@ def collect():
         counts[name] = dict(samples=len(rows), checked=compare(name, rows),
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
         jobs.extend(fold_jobs(name, rows))
+        strict.extend(strict_jobs(name, rows))
     checked, _, _ = validate(counts)
+    require(len(set(strict)) == len(strict) == 58320, "strict fold inventory")
+    # Always regenerate source from the compiler dump, never from cached proofs.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        chunks = (strict[i:i+512] for i in range(0,len(strict),512))
+        list(pool.map(check_strict, chunks))
+    print(len(strict), "strict FP result and exception proofs")
     proofs = check_closed(jobs)
     require(initial == proof_identity(), "changed fold checker")
     print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
-    return dict(**initial,compiler=file_digest(binary),dump=digest(table),counts=counts,proofs=proofs)
+    return dict(**initial,compiler=file_digest(binary),dump=digest(table),
+                counts=counts,proofs=proofs,strictProofs=strict)
 
 
 if __name__ == "__main__":

@@ -197,7 +197,8 @@ def summary(recheck=False):
                 parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
-                closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses, unsampledOperators=missing,
+                closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses,
+                strictFoldProofs=len(folds["strictProofs"]), unsampledOperators=missing,
                 uncheckedFoldSamples=0)
 
 

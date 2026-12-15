@@ -88,6 +88,26 @@ class FoldSamples(unittest.TestCase):
                   for x in ("7d00","7e00")]
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
 
+    def test_strict_proofs(self):
+        from opcheck import check_strict, strict_jobs
+        div = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
+        fma = dict(w=16,ops=["16:3c01","16:3bfe","16:bc00"],out="8010",status=0,rm=1)
+        jobs = strict_jobs("G_STRICT_FDIV", [div,dict(div,rm=2)])
+        self.assertEqual(len(jobs),2)
+        check_strict(jobs + strict_jobs("G_STRICT_FMA",[fma]))
+        from unittest.mock import patch
+        from subprocess import CompletedProcess
+        with patch("opcheck.subprocess.run",return_value=CompletedProcess([],0,"","")):
+            with self.assertRaisesRegex(ValueError, "strict fold proof"):
+                check_strict(jobs)
+        for change in (dict(status=0),dict(out="fc00")):
+            with self.assertRaisesRegex(ValueError, "strict fold proof"):
+                check_strict(strict_jobs("G_STRICT_FDIV",[dict(div,**change)]))
+        for change in (dict(status=True),dict(rm=5),dict(ops=["16:3c00","32:0"]),
+                       dict(ops=["16:3c00"]),dict(res=1)):
+            with self.assertRaises(ValueError):
+                strict_jobs("G_STRICT_FDIV",[dict(div,**change)])
+
     def test_rounding(self):
         from worker import call
         # Halfway between 1 and its successor in binary16.
