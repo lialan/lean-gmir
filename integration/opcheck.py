@@ -269,6 +269,52 @@ def unary_jobs(name, rows):
     return statements
 
 
+INTEGER_PROBES = PROBES - STATUS - NON_STRICT - UNARY_FP - CONVERSIONS - {
+    "G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"}
+
+
+def scalar_jobs(name, rows):
+    """Replay each remaining sample through its original evaluator."""
+    require(name in OPS | INTEGER_PROBES, "scalar opcode")
+    fields = {"ops","w","out"}
+    if name in MULTI:
+        fields.add("res")
+    if name in {"G_INSERT","G_SEXT_INREG","G_IS_FPCLASS"} or name.startswith("G_ASSERT_"):
+        fields.add("imm")
+    if name == "G_FCMP":
+        fields.add("pred")
+    statements = []
+    for row in rows:
+        out, slot, imm = row["w"], row.get("res",0), row.get("imm")
+        require(row.keys() == fields and type(out) is int and 0 < out <= 256 and
+                type(slot) is int and slot in (0,1) and
+                ("imm" not in fields or type(imm) is int and imm >= 0), "scalar fold fields")
+        args = []
+        for operand in row["ops"]:
+            width,x = operand.split(":")
+            w = int(width)
+            require(0 < w <= 256, "scalar operand width")
+            args.append((w,number(w,x)))
+        require(args, "scalar operands")
+        value = None if row["out"] is None else number(out,row["out"])
+        if name in INTEGER_PROBES:
+            (w,x), *rest = args
+            attr = "none" if imm is None else f"(some {imm})"
+            expected = "absent" if value is None else f"(response ({value}#{out}))"
+            statements.append(f'request "{name}" ({x}#{w}) {out} {slot} {attr} {rest} = .ok {expected}')
+        else:
+            op = name if "pred" not in fields and imm is None else f"{name}:{row.get('pred',imm)}"
+            widths = [args[0][0],1] if name in OVERFLOW else [out]
+            require(widths[slot] == out, "scalar result width")
+            ref = ["n",0,slot]
+            dag = dict(inputs=[],nodes=[[op,widths,[literal(*a) for a in args]]],
+                       guard=["true"],outputs=[[ref,ref]])
+            quoted = json.dumps(canonical(dag).decode())
+            expected = "none" if value is None else f"some {value}"
+            statements.append(f"(gmir% {quoted}).observations Assignment.empty = [({expected},{expected})]")
+    return statements
+
+
 def check_strict(statements):
     check_observations(statements, "GMIR.FloatingFold", "strict fold")
 
@@ -277,7 +323,7 @@ def check_observations(statements, module, label):
     source = f"""import {module}
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
-open {module} Lean
+open {"GMIR" if module == "GMIR.Quote" else module} Lean
 """
     source += "\n".join(f"theorem observation{i} : {eq} := rfl" for i,eq in enumerate(statements))
     source += f"""
@@ -324,7 +370,7 @@ def collect():
     require(table['version'] == 1, 'fold version')
     counts = {}
     jobs = []
-    strict, ordinary, unary = [], [], []
+    strict, ordinary, unary, scalar, integer = [], [], [], [], []
     for entry in table["operators"]:
         name = entry["name"]
         rows = entry.get("samples", [])
@@ -333,7 +379,11 @@ def collect():
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
         jobs.extend(fold_jobs(name, rows))
         observations = floating_jobs(name, rows)
-        if name in UNARY_FP:
+        if name in OPS:
+            scalar.extend(scalar_jobs(name,rows))
+        elif name in INTEGER_PROBES:
+            integer.extend(scalar_jobs(name,rows))
+        elif name in UNARY_FP:
             unary.extend(unary_jobs(name, rows))
         elif name in NON_STRICT:
             # The compiler repeats 42 FLDEXP samples. Prove every occurrence.
@@ -352,14 +402,22 @@ def collect():
     require(len(set(ordinary)) == 25074 and len(ordinary) == 25116, "non-strict fold inventory")
     require(len(unary) == len(set(unary)) == 5010 and
             sum(s.endswith(".ok none") for s in unary) == 1647, "unary fold inventory")
+    require(len(scalar) == len(set(scalar)) == 23075 and
+            len(integer) == len(set(integer)) == 2524, "scalar fold inventory")
+    casts = sum(counts[name]["checked"] for name in CONVERSIONS)
+    require(casts == 2004 and sum(map(len,(strict,ordinary,unary,scalar,integer))) + casts == checked,
+            "incomplete fold proofs")
     # Always regenerate source from the compiler dump, never from cached proofs.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        chunks = (strict[i:i+512] for i in range(0,len(strict),512))
-        list(pool.map(check_strict, chunks))
-        chunks = (ordinary[i:i+512] for i in range(0,len(ordinary),512))
-        list(pool.map(lambda batch: check_observations(batch, "GMIR.FloatingFold", "non-strict fold"), chunks))
-        chunks = (unary[i:i+512] for i in range(0,len(unary),512))
-        list(pool.map(lambda batch: check_observations(batch, "GMIR.FoldRequest", "unary fold"), chunks))
+        for group, module, label, size in [
+                (strict,"GMIR.FloatingFold","strict fold",512),
+                (ordinary,"GMIR.FloatingFold","non-strict fold",512),
+                (unary,"GMIR.FoldRequest","unary fold",512),
+                (scalar,"GMIR.Quote","scalar fold",256),
+                (integer,"GMIR.IntegerFold","integer fold",256)]:
+            chunks = (group[i:i+size] for i in range(0,len(group),size))
+            list(pool.map(lambda batch: check_observations(batch,module,label),chunks))
+    print(len(scalar), "scalar DAG and", len(integer), "integer probe proofs")
     print(len(unary), "unary FP proofs including absent folds")
     print(len(ordinary), "non-strict FP result proofs")
     print(len(strict), "strict FP result proofs including", statuses, "exception masks")
@@ -368,7 +426,8 @@ def collect():
     print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
     return dict(**initial,compiler=file_digest(binary),dump=digest(table),
-                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary, unaryProofs=unary)
+                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary,
+                unaryProofs=unary, scalarProofs=scalar, integerProofs=integer, conversionProofs=casts)
 
 
 if __name__ == "__main__":

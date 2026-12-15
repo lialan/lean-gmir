@@ -216,7 +216,8 @@ def summary(recheck=False):
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
                 closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses,
                 strictFoldProofs=len(folds["strictProofs"]), nonStrictFoldProofs=len(folds["nonStrictProofs"]),
-                unaryFoldProofs=len(folds["unaryProofs"]),
+                unaryFoldProofs=len(folds["unaryProofs"]), scalarFoldProofs=len(folds["scalarProofs"]),
+                integerProbeProofs=len(folds["integerProofs"]), conversionFoldProofs=folds["conversionProofs"],
                 distinctNonStrictResults=len(set(folds["nonStrictProofs"])),
                 unsampledOperators=missing,
                 uncheckedFoldSamples=0)

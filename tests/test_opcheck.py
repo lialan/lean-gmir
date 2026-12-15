@@ -130,6 +130,25 @@ class FoldSamples(unittest.TestCase):
                   for x in ("7d00","7e00")]
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
 
+    def test_scalar_observations(self):
+        from opcheck import scalar_jobs, check_observations
+
+        carry = dict(w=1,ops=["8:ff","8:01"],res=1,out="1")
+        shift = dict(w=8,ops=["8:01","8:08"],out=None)
+        trap = dict(w=8,ops=["8:80","8:ff"],out=None)
+        low = dict(w=8,ops=["8:ff","8:01","1:0"],res=0,out="0")
+        for module, cases in [
+                ("GMIR.Quote",[("G_UADDO",carry,"0"),("G_SHL",shift,"0")]),
+                ("GMIR.IntegerFold",[("G_SDIV",trap,"80"),("G_UADDE",low,"1")])]:
+            check_observations([s for name,row,_ in cases for s in scalar_jobs(name,[row])],
+                               module,"scalar fold")
+            for name,row,wrong in cases:
+                with self.assertRaisesRegex(ValueError,"scalar fold proof"):
+                    check_observations(scalar_jobs(name,[dict(row,out=wrong)]),module,"scalar fold")
+        for bad in (dict(carry,res=0),dict(carry,res=True),dict(carry,imm=1)):
+            with self.assertRaises(ValueError):
+                scalar_jobs("G_UADDO",[bad])
+
     def test_unary_proofs(self):
         from opcheck import unary_jobs, check_observations
 

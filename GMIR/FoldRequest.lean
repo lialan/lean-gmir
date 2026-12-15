@@ -44,7 +44,8 @@ def request (j : Json) : Result Json := do
   if !name.startsWith "G_" || rm > 4 || (!strictMode && rm != 1) then throw "fold profile"
   if !strictMode && (!op.startsWith "F" || op == "FSHL" || op == "FSHR") && !op.startsWith "INTRINSIC_" &&
      op != "LLROUND" && op != "LROUND" then
-    return ← IntegerFold.request op a out (← slot.getNat?) attr rest
+    let imm ← if attr == .null then pure none else some <$> attr.getNat?
+    return ← IntegerFold.request name a out (← slot.getNat?) imm rest
   if !FPBits.supported w || slot != toJson 0 then throw "fold profile"
   if strictMode && (op == "FCMP" || op == "FCMPS") then
     let [(v,y)] := rest | throw "comparison"
