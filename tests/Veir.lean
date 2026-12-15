@@ -1,3 +1,5 @@
+import Lean.Util.CollectAxioms
+import Lean.Elab.Command
 import GMIR.Scalar
 import Veir.Data.LLVM.Int.Bitblast
 
@@ -16,6 +18,11 @@ theorem refinementBridge {w : Nat} (a b : Value w) :
     Refines a b ↔ (convert a).isRefinedBy (convert b) := by
   cases a <;> cases b <;> rfl
 
-#print axioms xorBridge
-#print axioms refinementBridge
-#print axioms Veir.Data.LLVM.Int.isRefinedBy_iff
+open Lean in
+run_cmd do
+  for name in [``xorBridge, ``refinementBridge, ``Veir.Data.LLVM.Int.isRefinedBy_iff] do
+    let axioms ← collectAxioms name
+    for ax in axioms do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+        throwError "unexpected axiom {ax} in {name}"
+    logInfo m!"{name} {axioms}"

@@ -9,7 +9,20 @@ if [[ ! -d $v/.git ]]; then
   git -C "$v" checkout --detach FETCH_HEAD
 fi
 [[ $(git -C "$v" rev-parse HEAD) == "$rev" ]]
+[[ -z $(git -C "$v" status --porcelain) ]]
+[[ $(lean --githash) == 0b77e12952ad39077d80d8bd6b66d601f225c321 ]]
 cmp lean-toolchain "$v/lean-toolchain"
 lake build GMIR.Scalar
 (cd "$v" && lake build Veir.Data.LLVM.Int.Bitblast)
-LEAN_PATH=".lake/build/lib/lean:$v/.lake/build/lib/lean" lean tests/Veir.lean
+coinductive="$v/.lake/packages/Coinductive"
+[[ $(git -C "$coinductive" rev-parse HEAD) == a63e4d1905b50da0523e131842fae3fa12027e58 ]]
+[[ -z $(git -C "$coinductive" status --porcelain) ]]
+
+export LEAN_PATH=".lake/build/lib/lean:$v/.lake/build/lib/lean"
+lean --run tests/Imports.lean GMIR.Scalar | LC_ALL=C sort > .build/core.modules
+lean --run tests/Imports.lean GMIR.Scalar Veir.Data.LLVM.Int.Bitblast | LC_ALL=C sort > .build/veir.modules
+sha256sum --check <<'SUMS'
+9a3b40c90bdbf14757c9a42818ea4878523133a630c86bda71ce8fc21fd0b8dc  .build/core.modules
+a4d9b7a360c0697c29658a0be8ee4e241bd5c8665c1e7b781be2ba7e18f91a7a  .build/veir.modules
+SUMS
+lean tests/Veir.lean

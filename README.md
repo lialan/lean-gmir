@@ -398,7 +398,21 @@ python3 -S integration/archive_replay.py --check
 ## Optional comparisons
 
 Run `bash integration/veir.sh` to build the pinned VeIR integer bridge in
-isolation. The core library uses Lean BitVec. For the legacy differential
+isolation. The core library uses Lean BitVec. The script checks the Lean,
+VeIR and Coinductive revisions and rejects extra axioms in the XOR and
+refinement bridge proofs. It records and checks the sorted transitive
+module names in `.build/core.modules` and `.build/veir.modules`.
+Importing `GMIR.Scalar` alone loads 1,183 modules. Adding
+`Veir.Data.LLVM.Int.Bitblast` brings the total to 2,489, including
+`Int.Basic`, `BVNormalizeSimp` and `BVDecide`. The other additional
+modules belong to the Lean toolchain. The VeIR build resolves ExArray
+and lean-ctrees in its own checkout and Coinductive at `a63e4d190`.
+None of those three packages enters this import closure.
+The pinned license files identify Lean and Coinductive as Apache 2.0
+and VeIR as Apache 2.0 with LLVM exceptions. The optional bridge keeps
+these extra imports out of the standalone checker.
+
+For the legacy differential
 tests use a separate environment after building the plugin.
 
 ```sh
