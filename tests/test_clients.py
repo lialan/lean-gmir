@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from clients import dependencies, paths, references
+from clients import ROLES, dependencies, dispositions, paths, references
 
 
 class Clients(unittest.TestCase):
@@ -35,6 +35,21 @@ message = 'z3.Not'
         self.assertEqual(references(source), [[2,"<module>"], [6,"Encoder.run"], [6,"Encoder.run"]])
         graph = {"girs.fp": dependencies(source), "girs.oracle": dependencies("import z3")}
         self.assertEqual(paths(graph)["girs.fp"], ["girs.fp","girs.oracle","z3"])
+
+    def test_dispositions(self):
+        sources = {n + ".py" for names, *_ in ROLES.values() for n in names.split()}
+        data = dict(sources=sources, direct=["oracle.py"], lazy=["fp.py"])
+        rows = dispositions(data)
+        self.assertEqual(len(rows), 18)
+        for role, row in rows.items():
+            self.assertTrue(row["unresolved"])
+            if role != "projections":
+                self.assertTrue((Path(__file__).resolve().parents[1] / row["regression"]).is_file())
+        for key in ("direct", "lazy"):
+            with self.assertRaisesRegex(ValueError, "unclassified"):
+                dispositions({**data, key:["unmapped.py"]})
+        with self.assertRaisesRegex(ValueError, "missing client"):
+            dispositions(dict(data, sources=sources - {"synth.py"}))
 
     def test_solver_submodules(self):
         for stmt in ("from z3 import Solver", "import sys, z3", "from z3.z3 import X"):

@@ -10,6 +10,44 @@ from coverage_report import OUT
 from worker import canonical, digest, load, require
 
 
+# In order within sections 7.1 and 7.2 of the reviewed plan. A module can
+# implement several roles. A source reference does not prove runtime use.
+ROLES = {
+    "backend": ("smt oracle", "worker", "Registry and reconstructed scalar proofs", "General query scheduling"),
+    "products": ("smt", "worker", "Concrete BitVec product theorems", "General product abstraction"),
+    "encoder": ("ops smt", "generic", "Pure scalar DAG", "All consumer signatures and flags"),
+    "discovery": ("discover egraph", "discovery", "Pilot windows and replayed counterexamples", "Full candidate bank"),
+    "choices": ("smt", "choices", "Private and shared byte fixtures", "General choice coupling and UB"),
+    "guards": ("precond valuefacts", "queries", "Defined mask cubes", "Full fact implication and ranges"),
+    "synthesis": ("synth", "discovery", "Mask minimization and catalog replay", "General CEGIS and dominance"),
+    "recipes": ("ir discover smt emit", "recipes", "Closed integer bindings", "Parametric recipes and emission"),
+    "regions": ("region sibling vector", "lanes", "Common shuffles of independent lanes", "Cross-lane sharing and sibling discovery"),
+    "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
+    "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
+    "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets", "All modes and target proofs"),
+    "projections": ("ops", None, "No CFG or memory admission", "PHI, pointer and memory contracts"),
+    "egraph": ("verify_rules", "egraph", "Offline rules and Add3 captures", "Remaining hooks and dynamic extractions"),
+    "history": ("history parallel agenda joint_tasks mine", "history", "Pilot SQL replay", "Full campaign resume"),
+    "catalog": ("known mine_joint gi-rule-synth admission", "recheck", "Pinned scalar import and recheck", "General refresh and import"),
+    "release": ("gi-rule-synth emit joint_emit", "pilot", "Historical bytes and isolated build", "Qualified deployment manifest"),
+    "probes": ("opcheck eval_fp_conversions eval_parallel", "opcheck", "LLVM samples and pilot timing", "Remaining operators and full parallel runs"),
+}
+
+
+def dispositions(clients):
+    result = {}
+    covered = set()
+    modules = {Path(p).stem: p for p in clients["sources"]}
+    for role, (names, test, checked, remaining) in ROLES.items():
+        require(set(names.split()) <= modules.keys(), "missing client for " + role)
+        sources = [modules[n] for n in names.split()]
+        covered.update(sources)
+        result[role] = dict(sources=sources, scope=checked, unresolved=remaining,
+                            regression=f"tests/test_{test}.py" if test else None)
+    require(set(clients["direct"] + clients["lazy"]) <= covered, "unclassified solver client")
+    return result
+
+
 def dependencies(source):
     names = set()
     for node in ast.walk(ast.parse(source)):
@@ -101,7 +139,7 @@ def scan():
                                lazy=lazy, references=uses)
         print(version, len(direct), "direct and", len(indirect), "indirect importers,",
               len(lazy), "via girs.oracle,", sum(map(len,uses.values())), "z3 loads")
-    return dict(pin=PIN, scope="static girs imports outside tests", clients=result)
+    return dict(pin=PIN, roles=dispositions(result["patched"]), scope="static girs imports outside tests", clients=result)
 
 
 if __name__ == "__main__":
