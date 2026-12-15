@@ -2,6 +2,11 @@ import GMIR.Quote
 
 open Lean Lean.Elab Lean.Meta GMIR
 
+def readBits (w : Nat) (s : String) : TermElabM (Option Nat) := do
+  if s == "poison" then return none
+  let .ok x := hex w s | throwError "invalid output bits"
+  return some x.toNat
+
 /-- Rebuild the assignment from data and prove that the named output fails.
     Neither the evaluator's verdict nor its reported output values are premises. -/
 def refute (job : Json) (id : Nat) : TermElabM Unit := do
@@ -21,17 +26,27 @@ def refute (job : Json) (id : Nat) : TermElabM Unit := do
       `(Value.val (BitVec.ofNat $(quote w) $(quote b.toNat)))
     a ← `(Assignment.bind $a $(quote w) $(quote i)
       ⟨$v, ⟨$(quote zero.toNat), $(quote one.toNat)⟩, by unfold Facts.Contains; decide⟩)
-  let goal := mkNot (mkApp (mkConst ``Rule.Valid) (toExpr r))
+  let .ok (.arr pairs) := job.getObjVal? "outputs" | throwError "missing outputs"
+  unless pairs.size == r.outputs.length do throwError "wrong output count"
+  let expected ← r.outputs.mapIdxM fun i o => do
+    let .arr #[.str x, .str y] := pairs[i]! | throwError "invalid output pair"
+    return (← readBits o.width x, ← readBits o.width y)
+  let assignment ← Term.elabTermEnsuringType a (mkConst ``Assignment)
+  let values := mkApp2 (mkConst ``Rule.observations) (toExpr r) assignment
+  let goal := mkAnd (mkNot (mkApp (mkConst ``Rule.Valid) (toExpr r)))
+    (← mkEq values (toExpr expected))
   let proof ← `(by
+    refine ⟨?_, by decide⟩
     refine Assignment.refute $a _ $(quote k) ?_ ?_ ?_ <;> decide)
   let term ← Term.elabTermEnsuringType proof goal
   Term.synthesizeSyntheticMVarsNoPostponing
   let name := Name.mkSimple s!"refutation_{id}"
-  addDecl (.thmDecl {name, type := goal, value := ← instantiateMVars term, levelParams := []})
+  addDecl (.thmDecl {name, type := ← instantiateMVars goal, value := ← instantiateMVars term, levelParams := []})
   let axs ← collectAxioms name
   unless axs.all (fun ax => [``propext, ``Classical.choice, ``Quot.sound].contains ax) do
     throwError "unexpected axioms {axs}"
-  IO.println (Json.mkObj [("dag", r.json), ("witness", .arr row), ("output", toJson k)]).compress
+  IO.println (Json.mkObj [("dag", r.json), ("witness", .arr row), ("output", toJson k),
+    ("outputs", .arr pairs)]).compress
 
 set_option maxHeartbeats 1000000
 run_cmd do

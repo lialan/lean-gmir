@@ -305,10 +305,16 @@ theorem verified : rewrite.Valid := by
             source += f"""  let a := Assignment.bind a {w} {j}
     ⟨{val}, ⟨0x{z}, 0x{o}⟩, by unfold Facts.Contains; decide⟩
 """
+        def bits(value):
+            return "none" if value == "poison" else f"some 0x{value}"
+        pairs = ", ".join(f"({bits(x)}, {bits(y)})" for x, y in observed["outputs"])
         source += f"""  return a
 
-theorem verified : ¬rewrite.Valid :=
-  witness.refute rewrite {i} (by decide) (by decide) (by decide)
+theorem counterexample : ¬rewrite.Valid ∧
+    rewrite.observations witness = [{pairs}] :=
+  ⟨witness.refute rewrite {i} (by decide) (by decide) (by decide), by decide⟩
+
+theorem verified : ¬rewrite.Valid := counterexample.1
 """
     return source + '''
 open Lean

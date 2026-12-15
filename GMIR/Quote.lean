@@ -37,6 +37,13 @@ def Assignment.bind (a : Assignment) (w i : Nat) (b : Binding w) : Assignment :=
 def Assignment.env (a : Assignment) : Env :=
   ⟨fun w i => (a w i).value, fun w i => (a w i).facts⟩
 
+def bitsOf {w : Nat} : Value w → Option Nat
+  | .poison => none
+  | .val x => some x.toNat
+
+def Rule.observations (r : Rule) (a : Assignment) : List (Option Nat × Option Nat) :=
+  r.outputs.map fun o => (bitsOf (o.src.eval a.env), bitsOf (o.dst.eval a.env))
+
 theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
     (hi : i < r.outputs.length) (hg : r.guard.holds a.env = true)
     (bad : let o := r.outputs[i]

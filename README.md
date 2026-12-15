@@ -223,7 +223,10 @@ examples including corrupted certificates. Before a refutation enters
 search feedback or the history database, [Feedback.lean](integration/Feedback.lean)
 reconstructs the assignment from the witness. It proves that the masks
 permit the inputs, the guard holds and the named output fails refinement.
-This check runs again on resume. Registry replay uses
+The kernel also checks both sides of every reported output, including
+poison and unchanged values, against that same assignment. Standalone
+certificates use the same observation function. The feedback check runs
+again on resume. Registry replay uses
 `leanchecker GMIR` and a separately interpreted registry. Other supported
 statements are reconstructed in fresh Lean processes by
 [Batch.lean](integration/Batch.lean). The axiom allowlist contains

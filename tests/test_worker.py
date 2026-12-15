@@ -82,6 +82,23 @@ class Protocol(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "kernel rejected"):
                     replay([job], manifest)
 
+    def test_kernel_checks_every_reported_output(self):
+        from unittest.mock import patch
+        job = xor()
+        job["dag"]["guard"] = ["required",8,1,"fe"]
+        job["dag"]["outputs"].append([["in",0,8],["in",0,8]])
+        job["samples"] = [[["00","00","00"],["01","fe","01"]]]
+        good = issue([job])
+        for i, pair in [(0,["02","00"]), (1,["01","01"]), (1,["poison","poison"])]:
+            manifest = deepcopy(good)
+            cert, = manifest["body"]["certificates"]
+            cert["observed"]["outputs"][i] = pair
+            manifest["sha256"] = digest(manifest["body"])
+            reply = dict(status="replay_accepted", checked=cert)
+            with self.subTest(pair=pair), patch("worker.call", return_value=[reply]):
+                with self.assertRaisesRegex(ValueError, "kernel rejected"):
+                    replay([job], manifest)
+
     def test_poison_and_masks(self):
         job = xor()
         job["samples"] = [[["ff","00","00"],["poison","ff","00"]]]

@@ -158,9 +158,11 @@ def check_refutations(certs):
             continue
         require(cert["status"] == "refuted", "inconclusive feedback")
         row = cert["observed"]
+        validate_evaluation(dict(dag=cert["dag"], samples=[cert["witness"]]), dict(rows=[row]))
         failures = [i for i, (s, t) in enumerate(row["outputs"]) if s != "poison" and s != t]
         require(row["guard"] is True and row["refines"] is False and failures, "no failing output")
-        jobs.append(dict(dag=cert["dag"], witness=cert["witness"], output=failures[0]))
+        jobs.append(dict(dag=cert["dag"], witness=cert["witness"], output=failures[0],
+                         outputs=row["outputs"]))
     if not jobs:
         return
     with TemporaryDirectory() as tmp:

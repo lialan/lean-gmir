@@ -263,6 +263,26 @@ class Commands(unittest.TestCase):
         body["proof"]["witness"]["%y"] = ["00","ff","00"]
         self.reject(body)
 
+    def test_forged_observation(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        from proof import Rejected, certify, kernel
+        from mir import lower
+        case = json.loads((EX/"weak.mir").read_text())
+        case["outputs"].append(["%y", "%y"])
+        text = json.dumps(case)
+        names, dag = lower(text)
+        row = dict(guard=True, refines=False, outputs=[["00","01"], ["01","01"]])
+        proof = dict(witness={"%x":"01","%y":["01","fe","01"]}, output=0, observed=row)
+        kernel(certify(text, names, dag, proof)[0])
+        row["outputs"][1] = ["00","00"]
+        with patch("proof.evaluate", return_value=[row]):
+            source, _ = certify(text, names, dag, proof)
+        with self.assertRaisesRegex(Rejected, "Lean rejected proof"):
+            kernel(source, replaying=True)
+
     def package(self, body):
         import hashlib
         def encode(obj):
