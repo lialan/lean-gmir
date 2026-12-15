@@ -6,6 +6,7 @@ import subprocess
 from math import isfinite
 from pathlib import Path
 import random
+import re
 import time
 
 from applications import BASELINE, digest
@@ -13,9 +14,10 @@ from catalog import PIN, TOOL, pinned
 from coverage_report import OUT
 from ordinary_check import check
 from worker import ROOT, canonical, load, require
-from girs import measure, targets
+from girs import emit, measure, targets
 
 
+ARMS = ("off", "historical", "pilot")
 SHIFT_FILE = "discovery/automotive-bitcount/bstr_i.ll"
 SHIFT_RULE = "synth_shl_a7bba6d0_1u"
 PRE_STATE = "3b7fb7ff6691604670e02dcfe2b210e346e0c57b86cfb527b375799faf10da8c"
@@ -30,28 +32,58 @@ def check_shift(before, after, fingerprint):
             "unexpected AArch64 pass effect")
 
 
-def shift_instance(root, target, samples):
-    hits = [(s["file"],s["runs"]["historical"]["passed"]) for s in samples
-            if s["runs"]["historical"].get("passed")]
-    require(hits == [(SHIFT_FILE, {SHIFT_RULE:1})] * (len(samples)//33), "unexpected guard passes")
-    proof = ROOT/"integration/AArch64.lean"
-    subprocess.run(["lake","env","lean",proof], cwd=ROOT, check=True, timeout=90)
-    cmd = [BASELINE, *target.ll_flags, "-verify-machineinstrs", *measure.synth_flags(target),
-           root/SHIFT_FILE, "-o", "-"]
-    flags = ["-print-before=gisynth-aarch64-combiner", "-print-after=gisynth-aarch64-combiner"]
-    clean = subprocess.run(cmd, capture_output=True, check=True, timeout=30)
-    traced = subprocess.run([cmd[0], *flags, *cmd[1:]], capture_output=True, check=True, timeout=30)
-    log = f"gisel-synth: matched: {SHIFT_RULE}\ngisel-synth: guard passed: {SHIFT_RULE}\n"
-    require(clean.stderr.decode() == log and clean.stdout == traced.stdout, "changed shift compilation")
+def disabled_records(profile):
+    db = pinned(TOOL/"rules.json")
+    variants = {r["id"]:r for r in emit.candidates(db)}
+    order = profile["baseline"]["order"]
+    names = [n for i in order for n in emit.record_names(variants[i])]
+    require(len(names) == len(set(names)) == profile["emitted_records"] == 33
+            and SHIFT_RULE in order and SHIFT_RULE in names, "wrong AArch64 group")
+    return [n for n in names if n != SHIFT_RULE]
+
+
+def check_trace(trace, log, shift):
     tag = " GISynthAArch64Combiner (gisynth-aarch64-combiner) ***:\n"
     first = "# *** IR Dump Before" + tag
-    last = "\n" + log + "# *** IR Dump After" + tag
-    trace = traced.stderr.decode()
-    require(trace.startswith(first) and trace.endswith("\n\n"), "incomplete shift trace")
-    before, after = trace[len(first):-1].split(last)
-    check_shift(before, after, PRE_STATE)
-    return dict(file=SHIFT_FILE, rule=SHIFT_RULE, before=PRE_STATE, proof=digest(proof),
-                trace=sha256(traced.stderr).hexdigest(), assembly=sha256(clean.stdout).hexdigest())
+    last = "# *** IR Dump After" + tag
+    body = r"(# Machine code for function .*?^# End machine code for function [^\n]+\.\n)\n"
+    pattern = re.escape(first) + body + "(.*?)" + re.escape(last) + body
+    changes = 0
+
+    def check(match):
+        nonlocal changes
+        before, messages, after = match.groups()
+        if before != after:
+            require(shift, "unexpected pass effect")
+            check_shift(before, after, PRE_STATE)
+            changes += 1
+        return messages
+
+    remaining, count = re.subn(pattern, check, trace, flags=re.M|re.S)
+    require(remaining == log and count > 0 and changes == int(shift), "incomplete pass trace")
+    return count
+
+
+def observe(root, target, files, disabled):
+    proof = ROOT/"integration/AArch64.lean"
+    subprocess.run(["lake","env","lean",proof], cwd=ROOT, check=True, timeout=90)
+    flags = ["-print-before=gisynth-aarch64-combiner", "-print-after=gisynth-aarch64-combiner"]
+    traces = {}
+    for name in files:
+        traces[name] = {}
+        for arm in ARMS[1:]:
+            cmd = [BASELINE, *target.ll_flags, "-verify-machineinstrs",
+                   *measure.synth_flags(target, disabled[arm]), root/name, "-o", "-"]
+            clean = subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+            traced = subprocess.run([cmd[0], *flags, *cmd[1:]], capture_output=True, check=True, timeout=30)
+            require(clean.stdout == traced.stdout, "changed traced assembly")
+            count = check_trace(traced.stderr.decode(), clean.stderr.decode(), name == SHIFT_FILE)
+            traces[name][arm] = dict(functions=count, trace=sha256(traced.stderr).hexdigest(),
+                                     assembly=sha256(clean.stdout).hexdigest())
+        a, b = traces[name].values()
+        require(a["functions"] == b["functions"] and a["assembly"] == b["assembly"],
+                "different pilot output " + name)
+    return dict(file=SHIFT_FILE, rule=SHIFT_RULE, before=PRE_STATE, proof=digest(proof), traces=traces)
 
 
 def compile_metrics(result):
@@ -72,8 +104,7 @@ def inputs(root, manifest):
     return files
 
 
-def compare(pair, allowed):
-    off, on = pair["off"], pair["historical"]
+def compare(off, on, allowed):
     for result in (off, on):
         require(type(result["rc"]) is int and result["rc"] == 0 and
                 type(result["seconds"]) in (int,float) and
@@ -94,23 +125,28 @@ def schedule(files, repetitions, seed):
     rng = random.Random(seed)
     for i in range(repetitions):
         for name in rng.sample(sorted(files), len(files)):
-            yield i, name, rng.sample(["off","historical"], 2)
+            yield i, name, rng.sample(ARMS, len(ARMS))
 
 
 def summarize(samples, files, repetitions, allowed, seed):
-    deltas, observations, firings = {}, {}, Counter()
+    deltas, observations = {}, {}
     for sample, expected in zip(samples, schedule(files, repetitions, seed), strict=True):
         name = sample["file"]
         require(canonical([sample["pair"],name,sample["order"]]) == canonical(expected)
                 and set(sample["runs"]) == set(expected[2]), "changed compiler schedule")
         pair = sample["runs"]
-        deltas[name] = compare(pair, allowed)
-        state = [compile_metrics(pair[arm]) for arm in ("off","historical")]
+        deltas[name] = {}
+        for arm in ARMS[1:]:
+            rules = allowed if arm == "historical" else {SHIFT_RULE}
+            delta = compare(pair["off"], pair[arm], rules)
+            require(pair[arm].get("passed", {}) == ({SHIFT_RULE:1} if name == SHIFT_FILE else {}),
+                    "unexpected guard passes")
+            require(all(v <= 0 for v in delta.values()), "per-file regression " + name)
+            deltas[name][arm] = delta
+        state = canonical([compile_metrics(pair[arm]) for arm in ARMS])
         require(observations.setdefault(name, state) == state, "unstable output " + name)
-        if sample["pair"] == 0:
-            firings.update(pair["historical"].get("passed", {}))
-    require(firings, "missing run or inactive combiner")
-    return deltas, firings
+    require(SHIFT_FILE in deltas, "inactive combiner")
+    return deltas
 
 
 def run(root, recheck=False):
@@ -123,6 +159,7 @@ def run(root, recheck=False):
     check()
     profile = pinned(TOOL/"targets/AArch64.json")
     allowed = set(profile["baseline"]["order"])
+    disabled = dict(off=[], historical=[], pilot=disabled_records(profile))
     compiler = digest(BASELINE)
     target = targets.get("AArch64")
     target.measure_code_bytes = True
@@ -137,34 +174,37 @@ def run(root, recheck=False):
             for arm in order:
                 start = time.monotonic()
                 result = measure.compile_ll(str(BASELINE), target, str(root/name),
-                                            synth=arm == "historical")
+                                            synth=arm != "off", disabled=disabled[arm])
                 pair[arm] = dict(result, seconds=time.monotonic()-start)
             samples.append(dict(file=name, pair=i, order=order, runs=pair))
-    deltas, firings = summarize(samples, files, repetitions, allowed, seed)
+    deltas = summarize(samples, files, repetitions, allowed, seed)
     if recheck:
-        # All repetitions already agree. Recompile both arms once per file.
+        # All repetitions already agree. Recompile all arms once per file.
         for sample in samples[:len(files)]:
             for arm, saved in sample["runs"].items():
                 fresh = measure.compile_ll(str(BASELINE), target, str(root/sample["file"]),
-                                           synth=arm == "historical")
+                                           synth=arm != "off", disabled=disabled[arm])
                 require(canonical(compile_metrics(fresh)) == canonical(compile_metrics(saved)),
                         "changed compilation " + sample["file"])
-    shift = shift_instance(root, target, samples)
+    shift = observe(root, target, files, disabled)
     require(compiler == digest(BASELINE) and files == inputs(root, manifest), "changed workload")
-    report = dict(scope="historical AArch64 replay only", seed=seed, pin=PIN, binary=compiler,
+    report = dict(scope="AArch64 historical and shift-only research pilot", seed=seed, pin=PIN, binary=compiler,
                   inventory=digest(OUT/"inventory.json"), manifest=manifest,
                   flags=target.ll_flags + ["-verify-machineinstrs"],
-                  enabled=measure.synth_flags(target), selection=profile["baseline"],
-                  samples=samples, deltas=deltas, guardPasses=dict(firings), shift=shift)
+                  enabled={a:measure.synth_flags(target, disabled[a]) for a in ARMS[1:]},
+                  selection=profile["baseline"],
+                  samples=samples, deltas=deltas, shift=shift)
     if recheck:
         require(path.read_bytes() == canonical(report), "changed MiBench report")
     else:
         path.write_bytes(canonical(report))
-    print(len(samples), "pairs,", sum(firings.values()), "guard passes per repetition")
+    print(len(samples), "triples,", sum(t["pilot"]["functions"] for t in shift["traces"].values()),
+          "machine functions per enabled arm")
     for role in ("discovery","validation","heldout"):
-        rows = [v for k,v in deltas.items() if k.startswith(role+"/")]
-        print(role, len(rows), "files,", sum(r["insns"] for r in rows), "instructions,",
-              sum(r["code_bytes"] for r in rows), "bytes delta")
+        for arm in ARMS[1:]:
+            rows = [v[arm] for k,v in deltas.items() if k.startswith(role+"/")]
+            print(role, arm, len(rows), "files,", sum(r["insns"] for r in rows), "instructions,",
+                  sum(r["code_bytes"] for r in rows), "bytes delta")
 
 
 if __name__ == "__main__":

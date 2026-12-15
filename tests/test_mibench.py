@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from mibench import compare, inputs, summarize, schedule
+from mibench import SHIFT_FILE, SHIFT_RULE, check_trace, compare, inputs, summarize, schedule
 from worker import ROOT, load
 
 
@@ -23,25 +23,42 @@ class MiBench(unittest.TestCase):
                        dict(rc=False), dict(passed={"r":True}), dict(matched={"r":1.5}),
                        dict(matched={"r":1,"unknown":1}), dict(passed={"r":2}), dict(passed={"unexpected":1})]:
             with self.assertRaises(ValueError):
-                compare(dict(off=self.off, historical=dict(self.on, **change)), {"r"})
+                compare(self.off, dict(self.on, **change), {"r"})
 
     def test_repetitions(self):
-        def sample(i, on):
-            return dict(pair=i, file="a", runs=dict(off=self.off, historical=on),
-                        order=list(schedule({"a"}, 2, 17))[i][2])
-        first = sample(0,self.on)
-        second = sample(1,self.on)
-        args = {"a"}, 2, {"r"}, 17
-        deltas, hits = summarize([first,second], *args)
-        self.assertEqual(deltas["a"], dict(insns=-1, code_bytes=-4))
-        self.assertEqual(hits, {"r":1})
-        for rows in [[first], [first,first], [first,sample(1,dict(self.on,passed={}))],
-                     [sample(0,self.off),sample(1,self.off)], [first,sample(1,self.off)],
+        on = dict(self.on, matched={SHIFT_RULE:1}, passed={SHIFT_RULE:1})
+
+        def sample(i, result):
+            return dict(pair=i, file=SHIFT_FILE, runs=dict(off=self.off, historical=on, pilot=result),
+                        order=list(schedule({SHIFT_FILE}, 2, 17))[i][2])
+
+        first = sample(0,on)
+        second = sample(1,on)
+        args = {SHIFT_FILE}, 2, {SHIFT_RULE}, 17
+        deltas = summarize([first,second], *args)
+        self.assertEqual(deltas[SHIFT_FILE]["pilot"], dict(insns=-1, code_bytes=-4))
+        for rows in [[first], [first,first], [first,sample(1,dict(on,passed={}))],
+                     [sample(0,self.off),sample(1,self.off)], [first,sample(1,self.on)],
                      [second,first], [dict(first,pair=False),second],
                      [dict(first,order=first["order"][::-1]),second],
-                     [first,dict(second,runs=dict(second["runs"],extra=self.off))]]:
+                     [dict(first,runs=dict(first["runs"],extra=self.off)),second]]:
             with self.assertRaises(ValueError):
                 summarize(rows, *args)
+        for change in [dict(insns=8),dict(code_bytes=29),dict(matched={SHIFT_RULE:1,"r":1})]:
+            with self.assertRaises(ValueError):
+                summarize([sample(i,dict(on, **change)) for i in range(2)], *args)
+
+    def test_pass_trace(self):
+        tag = " GISynthAArch64Combiner (gisynth-aarch64-combiner) ***:\n"
+        body = "# Machine code for function f: IsSSA\n  RET\n# End machine code for function f.\n\n"
+        log = "gisel-synth: matched: r\n"
+        trace = "# *** IR Dump Before" + tag + body + log + "# *** IR Dump After" + tag + body
+        self.assertEqual(check_trace(trace*2, log*2, False), 2)
+        for bad in [trace[:-1], trace.replace("RET", "G_ADD", 1), trace+log, log, trace.replace(log,"")]:
+            with self.assertRaises(ValueError):
+                check_trace(bad, log, False)
+        with self.assertRaises(ValueError):
+            check_trace(trace, log, True)
 
     def test_shift_effect(self):
         from hashlib import sha256
