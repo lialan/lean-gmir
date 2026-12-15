@@ -78,27 +78,57 @@ def literal(text):
     return ["lit", w, bit_pattern(w, match[2])]
 
 
-def precondition(text, inputs):
-    terms = text.split("&&")
-    if len(terms) > 3:
-        raise Unsupported("more than three guards")
-    result = None
-    for term in reversed(terms):
-        match = re.fullmatch(r"([a-z]+)\(([^()]*)\)", term.strip())
-        expect(match, "expected guard predicate")
-        op = match[1]
-        args = [a.strip() for a in match[2].split(",")]
+USE = rf"({REGISTER})(?:\({TYPE}\))?"
+KNOWN = r"KnownBits:\s*([01?]+)"
+
+
+def known_masks(w, pattern):
+    expect(type(pattern) is str and len(pattern) == w and re.fullmatch("[01?]+", pattern),
+           f"expected {w} known bits (0, 1 or ?)")
+    one = int(pattern.replace("?", "0"), 2)
+    zero = int(pattern.replace("?", "1"), 2) ^ ((1 << w) - 1)
+    return [f"{mask:0{(w+3)//4}x}" for mask in (zero, one)]
+
+
+def precondition(terms, types):
+    predicates = []
+    known = {}
+    for term in terms:
+        if match := re.fullmatch(rf"{USE}\s+(.+)", term):
+            x, annotation, predicate = match.groups()
+            expect(x in types, "unknown guard input")
+            expect(not annotation or annotation.split() == types[x].split(), "guard type mismatch")
+            if kb := re.fullmatch(rf"(?:KnownBits:\s*|knownbits\s+)([01?]+)", predicate):
+                op, args = "knownbits", [x, kb[1]]
+            else:
+                expect(predicate in ("defined","zero","ones"), "expected guard predicate")
+                op, args = predicate, [x]
+        else:
+            match = re.fullmatch(r"([a-z]+)\(([^()]*)\)", term)
+            expect(match, "expected guard predicate")
+            op = match[1]
+            args = [a.strip() for a in match[2].split(",")]
+        if op == "knownbits":
+            x, pattern = array(args, 2)
+            if x in known:
+                expect(known[x] == pattern, f"inconsistent KnownBits for {x}")
+                continue
+            known[x] = pattern
         if op == "required":
             x, mask = array(args, 2)
-            expect(x in inputs, "unknown guard input")
-            w = inputs[x]
+            expect(x in types, "unknown guard input")
+            w = shape(types[x])
             args[1] = bit_pattern(w[1] if isinstance(w, tuple) else w, mask)
         if op == "masks":
             _, _, polarity = array(args, 3)
             expect(polarity in ("true", "false"), "mask polarity")
             args[2] = polarity == "true"
-        atom = [op, *args]
-        result = atom if result is None else ["and", atom, result]
+        predicates.append([op, *args])
+    if len(predicates) > 3:
+        raise Unsupported("more than three guards")
+    result = predicates.pop() if predicates else ["true"]
+    for atom in reversed(predicates):
+        result = ["and", atom, result]
     return result
 
 
@@ -106,7 +136,7 @@ GFX1100 = "amdgcn-amd-amdhsa gfx1100 ieee-preserve"
 INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
 
-def parse_side(lines, inputs, profile, *, infer=False):
+def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, t) for x, t in inputs.items()}
     count = 0
@@ -116,14 +146,17 @@ def parse_side(lines, inputs, profile, *, infer=False):
     def operand(text):
         if not text.startswith("%"):
             return literal(text)
-        match = re.fullmatch(rf"({REGISTER})(?:\({TYPE}\))?", text)
+        match = re.fullmatch(rf"{USE}(?:\s+{KNOWN})?", text)
         expect(match, f"invalid register {text}")
-        x, annotation = match.groups()
+        x, annotation, pattern = match.groups()
         if infer and x not in registers:
             expect(annotation, f"missing type on first use of {x}")
             inputs[x] = annotation
             registers[x] = (x, annotation)
         expect(x in registers, f"unknown register {text}")
+        if pattern:
+            expect(guards is not None and x in inputs, "KnownBits requires a source live-in")
+            guards.append(f"{x} KnownBits:{pattern}")
         ref, t = registers[x]
         expect(not annotation or annotation.split() == t.split(), f"inconsistent type for {text}")
         unused.discard(ref.partition(".")[0] if isinstance(ref, str) else x)
@@ -198,10 +231,12 @@ def parse_text(text):
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
     types = dict(declared)
     expect(len(types) == len(declared), "duplicate input")
-    pre = lines.popleft()[1][4:] if lines and lines[0][1].startswith("pre ") else None
-    source, src = parse_side(lines, types, profile, infer=not explicit)
+    guards = []
+    while lines and lines[0][1].startswith("pre "):
+        guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
+    source, src = parse_side(lines, types, profile, infer=not explicit, guards=guards)
     inputs = [[x, shape(t)] for x, t in types.items()]
-    condition = precondition(pre, dict(inputs)) if pre else ["true"]
+    condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
     target, dst = parse_side(lines, types, profile)
     expect(not lines, "unexpected text after target ret")
@@ -239,12 +274,14 @@ def guard(g, inputs, limit=3, expanded=False):
     if op == "and" and limit > 1:
         left, right = array(args, 2)
         return [op, guard(left, inputs, 1, expanded), guard(right, inputs, limit-1, expanded)]
-    if op not in ("zero", "ones", "defined", "required", "masks", "ult"):
+    if op not in ("zero", "ones", "defined", "required", "knownbits", "masks", "ult"):
         raise Unsupported("guard " + op)
-    array(args, {"required":2, "masks":3, "ult":2}.get(op, 1))
+    array(args, {"required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
     expect(name(args[0], expanded) in inputs, "unknown guard input")
     _, i, w = inputs[args[0]]
     result = [op, w, i]
+    if op == "knownbits":
+        result.extend(known_masks(w, args[1]))
     if op == "required":
         result.append(bits(w, args[1]))
     if op in ("masks", "ult"):
@@ -434,6 +471,8 @@ def sample(names, dag, bindings):
     for v,w in zip(flat, dag["inputs"], strict=True):
         if type(v) is str:
             v = [v] + ["0" * ((w+3)//4)] * 2
+        if type(v) is list and len(v) == 2:
+            v = [v[0], *known_masks(w, v[1])]
         value, zero, one = array(v, 3)
         if value != "poison":
             bits(w, value)

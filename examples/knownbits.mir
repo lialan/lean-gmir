@@ -1,0 +1,4 @@
+%1:_(i8) = G_AND %0(i8) KnownBits:01??10??, i8 0xcc
+ret %1
+=>
+ret i8 0x48

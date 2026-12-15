@@ -21,9 +21,9 @@ def expand_guard(g, inputs):
     while True:
         term = g[1] if g[0] == "and" else g
         op, *args = term
-        if op not in ("zero","ones","defined","required","masks","ult"):
+        if op not in ("zero","ones","defined","required","knownbits","masks","ult"):
             raise Unsupported("guard " + op)
-        array(args, {"required":2, "masks":3, "ult":2}.get(op, 1))
+        array(args, {"required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
         count = 2 if op in ("masks","ult") else 1
         names = args[:count]
         expect(all(x in inputs for x in names), "unknown guard input")

@@ -142,6 +142,15 @@ def trials(widths, guard):
         for n in values:
             yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
 
+    known = [a for a, _ in atoms(guard) if a[0] == "knownbits"]
+    if known:
+        # Try both extreme completions of all known bits together.
+        for high in (False, True):
+            row = [binding(w, 0) for w in widths]
+            for _, w, i, z, o in known:
+                row[i] = binding(w, ~int(z,16) if high else int(o,16))
+            yield row
+
     # Ask Lean for a value allowed by the mask that need not be zero.
     # This only proposes a row. Evaluation still checks the entire guard.
     for atom, _ in atoms(guard):
@@ -228,11 +237,30 @@ def guarded_xor(dag, src, dst):
     if op != "G_XOR":
         return None
     for i, (atom, _) in enumerate(atoms(dag["guard"])):
-        if atom[0] == "zero":
-            _, w, j = atom
+        if atom[0] == "zero" or (atom[0] == "knownbits" and int(atom[3],16) == (1 << atom[1])-1):
+            _, w, j = atom[:3]
             other = ["in",j,w]
             if args == [dst,other] or args == [other,dst]:
                 return ["xorZero",i,1 if args[0] == dst else 2]
+    return None
+
+
+def known_and(dag, src, dst):
+    if src[0] != "n" or dst[0] != "lit":
+        return None
+    op, _, args = dag["nodes"][src[1]]
+    if op != "G_AND":
+        return None
+    side = 0 if args[0][0] == "lit" else 1
+    if args[side][0] != "lit":
+        return None
+    mask = int(args[side][2],16)
+    for i, (atom, _) in enumerate(atoms(dag["guard"])):
+        if atom[0] == "knownbits":
+            _, w, j, z, o = atom
+            if (args[1-side] == ["in",j,w] and mask & (int(z,16) | int(o,16)) == mask
+                    and mask & int(o,16) == int(dst[2],16)):
+                return ["knownAnd",i,side]
     return None
 
 
@@ -241,7 +269,9 @@ def search(names, dag):
     if dag in registry:
         return dict(registry=registry.index(dag))
     steps = congruence_steps(dag)
-    if len(steps) > 1:
+    steps = [step or known_and(dag,s,t)
+             for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
+    if len(steps) > 1 or any(a[0] == "knownbits" for a,_ in atoms(dag["guard"])):
         steps = [step or guarded_xor(dag,s,t)
                  for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if all(steps):
@@ -348,16 +378,28 @@ theorem verified : rewrite.Valid := by
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         guards = list(atoms(dag["guard"]))
-        for step, (_,dst) in zip(steps,dag["outputs"],strict=True):
+        for step, (src,dst) in zip(steps,dag["outputs"],strict=True):
             if type(step) is list:
-                demand(len(step) == 3 and step[0] == "xorZero" and dst[0] == "in")
-                _, i, side = step
-                demand(type(i) is int and 0 <= i < len(guards) and
-                       type(side) is int and side in (1,2))
+                demand(len(step) == 3)
+                rule, i, side = step
+                demand(type(i) is int and 0 <= i < len(guards) and type(side) is int)
                 atom, h = guards[i]
-                demand(atom[0] == "zero")
-                _, w, j = atom
-                source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) (eq_of_beq {h})).{side}\n"
+                demand(atom[0] in ("knownbits","zero"))
+                _, w, j = atom[:3]
+                if rule == "knownAnd":
+                    demand(atom[0] == "knownbits" and side in (0,1) and
+                           src[0] == "n" and dst[0] == "lit")
+                    op, _, args = dag["nodes"][src[1]]
+                    demand(op == "G_AND" and args[side][0] == "lit")
+                    z, o = atom[3:]
+                    mask = args[side][2]
+                    lemma = "knownAndLeft" if side == 0 else "knownAnd"
+                    source += (f"  · exact {lemma} e {w} {j} 0x{z} 0x{o} 0x{mask} 0x{dst[2]} "
+                               f"(he {w} {j}) {h} (by decide) (by decide)\n")
+                else:
+                    demand(rule == "xorZero" and side in (1,2) and dst[0] == "in")
+                    hz = f"eq_of_beq {h}" if atom[0] == "zero" else f"knownZero e {w} {j} {h}"
+                    source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) ({hz})).{side}\n"
                 continue
             demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
                             "doubleNeg","absNeg","convertExtended","convertZeroExtended"))

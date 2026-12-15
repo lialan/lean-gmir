@@ -83,6 +83,19 @@ theorem knownAnd (e : Env) (w i : Nat) (z o mask result : BitVec w)
     simp [atBit] at a b c d f ⊢
     grind
 
+theorem knownAndLeft (e : Env) (w i : Nat) (z o mask result : BitVec w)
+    (he : (e.facts w i).Contains (e.read w i))
+    (hg : (Guard.knownBits w i z o).holds e)
+    (covered : mask &&& (z ||| o) = mask) (value : mask &&& o = result) :
+    Refines (band (.val mask) (e.read w i)) (.val result) := by
+  have h := knownAnd e w i z o mask result he hg covered value
+  cases hx : e.read w i <;> simp [hx, band, strict, BitVec.and_comm] at h ⊢ <;> exact h
+
+theorem knownZero (e : Env) (w i : Nat)
+    (hg : (Guard.knownBits w i (BitVec.allOnes w) 0).holds e) :
+    (e.facts w i).zero = BitVec.allOnes w := by
+  simpa [Guard.holds] using hg
+
 /-- One local proof step for scalar expressions at arbitrary widths. -/
 theorem neutralRight (op : Op) (x : Value w) (c : BitVec w)
     (h : (match op with

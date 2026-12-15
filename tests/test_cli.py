@@ -83,9 +83,73 @@ ret %y
                           ["and", ["masks",8,0,1,False], ["ult",8,0,1]]])
         for old, new in [("false", "0"), ("defined(%x)", "defined(%z)"),
                          ("ult(%x, %y)", "required(%x, 0x100)"),
-                         ("ret %x", "pre zero(%x)\nret %x")]:
+                         ("ret %x", "pre %x broken\nret %x")]:
             self.path.write_text(text.replace(old, new))
             self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+
+    def test_known_bits(self):
+        path = EX/"knownbits.mir"
+        text = path.read_text()
+        result = self.cli("check", path)
+        self.assertEqual(result["dag"]["guard"], ["knownbits",8,0,"84","48"])
+        bare = text.replace(" KnownBits:01??10??", "")
+        for guard in ("pre %0(i8) KnownBits:01??10??", "pre %0 knownbits 01??10??",
+                      "inputs %0:_(i8)\npre knownbits(%0, 01??10??)"):
+            self.path.write_text(guard + "\n" + bare)
+            self.assertEqual(self.cli("check", self.path), result)
+        self.path.write_text("pre %0(i8) defined\npre %0 knownbits 01??10??\n" + bare)
+        self.assertEqual(self.cli("check",self.path)["dag"]["guard"],
+                         ["and",["defined",8,0],result["dag"]["guard"]])
+        for bad in [text.replace("01??10??", bad) for bad in ("01??1!??","01??10?","01??1x??")]+[
+                text.replace("ret %1", "ret %1 KnownBits:01001000"),
+                text.replace("ret i8 0x48", "ret %0 KnownBits:01??10??"),
+                "pre %0(i16) defined\n"+text, "pre %0 KnownBits:11??????\n"+text]:
+            self.path.write_text(bad)
+            self.assertEqual(self.cli("check",self.path,code=2)["status"], "INVALID_INPUT")
+        vector = "ret %0(<2 x s5>) KnownBits:1?0??\n=>\nret %0"
+        self.path.write_text(vector)
+        self.assertEqual(self.cli("check",self.path)["dag"]["guard"],
+                         ["and",["knownbits",5,0,"04","10"],["knownbits",5,1,"04","10"]])
+
+    def test_known_eval(self):
+        path = EX/"knownbits.mir"
+        self.assertEqual(self.cli("eval",path,"--inputs",EX/"knownbits-inputs.json"),
+                         dict(status="EVALUATED",guard=True,refines=True,outputs=[["48","48"]]))
+        for value, expected in [("5b",False), (["5b","01011011"],True),
+                                (["poison","01??10??"],True)]:
+            self.path.write_text(json.dumps({"%0":value}))
+            self.assertEqual(self.cli("eval",path,"--inputs",self.path)["guard"], expected)
+        for value in (["5b","00??10??"],["5b","!1??10??"],["5b",1]):
+            self.path.write_text(json.dumps({"%0":value}))
+            self.assertEqual(self.cli("eval",path,"--inputs",self.path,code=2)["status"],
+                             "INVALID_INPUT")
+
+    def test_known_proof(self):
+        path = EX/"knownbits.mir"
+        weak = path.read_text().replace("01??10??","0???10??")
+        for text, status in [(path.read_text(),"PROVED"), (weak,"REFUTED")]:
+            self.path.write_text(text)
+            body = self.cli("prove",self.path)["certificate"]["body"]
+            self.assertEqual(body["status"], status)
+            self.package(body)
+            self.assertEqual(self.cli("replay",self.path)["status"], status)
+            body["rewrite"] = text.replace("0???10??","01??10??") if text == weak else weak
+            self.reject(body)
+
+    def test_known_tuple(self):
+        self.path.write_text("""pre %0 defined
+%r:_(s8) = G_AND i8 0xcc, %0(s8) KnownBits:01??10??
+%s:_(s8) = G_XOR %1(s8) KnownBits:00000000, %0 KnownBits:01??10??
+ret %r, %s
+=>
+ret i8 0x48, %0
+""")
+        body = self.cli("prove",self.path)["certificate"]["body"]
+        self.assertEqual(body["status"], "PROVED")
+        self.package(body)
+        self.assertEqual(self.cli("replay",self.path)["status"], "PROVED")
+        body["proof"]["steps"][0][1] = -1
+        self.reject(body)
 
     def test_slots(self):
         reply = self.cli("check", EX/"carry.mir")
