@@ -3,6 +3,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=$(git rev-parse --verify "${1:-HEAD}^{commit}")
-git -c tar.umask=0022 archive --format=tar --prefix=lean-gmlir/ "$revision" -- \
+git -c tar.umask=0022 archive --format=tar --prefix=lean-gmir/ "$revision" -- \
   'GMIR/*.lean' GMIR.lean AMDGCN.lean Main.lean lean-toolchain lakefile.toml \
   lake-manifest.json integration/{cli,mir,fixed,proof,worker}.py | gzip -n

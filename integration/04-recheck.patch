@@ -7,7 +7,7 @@ index 60b48f5..192e21d 100644
      p.add_argument('db', nargs='?', default=DEFAULT_DB)
      p.add_argument('--timeout-ms', type=int, default=60000)
 +    p.add_argument('--lean', action='store_true',
-+                   help='replay saved lean-gmlir scalar evidence for the pinned catalog')
++                   help='replay saved lean-gmir scalar evidence for the pinned catalog')
      p.set_defaults(fn=cmd_recheck)
  
      p = sub.add_parser('select', help='write a target profile: coverage, '
@@ -16,7 +16,7 @@ index 60b48f5..192e21d 100644
                         'their proofs again')
      p.add_argument('--rules', required=True)
 +    p.add_argument('--lean', action='store_true',
-+                   help='replay saved lean-gmlir scalar evidence for the pinned catalog')
++                   help='replay saved lean-gmir scalar evidence for the pinned catalog')
      p.set_defaults(fn=cmd_joint_recheck)
  
      p = sub.add_parser('joint-emit', help='generate TableGen and C++ of '

@@ -1,4 +1,4 @@
-name = "lean-gmlir"
+name = "lean-gmir"
 version = "0.1.0"
 defaultTargets = ["GMIR", "gmir"]
 

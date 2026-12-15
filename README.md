@@ -1,4 +1,4 @@
-# lean-gmlir
+# lean-gmir
 
 Lean 4 proofs and executable checks for native GlobalISel generic machine IR
 (GMIR). The library imports as `GMIR`. The executable is `gmir`. Neither needs
@@ -14,7 +14,7 @@ behavior under additional assumptions. The production allowlist in
 ### Checked results
 
 The original [research index](results/b155276/results.json) records the run with
-[these checker sources](https://github.com/lialan/lean-gmlir/tree/b155276).
+[these checker sources](https://github.com/lialan/lean-gmir/tree/b155276).
 The [operation ledger](results/b155276/ledger.json) links 283 declarations
 to their source locations, catalog statements and fold samples. The
 [solver inventory](results/b155276/clients.json) lists the exercised scope
@@ -34,7 +34,7 @@ proof inputs. To recheck correspondence to the consumer, regenerate
 the local files with the [consumer checks](#reproduce-the-consumer-checks).
 Only the standalone examples below use the portable CLI certificate format.
 
-The [ecfe343 checker](https://github.com/lialan/lean-gmlir/tree/ecfe343)
+The [ecfe343 checker](https://github.com/lialan/lean-gmir/tree/ecfe343)
 rechecked the [318 candidate mappings](results/ecfe343/candidate-proofs.json)
 and the [2,366 historical mappings](results/ecfe343/archive-proofs.json).
 It preserved all 2,224 earlier successes and proved 50 more. The remaining
@@ -149,7 +149,7 @@ or control flow.
 | `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
 | `defined(%x) && zero(%y)` | All predicates hold. Combine up to three with `&&` |
 
-The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmlir/blob/eb78fb5/README.md#standalone-mir-syntax)
+The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
 search. Certificates bind the exact input text, including comments.
 
@@ -402,7 +402,7 @@ that certificate is valid on its own. This comparison includes whitespace
 and line endings. Without `--rewrite`, replay checks the bundled input only.
 
 The [six standalone certificates](results/9feb67a) use the
-[9feb67a checker](https://github.com/lialan/lean-gmlir/tree/9feb67a).
+[9feb67a checker](https://github.com/lialan/lean-gmir/tree/9feb67a).
 From a matching build, check each one against its example.
 
 ```sh
@@ -415,7 +415,7 @@ All six should return `ACCEPTED`. The first four establish refinements.
 The other two return `REFUTED`. The weak guard permits both inputs to
 be one, and the floating-point conversion changes `7c01` to `7e01`.
 The [earlier certificates](results/b155276) require the
-[b155276 checker](https://github.com/lialan/lean-gmlir/tree/b155276).
+[b155276 checker](https://github.com/lialan/lean-gmir/tree/b155276).
 
 Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
 profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1
@@ -430,7 +430,7 @@ bash integration/cli-package.sh HEAD > "$work/checker.tar.gz"
 (
   cd "$work"
   tar -xzf checker.tar.gz
-  cd lean-gmlir
+  cd lean-gmir
   lake build
   .lake/build/bin/gmir replay ../proof.gmir
   .lake/build/bin/gmir replay ../counterexample.gmir
@@ -560,7 +560,7 @@ to reconstruct both files and check their contents.
 
 The [saved theorems](results/b155276/Logic.lean) and
 [axiom report](results/b155276/logic.json) cover those 29 mappings at
-[b155276](https://github.com/lialan/lean-gmlir/tree/b155276). To check
+[b155276](https://github.com/lialan/lean-gmir/tree/b155276). To check
 the theorems without a consumer checkout or LLVM, run the following
 commands after `lake build`. The output pairs each zero-based theorem
 index with its transitive axioms. The import step above is still needed
@@ -1203,7 +1203,7 @@ the two upper percentiles both report the maximum.
 
 The [cold catalog run](results/b155276/catalog-timing.json) and
 [checked comparison](results/b155276/checked-comparison.json) use
-[b155276](https://github.com/lialan/lean-gmlir/tree/b155276).
+[b155276](https://github.com/lialan/lean-gmir/tree/b155276).
 The [earlier run](results/9e5b415) predates patch 13, which requires all
 requested schedules outside discovery. Both ordinary runs checked singleton
 schedules. Each row below uses five randomized cold process pairs. Times include

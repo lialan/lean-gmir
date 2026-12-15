@@ -39,7 +39,7 @@ mkdir "$tmp/clean"
 bash integration/cli-package.sh "$revision" > "$tmp/replay.tar.gz"
 cmp "$tmp/producer.tar.gz" "$tmp/replay.tar.gz"
 tar -xzf "$tmp/replay.tar.gz" -C "$tmp"
-cd "$tmp/lean-gmlir"
+cd "$tmp/lean-gmir"
 env -i HOME="$tmp/clean" PATH="$tools" LEAN_NUM_THREADS=2 \
   strace --seccomp-bpf -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
   -e inject=connect:error=ENETUNREACH -o "$tmp/replay.trace" bash -eu <<'RUN'
@@ -56,7 +56,7 @@ PY
 lake build
 cd ..
 for cert in *.gmir; do
-  lean-gmlir/.lake/build/bin/gmir replay "$cert" > "${cert%.gmir}.json"
+  lean-gmir/.lake/build/bin/gmir replay "$cert" > "${cert%.gmir}.json"
 done
 python3 -S - <<'PY'
 import json
