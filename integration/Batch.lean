@@ -1,17 +1,6 @@
-import GMIR.Decode
-import Lean
+import GMIR.Quote
 /- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
 open Lean GMIR
-deriving instance ToExpr for GMIR.Overflow
-deriving instance ToExpr for GMIR.Count
-deriving instance ToExpr for GMIR.Carry
-deriving instance ToExpr for GMIR.Op
-deriving instance ToExpr for GMIR.Pred
-deriving instance ToExpr for GMIR.SaturatingTrunc
-deriving instance ToExpr for GMIR.Expr, GMIR.Pieces
-deriving instance ToExpr for GMIR.Guard
-deriving instance ToExpr for GMIR.Output
-deriving instance ToExpr for GMIR.Rule
 
 open Lean.Elab Lean.Meta
 

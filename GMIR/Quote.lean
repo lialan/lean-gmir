@@ -1,0 +1,73 @@
+import GMIR.Decode
+import Lean
+open Lean GMIR
+deriving instance ToExpr for GMIR.Overflow
+deriving instance ToExpr for GMIR.Count
+deriving instance ToExpr for GMIR.Carry
+deriving instance ToExpr for GMIR.Op
+deriving instance ToExpr for GMIR.Pred
+deriving instance ToExpr for GMIR.SaturatingTrunc
+deriving instance ToExpr for GMIR.Expr, GMIR.Pieces
+deriving instance ToExpr for GMIR.Guard
+deriving instance ToExpr for GMIR.Output
+deriving instance ToExpr for GMIR.Rule
+
+/-- Elaborate only a canonical, well-typed DAG. The proposition uses the
+    resulting Rule constructor term, including its guard and output order. -/
+elab "gmir% " input:str : term => do
+  let .ok j := Json.parse input.getString | throwError "invalid GMIR JSON"
+  let .ok r := decode j | throwError "invalid GMIR DAG"
+  return toExpr r
+
+namespace GMIR
+
+/-- Each entry carries the proof that the reported facts admit this value. -/
+structure Binding (w : Nat) where
+  value : Value w
+  facts : Facts w
+  sound : facts.Contains value
+
+abbrev Assignment := (w i : Nat) → Binding w
+
+def Assignment.empty : Assignment := fun _ _ => ⟨.poison, ⟨0,0⟩, by simp [Facts.Contains]⟩
+
+def Assignment.bind (a : Assignment) (w i : Nat) (b : Binding w) : Assignment :=
+  fun v j => if h : w = v then if i = j then h ▸ b else a v j else a v j
+
+def Assignment.env (a : Assignment) : Env :=
+  ⟨fun w i => (a w i).value, fun w i => (a w i).facts⟩
+
+theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
+    (hi : i < r.outputs.length) (hg : r.guard.holds a.env = true)
+    (bad : let o := r.outputs[i]
+           let s := o.src.eval a.env
+           (s != .poison && s != o.dst.eval a.env) = true) : ¬r.Valid := by
+  intro h
+  have hr := h a.env (fun w j => (a w j).sound) hg _ (List.getElem_mem hi)
+  dsimp only at bad
+  cases hs : r.outputs[i].src.eval a.env <;>
+    cases ht : r.outputs[i].dst.eval a.env <;>
+    simp_all [Refines]
+
+theorem sameValue (x : Value w) : Refines x x := by cases x <;> simp [Refines]
+
+/-- One local proof step for scalar expressions at arbitrary widths. -/
+theorem neutralRight (op : Op) (x : Value w) (c : BitVec w)
+    (h : (match op with
+          | .add | .sub | .or | .xor => c == 0
+          | .and => c == BitVec.allOnes w
+          | .mul => c == 1
+          | _ => false) = true) : Refines (op.eval x (.val c)) x := by
+  cases op <;> simp at h <;> subst c <;> cases x <;>
+    simp [Refines, Op.eval, band, bor, bxor, add, sub, strict]
+
+theorem neutralLeft (op : Op) (c : BitVec w) (x : Value w)
+    (h : (match op with
+          | .add | .or | .xor => c == 0
+          | .and => c == BitVec.allOnes w
+          | .mul => c == 1
+          | _ => false) = true) : Refines (op.eval (.val c) x) x := by
+  cases op <;> simp at h <;> subst c <;> cases x <;>
+    simp [Refines, Op.eval, band, bor, bxor, add, strict]
+
+end GMIR
