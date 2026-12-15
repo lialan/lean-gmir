@@ -597,6 +597,11 @@ bit fields, and three- and four-way merges. The checker matches
 the exported operands to the input MIR and each extracted constant
 to the corresponding return register. Lean checks both directions
 for the entire tuple of intermediate and final results on these constants.
+[EGraphFold.lean](integration/EGraphFold.lean) proves that each closed
+expression is independent of the input environment. For all 163 result
+slots across the 104 regions, the kernel requires the two expressions
+to evaluate to the same defined value. A poison result on either side
+fails the check, even when both sides are poison.
 The checker matches all 90 fold patterns in the compiler dump against
 the fixtures, including literal order and both poison annotations.
 For each region it checks the reported fold name and event count against

@@ -17,8 +17,8 @@ PROVER = ROOT / "integration/Batch.lean"
 CHUNK = 64
 
 
-def proof_identity():
-    return dict(checker=identity(), prover=digest(PROVER.read_text()))
+def proof_identity(prover=PROVER):
+    return dict(checker=identity(), prover=digest(prover.read_text()))
 
 
 def check(jobs, replies, *, probe=False):
@@ -33,7 +33,7 @@ def check(jobs, replies, *, probe=False):
         require(reply["tier"] == "kernel", "wrong trust tier")
 
 
-def prove_chunk(jobs, *, probe=False):
+def prove_chunk(jobs, *, probe=False, prover=PROVER):
     with tempfile.TemporaryDirectory(dir=OUT) as tmp:
         path = os.path.join(tmp, "jobs.json")
         with open(path, "wb") as f:
@@ -44,7 +44,7 @@ def prove_chunk(jobs, *, probe=False):
                                             cwd=ROOT, text=True, timeout=15).strip()
         # Reducing a closed 32-bit BITREVERSE exceeds Lean's default depth.
         options = ["-DmaxRecDepth=4096"] if all(not d["inputs"] for d in jobs) else []
-        raw = subprocess.check_output(["lean", *options, PROVER], cwd=ROOT, timeout=180,
+        raw = subprocess.check_output(["lean", *options, prover], cwd=ROOT, timeout=180,
                                       env=dict(os.environ, LEAN_PATH=lean_path, GMIR_JOBS=path,
                                                GMIR_PROBE="1" if probe else "0"))
     replies = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]

@@ -1,13 +1,33 @@
+import subprocess
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from fold_regions import cases, check_original, constants, fold_coverage, obligation
+from candidates import prove_chunk
+from fold_regions import FOLD_PROVER, cases, check_original, constants, fold_coverage, obligation
 from worker import call
 
 
 class FoldRegions(unittest.TestCase):
+    def test_exact_fold(self):
+        x, y = ["lit",8,"ff"], ["lit",8,"01"]
+        zero = ["lit",8,"00"]
+        result = ["n",0,0]
+        carry = ["n",0,1]
+        dag = dict(inputs=[], guard=["true"], nodes=[["G_UADDO",[8,1],[x,y]]],
+                   outputs=[[result,zero],[carry,["lit",1,"1"]]])
+        proof, = prove_chunk([dag], prover=FOLD_PROVER)
+        self.assertEqual(proof["dag"], dag)
+        # Directional refinement alone accepts a poison source.
+        poison = dict(dag, nodes=[["G_SHL",[8],[x,x]]])
+        for bad in [dict(dag,outputs=[[result,zero],[carry,["lit",1,"0"]]]),
+                    dict(poison,outputs=[[result,zero]]),
+                    dict(poison,outputs=[[result,result]])]:
+            with self.subTest(outputs=bad["outputs"]), self.assertRaises(subprocess.CalledProcessError) as error:
+                prove_chunk([bad], prover=FOLD_PROVER)
+            self.assertIn(b"decide", error.exception.output)
+
     def test_observed_rules(self):
         names = ["fold-icmp-ult","fold-icmp-ugt","fold-uaddo","icmp-eq-self"]
         rows = [dict(fn="compare_ult", rules={"fold-icmp-ugt":1}),

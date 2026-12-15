@@ -7,11 +7,14 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from applications import BASELINE, OUT, digest as file_digest
-from candidates import proof_identity, prove
+from candidates import proof_identity, prove_chunk
 from catalog import literal
 from instances import check_frame
 from materialize import TRIPLE, frame
 from worker import canonical, digest, require, unique
+
+
+FOLD_PROVER = Path(__file__).with_name("EGraphFold.lean")
 
 
 def cases():
@@ -294,7 +297,7 @@ def fold_coverage(rows, names):
 
 
 def collect():
-    initial = proof_identity()
+    initial = proof_identity(FOLD_PROVER)
     binary = file_digest(BASELINE)
     mir = "".join(f"""---
 name: {name}
@@ -312,8 +315,8 @@ body: |
         rows = [json.loads(line,object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
     jobs = list(statements(before,after,rows))
     require(len(jobs) == 104, "incomplete fold run")
-    proofs = prove(jobs)
-    require(initial == proof_identity() and binary == file_digest(BASELINE), "changed fold checker")
+    proofs = prove_chunk(jobs, prover=FOLD_PROVER)
+    require(initial == proof_identity(FOLD_PROVER) and binary == file_digest(BASELINE), "changed fold checker")
     return dict(**initial, compiler=binary, before=digest(before), after=digest(after),
                 regions=rows, proofs=proofs)
 
