@@ -34,6 +34,41 @@ def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
 
 
+def validate_evaluation(item, reply):
+    require(type(reply) is dict, "evaluation response")
+    if "diagnostic" in reply:
+        require(reply.keys() == {"diagnostic","reason"} and
+                reply["diagnostic"] in ("malformed","unsupported") and
+                type(reply["reason"]) is str, "evaluation diagnostic")
+        return
+    require(reply.keys() == {"rows"} and type(reply["rows"]) is list and
+            len(reply["rows"]) == len(item["samples"]), "evaluation coverage")
+    dag = item["dag"]
+    widths = []
+    for (kind,i,j), _ in dag["outputs"]:
+        if kind == "n":
+            widths.append(dag["nodes"][i][1][j])
+        elif kind == "in":
+            widths.append(dag["inputs"][i])
+        else:
+            require(kind == "lit", "unexpected output reference")
+            widths.append(i)
+    for row in reply["rows"]:
+        require(type(row) is dict and row.keys() == {"guard","refines","outputs"} and
+                type(row["guard"]) is bool and type(row["outputs"]) is list and
+                len(row["outputs"]) == len(widths), "evaluation row")
+        valid = True
+        for pair, width in zip(row["outputs"], widths, strict=True):
+            require(type(pair) is list and len(pair) == 2, "evaluation pair")
+            for value in pair:
+                require(value == "poison" or
+                        (type(value) is str and len(value) == (width+3)//4 and
+                         all(c in "0123456789abcdef" for c in value) and
+                         int(value,16) < 1 << width), "evaluation bits")
+            valid &= pair[0] == "poison" or pair[0] == pair[1]
+        require(row["refines"] is valid, "inconsistent refinement")
+
+
 def exchange(requests, timeout=15, binary=BIN):
     require(0 < len(requests) <= 256, "job count")
     data = bytearray()
@@ -57,6 +92,9 @@ def exchange(requests, timeout=15, binary=BIN):
                     result["llvm"] == HEADER["llvm"], "profile")
         else:
             require(type(result) is list and len(result) == len(items), "batch coverage")
+            if method == "evalBatch":
+                for item, reply in zip(items, result, strict=True):
+                    validate_evaluation(item, reply)
         results.append(result)
     require(pos == len(raw), "extra response")
     return results

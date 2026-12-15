@@ -181,6 +181,27 @@ class Protocol(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Lean revision"):
                 toolchain()
 
+    def test_evaluation_response(self):
+        from unittest.mock import patch
+        job = xor(3)
+        job["samples"] = [[["1","0","0"],["0","7","0"]]]
+        row = dict(guard=True, refines=True, outputs=[["1","1"]])
+
+        def evaluate(reply):
+            body = canonical([reply])
+            frame = struct.pack(">I",len(body)) + body
+            with patch("worker.subprocess.run", return_value=subprocess.CompletedProcess([],0,frame)):
+                return call("evalBatch",[job])
+
+        self.assertEqual(evaluate(dict(rows=[row])), [dict(rows=[row])])
+        for bad in (dict(rows=[]), dict(rows=[row,row]), dict(rows=[row], diagnostic="malformed"),
+                    *(dict(rows=[r]) for r in (dict(row, guard=1), dict(row, refines=1),
+                      dict(row, refines=False), dict(row, outputs=[]), dict(row, outputs=["11"]),
+                      dict(row, outputs=[["1","poison"]]), dict(row, outputs=[["8","8"]]),
+                      dict(row, outputs=[["01","01"]]), dict(row, outputs=[["x","x"]])))):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                evaluate(bad)
+
     def test_frames(self):
         body = b'{"protocol":1,' + canonical(dict(HEADER, method="capabilities", items=[]))[1:]
         raw = subprocess.check_output([BIN], input=struct.pack(">I",len(body)) + body)
