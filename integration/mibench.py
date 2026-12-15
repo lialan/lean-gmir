@@ -31,24 +31,34 @@ def inputs(root, manifest):
 def compare(pair, allowed):
     off, on = pair["off"], pair["historical"]
     for result in (off, on):
-        require(result["rc"] == 0 and type(result["seconds"]) in (int,float) and
+        require(type(result["rc"]) is int and result["rc"] == 0 and
+                type(result["seconds"]) in (int,float) and
                 isfinite(result["seconds"]) and result["seconds"] > 0 and
-                result["insns"] >= 0 and result["code_bytes"] >= 0, "incomplete compilation")
+                all(type(result[k]) is int and result[k] >= 0 for k in ("insns","code_bytes")),
+                "incomplete compilation")
+        for key in ("matched","passed"):
+            counts = result.get(key, {})
+            require(type(counts) is dict and (not counts if result is off else counts.keys() <= allowed)
+                    and all(type(n) is int and n > 0 for n in counts.values()), "invalid rule counts")
     require(off["fallback"] == on["fallback"], "changed fallback")
-    require(not off.get("passed") and set(on.get("passed", {})) <= allowed, "unexpected rule")
     require(all(0 < n <= on.get("matched", {}).get(k, 0)
                 for k,n in on.get("passed", {}).items()), "invalid firing count")
     return {k:on[k] - off[k] for k in ("insns", "code_bytes")}
 
 
-def summarize(samples, files, repetitions, allowed):
-    expected = {(i, name) for i in range(repetitions) for name in files}
+def schedule(files, repetitions, seed):
+    rng = random.Random(seed)
+    for i in range(repetitions):
+        for name in rng.sample(sorted(files), len(files)):
+            yield i, name, rng.sample(["off","historical"], 2)
+
+
+def summarize(samples, files, repetitions, allowed, seed):
     deltas, observations, firings = {}, {}, Counter()
-    for sample in samples:
+    for sample, expected in zip(samples, schedule(files, repetitions, seed), strict=True):
         name = sample["file"]
-        key = sample["pair"], name
-        require(key in expected, "unexpected or duplicate sample")
-        expected.remove(key)
+        require(canonical([sample["pair"],name,sample["order"]]) == canonical(expected)
+                and set(sample["runs"]) == set(expected[2]), "changed compiler schedule")
         pair = sample["runs"]
         deltas[name] = compare(pair, allowed)
         state = [{k:r.get(k) for k in ("insns","code_bytes","fallback","matched","passed")}
@@ -56,13 +66,14 @@ def summarize(samples, files, repetitions, allowed):
         require(observations.setdefault(name, state) == state, "unstable output " + name)
         if sample["pair"] == 0:
             firings.update(pair["historical"].get("passed", {}))
-    require(not expected and firings, "missing run or inactive combiner")
+    require(firings, "missing run or inactive combiner")
     return deltas, firings
 
 
-def run(root):
+def run(root, recheck=False):
     path = OUT/"mibench-results.json"
-    path.unlink(missing_ok=True)
+    if not recheck:
+        path.unlink(missing_ok=True)
     manifest = load(ROOT/"integration/mibench.json")
     files = inputs(root, manifest)
     policy = load(ROOT/"integration/policy.json")["comparison"]
@@ -73,11 +84,12 @@ def run(root):
     target = targets.get("AArch64")
     target.measure_code_bytes = True
     seed = policy["seeds"][0]
-    rng = random.Random(seed)
-    samples = []
-    for i in range(policy["minimumPairs"]):
-        for name in rng.sample(sorted(files), len(files)):
-            order = rng.sample(["off","historical"], 2)
+    repetitions = policy["minimumPairs"]
+    if recheck:
+        samples = load(path)["samples"]
+    else:
+        samples = []
+        for i, name, order in schedule(files, repetitions, seed):
             pair = {}
             for arm in order:
                 start = time.monotonic()
@@ -85,14 +97,17 @@ def run(root):
                                             synth=arm == "historical")
                 pair[arm] = dict(result, seconds=time.monotonic()-start)
             samples.append(dict(file=name, pair=i, order=order, runs=pair))
-    deltas, firings = summarize(samples, files, policy["minimumPairs"], allowed)
+    deltas, firings = summarize(samples, files, repetitions, allowed, seed)
     require(compiler == digest(BASELINE) and files == inputs(root, manifest), "changed workload")
     report = dict(scope="historical AArch64 replay only", seed=seed, pin=PIN, binary=compiler,
                   inventory=digest(OUT/"inventory.json"), manifest=manifest,
                   flags=target.ll_flags + ["-verify-machineinstrs"],
                   enabled=measure.synth_flags(target), selection=profile["baseline"],
                   samples=samples, deltas=deltas, firings=dict(firings))
-    path.write_bytes(canonical(report))
+    if recheck:
+        require(path.read_bytes() == canonical(report), "changed MiBench report")
+    else:
+        path.write_bytes(canonical(report))
     print(len(samples), "pairs,", sum(firings.values()), "guard passes per repetition")
     for role in ("discovery","validation","heldout"):
         rows = [v for k,v in deltas.items() if k.startswith(role+"/")]
@@ -103,4 +118,6 @@ def run(root):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("root", type=Path)
-    run(parser.parse_args().root.resolve())
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    run(args.root.resolve(), args.check)
