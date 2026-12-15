@@ -207,6 +207,37 @@ class Vectors(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"index domain"):
                     lower([V4,raw,8],expr,expr)
 
+    def test_damaged_scalarization(self):
+        from unittest.mock import patch
+        from girs import vector
+        original = vector.Lanes._of
+        def damaged(lanes, expr):
+            result = original(lanes,expr)
+            if expr != root:
+                return result
+            if expr[0] == "G_VECREDUCE_ADD":
+                return (result[0][2],)
+            if expr[0] == "const":
+                return (("const",8,0),)
+            return result[::-1]
+        with patch.object(vector.Lanes,"_of",damaged):
+            for root in (X, ("const",8,1), ("G_SUB",V4,X,Y),
+                         ("G_SELECT",V4,("var",2),X,Y), ("G_VECREDUCE_ADD",8,X)):
+                with self.subTest(root=root), self.assertRaisesRegex(ValueError,"lane expansion"):
+                    lower([V4,V4,1],root,root)
+
+    def test_damaged_inputs(self):
+        from unittest.mock import patch
+        from girs import vector
+        original = vector.Lanes.__init__
+        def damaged(lanes, widths):
+            original(lanes,widths)
+            getattr(lanes,field).reverse()
+        with patch.object(vector.Lanes,"__init__",damaged):
+            for field in ("var_lanes","origin","svw"):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError,"lane bindings"):
+                    lower([V2,ops.vec(2,16)],X,X)
+
     def test_damaged_extract(self):
         from unittest.mock import patch
         from girs import vector

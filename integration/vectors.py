@@ -18,6 +18,17 @@ INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 
 
 class Lanes(vector.Lanes):
+    def __init__(self, widths):
+        super().__init__(widths)
+        groups, origins, bits = [], [], []
+        for i, t in enumerate(widths):
+            n = ops.lanes(t)
+            groups.append(tuple(range(len(bits),len(bits)+max(1,n))))
+            origins.extend((i,j if n else None) for j in range(max(1,n)))
+            bits.extend([ops.elem(t)] * max(1,n))
+        require((self.var_lanes,self.origin,self.svw) == (groups,origins,bits),
+                "unexpected lane bindings")
+
     def _of(self, expr):
         result = super()._of(expr)
         name, _, attr = expr[0].partition(":")
@@ -61,6 +72,23 @@ class Lanes(vector.Lanes):
             require(result == expected, "unexpected little-endian regroup")
             return result
         if expr[0] not in ELEMENT:
+            if name == "var":
+                expected = tuple(("var",i) for i in self.var_lanes[expr[1]])
+            elif name == "const":
+                expected = (expr,)
+            elif name in REDUCTIONS:
+                acc, *rest = self.of(expr[2])
+                op = "G_" + name.removeprefix("G_VECREDUCE_")
+                for lane in rest:
+                    acc = (op,expr[1],acc,lane)
+                expected = (acc,)
+            else:
+                require(name in SCALAR, "unexpected lane operator")
+                groups = [self.of(arg) for arg in expr[2:]]
+                expected = tuple((name,ops.elem(expr[1]),
+                                  *(g[i] if len(g) > 1 else g[0] for g in groups))
+                                 for i in range(max(1,ops.lanes(expr[1]))))
+            require(result == expected, "unexpected lane expansion")
             return result
         # Check the consumer expansion before dropping any unreachable
         # fallback. The matching bounds are proved in VectorIndex.lean.
@@ -188,7 +216,7 @@ def feedback(widths, source, target, witness, saved=None, *, defined=None):
     """Project a checked scalar witness back to one value and fact set per register."""
     dag, origins = lower(widths, source, target, defined=defined)
     require(len(witness) == len(origins), "vector witness arity")
-    lanes = vector.Lanes(widths)
+    lanes = Lanes(widths)
     for group in lanes.var_lanes:
         require(all(witness[k][1:] == witness[group[0]][1:] for k in group),
                 "inconsistent register masks")
