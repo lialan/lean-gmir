@@ -9,8 +9,9 @@ ln -s "$(command -v python3)" "$tmp/bin/python3"
 tools="$tmp/bin:$(lean --print-prefix)/bin:/usr/bin:/bin"
 git clone -q --local --no-hardlinks . "$tmp/src"
 cd "$tmp/src"
+revision=$(git rev-parse HEAD)
 env -i HOME="$tmp/home" PATH="$tools" LEAN_NUM_THREADS=2 \
-  strace -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
+  strace --seccomp-bpf -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
   -e inject=connect:error=ENETUNREACH -o "$tmp/trace" bash -eu <<'RUN'
 python3 -S - <<'PY'
 import importlib.util
@@ -31,8 +32,9 @@ rm -rf "$tmp/src" "$tmp/home"
 mkdir "$tmp/clean"
 git clone -q --local --no-hardlinks . "$tmp/replay"
 cd "$tmp/replay"
+git checkout -q --detach "$revision"
 env -i HOME="$tmp/clean" PATH="$tools" LEAN_NUM_THREADS=2 \
-  strace -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
+  strace --seccomp-bpf -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
   -e inject=connect:error=ENETUNREACH -o "$tmp/replay.trace" bash -eu <<'RUN'
 rm -r examples
 lake build
