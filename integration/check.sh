@@ -17,6 +17,7 @@ PY
 lake build
 lake env lean tests/TrustProbe.lean
 bash integration/reflection.sh
+lake env lean integration/Context.lean
 lake env lean integration/VectorIndex.lean
 lake env lean integration/Intrinsic.lean
 for suite in setup oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do

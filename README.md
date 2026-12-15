@@ -264,6 +264,16 @@ statements are reconstructed in fresh Lean processes by
 decoder, translation from the consumer and the correspondence with LLVM
 remain part of the trust or review boundary.
 
+[Context.lean](integration/Context.lean) proves substitution for every
+pure scalar expression in the decoder. Under a valid rule's guard and
+sound input facts, the proof binds all outputs by index and width in
+one environment on each side. Repeated reads share the same binding.
+Other reads use a common frame. The new environment discards analysis
+facts, so another rewrite must establish its guard afresh. The result
+does not cover per-use choices or establish that a compiler edit
+preserved the frame. Run `lake env lean integration/Context.lean` after
+building to check the proof and its axiom report.
+
 Run `bash integration/reflection.sh` to compare search, LRAT replay
 and a direct kernel proof of the same one-bit identity. Both
 `bv_decide?` and `bv_check` introduce an extra native axiom on
@@ -819,7 +829,7 @@ with the current registry and candidate proofs only. This accounts for
 74 registry matches and 269 reconstructed maps, leaving 1,976 unproved
 and 47 unsupported. The optional commands below
 reconstruct scalar proofs independently of file availability. The observed
-counts are 74 registry matches, 1,948 reconstructed maps, 297 unproved and
+counts are 74 registry matches, 1,952 reconstructed maps, 293 unproved and
 47 unsupported. The archive has no deployment authority.
 
 ```sh
