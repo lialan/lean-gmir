@@ -70,19 +70,33 @@ def capture(tag, src, passes, prefix=None, binary=LLC, *, check=False):
 
 
 def joint(before, after, fn):
-    expected = list(before[fn])
+    mask = "%3, %2" if fn == "commuted" else "%2, %3"
+    prefix = ["bb.0:", "liveins: $vgpr0, $vgpr1", "%0:_(i32) = COPY $vgpr0",
+              "%1:_(i32) = COPY $vgpr1", "%2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)",
+              "%3:_(i64) = G_CONSTANT i64 15", "%4:_(i64) = G_AND " + mask]
+
+    def observers(replacement):
+        first, second = ("%4", replacement) if fn != "swapped_users" else (replacement, "%4")
+        return [f"%6:_(i32), %7:_(i32) = G_UNMERGE_VALUES {first}(i64)",
+                f"%8:_(i32), %9:_(i32) = G_UNMERGE_VALUES {second}(i64)",
+                *[f"$vgpr{i} = COPY %{6+i}(i32)" for i in range(4)],
+                "SI_RETURN implicit $vgpr0, implicit $vgpr1, implicit $vgpr2, implicit $vgpr3"]
+
     old = "%5:_(i64) = " + ("nsw " if fn == "flag" else "") + "G_SUB %2, %4"
-    require(expected.count(old) == 1 and "%3:_(i64) = G_CONSTANT i64 15" in expected
-            and sum(s.startswith("bb.") for s in expected) == 1
-            and sum("G_UNMERGE_VALUES" in s for s in expected) == 2
-            and sum("%5" in s for s in expected) == 2, fn + " pre-state")
-    require(expected[4:7] == ["%2:_(i64) = G_MERGE_VALUES %0(i32), %1(i32)",
-            "%3:_(i64) = G_CONSTANT i64 15", "%4:_(i64) = G_AND " +
-            ("%3, %2" if fn == "commuted" else "%2, %3")], fn + " inputs")
-    require(len(expected) == 15 and expected[7] == old, fn + " extra observer")
-    expected[expected.index(old)] = "%10:_(i64) = G_XOR %2, %4"
-    expected = [s.replace("G_UNMERGE_VALUES %5(", "G_UNMERGE_VALUES %10(") for s in expected]
-    require(expected == after[fn], fn + " operand, frame or outside use")
+    require(before[fn] == prefix + [old] + observers("%5"), fn + " pre-state or observers")
+    require(after[fn] == prefix + ["%10:_(i64) = G_XOR %2, %4"] + observers("%10"),
+            fn + " operand, frame or outside use")
+
+
+def carry_returns(original, result):
+    inputs = ["bb.0:", "liveins: $vgpr0, $vgpr1", "%a:_(s32) = COPY $vgpr0", "%b:_(s32) = COPY $vgpr1"]
+    ret = "SI_RETURN implicit $vgpr0, implicit $vgpr1"
+    require(original == [*inputs, "%s:_(s32) = G_ADD %a, %b",
+            "%c:_(s1) = G_ICMP intpred(ult), %s(s32), %a", "%z:_(s32) = G_ZEXT %c(s1)",
+            "$vgpr0 = COPY %s(s32)", "$vgpr1 = COPY %z(s32)", ret], "wrong carry source")
+    require(result == [*inputs, "%5:_(s32), %6:_(s1) = G_UADDO %a, %b",
+            "%7:_(s32) = G_ZEXT %6(s1)", "$vgpr0 = COPY %5(s32)",
+            "$vgpr1 = COPY %7(s32)", ret], "lost sum or carry")
 
 
 def shifted_xor(src, result, w, reverse, original=False, shared=False):
@@ -198,13 +212,9 @@ def pilot(check=False):
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
     original = run("uaddo-pre", source, "none")["add_cmp_both"]
     u = run("uaddo", source, "gisel-egraph-combiner,machineverifier", "CHECK")["add_cmp_both"]
-    require(original[4:-1] == ["%s:_(s32) = G_ADD %a, %b",
-            "%c:_(s1) = G_ICMP intpred(ult), %s(s32), %a", "%z:_(s32) = G_ZEXT %c(s1)",
-            "$vgpr0 = COPY %s(s32)", "$vgpr1 = COPY %z(s32)"], "wrong carry source")
-    expected = [*original[:4], "%5:_(s32), %6:_(s1) = G_UADDO %a, %b",
-                "%7:_(s32) = G_ZEXT %6(s1)", "$vgpr0 = COPY %5(s32)",
-                "$vgpr1 = COPY %7(s32)", original[-1]]
-    require(u == expected, "lost sum or carry")
+    carry_returns(original, u)
+    for old, new in [("COPY %7", "COPY %5"), ("G_ZEXT", "G_SEXT"), ("COPY %5", "COPY %7")]:
+        rejected(carry_returns, original, [s.replace(old, new) for s in u])
     if "MUTANT_DIR" in os.environ:
         for tag in ("plan_op", "plan_output", "wrong_binding", "wrong_commute"):
             binary = Path(os.environ["MUTANT_DIR"]) / tag / "llc"

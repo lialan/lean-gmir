@@ -151,3 +151,19 @@ class Pilot(unittest.TestCase):
                     dict(joint,instrs=[m,dict(s,args=[{"in":0},{"node":0,"res":False}])])):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check_joint(bad,"and_sub")
+
+    def test_joint_returns(self):
+        from applications import CASES, joint
+        text = (CASES/"joint.before.mir").read_text()
+        for fn in ("commuted", "flag", "swapped_users"):
+            body = text.split(f"name: {fn}\n")[1].split("body: |")[1].split("...")[0]
+            src = [s.strip() for s in body.splitlines() if s.strip()]
+            dst = [s.replace("%5:_(i64)", "%10:_(i64)").replace("nsw ", "")
+                   .replace("G_SUB", "G_XOR").replace("%5(i64)", "%10(i64)") for s in src]
+            joint({fn:src}, {fn:dst}, fn)
+            # A defect in both captures must not establish the required frame.
+            for old, new in [("COPY %7", "COPY %6"), ("implicit $vgpr3", "implicit $vgpr2"),
+                             ("COPY $vgpr1", "COPY $vgpr0"), ("VALUES %4(", "VALUES %2(")]:
+                with self.subTest(fn=fn, old=old), self.assertRaises(ValueError):
+                    joint({fn:[s.replace(old,new) for s in src]},
+                          {fn:[s.replace(old,new) for s in dst]}, fn)

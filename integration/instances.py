@@ -142,7 +142,7 @@ def check_instances(check=False):
             row, = [r for r in rows if r["fn"] == fn]
             check_joint(row, fn)
             record(fn, tag, "amdgpu11.00", proofs[JOINT_ID,64,"joint"], row,
-                   ["andSubNSW"] if fn == "flag" else [])
+                   ["GMIR.Pilot.jointReturns"])
         if source == JOINT:
             neg, = [r for r in rows if r["fn"] == "and_sub_not_noundef"]
             rejected(check_joint, neg, "and_sub")
@@ -152,7 +152,7 @@ def check_instances(check=False):
     rejected(check_frame, pre.replace("tracksRegLiveness: true", "tracksRegLiveness: false"),
              "xor_8_fwd", "amdgcn")
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
-    record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, [])
+    record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, ["GMIR.Pilot.carryReturns"])
     require(check_build(certs) == build, "pilot changed during capture")
     require(digest(PILOT_PROOF) == proof_hash, "changed instance theorem")
     data = canonical(dict(scope="pilot-only", build=build, instances=records, proof=proof_hash))

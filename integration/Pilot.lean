@@ -98,9 +98,67 @@ theorem narrow (a : Value 32) (b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.to
         rfl
     exact ⟨extend _ both.1, extend _ both.2⟩
 
+/-- Two G_UNMERGE_VALUES feed the four return registers in order. -/
+def halves (x : Value 64) : Value 32 × Value 32 :=
+  (extractBits 0 x, extractBits 32 x)
+
+def returns (swap : Bool) (p : Value 64 × Value 64) :=
+  if swap then (halves p.2, halves p.1) else (halves p.1, halves p.2)
+
+theorem splitRefines {x y : Value 64} (h : Refines x y) :
+    PairRefines (halves x) (halves y) := by
+  cases x <;> cases y <;> simp_all [Refines, PairRefines, halves, extractBits]
+
+/-- The original users may be reversed. The replacement must preserve
+    that order, including both halves of the retained mask. -/
+theorem jointReturns (x : BitVec 64) (nsw commuted swap : Bool) :
+    let a := Value.val x
+    let m := if commuted then band (.val 15) a else band a (.val 15)
+    let src := returns swap (m, if nsw then subNSW a m else sub a m)
+    let dst := returns swap (m, bxor a m)
+    PairRefines src.1 dst.1 ∧ PairRefines src.2 dst.2 := by
+  have eq : band (.val x) (.val 15) = band (.val 15) (.val x) := by
+    simp [band, strict, BitVec.and_comm]
+  have h := andSubNSW x
+  simp only [eq] at h ⊢
+  have step : Refines
+      (if nsw then subNSW (.val x) (band (.val 15) (.val x))
+       else sub (.val x) (band (.val 15) (.val x)))
+      (bxor (.val x) (band (.val 15) (.val x))) := by
+    cases nsw
+    · exact (andSub x).2
+    · exact h.2
+  simp only [ite_self]
+  cases swap
+  · exact ⟨splitRefines h.1, splitRefines step⟩
+  · exact ⟨splitRefines step, splitRefines h.1⟩
+
+theorem wrongRegisters :
+    let s := returns false (jointSource (.val 17))
+    let t := returns true (jointTarget (.val 17))
+    ¬ (PairRefines s.1 t.1 ∧ PairRefines s.2 t.2) := by
+  simp [returns, halves, extractBits, jointSource, jointTarget, band, sub, bxor,
+    strict, PairRefines, Refines]
+
+/-- Both UADDO results are observed, with the carry zero extended to s32. -/
+theorem carryReturns (a b : Value 32) :
+    let s := add a b
+    let c := compareVal .ult s a
+    let t := uaddo a b
+    PairRefines (s, (resizeVal false c : Value 32)) (t.1, resizeVal false t.2) := by
+  suffices h : PairRefines (add a b, compareVal .ult (add a b) a) (uaddo a b) by
+    refine ⟨h.1, ?_⟩
+    have carry := h.2
+    generalize compareVal .ult (add a b) a = x, (uaddo a b).2 = y at carry ⊢
+    cases x <;> cases y <;> simp_all [Refines, resizeVal]
+  cases a <;> cases b
+  · exact sumAndCarry _ _
+  all_goals exact ⟨trivial, trivial⟩
+
 open Lean in
 run_cmd do
-  for name in [``fillKnown, ``xorUses, ``incompatibleReads, ``wide, ``shared, ``narrow] do
+  for name in [``fillKnown, ``xorUses, ``incompatibleReads, ``wide, ``shared, ``narrow,
+      ``jointReturns, ``wrongRegisters, ``carryReturns] do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax} in {name}"
