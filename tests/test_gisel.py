@@ -1,0 +1,80 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/"integration"))
+import gisel
+
+
+BODY = """---
+name: f
+legalized: false
+regBankSelected: false
+selected: false
+failedISel: false
+body: |
+  bb.1:
+    liveins: $w0
+    %0:_(i32) = COPY $w0
+    %2:_(i32) = G_CONSTANT i32 0
+    %1:_(i32) = G_ADD %0, %2
+    $w0 = COPY %1(i32)
+    RET_ReallyLR implicit $w0
+...
+"""
+
+
+class Review(unittest.TestCase):
+    def test_run(self):
+        line, = gisel.runs("; RUN: llc -global-isel=0 %s\n; RUN: llc < %s -global-isel \\\n"
+                           "; RUN: -mtriple amdgcn -stop-after=legalizer -o - | FileCheck %s")
+        args = gisel.options(line)
+        self.assertEqual(args, ["-global-isel", "-mtriple=amdgcn"])
+        self.assertEqual(gisel.cuts(args, ""), ["legalizer", "amdgpu-reg-bank-select"])
+        for value in ["-load=plugin", "@args", "$(touch file)", "-o path", "-global-isel=0"]:
+            with self.assertRaises(ValueError):
+                gisel.options("llc -global-isel %s " + value)
+
+    def test_stage(self):
+        self.assertTrue(gisel.functions(BODY, "legalizer")["f"])
+        for field in ["failedISel", "selected", "regBankSelected", "legalized"]:
+            bad = BODY.replace(field + ": false", field + ": true")
+            self.assertIsNone(gisel.functions(bad, "legalizer")["f"])
+        self.assertIsNone(gisel.functions(BODY, "reg-bank-select")["f"])
+
+    def test_pr(self):
+        pr = dict(head=dict(sha="a"*40), base=dict(sha="b"*40), changed_files=2)
+        path = "llvm/test/CodeGen/AArch64/f.ll"
+        files = [dict(filename=path,status="added"), dict(filename="other.ll",status="removed")]
+        with patch.object(gisel, "github", side_effect=[pr, files, pr, b"test"]) as api:
+            self.assertEqual(list(gisel.inputs(["42"], {})), [(path,b"test")])
+            self.assertIn("?ref="+"a"*40, api.call_args.args[0])
+
+    def test_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            test = d/"input.ll"
+            test.write_text("; RUN: llc -global-isel %s\n")
+            base, head = d/"base", d/"head"
+            for path, text in [(base, BODY), (head, BODY.replace("%0","%42"))]:
+                path.write_text("#!/bin/sh\ncat <<'END'\n" + text + "END\n")
+                path.chmod(0o755)
+
+            def run(dest):
+                output = subprocess.check_output(
+                    [gisel.BIN, "review", test, "--base-llc", base, "--head-llc", head,
+                     "--output", d/dest], text=True)
+                return json.loads(output)["counts"]
+
+            self.assertEqual(run("result"), {"PROVED": 1, "NO_COMPARABLE_GMIR": 1})
+            report = json.loads((d/"result/report.json").read_text())
+            fn = report["runs"][0]["functions"]["f"]
+            for direction in ("forward", "reverse"):
+                self.assertEqual(fn[direction]["replay"], "ACCEPTED")
+            head.write_text("#!/bin/sh\nexit 1\n")
+            self.assertEqual(run("failure"), {"COMPILATION_FAILURE": 2})

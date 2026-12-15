@@ -1,0 +1,277 @@
+"""Compare GlobalISel snapshots from two explicitly supplied llc builds."""
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+from urllib.parse import quote
+
+from mir import REGISTER, TYPE, Unsupported
+from worker import BIN, require
+
+# Parse lit data, never execute a RUN string. In particular no plugins, response
+# files, arbitrary pass pipelines, redirections or output paths from a PR.
+OPTIONS = set("""
+global-isel global-isel-abort mtriple mcpu mattr target-abi O0 O1 O2 O3
+verify-machineinstrs denormal-fp-math denormal-fp-math-f32 frame-pointer
+enable-cse-in-ir-translator enable-machine-outliner enable-misched
+amdgpu-enable-delay-alu amdgpu-codegenprepare-idiv-expansion
+amdgpu-bypass-slow-div amdgpu-codegenprepare-disable-idiv-expansion
+amdgpu-codegenprepare-disable-fdiv-expansion amdgpu-enable-vopd
+amdgpu-global-isel-new-legality amdgpu-enable-lower-module-lds
+amdgpu-codegenprepare-mul24 amdgpu-load-store-vectorizer
+amdgpu-lower-module-lds-strategy disable-promote-alloca-to-vector
+disable-promote-alloca-to-lds aarch64-neon-syntax aarch64-enable-gisel-sve
+aarch64-use-featcpa-codegen aarch64-min-jump-table-entries
+aarch64-enable-atomic-cfg-tidy aarch64-enable-sink-fold
+""".split())
+
+
+def github(endpoint, raw=False):
+    args = ["gh", "api", "--hostname", "github.com"]
+    if raw:
+        args.extend(["-H", "Accept: application/vnd.github.raw+json"])
+    data = subprocess.check_output([*args, "repos/llvm/llvm-project/" + endpoint], timeout=60)
+    return data if raw else json.loads(data)
+
+
+def inputs(sources, report):
+    if len(sources) == 1 and re.fullmatch("[1-9][0-9]*", sources[0]):
+        endpoint = "pulls/" + sources[0]
+        pr = github(endpoint)
+        head, base = pr["head"]["sha"], pr["base"]["sha"]
+        require(all(re.fullmatch("[a-f0-9]{40}", s) for s in (head, base)), "invalid SHA")
+        report.update(pr=int(sources[0]), head=head, base=base)
+        files = []
+        for page in range(1, 1 + (pr["changed_files"] + 99)//100):
+            files.extend(github(f"{endpoint}/files?per_page=100&page={page}"))
+        again = github(endpoint)
+        require(len(files) == pr["changed_files"] and head == again["head"]["sha"]
+                and base == again["base"]["sha"], "incomplete or changing PR file list")
+        for item in files:
+            name = item["filename"]
+            if (item["status"] != "removed" and name.startswith("llvm/test/CodeGen/")
+                    and name.endswith(".ll")):
+                yield name, github(f"contents/{quote(name)}?ref={head}", raw=True)
+    else:
+        for name in sources:
+            require(name.endswith(".ll"), "expected PR number or .ll tests")
+            yield name, Path(name).read_bytes()
+
+
+def runs(text):
+    commands = "\n".join(re.findall(r"^[ \t]*;[ \t]*RUN:[ \t]*(.*)", text, re.M))
+    for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
+        if re.search(r"(?<!\S)--?global-isel(?:=(?:true|1))?(?=\s|$)", line):
+            yield line.strip()
+
+
+def options(line):
+    tokens = shlex.split(line.split("|", 1)[0].replace("<", " < "))
+    require(tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
+    out = []
+    it = iter(tokens[1:])
+    for arg in it:
+        if arg in ("<", "%s"):
+            continue
+        if arg == "-o":
+            require(next(it, None) in ("-", "/dev/null"), "unsupported output")
+            continue
+        match = re.fullmatch(r"--?([\w.-]+)(?:=([\w.,+*-]+))?", arg)
+        require(match, "unsupported RUN argument " + arg)
+        key, value = match.groups()
+        if key in ("stop-before", "stop-after", "simplify-mir"):
+            continue
+        require(key in OPTIONS, "unsupported option " + key)
+        if value is None and key in ("mtriple", "mcpu", "mattr", "target-abi"):
+            value = next(it, "")
+            require(re.fullmatch(r"[\w.,+-]+", value), "invalid " + key)
+        if key == "global-isel":
+            require(value in (None, "true", "1"), "disabled GlobalISel")
+        out.append("-" + key + ("=" + value if value else ""))
+    require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
+    return out
+
+
+def cuts(args, text):
+    match = re.search(r'^target triple = "([^"]+)"', text, re.M)
+    triple = next((a.split("=")[1] for a in reversed(args) if a.startswith("-mtriple=")),
+                  match[1] if match else "")
+    bank = "amdgpu-reg-bank-select" if triple.startswith(("amdgcn", "amdgpu")) else "reg-bank-select"
+    return ["legalizer", bank]
+
+
+def functions(text, cut):
+    result = {}
+    for doc in re.split(r"^--- *\n", text, flags=re.M)[1:]:
+        name = re.search(r"^name: +(.+?) *$", doc, re.M)
+        if not name:
+            continue
+        require(name[1] not in result, "duplicate MachineFunction")
+        flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
+        expected = dict(failedISel="false", selected="false", regBankSelected="false",
+                        legalized="false" if cut == "legalizer" else "true")
+        body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
+        lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
+        valid = all(flags.get(k) == v for k, v in expected.items())
+        result[name[1]] = lines if valid and lines else None
+    return result
+
+
+def sha(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def compile_side(binary, args, path, cut, dest):
+    argv = [str(binary), *args, "-stop-before=" + cut, "-o", "-", str(path)]
+    info = dict(argv=argv, dump=dest.name)
+    try:
+        proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
+    except subprocess.TimeoutExpired:
+        return dict(info, error="timeout"), {}
+    dest.write_bytes(proc.stdout)
+    info.update(sha256=sha(dest), exit=proc.returncode)
+    if proc.returncode or b"not a recognized" in proc.stderr:
+        return dict(info, error=proc.stderr[:1024].decode(errors="replace") or "llc failed"), {}
+    text = proc.stdout.decode()
+    info["littleEndian"] = bool(re.search('^ +target datalayout = "e', text, re.M))
+    return info, functions(text, cut)
+
+
+def computation(lines):
+    if not lines or not re.fullmatch(r"bb\.[^:]+:", lines[0]):
+        raise Unsupported("expected a single basic block")
+    live, code, outputs = {}, [], {}
+    for line in lines[1:-1]:
+        if line.startswith("liveins:") and not code:
+            continue
+        src = re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", line)
+        dst = re.fullmatch(rf"(\$\w+) = COPY ({REGISTER})\({TYPE}\)", line)
+        if src and not code and src[3] not in live:
+            live[src[3]] = (src[1], src[2])
+        elif dst and dst[1] not in outputs:
+            outputs[dst[1]] = (dst[2], dst[3])
+        elif (not outputs and re.fullmatch(r"%.* = (?:[a-z]+ )*G_\w+ .*", line)
+              and not re.search(r"::|\$|\b(?:implicit|undef)\b", line)):
+            code.append(line.replace("i1 true", "i1 1").replace("i1 false", "i1 0"))
+        else:
+            raise Unsupported("unmodeled instruction " + line)
+    ret = lines[-1]
+    if (not outputs or not re.fullmatch(r"(RET_ReallyLR|PseudoRET|RetRA|SI_RETURN)( implicit \$\w+(, implicit \$\w+)*)?", ret)
+            or set(re.findall(r"\$\w+", ret)) not in (set(), set(outputs))):
+        raise Unsupported("unmodeled return boundary")
+    signature = (ret, sorted((p,t) for p,(_,t) in live.items()),
+                 sorted((p,t) for p,(_,t) in outputs.items()))
+    decl = ", ".join(f"%in{i}:_({t})" for i,(_,t) in enumerate(signature[1]))
+    names = {live[p][0]: f"%in{i}" for i,(p,_) in enumerate(signature[1])}
+    if len(names) != len(live):
+        raise Unsupported("duplicate live-in")
+    code.append("ret " + ", ".join(outputs[p][0] for p in sorted(outputs)))
+    body = re.sub(REGISTER, lambda m: names.get(m[0], "%v" + m[0][1:]), "\n".join(code))
+    return signature, ("inputs " + decl + "\n" if decl else ""), body + "\n"
+
+
+def verify(directory, text, cache):
+    key = hashlib.sha256(text.encode()).hexdigest()
+    if key in cache:
+        return cache[key]
+    path, cert = directory/(key+".mir"), directory/(key+".gmir")
+    path.write_text(text)
+    item = dict(rewrite=path.name)
+    proc = subprocess.run([BIN, "prove", path, "--certificate", cert],
+                          capture_output=True, timeout=300)
+    if proc.returncode not in (0, 2, 3):
+        raise RuntimeError(proc.stderr.decode()[:1024])
+    answer = json.loads(proc.stdout)
+    status = answer["status"]
+    item.update(status=status)
+    if status in ("PROVED", "REFUTED"):
+        replay = json.loads(subprocess.check_output(
+            [BIN, "replay", cert, "--rewrite", path], timeout=300))
+        require(replay["replay"] == "ACCEPTED" and replay["status"] == status,
+                "certificate replay failed")
+        item.update(certificate=cert.name, replay="ACCEPTED")
+    elif "reason" in answer:
+        item.update(reason=answer["reason"])
+    cache[key] = item
+    return item
+
+
+def compare(left, right, directory, cache, diff_only, little):
+    if not left or not right:
+        return dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
+    if left == right:
+        return dict(status="NO_GMIR_CHANGE")
+    if diff_only:
+        return dict(status="GMIR_CHANGE")
+    try:
+        a, inputs, src = computation(left)
+        b, _, dst = computation(right)
+        if a != b:
+            raise Unsupported("different physical boundaries")
+        if not little and "G_BITCAST" in src + dst:
+            raise Unsupported("unknown or big-endian bitcast")
+    except Unsupported as exc:
+        return dict(status="UNSUPPORTED", reason=str(exc))
+    forward = verify(directory, inputs + src + "=>\n" + dst, cache)
+    reverse = verify(directory, inputs + dst + "=>\n" + src, cache)
+    states = {forward["status"], reverse["status"]}
+    status = next(x for x in ("REFUTED", "INVALID_INPUT", "UNSUPPORTED", "UNKNOWN", "PROVED")
+                  if x in states)
+    return dict(status=status, forward=forward, reverse=reverse)
+
+
+def review(args):
+    directory = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="gmir-"))
+    if args.output:
+        directory.mkdir(parents=True)
+    builds = dict(base=args.base_llc.resolve(), head=args.head_llc.resolve())
+    report = dict(output=str(directory), compilers={k: dict(path=str(p), sha256=sha(p))
+                  for k,p in builds.items()}, tests=[], runs=[])
+    cache, counts = {}, Counter()
+    for i,(name,data) in enumerate(inputs(args.sources, report)):
+        path = directory/f"test-{i}.ll"
+        path.write_bytes(data)
+        text = data.decode()
+        report["tests"].append(dict(name=name, file=path.name, sha256=sha(path)))
+        commands = list(runs(text))
+        if not commands:
+            counts["NO_COMPARABLE_GMIR"] += 1
+            report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason="no RUN"))
+        for line in commands:
+            try:
+                flags = options(line)
+            except ValueError as exc:
+                counts["UNSUPPORTED"] += 1
+                report["runs"].append(dict(test=i, run=line, status="UNSUPPORTED", reason=str(exc)))
+                continue
+            for cut in cuts(flags, text):
+                index = len(report["runs"])
+                run = dict(test=i, run=line, cut=cut, functions={})
+                report["runs"].append(run)
+                sides = {}
+                for side, binary in builds.items():
+                    run[side], sides[side] = compile_side(
+                        binary, flags, path, cut, directory/f"{index}-{side}.mir")
+                if any("error" in run[k] for k in builds):
+                    run["status"] = "COMPILATION_FAILURE"
+                elif not any(sides.values()):
+                    run["status"] = "NO_COMPARABLE_GMIR"
+                else:
+                    little = all(run[k]["littleEndian"] for k in builds)
+                    for fn in sorted(sides["base"].keys() | sides["head"].keys()):
+                        item = compare(sides["base"].get(fn), sides["head"].get(fn),
+                                       directory, cache, args.diff_only, little)
+                        run["functions"][fn] = item
+                        counts[item["status"]] += 1
+                    continue
+                counts[run["status"]] += 1
+    if not counts:
+        counts["NO_COMPARABLE_GMIR"] += 1
+    report.update(counts=dict(counts))
+    (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return dict(output=str(directory), counts=dict(counts), uniqueDirections=len(cache))

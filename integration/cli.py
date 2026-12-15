@@ -22,7 +22,16 @@ def run():
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
+    p = commands.add_parser("review", help="compare GlobalISel tests with two llc builds")
+    p.add_argument("sources", nargs="+", help="LLVM PR number or local .ll files")
+    p.add_argument("--base-llc", type=Path, required=True)
+    p.add_argument("--head-llc", type=Path, required=True)
+    p.add_argument("--output", type=Path, help="new evidence directory")
+    p.add_argument("--diff-only", action="store_true")
     args = parser.parse_args()
+    if args.command == "review":
+        from gisel import review
+        return review(args)
     data = args.file.read_bytes()
     if args.command == "replay":
         return replay(data, args.rewrite.read_bytes() if args.rewrite else None)
