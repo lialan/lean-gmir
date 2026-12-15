@@ -1,4 +1,5 @@
 """Check the exported and materialized Add3 regions independently, offline."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -19,12 +20,46 @@ REPORT = OUT / "add3.json"
 OPS = ("G_ADD", "G_AND", "G_OR")
 
 
-def body(lines):
+def check_original(row, definitions, output):
+    # The two pinned inputs use named SSA registers allocated in definition order.
+    # MRI counts using instructions, even when both operands read the same register.
+    uses = Counter([output])
+    inputs = {item["reg"]: item["id"] for item in row["inputs"]}
+    ids = {}
+    constants = {int(item["value"], 16): item["id"] for item in row["constants"]}
+    require(len(constants) == len(row["constants"]), "duplicate constant")
+    pending = []
+    for i, (name, definition) in enumerate(definitions.items()):
+        reg = f"%{i}"
+        if definition is None:
+            require(reg in inputs, "missing input register")
+            ids[name] = inputs[reg]
+        elif isinstance(definition, int):
+            require(definition in constants, "missing constant")
+            ids[name] = constants.pop(definition)
+        else:
+            op, left, right = definition
+            uses.update({left, right})
+            require(len(pending) < len(row["original"]), "missing instruction")
+            node = row["original"][len(pending)]
+            require(node["reg"] == reg and type(node["instr"]) is int and node["instr"] == i
+                    and node["op"] == op and node["args"] == [ids[left], ids[right]]
+                    and "flags" not in node, "original instruction")
+            ids[name] = node["id"]
+            pending.append((node, name))
+    require(not constants and len(pending) == len(row["original"]), "extra original nodes")
+    require(row["roots"][0]["reg"] == f"%{list(definitions).index(output)}", "output register")
+    for node, name in pending:
+        require(type(node["uses"]) is int and node["uses"] == uses[name], "original uses")
+
+
+def body(lines, region=None):
     require(lines[0] == "bb.0:" and lines[1].startswith("liveins: ") and
             lines[-1] == "SI_RETURN implicit $vgpr0", "frame")
     inputs = lines[1][9:].split(", ")
     require(len(set(inputs)) == len(inputs) and all(re.fullmatch(r"\$[vs]gpr\d+", x)
             for x in inputs), "live-ins")
+    definitions = {}
     values = {}
     for i, line in enumerate(lines[2:-2]):
         m = re.fullmatch(r"(%\w+):_\(s32\) = (.*)", line)
@@ -32,17 +67,22 @@ def body(lines):
         rhs = m[2]
         if i < len(inputs):
             require(rhs == "COPY " + inputs[i], "input order")
+            definitions[m[1]] = None
             value = ["in", i, 32]
         elif c := re.fullmatch(r"G_CONSTANT i32 (\d+)", rhs):
             require(int(c[1]) < 2**31, "constant range")
+            definitions[m[1]] = int(c[1])
             value = literal(32, int(c[1]))
         else:
             op = re.fullmatch(r"(G_\w+) (%\w+), (%\w+)", rhs)
             require(op and op[1] in OPS and op[2] in values and op[3] in values, "operand")
+            definitions[m[1]] = op.groups()
             value = op[1], 32, [values[op[2]], values[op[3]]]
         values[m[1]] = value
     out = re.fullmatch(r"\$vgpr0 = COPY (%\w+)\(s32\)", lines[-2])
     require(out and out[1] in values, "output")
+    if region is not None:
+        check_original(region, definitions, out[1])
     return inputs, values[out[1]]
 
 
@@ -63,6 +103,7 @@ def exported(row, inputs):
         values = {}
         entries = row[side] if side == "optimized" else row["inputs"] + row["constants"] + row[side]
         for node in entries:
+            require("flags" not in node, "unsupported flags")
             k = node["id"]
             require(type(k) is int and k >= 0 and k not in values, "invalid or duplicate node")
             require(set(node) & {"in","value","op","args"} in ({"in"},{"value"},{"op","args"}),
@@ -118,8 +159,8 @@ def statements(files):
             "unaccounted materialization")
     for region in regions:
         name = region["fn"]
-        (ins, src), (args, dst) = [body([s.strip() for s in d[name].splitlines() if s.strip()])
-                                   for d in captures]
+        ins, src = body([s.strip() for s in before[name].splitlines() if s.strip()], region)
+        args, dst = body([s.strip() for s in after[name].splitlines() if s.strip()])
         original, selected = exported(region, ins)
         require(args == ins and original == src, "wrong original")
         pairs = [(src,selected),(selected,src),(src,dst),(dst,src),(selected,dst),(dst,selected)]

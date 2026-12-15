@@ -305,6 +305,25 @@ class Materialization(unittest.TestCase):
         self.assertEqual(cert["status"], "refuted")
         self.assertEqual(cert["observed"]["outputs"], [["00000010","00000011"]])
 
+    def test_original_bindings(self):
+        from materialize import body
+        lines = ["bb.0:", "liveins: $vgpr0", "%a:_(s32) = COPY $vgpr0",
+                 "%k:_(s32) = G_CONSTANT i32 7", "%t:_(s32) = G_ADD %a, %k",
+                 "%r:_(s32) = G_OR %t, %t", "$vgpr0 = COPY %r(s32)", "SI_RETURN implicit $vgpr0"]
+        first = dict(id=5, reg="%2", instr=2, uses=1, op="G_ADD", args=[8,1])
+        last = dict(id=6, reg="%3", instr=3, uses=1, op="G_OR", args=[5,5])
+        row = dict(inputs=[dict(id=8,reg="%0")], constants=[dict(id=1,value="0x7")],
+                   original=[first,last], roots=[dict(reg="%3")])
+        self.assertEqual(body(lines, row), body(lines))
+        for change in [dict(reg="%3"), dict(instr=1), dict(uses=2), dict(uses=True),
+                       dict(args=[1,8]), dict(op="G_AND"), dict(flags=["nuw"])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                body(lines, dict(row, original=[dict(first, **change),last]))
+        for change in [dict(original=[last]), dict(original=[last,first]),
+                       dict(roots=[dict(reg="%2")]), dict(constants=[dict(id=1,value="0x9")])]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                body(lines, dict(row, **change))
+
     def test_bad_export(self):
         from materialize import exported
         row = dict(version=3,bb=0,stage="pre-legalizer",triple="amdgpu11.00-amd-amdhsa",
