@@ -316,6 +316,36 @@ def snapshot(path):
                       triple=field("triple"), layout=field("datalayout"))
 
 
+def validate_functions(ir, target, bodies, directory, cache):
+    from ir import definitions, reference
+    source = definitions(ir)
+    results = {}
+    for name in sorted(source.keys() | bodies.keys()):
+        if name not in source or not bodies.get(name):
+            results[name] = dict(status="NO_COMPARABLE_GMIR")
+            continue
+        try:
+            signature, inputs, actual = computation(bodies[name])
+            expected = reference(source[name], signature, target)
+        except (Invalid, Unsupported) as exc:
+            results[name] = dict(status="UNSUPPORTED", reason=str(exc))
+            continue
+        results[name] = dict(directions(directory, cache, inputs, expected, actual),
+                             boundary=signature, model="AArch64 integral p0")
+    return results
+
+
+def validate(args):
+    ir, source = snapshot(args.ir)
+    dump, target = snapshot(args.dump)
+    require(all(not source[k] or source[k] == target[k] for k in ("triple", "layout")),
+            "incompatible IR and MIR targets")
+    directory, cache = output_dir(args), {}
+    results = validate_functions(ir, target, functions(dump, "ir-translator"), directory, cache)
+    require(results, "expected LLVM IR definitions or machine functions")
+    return save(directory, dict(source=source, target=target, functions=results), cache)
+
+
 def diff(args):
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
@@ -368,6 +398,13 @@ def review(args):
                 for side, binary in builds.items():
                     run[side], sides[side] = compile_side(
                         binary, flags, path, cut, directory/f"{index}-{side}.mir")
+                if cut == "ir-translator" and sides["head"] and not args.diff_only:
+                    _, target = snapshot(directory/run["head"]["dump"])
+                    _, source = snapshot(path)
+                    if all(not source[k] or source[k] == target[k] for k in ("triple", "layout")):
+                        run["validation"] = validate_functions(text, target, sides["head"], directory, cache)
+                    else:
+                        run["validationError"] = "incompatible IR and MIR targets"
                 if any("error" in run[k] for k in builds):
                     run["status"] = "COMPILATION_FAILURE"
                 elif not any(sides.values()):

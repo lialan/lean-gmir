@@ -1,0 +1,77 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
+import gisel
+import ir
+from mir import read_rewrite
+
+IR = """define <vscale x 2 x ptr> @addresses(<vscale x 2 x ptr> %p) {
+  %d = getelementptr i32, <vscale x 2 x ptr> %p, i64 3
+  ret <vscale x 2 x ptr> %d
+}
+"""
+DUMP = """--- |
+  target triple = "aarch64"
+  target datalayout = "e-i64:64"
+...
+---
+name: addresses
+legalized: false
+regBankSelected: false
+selected: false
+failedISel: false
+body: |
+  bb.0:
+    %0:_(<vscale x 2 x p0>) = COPY $z0
+    %1:_(i64) = G_CONSTANT i64 12
+    %2:_(<vscale x 2 x i64>) = G_SPLAT_VECTOR %1(i64)
+    %3:_(<vscale x 2 x p0>) = G_PTR_ADD %0, %2
+    $z0 = COPY %3(<vscale x 2 x p0>)
+    RET_ReallyLR implicit $z0
+...
+"""
+
+
+class Translation(unittest.TestCase):
+    def test_stride(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            source, dump = d/"test.ll", d/"test.mir"
+            source.write_text(IR)
+            for offset, expected in [(12, "PROVED"), (16, "REFUTED")]:
+                dump.write_text(DUMP.replace("i64 12", f"i64 {offset}"))
+                result = subprocess.check_output([gisel.BIN, "validate", source, dump,
+                                                  "--output", d/expected])
+                self.assertEqual(json.loads(result)["counts"], {expected: 1})
+                item = json.loads((d/expected/"report.json").read_text())["functions"]["addresses"]
+                for key in ("forward", "reverse"):
+                    self.assertEqual(item[key]["replay"], "ACCEPTED")
+
+    def test_aggregate(self):
+        signature, _, _ = gisel.computation(gisel.functions(DUMP, "ir-translator")["addresses"])
+        target = dict(triple="aarch64", layout="e-i64:64")
+        source = IR.replace("i32,", "{i8, [3 x i64]},").replace("i64 3", "i64 1, i32 1, i64 -1")
+        definition = ir.definitions(source)["addresses"]
+        self.assertIn("i64 32", ir.reference(definition, signature, target))
+        for mutation in [source.replace("i32 1", "i32 2"), source.replace("i64 -1", "i64 %oops"),
+                         source.replace("i64 1", "i64 undef"), source.replace("ptr> %p)", "ptr> %p, i32 %x)")]:
+            with self.assertRaises(gisel.Unsupported):
+                ir.reference(ir.definitions(mutation)["addresses"], signature, target)
+        with self.assertRaises(gisel.Unsupported):
+            ir.reference(definition, signature, dict(target, layout="e-p:32:32"))
+
+    def test_integer(self):
+        source = """define i32 @example(i32 %x) {
+          %a = add nsw i32 %x, 4
+          ret i32 %a
+        }"""
+        signature = ("RET_ReallyLR implicit $w0", [("$w0","i32")], [("$w0","i32")])
+        ref = ir.reference(ir.definitions(source)["example"], signature,
+                           dict(triple="aarch64", layout="e-i64:64"))
+        self.assertIn("nsw G_ADD", ref)
+        read_rewrite("inputs %in0:_(i32)\n"+ref+"=>\n"+ref)

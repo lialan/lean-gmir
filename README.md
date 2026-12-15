@@ -389,8 +389,24 @@ llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
   -aarch64-enable-gisel-sve -stop-after=ir-translator \
   "$testdir/irtranslator-scalable-vector-gep.ll" -o "$work/gep.mir"
 sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
+gmir validate "$testdir/irtranslator-scalable-vector-gep.ll" "$work/gep.mir" \
+  --output "$work/translation"
 python3 -S examples/check-scalable-gep.py "$work/gep.mir" "$work/proofs"
 ```
+
+`gmir validate` derives an independent reference from the supplied IR,
+without using function-specific templates. It accepts straight-line integer
+binary operations and GEPs on integral p0, using little-endian AArch64
+register arguments and results. The supported GEP subset includes scalar,
+fixed and scalable indices, integer elements, arrays, unpacked literal
+structs and at most one variable index. Flagged GEPs require a single
+variable i64 index. The frontend uses the dump's DataLayout for field
+padding, allocation stride and pointer width. It reports unsupported
+signatures, types and instructions per function. For IRTranslator cuts,
+`review` also stores the head translation check under each run's
+`validation`, even if the base compiler fails. The comparison counts
+still describe the two builds. The IR parser, layout and ABI mapping
+are trusted. The proofs cover the generated register and address model.
 
 Run the [example checker](examples/check-scalable-gep.py) from this
 repository after `lake build`. It matches the six test functions and

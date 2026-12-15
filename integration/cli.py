@@ -22,6 +22,10 @@ def run():
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
+    p = commands.add_parser("validate", help="check LLVM IR against an IRTranslator dump")
+    p.add_argument("ir", type=Path)
+    p.add_argument("dump", type=Path)
+    p.add_argument("--output", type=Path, help="new evidence directory")
     p = commands.add_parser("diff", help="compare two LLVM YAML MIR dumps")
     p.add_argument("before", type=Path)
     p.add_argument("after", type=Path)
@@ -34,6 +38,9 @@ def run():
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
     args = parser.parse_args()
+    if args.command == "validate":
+        from gisel import validate
+        return validate(args)
     if args.command == "diff":
         from gisel import diff
         return diff(args)
