@@ -84,7 +84,46 @@ def expand_side(statements, inputs, returns):
             result = select(j, v[j], result)
         return [[result]]
 
+    def flagged(op, flags, w, iw, args):
+        unary = op in ("G_TRUNC", "G_ZEXT", "G_UITOFP")
+        expect(len(args) == (1 if unary else 2), "flagged operand count")
+        a, b = args[0], args[-1]
+        zero = ["lit", iw, "0" * ((iw+3)//4)]
+
+        def scalar(name, bits, *xs):
+            return emit(name, [bits], list(xs))[0]
+
+        value = scalar(op, w, *args)
+        result = value
+        for flag in flags:
+            if op in ("G_ADD", "G_SUB", "G_MUL"):
+                kind = "U" if flag == "nuw" else "S"
+                _, overflow = emit("G_"+kind+op[2:]+"O", [w,1], args)
+                ok = scalar("G_ICMP:eq", 1, overflow, ["lit",1,"0"])
+            elif op in ("G_TRUNC", "G_ASHR", "G_LSHR", "G_SHL"):
+                if op == "G_TRUNC":
+                    back = scalar("G_SEXT" if flag == "nsw" else "G_ZEXT", iw, value)
+                else:
+                    inverse = "G_SHL" if flag == "exact" else (
+                        "G_ASHR" if flag == "nsw" else "G_LSHR")
+                    back = scalar(inverse, iw, value, b)
+                ok = scalar("G_ICMP:eq", 1, a, back)
+            elif op in ("G_SDIV", "G_UDIV"):
+                rem = scalar(op[:3]+"REM", iw, a, b)
+                ok = scalar("G_ICMP:eq", 1, rem, zero)
+            elif flag == "nneg":
+                ok = scalar("G_ICMP:sge", 1, a, zero)
+            elif flag == "samesign":
+                ok = scalar("G_ICMP:sge", 1, scalar("G_XOR", iw, a, b), zero)
+            elif flag == "disjoint":
+                ok = scalar("G_ICMP:eq", 1, scalar("G_AND", iw, a, b), zero)
+            else:
+                raise Unsupported(flag + " " + op)
+            result = scalar("require", w, ok, result)
+        return result
+
     def instruction(op, results, args):
+        *flags, op = op.split()
         types, groups = zip(*(read(a) for a in args), strict=True)
         n,w = results[0]
         if op in ("G_BUILD_VECTOR","G_BUILD_VECTOR_TRUNC"):
@@ -142,6 +181,10 @@ def expand_side(statements, inputs, returns):
         expect(all(m == n for m,_ in results), "result lane mismatch")
         for i,(m,_) in enumerate(types):
             expect(m == n or (op == "G_SELECT" and i == 0 and m == 1), "operand lane mismatch")
+        if flags:
+            expect(len(results) == 1, "flagged result count")
+            return [[flagged(op, flags, w, types[0][1], list(row))
+                     for row in zip(*groups, strict=True)]]
         rows = [emit(op,[v for _,v in results],[g[i] if len(g)>1 else g[0] for g in groups])
                 for i in range(n)]
         return list(zip(*rows, strict=True))

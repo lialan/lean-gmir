@@ -85,6 +85,25 @@ def local_step(nodes, src, dst):
 AC_OPS = {"G_ADD": "add", "G_MUL": "mul", "G_AND": "and", "G_OR": "or", "G_XOR": "xor"}
 
 
+def drop_checks(nodes, src, dst):
+    """Build a kernel proof through strict binary operations only."""
+    if src == dst:
+        return "sameValue _"
+    if src[0] != "n":
+        return None
+    op, _, args = nodes[src[1]]
+    if op == "require":
+        if inner := drop_checks(nodes, args[1], dst):
+            return f"dropCheck _ ({inner})"
+    if op in (*AC_OPS, "G_SUB") and dst[0] == "n" and nodes[dst[1]][0] == op:
+        left, right = nodes[dst[1]][2]
+        a = drop_checks(nodes, args[0], left)
+        b = drop_checks(nodes, args[1], right)
+        if a and b:
+            return f"refineBin .{op[2:].lower()} ({a}) ({b})"
+    return None
+
+
 def congruence_steps(dag):
     # Intern typed applications bottom up, retaining result slots.
     # Different classes say nothing about whether the values can differ.
@@ -108,6 +127,7 @@ def congruence_steps(dag):
         factors.append(operands)
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
     return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
+            or ("dropChecks" if drop_checks(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
 
 
@@ -132,6 +152,8 @@ def trials(widths, guard):
 
     for n in (0, 1, -1, 17, None):
         yield [binding(w, n) for w in widths]
+    for delta in (0, -1):
+        yield [binding(w, (1 << (w-1)) + delta) for w in widths]
     # All-ones is a quiet NaN. A signaling payload detects conversions
     # that preserve numerical values while changing observable bits.
     signaling = {16: 0x7c01, 32: 0x7f800001, 64: 0x7ff0000000000001}
@@ -400,6 +422,11 @@ theorem verified : rewrite.Valid := by
                     demand(rule == "xorZero" and side in (1,2) and dst[0] == "in")
                     hz = f"eq_of_beq {h}" if atom[0] == "zero" else f"knownZero e {w} {j} {h}"
                     source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) ({hz})).{side}\n"
+                continue
+            if step == "dropChecks":
+                term = drop_checks(dag["nodes"], src, dst)
+                demand(term)
+                source += f"  · exact {term}\n"
                 continue
             demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
                             "doubleNeg","absNeg","convertExtended","convertZeroExtended"))

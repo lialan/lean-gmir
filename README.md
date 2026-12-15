@@ -6,9 +6,9 @@ an MLIR translation or an LLVM installation.
 
 **Research only.** The checked catalog uses `pure-stable-scalar-v1`. A proof
 relates all ordered outputs under one input environment. Defined source values
-must be preserved. A poison source permits refinement. The scalar profile
-rejects instruction flags. Separate fixtures exercise choice, flag and lane
-behavior under additional assumptions. The production allowlist in
+must be preserved. A poison source permits refinement. The standalone MIR reader
+expands supported instruction flags into explicit poison checks. The
+consumer catalog retains its separate restrictions on flags. The production allowlist in
 [policy.json](integration/policy.json) is empty.
 
 ### Checked results
@@ -115,7 +115,7 @@ ret %q, %r
 To use instructions from a dump, copy the assignments and add a `ret` on
 each side. The checker accepts one rewrite per UTF-8 file. It does not
 read full LLVM MIR
-YAML, physical registers, implicit operands, flags, undef, memory
+YAML, physical registers, implicit operands, undef, memory
 or control flow.
 
 - Omit `inputs` to infer live-ins in first-use order on the source side.
@@ -190,6 +190,27 @@ gmir prove "$work/weaker.mir"
 The input `{"%0":["5b","01??10??"]}` satisfies the guard. Both sides
 return `48`. Relaxing bit 6 allows `08` as an input, yielding `08` on
 the source and `48` on the target. Lean checks that counterexample.
+
+### Poison flags
+
+Use MIR printer order, with the flags before the opcode. For example,
+`%r:_(i8) = nuw nsw G_MUL %x(i8), i8 2` requires the product to fit in
+both unsigned and signed i8. At 64 only the signed condition fails.
+A failed check yields poison in that lane. Proof search can drop checks
+on the source, including under strict binary operations. Reversing the
+rewrite may give a counterexample. Duplicate or misplaced flags are invalid.
+
+| Flag | Operations | Condition |
+| --- | --- | --- |
+| `nuw`, `nsw` | `G_ADD G_SUB G_MUL G_SHL G_TRUNC` | Preserve unsigned or signed value, respectively |
+| `exact` | `G_UDIV G_SDIV G_ASHR G_LSHR` | Zero remainder or no shifted-out ones |
+| `disjoint` | `G_OR` | No common set bits |
+| `nneg` | `G_ZEXT G_UITOFP` | Sign bit clear |
+| `samesign` | `G_ICMP` | Matching sign bits |
+
+The same operand restrictions apply as for unflagged instructions.
+The trusted reader lowers flags into ordinary scalar operations and
+`require` nodes. Lean checks each condition and result in the expanded DAG.
 
 ### Fixed integer vectors
 

@@ -136,6 +136,18 @@ GFX1100 = "amdgcn-amd-amdhsa gfx1100 ieee-preserve"
 INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
 
+FLAGS = {
+    "nuw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC", "G_PTR_ADD"},
+    "nsw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC"},
+    "nusw": {"G_PTR_ADD"},
+    "inbounds": {"G_PTR_ADD"},
+    "exact": {"G_SDIV", "G_UDIV", "G_ASHR", "G_LSHR"},
+    "disjoint": {"G_OR"},
+    "nneg": {"G_ZEXT", "G_UITOFP"},
+    "samesign": {"G_ICMP"},
+}
+
+
 def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, t) for x, t in inputs.items()}
@@ -180,6 +192,16 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
         parts = rhs.split(None, 1)
         expect(len(parts) == 2, f"line {number} expected opcode and operands")
         op, arguments = parts
+        flags = set()
+        while op in FLAGS:
+            expect(op not in flags, f"duplicate flag {op}")
+            flags.add(op)
+            op, arguments = array(arguments.split(None, 1), 2)
+        for flag in flags:
+            expect(op in FLAGS[flag], f"invalid flag {flag} on {op}")
+        if "inbounds" in flags:
+            flags.add("nusw")
+        expect(op not in ("require", "within"), "reserved opcode")
         if op == "G_CONSTANT":
             value = literal(arguments)
             expect(len(defs) == 1 and widths[0] == value[1], "constant width mismatch")
@@ -209,6 +231,7 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 op += ":" + pred[1]
             elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
                 op += ":" + args.pop()
+            op = " ".join([*(f for f in FLAGS if f in flags), op])
             statements.append([base, op, widths, [operand(a) for a in args]])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
         unused.add(base)
@@ -338,7 +361,8 @@ def read_rewrite(text):
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
-        if any(isinstance(w, tuple) for w in types):
+        if any(isinstance(w, tuple) for w in types) or any(
+                " " in op for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
@@ -369,7 +393,7 @@ def read_rewrite(text):
                 expect(re.fullmatch(r"G_FCMP:[a-z]+", op), "invalid comparison predicate")
             elif op.startswith(INTRINSIC):
                 expect(re.fullmatch("[a-z0-9_.]+", op[len(INTRINSIC):]), "invalid intrinsic")
-            elif op not in OPS:
+            elif op not in OPS and not (layout and op in ("require", "within")):
                 raise Unsupported(op)
             expect(array(ws) and len(ws) <= 64 and len(array(args)) <= 8, "instruction shape")
             for w in ws:

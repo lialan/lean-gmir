@@ -49,6 +49,49 @@ ret %1, %2 ; keep both
                 self.path.write_text(text.replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
 
+    def test_poison_flags(self):
+        sample = self.work / "inputs.json"
+        for opcode, suffix, ty, good, bad in [
+            ("nuw G_ADD", ", i8 1", "i8", 127, 255),
+            ("nsw G_ADD", ", i8 1", "i8", 255, 127),
+            ("nuw G_SUB", ", i8 1", "i8", 128, 0),
+            ("nsw G_SUB", ", i8 1", "i8", 0, 128),
+            ("nsw nuw G_MUL", ", i8 2", "i8", 63, 64),
+            ("nuw G_SHL", ", i32 1", "i8", 64, 128),
+            ("nsw G_SHL", ", i32 1", "i8", 128+64, 64),
+            ("exact G_ASHR", ", i8 1", "i8", 254, 255),
+            ("exact G_LSHR", ", i8 1", "i8", 2, 3),
+            ("exact G_UDIV", ", i8 3", "i8", 255, 254),
+            ("exact G_SDIV", ", i8 3", "i8", 253, 255),
+            ("nuw G_TRUNC", "", "i4", 15, 16),
+            ("nsw G_TRUNC", "", "i4", 255, 15),
+            ("nneg G_ZEXT", "", "i16", 127, 128),
+            ("nneg G_UITOFP", "", "f32", 127, 128),
+            ("disjoint G_OR", ", i8 1", "i8", 2, 3),
+            ("samesign G_ICMP intpred(ult),", ", i8 1", "i1", 1, 128),
+        ]:
+            with self.subTest(opcode=opcode):
+                side = f"%r:_({ty}) = {opcode} %x(i8){suffix}\nret %r\n"
+                self.path.write_text(side + "=>\n" + side.replace(opcode, opcode[opcode.index("G_"):]))
+                for x in (good, bad):
+                    sample.write_text(json.dumps({"%x":f"{x:02x}"}))
+                    (s,t), = self.cli("eval", self.path, "--inputs", sample)["outputs"]
+                    self.assertNotEqual(t, "poison")
+                    self.assertEqual(s, t if x == good else "poison")
+        for op in ("nuw nuw G_ADD", "inbounds G_ADD", "exact G_ADD", "samesign G_ADD"):
+            self.path.write_text(f"%r:_(i8) = {op} %x(i8), i8 1\nret %r\n=>\nret %x\n")
+            self.cli("check", self.path, code=2)
+
+    def test_flag_direction(self):
+        plain = "%r:_(i8) = G_MUL %x(i8), i8 2\nret %r\n"
+        flagged = plain.replace("G_MUL", "nuw nsw G_MUL")
+        for src, dst, status in [(plain, flagged, "REFUTED"), (flagged, plain, "PROVED")]:
+            self.path.write_text(src + "=>\n" + dst)
+            result = self.cli("prove", self.path)
+            self.assertEqual(result["status"], status)
+            self.package(result["certificate"]["body"])
+            self.assertEqual(self.cli("replay", self.path)["status"], status)
+
     def test_inferred_inputs(self):
         text = """%r:_(i8) = G_XOR %9(i8), %2(i8)
 ret %r
