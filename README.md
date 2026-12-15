@@ -353,15 +353,36 @@ Use an AArch64-enabled `llc` built with
 Set `LLVM_SRC` to its llvm-project checkout and use the PR's
 [IR test](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/test/CodeGen/AArch64/GlobalISel/irtranslator-scalable-vector-gep.ll).
 Capture the generic instructions immediately after IR translation.
-Legalization can fall back to SelectionDAG for scalable `G_PTR_ADD`.
+The original translator asserts on a scalable result, so there is no
+before-patch MIR to compare for this test. Later, AArch64 legalization
+can fall back to SelectionDAG for scalable `G_PTR_ADD`.
 
 ```sh
+work=$(mktemp -d)
 testdir="$LLVM_SRC/llvm/test/CodeGen/AArch64/GlobalISel"
 llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
   -aarch64-enable-gisel-sve -stop-after=ir-translator \
   "$testdir/irtranslator-scalable-vector-gep.ll" -o "$work/gep.mir"
 sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
-gmir prove examples/scalable-gep.mir
+python3 -S examples/check-scalable-gep.py "$work/gep.mir" "$work/proofs"
+```
+
+Run the [example checker](examples/check-scalable-gep.py) from this
+repository after `lake build`. It matches the six test functions and
+their physical register boundaries, extracts each generic computation,
+and proves both directions against hand-written GMIR address calculations.
+Each successful direction is replayed against its rewrite.
+`$work/proofs/report.json` maps function names to the files. A successful
+run covers positive `vscale` values under the CLI's 64-bit address model.
+It does not verify LLVM IR semantics, pointer provenance, or final assembly.
+
+To compare builds, use the same test with `gmir review`. It honors the
+explicit `-stop-after=ir-translator`. If one side fails, the report records
+`COMPILATION_FAILURE` and retains the other dump for inspection.
+
+```sh
+.lake/build/bin/gmir review "$testdir/irtranslator-scalable-vector-gep.ll" \
+  --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC" --output "$work/comparison"
 ```
 
 In [scalable-gep.mir](examples/scalable-gep.mir), the source models
@@ -371,8 +392,6 @@ a typed input, keep the generic assignments, and replace the outgoing
 `$z0 = COPY %3(...)` and return instruction with `ret %3`.
 To check equivalence, swap the two fragments around `=>`, keep the
 input declaration first and prove the reverse direction too.
-This checks the extracted address computations against a hand-written
-GMIR reference. The translation from LLVM IR remains outside the proof.
 
 ### Target-specific scalar intrinsics
 
