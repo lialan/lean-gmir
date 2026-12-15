@@ -396,3 +396,52 @@ listed in [mibench.json](integration/mibench.json). Run
 `python3 -S integration/mibench.py /path/to/corpus` with the three family
 splits present. Performance limits are provisional. A successful research
 run does not authorize a production switch.
+
+### Measured limits
+
+The [recorded run](results/9e5b415) uses the catalog and measurement
+code at [9e5b415](https://github.com/lialan/lean-gmlir/tree/9e5b415).
+It predates patch 13, which requires all requested schedules outside
+discovery. The measured ordinary path already checked singleton schedules.
+Each row below uses five randomized cold process pairs. Times include
+initialization, the Lean kernel audit and proof replay on the Lean side.
+The interval is a paired 95% bootstrap estimate for the mean difference
+in wall time, in seconds. Negative differences favor Lean.
+
+| Workload | Obligations | Z3 mean (s) | Lean mean (s) | Lean minus Z3 (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Ordinary | 1,150 | 17.02 | 8.77 | −8.52 to −7.95 |
+| Joint | 42 | 1.09 | 8.69 | 7.57 to 7.64 |
+| Candidates | 318 | 5.21 | 22.29 | 16.72 to 17.41 |
+
+The joint and candidate groups missed the provisional throughput and
+latency limits. All three groups exceeded the peak process RSS limit.
+The joint group spent over eight seconds per run initializing and
+checking the registry. Five pairs give little information about tail
+latency. These measurements cannot establish campaign throughput.
+
+For the AArch64 pilot, 33 files across three splits produced 165 triples
+of pass-off, historical and shift-only runs. Both enabled arms preserved
+instruction count, code bytes and fallback behavior on each file.
+All three arms fell back for `bmh_init` and `bmhi_init` in the validation split.
+The observed shift in `bstr_i.ll` produced no measured code size saving.
+The external MiBench split is separate from the unqualified release
+portfolio. The measurements cover compilation only.
+
+To collect new measurements after the consumer checks, use the optional
+oracle environment for the timing producer. Keep the same Lean thread
+count for the independent check. Use the same corpus for both MiBench
+commands.
+
+```sh
+export LEAN_NUM_THREADS=2
+.venv/bin/python integration/catalog_timing.py
+python3 -S integration/compare.py
+python3 -S integration/mibench.py /path/to/corpus
+python3 -S integration/mibench.py /path/to/corpus --check
+```
+
+The raw files record machine-specific timings and binary identities.
+Keep them separate from new local runs in `.build/`. The comparison
+reconstructs proof identities and checks the measurements for consistency.
+It cannot authenticate the timer or replace a new run.
