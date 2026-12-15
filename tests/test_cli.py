@@ -300,6 +300,12 @@ ret i8 0, %x
             data.write_text(json.dumps(row))
             self.assertEqual(self.cli("eval",self.path,"--inputs",data)["guard"], expected)
             row["%y"][-1] = "01"
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["status"], "PROVED")
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+        body["proof"]["steps"][1][1] = 0
+        self.reject(body)
 
     def test_intrinsic_profile(self):
         text = (EX/"mulhi.mir").read_text()

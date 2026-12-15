@@ -24,7 +24,9 @@ PY
 lake build
 python3 -S -m unittest discover -s tests -p test_cli.py -v
 sed 's/8/24/g' examples/xor.mir > examples/xor24.mir
-for name in xor weak nan xor24 fold products commute reassociate sign divrem convert amdgcn mulhi vector shuffle; do
+sed 's/i8/<4 x i8>/g' examples/xor.mir > examples/vector-xor.mir
+sed 's/3, 0, 5, 3/3, 0, 3, 5/' examples/shuffle.mir > examples/bad-shuffle.mir
+for name in vector-xor bad-shuffle xor weak nan xor24 fold products commute reassociate sign divrem convert amdgcn mulhi vector shuffle; do
   .lake/build/bin/gmir prove "examples/$name.mir" --certificate "../$name.gmir"
 done
 RUN
@@ -62,6 +64,7 @@ for name, expected in [("xor","PROVED"), ("weak","REFUTED"), ("nan","REFUTED"),
                        ("xor24","PROVED"),
                        ("fold","PROVED"), ("products","PROVED"), ("commute","PROVED"),
                        ("reassociate","PROVED"), ("amdgcn","PROVED"), ("mulhi","PROVED"),
+                       ("vector-xor","PROVED"), ("bad-shuffle","REFUTED"),
                        ("vector","PROVED"), ("shuffle","PROVED"),
                        ("sign","PROVED"), ("divrem","PROVED"), ("convert","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())

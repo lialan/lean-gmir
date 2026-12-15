@@ -173,7 +173,9 @@ entry takes the same value or mask triple as a scalar. The example gives
 and `[lanes, bits]` per return. Scalars have one lane. Output pairs and
 counterexample positions are flattened in return order, then lane order.
 Witnesses use the same arrays as `eval`. A vector guard must hold in
-every lane. Binary guard arguments must have the same shape.
+every lane. Binary guard arguments must have the same shape. For example,
+changing every `i8` in [xor.mir](examples/xor.mir) to `<4 x i8>` gives
+four applications of the XOR theorem, each with its own zero-mask premise.
 
 The standalone text reader expands vectors to scalar SSA. Lean checks
 one proposition over the entire ordered tuple. Replay redoes the expansion

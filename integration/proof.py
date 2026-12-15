@@ -221,11 +221,29 @@ def consequences(guard):
         yield ["true"], "rfl"
 
 
+def guarded_xor(dag, src, dst):
+    if src[0] != "n" or dst[0] != "in":
+        return None
+    op, _, args = dag["nodes"][src[1]]
+    if op != "G_XOR":
+        return None
+    for i, (atom, _) in enumerate(atoms(dag["guard"])):
+        if atom[0] == "zero":
+            _, w, j = atom
+            other = ["in",j,w]
+            if args == [dst,other] or args == [other,dst]:
+                return ["xorZero",i,1 if args[0] == dst else 2]
+    return None
+
+
 def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
         return dict(registry=registry.index(dag))
     steps = congruence_steps(dag)
+    if len(steps) > 1:
+        steps = [step or guarded_xor(dag,s,t)
+                 for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if all(steps):
         return dict(steps=steps)
     rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
@@ -326,10 +344,21 @@ theorem {op}LeftComm {{w : Nat}} (x y z : Value w) :
             source += "\nset_option linter.unusedSimpArgs false in\n"
         source += """
 theorem verified : rewrite.Valid := by
-  intro e _ _ o h
+  intro e he hg o h
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
-        for step in steps:
+        guards = list(atoms(dag["guard"]))
+        for step, (_,dst) in zip(steps,dag["outputs"],strict=True):
+            if type(step) is list:
+                demand(len(step) == 3 and step[0] == "xorZero" and dst[0] == "in")
+                _, i, side = step
+                demand(type(i) is int and 0 <= i < len(guards) and
+                       type(side) is int and side in (1,2))
+                atom, h = guards[i]
+                demand(atom[0] == "zero")
+                _, w, j = atom
+                source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) (eq_of_beq {h})).{side}\n"
+                continue
             demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
                             "doubleNeg","absNeg","convertExtended","convertZeroExtended"))
             if step == "sameValue":
