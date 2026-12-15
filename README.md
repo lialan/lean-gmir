@@ -393,6 +393,13 @@ checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
 
+[test_readback.py](tests/test_readback.py) runs MachineVerifier and
+the corpus extractor on two fixed vector inputs for AMDGPU and AArch64.
+It checks the frozen inputs, literal mask and register identities across
+three separate records. The insert and extract must read the same index.
+Lean proves and replays the readback for both targets with arbitrary
+32-bit lane values. This check stops before rewriting MIR.
+
 The pilot search recovers nine rewrites from 13 extracted windows.
 All 373 counterexamples, including the alternate XOR operand, pass
 Lean replay before use. The pilot builder repeats extraction and replay
