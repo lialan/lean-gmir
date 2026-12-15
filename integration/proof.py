@@ -380,7 +380,7 @@ def certify(text, names, dag, proof):
     return source, body
 
 
-def replay(data):
+def replay(data, original=None):
     try:
         package = parse(data.decode())
         demand(canonical(package) + b"\n" == data)
@@ -389,6 +389,8 @@ def replay(data):
         demand(type(body) is dict and digest(body) == package["sha256"])
         text = body["rewrite"]
         demand(type(text) is str)
+        if original is not None and text.encode() != original:
+            raise Rejected("certificate does not match the requested rewrite")
         names, dag = lower(text)
         source, expected = certify(text, names, dag, body["proof"])
         expected["axioms"] = body["axioms"]
@@ -396,4 +398,6 @@ def replay(data):
     except (KeyError, Invalid, Unsupported, UnicodeError, RecursionError) as e:
         raise Rejected("invalid evidence") from e
     demand(kernel(source, replaying=True) == expected["axioms"])
-    return dict(status=body["status"], replay="ACCEPTED", proof=body["proof"])
+    return dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
+                rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
+                statementSHA256=digest(dag), axioms=expected["axioms"])

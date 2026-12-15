@@ -18,12 +18,14 @@ def run():
         p.add_argument("file", type=Path)
         if cmd == "eval":
             p.add_argument("--inputs", type=Path, required=True)
+        if cmd == "replay":
+            p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
     args = parser.parse_args()
     data = args.file.read_bytes()
     if args.command == "replay":
-        return replay(data)
+        return replay(data, args.rewrite.read_bytes() if args.rewrite else None)
     text = data.decode()
     names, dag = lower(text)
     if args.command == "check":

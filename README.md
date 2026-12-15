@@ -34,7 +34,7 @@ gmir prove examples/nan.mir
 gmir prove examples/divrem.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
-gmir replay "$work/proof.gmir"
+gmir replay "$work/proof.gmir" --rewrite examples/xor.mir
 gmir prove examples/weak.mir --certificate "$work/counterexample.gmir"
 gmir replay "$work/counterexample.gmir"
 gmir export-lean examples/xor.mir > "$work/Export.lean"
@@ -200,9 +200,14 @@ It reconstructs the DAG from the bundled rewrite, checks names, mappings,
 versions and source hashes, then reconstructs a proof from data. It never
 runs certificate-supplied code or repeats search. A fresh Lean process
 checks the specified theorem or assignment, guard and failing output.
-The CLI also runs leanchecker on GMIR and audits transitive axioms. Hashes
-detect changes but do not authenticate the producer. Match the bundled
-rewrite against your intended input before relying on a certificate.
+The CLI also runs leanchecker on GMIR and audits transitive axioms. The reply
+includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
+of the canonical typed DAG. Hashes do not authenticate the producer.
+
+Use `gmir replay proof.gmir --rewrite rewrite.mir` when verifying a
+particular file. It rejects a certificate for another rewrite even if
+that certificate is valid on its own. This comparison includes whitespace
+and line endings. Without `--rewrite`, replay checks the bundled input only.
 
 Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
 profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1

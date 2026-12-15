@@ -371,6 +371,25 @@ class Commands(unittest.TestCase):
         self.package(body)
         self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
+    def test_expected_rewrite(self):
+        import hashlib
+        for name, other in [("xor", "weak"), ("weak", "xor")]:
+            rewrite = EX / (name + ".mir")
+            proof = self.work / (name + ".gmir")
+            reply = self.cli("prove", rewrite, "--certificate", proof)
+            body = json.loads(proof.read_bytes())["body"]
+            checked = self.cli("replay", proof, "--rewrite", rewrite)
+            self.assertEqual(checked["status"], reply["status"])
+            self.assertEqual(checked["axioms"], body["axioms"])
+            self.assertEqual(checked["rewriteSHA256"], hashlib.sha256(rewrite.read_bytes()).hexdigest())
+            canonical = json.dumps(body["dag"], sort_keys=True, separators=(",", ":")).encode()
+            self.assertEqual(checked["statementSHA256"], hashlib.sha256(canonical).hexdigest())
+            self.path.write_bytes(rewrite.read_bytes() + b" ")
+            for wrong in (EX / (other + ".mir"), self.path):
+                error = self.cli("replay", proof, "--rewrite", wrong, code=1)
+                self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+                self.assertIn("rewrite", error["reason"])
+
     def test_binding(self):
         result = self.cli("prove", EX/"carry.mir", "--certificate", self.path)
         self.assertEqual(result["status"], "PROVED")
