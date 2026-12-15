@@ -8,7 +8,7 @@ from applications import CASES, JOINT, LLC, ORD, OUT, ROOT, SHARED, TEST, XOR, d
 from catalog import JOINT as JOINT_ID, XOR as XOR_ID, carry, obligations
 from replay import run
 from pilot import check_build
-from worker import canonical, load, unique
+from worker import canonical, digest as evidence_digest, load, unique
 
 PILOT_PROOF = ROOT / "integration/Pilot.lean"
 
@@ -165,12 +165,14 @@ def check_instances(check=False):
     record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, ["GMIR.Pilot.carryReturns"])
     require(check_build(certs) == build, "pilot changed during capture")
     require(digest(PILOT_PROOF) == proof_hash, "changed instance theorem")
-    data = canonical(dict(scope="pilot-only", build=build, instances=records, proof=proof_hash))
+    evidence = dict(scope="pilot-only", build=build, instances=records, proof=proof_hash)
+    data = canonical(evidence)
     if check:
         require(path.read_bytes() == data, "changed instance evidence")
     else:
         path.write_bytes(data)
     print(len(records), "pilot instances checked")
+    return evidence_digest(evidence)
 
 
 if __name__ == "__main__":

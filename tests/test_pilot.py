@@ -104,6 +104,19 @@ class Pilot(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"changed capture identity"):
                         run(True)
 
+    def test_measurement_requires_replay(self):
+        import codegen
+        with TemporaryDirectory() as tmp, patch("codegen.RESULTS", Path(tmp)), \
+                patch("codegen.measure") as measure, patch("codegen.check_instances") as replay:
+            report = Path(tmp)/"measurements.json"
+            report.write_bytes(b"old")
+            replay.side_effect = ValueError("changed instance evidence")
+            with self.assertRaisesRegex(ValueError, "changed instance evidence"):
+                codegen.run()
+            replay.assert_called_once_with(check=True)
+            measure.assert_not_called()
+            self.assertFalse(report.exists())
+
     def test_codegen(self):
         from codegen import check
         off = dict(guards=[], jointApplied=[], code="ff00", codeLenInByte=2, instructions=2)

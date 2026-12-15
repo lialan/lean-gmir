@@ -137,7 +137,6 @@ def summary(recheck=False):
         check_inventory(check=True)
         check_candidates(recheck=True)
         discover(resume=True)
-        check_instances(check=True)
     files = {}
 
     def read(name):
@@ -173,7 +172,8 @@ def summary(recheck=False):
     require(pilot["evidence"] == files["certificates"], "stale pilot")
     instances = read("mir/instances")
     code = read("codegen/measurements")
-    require(code["build"] == instances["build"] == files["pilot"] and
+    require(code["instances"] == files["mir/instances"] == check_instances(check=True) and
+            code["build"] == instances["build"] == files["pilot"] and
             instances["proof"] == file_digest(PILOT_PROOF) and
             len(instances["instances"]) == 18, "stale observations")
     require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")

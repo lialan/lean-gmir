@@ -7,6 +7,7 @@ import time
 
 from applications import BASELINE, LLC, OUT, ROOT, digest
 from catalog import JOINT, XOR
+from instances import check_instances
 from paired import interval
 from pilot import MANIFEST
 from worker import canonical, load, require
@@ -153,6 +154,7 @@ def run():
     report = RESULTS / "measurements.json"
     report.unlink(missing_ok=True)
     policy = load(ROOT/"integration/policy.json")["comparison"]
+    instances = check_instances(check=True)
     manifest = load(MANIFEST)
     build = digest(MANIFEST)
     require(load(OUT/"instances.json")["build"] == build and
@@ -166,7 +168,9 @@ def run():
             check(case,group)
             samples.append(dict(case=case,order=list(group),runs=group))
         print(case, "bytes", group["off"]["codeLenInByte"], "->", group["pilot"]["codeLenInByte"])
-    report.write_bytes(canonical(dict(build=build,baseline=digest(BASELINE),samples=samples,
+    require(digest(OUT/"instances.json") == instances and digest(MANIFEST) == build and
+            digest(LLC) == manifest["artifacts"][str(LLC)], "pilot changed during measurement")
+    report.write_bytes(canonical(dict(build=build,instances=instances,baseline=digest(BASELINE),samples=samples,
                                       scope="paired fixtures only",seed=policy["seeds"][0])))
 
 
