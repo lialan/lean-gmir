@@ -434,14 +434,18 @@ lane. The adapter checks the consumer's select tree against a backwards
 scan. Tests prove equivalence to a shuffle for all 60 constant masks
 across two to five lanes and replay a poison-mask counterexample.
 
-For dynamic insert and extract, the index can cover exactly the lane
-numbers. A wider index must be masked by a literal smaller than the lane
-count or zero-extended from a type whose entire range fits.
-[VectorIndex.lean](integration/VectorIndex.lean) proves the bounds and
-shows that the fallback is unobservable, including for a poison index.
-The adapter checks the consumer's select chains before dropping the
-fallback. Tests cover 32- and 64-bit indices into two, four and eight
-lanes. For two lanes, Lean also proves that reading back at the same
+Dynamic insert and extract accept index types whose whole range fits
+the vector. If some lanes are unreachable, insertion requires a defined
+input index because the consumer leaves those lanes untouched even for
+poison. Extraction reads only the reachable prefix. Wider indices can
+use a literal AND mask below the lane count, zero extension of a narrow
+index or unsigned remainder by a positive literal up to the lane count.
+[VectorIndex.lean](integration/VectorIndex.lean) proves the bounds,
+the unchanged lanes for a defined narrow index and the elimination of
+unreachable fallbacks. The adapter checks the consumer's select chains
+before dropping the fallback. Tests include i1 and i2 indices and 32-
+and 64-bit remainders for three, five and seven lanes. For two
+lanes, Lean also proves that reading back at the same
 index refines to the inserted value. Unproved index bounds and undefined
 shuffle entries are rejected.
 

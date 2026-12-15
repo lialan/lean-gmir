@@ -141,6 +141,10 @@ class Lanes(vector.Lanes):
             inside = ("G_ICMP:ult",1,idx,("const",iw,len(lanes)))
             expected, defined = [], []
             for j, old in enumerate(lanes):
+                if j >= 1 << iw:
+                    expected.append(old)
+                    defined.append(old)
+                    continue
                 test = ("G_ICMP:eq",1,idx,("const",iw,j))
                 checked = old
                 if len(lanes) < 1 << iw:
@@ -151,7 +155,7 @@ class Lanes(vector.Lanes):
             return tuple(defined)
         expected = ("G_IMPLICIT_DEF",w)
         defined = ("const",w,0)
-        for j, lane in reversed(list(enumerate(lanes))):
+        for j, lane in reversed(list(enumerate(lanes[:1 << iw]))):
             test = ("G_ICMP:eq",1,idx,("const",iw,j))
             expected = ("G_SELECT",w,test,lane,expected)
             defined = ("G_SELECT",w,test,lane,defined)
@@ -197,7 +201,12 @@ def lower_pairs(widths, outputs, *, defined=None):
             idx = args[-1]
             masked = idx[0] == "G_AND" and ir.is_const(idx[3]) and idx[3][2] < n
             extended = idx[0] == "G_ZEXT" and 1 << ir.width(idx[2],widths) <= n
-            require(limit == n or (limit > n and (masked or extended)), "unproved index domain")
+            remainder = idx[0] == "G_UREM" and ir.is_const(idx[3]) and 0 < idx[3][2] <= n
+            if limit < n and name == "G_INSERT_VECTOR_ELT":
+                # The consumer leaves unreachable lanes untouched even for
+                # poison. Require a defined index for this expansion.
+                require(idx == ("var",defined), "unproved index domain")
+            require(limit <= n or masked or extended or remainder, "unproved index domain")
         if name in REDUCTIONS:
             require(t == ops.elem(types[0]), "undefined high reduction bits")
         if name == "G_SELECT":

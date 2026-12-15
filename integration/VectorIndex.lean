@@ -33,6 +33,20 @@ theorem maskedIndex (x : Value i) (mask : BitVec i) (h : mask.toNat < n) :
     simp only [band, strict, indexInRange, BitVec.toNat_and]
     exact Nat.lt_of_le_of_lt Nat.and_le_right h
 
+theorem remainderIndex (e : Env) (x : Expr i) (d : BitVec i)
+    (hd : 0 < d.toNat) (h : d.toNat ≤ n) :
+    indexInRange n ((Expr.division false false true x d).eval e) := by
+  rw [Expr.eval]
+  cases x.eval e with
+  | poison => trivial
+  | val a =>
+    simp only [indexInRange, divRem, Bool.false_eq_true, ite_false, ite_true, BitVec.toNat_umod]
+    exact Nat.lt_of_lt_of_le (Nat.mod_lt _ hd) h
+
+theorem unreachableInsert (idx : BitVec i) (j : Nat) (x old : Value w)
+    (h : 2^i ≤ j) : (if idx.toNat = j then x else old) = old :=
+  ite_eq_right (Nat.ne_of_lt (Nat.lt_of_lt_of_le idx.isLt h))
+
 theorem extendedIndex (x : Value k) (h : 2^k ≤ n) (hw : k ≤ i) :
     indexInRange (i := i) n (resizeVal false x) := by
   cases x with
@@ -83,6 +97,8 @@ theorem extractExhaustive (idx : Value i) (lane : BitVec i → Value w) (fallbac
   | poison => trivial
   | val x => exact x.isLt
 
+#print axioms remainderIndex
+#print axioms unreachableInsert
 #print axioms maskedIndex
 #print axioms extendedIndex
 #print axioms insertInRange

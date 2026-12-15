@@ -170,6 +170,64 @@ class Vectors(unittest.TestCase):
                         lower([vec,wrong,8],e,e)
         self.assertEqual(len(prove(jobs)),6)
 
+    def test_narrow_indices(self):
+        jobs = []
+        for iw in (1,2):
+            limit = 1 << iw
+            for n in range(limit+1,9):
+                v = ops.vec(n,8)
+                prefix = ("G_EXTRACT_SUBVECTOR:0",ops.vec(limit,8),X)
+                read = ("G_EXTRACT_VECTOR_ELT",8,X,Y)
+                short = ("G_EXTRACT_VECTOR_ELT",8,prefix,Y)
+                insert = ("G_INSERT_VECTOR_ELT",v,X,("var",2),Y)
+                widths = [v,iw,8]
+                jobs.append(lower(widths,read,short)[0])
+                with self.assertRaisesRegex(ValueError,"index domain"):
+                    lower(widths,insert,insert)
+                with self.assertRaisesRegex(ValueError,"index domain"):
+                    lower(widths,insert,insert,defined=2)
+                changed = ("G_INSERT_SUBVECTOR:0",v,X,
+                           ("G_INSERT_VECTOR_ELT",ops.vec(limit,8),prefix,("var",2),Y))
+                dag, _ = lower(widths,insert,changed,defined=1)
+                jobs.append(dag)
+                xs = [sample(8,j) for j in range(n)]
+                samples = [xs+[sample(iw,j),sample(8,42)] for j in range(limit)]
+                samples.append(xs+[["poison","0","0"],sample(8,42)])
+                a,b = call("evalBatch",[dict(dag=d,samples=samples) for d in jobs[-2:]])
+                for j,(r,t) in enumerate(zip(a["rows"],b["rows"],strict=True)):
+                    value = xs[j][0] if j < limit else "poison"
+                    self.assertEqual(r["outputs"],[[value,value]])
+                    self.assertEqual(t["guard"],j < limit)
+                    if j < limit:
+                        expected = xs[:j]+[sample(8,42)]+xs[j+1:]
+                        self.assertEqual(t["outputs"],[[x[0]]*2 for x in expected])
+        self.assertEqual(len(prove(jobs)),20)
+
+    def test_remainder_indices(self):
+        jobs = []
+        for iw in (32,64):
+            for n in (3,5,7):
+                v = ops.vec(n,8)
+                for d in (1,n-1,n,n+1):
+                    idx = ("G_UREM",iw,Y,("const",iw,d))
+                    for expr in (("G_EXTRACT_VECTOR_ELT",8,X,idx),
+                                 ("G_INSERT_VECTOR_ELT",v,X,("var",2),idx)):
+                        if d > n:
+                            with self.assertRaisesRegex(ValueError,"index domain"):
+                                lower([v,iw,8],expr,expr)
+                            continue
+                        dag, _ = lower([v,iw,8],expr,expr)
+                        jobs.append(dag)
+                        xs = [sample(8,j) for j in range(n)]
+                        values = [0,n-1,n,(1 << iw)-1]
+                        samples = [xs+[sample(iw,j),sample(8,42)] for j in values]
+                        result, = call("evalBatch",[dict(dag=dag,samples=samples)])
+                        for j,row in zip(values,result["rows"],strict=True):
+                            i = j % d
+                            expected = [xs[i]] if expr[1] == 8 else xs[:i]+[sample(8,42)]+xs[i+1:]
+                            self.assertEqual(row["outputs"],[[x[0]]*2 for x in expected])
+        self.assertEqual(len(prove(jobs)),36)
+
     def test_target_width_indices(self):
         jobs = []
         poison = ["poison","00","00"]
