@@ -773,7 +773,10 @@ width. Every pair of reads sharing a source choice must still share a
 target choice. Several independent choices may become one. The pilot
 traces the three returns back through both XOR orientations to the
 freeze definitions. Lean checks the resulting site pairs for the
-captured edits and the mutations. This result assumes the same read
+captured edits and the mutations. The instance report records the
+hashes of both Lean files and the ordered freeze sites for each accepted
+and rejected edit. Replay reconstructs the sites from the MIR before
+comparing them to the report. This result assumes the same read
 function at each corresponding use and a sound known-zero mask.
 Whether the compiler preserves sharing in general remains open.
 The joint fixtures check all four 32-bit return registers after splitting

@@ -16,7 +16,7 @@ from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
 from fact_implication import validate as validate_guards
 from fold_regions import collect as collect_regions, fold_coverage
-from instances import PILOT_PROOF, check_instances
+from instances import check_instances, proof_hashes
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
 from parallel import render
@@ -193,7 +193,7 @@ def summary(recheck=False):
     code = read("codegen/measurements")
     require(code["instances"] == files["mir/instances"] == check_instances(check=True) and
             code["build"] == instances["build"] == files["pilot"] and
-            instances["proof"] == file_digest(PILOT_PROOF) and
+            instances["proofs"] == proof_hashes() and
             len(instances["instances"]) == 18, "stale observations")
     require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")
     measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)

@@ -1,5 +1,6 @@
 from copy import deepcopy
 from pathlib import Path
+import json
 import random
 import sys
 import unittest
@@ -11,6 +12,24 @@ from results import cohorts, measurements, parallel_runs, probes
 
 
 class Measurements(unittest.TestCase):
+    def test_frozen_observations(self):
+        from applications import check_sharing
+        freeze = "%a:_(i32) = G_FREEZE %input"
+        returns = [f"$vgpr{i} = COPY %a(i32)" for i in range(3)]
+        good = [freeze, *returns]
+        split = [freeze, returns[0], "%other:_(i32) = G_FREEZE %input",
+                 "$vgpr1 = COPY %other(i32)", returns[2]]
+        for order in ("%a, %z", "%z, %a"):
+            before = [freeze, "%r:_(i32) = G_XOR " + order,
+                      *[line.replace("%a", "%r") for line in returns[:2]], returns[2]]
+            with patch("applications.subprocess.run") as run:
+                sites = check_sharing(before, good, split)
+                self.assertEqual(sites, dict(applied=[(0,0)] * 3, rejected=[(0,0),(0,1),(0,0)]))
+                self.assertEqual(run.call_args.kwargs["env"]["GMIR_XOR_SITES"],
+                                 json.dumps([sites["applied"],sites["rejected"]]))
+            with self.assertRaisesRegex(ValueError, "missing freeze observer"):
+                check_sharing(before, good[:-1], split)
+
     def test_guard_coverage(self):
         from results import guard_coverage
         first = dict(id="r", role="disjuncts", schedules=[[[8,8]]], witnesses=[None])

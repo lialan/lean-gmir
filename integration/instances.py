@@ -4,13 +4,18 @@ import json
 import re
 import subprocess
 
-from applications import CASES, JOINT, LLC, ORD, OUT, ROOT, SHARED, TEST, XOR, digest, pilot, rejected, require
+from applications import (CASES, JOINT, LLC, ORD, OUT, ROOT, SHARED, SHARING_PROOF,
+                          TEST, XOR, digest, pilot, rejected, require)
 from catalog import JOINT as JOINT_ID, XOR as XOR_ID, carry, obligations
 from replay import run
 from pilot import check_build
 from worker import canonical, digest as evidence_digest, load, unique
 
 PILOT_PROOF = ROOT / "integration/Pilot.lean"
+
+
+def proof_hashes():
+    return {path.name: digest(path) for path in (PILOT_PROOF, SHARING_PROOF)}
 
 
 def facts(source, joint, binary=LLC):
@@ -90,17 +95,17 @@ def check_instances(check=False):
     path = OUT / "instances.json"
     if not check:
         path.unlink(missing_ok=True)
-    proof_hash = digest(PILOT_PROOF)
+    theorems = proof_hashes()
     subprocess.run(["lake", "env", "lean", PILOT_PROOF], check=True, cwd=ROOT, timeout=90)
     certs = run(ROOT / ".build/certificates.json", False)
     build = check_build(certs)
-    pilot(check)
+    sharing = pilot(check)
     proofs = {(name, m[0][1], role): c for (name,m,role,d), c in
               zip(obligations(), certs[:-4], strict=True) if name in (JOINT_ID,XOR_ID)}
     require(certs[-4]["dag"] == carry(), "carry proof")
     records = []
 
-    def record(fn, tag, triple, cert, analysis, lemmas):
+    def record(fn, tag, triple, cert, analysis, lemmas, **details):
         before, after = [load(OUT / (t + ".json")) for t in (tag+"-pre",tag)]
         for t, r in [(tag+"-pre",before), (tag,after)]:
             path = OUT / (t + ".mir")
@@ -108,7 +113,7 @@ def check_instances(check=False):
                     and r["result"] == digest(path), "stale capture")
             check_frame(path.read_text(), fn, triple)
         records.append(dict(function=fn, before=before, after=after, analysis=analysis,
-                            certificate=cert, additionalLemmas=lemmas))
+                            certificate=cert, additionalLemmas=lemmas, **details))
 
     source = ORD
     fn = "xor_known_zero_s16"
@@ -143,8 +148,12 @@ def check_instances(check=False):
             bad = deepcopy(row)
             bad["inputs"][int(rev)]["noundef"] = False
             rejected(check_xor, bad, 32, rev)
-        record(fn, "shared", "amdgcn", proofs[XOR_ID,32,"commuted" if rev else "dnf"], row,
-               ["GMIR.Pilot.frozen" if frozen else "GMIR.Pilot.shared"])
+        proof = proofs[XOR_ID,32,"commuted" if rev else "dnf"]
+        if frozen:
+            record(fn, "shared", "amdgcn", proof, row,
+                   ["GMIR.Pilot.frozen", "GMIR.XorSharing.check_iff"], freezeSites=sharing[fn])
+        else:
+            record(fn, "shared", "amdgcn", proof, row, ["GMIR.Pilot.shared"])
     for source, tag, names in [(JOINT,"joint",["and_sub"]),
                                (CASES/"joint.before.mir","extra",["commuted","flag","swapped_users"])]:
         rows = facts(source, True)
@@ -164,8 +173,8 @@ def check_instances(check=False):
     source = TEST / "AMDGPU/egraph-combiner-uaddo.mir"
     record("add_cmp_both", "uaddo", "amdgpu9.00", certs[-4], None, ["GMIR.Pilot.carryReturns"])
     require(check_build(certs) == build, "pilot changed during capture")
-    require(digest(PILOT_PROOF) == proof_hash, "changed instance theorem")
-    evidence = dict(scope="pilot-only", build=build, instances=records, proof=proof_hash)
+    require(proof_hashes() == theorems, "changed instance theorem")
+    evidence = dict(scope="pilot-only", build=build, instances=records, proofs=theorems)
     data = canonical(evidence)
     if check:
         require(path.read_bytes() == data, "changed instance evidence")

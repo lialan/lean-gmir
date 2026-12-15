@@ -21,6 +21,7 @@ CASES = ROOT / "tests/mir"
 JOINT = TEST / "Joint/joint-rules-measured-amdgpu.mir"
 XOR = CASES / "xor.before.mir"
 SHARED = CASES / "xor.shared.mir"
+SHARING_PROOF = ROOT / "integration/XorSharing.lean"
 ORD = TEST / "AMDGPU/synth-combines.mir"
 J = "gisynth-joint-combiner"
 O = "gisynth-amdgpu-combiner"
@@ -166,8 +167,9 @@ def check_sharing(before, after, split):
     # Only numeric site pairs enter Lean. The rejected edit has passed
     # MachineVerifier and differs solely at the second return.
     env = dict(os.environ, GMIR_XOR_SITES=json.dumps([good, bad]))
-    subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "integration/XorSharing.lean"],
+    subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", SHARING_PROOF],
                    cwd=ROOT, env=env, check=True, timeout=30)
+    return dict(applied=good, rejected=bad)
 
 
 def ordinary(before, after):
@@ -229,6 +231,7 @@ def pilot(check=False):
     updated = run("shared", SHARED, O)
     functions = {"xor_shared", "xor_shared_rev", "xor_frozen", "xor_frozen_rev"}
     require(bs.keys() == updated.keys() == functions, "shared functions")
+    sharing = {}
     for fn in bs:
         rev = fn.endswith("_rev")
         frozen = fn.startswith("xor_frozen")
@@ -246,7 +249,7 @@ def pilot(check=False):
             subprocess.run([LLC, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100",
                             "-verify-machineinstrs", "-run-pass=machineverifier", "-x", "mir",
                             "-", "-o", "/dev/null"], text=True, input=mir, check=True, timeout=30)
-            check_sharing(bs[fn], updated[fn], split)
+            sharing[fn] = check_sharing(bs[fn], updated[fn], split)
             rejected(validate, bs[fn], split, 32, rev)
     for old, new in [("G_LSHR", "G_ASHR"), ("G_AND", "G_OR"), ("i8 4", "i8 3"),
                      ("G_SHL", "nuw G_SHL"), ("G_TRUNC %afull", "G_TRUNC %bfull")]:
@@ -270,3 +273,4 @@ def pilot(check=False):
                 rejected(ordinary, bx, run(tag, XOR, O, binary=binary))
             else:
                 rejected(joint, before, run(tag, JOINT, J, binary=binary), "and_sub")
+    return sharing
