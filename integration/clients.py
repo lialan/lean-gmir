@@ -18,7 +18,7 @@ ROLES = {
     "encoder": ("ops smt", "generic", "Pure scalar DAG", "All consumer signatures and flags"),
     "discovery": ("discover egraph", "discovery", "Pilot windows and replayed counterexamples", "Full candidate bank"),
     "choices": ("smt", "choices", "Private and shared byte fixtures", "General choice coupling and UB"),
-    "guards": ("precond valuefacts", "fact_implication", "Catalog KnownBits, class, integral and precision facts", "General guard synthesis and FP literal predicates"),
+    "guards": ("precond valuefacts", "fact_implication", "Catalog fact queries, FP literals, exact inverses and exception masks", "General guard synthesis and emitted predicate correspondence"),
     "synthesis": ("synth", "dominance", "Mask minimization, clause and rule dominance on the pinned catalog", "General CEGIS and target eligibility"),
     "recipes": ("ir discover smt emit", "recipes", "Closed integers and 38 symbolic catalog mappings", "FP constants and general application bindings"),
     "regions": ("region sibling vector", "vectors", "Stable integer tuples, reductions and bounded indices", "Out-of-range indices, choices and sibling discovery"),

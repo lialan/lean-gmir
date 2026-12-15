@@ -30,6 +30,17 @@ def clause(vw, rw, pred):
     fixed, other = [], []
     for atom in pred:
         match atom:
+            case ("nofpe", i):
+                require(width(i) == fp.ENV_BITS == 4 and fp.ENV_IGNORE == 8, "FP environment")
+                fixed.append(dict(span=dict(t=mask("O",i),start=3,stop=4)))
+            case ("finv", i):
+                w = width(i)
+                require(fp.is_format(w), "FP inverse")
+                other.append(dict(inverse=dict(t=mask("O",i),fraction=fp.FORMATS[w][1]-1)))
+            case (str() as op, i) if op.startswith("is_") and op[3:] in fp.LITERALS:
+                w = width(i)
+                require(fp.is_format(w), "FP literal")
+                fixed.append(dict(literal=dict(t=mask("O",i),bits=fp.literal_bits(op[3:],w))))
             case ("fpclass", i, allowed):
                 require(fp.is_format(width(i)) and type(allowed) is int and
                         0 <= allowed <= valuefacts.ALL, "FP class")

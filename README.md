@@ -318,6 +318,12 @@ The Lean search splits positive formulas into consistent extensions. The
 adapter supports all 595 clause maps, including integer precision, FP class
 masks and integrality. It also handles the consumer's eight integer range
 predicates on binary16, binary32 and binary64 bounds.
+The six floating literals and exact inverse predicate require complete
+known bits, including the sign. Positive and negative zero are distinct.
+An exact inverse requires a zero fraction and an exponent field from
+1 through twice the bias minus 1. The separate `nofpe` predicate
+requires bit 3 of the four-bit environment to be known one. None of
+these predicates implies a separate definedness fact.
 The legacy implication check incorrectly used properties
 of actual values for these FP facts. A finite integer need not have a reported
 finite class mask. Patch 10 separates the two queries. Of 595 guards, 24 are

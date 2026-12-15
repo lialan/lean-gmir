@@ -76,6 +76,45 @@ class Facts(unittest.TestCase):
                          ["refuted","proved","refuted","refuted","proved"])
         self.assertEqual(results[0]["facts"][0][3:5], (1023,True))
 
+    def test_fp_constants(self):
+        jobs, expected = [], []
+        for w, bias, shift in [(16,15,10), (32,127,23), (64,1023,52)]:
+            for name, negative, exponent in [("f0",False,0), ("f-0",True,0),
+                    ("f1",False,bias), ("f-1",True,bias), ("f2",False,bias+1),
+                    ("f0.5",False,bias-1)]:
+                literal = [("is_"+name,0)]
+                bits = (negative << (w-1)) | (exponent << shift)
+                jobs += [([w],w,literal,[]), ([w],w,literal,[[("finv",0)]]),
+                         ([w],w,literal,[[("def",0)]]), ([w],w,[],[literal])]
+                expected += [("refuted",bits), ("proved" if exponent else "refuted",bits),
+                             ("refuted",bits), ("refuted",None)]
+            jobs += [([w],w,[("is_f-0",0),("is_f0",0)],[]),
+                     ([w],w,[("finv",0)],[[("msb",("Z",0))]]),
+                     ([w],w,[("finv",0)],[[("msb",("Z",0))],[("msb",("O",0))]])]
+            expected += [("vacuous",None), ("refuted",None), ("proved",None)]
+        for job, result, (status,bits) in zip(jobs,check(jobs),expected,strict=True):
+            self.assertEqual(result["status"],status,job)
+            if status == "refuted" and bits is not None:
+                self.assertEqual(result["facts"], [((1 << job[1])-1-bits,bits,False)])
+
+    def test_inverse_boundaries(self):
+        jobs = []
+        for w, fraction in [(16,10),(32,23),(64,52)]:
+            # All exponent bits above bit zero are one at the largest
+            # finite exponent and at infinity. Neither admits a normal inverse.
+            for k in [fraction+1, fraction+2]:
+                jobs.append(([w,k],w,[("finv",0),("hiones",("O",0),1)],[]))
+            jobs.append(([w,fraction],w,[("finv",0),("hiones",("Z",0),1)],[]))
+            jobs.append(([w,fraction+1],w,[("finv",0),("hiones",("Z",0),1)],[]))
+        expected = ["vacuous","refuted","vacuous","refuted"]*3
+        self.assertEqual([r["status"] for r in check(jobs)],expected)
+
+    def test_fp_environment(self):
+        nofpe = [("nofpe",0)]
+        msb = [("msb",("O",0))]
+        jobs = [([4],4,p,[q]) for p,q in [(nofpe,msb),(msb,nofpe),([],nofpe)]]
+        self.assertEqual([r["status"] for r in check(jobs)], ["proved","proved","refuted"])
+
     def test_ranges(self):
         # Unsigned i8 and signed i8 imply separate tighter endpoints.
         unsigned = ("fprange",0,False,8)
@@ -119,7 +158,8 @@ class Facts(unittest.TestCase):
                     validate(dict(data, queries=bad))
 
     def test_invalid(self):
-        for atom in [("fpclass",0,1024), ("fpintegral",0), ("fitsfp",0,True,80),
+        for atom in [("is_f1",0), ("is_f3",0), ("finv",0), ("nofpe",0),
+                     ("fpclass",0,1024), ("fpintegral",0), ("fitsfp",0,True,80),
                      ("fitsfp",0,1,16), ("def",True), ("all",("X",0)), ("one",-1), ("def",1),
                      ("ult",0,1), ("all2",("O",0),("Z",1)), ("lowones",("O",0),1)]:
             with self.assertRaises(ValueError):

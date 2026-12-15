@@ -1,6 +1,6 @@
 """Optional independent comparison for the catalog's fact queries."""
 from dominance import Implications, rules, run
-from fact_implication import check, precond, queries
+from fact_implication import check, fp, precond, queries
 from girs import smt
 from worker import canonical, require
 
@@ -12,6 +12,10 @@ def compare():
         ([("fpintegral",0)],[("fpclass",0,504)]),
         ([("fpclass",0,264)],[("fpclass",0,504)]),
         ([("fpclass",0,264)],[("fpintegral",0)])]]
+    atoms = [("is_"+key,0) for key in fp.LITERALS] + [("finv",0), ("msb",("O",0))]
+    jobs += [([w],w,[a],[[b]]) for w in fp.FORMATS for a in atoms for b in atoms]
+    jobs += [([4],4,[a],[[b]]) for a,b in [(("nofpe",0),("msb",("O",0))),
+                                           (("msb",("O",0)),("nofpe",0))]]
     bounds = [("fprange",0,s,b) for s in (False,True) for b in (8,16,32,64)]
     jobs += [([w],w,[a],[[b]]) for w in [16,32,64] for a in bounds for b in bounds]
     class Capture(Implications):

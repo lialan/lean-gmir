@@ -202,7 +202,22 @@ def Mask.fits (z : Mask) (signed : Bool) (precision emax : Nat) : Formula :=
          (conjunction ((List.range low).map z.bit))
   cases.foldr either no
 
+/-- A known power of two whose reciprocal is normal. The exponent must
+    be nonzero and strictly below the largest finite exponent field.
+    The latter condition requires a zero above the exponent's low bit. -/
+def Mask.inverse (o : Mask) (fraction : Nat) : Formula :=
+  let z := {o with one := false}
+  let exponent := List.range' fraction (o.w-1-fraction)
+  let known := (List.range' fraction (o.w-fraction)).map fun k => either (z.bit k) (o.bit k)
+  conjunction [
+    conjunction ((List.range fraction).map z.bit),
+    conjunction known,
+    (exponent.map o.bit).foldr either no,
+    (exponent.tail.map z.bit).foldr either no]
+
 inductive Guard where
+  | literal (t : Mask) (bits : Nat)
+  | inverse (t : Mask) (fraction : Nat)
   | fits (t : Mask) (signed : Bool) (precision emax : Nat)
   | classes (t : Mask) (allowed : Nat)
   | integral (t : Mask)
@@ -217,6 +232,9 @@ inductive Guard where
   deriving FromJson
 
 def Guard.formula : Guard → Formula
+  | literal t bits => conjunction ((List.range t.w).map fun k =>
+      atom ((t.i,k),bits.testBit k))
+  | inverse t fraction => t.inverse fraction
   -- After the definedness bit, ten independent exclusions encode the
   -- possible class mask. Integrality is a separate analysis result.
   | classes t allowed => conjunction ((List.range 10).map fun k =>
