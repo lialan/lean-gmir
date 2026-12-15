@@ -86,6 +86,8 @@ def options(line, mir=False):
         key, value = match.groups()
         if key in ("stop-before", "stop-after", "simplify-mir"):
             require(not mir, "unexpected cut on MIR input")
+            if key == "stop-after" and value == "ir-translator":
+                out.append("-stop-after=ir-translator")
             continue
         if key == "run-pass" and mir:
             value = value or next(it, "")
@@ -107,6 +109,8 @@ def options(line, mir=False):
 
 
 def cuts(args, text):
+    if "-stop-after=ir-translator" in args:
+        return ["ir-translator"]
     if passes := [a for a in args if a.startswith("-run-pass=")]:
         return passes
     match = re.search(r'^target triple = "([^"]+)"', text, re.M)
@@ -125,7 +129,7 @@ def functions(text, cut):
         require(name[1] not in result, "duplicate MachineFunction")
         flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
         expected = dict(failedISel="false", selected="false", regBankSelected="false",
-                        legalized="false" if cut == "legalizer" else "true")
+                        legalized="false" if cut in ("ir-translator", "legalizer") else "true")
         if cut.startswith("-run-pass="):
             # MIR fixtures need not set legalized before invoking a combiner.
             expected.pop("legalized")
@@ -144,7 +148,7 @@ def sha(path):
 
 
 def compile_side(binary, args, path, cut, dest):
-    stop = [] if cut.startswith("-run-pass=") else ["-stop-before=" + cut]
+    stop = [] if cut == "ir-translator" or cut.startswith("-run-pass=") else ["-stop-before=" + cut]
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]
     info = dict(argv=argv, dump=dest.name)
     try:
@@ -173,6 +177,8 @@ def computation(lines):
             live[src[3]] = (src[1], src[2])
         elif dst and dst[1] not in outputs:
             outputs[dst[1]] = (dst[2], dst[3])
+        elif not outputs and re.fullmatch(rf"{REGISTER}:_\({TYPE}\) = COPY {REGISTER}\({TYPE}\)", line):
+            code.append(line)
         elif (not outputs and re.fullmatch(r"%.* = (?:[a-z]+ )*G_\w+ .*", line)
               and not re.search(r"::|\$|\b(?:implicit|undef)\b", line)):
             code.append(line)

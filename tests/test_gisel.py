@@ -40,6 +40,29 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 
+    def test_irtranslator(self):
+        line = "llc -global-isel -mattr=+sve -aarch64-enable-gisel-sve -stop-after=ir-translator %s"
+        args = gisel.options(line)
+        self.assertEqual(gisel.cuts(args, ""), ["ir-translator"])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"test.ll"
+            with patch.object(gisel.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, BODY.encode(), b"")) as run:
+                _, functions = gisel.compile_side("llc", args, path, "ir-translator", path.with_suffix(".mir"))
+                self.assertTrue(functions["f"])
+                stops = [a for a in run.call_args.args[0] if a.startswith("-stop-")]
+                self.assertEqual(stops, ["-stop-after=ir-translator"])
+        late = BODY.replace("legalized: false", "legalized: true")
+        self.assertIsNone(gisel.functions(late, "ir-translator")["f"])
+
+    def test_virtual_copy(self):
+        body = BODY.replace("G_ADD %0, %2", "COPY %0(i32)")
+        lines = gisel.functions(body, "legalizer")["f"]
+        _, _, code = gisel.computation(lines)
+        self.assertIn("COPY %in0(i32)", code)
+        with self.assertRaises(gisel.Unsupported):
+            gisel.computation([x.replace("COPY %0", "COPY undef %0") for x in lines])
+
     def test_run_pass(self):
         for separator in ("=", " "):
             line, = gisel.runs("# RUN: llc -run-pass" + separator +
