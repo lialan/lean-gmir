@@ -10,7 +10,6 @@ from worker import ROOT, canonical, checked_registry, exchange, identity, load, 
 
 
 def legacy():
-    sys.path.insert(0, str(TOOL))
     from girs import joint, known, smt, synth
     xor, = [r for r in pinned(TOOL/"rules.json")["rules"] if r["id"] == XOR]
     pair, = [r for r in pinned(TOOL/"joint/rules.json")["rules"] if r["id"] == JOINT]
@@ -67,7 +66,9 @@ def interval(values, confidence, seed):
 
 
 def run():
-    import z3
+    sys.path.insert(0, str(TOOL))
+    from girs import oracle as z3
+    version = z3.get_full_version()
     path = ROOT/".build/paired.json"
     path.unlink(missing_ok=True)
     policy = load(ROOT/"integration/policy.json")["comparison"]
@@ -103,7 +104,7 @@ def run():
                                 pairedSecondsCI=interval(deltas,policy["confidence"],seed))
         families[name] = dict(rows=rows,pairs=pairs,summary=summary)
         print(name, summary)
-    path.write_bytes(canonical(dict(checker=identity(),z3=z3.get_full_version(),seed=seed,
+    path.write_bytes(canonical(dict(checker=identity(),z3=version,seed=seed,
         scope="Fresh worker per arm, prechecked registry versus fresh solver queries. No release decision.",
         registrySeconds=kernel,confidence=policy["confidence"],families=families)))
 

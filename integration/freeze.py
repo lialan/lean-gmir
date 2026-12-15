@@ -34,6 +34,8 @@ def bench(root):
 
 
 if __name__ == "__main__":
+    if os.environ.get("GIRS_DIFFERENTIAL") != "1":
+        sys.exit("legacy solver disabled outside differential tests")
     if len(sys.argv) == 2:
         bench(Path(sys.argv[1]))
         sys.exit()

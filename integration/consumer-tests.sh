@@ -8,7 +8,7 @@ export GIRS_LLVM_BUILD="$(realpath "$LLVM_BUILD_DIR")"
 export GIRS_PLUGIN_BUILD="$PWD/.build/plugin"
 export GIRS_LLC="$GIRS_PLUGIN_BUILD/bin/llc"
 test -x "$GIRS_LLC"
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 GIRS_DIFFERENTIAL=1
 work=$(mktemp -d "$PWD/.build/regression-XXXXXX")
 trap 'rm -rf "$work"' EXIT
 git -c advice.detachedHead=false clone -q .consumer "$work"

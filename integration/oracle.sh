@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bash integration/setup.sh --check
-export PYTHONDONTWRITEBYTECODE=1
+export PYTHONDONTWRITEBYTECODE=1 GIRS_DIFFERENTIAL=1
 tool=.consumer/tools/gisel-rule-synth
 bash integration/extract.sh
 python3 -m unittest discover -s tests

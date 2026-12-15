@@ -1,0 +1,127 @@
+--- a/tools/gisel-rule-synth/girs/admission.py
++++ b/tools/gisel-rule-synth/girs/admission.py
+@@ -5,7 +5,7 @@
+ from pathlib import Path
+ import re
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import joint, ops, smt
+ 
+--- a/tools/gisel-rule-synth/girs/discover.py
++++ b/tools/gisel-rule-synth/girs/discover.py
+@@ -36,7 +36,7 @@
+ import time
+ 
+ import numpy as np
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+ from . import valuefacts
+--- a/tools/gisel-rule-synth/girs/history.py
++++ b/tools/gisel-rule-synth/girs/history.py
+@@ -3,7 +3,7 @@
+ import json
+ import os
+ import sqlite3
+-import z3
++from . import oracle as z3
+ 
+ from . import known
+ 
+--- a/tools/gisel-rule-synth/girs/joint.py
++++ b/tools/gisel-rule-synth/girs/joint.py
+@@ -253,7 +253,6 @@
+ 
+ def _has_ub(name, attr, ws_res, ws_ops):
+     """True if the operator can have undefined behaviour (a division)."""
+-    import z3
+     info = ops.REGISTRY[name]
+     xs = [z3.BitVec('a%d' % i, w) for i, w in enumerate(ws_ops)]
+     try:
+@@ -1311,7 +1310,6 @@
+     (the instructions that ``relax`` says lose them have none);
+     production proofs have flags=False, which is sound for any flags of
+     an instruction that dies (flags only add poison to the source)."""
+-    import z3
+     win = cand.win
+     n = len(win.inputs)
+     vidx = {}
+@@ -1424,7 +1422,7 @@
+ # of the definitions in the UB of the source. smt.py is not changed: the
+ # semantic model of the rule catalog (known.semantics_sha) stays the same.
+ 
+-import z3  # noqa: E402
++from . import oracle as z3  # noqa: E402
+ 
+ 
+ def flag_poison(name, flags, xs):
+--- a/tools/gisel-rule-synth/girs/mine.py
++++ b/tools/gisel-rule-synth/girs/mine.py
+@@ -575,7 +575,7 @@
+             frozen.update({'targets/' + n + '.json': _sha_file(
+                 self.p('frozen-baseline', n + '.json')) for n in targets.TARGETS})
+         import numpy
+-        import z3
++        from . import oracle as z3
+         ident = {
+             'run': c['name'], 'mode': c['mode'], 'target': self.target.name,
+             'source': {'llvm_commit': cli._git('rev-parse', 'HEAD'),
+--- a/tools/gisel-rule-synth/girs/opcheck.py
++++ b/tools/gisel-rule-synth/girs/opcheck.py
+@@ -23,7 +23,7 @@
+ import re
+ import subprocess
+ 
+-import z3
++from . import oracle as z3
+ 
+ from . import fp
+ from . import ops
+--- a/tools/gisel-rule-synth/girs/oracle.py
++++ b/tools/gisel-rule-synth/girs/oracle.py
+@@ -1,6 +1,9 @@
+-"""Load the legacy solver only when a symbolic operation needs it."""
++"""The legacy solver is available only for differential tests."""
++import os
+ 
+ 
+ def __getattr__(name):
++    if os.environ.get('GIRS_DIFFERENTIAL') != '1':
++        raise RuntimeError('legacy solver disabled outside differential tests')
+     import z3
+     return getattr(z3, name)
+--- a/tools/gisel-rule-synth/eval_parallel.py
++++ b/tools/gisel-rule-synth/eval_parallel.py
+@@ -16,8 +16,7 @@
+     script = Path(__file__).resolve().parents[3] / 'integration/parallel.py'
+     sys.exit(subprocess.call([sys.executable, '-S', script]))
+ 
+-import z3
+-from girs import emit, known
++from girs import emit, known, oracle as z3
+ 
+ 
+ def digest(value):
+--- a/tools/gisel-egraph/verify_rules.py
++++ b/tools/gisel-egraph/verify_rules.py
+@@ -63,6 +63,7 @@
+ """
+ 
+ import itertools
++import os
+ import re
+ import subprocess
+ import sys
+@@ -74,6 +75,9 @@
+ 
+     script = Path(__file__).resolve().parents[3] / "integration/egraph.py"
+     sys.exit(subprocess.call([sys.executable, "-S", script]))
++
++if os.environ.get('GIRS_DIFFERENTIAL') != '1':
++    sys.exit('legacy solver disabled outside differential tests')
+ 
+ import z3
+ 

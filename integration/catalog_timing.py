@@ -27,6 +27,7 @@ def workload(name):
 
 
 def oracle(name, rows):
+    require(os.environ.get("GIRS_DIFFERENTIAL") == "1", "legacy solver disabled outside differential tests")
     sys.path.insert(0, str(TOOL))
     from girs import admission, joint, known, smt
     backend = smt.Z3Backend(timeout_ms=60000)
@@ -105,8 +106,9 @@ def run():
             pair = dict(order=rng.sample(["oracle","lean"],2))
             for arm in pair["order"]:
                 cmd = [sys.executable] + (["-S"] if arm == "lean" else []) + [__file__,arm,name]
+                env = dict(os.environ, GIRS_DIFFERENTIAL="1" if arm == "oracle" else "0")
                 start = time.perf_counter()
-                result = json.loads(subprocess.check_output(cmd, cwd=ROOT))
+                result = json.loads(subprocess.check_output(cmd, cwd=ROOT, env=env))
                 result["wallSeconds"] = time.perf_counter()-start
                 require(result["workload"] == expected, "changed workload")
                 pair[arm] = result

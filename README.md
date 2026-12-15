@@ -608,9 +608,13 @@ python3 -m venv .venv
 )
 ```
 
-The repaired legacy paths still use Z3. Outside tests the static inventory
-finds nine direct importers and 43 indirect importers, including seven
-modules that use the lazy oracle. The results index checks the source
+Patch 15 gates the legacy solver behind `GIRS_DIFFERENTIAL=1`. The
+optional test scripts set it for their own processes. The catalog timing
+driver enables it only for the oracle subprocess. The Lean runner clears it.
+Without the opt-in, legacy calls fail before importing Z3, even when it
+is installed. Outside tests the patched consumer has two direct importers
+(the lazy oracle and the legacy e-graph verifier) and 50 indirect importers,
+including 14 modules that use the lazy oracle. The results index checks the source
 hashes, import paths and 18 client roles again against the consumer.
 Its `solverSurface` field records indirect paths and outstanding work
 by role. Static paths include functions the research runner never calls.
