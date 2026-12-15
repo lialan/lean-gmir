@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from fold_regions import cases, check_original, constant, obligation
+from fold_regions import cases, check_original, constants, obligation
 from worker import call
 
 
@@ -14,12 +14,12 @@ class FoldRegions(unittest.TestCase):
     $vgpr0 = COPY %4(s32)
     SI_RETURN implicit $vgpr0
 """
-        self.assertEqual(constant(body), -3)
+        self.assertEqual(constants(body, 1), [-3])
         for mutation in [body.replace("COPY %4", "COPY %5"), body.replace("s32", "s16"),
                          body.replace("SI_RETURN", "$vgpr1 = COPY %4(s32)\n    SI_RETURN"),
                          body.replace("-3", "4294967293")]:
             with self.assertRaises(ValueError):
-                constant(mutation)
+                constants(mutation, 1)
 
     def test_original(self):
         _, _, nodes = next(cases())
@@ -45,19 +45,48 @@ class FoldRegions(unittest.TestCase):
         name, _, nodes = next(cases())
         self.assertEqual(name, "compare_eq")
         row = dict(roots=[dict(reg="%3",original=3,optimized=1)],
-                   original=[dict(op="G_ICMP",type="s1",best=2),
+                   original=[dict(op="G_ICMP",type="s1",best=2,id=2),
                              dict(op="G_SELECT",type="s32",best=1,id=3,reg="%3")],
                    optimized=[dict(id=1,type="s32",value="0x4"),dict(id=2,type="s1",value="0x0")])
         with self.assertRaisesRegex(ValueError, "extracted"):
-            obligation(nodes, -3, row)
-        jobs = [obligation(nodes, 4, row)]
+            obligation(nodes, [-3], row)
+        jobs = [obligation(nodes, [4], row)]
         row["optimized"][1]["value"] = "0x1"
-        jobs.append(obligation(nodes, 4, row))
+        jobs.append(obligation(nodes, [4], row))
         row["optimized"][0]["value"] = "0xFFFFFFFD"
-        jobs.append(obligation(nodes, -3, row))
+        jobs.append(obligation(nodes, [-3], row))
         rows = call("evalBatch", [dict(dag=d,samples=[[]]) for d in jobs])
         self.assertEqual([r["rows"][0]["refines"] for r in rows], [True,False,False])
         for bad in ("0x2","0x100000001"):
             row["optimized"][1]["value"] = bad
             with self.assertRaisesRegex(ValueError, "out of range"):
-                obligation(nodes, -3, row)
+                obligation(nodes, [-3], row)
+
+    def test_overflow_observers(self):
+        body = """  bb.0:
+    %5:_(s32) = G_CONSTANT i32 2
+    %6:_(s32) = G_CONSTANT i32 1
+    $vgpr0 = COPY %5(s32)
+    $vgpr1 = COPY %6(s32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1
+"""
+        nodes = next(d for name,_,d in cases() if name == "uaddo_overflow")
+        roots = [dict(reg=f"%{i}",original=i,optimized=i) for i in (2,4)]
+        row = dict(roots=roots, original=[
+            dict(op="G_UADDO",res=0,type="s32",best=2,id=2,reg="%2"),
+            dict(op="G_UADDO",res=1,type="s1",best=3,id=3,reg="%3"),
+            dict(op="G_ZEXT",type="s32",best=4,id=4,reg="%4")],
+            optimized=[dict(id=2,type="s32",value="0x2"),dict(id=3,type="s1",value="0x1"),
+                       dict(id=4,type="s32",value="0x1")])
+        values = constants(body, 2)
+        self.assertEqual(values, [2,1])
+        self.assertEqual(len(obligation(nodes, values, row)["outputs"]), 6)
+        for wrong in [roots[::-1], roots[:1], [roots[0],roots[0]]]:
+            with self.assertRaises(ValueError):
+                obligation(nodes, values, dict(row,roots=wrong))
+        with self.assertRaises(ValueError):
+            obligation(nodes, values[::-1], row)
+        for wrong in [body.replace("COPY %6", "COPY %5"), body.replace("vgpr1", "vgpr0"),
+                      body.replace("%6:", "%5:")]:
+            with self.assertRaises(ValueError):
+                constants(wrong, 2)

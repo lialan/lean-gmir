@@ -337,12 +337,15 @@ comparison and scaling samples expose only result bits. These counts
 overlap and apply only to the sampled operands and environments.
 
 The region tests have separate counts.
-[fold_regions.py](integration/fold_regions.py) runs 15 AMDGPU MIR regions
+[fold_regions.py](integration/fold_regions.py) runs 28 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
 comparison predicates feeding select, four merge and extract offsets,
-and both slots of an unmerge feeding subtraction. The checker matches
-the exported operands to the input MIR and the extracted constant to
-the register copied to the return value. Lean checks both directions
+and both slots of an unmerge feeding subtraction. For signed and unsigned
+addition, subtraction and multiplication the tests also check the value,
+overflow bit and its zero extension with and without overflow. In one
+addition both return registers share the same constant. The checker matches
+the exported operands to the input MIR and each extracted constant
+to the corresponding return register. Lean checks both directions
 for the entire tuple of intermediate and final results on these constants.
 These fixtures do not establish universal folding laws.
 
@@ -361,6 +364,9 @@ and the extractor's use count. A shared source XOR cannot produce two
 different defined observations of the same result. Lean checks this
 counterexample to treating the replacement reads as independent. Whether
 the compiler preserves the required sharing in general remains open.
+The joint fixtures check all four 32-bit return registers after splitting
+the two 64-bit results in the original user order. The UADDO fixture
+checks the sum and zero-extended carry together.
 
 The following commands recheck saved evidence in the same build.
 
@@ -377,7 +383,7 @@ python3 -S integration/ledger.py --check
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
-| `mir/fold-regions.json` | Before and after hashes, exported constants and 15 tuple proofs |
+| `mir/fold-regions.json` | Before and after hashes, exported constants and 28 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
 

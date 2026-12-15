@@ -36,15 +36,53 @@ def cases():
     yield "split", body, [["G_UNMERGE_VALUES",[32,32],[literal(64,123456789012)]],
                           ["G_SUB",[32],[c,["n",0,1]]]]
 
+    # The overflow bit is also observed after zero extension. For the
+    # shared case both external roots materialize the same constant.
+    for op, boundary in [("UADDO",-3), ("SADDO",2147483647), ("USUBO",2),
+                  ("SSUBO",-2147483648), ("UMULO",-3), ("SMULO",2147483647)]:
+        variants = [("overflow",boundary,5), ("clear",12,5)]
+        if op == "UADDO":
+            variants.append(("shared",-3,4))
+        for suffix, x, y in variants:
+            body = f"""    %a:_(s32) = G_CONSTANT i32 {x}
+    %b:_(s32) = G_CONSTANT i32 {y}
+    %c:_(s32), %d:_(s1) = G_{op} %a, %b
+    %e:_(s32) = G_ZEXT %d(s1)
+"""
+            yield op.lower()+"_"+suffix, body, [
+                ["G_"+op,[32,1],[literal(32,x),literal(32,y)]],
+                ["G_ZEXT",[32],[["n",0,1]]]]
 
-def constant(body):
-    m = re.fullmatch(r"""  bb\.0:
-    (%\w+):_\(s32\) = G_CONSTANT i32 (-?\d+)
-    \$vgpr0 = COPY \1\(s32\)
-    SI_RETURN implicit \$vgpr0
-""", body)
-    require(m and -(1<<31) <= int(m[2]) < (1<<31), "wrong materialized fold")
-    return int(m[2])
+
+def observers(nodes):
+    if nodes[-1][0] == "G_ZEXT":
+        return """    $vgpr0 = COPY %c(s32)
+    $vgpr1 = COPY %e(s32)
+    SI_RETURN implicit $vgpr0, implicit $vgpr1
+"""
+    return """    $vgpr0 = COPY %d(s32)
+    SI_RETURN implicit $vgpr0
+"""
+
+
+def constants(body, count):
+    require(count in (1,2), "wrong number of observers")
+    header, *defs, ret = body.splitlines()
+    regs = [f"$vgpr{i}" for i in range(count)]
+    require(header == "  bb.0:" and ret == "    SI_RETURN implicit " + ", implicit ".join(regs),
+            "wrong return")
+    values = {}
+    for line in defs[:-count]:
+        m = re.fullmatch(r"    (%\w+):_\(s32\) = G_CONSTANT i32 (-?\d+)", line)
+        require(m and m[1] not in values and -(1<<31) <= int(m[2]) < (1<<31), "wrong materialized fold")
+        values[m[1]] = int(m[2])
+    sources = []
+    for reg, line in zip(regs, defs[-count:], strict=True):
+        m = re.fullmatch(r"    (\$vgpr\d+) = COPY (%\w+)\(s32\)", line)
+        require(m and m[1] == reg and m[2] in values, "wrong copy")
+        sources.append(m[2])
+    require(set(sources) == values.keys(), "unused constant")
+    return [values[k] for k in sources]
 
 
 def check_original(nodes, row):
@@ -75,14 +113,16 @@ def check_original(nodes, row):
     require(canonical(actual) == canonical(expected), "wrong source instruction")
 
 
-def obligation(nodes, value, row):
-    binding, = row["roots"]
-    selected = binding["optimized"]
-    require(type(selected) is int and selected >= 0 and
-            canonical(binding) == canonical(dict(reg="%3", original=3, optimized=selected)),
-            "wrong fold root")
-    # Each fixture has two instructions after the constants. Check the
-    # extracted intermediate results as well, including both unmerge slots.
+def obligation(nodes, values, row):
+    roots = [2,4] if nodes[-1][0] == "G_ZEXT" else [3]
+    require(len(row["roots"]) == len(values) == len(roots), "missing fold root")
+    observed = {}
+    for i, value, binding in zip(roots, values, row["roots"], strict=True):
+        selected = binding["optimized"]
+        require(type(selected) is int and selected >= 0 and
+                canonical(binding) == canonical(dict(reg=f"%{i}", original=i, optimized=selected)),
+                "wrong fold root")
+        observed[i] = selected, value % (1<<32)
     ids = {}
     for item in row["optimized"]:
         k = item["id"]
@@ -90,20 +130,21 @@ def obligation(nodes, value, row):
                 and re.fullmatch(r"0x[0-9a-fA-F]{1,16}",item["value"]), "expected scalar constant")
         ids[k] = item
     outputs = []
+    used = set()
     entries = [(i,j,w) for i,(_,ws,_) in enumerate(nodes) for j,w in enumerate(ws)]
     for (i,j,w), original in zip(entries,row["original"],strict=True):
         k = original["best"]
         require(type(k) is int and k in ids and original["op"] == nodes[i][0].partition(":")[0]
                 and original["type"] == ids[k]["type"] == f"s{w}"
                 and type(original.get("res",0)) is int and original.get("res",0) == j, "wrong result")
-        n = int(ids.pop(k)["value"],16)
+        used.add(k)
+        n = int(ids[k]["value"],16)
         require(n < 1<<w, "constant out of range")
-        if i == 1:
-            require(k == selected and original["reg"] == "%3" and original["id"] == 3
-                    and value % (1<<32) == n, "different extracted constant")
+        if original["id"] in observed:
+            require(observed.pop(original["id"]) == (k,n), "different extracted constant")
         pair = [["n",i,j],literal(w,n)]
         outputs.extend([pair,pair[::-1]])
-    require(not ids, "unused constant")
+    require(not observed and used == ids.keys(), "missing root or unused constant")
     return dict(inputs=[],nodes=nodes,guard=["true"],outputs=outputs)
 
 
@@ -116,13 +157,14 @@ def statements(before, after, regions):
             cases(), bodies(before), bodies(after), regions, strict=True):
         require(fn == out == row["fn"] == name, "wrong function")
         check_frame(before, name, TRIPLE)
-        require(pre == "  bb.0:\n" + source + "    $vgpr0 = COPY %d(s32)\n    SI_RETURN implicit $vgpr0\n",
+        require(pre == "  bb.0:\n" + source + observers(nodes),
                 "wrong source")
-        require(row["triple"] == TRIPLE+"-amd-amdhsa" and row["stage"] == "pre-legalizer"
+        require(canonical([row["version"],row["bb"],row["blocker"]]) == b'[3,0,""]'
+                and row["triple"] == TRIPLE+"-amd-amdhsa" and row["stage"] == "pre-legalizer"
                 and row["profitable"] is True and row["refinement"] is False and row["inputs"] == [],
                 "wrong fold context")
         check_original(nodes, row)
-        yield obligation(nodes, constant(post), row)
+        yield obligation(nodes, constants(post, len(row["roots"])), row)
 
 
 def collect():
@@ -133,10 +175,8 @@ name: {name}
 tracksRegLiveness: true
 body: |
   bb.0:
-{source}    $vgpr0 = COPY %d(s32)
-    SI_RETURN implicit $vgpr0
-...
-""" for name,source,_ in cases())
+{source}{observers(nodes)}...
+""" for name,source,nodes in cases())
     with TemporaryDirectory(dir=OUT) as tmp:
         path = Path(tmp)/"regions.jsonl"
         before, after = [subprocess.check_output([BASELINE, "-mtriple="+TRIPLE+"-amd-amdhsa",
@@ -145,7 +185,7 @@ body: |
             text=True, input=mir, timeout=30) for passes in ("none","gisel-egraph-combiner")]
         rows = [json.loads(line,object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
     jobs = list(statements(before,after,rows))
-    require(len(jobs) == 15, "incomplete fold run")
+    require(len(jobs) == 28, "incomplete fold run")
     proofs = prove(jobs)
     require(initial == proof_identity() and binary == file_digest(BASELINE), "changed fold checker")
     return dict(**initial, compiler=binary, before=digest(before), after=digest(after),
