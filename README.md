@@ -982,28 +982,37 @@ the two upper percentiles both report the maximum.
 
 ### Measured limits
 
-The [recorded run](results/9e5b415) uses the catalog and measurement
-code at [9e5b415](https://github.com/lialan/lean-gmlir/tree/9e5b415).
-It predates patch 13, which requires all requested schedules outside
-discovery. The measured ordinary path already checked singleton schedules.
-Each row below uses five randomized cold process pairs. Times include
+The [cold catalog run](results/b155276/catalog-timing.json) and
+[checked comparison](results/b155276/checked-comparison.json) use
+[b155276](https://github.com/lialan/lean-gmlir/tree/b155276).
+The [earlier run](results/9e5b415) predates patch 13, which requires all
+requested schedules outside discovery. Both ordinary runs checked singleton
+schedules. Each row below uses five randomized cold process pairs. Times include
 initialization, the Lean kernel audit and proof replay on the Lean side.
 The interval is a paired 95% bootstrap estimate for the mean difference
 in wall time, in seconds. Negative differences favor Lean.
 
 | Workload | Obligations | Z3 mean (s) | Lean mean (s) | Lean minus Z3 (s) |
 | --- | ---: | ---: | ---: | ---: |
-| Ordinary | 1,150 | 17.02 | 8.77 | −8.52 to −7.95 |
-| Joint | 42 | 1.09 | 8.69 | 7.57 to 7.64 |
-| Candidates | 318 | 5.21 | 22.29 | 16.72 to 17.41 |
+| Ordinary | 1,150 | 18.00 | 9.20 | −9.08 to −8.51 |
+| Joint | 42 | 0.76 | 8.51 | 7.68 to 7.84 |
+| Candidates | 318 | 5.18 | 22.92 | 17.30 to 18.28 |
 
 The joint and candidate groups missed the provisional throughput and
 latency limits. All three groups exceeded the peak process RSS limit.
-The joint group spent over eight seconds per run initializing and
-checking the registry. Five pairs give little information about tail
-latency. These measurements cannot establish campaign throughput.
+Peak process RSS ranged from 2,128 to 2,170 MiB for Lean across the
+three groups and was 153 MiB for the oracle. Registry initialization
+and checking took 8.30 seconds on average for the joint group. Five pairs
+give little information about tail latency. Other verification jobs ran
+on this machine during the measurement. These measurements cannot establish
+campaign throughput.
 
-For the AArch64 pilot, 33 files across three splits produced 165 triples
+The ordinary group has 1,152 branches across 1,150 obligations.
+In the raw timings, `certificateBytes` counts serialized registry replies.
+For candidates this covers 49 mappings. The other 269 required kernel
+reconstruction, recorded separately under `kernelProofs` and `proofDigest`.
+
+For the [earlier AArch64 pilot](results/9e5b415/mibench-results.json), 33 files across three splits produced 165 triples
 of pass-off, historical and shift-only runs. Both enabled arms preserved
 instruction count, code bytes and fallback behavior on each file.
 All three arms fell back for `bmh_init` and `bmhi_init` in the validation split.
