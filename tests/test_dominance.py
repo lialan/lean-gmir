@@ -1,10 +1,12 @@
+from collections import Counter
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
-from dominance import Implications, run, synth
+from dominance import Implications, TOOL, pinned, precond, rules, run, synth
+from girs import ir
 
 
 SIGN = (("msb", ("Z", 0)),)
@@ -51,3 +53,35 @@ class Dominance(unittest.TestCase):
         self.assertEqual(sum(map(len,retained.values())), 20)
         self.assertEqual(len(backend.results), 86)
         self.assertEqual({r["status"] for r in backend.results.values()}, {"refuted"})
+
+    def test_rule_catalog(self):
+        backend = Implications()
+        self.assertEqual(len(rules(backend)), 27)
+        self.assertEqual(Counter(r["status"] for r in backend.results.values()),
+                         {"refuted":157, "proved":64, "vacuous":4})
+
+    def duplicate(self, backend):
+        rule = next(r for r in pinned(TOOL/"rules.json")["rules"]
+                    if not r["needs_one_use"] and ir.interior_nodes(ir.from_json(r["source_json"])))
+        rule.pop("dominated_by",None)
+        for d in rule["disjuncts"]:
+            d["_pred"] = tuple(precond.atom_from_json(a) for a in d["pred_json"])
+        client = synth.Synthesizer(backend)
+        client.rules = {"a":dict(rule,id="a",needs_one_use=True), "b":dict(rule,id="b")}
+        return client
+
+    def test_replacement_cannot_add_one_use(self):
+        client = self.duplicate(Implications())
+        self.assertEqual(client._mark_dominated(), 1)
+        self.assertEqual(client.rules["a"].get("dominated_by"), "b")
+        self.assertNotIn("dominated_by", client.rules["b"])
+
+    def test_incomplete_rule_batch(self):
+        backend = Mock()
+        client = self.duplicate(backend)
+        backend.implies_batch.side_effect = lambda jobs: [None] * len(jobs)
+        self.assertEqual(client._mark_dominated(), 0)
+        backend.implies_batch.side_effect = lambda jobs: [True] * (len(jobs)-1)
+        with self.assertRaisesRegex(ValueError,"incomplete rule implication"):
+            client._mark_dominated()
+        self.assertFalse(any("dominated_by" in r for r in client.rules.values()))

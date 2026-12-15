@@ -1,0 +1,93 @@
+--- a/tools/gisel-rule-synth/girs/synth.py
++++ b/tools/gisel-rule-synth/girs/synth.py
+@@ -874,4 +874,30 @@
+                                 -b['support']['occurrences'], b['id'])
+ 
++        aligned = {}
++        if hasattr(self.backend, 'implies_batch'):
++            jobs = []
++            for rules in groups.values():
++                for b in rules:
++                    for a in rules:
++                        if a is b or a['cost']['replacement'] > b['cost']['replacement']:
++                            continue
++                        ranges = []
++                        for queries in self._rule_queries(b, a, match):
++                            start = len(jobs)
++                            jobs.extend(queries)
++                            ranges.append(range(start, len(jobs)))
++                        aligned[b['id'], a['id']] = ranges
++            answers = list(self.backend.implies_batch(jobs))
++            if len(answers) != len(jobs):
++                raise ValueError('incomplete rule implication batch')
++
++        def implies(b, a):
++            if aligned:
++                return any(all(answers[i] is True for i in indices)
++                           for indices in aligned[b['id'], a['id']])
++            return any(all(precond.implies_dnf(p, d, vw, self.backend, rw)
++                           for vw, rw, p, d in queries)
++                       for queries in self._rule_queries(b, a, match))
++
+         n = 0
+         for rules in groups.values():
+@@ -882,9 +908,9 @@
+                             b['cost']['replacement']:
+                         continue
+-                    if not self._implies_rule(b, a, match):
++                    if not implies(b, a):
+                         continue
+                     if a['cost']['replacement'] == \
+                             b['cost']['replacement'] and \
+-                            self._implies_rule(a, b, match) and \
++                            implies(a, b) and \
+                             not better(a, b):
+                         continue
+@@ -894,8 +920,11 @@
+         return n
+ 
+-    def _implies_rule(self, b, a, match):
+-        """True if rule ``a`` applies wherever rule ``b`` does: for some
+-        alignment of their (equal) sources, every disjunct of b at each of
+-        its proved widths implies the disjunction of a at those widths."""
++    def _rule_queries(self, b, a, match):
++        """One group per alignment. A single alignment must cover every
++        disjunct of b at all its proved widths."""
++        if a['needs_one_use'] and not b['needs_one_use']:
++            return
++        if not b['disjuncts'] or any(not d['width_maps'] for d in b['disjuncts']):
++            return
+         asrc, avw = ir.from_json(a['source_json']), tuple(a['vw'])
+         bsrc, bvw = ir.from_json(b['source_json']), tuple(b['vw'])
+@@ -910,5 +939,5 @@
+                     set(b.get('const_vars', ())):
+                 continue
+-            ok = True
++            queries = []
+             for db in b['disjuncts']:
+                 for mb in db['width_maps']:
+@@ -923,15 +952,14 @@
+                             dnf.append([precond.rename_atom(x, sigma)
+                                         for x in da['_pred']])
+-                    if not dnf or not precond.implies_dnf(
+-                            db['_pred'], dnf,
+-                            tuple(mb[w] for w in bvw), self.backend,
+-                            mb[bsrc[1]]):
+-                        ok = False
++                    if not dnf:
+                         break
+-                if not ok:
+-                    break
+-            if ok and set(wmap) <= set(aws):
+-                return True
+-        return False
++                    queries.append((tuple(mb[w] for w in bvw), mb[bsrc[1]],
++                                    db['_pred'], dnf))
++                else:
++                    continue
++                break
++            else:
++                if set(wmap) <= set(aws):
++                    yield queries
+ 
+     def _settle_interior_choice(self, rule):

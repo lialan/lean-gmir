@@ -19,7 +19,7 @@ ROLES = {
     "discovery": ("discover egraph", "discovery", "Pilot windows and replayed counterexamples", "Full candidate bank"),
     "choices": ("smt", "choices", "Private and shared byte fixtures", "General choice coupling and UB"),
     "guards": ("precond valuefacts", "fact_implication", "Catalog KnownBits, class, integral and precision facts", "General guard synthesis and FP literal predicates"),
-    "synthesis": ("synth", "dominance", "Mask minimization and width-aware clause dominance", "General CEGIS and rule dominance"),
+    "synthesis": ("synth", "dominance", "Mask minimization, clause and rule dominance on the pinned catalog", "General CEGIS and target eligibility"),
     "recipes": ("ir discover smt emit", "recipes", "Closed integer bindings", "Parametric recipes and emission"),
     "regions": ("region sibling vector", "vectors", "Stable integer lane tuples and constant permutations", "Dynamic indices, choices and sibling discovery"),
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),

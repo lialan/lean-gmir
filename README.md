@@ -92,7 +92,12 @@ domain. For example, a zero sign bit implies an unsigned value below eight
 at width four. At width eight it permits 127. The filters retain a guard
 when a replacement lacks a schedule or an implication is inconclusive.
 Run `python3 -S integration/dominance.py` to replay the 86 distinct
-comparisons across the nine multi-clause rules.
+comparisons across the nine multi-clause rules. Patch 12 also rederives
+all 27 rule substitutions from 225 distinct fact queries. It requires one
+operand alignment to cover all widths and clauses of the replaced rule.
+A substitute that requires a single use cannot displace a rule that allows
+shared uses. This comparison uses generic costs and leaves target eligibility
+and profitability to separate checks.
 
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle

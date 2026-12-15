@@ -38,6 +38,23 @@ def run(backend):
     return retained
 
 
+def rules(backend):
+    client = synth.Synthesizer(backend)
+    expected = {}
+    for r in pinned(TOOL/"rules.json")["rules"]:
+        if "dominated_by" in r:
+            expected[r["id"]] = r.pop("dominated_by")
+        for d in r["disjuncts"]:
+            d["_pred"] = tuple(precond.atom_from_json(a) for a in d["pred_json"])
+        client.rules[r["id"]] = r
+    count = client._mark_dominated()
+    actual = {k:r["dominated_by"] for k,r in client.rules.items() if "dominated_by" in r}
+    require(count == len(expected) and actual == expected, "changed dominated rules")
+    return actual
+
+
 if __name__ == "__main__":
     backend = Implications()
     print(run(backend), len(backend.results))
+    backend = Implications()
+    print(len(rules(backend)), "dominated rules,", len(backend.results), "queries")

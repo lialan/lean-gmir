@@ -1,7 +1,8 @@
 """Optional independent comparison for the catalog's fact queries."""
+from dominance import Implications, rules, run
 from fact_implication import check, precond, queries
 from girs import smt
-from worker import require
+from worker import canonical, require
 
 
 def compare():
@@ -13,6 +14,16 @@ def compare():
         ([("fpclass",0,264)],[("fpintegral",0)])]]
     bounds = [("fprange",0,s,b) for s in (False,True) for b in (8,16,32,64)]
     jobs += [([w],w,[a],[[b]]) for w in [16,32,64] for a in bounds for b in bounds]
+    class Capture(Implications):
+        def implies_batch(self, batch):
+            comparisons.update((canonical(q),q) for q in batch)
+            return super().implies_batch(batch)
+
+    comparisons = {}
+    capture = Capture()
+    run(capture)
+    rules(capture)
+    jobs.extend(comparisons.values())
     backend = smt.Z3Backend(timeout_ms=10000)
     for job,result in zip(jobs,check(jobs),strict=True):
         vw,rw,p,d = job
