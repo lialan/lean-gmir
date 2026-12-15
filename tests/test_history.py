@@ -89,6 +89,36 @@ class History(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"changed replay"):
                 measure(self.db.parent,jobs,{},policy)
 
+    def test_benchmark_replay(self):
+        from copy import deepcopy
+        from history_timing import measure, validate
+        policy = dict(seeds=[17], minimumPairs=1, workers=16)
+        jobs = [{"case":n} for n in range(3)]
+        replies = [dict(status="refuted")]*3
+        empty = dict(logical=3, hits=0, verified=3, replayed=3, attempts=2, timeouts=0)
+        hit = dict(empty, hits=3, verified=0, attempts=1)
+        with patch("history_timing.run", side_effect=[(replies,c) for c in
+                   (empty,hit,empty,empty,empty,hit)]):
+            data = measure(self.db.parent,jobs,{},policy)
+        counts = dict(empty=empty, verified=hit)
+        def check(result):
+            validate(result, replies, counts, policy)
+        check(data)
+        for k,v in (("certificates","wrong"),("certificateBytes",1),
+                    ("samples",data["samples"][1:]),("samples",data["samples"][::-1])):
+            with self.assertRaises(ValueError):
+                check({**data,k:v})
+        for k,v in (("seconds",0),("seconds",True),("seconds",float("inf")),
+                    ("attempts",2),("timeouts",1),("hits",2),("verified",False)):
+            bad = deepcopy(data)
+            bad["samples"][0]["verified"][k] = v
+            with self.assertRaises(ValueError):
+                check(bad)
+        bad = deepcopy(data)
+        bad["samples"][0]["order"].reverse()
+        with self.assertRaises(ValueError):
+            check(bad)
+
     def test_candidate_resume(self):
         from candidates import checkpoint
         dag = self.job["dag"]

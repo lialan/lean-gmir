@@ -254,6 +254,21 @@ These populations overlap. The target groups contain 34 variants and 99
 matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
 
+To measure cache reuse run the two commands below. The verifier uses
+a new temporary database, checks the certificates again and reconstructs
+the randomized schedule, cache counts and confidence intervals. A timeout
+or an incomplete pair invalidates the report.
+
+```sh
+python3 -S integration/history_timing.py
+python3 -S integration/history_timing.py --check
+```
+
+The measured workload has 1,197 requests, including three refutations.
+Deduplication leaves 632 queries. Both arms start after the registry audit
+and replay all 632 results in fresh workers. An empty cache also requires
+verification. This comparison excludes the separate candidate snapshot.
+
 For seven rules the replacement computes an integer constant.
 [recipe_emit.py](integration/recipe_emit.py) checks the generated APInt
 expression and ordered shift bounds for all 38 selected mappings. Lean
