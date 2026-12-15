@@ -296,6 +296,47 @@ theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
 
 theorem addLeftComm {w : Nat} (a b c : BitVec w) : a + (b + c) = b + (a + c) := by ac_rfl
 
+-- Preserve poison on both sides when the original shift count is out of range.
+private theorem shiftedComplement {w v : Nat} (c k : BitVec w) (n : Value v)
+    (h : c = BitVec.allOnes w) (one : k = 1) :
+    Op.sub.eval (shift (· <<< ·) (.val c) n) (.val k) =
+      Op.xor.eval (.val c) (shift (· <<< ·) (.val k) n) := by
+  subst c
+  subst k
+  cases n with
+  | poison => rfl
+  | val x =>
+    simp only [Op.eval, sub, bxor, shift]
+    split
+    · simp only [strict, BitVec.allOnes_xor, BitVec.not_eq_neg_add, BitVec.sub_eq_add_neg]
+      simp only [← BitVec.neg_one_eq_allOnes, BitVec.shiftLeft_neg]
+      rfl
+    · rfl
+
+private theorem addShiftedOnes {w v : Nat} (c : BitVec w) (n : Value v)
+    (h : c = BitVec.allOnes w) :
+    Op.add.eval (.val c) (shift (· <<< ·) (.val c) n) =
+      Op.xor.eval (.val c) (shift (· <<< ·) (.val 1#w) n) := by
+  rw [← shiftedComplement c 1#w n h rfl]
+  subst c
+  cases shift (· <<< ·) (.val (BitVec.allOnes w)) n <;>
+    simp [Op.eval, GMIR.add, sub, strict, BitVec.add_comm, BitVec.sub_eq_add_neg,
+      BitVec.neg_one_eq_allOnes]
+
+private theorem shiftRoundTrip {w v : Nat} (c : BitVec w) (x : Value w) (n : Value v)
+    (h : c = BitVec.allOnes w) :
+    Op.and.eval x (shift (· >>> ·) (.val c) n) =
+      shift (· >>> ·) (shift (· <<< ·) x n) n := by
+  subst c
+  cases n <;> cases x <;> simp only [Op.eval, band, shift, strict] <;> try rfl
+  rename_i n x
+  by_cases hn : n.toNat < w
+  · simp only [hn, ite_true, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [BitVec.getLsbD_shiftLeft, Bool.and_comm, show ¬ n.toNat + i < n.toNat by omega]
+  · simp [hn]
+
 private theorem atZero {w : Nat} (x : BitVec w) :
     ((0#w).ult x = true ↔ x ≠ 0#w) := by
   rw [BitVec.ult_iff_toNat_lt, BitVec.toNat_zero]
@@ -847,7 +888,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | apply refinesEq; symm; exact umulhOne _ (by decide) hg)
     all_goals try (solve
       | apply refinesEq
-        simp (disch := decide) only [subFromOnes, signArithmetic, addAC, addComm, reverseCmp, reorder])
+        simp (disch := decide) only [shiftedComplement, addShiftedOnes, shiftRoundTrip, subFromOnes,
+          signArithmetic, addAC, addComm, reverseCmp, reorder])
     $casesStx:tactic*
     $pieceCases:tactic*
     $permutationCases:tactic*

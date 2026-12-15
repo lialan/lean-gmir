@@ -180,6 +180,22 @@ class Inventory(unittest.TestCase):
         self.assertEqual(select([*jobs, wrong_mask, wrong_sum, wrong_cmp]), jobs)
         self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
 
+    def test_shift_masks(self):
+        from archive import snapshot
+        from archive_replay import select
+        from candidates import prove
+        from catalog import joint
+        rules = {r["id"]: r for r in snapshot()[0]}
+        jobs = [joint(rules["joint_" + suffix], {32:w})
+                for suffix in ("7f2ff8588d","ef0b567165","5165954019","b03e2e0d5c","9004b00237")
+                for w in (8,16,32,64)]
+        wrong_bit, wrong_mask, wrong_count = deepcopy([jobs[8], jobs[12], jobs[16]])
+        wrong_bit["nodes"][0][2][0][2] = "02"
+        wrong_mask["nodes"][2][2][0][2] = "fe"
+        wrong_count["nodes"][2][2][1] = ["in",0,8]
+        self.assertEqual(select([*jobs, wrong_bit, wrong_mask, wrong_count]), jobs)
+        self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
+
     def test_archive_recheck(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
