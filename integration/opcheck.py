@@ -159,27 +159,50 @@ def check_closed(jobs):
 
 
 def strict_jobs(name, rows):
-    """Decode the compiler's complete set of strict arithmetic observations."""
-    if name not in STATUS:
+    """Prove exactly the observations returned by the compiler's strict folder."""
+    comparison = name in ("G_STRICT_FCMP","G_STRICT_FCMPS")
+    scale = name == "G_STRICT_FLDEXP"
+    if name not in STATUS and not comparison and not scale:
         return []
     statements = []
     op = name.removeprefix("G_STRICT_")
-    fn = "fused" if op == "FMA" else f'binary "{op}"'
+    fields = {"w","rm","ops","out"}
+    if comparison:
+        fields.add("pred")
+    if name in STATUS:
+        fields.add("status")
     for row in rows:
-        require(row.keys() == {"w","rm","ops","out","status"}, "strict fold fields")
-        w, rm, status = row["w"], row["rm"], row["status"]
-        require(all(type(n) is int for n in (w,rm,status)) and w in (16,32,64)
-                and 0 <= rm < 5 and 0 <= status < 32, "strict fold environment")
+        require(row.keys() == fields, "strict fold fields")
+        out, rm = row["w"], row["rm"]
+        require(type(out) is int and type(rm) is int and 0 <= rm < 5, "strict fold environment")
+        operands = row["ops"]
+        require(len(operands) == (3 if op == "FMA" else 2), "strict fold arity")
+        w = int(operands[0].split(":")[0])
+        require(w in (16,32,64) and out == (1 if comparison else w), "strict fold width")
         args = []
-        for operand in row["ops"]:
-            width, value = operand.split(":")
-            require(width == str(w), "strict fold operand width")
-            args.append(number(w,value))
-        require(len(args) == (3 if op == "FMA" else 2), "strict fold arity")
-        value = number(w,row["out"])
-        # Only interpolate the allowlisted opcode and decoded integers.
-        xs = " ".join(f"({x}#{w})" for x in args)
-        statements.append(f"{fn} {rm} {xs} = ({value}#{w}, {status})")
+        for index, operand in enumerate(operands):
+            width, x = operand.split(":")
+            v = int(width)
+            require(v in (32,64) if scale and index == 1 else v == w, "strict fold operand width")
+            args.append(f"({number(v,x)}#{v})")
+        value = number(out,row["out"])
+        xs = " ".join(args)
+        # APFloat returns NoStatus for scalbn and comparisons.
+        if scale:
+            eq = f"(ldexp {rm} {args[0]} {args[1]}.toInt).1 = {value}#{out}"
+        elif comparison:
+            pred = row["pred"]
+            require(rm == 1 and isinstance(pred,str) and pred.isascii() and pred.isalpha(),
+                    "strict fold predicate")
+            signal = "true" if op == "FCMPS" else "false"
+            p = f'(GMIR.FPBits.predicates.idxOf "{pred}")'
+            eq = f"(decide ({p} < 16), (compareStrict {signal} {p} {xs}).1) = (true, {value}#1)"
+        else:
+            status = row["status"]
+            require(type(status) is int and 0 <= status < 32, "strict fold status")
+            fn = "fused" if op == "FMA" else f'binary "{op}"'
+            eq = f"{fn} {rm} {xs} = ({value}#{out}, {status})"
+        statements.append(eq)
     return statements
 
 
@@ -243,13 +266,13 @@ def collect():
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
         jobs.extend(fold_jobs(name, rows))
         strict.extend(strict_jobs(name, rows))
-    checked, _, _ = validate(counts)
-    require(len(set(strict)) == len(strict) == 58320, "strict fold inventory")
+    checked, statuses, _ = validate(counts)
+    require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
     # Always regenerate source from the compiler dump, never from cached proofs.
     with ThreadPoolExecutor(max_workers=8) as pool:
         chunks = (strict[i:i+512] for i in range(0,len(strict),512))
         list(pool.map(check_strict, chunks))
-    print(len(strict), "strict FP result and exception proofs")
+    print(len(strict), "strict FP result proofs including", statuses, "exception masks")
     proofs = check_closed(jobs)
     require(initial == proof_identity(), "changed fold checker")
     print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")

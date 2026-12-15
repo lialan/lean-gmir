@@ -108,6 +108,28 @@ class FoldSamples(unittest.TestCase):
             with self.assertRaises(ValueError):
                 strict_jobs("G_STRICT_FDIV",[dict(div,**change)])
 
+    def test_strict_value_only(self):
+        from opcheck import check_strict, strict_jobs
+        scale = dict(w=16,rm=1,ops=["16:3c00","32:ffffffff"],out="3800")
+        cmp = dict(w=1,rm=1,pred="uno",ops=["16:7c01","16:3c00"],out="1")
+        jobs = strict_jobs("G_STRICT_FLDEXP",[scale])
+        for name in ("G_STRICT_FCMP","G_STRICT_FCMPS"):
+            jobs.extend(strict_jobs(name,[cmp]))
+        self.assertEqual(len(set(jobs)),3)
+        check_strict(jobs)
+        for name, row in (("G_STRICT_FLDEXP",scale),("G_STRICT_FCMP",cmp)):
+            with self.assertRaisesRegex(ValueError, "strict fold proof"):
+                check_strict(strict_jobs(name,[dict(row,out="0")]))
+            with self.assertRaises(ValueError):
+                strict_jobs(name,[dict(row,status=0)])
+        with self.assertRaisesRegex(ValueError, "strict fold proof"):
+            check_strict(strict_jobs("G_STRICT_FCMP",[dict(cmp,pred="bogus",out="0")]))
+        for change in (dict(pred='bad"'),dict(w=16),dict(rm=0),dict(ops=["16:0","32:0"])):
+            with self.assertRaises(ValueError):
+                strict_jobs("G_STRICT_FCMPS",[dict(cmp,**change)])
+        with self.assertRaises(ValueError):
+            strict_jobs("G_STRICT_FLDEXP",[dict(scale,ops=["16:0","16:0"])])
+
     def test_rounding(self):
         from worker import call
         # Halfway between 1 and its successor in binary16.
