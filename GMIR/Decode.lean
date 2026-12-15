@@ -280,7 +280,13 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
 
 def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
   match (← g.getArr?).toList with
-  | [.str "and",l,r] => return .conj (← decodeAtom ws l) (← decodeAtom ws r)
+  | [.str "and",l,r] =>
+    -- A four-way unmerge may drop three operands. Bound the guard to
+    -- three atoms and keep the same right-associated form on replay.
+    let tail ← match (← r.getArr?).toList with
+      | [.str "and",m,n] => pure (Guard.conj (← decodeAtom ws m) (← decodeAtom ws n))
+      | _ => decodeAtom ws r
+    return .conj (← decodeAtom ws l) tail
   | _ => decodeAtom ws g
 
 def decode (j : Json) : Result Rule := do

@@ -473,6 +473,10 @@ private def permuted : {w : Nat} → GMIR.Expr w → Bool
   | _, .reverse .. | _, .rotateBy .. | _, .funnelShift .. | _, .count _ (.reverse ..) => true
   | _, _ => false
 
+private def pieceExpr : {w : Nat} → GMIR.Expr w → Bool
+  | _, .part .. | _, .merge .. => true
+  | _, _ => false
+
 private def overflowExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .overflow .. | _, .wrapped .. => true
   | _, _ => false
@@ -492,7 +496,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   let env := mkIdent `e
   let mut casesStx := #[]
   for (w,i) in r.inputs.zipIdx do
-    if let .defined .. := r.guard then
+    if r.guard matches .defined .. | .conj .. then
       casesStx := casesStx.push (← `(tactic| all_goals
         cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> try simp_all [hc]))
     else if w == 1 then
@@ -533,6 +537,19 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   if r.outputs.any (fun o => carryless o.src || carryless o.dst) then
     polyCases := polyCases.push (← `(tactic| all_goals try (solve
       | simp (disch := decide) [Refines, Op.eval, strict, polyZero, polyOne])))
+  let mut pieceCases := #[← `(tactic| skip)]
+  if r.outputs.any (fun o => pieceExpr o.src || pieceExpr o.dst) then
+    pieceCases := pieceCases.push (← `(tactic| all_goals try (solve
+      | simp only [extractBits, resizeVal, Refines, Bool.false_eq_true, ite_false]
+        all_goals try trivial
+        all_goals apply BitVec.eq_of_getLsbD_eq
+        all_goals intro j hj
+        all_goals simp (disch := omega) only [Nat.reduceMul, Nat.zero_add, BitVec.getLsbD_of_ge,
+          decide_eq_true, decide_eq_false, Bool.not_true, Bool.not_false, Bool.false_and,
+          Bool.and_false, Bool.true_and, Bool.or_false, Bool.false_or,
+          BitVec.getLsbD_or, BitVec.getLsbD_setWidth,
+          BitVec.getLsbD_shiftLeft, BitVec.getLsbD_ushiftRight]
+        all_goals grind)))
   let mut permutationCases := #[← `(tactic| skip)]
   if r.outputs.any (fun o => permuted o.src || permuted o.dst) then
     permutationCases := permutationCases.push (← `(tactic| all_goals try (solve
@@ -563,12 +580,13 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     simp only [Guard.holds] at hg
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     repeat' first | subst o | rcases h with h | h
-    all_goals simp only [GMIR.Expr.eval, extractBits]
+    all_goals simp only [GMIR.Expr.eval, GMIR.Pieces.eval, extractBits]
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
       selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt])
     $casesStx:tactic*
+    $pieceCases:tactic*
     $permutationCases:tactic*
     $overflowCases:tactic*
     $polyCases:tactic*
@@ -657,6 +675,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     ("axioms",toJson (axs.map Name.toString)),
     ("tier",.str "kernel")]).compress
 
+set_option maxRecDepth 4096
 set_option maxErrors 1000
 set_option maxHeartbeats 5000000
 set_option linter.unusedSimpArgs false

@@ -5,14 +5,14 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import permutation_instances, permutation_patterns
+from egraph import permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -73,6 +73,47 @@ class EGraph(unittest.TestCase):
                 else:
                     self.assertEqual(bad["outputs"], [["poison","poison"]])
         self.assertEqual(len(prove_chunk(proofs)), 56)
+
+    def test_pieces(self):
+        from candidates import prove_chunk
+        proofs = []
+        bad = []
+        total = 0
+        for name, _, _, drops in piece_patterns():
+            cases = list(piece_instances(name,drops))
+            total += len(cases)
+            for src, dst, reverse, dag in cases:
+                piece = src // int(name[-1]) if name.startswith("merge-of-") else min(src,dst)
+                if piece != 8 or (name.endswith("-to-trunc") and src != 32):
+                    continue
+                proofs.append(dag)
+                if not drops:
+                    continue
+                slot = int(name.split("-")[3])
+                count = len(dag["inputs"])
+                order = [slot] + [i for i in range(count) if i != slot]
+                sample = [[v,"00","00"] for v in ("12","34","56","78")[:count]]
+                samples = [sample]
+                for i in order[1:]:
+                    row = sample.copy()
+                    row[i] = ["poison","00","00"]
+                    samples.append(row)
+                good, *poisons = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                self.assertEqual(good["outputs"], [[sample[i][0]]*2 for i in order])
+                for i, row in zip(order[1:],poisons,strict=True):
+                    self.assertEqual((row["guard"],row["refines"]), (not reverse,not reverse))
+                    self.assertEqual(row["outputs"][1:], [["poison"]*2]*(count-1))
+                    if reverse:
+                        # Keep every definedness assumption except the one under test.
+                        guards = [["defined",8,k] for k in order[1:] if k != i]
+                        guard = (["and",*guards] if len(guards) == 2 else
+                                 guards[0] if guards else ["true"])
+                        bad.append(dict(dag=dict(dag,guard=guard),samples=[samples[order.index(i)]]))
+        self.assertEqual(total, 246)
+        self.assertEqual(len(prove_chunk(proofs)), 30)
+        self.assertEqual(len(bad), 20)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"], "refuted")
 
     def test_permutations(self):
         from catalog import Graph

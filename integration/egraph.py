@@ -112,6 +112,75 @@ def permutation_instances(name, lhs, rhs):
             yield [w] * (2+len(args)), w, w, src, dst
 
 
+def piece_patterns():
+    yield "extract-zero-to-trunc", "(G_EXTRACT:0 ?a)", "(G_TRUNC ?a)", None
+    yield "unmerge-0-to-trunc", "(G_UNMERGE_VALUES:0 ?a)", "(G_TRUNC ?a)", None
+    yield "merge-zero-to-zext", "(G_MERGE_VALUES ?a 0)", "(G_ZEXT ?a)", None
+    for count in (2,3,4):
+        names = "abcd"[:count]
+        parts = " ".join(f"(G_UNMERGE_VALUES:{i} ?a)" for i in range(count))
+        yield f"merge-of-unmerge-{count}", f"(G_MERGE_VALUES {parts})", "?a", None
+        args = " ".join("?"+c for c in names)
+        for i, c in enumerate(names):
+            lhs = f"(G_UNMERGE_VALUES:{i} (G_MERGE_VALUES {args}))"
+            yield f"unmerge-of-merge-{i}-of-{count}", lhs, "?"+c, " ".join(names.replace(c,""))
+
+
+def piece_instances(name, drops):
+    for w in WIDTHS:
+        for reverse in (False,True):
+            g = Graph()
+            guard = ["true"]
+
+            def pair(a,b):
+                return (b,a) if reverse else (a,b)
+
+            def split(a,n):
+                g.nodes.append(["G_UNMERGE_VALUES",[w]*n,[a]])
+                return [["n",len(g.nodes)-1,i] for i in range(n)]
+
+            if name.endswith("-to-trunc"):
+                for wide in WIDTHS:
+                    if wide <= w:
+                        continue
+                    g = Graph()
+                    a = ["in",0,wide]
+                    if name.startswith("extract-"):
+                        parts = [("G_EXTRACT:0",w,[a])]
+                    else:
+                        n, rem = divmod(wide,w)
+                        if rem or n > 8:
+                            continue
+                        # Emit the truncation first in the reverse DAG.
+                        if reverse:
+                            g.visit(("G_TRUNC",w,[a]))
+                        parts = split(a,n)
+                    outputs = [pair(parts[0],("G_TRUNC",w,[a])), *((x,x) for x in parts[1:])]
+                    yield wide, w, reverse, g.dag([wide],guard,outputs)
+                continue
+            if name == "merge-zero-to-zext":
+                a = ["in",0,w]
+                output = pair(("G_MERGE_VALUES",2*w,[a,literal(w,0)]),("G_ZEXT",2*w,[a]))
+                yield w, 2*w, reverse, g.dag([w],guard,[output])
+                continue
+            n = int(name[-1])
+            if not drops:
+                a = ["in",0,n*w]
+                output = pair(("G_MERGE_VALUES",n*w,split(a,n)),a)
+                yield n*w, n*w, reverse, g.dag([n*w],guard,[output])
+                continue
+            args = [["in",i,w] for i in range(n)]
+            slot = int(name.split("-")[3])
+            parts = split(g.visit(("G_MERGE_VALUES",n*w,args)),n)
+            if reverse:
+                atoms = [["defined",w,ord(c)-ord("a")] for c in drops.split()]
+                guard = atoms.pop()
+                for atom in reversed(atoms):
+                    guard = ["and",atom,guard]
+            outputs = [pair(parts[slot],args[slot]), *((x,x) for x in parts if x != parts[slot])]
+            yield w, w, reverse, g.dag([w]*n,guard,outputs)
+
+
 def cast_patterns():
     for outer, inner in (("trunc","trunc"),("zext","zext"),("sext","sext"),("sext","zext")):
         lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
@@ -307,7 +376,7 @@ def patterns():
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -418,6 +487,11 @@ def inventory():
                                  intermediateWidth=mid,
                                  direction=direction,canonicalization=name in static))
                 jobs.append(Graph().dag(ws, ["true"], [pair]))
+    for name, _, _, drops in piece_patterns():
+        for src, dst, reverse, dag in piece_instances(name,drops):
+            rows.append(dict(rule=name,width=dst,inputWidth=src,
+                             direction="reverse" if reverse else "forward",canonicalization=name in static))
+            jobs.append(dag)
     return digest(dump), unsupported, rows, jobs
 
 
