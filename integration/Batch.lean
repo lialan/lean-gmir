@@ -160,18 +160,21 @@ theorem signedBit {w : Nat} (x : BitVec w) (n : Nat) (h : n = 2^(w-1)) (hw : 0 <
   cases x.msb <;> simp
   exact_mod_cast hlt
 
-theorem flipTop (x : BitVec 32) : 2147483648#32 + x = 2147483648#32 ^^^ x := by
+private theorem flipSign {w : Nat} (x : BitVec w) :
+    BitVec.intMin w + x = BitVec.intMin w ^^^ x := by
   apply BitVec.eq_of_getLsbD_eq
   intro i hi
-  have noCarry : BitVec.carry i (BitVec.intMin 32) x false = false := by
+  have noCarry : BitVec.carry i (BitVec.intMin w) x false = false := by
     induction i with
     | zero => rw [BitVec.carry_zero]
     | succ i ih =>
       rw [BitVec.carry_succ, ih (by omega), BitVec.getLsbD_intMin]
-      simp [show i+1 ≠ 32 by omega]
-  rw [BitVec.getLsbD_add hi, BitVec.getLsbD_xor]
-  change BitVec.carry i 2147483648#32 x false = false at noCarry
-  simp [noCarry]
+      simp [show i+1 ≠ w by omega]
+  rw [BitVec.getLsbD_add hi, BitVec.getLsbD_xor, noCarry]
+  simp
+
+theorem flipTop (x : BitVec 32) : 2147483648#32 + x = 2147483648#32 ^^^ x :=
+  flipSign x
 
 theorem flipTopRight (x : BitVec 32) : x + 2147483648#32 = x ^^^ 2147483648#32 := by
   rw [BitVec.add_comm,flipTop,BitVec.xor_comm]
@@ -292,6 +295,90 @@ theorem refinesRefl {w : Nat} (a : Value w) : Refines a a := by
   cases a <;> trivial
 
 theorem addLeftComm {w : Nat} (a b c : BitVec w) : a + (b + c) = b + (a + c) := by ac_rfl
+
+private theorem atZero {w : Nat} (x : BitVec w) :
+    ((0#w).ult x = true ↔ x ≠ 0#w) := by
+  rw [BitVec.ult_iff_toNat_lt, BitVec.toNat_zero]
+  exact Nat.pos_iff_ne_zero.trans (not_congr (by simp [← BitVec.toNat_inj]))
+
+private theorem belowOne {w : Nat} (x : BitVec w) (h : 0 < w) :
+    (x.ult 1#w = true ↔ x = 0#w) := by
+  rw [BitVec.ult_iff_toNat_lt, BitVec.toNat_one h, Nat.lt_one_iff]
+  simp [← BitVec.toNat_inj]
+
+private theorem fullMask {w : Nat} (c x : BitVec w) (h : c = BitVec.allOnes w) :
+    x &&& c = x ∧ c ^^^ x = ~~~x ∧ x ^^^ c = ~~~x ∧ c - x = ~~~x := by
+  subst c
+  simp [BitVec.allOnes_sub_eq_not]
+
+private theorem compareNot {w : Nat} (x y : BitVec w) :
+    x.ult (~~~y) = y.ult (~~~x) := by
+  apply Bool.eq_iff_iff.mpr
+  simp only [BitVec.ult_iff_toNat_lt, BitVec.toNat_not]
+  omega
+
+private theorem maskArithmetic {w : Nat} (c x y : BitVec w) (h : c = BitVec.allOnes w) :
+    c ^^^ (y - x) = x + c - y ∧ x + (c ^^^ y) = x + c - y := by
+  subst c
+  rw [BitVec.allOnes_xor, BitVec.allOnes_xor, BitVec.not_eq_neg_add,
+    BitVec.not_eq_neg_add, BitVec.neg_sub, ← BitVec.neg_one_eq_allOnes]
+  simp only [BitVec.sub_eq_add_neg]
+  constructor <;> ac_rfl
+
+private theorem lowSum {w : Nat} (x y : BitVec w) (hw : 0 < w) :
+    1#w &&& (x + y) = 1#w &&& (x ^^^ y) := by
+  simp only [BitVec.and_comm (1#w), lowAnd, BitVec.setWidth_add _ _ hw,
+    BitVec.setWidth_xor, BitVec.add_eq_xor]
+
+-- Reassociate before splitting inputs. Each operand may be a partial
+-- computation, for example a shift with a variable amount.
+private theorem addAC {w : Nat} (x y z : Value w) :
+    Op.add.eval (Op.add.eval x y) z = Op.add.eval x (Op.add.eval y z) ∧
+    Op.add.eval x (Op.add.eval y z) = Op.add.eval y (Op.add.eval x z) := by
+  cases x <;> cases y <;> cases z <;>
+    simp [Op.eval, GMIR.add, strict, BitVec.add_assoc, addLeftComm]
+
+private theorem addComm {w : Nat} (x y : Value w) :
+    Op.add.eval x y = Op.add.eval y x := by
+  cases x <;> cases y <;> simp [Op.eval, GMIR.add, strict, BitVec.add_comm]
+
+private theorem subFromOnes {w : Nat} (c : BitVec w) (x : Value w)
+    (h : c = BitVec.allOnes w) :
+    Op.sub.eval (.val c) x = Op.xor.eval (.val c) x := by
+  subst c
+  cases x <;> simp [Op.eval, sub, bxor, strict, BitVec.allOnes_sub_eq_not]
+
+private theorem signArithmetic {w : Nat} (c : BitVec w) (x : Value w)
+    (h : c = BitVec.intMin w) :
+    Op.add.eval (.val c) x = Op.xor.eval (.val c) x ∧
+    Op.add.eval x (.val c) = Op.xor.eval (.val c) x ∧
+    Op.sub.eval x (.val c) = Op.xor.eval (.val c) x ∧
+    Op.xor.eval x (.val c) = Op.xor.eval (.val c) x := by
+  subst c
+  cases x with
+  | poison => exact ⟨rfl,rfl,rfl,rfl⟩
+  | val x =>
+    simp only [Op.eval, GMIR.add, sub, bxor, strict, BitVec.sub_eq_add_neg,
+      BitVec.neg_intMin, BitVec.add_comm x, BitVec.xor_comm x, flipSign, and_self]
+
+private theorem reverseCmp {w : Nat} (x y : Value w) :
+    compareVal .ugt x y = compareVal .ult y x ∧
+    compareVal .sgt x y = compareVal .slt y x ∧
+    compareVal .eq x y = compareVal .eq y x ∧
+    compareVal .ne x y = compareVal .ne y x := by
+  cases x <;> cases y <;> simp [compareVal, BEq.comm, bne_comm]
+
+private theorem reorder {w : Nat} (op : Op) (x y z : Value w)
+    (h : op = .and ∨ op = .xor ∨ op = .or ∨ op = .smax ∨ op = .smin ∨
+      op = .umax ∨ op = .umin) :
+    op.eval x (op.eval y z) = op.eval y (op.eval x z) := by
+  cases x <;> cases y <;> cases z <;>
+    rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simp [Op.eval, band, bxor, bor, strict, BitVec.slt_iff_toInt_lt,
+      BitVec.ult_iff_toNat_lt]
+  all_goals first | ac_rfl | (repeat' split
+                              all_goals first | rfl | apply BitVec.eq_of_toNat_eq; omega
+                                                    | apply BitVec.eq_of_toInt_eq; omega)
 
 theorem selectRight {w : Nat} (op : Op) (c : Value 1) (a x y : Value w) :
     choose c (op.eval a x) (op.eval a y) = op.eval a (choose c x y) := by
@@ -598,6 +685,14 @@ private def orderExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .select c a b => orderExpr c && orderExpr a && orderExpr b
   | _, _ => false
 
+-- Split boolean extensions only in total mask expressions. Splitting through
+-- a partially evaluated shift or select can exhaust the per-job budget.
+private def maskExpr : {w : Nat} → GMIR.Expr w → Bool
+  | _, .input _ | _, .lit _ => true
+  | _, .bin _ a b | _, .cmp _ a b => maskExpr a && maskExpr b
+  | _, .resize _ a => maskExpr a
+  | _, _ => false
+
 theorem disjointOps {w : Nat} (e : Env) (he : e.Sound)
     (hg : (Guard.masks w 0 1 false).holds e)
     (op : Op) (h : op = .add ∨ op = .xor ∨ op = .or) :
@@ -720,6 +815,17 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         all_goals simp [BitVec.usubOverflow, BitVec.ult, BitVec.uaddOverflow, BitVec.saddOverflow,
           BitVec.umulOverflow, BitVec.smulOverflow, Int.add_comm, Nat.add_comm,
           Int.mul_comm, Nat.mul_comm])))
+  let mut maskCases := #[← `(tactic| skip)]
+  if r.outputs.all (fun o => maskExpr o.src && maskExpr o.dst) then
+    maskCases := maskCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := decide) only [Refines, Bool.false_eq_true, ite_true, ite_false,
+          fullMask, boolExt, boolZext, BitVec.ule_eq_not_ult, compareNot]
+        repeat' split
+        all_goals try apply ofBoolCongr
+        all_goals simp_all [atZero, belowOne, BitVec.xor_eq_zero_iff, BitVec.sub_eq_iff_eq_add,
+          beq_iff_eq, bne_iff_ne])))
+    maskCases := maskCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := decide) only [Refines, maskArithmetic, lowSum])))
   let proof ← `(by
     intro $env he hg o h
     simp only [Guard.holds] at hg
@@ -739,6 +845,9 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         | exact knownMask $env he _ (by decide) hg
         | symm; exact knownMask $env he _ (by decide) hg)
     all_goals try (solve | apply refinesEq; symm; exact umulhOne _ (by decide) hg)
+    all_goals try (solve
+      | apply refinesEq
+        simp (disch := decide) only [subFromOnes, signArithmetic, addAC, addComm, reverseCmp, reorder])
     $casesStx:tactic*
     $pieceCases:tactic*
     $permutationCases:tactic*
@@ -752,6 +861,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,rotate,threeWay,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
       GMIR.add,sub,strict]
+    $maskCases:tactic*
     all_goals try (solve | simp only [lowBitCases]; split <;> simp [Refines])
     all_goals try simp only [andOneNat,BitVec.toNat_ofBool, Bool.toNat]
     all_goals try simp [strict, choose,

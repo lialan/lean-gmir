@@ -851,7 +851,7 @@ with the current registry and candidate proofs only. This accounts for
 74 registry matches and 269 reconstructed maps, leaving 2,021 unproved
 and two unsupported. The optional commands below reconstruct scalar proofs
 independently of file availability. The observed counts are 74 registry
-matches, 1,996 reconstructed maps and 296 unproved. Two reconstructed
+matches, 2,129 reconstructed maps and 163 unproved. Two reconstructed
 maps share the same proof for a suffix after a retained `G_FREEZE` prefix.
 For these rows `retainedOutput: 0` identifies the unchanged first output.
 The suffix proof quantifies over one arbitrary i1 value, including poison,

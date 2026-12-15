@@ -154,6 +154,32 @@ class Inventory(unittest.TestCase):
         with self.assertRaises(ValueError):
             check([d], [dict(index=True,diagnostic="inconclusive")], probe=True)
 
+    def test_historical_scalar_identities(self):
+        from archive import snapshot
+        from archive_replay import select
+        from candidates import prove
+        from catalog import joint
+        rules = {r["id"]: r for r in snapshot()[0]}
+        jobs = [joint(rules[name], widths) for name, widths in [
+            ("joint_d7594434b5", {32:32}),
+            ("joint_869315f15c", {16:16,32:32}),
+            ("joint_13b6c85a43", {64:64}),
+            ("joint_1ebd94fb92", {1:1,32:32}),
+            ("joint_019f6583ba", {16:16,32:32}),
+            ("joint_3e25c8df5f", {32:32}),
+            ("joint_7e4890a463", {64:64}),
+            ("joint_4bd95cebb8", {1:1,32:32}),
+            ("joint_273440011a", {1:1,32:32}),
+            ("joint_43a48f82e2", {1:1,32:32}),
+        ]]
+        wrong_mask, wrong_sum = deepcopy(jobs[1:3])
+        wrong_mask["nodes"][2][2][1][2] = "8001"
+        wrong_sum["nodes"][4][0] = "G_SUB"
+        wrong_cmp = deepcopy(jobs[7])
+        wrong_cmp["nodes"][-1][0] = "G_ICMP:uge"
+        self.assertEqual(select([*jobs, wrong_mask, wrong_sum, wrong_cmp]), jobs)
+        self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
+
     def test_archive_recheck(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch
