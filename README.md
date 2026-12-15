@@ -73,6 +73,14 @@ These populations overlap. The target groups contain 34 variants and 99
 matcher records. The inventory marks 24 selected clause maps and 24 DNF
 maps with infeasible guards. They contribute no evidence of a possible firing.
 
+[FactImplication.lean](integration/FactImplication.lean) checks implication
+over consistent known bits and definedness, independently of concrete values.
+The adapter accepts positive DNFs of `def`, `one`, `all`, `msb`, `lowones` and
+`hiones`. Of 595 clause maps, 307 use only these atoms, including 166 empty
+guards. Removing a single atom gives 148 counterexamples, each checked
+against the consumer predicates. This says the weaker facts do not imply
+the original guard. The rewrite itself might still be valid.
+
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle
 expressions with stable inputs. Each proof checks one tuple of up to eight
