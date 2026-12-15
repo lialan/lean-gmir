@@ -861,7 +861,9 @@ Independent scalar replay reconstructs 1,798 distinct proofs covering
 2,150 maps. With the same 74 registry matches, 142 maps remain unproved.
 The checker compares every mapping across the two reports. It sends
 known candidates directly to strict proof reconstruction, since the
-bounded search can miss a provable statement. The commands below run
+bounded search can miss a provable statement. On recheck it also sends
+previously proved statements from the reconstructed archive directly to
+Lean. A saved proof cannot add a statement to the archive. The commands below run
 this part of the report separately.
 
 Two reconstructed

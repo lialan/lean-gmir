@@ -211,6 +211,28 @@ class Inventory(unittest.TestCase):
         self.assertEqual(proof["dag"], dag)
         self.assertEqual(proof["tier"], "kernel")
 
+    def test_recheck_reconstructs_previous_successes(self):
+        import archive_replay
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from worker import canonical
+        dag = dict(inputs=[8], guard=["true"], nodes=[], outputs=[[["in",0,8],["in",0,8]]])
+        with TemporaryDirectory() as tmp, patch.object(archive_replay, "OUT", Path(tmp)), \
+                patch.object(archive_replay, "checked_registry", return_value={}), \
+                patch.object(archive_replay, "inventory", return_value=[]), \
+                patch("archive.joint", return_value=dag), \
+                patch.object(archive_replay, "joint", return_value=dag), \
+                patch.object(archive_replay, "select", side_effect=[[dag], []]) as probe:
+            saved = archive_replay.run()
+            self.assertEqual(saved["proofs"][0]["dag"], dag)
+            self.assertEqual(saved["counts"], {"kernel": 2366})
+            self.assertEqual(archive_replay.run(recheck=True), saved)
+            probe.assert_called_once_with([dag])
+            saved["proofs"][0]["axioms"] = ["sorryAx"]
+            (Path(tmp)/"archive-proofs.json").write_bytes(canonical(saved))
+            with self.assertRaisesRegex(ValueError, "changed historical evidence"):
+                archive_replay.run(recheck=True)
+
     def test_archive_recheck(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch

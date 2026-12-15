@@ -8,7 +8,7 @@ from archive import classify, shared_statement, snapshot
 from candidates import CHUNK, check, proof_identity, prove, prove_chunk
 from catalog import joint
 from coverage_report import OUT, domain, inventory
-from worker import canonical, checked_registry, require
+from worker import canonical, checked_registry, load, require
 
 
 def select(batch):
@@ -47,6 +47,10 @@ def run(recheck=False):
     chunks = [dags[i:i+CHUNK] for i in range(0,len(dags),CHUNK)]
     required = {canonical(dag) for row, dags in inventory() if row["role"] == "candidate"
                 for dag in dags}
+    if recheck:
+        # The saved DAGs only select jobs from the independently rebuilt
+        # archive. Reconstruct every claimed success even if the probe misses.
+        required.update(canonical(p["dag"]) for p in load(path)["proofs"])
     with ThreadPoolExecutor(max_workers=8) as pool:
         proofs = [p for group in pool.map(partial(reconstruct, required=required), chunks) for p in group]
     for i, p in enumerate(proofs):
