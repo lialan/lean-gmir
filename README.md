@@ -274,6 +274,15 @@ does not cover per-use choices or establish that a compiler edit
 preserved the frame. Run `lake env lean integration/Context.lean` after
 building to check the proof and its axiom report.
 
+The same file proves `flaggedSource` for an ordered sequence of scalar
+definitions. A violated flag can replace its result with poison and has
+no other effect. The proof allows any violation test at each definition,
+including tests that observe earlier flagged results. A refinement from
+the unflagged source therefore still holds for the flagged source with
+the same target. A counterexample checks why adding such a flag to the
+target is unsafe. This argument excludes immediate UB and does not
+justify omitting flags from an instruction reused by the target.
+
 Run `bash integration/reflection.sh` to compare search, LRAT replay
 and a direct kernel proof of the same one-bit identity. Both
 `bv_decide?` and `bv_check` introduce an extra native axiom on

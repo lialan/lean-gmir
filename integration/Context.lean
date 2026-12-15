@@ -62,6 +62,61 @@ theorem Expr.evalRefines (h : s.Refines t) (x : Expr w) :
     try simp only [truncatePoison, Overflow.poison]
     first | exact sameValue _ | trivial
 
+/-- A flag violation can only make the result poison. Its test can depend on
+    any operand. This model excludes immediate UB and changes to defined bits. -/
+structure Definition where
+  width : Nat
+  id : Nat
+  rhs : Expr width
+  violation : Env → Bool
+
+def Definition.bind (d : Definition) (flags : Bool) (e : Env) : Env where
+  read v i :=
+    if i = d.id then
+      if hw : d.width = v then
+        if flags && d.violation e then .poison else hw ▸ d.rhs.eval e
+      else e.read v i
+    else e.read v i
+  facts _ _ := ⟨0, 0⟩
+
+theorem Definition.dropFlags (d : Definition) (h : s.Refines t) :
+    (d.bind true s).Refines (d.bind false t) := by
+  intro v i
+  simp only [bind, Bool.true_and, Bool.false_and, Bool.false_eq_true, ite_false]
+  split
+  · split
+    · subst v
+      split
+      · trivial
+      · exact d.rhs.evalRefines h
+    · exact h _ _
+  · exact h _ _
+
+def runDefs (ds : List Definition) (flags : Bool) (e : Env) :=
+  ds.foldl (fun env d => d.bind flags env) e
+
+/-- Drop poison flags on the source side only. All observations share the
+    same sequence of bindings, including when one flagged node uses another. -/
+theorem dropSourceFlags (ds : List Definition) (e : Env) :
+    (runDefs ds true e).Refines (runDefs ds false e) := by
+  suffices ∀ s t : Env, s.Refines t → (runDefs ds true s).Refines (runDefs ds false t)
+    from this e e (.refl e)
+  induction ds with
+  | nil => exact fun _ _ h => h
+  | cons d ds ih => exact fun _ _ h => ih _ _ (d.dropFlags h)
+
+theorem flaggedSource {ds : List Definition} {e : Env} {target : Value w}
+    (ctx : Expr w) (p : Refines (ctx.eval (runDefs ds false e)) target) :
+    Refines (ctx.eval (runDefs ds true e)) target :=
+  (ctx.evalRefines (dropSourceFlags ds e)).trans p
+
+/-- Adding the flag to the target can turn a defined result into poison. -/
+example (e : Env) :
+    let d : Definition := ⟨8, 0, .lit 0, fun _ => true⟩
+    ¬ (d.bind false e).Refines (d.bind true e) := by
+  intro d h
+  exact h 8 0
+
 /-- Bind live-outs by position. All other reads come from the same frame.
     Value substitution carries no analysis facts to the new bindings. -/
 def Rule.bindOutputs (r : Rule) (e frame : Env) (target : Bool) : Env where
@@ -99,6 +154,7 @@ theorem Rule.Valid.substitute {r : Rule} (p : r.Valid) {e : Env}
             (ctx.eval (r.bindOutputs e frame true)) :=
   ctx.evalRefines (p.bindRefines sound guard frame)
 
+#print axioms flaggedSource
 #print axioms Env.Refines.refl
 #print axioms Env.Refines.trans
 #print axioms Rule.bindOutputs_sound
