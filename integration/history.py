@@ -3,11 +3,36 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import json
 import sqlite3
+import subprocess
 
 from coverage_report import OUT, inventory
 from replay import examples
 from catalog import obligations
-from worker import ROOT, call, canonical, checked_registry, digest, identity, load, require, unique
+from worker import (HEADER, call, canonical, checked_registry, digest, exchange, identity, load,
+                    require, ROOT, unique)
+
+
+def chunks(method, items):
+    empty = len(canonical(dict(HEADER, method=method, items=[])))
+    batch, size = [], empty
+    for item in items:
+        n = len(canonical(item))
+        require(empty + n <= 262144, "oversized history item")
+        if len(batch) == 64 or size + bool(batch) + n > 262144:
+            yield batch
+            batch, size = [], empty
+        size += bool(batch) + n
+        batch.append(item)
+    if batch:
+        yield batch
+
+
+def attempt(method, batch):
+    try:
+        return call(method, batch), 0
+    except subprocess.TimeoutExpired:
+        # A fresh process gets one longer attempt with the identical input.
+        return exchange([(method, batch)], timeout=60)[0], 1
 
 
 def run(path, jobs, registry, workers):
@@ -29,11 +54,18 @@ def run(path, jobs, registry, workers):
                         "stale query or checker")
         missing = [k for k in distinct if k not in certs]
 
+        attempts = timeouts = 0
+
         def batches(method, order, items):
-            chunks = [items[i:i+64] for i in range(0,len(items),64)]
+            nonlocal attempts, timeouts
+            replies = []
             with ThreadPoolExecutor(max_workers=workers) as pool:
-                results = pool.map(lambda batch: call(method, batch), chunks)
-                return dict(zip(order, (r for group in results for r in group), strict=True))
+                results = pool.map(lambda batch: attempt(method, batch), chunks(method, items))
+                for group, retries in results:
+                    attempts += 1 + retries
+                    timeouts += retries
+                    replies.extend(group)
+            return dict(zip(order, replies, strict=True))
 
         certs.update(batches("verifyBatch", missing, [distinct[k] for k in missing]))
         requests = []
@@ -56,7 +88,8 @@ def run(path, jobs, registry, workers):
                 require(db.execute("SELECT payload FROM registry_v1 WHERE key=?",(k,)).fetchone() ==
                         (data,), "conflicting evidence")
     return [certs[k] for k in keys], dict(logical=len(jobs), verified=len(missing),
-                                         replayed=len(distinct), hits=len(distinct)-len(missing))
+                                         replayed=len(distinct), hits=len(distinct)-len(missing),
+                                         attempts=attempts, timeouts=timeouts)
 
 
 def workload():

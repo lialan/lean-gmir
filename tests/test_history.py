@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -26,7 +27,7 @@ class History(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             a, b = pool.map(execute,range(2))
         self.assertEqual(a[0],b[0])
-        self.assertEqual(execute(0)[1], dict(logical=2,verified=0,replayed=1,hits=1))
+        self.assertEqual(execute(0)[1], dict(logical=2,verified=0,replayed=1,hits=1,attempts=1,timeouts=0))
         with patch("history.call",side_effect=TimeoutError), self.assertRaises(TimeoutError):
             execute(0)
         with sqlite3.connect(self.db) as db:
@@ -41,6 +42,33 @@ class History(unittest.TestCase):
         with patch("history.call",side_effect=FileNotFoundError), self.assertRaises(FileNotFoundError):
             run(self.db,[self.job],self.registry,1)
         self.assertEqual(run(self.db,[self.job],self.registry,1)[1]["verified"],1)
+
+    def test_timeout_on_resume(self):
+        expected, _ = run(self.db,[self.job],self.registry,1)
+        timeout = subprocess.TimeoutExpired("gmir", 15)
+        with patch("history.call",side_effect=timeout), patch("history.exchange",side_effect=timeout) as slow:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run(self.db,[self.job],self.registry,1)
+            slow.assert_called_once()
+        with patch("history.call",side_effect=timeout):
+            recovered, counts = run(self.db,[self.job],self.registry,1)
+        self.assertEqual(recovered,expected)
+        self.assertEqual((counts["attempts"],counts["timeouts"],counts["hits"]),(2,1,1))
+
+    def test_slow_verification_requires_replay(self):
+        timeout = subprocess.TimeoutExpired("gmir", 15)
+        with patch("history.call",side_effect=[timeout,[dict(diagnostic="malformed")]]):
+            with self.assertRaisesRegex(ValueError,"invalid cached evidence"):
+                run(self.db,[self.job],self.registry,1)
+        self.assertEqual(run(self.db,[self.job],self.registry,1)[1]["hits"],0)
+
+    def test_large_batches(self):
+        rows = [[[f"{n:016x}", "0"*16, "0"*16]] for n in range(256)]
+        jobs = [dict(self.job,samples=rows[i:]) for i in range(24)]
+        answers, counts = run(self.db,jobs,self.registry,2)
+        self.assertEqual([a["status"] for a in answers], ["proved"]*len(jobs))
+        self.assertEqual(counts["attempts"],4)
+        self.assertEqual(counts["timeouts"],0)
 
     def test_benchmark_cache_state(self):
         from history_timing import measure
