@@ -188,6 +188,43 @@ class Inventory(unittest.TestCase):
         guards["distinct"] = []
         self.assertIsNone(joint(r, widths))
 
+    def test_source_flags(self):
+        from archive import snapshot
+        from catalog import joint
+        rules, _ = snapshot()
+        r = next(r for r in rules if r["id"] == "joint_0ee1df9521")
+        widths = dict(r["proofs"][0]["width_map"])
+        plain = deepcopy(r)
+        plain["source"]["instrs"][1]["flags"] = []
+        dag = joint(r, widths)
+        self.assertIsNotNone(dag)
+        self.assertEqual(dag, joint(plain, widths))
+        for action in ("keep", "relax"):
+            bad = deepcopy(r)
+            bad["plan"]["matched_instructions"][1]["action"] = action
+            self.assertIsNone(joint(bad, widths))
+        bad = deepcopy(r)
+        bad["source"]["instrs"][1]["flags"] = ["nsw"]
+        self.assertIsNone(joint(bad, widths))
+        bad = deepcopy(r)
+        bad["candidate"]["new_instruction_dag"][0]["flags"] = ["disjoint"]
+        self.assertIsNone(joint(bad, widths))
+        for field in ("relax_flags", "reused_source_instructions"):
+            bad = deepcopy(r)
+            bad["candidate"][field].append(1)
+            self.assertIsNone(joint(bad, widths))
+        # The target could read a flagged result even with empty reuse lists.
+        bad = deepcopy(r)
+        bad["candidate"]["new_instruction_dag"][0]["args"][0] = ["n",1,0]
+        self.assertIsNone(joint(bad, widths))
+        # Or it could return an unflagged user of that result.
+        bad = deepcopy(r)
+        bad["source"]["instrs"].append(dict(op="G_NOT", args=[["n",1,0]], ws=[32]))
+        bad["plan"]["matched_instructions"].append(dict(node=2,action="erase"))
+        bad["plan"]["erase_candidates"].append(2)
+        bad["candidate"]["output_mapping"][0]["value"] = ["n",2,0]
+        self.assertIsNone(joint(bad, widths))
+
     def test_historical_dags(self):
         from archive import snapshot
         from catalog import joint
@@ -201,6 +238,7 @@ class Inventory(unittest.TestCase):
                     self.assertIsNone(d)
                 if d:
                     jobs.append(dict(dag=d, samples=[]))
+        self.assertEqual(len(jobs), 2364)
         self.assertTrue(any(j["dag"]["guard"][0] == "and" for j in jobs))
         for i in range(0,len(jobs),64):
             batch = jobs[i:i+64]

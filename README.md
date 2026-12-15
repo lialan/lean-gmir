@@ -835,11 +835,18 @@ python3 -S integration/ledger.py --check
 The separate historical archive has 1,187 records and 2,366 maps. Only 30
 maps still have their original query file. The main report checks overlap
 with the current registry and candidate proofs only. This accounts for
-74 registry matches and 269 reconstructed maps, leaving 1,976 unproved
-and 47 unsupported. The optional commands below
-reconstruct scalar proofs independently of file availability. The observed
-counts are 74 registry matches, 1,952 reconstructed maps, 293 unproved and
-47 unsupported. The archive has no deployment authority.
+74 registry matches and 269 reconstructed maps, leaving 2,021 unproved
+and two unsupported. The optional commands below reconstruct scalar proofs
+independently of file availability. The observed counts are 74 registry
+matches, 1,994 reconstructed maps, 296 unproved and two unsupported
+shared freeze cases. The archive has no deployment authority.
+
+The importer can drop known poison flags from dying source instructions
+when neither the flagged value nor its users survive in the target.
+[Context.lean](integration/Context.lean) proves this direction for pure
+definitions whose flag can only change the result to poison. The importer
+checks the saved actions and follows actual data dependencies. The
+classification of each LLVM flag remains an adapter assumption.
 
 ```sh
 python3 -S integration/archive_replay.py

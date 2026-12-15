@@ -175,21 +175,38 @@ def joint(r, m):
             return literal(m[a[2]], int(a[1]))
         return refs[tuple(a)]
 
+    # GMIR.flaggedSource applies only to the source. Track dependencies
+    # through unflagged users too, independently of the saved reuse list.
+    affected = set()
     for kind, nodes in [("n",src["instrs"]), ("t",dst["new_instruction_dag"])]:
         for i, n in enumerate(nodes):
             if n["op"] == "G_FREEZE":
                 # A stable scalar DAG has no choice-site identity.
                 return None
-            # The catalog statement drops poison flags on dying nodes only.
-            # This cannot authorize changes to a retained instruction.
-            if n.get("flags") and (kind != "n" or i in dst["reused_source_instructions"]
-                    or (n["op"],n["flags"]) not in [("G_SUB",["nsw"]),("G_SHL",["nuw"]),
-                    ("G_SUB",["nsw","nuw"]),("G_ADD",["nsw","nuw"]),
-                    ("G_SHL",["nsw","nuw"]),("G_LSHR",["exact"])]):
+            if n.get("flags"):
+                if kind != "n" or (n["op"],n["flags"]) not in [
+                        ("G_SUB",["nsw"]), ("G_SUB",["nsw","nuw"]),
+                        ("G_ADD",["nsw"]), ("G_ADD",["nsw","nuw"]),
+                        ("G_SHL",["nsw"]), ("G_SHL",["nuw"]), ("G_SHL",["nsw","nuw"]),
+                        ("G_LSHR",["exact"]), ("G_MUL",["nsw"]), ("G_OR",["disjoint"]),
+                        ("G_ZEXT",["nneg"]), ("G_TRUNC",["nuw"]), ("G_ICMP",["samesign"])]:
+                    return None
+                affected.add(("n",i,0))
+            if any(tuple(a) in affected for a in n["args"]):
+                if kind == "t":
+                    return None
+                affected.add(("n",i,0))
+            if (kind,i,0) in affected and (
+                    i in dst["reused_source_instructions"] or i in dst["relax_flags"]
+                    or i not in plan["erase_candidates"]
+                    or plan["matched_instructions"][i] not in
+                       (dict(node=i,action="erase"), dict(node=i,action="replace"))):
                 return None
             w, = n["ws"]
             op = n["op"] + (":" + str(n["attr"]) if n.get("attr") else "")
             refs[kind,i,0] = op, m[w], [ref(a) for a in n["args"]]
+    if any(tuple(p["value"]) in affected for p in dst["output_mapping"]):
+        return None
     require([p["output"] for p in dst["output_mapping"]] == src["outputs"], "order")
     if r["id"] == JOINT:
         require(plan["original_only"] and plan["guards"]["same_block"]
