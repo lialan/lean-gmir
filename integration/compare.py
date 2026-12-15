@@ -1,4 +1,5 @@
 """Assess cold catalog measurements against the frozen provisional margins."""
+from collections import Counter
 from math import ceil, isfinite
 import random
 import statistics
@@ -43,6 +44,26 @@ def assess(pairs, policy):
     return results
 
 
+def check_group(name, group, rows, policy, rng):
+    expected = digest(rows)
+    branches = sum(len(ds) for _,ds in rows)
+    roles = Counter(r["role"] for r,_ in rows)
+    require(group["count"] == len(rows) == COUNTS[name] and
+            group["branches"] == branches and group["roles"] == roles, "catalog domain")
+    pairs = group["pairs"]
+    require(len(pairs) == policy["minimumPairs"], "wrong number of pairs")
+    requirements = (ROOT/"integration/requirements.txt").read_text().splitlines()
+    pending = 269 if name == "candidate" else 0
+    for p in pairs:
+        require(p["order"] == rng.sample(["oracle","lean"],2), "changed pair order")
+        oracle, lean = p["oracle"], p["lean"]
+        require("z3-solver==" + oracle["version"] in requirements, "oracle version")
+        require(oracle["workload"] == lean["workload"] == expected and
+                oracle["calls"] == len(rows) and lean["kernelProofs"] == pending and
+                lean["registryQueries"] == branches - pending, "work mismatch")
+    require(len({p["lean"]["proofDigest"] for p in pairs}) == 1, "proof mismatch")
+
+
 def run():
     report = load(OUT/"catalog-timing.json")
     policy = load(ROOT/"integration/policy.json")["comparison"]
@@ -50,13 +71,11 @@ def run():
             report["policy"] == policy, "stale timing")
     require(report["results"].keys() == COUNTS.keys(), "missing catalog")
     output = {}
-    for name, group in report["results"].items():
-        expected = digest(workload(name))
-        for p in group["pairs"]:
-            require(p["oracle"]["workload"] == p["lean"]["workload"] == expected and
-                    p["oracle"]["calls"] == group["count"] == COUNTS[name] and
-                    p["lean"]["kernelProofs"] + p["lean"]["registryQueries"] == group["branches"],
-                    "work mismatch")
+    rng = random.Random(policy["seeds"][0])
+    # The timing runner shares one RNG across catalogs. JSON sorts the keys.
+    for name in COUNTS:
+        group = report["results"][name]
+        check_group(name, group, workload(name), policy, rng)
         output[name] = assess(group["pairs"],policy)
     print(canonical(dict(scope="diagnostic cold processes only", results=output)).decode())
 

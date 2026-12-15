@@ -1,10 +1,11 @@
 from pathlib import Path
+import random
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from compare import assess
-from worker import ROOT, load
+from compare import assess, check_group
+from worker import ROOT, digest, load
 
 
 def pair(t):
@@ -28,3 +29,32 @@ class Comparison(unittest.TestCase):
                       [dict(pair(1),order=["lean","lean"])]*5]:
             with self.assertRaises(ValueError):
                 assess(pairs, self.policy)
+
+    def test_catalog_schedule(self):
+        rows = [(dict(role="joint"), [{}])] * 42
+        seed = self.policy["seeds"][0]
+        rng = random.Random(seed)
+        pairs = []
+        for _ in range(5):
+            p = pair(1)
+            p["order"] = rng.sample(["oracle","lean"],2)
+            p["oracle"].update(calls=42, workload=digest(rows), version="5.3.3")
+            p["lean"].update(registryQueries=42, kernelProofs=0, workload=digest(rows),
+                             proofDigest=digest([]))
+            pairs.append(p)
+        group = dict(pairs=pairs, count=42, roles=dict(joint=42), branches=42)
+
+        def check(data):
+            check_group("joint", data, rows, self.policy, random.Random(seed))
+
+        check(group)
+        for key, value in [("branches",43), ("roles",{}), ("pairs",pairs[:-1]),
+                           ("pairs",pairs + [pairs[0]])]:
+            with self.assertRaises(ValueError):
+                check(dict(group, **{key:value}))
+        for key, value in [("order",pairs[0]["order"][::-1]),
+                           ("oracle",dict(pairs[0]["oracle"],version="other")),
+                           ("lean",dict(pairs[0]["lean"],proofDigest="other")),
+                           ("lean",dict(pairs[0]["lean"],registryQueries=41,kernelProofs=1))]:
+            with self.assertRaises(ValueError):
+                check(dict(group, pairs=[dict(pairs[0], **{key:value}),*pairs[1:]]))
