@@ -26,6 +26,20 @@ LAWS = {
     "clmul-assoc: (G_CLMUL (G_CLMUL ?a ?b) ?c) => (G_CLMUL ?a (G_CLMUL ?b ?c))": "clmulAssoc",
     "factor-clmul-xor: (G_XOR (G_CLMUL ?a ?b) (G_CLMUL ?a ?c)) => (G_CLMUL ?a (G_XOR ?b ?c))": "factor",
     "factor-clmul-xor-id: (G_XOR (G_CLMUL ?a ?b) ?a) => (G_CLMUL ?a (G_XOR ?b 1))": "factorId",
+    "udiv-left-zero: (G_UDIV 0 ?a) => 0 ; exact-defined: a": "zeroDividend",
+    "urem-left-zero: (G_UREM 0 ?a) => 0 ; exact-defined: a": "zeroDividend",
+    "sdiv-left-zero: (G_SDIV 0 ?a) => 0 ; exact-defined: a": "zeroDividend",
+    "srem-left-zero: (G_SREM 0 ?a) => 0 ; exact-defined: a": "zeroDividend",
+    "udiv-self: (G_UDIV ?a ?a) => 1 ; exact-defined: a": "selfDivision",
+    "urem-self: (G_UREM ?a ?a) => 0 ; exact-defined: a": "selfDivision",
+    "sdiv-self: (G_SDIV ?a ?a) => 1 ; exact-defined: a": "selfDivision",
+    "srem-self: (G_SREM ?a ?a) => 0 ; exact-defined: a": "selfDivision",
+    "sdiv-ones-to-neg: (G_SDIV ?a -1) => (G_SUB 0 ?a)": "minusOne",
+    "srem-ones: (G_SREM ?a -1) => 0 ; exact-defined: a": "minusOne",
+    "select-fold-udiv-l: (G_UDIV #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
+    "select-fold-urem-l: (G_UREM #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
+    "select-fold-sdiv-l: (G_SDIV #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
+    "select-fold-srem-l: (G_SREM #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
 }
 
 

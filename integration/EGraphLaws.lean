@@ -208,6 +208,45 @@ theorem factorId (x y : Value w) :
     simp only [Op.eval, strict, Value.val.injEq, full, BitVec.ofNat_eq_ofNat]
     rw [truncate, bits, BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
+-- Match the admissibility check of the integer fold adapter. The arithmetic
+-- equations on their own say nothing about immediate undefined behavior.
+def safe (s : Bool) (a b : BitVec w) : Prop :=
+  b ≠ 0#w ∧ ¬(s = true ∧ a.toNat = 2^(w-1) ∧ b.toInt = -1)
+
+theorem zeroDividend (s : Bool) (x : BitVec w) (_ : safe s 0 x) :
+    divRem s 0 x = (0,0) := by
+  cases s <;> simp [divRem]
+
+theorem selfDivision (s : Bool) (x : BitVec w) (h : safe s x x) :
+    divRem s x x = (1,0) := by
+  cases s <;> simp [divRem, BitVec.udiv_self, BitVec.sdiv_self, h.1]
+
+theorem minusOne (x : BitVec w) (hw : 0 < w) (_ : safe true x (-1#w)) :
+    divRem true x (-1#w) = (0#w - x,0#w) := by
+  simp only [divRem, ↓reduceIte, BitVec.sdiv_eq, BitVec.srem_eq]
+  have hm : (-1#w).msb = true := by
+    rw [BitVec.neg_one_eq_allOnes, BitVec.msb_allOnes hw]
+  cases h : x.msb <;> simp only [hm, BitVec.neg_neg, BitVec.udiv_eq, BitVec.udiv_one,
+    BitVec.umod_one, BitVec.neg_zero, BitVec.zero_sub]
+
+-- Poison in the condition also propagates through the chosen divisor.
+private def byDivisor (s r : Bool) (d : BitVec w) : Value w → Value w
+  | .poison => .poison
+  | .val x => .val (if r then (divRem s d x).2 else (divRem s d x).1)
+
+theorem selectDivisor (s r : Bool) (c : Value 1) (d a b : BitVec w)
+    (_ : safe s d a) (_ : safe s d b) :
+    byDivisor s r d (choose c (.val a) (.val b)) =
+      choose c (byDivisor s r d (.val a)) (byDivisor s r d (.val b)) := by
+  cases c with
+  | poison => rfl
+  | val c =>
+    simp only [choose]
+    split <;> rfl
+
+example : ¬ safe false (0#8) 0 := by simp [safe]
+example : ¬ safe true (128#8) (-1#8) := by unfold safe; decide
+
 open Lean in
 run_cmd do
   for (rule, name) in [
@@ -219,7 +258,21 @@ run_cmd do
       ("clmulr-comm", ``clmulrComm),
       ("clmul-assoc", ``clmulAssoc),
       ("factor-clmul-xor", ``factor),
-      ("factor-clmul-xor-id", ``factorId)] do
+      ("factor-clmul-xor-id", ``factorId),
+      ("udiv-left-zero", ``zeroDividend),
+      ("urem-left-zero", ``zeroDividend),
+      ("sdiv-left-zero", ``zeroDividend),
+      ("srem-left-zero", ``zeroDividend),
+      ("udiv-self", ``selfDivision),
+      ("urem-self", ``selfDivision),
+      ("sdiv-self", ``selfDivision),
+      ("srem-self", ``selfDivision),
+      ("sdiv-ones-to-neg", ``minusOne),
+      ("srem-ones", ``minusOne),
+      ("select-fold-udiv-l", ``selectDivisor),
+      ("select-fold-urem-l", ``selectDivisor),
+      ("select-fold-sdiv-l", ``selectDivisor),
+      ("select-fold-srem-l", ``selectDivisor)] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Quot.sound, ``Classical.choice].contains ax do
