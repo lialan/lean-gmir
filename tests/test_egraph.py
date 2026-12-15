@@ -4,6 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
+from egraph import PROJECTIONS, SCOPE, projection_evidence
 from egraph import byte_casts, cast_evidence, integer_trips, trip_evidence
 from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
@@ -18,6 +19,17 @@ class EGraph(unittest.TestCase):
         self.assertEqual(data["unreachable"].keys(), {"icmp-eq-range", "icmp-ne-range"})
         self.assertEqual({line.partition(": ")[0] for line in LAWS},
                          data["theorems"].keys() | data["unreachable"].keys())
+
+    def test_projections(self):
+        data = projection_evidence()
+        rules = data["rules"]
+        self.assertEqual(rules.keys(), {line.partition(": ")[0] for line in PROJECTIONS})
+        self.assertEqual(rules["brcond-not"]["profile"], "i1 successor or UB")
+        self.assertEqual({k for k,r in rules.items() if "requires" in r}, {"inttoptr-of-ptrtoint"})
+        self.assertIn("provenance", rules["inttoptr-of-ptrtoint"]["requires"])
+        with patch("egraph.subprocess.check_output", return_value=b'["ptradd-zero",["wrong",[]]]'):
+            with self.assertRaisesRegex(ValueError, "projection theorem"):
+                projection_evidence()
 
     def test_extreme_comparisons(self):
         from candidates import prove
@@ -147,6 +159,11 @@ class EGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed rule"):
                 match(lines + [line.replace(before, after) for line in LAWS])
         lines.extend(LAWS)
+        for before, after in [("BRCOND:inverted", "BRCOND"), ("G_PTRMASK", "G_PTR_ADD"),
+                              ("G_PTRTOINT", "G_INTTOPTR"), ("G_AND", "G_OR")]:
+            with self.assertRaisesRegex(ValueError, "changed rule"):
+                match(lines + [line.replace(before, after) for line in PROJECTIONS])
+        lines.extend(PROJECTIONS)
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -592,8 +609,13 @@ class EGraph(unittest.TestCase):
                 patch("egraph.laws", return_value=laws()), \
                 patch("egraph.trip_evidence", return_value=trip_evidence()), \
                 patch("egraph.cast_evidence", return_value=cast_evidence()):
-            graph = dict(dump="dump", unsupported=[], checks=checks, laws=laws(), byteCasts=cast_evidence(),
+            graph = dict(scope=SCOPE, dump="dump", unsupported=[], checks=checks, laws=laws(), byteCasts=cast_evidence(),
+                         projections=projection_evidence(),
                          integerTrips=trip_evidence(), refuted={ROUNDTRIP: issue(roundtrip_jobs())})
+            with self.assertRaisesRegex(ValueError, "wrong e-graph scope"):
+                validate(dict(graph, scope="unrestricted"))
+            with self.assertRaisesRegex(ValueError, "changed projections"):
+                validate(dict(graph, projections={}))
             with self.assertRaisesRegex(ValueError, "integer round trips"):
                 validate(dict(graph, integerTrips={}))
             with self.assertRaisesRegex(ValueError, "byte casts"):

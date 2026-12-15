@@ -209,6 +209,7 @@ def summary(recheck=False):
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 byteCastEgraphChecks=list(graph["byteCasts"]["statements"]),
                 integerEgraphRoundTrips=graph["integerTrips"]["rules"],
+                projectedEgraphChecks=graph["projections"]["rules"],
                 universalEgraphLaws=graph["laws"]["theorems"],
                 refutedEgraphDirections={k:len(v["body"]["certificates"]) for k,v in graph["refuted"].items()},
                 unreachableEgraphEntries=graph["laws"]["unreachable"],

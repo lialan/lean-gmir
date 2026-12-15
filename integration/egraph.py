@@ -50,6 +50,38 @@ LAWS = {
 }
 
 
+SCOPE = "offline scalar and restricted projections"
+
+PROJECTIONS = {
+    "ptradd-zero: (G_PTR_ADD ?a 0) => ?a": "ptrAddZero",
+    "ptrmask-ones: (G_PTRMASK ?a -1) => ?a": "ptrMaskOnes",
+    "ptradd-assoc: (G_PTR_ADD (G_PTR_ADD ?p ?a) ?b) => (G_PTR_ADD ?p (G_ADD ?a ?b))": "ptrAddAssoc",
+    "ptrmask-assoc: (G_PTRMASK (G_PTRMASK ?p ?a) ?b) => (G_PTRMASK ?p (G_AND ?a ?b))": "ptrMaskAssoc",
+    "ptrtoint-of-inttoptr: (G_PTRTOINT (G_INTTOPTR ?a)) => ?a": "ptrToIntRoundTrip",
+    "inttoptr-of-ptrtoint: (G_INTTOPTR (G_PTRTOINT ?a)) => ?a": "intToPtrRoundTrip",
+    "brcond-not: (G_BRCOND (G_XOR ?c -1)) => (G_BRCOND:inverted ?c)": "invertBranch",
+}
+
+
+def projection_evidence():
+    source = ROOT / "integration/EGraphEffects.lean"
+    initial = digest(source.read_text())
+    output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
+    expected = dict(PROJECTIONS, witnesses="projectionWitnesses")
+    rules = {}
+    for (line, lemma), raw in zip(expected.items(), output.splitlines(), strict=True):
+        rule, (name, axioms) = json.loads(raw)
+        require(rule == line.partition(": ")[0] and name == "GMIR.EGraph." + lemma,
+                "changed projection theorem")
+        rules[rule] = dict(lemma=name, axioms=axioms)
+    witnesses = rules.pop("witnesses")
+    for rule, row in rules.items():
+        row["profile"] = "i1 successor or UB" if rule == "brcond-not" else "flat integral, equal widths"
+    rules["inttoptr-of-ptrtoint"]["requires"] = "recovered provenance equals original"
+    require(initial == digest(source.read_text()), "changed projection source")
+    return dict(source=initial, rules=rules, witnesses=witnesses)
+
+
 def byte_casts():
     """Exact integer inputs for the compiler's FP composition hooks."""
     a = ["in",0,8]
@@ -712,7 +744,7 @@ def match(lines):
             "changed rule " + ROUNDTRIP)
     for name, line, _ in (*byte_casts(), *integer_trips()):
         require(by_name.pop(name, None) == line, "changed rule " + name)
-    for line in LAWS:
+    for line in (*LAWS, *PROJECTIONS):
         name = line.partition(": ")[0]
         require(by_name.pop(name, None) == line, "changed rule " + name)
     return sorted(by_name)
@@ -901,11 +933,13 @@ def check_witnesses(rows, jobs):
 
 
 def validate(graph, recheck=False):
+    require(graph.get("scope") == SCOPE, "wrong e-graph scope")
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
     require(canonical(graph["laws"]) == canonical(laws()), "changed universal evidence")
     require(canonical(graph["byteCasts"]) == canonical(cast_evidence()), "changed byte casts")
     require(canonical(graph["integerTrips"]) == canonical(trip_evidence()), "changed integer round trips")
+    require(canonical(graph["projections"]) == canonical(projection_evidence()), "changed projections")
     require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
     check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
@@ -934,15 +968,18 @@ def report():
     evidence = laws()
     casts = cast_evidence()
     trips = trip_evidence()
-    path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
+    projections = projection_evidence()
+    path.write_bytes(canonical(dict(scope=SCOPE, dump=dump, **initial,
                                     unsupported=unsupported, checks=rows, laws=evidence, byteCasts=casts,
-                                    integerTrips=trips, refuted={ROUNDTRIP: refutation})))
-    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"]) + len(trips["rules"])
+                                    integerTrips=trips, projections=projections,
+                                    refuted={ROUNDTRIP: refutation})))
+    covered = (len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"])
+               + len(trips["rules"]) + len(projections["rules"]))
     unreachable = len(evidence["unreachable"])
     print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
           len(casts["statements"]), "byte casts,", len(trips["rules"]), "integer round trips,",
-          unreachable, "unreachable, 1 refuted")
+          len(projections["rules"]), "projections,", unreachable, "unreachable, 1 refuted")
 
 
 if __name__ == "__main__":
