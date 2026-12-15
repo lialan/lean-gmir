@@ -1,0 +1,12 @@
+inputs %x:_(<4 x i8>), %y:_(<4 x i8>)
+
+%a:_(i8) = G_EXTRACT_VECTOR_ELT %x, i32 3
+%b:_(i8) = G_EXTRACT_VECTOR_ELT %x, i32 0
+%c:_(i8) = G_EXTRACT_VECTOR_ELT %y, i32 1
+%r:_(<4 x i8>) = G_BUILD_VECTOR %a, %b, %c, %a
+ret %r
+
+=>
+
+%r:_(<4 x i8>) = G_SHUFFLE_VECTOR %x, %y, shufflemask(3, 0, 5, 3)
+ret %r

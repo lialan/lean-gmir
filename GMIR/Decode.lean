@@ -299,16 +299,13 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     return .masks n k l o
   | _ => throw "guard shape"
 
-def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
-  match (← g.getArr?).toList with
-  | [.str "and",l,r] =>
-    -- A four-way unmerge may drop three operands. Bound the guard to
-    -- three atoms and keep the same right-associated form on replay.
-    let tail ← match (← r.getArr?).toList with
-      | [.str "and",m,n] => pure (Guard.conj (← decodeAtom ws m) (← decodeAtom ws n))
-      | _ => decodeAtom ws r
-    return .conj (← decodeAtom ws l) tail
-  | _ => decodeAtom ws g
+/-- Vector guards expand to one scalar atom per lane, in input order. -/
+def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 16) : Result Guard := do
+  match limit, (← g.getArr?).toList with
+  | fuel+1, [.str "and",l,r] =>
+    return .conj (← decodeAtom ws l) (← decodeGuard ws r fuel)
+  | 0, _ => throw "too many guards"
+  | _, _ => decodeAtom ws g
 
 def decodeWith (decodeNode : String → List Nat → List Term → Result (List Term))
     (j : Json) : Result Rule := do

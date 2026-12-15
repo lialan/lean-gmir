@@ -1,0 +1,9 @@
+inputs %x:_(<4 x i32>), %y:_(<4 x i32>)
+
+%sum:_(<4 x i32>) = G_ADD %x(<4 x i32>), %y
+ret %sum
+
+=>
+
+%sum:_(<4 x i32>) = G_ADD %y, %x
+ret %sum

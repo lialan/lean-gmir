@@ -169,6 +169,103 @@ ret %y
                 count += 1
         self.assertEqual(count, 89)
 
+    def test_vector(self):
+        case = EX/"vector.mir"
+        result = self.cli("eval", case, "--inputs", EX/"vector-inputs.json")
+        expected = ["00000003", "poison", "00000000", "00000009"]
+        self.assertEqual(result["outputs"], [[v,v] for v in expected])
+        self.assertEqual(result["layout"], dict(inputs=[["%x",4,32],["%y",4,32]], outputs=[[4,32]]))
+        body = self.cli("prove", case)["certificate"]["body"]
+        self.assertEqual(body["status"], "PROVED")
+        self.assertEqual(body["layout"], result["layout"])
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["status"], "PROVED")
+        body["layout"]["outputs"] = [[2,32],[2,32]]
+        self.reject(body)
+        for values in [[], ["00000001"]*3, ["00"]*4, "00000001"]:
+            bindings = json.loads((EX/"vector-inputs.json").read_text())
+            bindings["%x"] = values
+            self.path.write_text(json.dumps(bindings))
+            self.assertEqual(self.cli("eval", case, "--inputs", self.path, code=2)["status"],
+                             "INVALID_INPUT")
+
+    def test_vector_routing(self):
+        case = EX/"shuffle.mir"
+        text = case.read_text()
+        source = subprocess.check_output([BIN, "export-lean", case], cwd=self.work, text=True)
+        self.assertIn("theorem verified : rewrite.Valid", source)
+        exported = self.work/"Independent.lean"
+        exported.write_text(source)
+        subprocess.run(["lake", "env", "lean", exported], cwd=ROOT, check=True, timeout=90)
+        self.path.write_text(text.replace("3, 0, 5, 3", "3, 0, 3, 5"))
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "REFUTED")
+        proof = result["proof"]
+        self.assertEqual(proof["output"], 2)
+        path = self.work/"witness.json"
+        path.write_text(json.dumps(proof["witness"]))
+        observed = self.cli("eval", self.path, "--inputs", path)
+        self.assertEqual(observed["outputs"], proof["observed"]["outputs"])
+        self.package(result["certificate"]["body"])
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+        for old,new,code in [("5, 3)", "8, 3)", 2), ("5, 3)", "5)", 2),
+                             ("G_SHUFFLE_VECTOR", "G_SHUFFLE_VECTOR:3.0.5.3", 2),
+                             ("i32 3","i32 4",3), ("i32 0","%a",3),
+                             ("<4 x i8>", "<vscale x 4 x i8>", 3),
+                             ("<4 x i8>", "<4 x f32>", 3)]:
+            self.path.write_text(text.replace(old,new))
+            self.cli("check", self.path, code=code)
+
+    def test_vector_types(self):
+        text = (EX/"vector.mir").read_text()
+        for old, new, code in [("%x(<4 x i32>)", "%x(<2 x i64>)", 2),
+                               ("%y:_(<4 x i32>)", "%y:_(i32)", 2),
+                               ("%sum:_(<4 x i32>)", "%sum:_(<2 x i32>)", 2),
+                               ("G_ADD", "G_FADD", 3), ("G_ADD", "G_FNEG", 3),
+                               ("<4 x i32>", "<16 x i32>", 3)]:
+            self.path.write_text(text.replace(old,new))
+            self.cli("check", self.path, code=code)
+        self.path.write_text("inputs %x:_(<2 x i8>), %y:_(i8)\nret %x\n=>\nret %y\n")
+        self.cli("check", self.path, code=2)
+
+    def test_discarded_lane(self):
+        text = """inputs %x:_(<2 x i8>)
+%d:_(<2 x i8>) = G_BUILD_VECTOR i8 2, i8 0
+%v:_(<2 x i8>) = G_UDIV %x, %d
+%a:_(i8) = G_EXTRACT_VECTOR_ELT %v, i32 0
+ret %a
+=>
+ret i8 0
+"""
+        self.path.write_text(text)
+        self.assertEqual(self.cli("check", self.path, code=3)["reason"], "unsupported divisor")
+        self.path.write_text(text.replace("i8 0","i8 1"))
+        self.assertEqual(len(self.cli("check", self.path)["dag"]["nodes"]), 1)
+
+    def test_vector_results(self):
+        side = """%r:_(<2 x i8>), %c:_(<2 x i1>) = G_UADDO %x, %y
+%z:_(<2 x i8>) = G_SELECT %c, %r, %x
+%v:_(<2 x i8>) = G_INSERT_VECTOR_ELT %z, i8 7, i32 0
+%j:_(<4 x i8>) = G_CONCAT_VECTORS %v, %z
+%a:_(i8) = G_VECREDUCE_ADD %j
+ret %r, %c, %a
+"""
+        self.path.write_text("inputs %x:_(<2 x i8>), %y:_(<2 x i8>)\n" + side + "=>\n" + side)
+        data = self.work/"inputs.json"
+        data.write_text(json.dumps({"%x":["ff","02"],"%y":["02","03"]}))
+        result = self.cli("eval",self.path,"--inputs",data)
+        self.assertEqual(result["layout"]["outputs"], [[2,8],[2,1],[1,8]])
+        self.assertEqual(result["outputs"], [[v,v] for v in ("01","05","1","0","0c")])
+
+    def test_vector_guard(self):
+        self.path.write_text((EX/"xor.mir").read_text().replace("i8","<4 x i8>"))
+        data = self.work/"inputs.json"
+        row = {"%x":["01"]*4,"%y":[["00","ff","00"]]*4}
+        for expected in [True,False]:
+            data.write_text(json.dumps(row))
+            self.assertEqual(self.cli("eval",self.path,"--inputs",data)["guard"], expected)
+            row["%y"][-1] = "01"
+
     def test_intrinsic_profile(self):
         text = (EX/"mulhi.mir").read_text()
         result = self.cli("prove", EX/"mulhi.mir")

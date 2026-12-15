@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from mir import INTRINSIC, Invalid, Unsupported, evaluate, lower, parse, sample
+from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
 
 
@@ -13,7 +13,7 @@ def dependencies():
     files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
-                               "integration/mir.py", "integration/proof.py", "integration/cli.py")]
+                               "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -232,7 +232,7 @@ def search(names, dag):
     for row, result in zip(rows, evaluate(dag, rows), strict=True):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
-            return dict(witness=dict(zip(names,row,strict=True)), observed=result, output=i)
+            return dict(witness=group_inputs(names, row), observed=result, output=i)
         if not names:
             # The evaluator suggests a proof step. Lean reduces each closed
             # expression again under the universally quantified environment.
@@ -400,11 +400,13 @@ def kernel(source, *, replaying=False):
         return sorted(report["checked"])
 
 
-def certify(text, names, dag, proof):
+def certify(text, names, dag, proof, layout=None):
     source = proof_source(names, dag, proof)
     body = dict(format=1, dependencies=dependencies(), rewrite=text, inputs=names, dag=dag,
                 status="REFUTED" if "witness" in proof else "PROVED", proof=proof,
                 lean=digest(source))
+    if layout:
+        body["layout"] = layout
     return source, body
 
 
@@ -419,8 +421,8 @@ def replay(data, original=None):
         demand(type(text) is str)
         if original is not None and text.encode() != original:
             raise Rejected("certificate does not match the requested rewrite")
-        names, dag = lower(text)
-        source, expected = certify(text, names, dag, body["proof"])
+        names, dag, layout = read_rewrite(text)
+        source, expected = certify(text, names, dag, body["proof"], layout)
         expected["axioms"] = body["axioms"]
         demand(canonical(expected) == canonical(body))
     except (KeyError, Invalid, Unsupported, UnicodeError, RecursionError) as e:

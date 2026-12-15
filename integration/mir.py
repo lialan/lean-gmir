@@ -1,4 +1,4 @@
-"""Read a pure scalar SSA rewrite. Lean checks the resulting typed DAG."""
+"""Read a pure scalar or fixed-vector SSA rewrite. Lean checks the resulting typed DAG."""
 from collections import deque
 import json
 import re
@@ -38,15 +38,28 @@ def array(value, size=None):
 
 
 REGISTER = r"%(?:[a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)"
-SCALAR = r"[isf]([1-9][0-9]{0,2})"
+TYPE = r"([isf][1-9][0-9]{0,2}|<[^<>]+>)"
+
+
+def shape(text):
+    if not text.startswith("<"):
+        return width(int(text[1:]))
+    if "vscale" in text or " x f" in text:
+        raise Unsupported("expected fixed integer vector")
+    m = re.fullmatch(r"<([1-9][0-9]{0,2})\s+x\s+[is]([1-9][0-9]{0,2})>", text)
+    expect(m, "invalid vector type")
+    n = int(m[1])
+    if not 2 <= n <= 64:
+        raise Unsupported("expected 2 to 64 lanes")
+    return n, width(int(m[2]))
 
 
 def bindings(text):
     result = []
     for item in text.split(","):
-        match = re.fullmatch(rf"({REGISTER}):_\({SCALAR}\)", item.strip())
+        match = re.fullmatch(rf"({REGISTER}):_\({TYPE}\)", item.strip())
         expect(match, f"expected typed register, got {item.strip()}")
-        result.append([match[1], width(int(match[2]))])
+        result.append([match[1], shape(match[2])])
     return result
 
 
@@ -78,7 +91,8 @@ def precondition(text, inputs):
         if op == "required":
             x, mask = array(args, 2)
             expect(x in inputs, "unknown guard input")
-            args[1] = bit_pattern(inputs[x], mask)
+            w = inputs[x]
+            args[1] = bit_pattern(w[1] if isinstance(w, tuple) else w, mask)
         if op == "masks":
             _, _, polarity = array(args, 3)
             expect(polarity in ("true", "false"), "mask polarity")
@@ -96,24 +110,24 @@ def parse_side(lines, inputs, profile):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, w) for x, w in inputs}
     count = 0
-    unused_constants = set()
+    unused = set()
     statements = []
 
     def operand(text):
         if not text.startswith("%"):
             return literal(text)
-        match = re.fullmatch(rf"({REGISTER})(?:\({SCALAR}\))?", text)
+        match = re.fullmatch(rf"({REGISTER})(?:\({TYPE}\))?", text)
         expect(match and match[1] in registers, f"unknown register {text}")
         ref, w = registers[match[1]]
-        expect(not match[2] or int(match[2]) == w, f"inconsistent width for {text}")
-        unused_constants.discard(match[1])
+        expect(not match[2] or shape(match[2]) == w, f"inconsistent width for {text}")
+        unused.discard(ref.partition(".")[0] if isinstance(ref, str) else match[1])
         return ref
 
     while lines:
         number, line = lines.popleft()
         if line.startswith("ret "):
             outputs = [operand(item.strip()) for item in line[4:].split(",")]
-            expect(not unused_constants, "dead constant")
+            expect(not unused, "dead definition")
             return statements, outputs
         count += 1
         if count > 64:
@@ -129,11 +143,19 @@ def parse_side(lines, inputs, profile):
         if op == "G_CONSTANT":
             value = literal(arguments)
             expect(len(defs) == 1 and defs[0][1] == value[1], "constant width mismatch")
-            unused_constants.add(base)
             refs = [value]
         else:
             args = [a.strip() for a in arguments.split(",")]
-            if op == "G_INTRINSIC":
+            if op == "G_SHUFFLE_VECTOR":
+                mask = re.fullmatch(r"shufflemask\(([0-9, ]+)\)", ",".join(args[2:]))
+                expect(mask, "expected constant shufflemask")
+                indices = [a.strip() for a in mask[1].split(",")]
+                expect(all(re.fullmatch("[0-9]{1,3}", i) for i in indices), "invalid shuffle")
+                op += ":" + ".".join(indices)
+                args = args[:2]
+            elif op.startswith("G_SHUFFLE_VECTOR:"):
+                raise Invalid("expected G_SHUFFLE_VECTOR with shufflemask")
+            elif op == "G_INTRINSIC":
                 match = re.fullmatch(r"intrinsic\(@(llvm\.[a-z0-9_.]+)\)", args.pop(0))
                 expect(match, "expected intrinsic(@llvm.name)")
                 expect(profile, "missing target declaration")
@@ -149,6 +171,7 @@ def parse_side(lines, inputs, profile):
                 op += ":" + args.pop()
             statements.append([base, op, [w for _, w in defs], [operand(a) for a in args]])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
+        unused.add(base)
         for (x, w), ref in zip(defs, refs, strict=True):
             expect(x not in registers, f"duplicate definition {x}")
             registers[x] = (ref, w)
@@ -179,8 +202,9 @@ def parse_text(text):
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
 
 
-def name(value):
-    expect(type(value) is str and re.fullmatch(REGISTER, value),
+def name(value, expanded=False):
+    pattern = REGISTER + (r"(?:\[[0-9]+\])?" if expanded else "")
+    expect(type(value) is str and re.fullmatch(pattern, value),
            "expected SSA name")
     return value
 
@@ -198,7 +222,7 @@ def bits(w, s):
     return s
 
 
-def guard(g, inputs, limit=3):
+def guard(g, inputs, limit=3, expanded=False):
     expect(array(g) and type(g[0]) is str, "expected guard")
     op, *args = g
     if op == "true":
@@ -206,17 +230,17 @@ def guard(g, inputs, limit=3):
         return g
     if op == "and" and limit > 1:
         left, right = array(args, 2)
-        return [op, guard(left, inputs, 1), guard(right, inputs, limit-1)]
+        return [op, guard(left, inputs, 1, expanded), guard(right, inputs, limit-1, expanded)]
     if op not in ("zero", "ones", "defined", "required", "masks", "ult"):
         raise Unsupported("guard " + op)
     array(args, {"required":2, "masks":3, "ult":2}.get(op, 1))
-    expect(name(args[0]) in inputs, "unknown guard input")
+    expect(name(args[0], expanded) in inputs, "unknown guard input")
     _, i, w = inputs[args[0]]
     result = [op, w, i]
     if op == "required":
         result.append(bits(w, args[1]))
     if op in ("masks", "ult"):
-        expect(name(args[1]) in inputs, "unknown guard input")
+        expect(name(args[1], expanded) in inputs, "unknown guard input")
         result.append(inputs[args[1]][1])
         if op == "masks":
             expect(type(args[2]) is bool, "mask polarity")
@@ -256,14 +280,28 @@ def check_conversion(op, ws, args, nodes):
 
 
 def lower(text):
+    names, dag, _ = read_rewrite(text)
+    return names, dag
+
+
+def read_rewrite(text):
     expect(len(text.encode()) <= 65536, "rewrite too large")
-    obj = parse(text) if text.lstrip().startswith("{") else parse_text(text)
+    layout = None
+    if text.lstrip().startswith("{"):
+        obj = parse(text)
+    else:
+        obj = parse_text(text)
+        types = [w for _,w in obj["inputs"]]
+        types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
+        if any(isinstance(w, tuple) for w in types):
+            from fixed import expand
+            obj, layout = expand(obj)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}
     for i, binding in enumerate(array(obj["inputs"])):
         x, w = array(binding, 2)
-        expect(name(x) not in inputs, "duplicate input")
+        expect(name(x, layout) not in inputs, "duplicate input")
         inputs[x] = ["in", i, width(w)]
     if len(inputs) > 16 or len(array(obj["outputs"])) > 64:
         raise Unsupported("too many inputs or outputs")
@@ -276,7 +314,7 @@ def lower(text):
             raise Unsupported("too many instructions")
         for stmt in obj[key]:
             x, op, ws, args = array(stmt, 4)
-            expect(name(x) not in definitions and x not in inputs, "duplicate definition")
+            expect(name(x, layout) not in definitions and x not in inputs, "duplicate definition")
             expect(type(op) is str, "expected opcode")
             if op.partition(":")[0] in ("G_EXTRACT", "G_INSERT", "G_SEXT_INREG"):
                 expect(re.fullmatch(r"G_[A-Z_]+:(0|[1-9][0-9]{0,2})", op), "invalid immediate")
@@ -328,14 +366,26 @@ def lower(text):
 
     src, dst = side("source"), side("target")
     outputs = [[src[0](s), dst[0](t)] for s,t in (array(o, 2) for o in obj["outputs"])]
-    for _, defs, used in (src, dst):
-        expect(used == defs, "dead definition")
-    if len(nodes) > 64:
-        raise Unsupported("too many nodes")
-    dag = dict(inputs=[a[2] for a in inputs.values()], guard=guard(obj["guard"], inputs),
-               nodes=nodes, outputs=outputs)
+    condition = guard(obj["guard"], inputs, 16 if layout else 3, bool(layout))
+    dag = dict(inputs=[a[2] for a in inputs.values()], guard=condition, nodes=nodes, outputs=outputs)
+    # Validate even lanes hidden by a shuffle or extract. Keep only observable
+    # nodes in the final proposition after checking every discarded operation.
+    live = len(nodes)
+    extra = []
+    for ref, defs, used in (src, dst):
+        if not layout:
+            expect(used == defs, "dead definition")
+        for x in defs:
+            if x not in used:
+                r = ref(x)
+                extra.append([r,r])
+    if len(nodes) > 64 or len(outputs) + len(extra) > 64:
+        raise Unsupported("too many nodes or lane checks")
+    if extra:
+        evaluate(dict(dag, outputs=outputs+extra), [])
+        del nodes[live:]
     evaluate(dag, [])
-    return list(inputs), dag
+    return list(inputs), dag, layout
 
 
 def evaluate(dag, samples):
@@ -352,11 +402,28 @@ def evaluate(dag, samples):
     return result["rows"]
 
 
+def group_inputs(names, values):
+    result = {}
+    for name, value in zip(names, values, strict=True):
+        base, sep, _ = name.partition("[")
+        if sep:
+            result.setdefault(base, []).append(value)
+        else:
+            result[base] = value
+    return result
+
+
 def sample(names, dag, bindings):
-    expect(type(bindings) is dict and bindings.keys() == set(names), "input bindings")
+    groups = group_inputs(names, names)
+    expect(type(bindings) is dict and bindings.keys() == groups.keys(), "input bindings")
+    flat = []
+    for x, indices in groups.items():
+        if isinstance(indices, list):
+            flat.extend(array(bindings[x], len(indices)))
+        else:
+            flat.append(bindings[x])
     row = []
-    for x,w in zip(names, dag["inputs"], strict=True):
-        v = bindings[x]
+    for v,w in zip(flat, dag["inputs"], strict=True):
         if type(v) is str:
             v = [v] + ["0" * ((w+3)//4)] * 2
         value, zero, one = array(v, 3)

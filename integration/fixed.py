@@ -1,0 +1,152 @@
+"""Expand fixed integer vectors to ordered scalar SSA, without the consumer."""
+from mir import Invalid, Unsupported, array, expect
+
+
+REDUCTIONS = {"G_VECREDUCE_"+op: "G_"+op for op in
+              "ADD MUL AND OR XOR SMIN SMAX UMIN UMAX".split()}
+
+
+def shape(t):
+    return t if isinstance(t, tuple) else (1,t)
+
+
+def lanes(name, n):
+    return [name] if n == 1 else [f"{name}[{i}]" for i in range(n)]
+
+
+def expand_guard(g, inputs):
+    if g == ["true"]:
+        return g
+    atoms = []
+    while True:
+        term = g[1] if g[0] == "and" else g
+        op, *args = term
+        if op not in ("zero","ones","defined","required","masks","ult"):
+            raise Unsupported("guard " + op)
+        array(args, {"required":2, "masks":3, "ult":2}.get(op, 1))
+        count = 2 if op in ("masks","ult") else 1
+        names = args[:count]
+        expect(all(x in inputs for x in names), "unknown guard input")
+        expect(all(inputs[x] == inputs[names[0]] for x in names), "guard type mismatch")
+        n, _ = shape(inputs[names[0]])
+        for refs in zip(*(lanes(x,n) for x in names), strict=True):
+            atoms.append([op,*refs,*args[count:]])
+        if g[0] != "and":
+            break
+        g = g[2]
+    if len(atoms) > 16:
+        raise Unsupported("more than 16 scalar guards")
+    result = atoms.pop()
+    for atom in reversed(atoms):
+        result = ["and",atom,result]
+    return result
+
+
+def expand_side(statements, inputs, returns):
+    values = {x:(shape(t), lanes(x,shape(t)[0])) for x,t in inputs.items()}
+    out = []
+
+    def read(a):
+        if isinstance(a, list):
+            return (1,a[1]), [a]
+        return values[a]
+
+    def emit(op, widths, args):
+        if len(out) >= 64:
+            raise Unsupported("too many scalar instructions")
+        # Widen the private names until they cannot collide with an input.
+        x = f"%node{len(out)}"
+        while x in inputs:
+            x += "_"
+        out.append([x,op,widths,args])
+        return [x if not i else f"{x}.{i}" for i in range(len(widths))]
+
+    def instruction(op, results, args):
+        types, groups = zip(*(read(a) for a in args), strict=True)
+        n,w = results[0]
+        if op in ("G_BUILD_VECTOR","G_BUILD_VECTOR_TRUNC"):
+            expect(len(results) == 1 and n > 1 and len(args) == n and
+                   all(t == types[0] and t[0] == 1 for t in types), "build shape")
+            if op == "G_BUILD_VECTOR_TRUNC":
+                expect(types[0][1] > w, "expected narrowing build")
+                return [[emit("G_TRUNC",[w],g)[0] for g in groups]]
+            expect(types[0][1] == w, "build width")
+            return [[g[0] for g in groups]]
+        if op == "G_CONCAT_VECTORS":
+            expect(len(results) == 1 and len(args) >= 2 and types[0][0] > 1 and
+                   all(t == types[0] for t in types) and types[0][1] == w and
+                   n == len(args)*types[0][0], "concat shape")
+            return [[a for group in groups for a in group]]
+        if op.startswith("G_SHUFFLE_VECTOR:"):
+            mask = op.split(":")[1].split(".")
+            expect(len(results) == 1 and len(args) == 2 and types[0] == types[1] and
+                   types[0][0] > 1 and types[0][1] == w and n == len(mask) and n > 1 and
+                   all(i.isdigit() and len(i) <= 3 for i in mask), "shuffle shape")
+            pool = groups[0] + groups[1]
+            expect(all(int(i) < len(pool) for i in mask), "shuffle index")
+            return [[pool[int(i)] for i in mask]]
+        if op in ("G_EXTRACT_VECTOR_ELT","G_INSERT_VECTOR_ELT"):
+            insert = op == "G_INSERT_VECTOR_ELT"
+            expect(len(results) == 1 and len(args) == (3 if insert else 2) and
+                   types[0][0] > 1 and types[-1][0] == 1 and types[0][1] == w and
+                   (types[0] == (n,w) and types[1] == (1,w) if insert else n == 1),
+                   "element shape")
+            index = groups[-1][0]
+            if not isinstance(index, list):
+                raise Unsupported("variable vector index")
+            i = int(index[2],16)
+            if i >= types[0][0]:
+                raise Unsupported("out-of-range vector index")
+            if not insert:
+                return [[groups[0][i]]]
+            result = groups[0].copy()
+            result[i] = groups[1][0]
+            return [result]
+        if op in REDUCTIONS:
+            expect(results == [(1,w)] and len(args) == 1 and types[0][0] > 1 and
+                   types[0][1] == w, "reduction shape")
+            acc, *rest = groups[0]
+            for x in rest:
+                acc, = emit(REDUCTIONS[op], [w], [acc,x])
+            return [[acc]]
+
+        if n > 1 and (op.startswith(("G_INTRINSIC","G_FCMP","G_FP")) or op in (
+                "G_FABS","G_FNEG","G_FCOPYSIGN","G_SITOFP","G_UITOFP","G_IS_FPCLASS",
+                "G_UNMERGE_VALUES","G_MERGE_VALUES","G_EXTRACT","G_INSERT") or
+                op.startswith(("G_IS_FPCLASS:","G_EXTRACT:","G_INSERT:"))):
+            raise Unsupported("vector " + op)
+        expect(all(m == n for m,_ in results), "result lane mismatch")
+        for i,(m,_) in enumerate(types):
+            expect(m == n or (op == "G_SELECT" and i == 0 and m == 1), "operand lane mismatch")
+        rows = [emit(op,[v for _,v in results],[g[i] if len(g)>1 else g[0] for g in groups])
+                for i in range(n)]
+        return list(zip(*rows, strict=True))
+
+    for x,op,ws,args in statements:
+        expect(args, "missing operands")
+        results = [shape(t) for t in ws]
+        groups = instruction(op,results,args)
+        for i,(t,refs) in enumerate(zip(results,groups,strict=True)):
+            values[x if not i else f"{x}.{i}"] = t,list(refs)
+    return out, [read(a) for a in returns]
+
+
+def expand(obj):
+    inputs = dict(obj["inputs"])
+    expect(len(inputs) == len(obj["inputs"]), "duplicate input")
+    flat = []
+    for x,t in inputs.items():
+        n,w = shape(t)
+        flat.extend([a,w] for a in lanes(x,n))
+    if len(flat) > 16:
+        raise Unsupported("more than 16 scalar inputs")
+    source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]])
+    target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]])
+    types, outputs = [], []
+    for ((n,w), a), (t,b) in zip(src,dst,strict=True):
+        expect((n,w) == t, "live-out type mismatch")
+        types.append([n,w])
+        outputs.extend([s,d] for s,d in zip(a,b,strict=True))
+    layout = dict(inputs=[[x,*shape(t)] for x,t in inputs.items()], outputs=types)
+    return dict(inputs=flat, source=source, target=target, guard=expand_guard(obj["guard"], inputs),
+                outputs=outputs), layout

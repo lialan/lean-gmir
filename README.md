@@ -87,7 +87,7 @@ Its samples pass and search returns `UNKNOWN`.
 
 ### Standalone MIR syntax
 
-Write the source and target as two scalar GMIR fragments separated by
+Write the source and target as two GMIR fragments separated by
 `=>`. Each `ret` lists the observable values in order. For example,
 [divrem.mir](examples/divrem.mir) checks that one instruction can produce
 both the quotient and the remainder.
@@ -105,10 +105,10 @@ ret %q, %r
 ret %q, %r
 ```
 
-To use instructions from a dump, copy the scalar assignments, declare
+To use instructions from a dump, copy the assignments, declare
 their live-ins with `inputs` and add a `ret` on each side. The standalone
 checker accepts one rewrite per UTF-8 file. It does not read full LLVM MIR
-YAML, physical registers, implicit operands, flags, undef, vectors, memory
+YAML, physical registers, implicit operands, flags, undef, memory
 or control flow.
 
 - Declare shared inputs once in binding order. Omit `inputs` for a constant
@@ -142,6 +142,63 @@ or control flow.
 The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmlir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
 search. Certificates bind the exact input text, including comments.
+
+### Fixed integer vectors
+
+[vector.mir](examples/vector.mir) commutes an addition of two four-lane
+vectors. Try these commands after building.
+
+```sh
+gmir check examples/vector.mir
+gmir eval examples/vector.mir --inputs examples/vector-inputs.json
+gmir prove examples/vector.mir --certificate "$work/vector.gmir"
+gmir replay "$work/vector.gmir" --rewrite examples/vector.mir
+gmir export-lean examples/shuffle.mir > "$work/Shuffle.lean"
+lake env lean "$work/Shuffle.lean"
+```
+
+```text
+inputs %x:_(<4 x i32>), %y:_(<4 x i32>)
+%r:_(<4 x i32>) = G_ADD %x, %y
+ret %r
+=>
+%r:_(<4 x i32>) = G_ADD %y, %x
+ret %r
+```
+
+Write one JSON array per vector input, in increasing lane order. Each
+entry takes the same value or mask triple as a scalar. The example gives
+3, poison, 0 and 9 on both sides. The second lane alone is poison.
+`check` and `eval` include a `layout` with `[name, lanes, bits]` per input
+and `[lanes, bits]` per return. Scalars have one lane. Output pairs and
+counterexample positions are flattened in return order, then lane order.
+Witnesses use the same arrays as `eval`. A vector guard must hold in
+every lane. Binary guard arguments must have the same shape.
+
+The standalone text reader expands vectors to scalar SSA. Lean checks
+one proposition over the entire ordered tuple. Replay redoes the expansion
+and compares the layout and DAG to the certificate. The parser and lane
+mapping remain part of the trusted frontend. The proof covers the expanded
+terms. It makes no claim about GPU threads or a compiler's application
+of the rewrite.
+
+- Use `<N x iW>` or `<N x sW>` for 2–64 lanes. The scalar limits below
+  apply after expansion, including 16 input lanes across all variables,
+  16 guard atoms and 64 output lanes. Discarded operations are also checked
+  before projecting the result. Scalable and floating vectors are unsupported.
+- Integer arithmetic, casts, comparisons and multi-result operations
+  work lane by lane. `G_SELECT` accepts a single i1 or one i1 per lane.
+  Scalar bit packing, bit slicing and target intrinsics have no vector form.
+- Use `G_BUILD_VECTOR` with scalar operands, `G_BUILD_VECTOR_TRUNC` to
+  narrow them or `G_CONCAT_VECTORS` with equal input shapes.
+  [shuffle.mir](examples/shuffle.mir) checks `shufflemask(3, 0, 5, 3)`
+  over two four-lane vectors. Index 5 selects lane 1 of the second input.
+  Repeated indices are allowed.
+- `G_EXTRACT_VECTOR_ELT` and `G_INSERT_VECTOR_ELT` take an in-range
+  scalar constant as their last operand.
+- `G_VECREDUCE_ADD`, `MUL`, `AND`, `OR`, `XOR`, `SMIN`, `SMAX`, `UMIN`
+  and `UMAX` use the `G_VECREDUCE_` prefix and return one element-width
+  scalar.
 
 ### Target-specific scalar intrinsics
 
@@ -326,7 +383,7 @@ On Linux, `bash integration/cli-audit.sh` tests committed HEAD with Git and
 strace. It disables connections, checks process and file access, deletes
 the producer checkout and home, and verifies that both archives are
 byte-identical. It checks every unpacked file against each certificate
-before building and replaying all eleven cases without the repository or
+before building and replaying the certificates without the repository or
 example inputs.
 
 ## Run the library

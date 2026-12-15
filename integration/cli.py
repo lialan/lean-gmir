@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from mir import Invalid, Unsupported, evaluate, lower, parse, sample
+from mir import Invalid, Unsupported, evaluate, read_rewrite, parse, sample
 from proof import Rejected, certify, kernel, replay, search, statement
 from worker import canonical, digest
 
@@ -27,19 +27,20 @@ def run():
     if args.command == "replay":
         return replay(data, args.rewrite.read_bytes() if args.rewrite else None)
     text = data.decode()
-    names, dag = lower(text)
+    names, dag, layout = read_rewrite(text)
+    metadata = dict(layout=layout) if layout else {}
     if args.command == "check":
-        return dict(status="CHECKED", dag=dag)
+        return dict(status="CHECKED", dag=dag, **metadata)
     if args.command == "eval":
         row = sample(names, dag, parse(args.inputs.read_bytes().decode()))
         result, = evaluate(dag, [row])
-        return dict(status="EVALUATED", **result)
+        return dict(status="EVALUATED", **result, **metadata)
     proof = search(names, dag)
     if proof is None:
         if args.command == "export-lean":
             return statement(dag)
         return dict(status="UNKNOWN")
-    source, body = certify(text, names, dag, proof)
+    source, body = certify(text, names, dag, proof, layout)
     body["axioms"] = kernel(source)
     if args.command == "export-lean":
         return source
