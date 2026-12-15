@@ -22,7 +22,7 @@ PY
 lake build
 python3 -S -m unittest discover -s tests -p test_cli.py -v
 sed 's/8/24/g' examples/xor.mir > examples/xor24.mir
-for name in xor weak xor24 fold products commute sign divrem convert; do
+for name in xor weak nan xor24 fold products commute sign divrem convert; do
   .lake/build/bin/gmir prove "examples/$name.mir" --certificate "../$name.gmir"
 done
 RUN
@@ -42,6 +42,7 @@ lake build
 cd ..
 replay/.lake/build/bin/gmir replay xor.gmir > positive.json
 replay/.lake/build/bin/gmir replay weak.gmir > negative.json
+replay/.lake/build/bin/gmir replay nan.gmir > nan.json
 replay/.lake/build/bin/gmir replay xor24.gmir > specialized.json
 replay/.lake/build/bin/gmir replay fold.gmir > fold.json
 replay/.lake/build/bin/gmir replay products.gmir > products.json
@@ -52,7 +53,8 @@ replay/.lake/build/bin/gmir replay convert.gmir > convert.json
 python3 -S - <<'PY'
 import json
 from pathlib import Path
-for name, expected in [("positive","PROVED"), ("negative","REFUTED"), ("specialized","PROVED"),
+for name, expected in [("positive","PROVED"), ("negative","REFUTED"), ("nan","REFUTED"),
+                       ("specialized","PROVED"),
                        ("fold","PROVED"), ("products","PROVED"), ("commute","PROVED"),
                        ("sign","PROVED"), ("divrem","PROVED"), ("convert","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())
