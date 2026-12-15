@@ -3,7 +3,8 @@ import argparse
 from pathlib import Path
 
 from candidates import report as candidates
-from catalog import TOOL
+from catalog import TOOL, pinned
+from joint_check import reconstruct
 from coverage_report import report as inventory
 from worker import require
 
@@ -15,6 +16,9 @@ def recheck(command, path):
     else:
         paths = [TOOL / "joint/rules.json", TOOL / "joint/candidates.json"]
     require(path in paths, "unsupported catalog for Lean replay")
+    if command == "joint-recheck":
+        for rule in pinned(path)["rules"]:
+            reconstruct(rule)
     # Inventory replay re-reads the pinned bytes and checks all ordinary
     # and joint registry statements, including every selected DNF branch.
     inventory(check=True)

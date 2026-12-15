@@ -21,6 +21,25 @@ class JointCheck(unittest.TestCase):
         for r, original in zip(checked,self.rules,strict=True):
             self.assertEqual(r["plan"], {"original_only":False, **original["plan"]})
 
+    def test_coordinated_domain_loss(self):
+        rule = deepcopy(next(r for r in self.rules if len(r["proofs"]) > 1))
+        rule["proofs"].pop()
+        rule["plan"]["guards"]["width_maps"].pop()
+        certs = [dict(status="proved",dag=d) for name,_,_,d in obligations()
+                 if name == rule["id"]][:-1]
+        with self.assertRaisesRegex(ValueError, "joint domain"):
+            checked_rules([rule], certs)
+
+    def test_forged_decrease(self):
+        rule = deepcopy(next(r for r in self.rules[:-1] if r["plan"].get("original_only")))
+        certs = [dict(status="proved",dag=d) for name,_,_,d in obligations() if name == rule["id"]]
+        cost = rule["candidate"]["estimated_cost"]
+        cost["before"] += 1
+        cost["gain"] += 1
+        rule["plan"]["original_only"] = False
+        with self.assertRaisesRegex(ValueError, "joint cost"):
+            checked_rules([rule], certs)
+
     def test_corrupt_descriptor(self):
         for key, value in [("anchor",0), ("original_only",False), ("match_order",[]),
                            ("preserved_bindings",[]), ("erase_candidates",[])]:

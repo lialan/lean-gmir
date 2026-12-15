@@ -8,6 +8,8 @@ from catalog import CONSUMER, PIN, TOOL, joint, obligations, pinned
 from replay import OUT, run
 from worker import canonical, require
 
+sys.path.insert(0, str(TOOL))
+
 
 def match_order(nodes, anchor, constants):
     order = [dict(node=anchor, how="anchor", via=None)]
@@ -32,10 +34,29 @@ def match_order(nodes, anchor, constants):
     return order
 
 
-def reconstruct(rule, maps):
+def width_maps(inputs, nodes):
+    # The pinned search tries the original types first. Only a single wide
+    # class with portable literals can be specialized to other widths.
+    widths = sorted({x["w"] for x in inputs} | {w for n in nodes for w in n["ws"]})
+    wide = [w for w in widths if w > 1]
+    maps = [[[w, w] for w in widths]]
+    if len(wide) == 1 and all("const" not in x or
+            int(x["const"], 16) in (0, 1, (1 << x["w"]) - 1) for x in inputs):
+        for new in (8, 16, 32, 64):
+            if new != wide[0]:
+                maps.append([[w, new if w == wide[0] else w] for w in widths])
+    return maps
+
+
+def reconstruct(rule):
+    from girs import ops
+
     src, dst = rule["source"], rule["candidate"]
     nodes, inputs = src["instrs"], src["inputs"]
     target, outputs = dst["new_instruction_dag"], dst["output_mapping"]
+    maps = width_maps(inputs, nodes + target)
+    require(canonical(maps) == canonical([p["width_map"] for p in rule["proofs"]]),
+            "joint domain")
     require([p["output"] for p in outputs] == src["outputs"] and
             len(set(map(tuple, src["outputs"]))) == len(outputs), "joint output order")
     changed = [p for p in outputs if p["value"] != ["n",*p["output"]]]
@@ -78,6 +99,12 @@ def reconstruct(rule, maps):
                     else "replace" if i in replaced else "erase") for i in range(len(nodes))]
     anchor = max(replaced)
     cost = dst["estimated_cost"]
+    before = sum(ops.REGISTRY[n["op"]].cost for n in nodes)
+    after = sum(ops.REGISTRY[n["op"]].cost for n in [nodes[i] for i in kept] + target)
+    slack = rule.get("cost_policy", {}).get("cost_slack")
+    require(canonical([before, after, before - after]) ==
+            canonical([cost["before"], cost["after"], cost["gain"]]) and
+            after <= before + (-1 if slack is None else slack), "joint cost")
     plan = dict(anchor=anchor, matched_instructions=actions,
                 match_order=match_order(nodes, anchor, constants),
                 preserved_bindings=[actions[i] for i in sorted(kept)],
@@ -85,7 +112,7 @@ def reconstruct(rule, maps):
                                 "the new instructions read; checked by the matcher in the block",
                 new_instruction_dag=[dict(n,id=i) for i,n in enumerate(target)],
                 output_replacements=changed, erase_candidates=[i for i in range(len(nodes)) if i not in kept],
-                guards=guards, original_only=cost["after"] >= cost["before"])
+                guards=guards, original_only=after >= before)
     require(canonical(plan) == canonical({"original_only":False, **rule["plan"]}), "joint plan")
     return dict(rule,plan=plan)
 
@@ -94,10 +121,8 @@ def checked_rules(rules, certs):
     proofs = iter(certs)
     checked = []
     for r in rules:
-        maps = [p["width_map"] for p in r["proofs"]]
-        require(maps and len(set(map(canonical,maps))) == len(maps), "joint domain")
-        rule = reconstruct(r, maps)
-        for m in maps:
+        rule = reconstruct(r)
+        for m in rule["plan"]["guards"]["width_maps"]:
             cert = next(proofs, None)
             dag = joint(rule, dict(m))
             require(dag and cert and cert["status"] == "proved" and
@@ -116,7 +141,6 @@ def check(path):
     checked = checked_rules(rules, selected)
     ops = pinned(TOOL/"girs/gmir_ops.json")["operators"]
     commutative = {o["name"] for o in ops if o.get("commutative")}
-    sys.path.insert(0,str(TOOL))
     from girs import joint_emit
     td, inc, info = joint_emit._render(checked, None, "eq ne ugt uge ult ule sgt sge slt sle".split(),
                                       commutative)
