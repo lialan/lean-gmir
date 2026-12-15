@@ -78,6 +78,10 @@ class VectorBorrow(unittest.TestCase):
         dag = result["proofs"][0]["dag"]
         self.assertEqual(dag["inputs"],[16]*4)
         self.assertEqual(len(dag["outputs"]),6)
+        from candidates import proof_identity
+        self.assertEqual(result["prover"], proof_identity()["prover"])
+        with self.assertRaisesRegex(ValueError,"changed vector borrow"):
+            vector_search(self.source,dict(result,prover="stale"))
         result["after"]["G_USUBO"][3]["expr"]["mi"] = "%5"
         with self.assertRaisesRegex(ValueError,"changed vector borrow"):
             vector_search(self.source,result)

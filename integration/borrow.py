@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 from pathlib import Path
 
 from applications import BASELINE, CASES, OUT, digest
-from candidates import prove
+from candidates import proof_identity, prove
 from replay import sample
 from vectors import lower_pairs, ops
 from siblings import schedules, sibling, verify
@@ -155,12 +155,14 @@ def vector_search(source, saved=None):
     refutation = issue(jobs) if saved is None else saved["refutation"]
     cert, = replay(jobs,refutation)
     require(cert["status"] == "refuted", "missing vector borrow refutation")
-    result = dict(source=digest(source), compiler=digest(BASELINE), before=before,
+    initial = proof_identity()
+    result = dict(**initial, source=digest(source), compiler=digest(BASELINE), before=before,
                   after=dict(G_USUBO=good,G_UADDO=bad), proofs=prove([correct]),
                   refutation=refutation)
     if saved is None:
         saved = dict(result,proofs=prove([correct]))
     require(canonical(saved) == canonical(result), "changed vector borrow")
+    require(initial == proof_identity(), "checker changed during vector borrow replay")
     return result
 
 
