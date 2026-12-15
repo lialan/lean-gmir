@@ -52,6 +52,9 @@ def search(dag, z, registry, resume=None):
             require(model == {"status":"proved"}, "inconclusive implication")
         jobs.append(dict(dag=dict(dag,guard=guard(w,m)), samples=samples))
 
+    # The alternate replacement needs its own checked counterexample.
+    other = dict(jobs[0]["dag"], outputs=[[["n",0,0],["in",1,w]]])
+    jobs.append(dict(dag=other, samples=[[sample(w,1),sample(w,0,z)]]))
     manifest = issue(jobs) if resume is None else resume
     certs = replay(jobs, manifest)
     bank = []
@@ -64,15 +67,13 @@ def search(dag, z, registry, resume=None):
             bank.append(c["witness"])
 
     # Reuse all checked witnesses in a second enumeration. Try both operands.
-    candidates = [jobs[0]["dag"], dict(jobs[0]["dag"],outputs=[[["n",0,0],["in",1,w]]])]
-    # A defined nonzero retained value distinguishes the two candidates.
-    bank.append([sample(w,1),sample(w,0,z)])
+    candidates = [jobs[0]["dag"], other]
     evals = call("evalBatch",[dict(dag=d,samples=bank) for d in candidates])
     keep = [d for d,result in zip(candidates,evals,strict=True)
             if not any(r["guard"] and not r["refines"] for r in result["rows"])]
     proved = [c["dag"] for c in certs if c["status"] == "proved"]
     require(keep == proved and len(keep) <= 1, "feedback or minimization mismatch")
-    return dict(evidence=manifest, retained=keep, counterexamples=len(bank)-1)
+    return dict(evidence=manifest, retained=keep, counterexamples=len(bank))
 
 
 def joint_search(row, registry, resume=None):

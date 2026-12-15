@@ -50,6 +50,25 @@ class Pilot(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "missing pilot replay"):
                     selection(certs[:i] + [dict(status="unknown")] + certs[i+1:])
 
+    def test_replay_before_generation(self):
+        from pilot import build
+        with TemporaryDirectory() as tmp:
+            manifest = Path(tmp)/"pilot.json"
+            discovery = Path(tmp)/"discovery.json"
+            discovery.write_bytes(b"{}")
+            with patch("pilot.MANIFEST",manifest), patch("pilot.DISCOVERY",discovery), \
+                    patch("pilot.files") as generate, patch("discover.run") as replay:
+                manifest.write_bytes(b"old")
+                replay.side_effect = ValueError("replay rejected")
+                with self.assertRaisesRegex(ValueError, "replay rejected"):
+                    build()
+                replay.assert_called_once_with(resume=True)
+                self.assertFalse(manifest.exists())
+                replay.side_effect = lambda resume: discovery.write_bytes(b"[]")
+                with self.assertRaisesRegex(ValueError, "changed during replay"):
+                    build()
+                generate.assert_not_called()
+
     def test_stale_build(self):
         ref = dict(artifacts={"llc":"abc", "combiner":"def"}, selected={"cpu":"gfx1100"})
         with patch("pilot.files"), patch("pilot.selection"), patch("pilot.identity",return_value=ref):

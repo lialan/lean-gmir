@@ -106,7 +106,13 @@ def check_build(certs):
 
 
 def build():
+    from discover import run as discover
+
     MANIFEST.unlink(missing_ok=True)
+    # Re-extract the windows and replay every search result before generation.
+    discovery = file_digest(DISCOVERY)
+    discover(resume=True)
+    require(file_digest(DISCOVERY) == discovery, "discovery changed during replay")
     selected = selection(run(CERTS, False))
     check_selection(selected, load(DISCOVERY), file_digest(BASELINE))
     data = files(selected)
@@ -129,7 +135,9 @@ def build():
     # Never bless a modified binary or TableGen output from an incremental build.
     subprocess.run(["cmake","--build",BUILD,"--clean-first","-j8",
                     "--target","gisel-egraph-synth-llc"], check=True)
-    MANIFEST.write_bytes(canonical(identity(data,selected)))
+    manifest = identity(data,selected)
+    require(manifest["discovery"] == discovery, "discovery changed during build")
+    MANIFEST.write_bytes(canonical(manifest))
 
 
 if __name__ == "__main__":

@@ -20,12 +20,21 @@ class Search(unittest.TestCase):
     def test_minimize(self):
         (_, dag, mask), = propose(self.row)
         result = search(dag, mask, self.registry)
-        self.assertEqual(result["counterexamples"], 8)
+        self.assertEqual(result["counterexamples"], 9)
+        alternate = result["evidence"]["body"]["certificates"][-1]
+        self.assertEqual(alternate["dag"]["outputs"], [[["n",0,0],["in",1,8]]])
+        self.assertEqual(alternate["status"], "refuted")
+        self.assertEqual(alternate["observed"]["outputs"], [["01","00"]])
         self.assertEqual(len(result["retained"]), 1)
         self.assertEqual(search(dag, 254, self.registry)["retained"], [])
         self.assertEqual(search(dag, mask, self.registry, result["evidence"]), result)
         bad = deepcopy(result["evidence"])
-        bad["body"]["certificates"][1]["observed"]["guard"] = False
+        bad["body"]["certificates"].pop()
+        bad["sha256"] = digest(bad["body"])
+        with self.assertRaises(ValueError):
+            search(dag, mask, self.registry, bad)
+        bad = deepcopy(result["evidence"])
+        bad["body"]["certificates"][-1]["observed"]["guard"] = False
         bad["sha256"] = digest(bad["body"])
         with self.assertRaisesRegex(ValueError, "replay rejected"):
             search(dag, mask, self.registry, bad)
