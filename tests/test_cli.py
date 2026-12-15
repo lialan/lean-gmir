@@ -370,6 +370,15 @@ ret %a, %r
             self.path.write_text("inputs %x:_(<vscale x 1 x s8>)\n" + side + "=>\n" + side)
             self.cli("check", self.path, code=3)
 
+    def test_scalable_partial_flags(self):
+        text = (EX/"scalable.mir").read_text().replace("= G_MUL", "= nsw G_MUL")
+        self.path.write_text(text)
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "PROVED")
+        self.assertEqual(result["proof"]["steps"], ["dropChecks"])
+        self.path.write_text(text.replace("nuw nsw", "nuw"))
+        self.assertEqual(self.cli("prove", self.path)["status"], "REFUTED")
+
     def test_scalable_guard(self):
         self.path.write_text("""%r:_(<vscale x 1 x s8>) = G_XOR %x(<vscale x 1 x s8>), %y(<vscale x 1 x s8>) KnownBits:00000000
 ret %r

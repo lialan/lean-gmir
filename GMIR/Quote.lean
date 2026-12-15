@@ -64,6 +64,12 @@ theorem dropCheck {a b : Value w} (c : Value 1) (h : Refines a b) :
   | poison => trivial
   | val x => simp only [requireBit, choose]; split <;> first | exact h | trivial
 
+theorem refineCheck {a b : Value w} (c : Value 1) (h : Refines a b) :
+    Refines (requireBit c a) (requireBit c b) := by
+  cases c with
+  | poison => trivial
+  | val x => simp only [requireBit, choose]; split <;> first | exact h | trivial
+
 theorem refineBin (op : Op) {a b x y : Value w} (ha : Refines a x) (hb : Refines b y) :
     Refines (op.eval a b) (op.eval x y) := by
   cases a with

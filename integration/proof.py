@@ -93,6 +93,11 @@ def drop_checks(nodes, src, dst):
         return None
     op, _, args = nodes[src[1]]
     if op == "require":
+        if dst[0] == "n":
+            target, _, other = nodes[dst[1]]
+            if target == "require" and args[0] == other[0]:
+                if inner := drop_checks(nodes, args[1], other[1]):
+                    return f"refineCheck _ ({inner})"
         if inner := drop_checks(nodes, args[1], dst):
             return f"dropCheck _ ({inner})"
     if op in (*AC_OPS, "G_SUB") and dst[0] == "n" and nodes[dst[1]][0] == op:
@@ -163,6 +168,10 @@ def trials(widths, guard):
             values.append(signaling[w])
         for n in values:
             yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
+
+        # Twice the signed maximum overflows signed multiplication alone.
+        if w >= 3 and len(widths) > 1:
+            yield [binding(v, (1 << (w-1))-1 if j == i else 2) for j,v in enumerate(widths)]
 
     known = [a for a, _ in atoms(guard) if a[0] == "knownbits"]
     if known:

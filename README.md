@@ -197,7 +197,8 @@ Use MIR printer order, with the flags before the opcode. For example,
 `%r:_(i8) = nuw nsw G_MUL %x(i8), i8 2` requires the product to fit in
 both unsigned and signed i8. At 64 only the signed condition fails.
 A failed check yields poison in that lane. Proof search can drop checks
-on the source, including under strict binary operations. Reversing the
+on the source, including under strict binary operations or a shared check.
+For example, `nuw nsw G_MUL` refines to `nsw G_MUL`. Reversing the
 rewrite may give a counterexample. Duplicate or misplaced flags are invalid.
 
 | Flag | Operations | Condition |
