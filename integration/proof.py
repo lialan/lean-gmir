@@ -14,7 +14,7 @@ def dependencies():
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/gisel.py", "integration/slices.py", "integration/ir.py")]
+                               "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 

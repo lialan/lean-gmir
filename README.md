@@ -371,6 +371,15 @@ the old and new annotations, including alignment, before relying on them.
 Volatile and atomic accesses, reordered memory, unmodeled effects and
 unrecognized return boundaries prevent a proof.
 
+For acyclic, pure machine functions the importer follows explicit jumps
+and fallthroughs, checks listed successors and PHI predecessors, and
+merges each return register with a `G_SELECT` on the branch condition.
+`CFG_PROVED` and `CFG_REFUTED` describe these guarded values, including
+poison on a branch predicate. This is a value model. It does not model
+branch UB, divergence, EXEC masks or speculative effects. Loops,
+non-entry physical inputs, memory and division on expanded paths are
+rejected. Expansion is bounded at 64 blocks and 128 block visits.
+
 ### Extract a scalable GEP from GlobalISel
 
 Use an AArch64-enabled `llc` built with

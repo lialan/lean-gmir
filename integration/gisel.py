@@ -279,13 +279,20 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
     if change := memory_change(left, right):
         return change
     try:
-        inputs, src, dst, info = project(left, right, fixture)
+        from cfg import flatten
+        cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
+        inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
+                                         flatten(right) if cfg[1] else right, fixture)
+        if any(cfg):
+            info["controlFlow"] = "acyclic guarded returns"
         if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
             raise Unsupported("unknown or big-endian bitcast")
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
     result = directions(directory, cache, inputs, src, dst)
-    if info["memory"]:
+    if any(cfg):
+        result["status"] = "CFG_" + result["status"]
+    elif info["memory"]:
         result["status"] = "SLICE_" + result["status"]
     return dict(result, boundary=info)
 

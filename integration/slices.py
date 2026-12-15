@@ -60,7 +60,7 @@ def trace(lines, fixture, ids):
             value(out[2], out[3])
             outputs[out[1]] = out[2]
             continue
-        check(not outputs, "instruction after output copy")
+        check(not outputs or "$" not in line, "physical use after output copy")
         if src := re.fullmatch(rf"({REGISTER}):_\({TYPE}\) = COPY (\$\w+)", line):
             check(src[3] not in live, "duplicate live-in")
             define(src[1], src[2], src[3])
