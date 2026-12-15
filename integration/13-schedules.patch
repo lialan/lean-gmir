@@ -1,0 +1,106 @@
+diff --git a/tools/gisel-rule-synth/girs/region.py b/tools/gisel-rule-synth/girs/region.py
+index cb3bc1c..c0a6150 100644
+--- a/tools/gisel-rule-synth/girs/region.py
++++ b/tools/gisel-rule-synth/girs/region.py
+@@ -276,6 +276,8 @@ def verify(sched, dnf, backend):
+     and ``pairs`` are (source value, replacement), the root first.
+     Returns ('valid', proofs) | ('invalid', (variable widths, facts of
+     the counterexample, root width)) | ('unknown', None)."""
++    if not sched:
++        return 'unknown', None
+     proofs = []
+     for pairs, v, wmap in sched:
+         enc = smt.Encoder(v, pairs[0][0][1])
+diff --git a/tools/gisel-rule-synth/girs/synth.py b/tools/gisel-rule-synth/girs/synth.py
+index 125abb1..996ce83 100644
+--- a/tools/gisel-rule-synth/girs/synth.py
++++ b/tools/gisel-rule-synth/girs/synth.py
+@@ -35,6 +35,7 @@ fixes the width of *every* node of the source and of the replacement, not
+ only of the variables and the root.
+ """
+ 
++from functools import partial
+ import hashlib
+ import itertools
+ import os
+@@ -215,7 +216,7 @@ def _facts_from_model(vals, n, widths=None):
+                  zip(base, xs, widths)) if widths is not None else base
+ 
+ 
+-def verify(sched, dnf, backend, const_vars=(), strong=False):
++def verify(sched, dnf, backend, const_vars=(), strong=False, *, exploratory=False):
+     """Proves (p1 || p2 || ...) => (tgt refines src) for every schedule;
+     ``dnf`` is a list of conjunctions. ``const_vars`` are the variables
+     that are constants (their known bits are exact). ``strong``: for each
+@@ -223,15 +224,16 @@ def verify(sched, dnf, backend, const_vars=(), strong=False):
+     ('valid', proofs) | ('invalid', (vw, facts, root width)) | ('unknown',
+     None).
+ 
+-    The first schedule has the widths of the instance that gave the rule.
+-    A schedule after it that the solver does not decide is not proved and
+-    has no proof in the result: the guard of the rule does not accept its
+-    widths (a proof of a floating-point operation with 64 bits can need
+-    more than the time limit)."""
++    Require every schedule by default. Only precondition discovery may
++    omit undecided widths after the training instance. In that case the
++    guard is built from the returned proofs alone."""
+     assert dnf, 'an empty disjunction is false and proves nothing'
+     if any(vector.has_vector(v, s, t) for s, t, v, _ in sched):
+         # Each lane of the replacement refines the same lane of the source.
+-        return vector.verify(sched, dnf, backend, const_vars, strong)
++        return vector.verify(sched, dnf, backend, const_vars, strong,
++                             exploratory=exploratory)
++    if not sched:
++        return 'unknown', None
+     proofs = []
+     for k, (s, t, v, wmap) in enumerate(sched):
+         enc = smt.Encoder(v, s[1], const_vars)
+@@ -241,7 +243,7 @@ def verify(sched, dnf, backend, const_vars=(), strong=False):
+         if r.status == 'sat':
+             return 'invalid', (v, _facts_from_model(r.model, len(v), v), s[1])
+         if r.status != 'unsat':
+-            if k:
++            if exploratory and k:
+                 continue
+             return 'unknown', None
+         proofs.append({'vw': list(v), 'root_w': s[1],
+@@ -265,7 +267,7 @@ def synthesize_precondition(src, tgt, vw, facts, sched, backend, limits,
+     widths ``fvw`` and root width ``frw`` (default: the pattern's).
+     ``verify_fn`` proves the schedules ``sched`` (default: verify; a rule
+     with several outputs has schedules and a proof of its own)."""
+-    verify_fn = verify_fn or verify
++    verify_fn = verify_fn or partial(verify, exploratory=True)
+     fvw = vw if fvw is None else fvw
+     frw = src[1] if frw is None else frw
+     # No register has the edge of a G_PHI: a guard cannot check a
+diff --git a/tools/gisel-rule-synth/girs/vector.py b/tools/gisel-rule-synth/girs/vector.py
+index 011870d..4f405bb 100644
+--- a/tools/gisel-rule-synth/girs/vector.py
++++ b/tools/gisel-rule-synth/girs/vector.py
+@@ -340,7 +340,7 @@ def _facts_of_model(vals, L):
+     return tuple(out)
+ 
+ 
+-def verify(sched, dnf, backend, const_vars=(), strong=False):
++def verify(sched, dnf, backend, const_vars=(), strong=False, *, exploratory=False):
+     """synth.verify for schedules with vectors: proves (p1 || p2 || ...)
+     => (each lane of the replacement refines the same lane of the source)
+     for every schedule. The atoms of a precondition read the known bits
+@@ -352,7 +352,7 @@ def verify(sched, dnf, backend, const_vars=(), strong=False):
+     not specified (``strong`` gives 'unknown'): such a rule gets the guard
+     that the values below the root have no other user."""
+     assert dnf, 'an empty disjunction is false and proves nothing'
+-    if strong:
++    if strong or not sched:
+         return 'unknown', None
+     proofs = []
+     for k, (s, t, v, wmap) in enumerate(sched):
+@@ -362,7 +362,7 @@ def verify(sched, dnf, backend, const_vars=(), strong=False):
+             pw, prw = precond_widths(v, s[1])
+             return 'invalid', (pw, _facts_of_model(r.model, L), prw)
+         if r.status != 'unsat':
+-            if k:
++            if exploratory and k:
+                 # A schedule after the first that is not decided is not
+                 # proved: the guard does not accept its widths.
+                 continue

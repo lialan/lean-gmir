@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 TOOL = Path(__file__).resolve().parents[1] / ".consumer/tools/gisel-rule-synth"
 sys.path.insert(0, str(TOOL))
-from girs import ir, known, smt
+from girs import ir, known, ops, region, smt, synth
 
 
 class Mandatory(unittest.TestCase):
@@ -59,3 +59,28 @@ class Mandatory(unittest.TestCase):
                 self.rule["needs_one_use"] = flag
                 with self.assertRaisesRegex(ValueError, "structural"):
                     list(known.obligations(self.rule))
+
+    def test_every_schedule_required(self):
+        x = ("var", 0)
+        for kind in ("scalar", "vector", "region"):
+            schedules = []
+            for w in (8, 16, 32):
+                width = ops.vec(2, w) if kind == "vector" else w
+                src = ("G_ADD", width, x, x)
+                outputs = ([(src, src), (x, x)],) if kind == "region" else (src, src)
+                schedules.append((*outputs, (width,), {8: w}))
+            verify = region.verify if kind == "region" else synth.verify
+            for index in range(3):
+                results = [smt.Result("unsat")] * 3
+                results[index] = smt.Result("unknown")
+                backend = smt.Z3Backend()
+                with self.subTest(kind=kind, index=index), patch.object(
+                        backend, "check", side_effect=results):
+                    self.assertEqual(verify(schedules, [()], backend), ("unknown", None))
+            self.assertEqual(verify([], [()], backend), ("unknown", None))
+            if kind != "region":
+                with patch.object(backend, "check", side_effect=[
+                        smt.Result("unsat"), smt.Result("unknown"), smt.Result("unsat")]):
+                    status, proofs = verify(schedules, [()], backend, exploratory=True)
+                    self.assertEqual(status, "valid")
+                    self.assertEqual([p["width_map"] for p in proofs], [[[8, 8]], [[8, 32]]])
