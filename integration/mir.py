@@ -122,7 +122,7 @@ def lower(text):
         x, w = array(binding, 2)
         expect(name(x) not in inputs, "duplicate input")
         inputs[x] = ["in", i, width(w)]
-    if len(inputs) > 16 or len(array(obj["outputs"])) > 8:
+    if len(inputs) > 16 or len(array(obj["outputs"])) > 64:
         raise Unsupported("too many inputs or outputs")
     expect(obj["outputs"], "missing live-outs")
     nodes, indices = [], {}
@@ -143,7 +143,7 @@ def lower(text):
                 expect(re.fullmatch(r"G_FCMP:[a-z]+", op), "invalid comparison predicate")
             elif op not in OPS:
                 raise Unsupported(op)
-            expect(array(ws) and len(ws) <= 8 and len(array(args)) <= 8, "instruction shape")
+            expect(array(ws) and len(ws) <= 64 and len(array(args)) <= 8, "instruction shape")
             for w in ws:
                 width(w)
             for a in args:
@@ -164,7 +164,7 @@ def lower(text):
             x, sep, suffix = a.partition(".")
             if a in inputs:
                 return inputs[a]
-            expect(x in definitions and (not sep or re.fullmatch("[0-7]", suffix)),
+            expect(x in definitions and (not sep or re.fullmatch("0|[1-9][0-9]?", suffix)),
                    f"unknown value or invalid result slot {a}")
             op, ws, args = definitions[x]
             slot = int(suffix or 0)

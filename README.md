@@ -74,15 +74,18 @@ flags, undef, vectors, memory and control flow are outside this interface.
 - Each output is a same-width pair in source, target order. The whole list
   is checked under one environment. See [carry.mir](examples/carry.mir)
   for both results of a single instruction.
-- The limits are 64 KiB, 16 inputs, 1–8 live-outs, 8 operands and results
-  per instruction, 64 instructions per side, 64 distinct nodes after
-  sharing, and 256 occurrences per expanded expression.
+- The limits are 64 KiB, 16 inputs, 1–64 live-outs, 8 operands and up
+  to 64 results per instruction, 64 instructions per side and 64 distinct
+  nodes after sharing. Expanded expressions have at most 256 occurrences
+  each and 4,096 in total across both sides of all live-outs.
 - The CLI exposes 76 integer opcodes with executable probes in
   [generic.py](integration/generic.py). They include saturating arithmetic,
   high and carryless products, funnel shifts and bitfield operations.
   The six signed and unsigned division and remainder operations require
-  a same-width nonzero literal divisor. Signed operations also exclude
-  −1 to avoid overflow for a minimum dividend. [divrem.mir](examples/divrem.mir)
+  a same-width nonzero literal divisor. A signed divisor of −1 requires
+  a literal dividend other than the signed minimum. Count operations require
+  enough result bits for the input width or, for a literal, its actual count.
+  [divrem.mir](examples/divrem.mir)
   pairs separate signed operations with the quotient in result slot 0 and
   the remainder in slot 1 of a single `G_SDIVREM`.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
@@ -485,14 +488,14 @@ returns no constant. A concrete zero would fail those proofs.
 These proof counts overlap the sampler total and apply only to the
 sampled operands and environments.
 
-The kernel also checks 3,370 closed scalar rewrites across 81 operators.
+The kernel also checks 3,388 closed scalar rewrites across 81 operators.
 These include every sampled `G_FPEXT` (139), `G_FPTRUNC` (195),
 `G_FPTOSI_SAT` (835) and `G_FPTOUI_SAT` (835) result, plus every defined
 `G_FPTOSI` (455) and `G_FPTOUI` (302) result. The latter two groups also
 appear in the unary checks above. Each proof compares the exact bit
 patterns in both directions. Another 269 use
 one example per selected operation signature and immediate. Another
-340 use paired quotient and remainder observations for identical
+358 use paired quotient and remainder observations for identical
 8-bit or 32-bit operands with safe divisors. Each checks the separate
 operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
@@ -599,22 +602,19 @@ refuted rule and 90 constant folding hooks.
 [fold_hooks.py](integration/fold_hooks.py) enumerates 1,950 combinations
 of operand widths, result tuples and immediates for those 90 hooks.
 The legacy verifier defines the proposed constant by evaluating the
-left side. For each of 1,299 combinations the Lean evaluator proposes
+left side. For each of 1,362 combinations the Lean evaluator proposes
 one concrete result tuple. The kernel then proves defined equality
-for all 1,401 slots. Every hook has at least one such witness.
+for all 1,619 slots. Every hook has at least one such witness.
 This checks applicability on those inputs. The separate MIR tests
 below inspect actual C++ results.
 
-The other 651 combinations are listed in `excludedFoldTypes`.
-The legacy verifier allows 588 with different bit-field index widths,
-although the pinned LLVM `GenericOpcodes.td` assigns both operands
-to `type1`. The scalar profile excludes 56 count types too narrow
-for the input width, five splits with more than eight results and two signed
-one-bit divisions or remainders. Their only nonzero divisor is −1.
+The other 588 combinations have different bit-field index widths.
+The pinned LLVM `GenericOpcodes.td` assigns both operands to `type1`.
+The index records these under `excludedFoldTypes.invalidLLVM`.
 The optional [oracle comparison](integration/fold_oracle.py) checks
-the full enumeration and compares values for 1,389 projections.
+the full enumeration and compares values for 1,467 projections.
 The older verifier tests at most four slots per instruction, so it
-omits 12 slots of three eight-way splits.
+omits 152 slots across eight splits.
 
 For `fptrunc-of-fpext-same`, the checker binds the exact rule text to
 six refutations under bitwise observation. It checks both directions of

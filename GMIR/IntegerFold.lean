@@ -22,7 +22,8 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
     let .val b := (f.eval (.val a) : Value out) | return absent
     return response b
   if let some f := Count.all.find? (·.name == op) then
-    if !rest.isEmpty || attr.isSome || 2^out ≤ w then throw "count operands"
+    if !rest.isEmpty || attr.isSome then throw "count operands"
+    if 2^out ≤ w && !f.fits out a then return absent
     let .val b := (f.eval (.val a) : Value out) | return absent
     return response b
   if out != w then throw "integer result width"

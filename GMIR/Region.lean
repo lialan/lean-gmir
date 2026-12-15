@@ -64,8 +64,7 @@ def Op.eval : Op → Value w → Value w → Value w
   | .clmulh => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> w)
   | .clmulr => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> (w-1))
 
-/-- The DAG decoder excludes zero and signed minus one divisors. Concrete
-    folds check the dividend too, so they can also handle safe uses of -1. -/
+/-- Both the DAG decoder and concrete folds rule out division traps. -/
 def divRem (signed : Bool) (a b : BitVec w) : BitVec w × BitVec w :=
   if signed then (a.sdiv b, a.srem b) else (a / b, a % b)
 

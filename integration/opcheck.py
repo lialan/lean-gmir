@@ -168,11 +168,8 @@ def division_jobs(samples):
                 width, x = operand.split(":")
                 require(int(width) == w, "division width")
                 args.append(literal(w,number(w,x)))
-            divisor = int(args[1][2],16)
-            # The open DAG profile excludes -1 even for safe concrete dividends.
-            if divisor == 0 or (prefix == "G_S" and divisor == (1<<w)-1):
+            if q["out"] is None:
                 continue
-            require(q["out"] is not None, "missing division result")
             nodes = [[div,[w],args], [rem,[w],args], [div+"REM",[w,w],args]]
             values = [literal(w,number(w,row["out"])) for row in (q,r)]
             outputs = []
@@ -189,7 +186,7 @@ def check_closed(jobs):
     for name, expected in [("G_FPTOSI",455),("G_FPTOUI",302)]:
         conversions = [d for d in jobs if d["nodes"][0][0] == name]
         require(len(conversions) == len({canonical(d) for d in conversions}) == expected, name)
-    require(names == CLOSED and len(jobs) == 3370, "closed fold inventory")
+    require(names == CLOSED and len(jobs) == 3388, "closed fold inventory")
     for i in range(0,len(jobs),CHUNK):
         batch = jobs[i:i+CHUNK]
         replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])
@@ -398,7 +395,7 @@ def collect():
             strict.extend(observations)
     checked, statuses, _ = validate(counts)
     pairs = list(division_jobs({e["name"]:e.get("samples",[]) for e in table["operators"]}))
-    require(len(pairs) == 340, "paired division inventory")
+    require(len(pairs) == 358, "paired division inventory")
     jobs.extend(pairs)
     require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
     require(len(set(ordinary)) == 25074 and len(ordinary) == 25116, "non-strict fold inventory")

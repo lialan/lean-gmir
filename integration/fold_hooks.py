@@ -67,29 +67,22 @@ def shapes(op, arity):
             yield op, [w] * arity, [w]
 
 
-def restriction(op, args, results):
-    # GenericOpcodes.td assigns both the offset and the size to type1.
-    if op in ("G_SBFX","G_UBFX") and args[1] != args[2]:
-        return "different bit-field index widths"
-    if op in ("G_SDIV","G_SREM") and args == [1,1]:
-        return "only nonzero divisor is signed minus one"
-    if op in COUNTS and 1 << results[0] <= args[0]:
-        return "count result cannot represent input width"
-    if len(results) > 8:
-        return "more than eight split results"
-
-
 def inventory():
     for name, pattern in fold_signatures().items():
         op = pattern.split("(",1)[1].split()[0]
         for opcode, args, results in shapes(op, pattern.count("#")):
-            reason = restriction(op, args, results)
-            if reason:
+            # GenericOpcodes.td assigns both the offset and the size to type1.
+            if op in ("G_SBFX","G_UBFX") and args[1] != args[2]:
+                reason = "different bit-field index widths"
                 yield name, None, dict(rule=name, args=args, results=results, reason=reason)
                 continue
             values = [1] * len(args)
             if op in ("G_SBFX","G_UBFX"):
                 values[1] = 0
+            if op in ("G_CTLZ","G_CTLS"):
+                values[0] = 1 << (args[0]-1)
+            if op in ("G_SDIV","G_SREM") and args == [1,1]:
+                values[0] = 0
             if op in ("G_SHL","G_LSHR","G_ASHR","G_USHLSAT","G_SSHLSAT") and args[0] == 1:
                 values[1] = 0
             literals = [literal(w,x) for w,x in zip(args,values,strict=True)]

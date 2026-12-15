@@ -37,9 +37,11 @@ class FoldSamples(unittest.TestCase):
                          dict(r,res=1)):
             with self.assertRaisesRegex(ValueError,"unpaired"):
                 jobs(q,mismatch)
-        for d in ("00","ff"):
-            args = ["8:f9","8:"+d]
-            self.assertEqual(jobs(dict(q,ops=args),dict(r,ops=args)),[])
+        for args in (["8:f9","8:00"],["8:80","8:ff"]):
+            self.assertEqual(jobs(dict(q,ops=args,out=None),dict(r,ops=args,out=None)),[])
+        args = ["8:f9","8:ff"]
+        minus_one, = jobs(dict(q,ops=args,out="07"),dict(r,ops=args,out="00"))
+        self.assertEqual(len(prove_chunk([minus_one])),1)
         dag, = jobs(q,r)
         self.assertEqual(len(prove_chunk([dag])),1)
         swapped, = jobs(r,q)

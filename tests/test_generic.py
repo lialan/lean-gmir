@@ -59,6 +59,23 @@ class GenericIntegers(unittest.TestCase):
                         got = evaluate(prefix+op,[w],[w]*(end-start),values,[(w,d)])
                         self.assertEqual(got,[row[start:end] for row in expected],(op,w,d))
 
+    def test_literal_division(self):
+        for op in ("G_SDIV","G_SREM","G_SDIVREM"):
+            widths = [1,1] if op.endswith("DIVREM") else [1]
+            self.assertEqual(evaluate(op,[],widths,[()],[(1,0),(1,1)]), [["0"]*len(widths)])
+            for x,d in [(1,1),(0,0),(1,0)]:
+                job = operation(op,[],widths,[()],[(1,x),(1,d)])
+                self.assertEqual(call("evalBatch",[job])[0]["diagnostic"],"unsupported")
+
+    def test_literal_count(self):
+        for op, fits, over in [("G_CTLZ",0x40,0x20),("G_CTTZ",2,4),
+                               ("G_CTLS",0x20,0x10),("G_CTPOP",1,3)]:
+            self.assertEqual(evaluate(op,[],[1],[()],[(8,fits)]), [["1"]])
+            job = operation(op,[],[1],[()],[(8,over)])
+            self.assertIn("diagnostic",call("evalBatch",[job])[0])
+            requests = [[op,1,1,None,0,[[8,bits(8,x)]]] for x in (fits,over)]
+            self.assertEqual(call("evalFold",requests), [["1",0],[None,0]])
+
     def test_carry(self):
         for w in (1, 2, 3, 4):
             mod = 1 << w

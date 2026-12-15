@@ -28,6 +28,33 @@ class Commands(unittest.TestCase):
         self.assertEqual(reply["dag"]["outputs"], [
             [["n",0,0],["n",1,0]], [["n",2,0],["n",1,1]]])
 
+    def test_split_limits(self):
+        stmt = ["%parts","G_UNMERGE_VALUES",[1]*64,[["lit",64,"8000000000000001"]]]
+        pairs = [[f"%parts.{i}",["lit",1,str(int(i in (0,63)))]] for i in range(64)]
+        case = dict(inputs=[],guard=["true"],source=[stmt],target=[],outputs=pairs)
+        self.path.write_text(json.dumps(case))
+        proof = self.work/"split.gmir"
+        self.assertEqual(self.cli("prove",self.path,"--certificate",proof)["status"],"PROVED")
+        self.assertEqual(self.cli("replay",proof)["status"],"PROVED")
+        for bad in ("64","00","-1","1.0"):
+            pairs[-1][0] = "%parts."+bad
+            self.path.write_text(json.dumps(case))
+            self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
+        pairs[-1][0] = "%parts.63"
+        pairs.append(pairs[0])
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+
+    def test_tuple_budget(self):
+        statements = [[f"%v{i}","G_ADD",[8],[f"%v{i-1}"]*2] for i in range(1,8)]
+        pair = ["%v7",["lit",8,"00"]]
+        case = dict(inputs=[["%v0",8]],guard=["true"],source=statements,target=[],outputs=[pair]*16)
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("check",self.path)["status"],"CHECKED")
+        case["outputs"].append(pair)
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("check",self.path,code=3)["reason"],"expression budget")
+
     def test_eval(self):
         self.assertEqual(self.cli("eval", EX/"xor.mir", "--inputs", EX/"inputs.json"),
                          dict(status="EVALUATED", guard=True, refines=True, outputs=[["11","11"]]))

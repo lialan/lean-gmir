@@ -28,6 +28,12 @@ def Count.eval (op : Count) : Value w → Value v
     | .sign => .val (((if x.msb then ~~~x else x).clz - 1).setWidth v)
     | .population => .val (x.cpop.setWidth v)
 
+/-- Count at input width before checking whether a literal result fits. -/
+def Count.fits (op : Count) (out : Nat) (x : BitVec w) : Bool :=
+  match (op.eval (.val x) : Value w) with
+  | .val n => decide (n.toNat < 2^out)
+  | .poison => false
+
 theorem Count.dropZeroPoison (x : Value w) :
     Refines (Count.leadingNZ.eval x : Value v) (Count.leading.eval x) ∧
     Refines (Count.trailingNZ.eval x : Value v) (Count.trailing.eval x) := by

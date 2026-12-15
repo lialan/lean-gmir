@@ -63,8 +63,10 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let signed := op.startsWith "G_S"
     if ws != (if paired then [a.w,a.w] else [a.w]) then throw "division result"
     let .lit d := (← b.atWidth a.w) | throw "unsupported divisor"
-    -- No dividend can trigger division by zero or signed min / -1.
-    if d == 0 || (signed && d.toInt == -1) then throw "unsupported divisor"
+    if d == 0 then throw "unsupported divisor"
+    if signed && d.toInt == -1 then
+      let .lit x := a.term | throw "unsupported divisor"
+      if x.toNat == 2^(a.w-1) then throw "unsupported divisor"
     let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
     return if paired then [term false, term true] else [term (op.endsWith "REM")]
   if op == "G_MERGE_VALUES" then
@@ -76,7 +78,7 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     return [⟨w,.merge xs,cost⟩]
   match ws, args with
   | w :: _ :: _, [a] =>
-    if op != "G_UNMERGE_VALUES" || ws.length > 8 || a.w != w * ws.length ||
+    if op != "G_UNMERGE_VALUES" || ws.length > 64 || a.w != w * ws.length ||
        !ws.all (· == w) then throw "unmerge shape"
     return (List.range ws.length).map fun i => ⟨w,.part a.term i,cost⟩
   | [w,1], [a,b,c] =>
@@ -127,7 +129,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
       if w ≥ a.w || i + w > a.w then throw "extract range"
       return [⟨w,.extract i a.term,cost⟩]
     if let some f := Count.all.find? (·.name == op) then
-      if 2^w ≤ a.w then throw "count result too narrow"
+      if 2^w ≤ a.w then
+        let .lit x := a.term | throw "count result too narrow"
+        if !f.fits w x then throw "count result too narrow"
       return [⟨w,.count f a.term,cost⟩]
     if op == "G_BSWAP" || op == "G_BITREVERSE" then
       if op == "G_BSWAP" && w % 16 != 0 then throw "byte swap width"
@@ -310,7 +314,7 @@ def decode (j : Json) : Result Rule := do
   let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
-  if ws.size > 16 || nodes.size > 64 || outputs.isEmpty || outputs.size > 8 then throw "size"
+  if ws.size > 16 || nodes.size > 64 || outputs.isEmpty || outputs.size > 64 then throw "size"
   let g ← decodeGuard ws (← j.getObjVal? "guard")
   let mut ns := #[]
   for n in nodes do
@@ -318,10 +322,14 @@ def decode (j : Json) : Result Rule := do
     let ts ← instruction op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
     ns := ns.push ts
   let mut os := []
+  -- Preserve the previous worst case of eight pairs of 256-term expressions.
+  let mut cost := 0
   for o in outputs do
     let [s,t] := (← o.getArr?).toList | throw "output"
     let x ← ref ws ns s
     let y ← ref ws ns t
+    cost := cost + x.cost + y.cost
+    if cost > 4096 then throw "expression budget"
     os := os ++ [Output.mk x.w x.term (← y.atWidth x.w)]
   let r := Rule.mk ws.toList g os
   if r.json != j then throw "noncanonical DAG"

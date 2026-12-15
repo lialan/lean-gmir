@@ -18,17 +18,17 @@ class FoldRegions(unittest.TestCase):
         jobs = [dag for _,dag,_ in cases if dag]
         skipped = [s for _,_,s in cases if s]
         self.assertEqual(len(cases), 1950)
-        self.assertEqual(len({canonical(d) for d in jobs}), 1299)
-        self.assertEqual(len({canonical(s) for s in skipped}), 651)
+        self.assertEqual(len({canonical(d) for d in jobs}), 1362)
+        self.assertEqual(len({canonical(s) for s in skipped}), 588)
         self.assertEqual(len({name for name,d,_ in cases if d}), 90)
-        self.assertEqual(sum(len(d["outputs"]) for d in jobs), 1401)
+        self.assertEqual(sum(len(d["outputs"]) for d in jobs), 1619)
         self.assertEqual(Counter(s["reason"] for s in skipped), {
-            "different bit-field index widths":588, "count result cannot represent input width":56,
-            "more than eight split results":5,
-            "only nonzero divisor is signed minus one":2})
-        split = next(d for name,d,_ in cases if name == "fold-unmerge" and d and len(d["outputs"]) == 8)
+            "different bit-field index widths":588})
+        split = next(d for name,d,_ in cases if name == "fold-unmerge" and d and len(d["outputs"]) == 64)
+        split["nodes"][0][2][0][2] = "8000000000000001"
         propose([split])
-        self.assertEqual([int(x[2],16) for _,x in split["outputs"]], [1,0,0,0,0,0,0,0])
+        self.assertEqual([int(x[2],16) for _,x in split["outputs"]], [1]+[0]*62+[1])
+        self.assertEqual(len(prove_chunk([split],prover=FOLD_PROVER)),1)
 
     def test_bad_hook_proposal(self):
         from unittest.mock import patch
