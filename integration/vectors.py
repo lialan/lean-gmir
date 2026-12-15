@@ -3,7 +3,7 @@ import sys
 
 from candidates import proof_identity, prove
 from catalog import Graph, TOOL, literal
-from worker import canonical, require
+from worker import canonical, issue, replay, require
 
 sys.path.insert(0, str(TOOL))
 from girs import ir, ops, vector
@@ -91,4 +91,32 @@ def verify(widths, source, target, saved=None):
     if saved is None:
         saved = dict(result, proofs=prove([dag]))
     require(canonical(saved) == canonical(result), "changed vector evidence")
+    return result
+
+
+def feedback(widths, source, target, witness, saved=None):
+    """Project a checked scalar witness back to one value and fact set per register."""
+    dag, origins = lower(widths, source, target)
+    require(len(witness) == len(origins), "vector witness arity")
+    lanes = vector.Lanes(widths)
+    for group in lanes.var_lanes:
+        require(all(witness[k][1:] == witness[group[0]][1:] for k in group),
+                "inconsistent register masks")
+    jobs = [dict(dag=dag, samples=[witness])]
+    request = dict(widths=widths, source=source, target=target, origins=origins)
+    evidence = issue(jobs) if saved is None else saved["evidence"]
+    cert, = replay(jobs, evidence)
+    require(cert["status"] == "refuted" and canonical(cert["witness"]) == canonical(witness),
+            "missing vector refutation")
+    env, facts = [], []
+    for group in lanes.var_lanes:
+        values = tuple(None if witness[k][0] == "poison" else int(witness[k][0],16)
+                       for k in group)
+        env.append(values if len(group) > 1 else values[0])
+        z, o = witness[group[0]][1:]
+        facts.append((int(z,16), int(o,16)) + (() if None in values else (True,)))
+    vw, rw = vector.precond_widths(widths, ir.width(source,widths))
+    result = dict(request=request, evidence=evidence, env=tuple(env), counterexample=(vw,tuple(facts),rw))
+    if saved is not None:
+        require(canonical(result) == canonical(saved), "changed vector feedback")
     return result

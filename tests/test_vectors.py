@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from candidates import prove
 from replay import sample
-from vectors import lower, verify
+from vectors import feedback, lower, verify
 from worker import call
 from girs import ops
 
@@ -39,6 +39,31 @@ class Vectors(unittest.TestCase):
         self.assertFalse(row["refines"])
         self.assertEqual(row["outputs"], [["03","03"],["00","00"],
                                           ["poison","03"],["03","poison"]])
+
+    def test_checked_feedback(self):
+        from girs import precond, vector
+        src = ("G_INSERT_VECTOR_ELT:1",V2,X,Y)
+        xs = [sample(8,3,252,1), ["poison","fc","01"], sample(8,9,240,1)]
+        saved = feedback([V2,8],src,X,xs)
+        self.assertEqual(saved["env"], ((3,None),9))
+        vw, facts, rw = saved["counterexample"]
+        self.assertEqual((vw,rw), ((8,8),8))
+        self.assertEqual(facts, ((252,1),(240,1,True)))
+        self.assertFalse(precond.eval_atom(("def",0),facts,vw,rw))
+        self.assertTrue(precond.eval_atom(("def",1),facts,vw,rw))
+        self.assertEqual(vector.evaluate(src,[V2,8],saved["env"]), (3,9))
+        self.assertEqual(vector.evaluate(X,[V2,8],saved["env"]), (3,None))
+        with self.assertRaisesRegex(ValueError,"register masks"):
+            feedback([V2,8],src,X,[xs[0],["poison","00","00"],xs[2]])
+        with self.assertRaisesRegex(ValueError,"inconclusive"):
+            feedback([V2,8],X,src,xs)
+        for key in ("counterexample","env","request"):
+            with self.assertRaisesRegex(ValueError,"changed vector feedback"):
+                feedback([V2,8],src,X,xs,dict(saved,**{key:None}))
+        damaged = deepcopy(saved)
+        damaged["evidence"]["body"]["certificates"][0]["witness"][0][0] = "01"
+        with self.assertRaisesRegex(ValueError,"corrupt"):
+            feedback([V2,8],src,X,xs,damaged)
 
     def test_shared_scalar(self):
         src = ("G_INSERT_VECTOR_ELT:1",V2,("G_BUILD_VECTOR",V2,X,X),Y)
