@@ -1,0 +1,9 @@
+inputs %x:_(i64)
+pre %x(i64) KnownBits:000000000000000000000000000000000000000000000000000000000000000?
+%r:_(i64) = nsw G_SHL %x, i32 31
+ret %r
+=>
+%t:_(i32) = G_TRUNC %x
+%s:_(i32) = nsw G_SHL %t, i32 31
+%r:_(i64) = G_ZEXT %s
+ret %r
