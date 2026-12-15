@@ -543,3 +543,39 @@ class Vectors(unittest.TestCase):
         cert, = replay(jobs,issue(jobs))
         self.assertEqual(cert["status"],"refuted")
         self.assertEqual(cert["witness"],xs)
+
+    def test_division_lanes(self):
+        jobs = []
+        for prefix, d, q, r in [("G_U",3,"53","00"),("G_S",253,"02","ff")]:
+            divisor = ("G_BUILD_VECTOR",V2,("const",8,d),("const",8,2))
+            div = (prefix+"DIV",V2,X,divisor)
+            rem = (prefix+"REM",V2,X,divisor)
+            together = (prefix+"DIVREM",V2,X,divisor)
+            rest = (prefix+"DIVREM#1",V2,X,divisor)
+            dag, _ = lower_pairs([V2],[(div,together),(rem,rest)])
+            jobs.append(dag)
+            nodes = [i for i,n in enumerate(dag["nodes"]) if n[0] == together[0]]
+            self.assertEqual(len(nodes),2)
+            self.assertEqual([b for _,b in dag["outputs"]],
+                             [["n",i,j] for j in (0,1) for i in nodes])
+            xs = [sample(8,249),["poison","00","00"]]
+            row, = call("evalBatch",[dict(dag=dag,samples=[xs])])
+            self.assertEqual(row["rows"][0]["outputs"],[[v,v] for v in (q,"poison",r,"poison")])
+        self.assertEqual(len(prove(jobs)),2)
+
+    def test_hidden_division_trap(self):
+        def build(x):
+            return ("G_BUILD_VECTOR",V2,("const",8,3),("const",8,x))
+
+        for op in ("G_SDIV","G_SREM","G_UDIV","G_UREM","G_SDIVREM","G_UDIVREM","G_SDIVREM#1"):
+            for x, y in [(X,build(0)), (X,Y)] + ([(X,build(255)),(build(128),build(255))]
+                                                 if op.startswith("G_S") else []):
+                first = ("G_EXTRACT_VECTOR_ELT:0",8,(op,V2,x,y))
+                with self.subTest(op=op,x=x,y=y), self.assertRaisesRegex(ValueError,"divisor"):
+                    lower([V2,V2],first,first)
+        ok = ("G_SDIV",V2,build(129),build(255))
+        lower([V2],ok,ok)
+        for op in ("G_SDIV#1","G_UDIVREM#2","G_UDIVREM#01"):
+            expr = (op,V2,X,build(2))
+            with self.assertRaises(ValueError):
+                lower([V2],expr,expr)

@@ -19,8 +19,10 @@ SCMP UCMP BITREVERSE CTLZ CTLZ_ZERO_POISON CTTZ CTTZ_ZERO_POISON CTLS CTPOP
 ZEXT SEXT TRUNC BSWAP TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U FSHL FSHR
 """.split()}
 OVERFLOW = {"G_" + op for op in ("UADDO","SADDO","USUBO","SSUBO","UMULO","SMULO")}
-SCALAR.update(OVERFLOW)
-SCALAR.update(op+"#1" for op in OVERFLOW)
+DIVREM = {"G_UDIVREM","G_SDIVREM"}
+DIVISION = DIVREM | {"G_UDIV","G_SDIV","G_UREM","G_SREM"}
+SCALAR.update(OVERFLOW | DIVISION)
+SCALAR.update(op+"#1" for op in OVERFLOW | DIVREM)
 SCALAR.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
 BUILD = {"G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_CONCAT_VECTORS"}
 BASIC = REDUCTIONS | BUILD | {"G_VECTOR_COMPRESS"}
@@ -118,6 +120,14 @@ class Lanes(vector.Lanes):
                                   *(g[i] if len(g) > 1 else g[0] for g in groups))
                                  for i in range(max(1,ops.lanes(expr[1]))))
             require(result == expected, "unexpected lane expansion")
+            # Projection can discard a trapping lane before the scalar decoder
+            # sees it. Enforce its literal domain for every original lane.
+            op = name.partition("#")[0]
+            if op in DIVISION:
+                for _, w, x, d in result:
+                    require(ir.is_const(d) and d[2] != 0, "unsupported divisor")
+                    if op.startswith("G_S") and d[2] == (1 << w) - 1:
+                        require(ir.is_const(x) and x[2] != 1 << (w-1), "unsupported divisor")
             return result
         # Check the consumer expansion before dropping any unreachable
         # fallback. The matching bounds are proved in VectorIndex.lean.
@@ -216,14 +226,14 @@ def lower_pairs(widths, outputs, *, defined=None):
         if key == "const":
             return literal(w,args[0])
         op = key.partition("#")[0]
-        if op == "G_UNMERGE_VALUES" or op in OVERFLOW:
+        if op == "G_UNMERGE_VALUES" or op in OVERFLOW or op in DIVREM:
             slot = ops.parse(key)[2]
             width = lanes.scalar_width(args[0])
             if op == "G_UNMERGE_VALUES":
                 require(2 <= width // w <= 64, "scalar result budget")
                 results = [w] * (width // w)
             else:
-                results = [width,1]
+                results = [width,width if op in DIVREM else 1]
             require(0 <= slot < len(results) and results[slot] == w, "scalar result slot")
             node = [op,results,[scalar(a) for a in args]]
             if node not in graph.nodes:

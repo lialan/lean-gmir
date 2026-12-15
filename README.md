@@ -397,6 +397,12 @@ For signed and unsigned add, subtract and multiply with overflow,
 Each lane shares one instruction between its wrapped result and i1 flag.
 Tests prove six two-lane examples and replay a counterexample that leaves
 the sums unchanged and swaps the two carry bits.
+
+Signed and unsigned division and remainder use the scalar literal
+restrictions above. The adapter checks every divisor before extracting
+a subset of lanes. A trap in a discarded lane rejects the whole query.
+Two-lane proofs relate separate division and remainder to both slots
+of one `G_SDIVREM` or `G_UDIVREM` per lane.
 For little-endian targets, `G_BITCAST:r` can join whole lanes or split
 them into equal parts. `G_UNMERGE_VALUES` can select an equal part of a
 lane, a whole lane, a packed group or a subvector. The adapter checks
