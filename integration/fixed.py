@@ -148,6 +148,23 @@ def expand_side(statements, inputs, returns, pointers, objects):
             origins[result] = origins[a]
         return result
 
+    def regroup(xs, src, dst):
+        # Little-endian lane zero occupies the least significant bits. Keep
+        # merges local so poison reaches exactly the overlapping output lanes.
+        m, iw = src
+        n, w = dst
+        if isinstance(m, str) or isinstance(n, str):
+            raise Unsupported("scalable bitcast with lane regrouping")
+        expect(m * iw == n * w, "bitcast size")
+        if iw == w:
+            return xs
+        if iw % w == 0:
+            return [v for x in xs for v in emit("G_UNMERGE_VALUES", [w]*(iw//w), [x])]
+        if w % iw or w//iw > 8:
+            raise Unsupported("bitcast requires aligned groups of up to eight lanes")
+        k = w//iw
+        return [emit("G_MERGE_VALUES", [w], xs[i:i+k])[0] for i in range(0,m,k)]
+
     def instruction(op, results, args):
         *flags, op = op.split()
         types, groups = zip(*(read(a) for a in args), strict=True)
@@ -160,9 +177,34 @@ def expand_side(statements, inputs, returns, pointers, objects):
         if op in COPIES:
             expect(len(results) == len(args) == 1, "copy arity")
             if op == "G_BITCAST" and types[0] != (n,w):
-                raise Unsupported("bitcast with lane regrouping")
+                return [regroup(groups[0], types[0], (n,w))]
             expect(types[0] == (n,w), "copy type")
             return groups
+        if op == "G_UNMERGE_VALUES" and types[0][0] != 1:
+            expect(len(args) == 1 and len(results) >= 2 and
+                   all(t == (n,w) for t in results), "vector unmerge results")
+            expect(n == 1 or types[0][1] == w, "subvector element width")
+            xs = regroup(groups[0], types[0], (n * len(results), w))
+            return [xs[i:i+n] for i in range(0, len(xs), n)]
+        if op in ("G_UMULL", "G_SMULL"):
+            expect(len(results) == 1 and len(args) == 2 and types[0] == types[1]
+                   and types[0][0] == n and w == 2 * types[0][1], "widening multiply shape")
+            ext = "G_ZEXT" if op == "G_UMULL" else "G_SEXT"
+            return [[emit("G_MUL", [w], [emit(ext,[w],[x])[0] for x in row])[0]
+                     for row in zip(*groups, strict=True)]]
+        if op.startswith(("G_EXTRACT_SUBVECTOR:", "G_INSERT_SUBVECTOR:")):
+            insert = op.startswith("G_INSERT")
+            index = op.split(":")[1]
+            expect(index.isdecimal() and len(index) <= 3 and len(results) == 1 and
+                   len(args) == 1 + insert, "subvector signature")
+            start = int(index)
+            size, elem = types[-1] if insert else (n,w)
+            total = n if insert else types[0][0]
+            expect(elem == w == types[0][1] and 1 < size < total and start + size <= total
+                   and start % size == 0 and (not insert or types[0] == (n,w)), "subvector range")
+            if not insert:
+                return [groups[0][start:start+size]]
+            return [groups[0][:start] + groups[1] + groups[0][start+size:]]
         if op in ("G_INTTOPTR", "G_PTRTOINT"):
             expect(len(results) == len(args) == 1 and types[0][0] == n, "pointer cast shape")
             if types[0][1] == w:
@@ -222,10 +264,8 @@ def expand_side(statements, inputs, returns, pointers, objects):
                 acc, = emit(REDUCTIONS[op], [w], [acc,x])
             return [[acc]]
 
-        if n != 1 and (op.startswith(("G_INTRINSIC","G_FCMP","G_FP")) or op in (
-                "G_FABS","G_FNEG","G_FCOPYSIGN","G_SITOFP","G_UITOFP","G_IS_FPCLASS",
-                "G_UNMERGE_VALUES","G_MERGE_VALUES","G_EXTRACT","G_INSERT") or
-                op.startswith(("G_IS_FPCLASS:","G_EXTRACT:","G_INSERT:"))):
+        if n != 1 and (op.startswith(("G_INTRINSIC","G_EXTRACT:","G_INSERT:")) or
+                       op in ("G_UNMERGE_VALUES","G_MERGE_VALUES","G_EXTRACT","G_INSERT")):
             raise Unsupported("vector " + op)
         expect(all(m == n for m,_ in results), "result lane mismatch")
         for i,(m,_) in enumerate(types):

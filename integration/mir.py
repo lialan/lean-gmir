@@ -52,10 +52,10 @@ def shape(text):
         return 64
     if not text.startswith("<"):
         return width(int(text[1:]))
-    if " x f" in text:
-        raise Unsupported("expected integer or p0 vector")
-    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+([is][1-9][0-9]{0,2}|p[0-9]+)>", text)
+    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+([isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
+    if m[3].startswith("f") and (m[1] or m[3] not in ("f16","f32","f64")):
+        raise Unsupported("expected fixed binary16, binary32 or binary64 lanes")
     n = int(m[2])
     if m[1]:
         if n > 64:
@@ -87,6 +87,8 @@ def literal(text):
     match = re.fullmatch(r"i([1-9][0-9]{0,2})\s+(\S+)", text)
     expect(match, f"expected typed integer or register, got {text}")
     w = width(int(match[1]))
+    if w == 1 and match[2] in ("true", "false"):
+        return ["lit", 1, "1" if match[2] == "true" else "0"]
     return ["lit", w, bit_pattern(w, match[2])]
 
 
@@ -274,7 +276,16 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 op += ":" + pred[1]
             elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
                 op += ":" + args.pop()
+            elif op in ("G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"):
+                index = args.pop()
+                expect(re.fullmatch("[0-9]{1,3}", index), "expected subvector index")
+                op += ":" + index
+            elif op in ("G_VASHR", "G_VLSHR"):
+                raise Unsupported("AArch64-specific " + op)
             operands = [operand(a) for a in args]
+            if op in ("G_UMULL", "G_SMULL", "G_ANYEXT"):
+                expect(not any(re.search(r"\bf\d+", t) for _,t in defs + operands),
+                       "expected integer type for " + op)
             check_pointers(op, defs, [t for _,t in operands])
             op = " ".join([*(f for f in FLAGS if f in flags), op])
             statements.append([base, op, widths, [r for r,_ in operands]])
@@ -414,7 +425,7 @@ def read_rewrite(text):
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
         if pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
-                " " in op or op in POINTER_OPS | COPIES
+                " " in op or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
                 for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj, pointers, ptr_out)

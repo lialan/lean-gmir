@@ -428,7 +428,7 @@ ret %x
                              ("G_SHUFFLE_VECTOR", "G_SHUFFLE_VECTOR:3.0.5.3", 2),
                              ("i32 3","i32 4",3), ("i32 0","%a",3),
                              ("<4 x i8>", "<vscale x 4 x i8>", 3),
-                             ("<4 x i8>", "<4 x f32>", 3)]:
+                             ("<4 x i8>", "<4 x f32>", 2)]:
             self.path.write_text(text.replace(old,new))
             self.cli("check", self.path, code=code)
 
@@ -501,7 +501,7 @@ ret %r
         for old, new, code in [("%x(<4 x i32>)", "%x(<2 x i64>)", 2),
                                ("%y:_(<4 x i32>)", "%y:_(i32)", 2),
                                ("%sum:_(<4 x i32>)", "%sum:_(<2 x i32>)", 2),
-                               ("G_ADD", "G_FADD", 3), ("G_ADD", "G_FNEG", 3),
+                               ("G_ADD", "G_FADD", 3), ("G_ADD", "G_FNEG", 2),
                                ("<4 x i32>", "<16 x i32>", 3)]:
             self.path.write_text(text.replace(old,new))
             self.cli("check", self.path, code=code)

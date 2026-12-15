@@ -175,7 +175,7 @@ def computation(lines):
             outputs[dst[1]] = (dst[2], dst[3])
         elif (not outputs and re.fullmatch(r"%.* = (?:[a-z]+ )*G_\w+ .*", line)
               and not re.search(r"::|\$|\b(?:implicit|undef)\b", line)):
-            code.append(line.replace("i1 true", "i1 1").replace("i1 false", "i1 0"))
+            code.append(line)
         else:
             raise Unsupported("unmodeled instruction " + line)
     ret = lines[-1]
@@ -231,7 +231,7 @@ def compare(left, right, directory, cache, diff_only, little):
         b, _, dst = computation(right)
         if a != b:
             raise Unsupported("different physical boundaries")
-        if not little and "G_BITCAST" in src + dst:
+        if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
             raise Unsupported("unknown or big-endian bitcast")
     except Unsupported as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
