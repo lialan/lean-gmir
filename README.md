@@ -371,6 +371,12 @@ the old and new annotations, including alignment, before relying on them.
 Volatile and atomic accesses, reordered memory, unmodeled effects and
 unrecognized return boundaries prevent a proof.
 
+The dump importer expands AArch64 fixed-vector immediate `G_VASHR` and
+`G_VLSHR` and AMDGPU `G_AMDGPU_CVT_F32_UBYTE0` through `UBYTE3` only
+for matching target triples. It also accepts exact binary32 `f0x` constants.
+Inspect `boundary.expanded` for the target and instructions used. These
+expansions are trusted assumptions about the target instructions.
+
 For acyclic, pure machine functions the importer follows explicit jumps
 and fallthroughs, checks listed successors and PHI predecessors, and
 merges each return register with a `G_SELECT` on the branch condition.

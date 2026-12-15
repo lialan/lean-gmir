@@ -130,5 +130,8 @@ class Review(unittest.TestCase):
             fn = report["runs"][0]["functions"]["f"]
             for direction in ("forward", "reverse"):
                 self.assertEqual(fn[direction]["replay"], "ACCEPTED")
+            for binary, triple in [(base, "aarch64"), (head, "amdgcn")]:
+                binary.write_text(f"""#!/bin/sh\ncat <<'END'\n  target triple = "{triple}"\n""" + BODY + "END\n")
+            self.assertEqual(run("mismatch"), {"UNSUPPORTED": 2})
             head.write_text("#!/bin/sh\nexit 1\n")
             self.assertEqual(run("failure"), {"COMPILATION_FAILURE": 2})

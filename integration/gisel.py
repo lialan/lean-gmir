@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
-from slices import memory_change, project
+from slices import lower_instructions, memory_change, project
 from worker import BIN, require
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -199,7 +199,8 @@ def compile_side(binary, args, path, cut, dest):
     if proc.returncode or b"not a recognized" in proc.stderr:
         return dict(info, error=proc.stderr[:1024].decode(errors="replace") or "llc failed"), {}
     text = proc.stdout.decode()
-    info["littleEndian"] = bool(re.search('^ +target datalayout = "e', text, re.M))
+    info.update(target_fields(text))
+    info["littleEndian"] = info["layout"].startswith("e")
     return info, functions(text, cut)
 
 
@@ -269,7 +270,7 @@ def verify(directory, text, cache):
     return item
 
 
-def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
+def compare(left, right, directory, cache, diff_only, little, *, fixture=False, triple=""):
     if not left or not right:
         return dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
     if left == right:
@@ -280,9 +281,13 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
         return change
     try:
         from cfg import flatten
+        left, before = lower_instructions(left, triple)
+        right, after = lower_instructions(right, triple)
         cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
         inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
                                          flatten(right) if cfg[1] else right, fixture)
+        if before or after:
+            info["expanded"] = dict(triple=triple, base=before, head=after)
         if any(cfg):
             info["controlFlow"] = "acyclic guarded returns"
         if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
@@ -313,14 +318,18 @@ def output_dir(args):
     return directory
 
 
-def snapshot(path):
-    data = path.read_bytes()
-    text = data.decode()
+def target_fields(text):
     def field(name):
         match = re.search(r'^ *target ' + name + r' = "([^"]+)"', text, re.M)
         return match[1] if match else ""
+    return dict(triple=field("triple"), layout=field("datalayout"))
+
+
+def snapshot(path):
+    data = path.read_bytes()
+    text = data.decode()
     return text, dict(path=str(path.resolve()), sha256=hashlib.sha256(data).hexdigest(),
-                      triple=field("triple"), layout=field("datalayout"))
+                      **target_fields(text))
 
 
 def validate_functions(ir, target, bodies, directory, cache):
@@ -363,7 +372,7 @@ def diff(args):
     cache, results = {}, {}
     for name in sorted(left.keys() | right.keys()):
         results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                a["layout"].startswith("e"), fixture=True)
+                                a["layout"].startswith("e"), fixture=True, triple=a["triple"])
     return save(directory, dict(base=a, head=b, functions=results), cache)
 
 
@@ -414,13 +423,16 @@ def review(args):
                         run["validationError"] = "incompatible IR and MIR targets"
                 if any("error" in run[k] for k in builds):
                     run["status"] = "COMPILATION_FAILURE"
+                elif any(run["base"][k] != run["head"][k] for k in ("triple", "layout")):
+                    run.update(status="UNSUPPORTED", reason="incompatible compiler targets")
                 elif not any(sides.values()):
                     run["status"] = "NO_COMPARABLE_GMIR"
                 else:
                     little = all(run[k]["littleEndian"] for k in builds)
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
                         item = compare(sides["base"].get(fn), sides["head"].get(fn),
-                                       directory, cache, args.diff_only, little, fixture=mir)
+                                       directory, cache, args.diff_only, little, fixture=mir,
+                                       triple=run["head"]["triple"])
                         run["functions"][fn] = item
                         counts[item["status"]] += 1
                     continue

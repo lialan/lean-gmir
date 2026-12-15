@@ -78,3 +78,35 @@ class Slices(unittest.TestCase):
                                           f"%a:_(i32) = {a}\nret %a\n",
                                           f"%b:_(i32) = {b}\nret %b\n")
                 self.assertEqual(result["status"], "PROVED")
+
+    def test_target_expansion(self):
+        from mir import read_rewrite
+        for op in ("ASHR", "LSHR"):
+            ty = "<4 x i32>"
+            body = [f"%1:_({ty}) = G_V{op} %0({ty}), 1"]
+            code, ops = gisel.lower_instructions(body, "aarch64-linux-gnu")
+            self.assertEqual(ops, ["G_V" + op])
+            expected = f"%n:_({ty}) = G_SPLAT_VECTOR i32 1\n%r:_({ty}) = G_{op} %0, %n\nret %r"
+            text = f"inputs %0:_({ty})\n" + "\n".join(code) + "\nret %1\n=>\n" + expected
+            _, dag, _ = read_rewrite(text)
+            self.assertEqual(*dag["outputs"][0])
+            for triple, amount in [("amdgcn", 1), ("", 1), ("aarch64", 0), ("aarch64", 32)]:
+                with self.assertRaises(gisel.Unsupported):
+                    gisel.lower_instructions([body[0][:-1]+str(amount)], triple)
+
+        for byte in range(4):
+            op = f"G_AMDGPU_CVT_F32_UBYTE{byte}"
+            body = [f"%1:_(f32) = {op} %0(i32)"]
+            code, ops = gisel.lower_instructions(body, "amdgpu8.03-amd-amdhsa")
+            self.assertEqual(ops, [op])
+            expected = (f"%n:_(i32) = G_UBFX %0, i32 {8*byte}, i32 8\n"
+                        "%r:_(f32) = G_UITOFP %n\nret %r")
+            text = "inputs %0:_(i32)\n" + "\n".join(code) + "\nret %1\n=>\n" + expected
+            _, dag, _ = read_rewrite(text)
+            self.assertEqual(*dag["outputs"][0])
+            with self.assertRaises(gisel.Unsupported):
+                gisel.lower_instructions(body, "aarch64")
+
+        code, ops = gisel.lower_instructions(["%1:_(f32) = G_FCONSTANT float f0x80000000"], "")
+        self.assertEqual(ops, ["G_FCONSTANT"])
+        self.assertEqual(code, ["%1:_(f32) = G_CONSTANT i32 0x80000000"])

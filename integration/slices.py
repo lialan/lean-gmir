@@ -142,3 +142,33 @@ def project(left, right, fixture):
 
     info = dict(inputs=inputs, outputs=[p for p,_ in a[2]], memory=a[1])
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info
+
+
+def lower_instructions(lines, triple):
+    """Expand target instructions only when the dump identifies the target."""
+    prefix = "%lower"
+    while any(prefix in line for line in lines):
+        prefix += "_"
+    code, expanded = [], []
+    arch = triple.partition("-")[0]
+    for line in lines:
+        tmp = prefix + str(len(code))
+        if m := re.fullmatch(rf"({REGISTER}):_\((<\d+ x [is](8|16|32|64)>)\) = "
+                             rf"G_V([AL])SHR ({REGISTER})(?:\(\2\))?, (\d+)", line):
+            reg, ty, width, shift, value, amount = m.groups()
+            check(arch == "aarch64" and 0 < int(amount) < int(width), "unsupported vector shift")
+            code.append(f"{tmp}:_({ty}) = G_SPLAT_VECTOR i{width} {amount}")
+            line = f"{reg}:_({ty}) = G_{shift}SHR {value}, {tmp}"
+            expanded.append("G_V"+shift+"SHR")
+        elif m := re.fullmatch(rf"({REGISTER}):_\(([fs]32)\) = G_AMDGPU_CVT_F32_UBYTE([0-3]) "
+                               rf"({REGISTER})(?:\([is]32\))?", line):
+            reg, ty, byte, value = m.groups()
+            check(re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch), "expected AMDGPU triple")
+            code.append(f"{tmp}:_(i32) = G_UBFX {value}, i32 {8*int(byte)}, i32 8")
+            line = f"{reg}:_({ty}) = G_UITOFP {tmp}"
+            expanded.append("G_AMDGPU_CVT_F32_UBYTE"+byte)
+        elif m := re.fullmatch(rf"({REGISTER}):_\(([fs]32)\) = G_FCONSTANT float f0x([a-fA-F0-9]{{8}})", line):
+            line = f"{m[1]}:_({m[2]}) = G_CONSTANT i32 0x{m[3]}"
+            expanded.append("G_FCONSTANT")
+        code.append(line)
+    return code, expanded
