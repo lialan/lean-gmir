@@ -13,7 +13,8 @@ def dependencies():
     files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
-                               "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py")]
+                               "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
+                               "integration/gisel.py", "integration/slices.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -118,6 +119,12 @@ def refine_expr(nodes, src, dst):
     return None
 
 
+def reverse_neutral(nodes, src, dst):
+    step = local_step(nodes, dst, src)
+    if step in ("neutralLeft", "neutralRight"):
+        return "introduceN" + step[1:]
+
+
 def congruence_steps(dag):
     # Intern typed applications bottom up, retaining result slots.
     # Different classes say nothing about whether the values can differ.
@@ -141,6 +148,7 @@ def congruence_steps(dag):
         factors.append(operands)
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
     return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
+            or reverse_neutral(dag["nodes"], s, t)
             or ("refineExpr" if refine_expr(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
 
@@ -500,6 +508,7 @@ theorem verified : rewrite.Valid := by
                 source += f"  · exact {term}\n"
                 continue
             demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
+                            "introduceNeutralLeft","introduceNeutralRight",
                             "doubleNeg","absNeg","convertExtended","convertZeroExtended"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"

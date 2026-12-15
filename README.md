@@ -346,6 +346,31 @@ lake env lean "$work/Scalable.lean"
   `UNSUPPORTED`. The trusted frontend is responsible for checking that
   each lane depends only on that lane and shared scalars.
 
+### Compare two LLVM MIR snapshots
+
+```sh
+gmir diff before.mir after.mir --output "$work/diff"
+cat "$work/diff/report.json"
+```
+
+Use YAML MIR from `llc` before register bank selection. The command matches
+functions by name, checks the target triple and layout, and reports missing
+or failed functions separately. Add `--diff-only` to skip proofs. The output
+directory must be new. Inspect the per-function forward and reverse results.
+Every conclusive direction includes a rewrite and an independently replayed
+certificate. The certificate covers that rewrite. Dump parsing, slicing,
+ABI conventions and the bindings in the report remain trusted.
+
+The slicer traces returns and store values back to physical inputs and loads.
+It compares ordinary full-width accesses in order, including exact memory
+operands and structurally identical SSA addresses. Matched loads become
+independent shared inputs. The result has a `SLICE_` prefix because an
+abstract counterexample might be unreachable in actual memory. Changes
+confined to memory operands have status `MEMORY_OPERAND_CHANGE`. Inspect
+the old and new annotations, including alignment, before relying on them.
+Volatile and atomic accesses, reordered memory, unmodeled effects and
+unrecognized return boundaries prevent a proof.
+
 ### Extract a scalable GEP from GlobalISel
 
 Use an AArch64-enabled `llc` built with

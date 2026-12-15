@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 from urllib.parse import quote
 
-from mir import REGISTER, TYPE, Unsupported
+from mir import REGISTER, TYPE, Invalid, Unsupported
+from slices import memory_change, project
 from worker import BIN, require
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -132,14 +133,15 @@ def functions(text, cut):
         flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
         expected = dict(failedISel="false", selected="false", regBankSelected="false",
                         legalized="false" if cut in ("ir-translator", "legalizer") else "true")
-        if cut.startswith("-run-pass="):
+        if cut == "dump" or cut.startswith("-run-pass="):
             # MIR fixtures need not set legalized before invoking a combiner.
             expected.pop("legalized")
-            if "legalizer" in cut.split("=")[1].split(","):
+            if "legalizer" in cut.partition("=")[2].split(","):
                 expected["legalized"] = "true"
         body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
         lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
-        valid = all(flags.get(k) == v for k, v in expected.items())
+        valid = all(flags.get(k, "false" if cut == "dump" else None) == v
+                    for k, v in expected.items()) and flags.get("isSSA") != "false"
         result[name[1]] = lines if valid and lines else None
     return result
 
@@ -239,15 +241,21 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
         return dict(status="NO_GMIR_CHANGE")
     if diff_only:
         return dict(status="GMIR_CHANGE")
+    if change := memory_change(left, right):
+        return change
     try:
-        a, inputs, src = computation(left, fixture=fixture)
-        b, _, dst = computation(right, fixture=fixture)
-        if a != b:
-            raise Unsupported("different physical boundaries")
+        inputs, src, dst, info = project(left, right, fixture)
         if not little and any(op in src + dst for op in ("G_BITCAST", "G_UNMERGE_VALUES")):
             raise Unsupported("unknown or big-endian bitcast")
-    except Unsupported as exc:
+    except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
+    result = directions(directory, cache, inputs, src, dst)
+    if info["memory"]:
+        result["status"] = "SLICE_" + result["status"]
+    return dict(result, boundary=info)
+
+
+def directions(directory, cache, inputs, src, dst):
     forward = verify(directory, inputs + src + "=>\n" + dst, cache)
     reverse = verify(directory, inputs + dst + "=>\n" + src, cache)
     states = {forward["status"], reverse["status"]}
@@ -256,10 +264,46 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False):
     return dict(status=status, forward=forward, reverse=reverse)
 
 
-def review(args):
+def output_dir(args):
     directory = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="gmir-"))
     if args.output:
         directory.mkdir(parents=True)
+    return directory
+
+
+def snapshot(path):
+    data = path.read_bytes()
+    text = data.decode()
+    def field(name):
+        match = re.search(r'^ *target ' + name + r' = "([^"]+)"', text, re.M)
+        return match[1] if match else ""
+    return text, dict(path=str(path.resolve()), sha256=hashlib.sha256(data).hexdigest(),
+                      triple=field("triple"), layout=field("datalayout"))
+
+
+def diff(args):
+    base, a = snapshot(args.before)
+    head, b = snapshot(args.after)
+    require((a["triple"], a["layout"]) == (b["triple"], b["layout"]), "incompatible targets")
+    left, right = functions(base, "dump"), functions(head, "dump")
+    require(left and right, "expected LLVM YAML MIR dumps")
+    directory = output_dir(args)
+    cache, results = {}, {}
+    for name in sorted(left.keys() | right.keys()):
+        results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
+                                a["layout"].startswith("e"), fixture=True)
+    return save(directory, dict(base=a, head=b, functions=results), cache)
+
+
+def save(directory, report, cache):
+    counts = dict(Counter(item["status"] for item in report["functions"].values()))
+    report.update(counts=counts)
+    (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return dict(output=str(directory), counts=counts, uniqueDirections=len(cache))
+
+
+def review(args):
+    directory = output_dir(args)
     builds = dict(base=args.base_llc.resolve(), head=args.head_llc.resolve())
     report = dict(output=str(directory), compilers={k: dict(path=str(p), sha256=sha(p))
                   for k,p in builds.items()}, tests=[], runs=[])

@@ -137,4 +137,22 @@ theorem neutralLeft (op : Op) (c : BitVec w) (x : Value w)
   cases op <;> simp at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, strict]
 
+theorem introduceNeutralRight (op : Op) (x : Value w) (c : BitVec w)
+    (h : (match op with
+          | .add | .sub | .or | .xor => c == 0
+          | .and => c == BitVec.allOnes w
+          | .mul => c == 1
+          | _ => false) = true) : Refines x (op.eval x (.val c)) := by
+  cases op <;> simp at h <;> subst c <;> cases x <;>
+    simp [Refines, Op.eval, band, bor, bxor, add, sub, strict]
+
+theorem introduceNeutralLeft (op : Op) (c : BitVec w) (x : Value w)
+    (h : (match op with
+          | .add | .or | .xor => c == 0
+          | .and => c == BitVec.allOnes w
+          | .mul => c == 1
+          | _ => false) = true) : Refines x (op.eval (.val c) x) := by
+  cases op <;> simp at h <;> subst c <;> cases x <;>
+    simp [Refines, Op.eval, band, bor, bxor, add, strict]
+
 end GMIR
