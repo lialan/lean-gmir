@@ -463,6 +463,11 @@ conversion to binary16. For input `ff`, signed conversion after zero
 extension produces 255 (`5bf8`). Direct signed conversion would produce
 −1 (`bc00`). The proof instead uses direct unsigned conversion for that output.
 
+If earlier proofs miss on an unguarded single-output rewrite over two `i1` inputs using
+`G_ICMP`, `G_AND`, `G_OR` and `G_XOR`, the checker tests all nine pairs
+of zero, one and poison. If no counterexample is found, Lean checks
+a proof by cases over both inputs.
+
 When the initial proofs miss, the checker searches a finite set of
 assignments for a violation. These include signaling NaNs at widths
 16, 32 and 64. In [nan.mir](examples/nan.mir), extending binary16
@@ -564,6 +569,59 @@ byte-identical. It checks every unpacked file against each certificate
 before building and replaying the certificates without the repository or
 example inputs.
 
+## Check GlobalISel TableGen rewrites
+
+[See all ten extracted rewrites and their results for LLVM PR #198394](results/53a7743/198394.md).
+The optional frontend needs a local llvm-project repository and a compatible
+`llvm-tblgen` on PATH. Build `gmir` as above. To reproduce the check offline
+once the LLVM commit is available locally, run from the lean-gmir root.
+
+```sh
+LLVM="$HOME/llvm-project"
+rev=a865d225344bf2d36c22aa4dded4e2d2ced9f073
+work=$(mktemp -d)
+python3 -S bot/review.py --llvm "$LLVM" --rev "$rev" \
+  --rule canonicalize_icmp_bool --out "$work" > "$work/report.md"
+cat "$work/report.md"
+case_name="$work/canonicalize_icmp_bool_sgt"
+.lake/build/bin/gmir replay "$case_name.gmir" --rewrite "$case_name.mir"
+```
+
+Use `--rule canonicalize_icmp_bool_sgt` for a single rule. Omit `--rev` to
+check local edits. With a revision, the tool reads committed TableGen files
+using `git archive` and leaves the LLVM working tree unchanged. Use trusted
+LLVM sources. The frontend runs `llvm-tblgen --dump-json` on the generic
+target and combine definitions.
+
+Each member of the selected group supplies its own root, typed operands,
+comparison predicate and replacement instructions. The frontend prints
+the generated source and target, runs `gmir prove` in each direction and
+replays each certificate with `--rewrite`. The output directory retains
+both directions as `.mir` and `.gmir` files. Use an empty directory to
+avoid collisions. Without `--out`, the tool prints the report and discards the temporary files.
+A counterexample, an unknown direction or an unsupported member makes
+the group check exit nonzero. The report distinguishes each outcome.
+
+The supported subset is a single scalar `i1` `G_ICMP` with two distinct
+input bindings, a predicate equality test, optional recognized legality
+checks and a sequence of `G_AND`, `G_OR` and `G_XOR` instructions. The
+proof covers all modeled inputs, even when a legality check would prevent
+the rewrite. The translation, matcher, target legality and generated
+C++ remain outside Lean's proof. Other C++ guards and actions, target
+predicates and nested groups are unsupported.
+
+For a live PR, the bot can select the group from a recognized diff or
+accept an explicit `--rule`. The PR head commit must be available in the
+local LLVM repository. This example uses the authenticated GitHub CLI.
+
+```sh
+git -C "$LLVM" fetch https://github.com/llvm/llvm-project.git refs/pull/198394/head
+python3 -S bot/review.py 198394 --llvm "$LLVM" > review.md
+```
+
+Run the frontend tests with `python3 -S -m unittest tests.test_tablegen`.
+The TableGen fixture tests require `llvm-tblgen` on PATH.
+
 ## Draft a GlobalISel review
 
 After [building the checker](#verify-a-rewrite) from a clean checkout,
@@ -584,7 +642,9 @@ implementation diffs to [local GMIR models](bot/rules). Matching ignores
 blob IDs, hunk line numbers and changes confined to `llvm/test/` and
 `llvm/unittests/`. Paths, hunk context and edits must otherwise match.
 Each reference commit identifies the LLVM example used to build the model.
-The correspondence between LLVM code and each model was reviewed manually.
+Without `--llvm`, the correspondence between LLVM code and each model
+relies on manual review. The [TableGen frontend](#check-globalisel-tablegen-rewrites)
+uses the catalog only to select a group when no rule is specified.
 
 For a MIR model, the bot runs `gmir prove` and replays the certificate
 against the same file. For a Lean model, it rechecks the theorem and
