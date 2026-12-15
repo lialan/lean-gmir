@@ -247,6 +247,41 @@ theorem selectDivisor (s r : Bool) (c : Value 1) (d a b : BitVec w)
 example : ¬ safe false (0#8) 0 := by simp [safe]
 example : ¬ safe true (128#8) (-1#8) := by unfold safe; decide
 
+-- The offline consumer shifts the double-width product. An absent result
+-- means the non-saturating product is outside the supported domain.
+private def fixedProduct (signed saturate : Bool) (scale : Nat) :
+    Value w → Value w → Option (Value w)
+  | .val x, .val y =>
+    let extend (a : BitVec w) := if signed then a.signExtend (2*w) else a.setWidth (2*w)
+    let p := extend x * extend y
+    let q := if signed then p.sshiftRight scale else p >>> scale
+    if saturate then some (.val (sat w signed (if signed then q.toInt else q.toNat)))
+    else if extend (q.setWidth w) = q then some (.val (q.setWidth w)) else none
+  | _, _ => some .poison
+
+theorem fixedComm (signed saturate : Bool) (scale : Nat) (_ : scale < w) (a b : Value w) :
+    fixedProduct signed saturate scale a b = fixedProduct signed saturate scale b a := by
+  cases a <;> cases b <;> try rfl
+  simp only [fixedProduct]
+  rw [BitVec.mul_comm]
+
+example : fixedProduct true false 1 (.val 127#8) (.val 3#8) = none := by decide
+example : fixedProduct true true 1 (.val 127#8) (.val 3#8) = some (.val 127#8) := by decide
+example : fixedProduct false true 1 (.val 255#8) (.val 3#8) = some (.val 255#8) := by decide
+example : fixedProduct true false 1 (.val (-3#8)) (.val 1#8) = some (.val (-2#8)) := by decide
+
+-- A full or empty exact comparison region would give the same result on
+-- every defined input. The constant and its complement disagree.
+theorem notConstant (p : Pred) (hp : p = .eq ∨ p = .ne) (c : BitVec w) (hw : 0 < w) :
+    ¬ ∃ r, ∀ a : BitVec w, compareVal p (.val a) (.val c) = r := by
+  rintro ⟨r, h⟩
+  have diff : ~~~c ≠ c := by
+    intro e
+    have z := congrArg (fun a => a.getLsbD 0) e
+    simp [hw] at z
+  have clash := (h (~~~c)).trans (h c).symm
+  rcases hp with rfl | rfl <;> simp [compareVal, diff, beq_eq_false_iff_ne.mpr diff] at clash
+
 open Lean in
 run_cmd do
   for (rule, name) in [
@@ -272,7 +307,13 @@ run_cmd do
       ("select-fold-udiv-l", ``selectDivisor),
       ("select-fold-urem-l", ``selectDivisor),
       ("select-fold-sdiv-l", ``selectDivisor),
-      ("select-fold-srem-l", ``selectDivisor)] do
+      ("select-fold-srem-l", ``selectDivisor),
+      ("smulfix-comm", ``fixedComm),
+      ("smulfixsat-comm", ``fixedComm),
+      ("umulfix-comm", ``fixedComm),
+      ("umulfixsat-comm", ``fixedComm),
+      ("icmp-eq-range", ``notConstant),
+      ("icmp-ne-range", ``notConstant)] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Quot.sound, ``Classical.choice].contains ax do

@@ -12,9 +12,11 @@ from worker import call, issue, replay
 class EGraph(unittest.TestCase):
     def test_universal_laws(self):
         data = laws()
-        self.assertEqual(len(data["theorems"]), 25)
+        self.assertEqual(len(data["theorems"]), 29)
         self.assertEqual(data["theorems"]["freeze-of-defined"]["axioms"], [])
-        self.assertEqual({line.partition(": ")[0] for line in LAWS}, data["theorems"].keys())
+        self.assertEqual(data["unreachable"].keys(), {"icmp-eq-range", "icmp-ne-range"})
+        self.assertEqual({line.partition(": ")[0] for line in LAWS},
+                         data["theorems"].keys() | data["unreachable"].keys())
 
     def test_extreme_comparisons(self):
         from candidates import prove
@@ -82,6 +84,7 @@ class EGraph(unittest.TestCase):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
         for before, after in [(" ; refine-defined: a", ""), ("G_ASHR", "G_LSHR"),
+                              ("G_SMULFIX:0", "G_SMULFIX:1"), ("G_ICMP:eq ", "G_ICMP:ne "),
                               ("G_SDIV ", "G_UDIV "), ("G_CLMUL ", "G_MUL "), ("G_ANYEXT", "G_ZEXT"), ("$1", "$0")]:
             with self.assertRaisesRegex(ValueError, "changed rule"):
                 match(lines + [line.replace(before, after) for line in LAWS])

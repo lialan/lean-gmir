@@ -40,6 +40,12 @@ LAWS = {
     "select-fold-urem-l: (G_UREM #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
     "select-fold-sdiv-l: (G_SDIV #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
     "select-fold-srem-l: (G_SREM #d (G_SELECT ?c #a #b)) => (G_SELECT ?c $0 $1)": "selectDivisor",
+    "smulfix-comm: (G_SMULFIX:0 ?a ?b) => (G_SMULFIX:0 ?b ?a)": "fixedComm",
+    "smulfixsat-comm: (G_SMULFIXSAT:0 ?a ?b) => (G_SMULFIXSAT:0 ?b ?a)": "fixedComm",
+    "umulfix-comm: (G_UMULFIX:0 ?a ?b) => (G_UMULFIX:0 ?b ?a)": "fixedComm",
+    "umulfixsat-comm: (G_UMULFIXSAT:0 ?a ?b) => (G_UMULFIXSAT:0 ?b ?a)": "fixedComm",
+    "icmp-eq-range: (G_ICMP:eq ?a #c) => $0 ; exact-defined: a": "notConstant",
+    "icmp-ne-range: (G_ICMP:ne ?a #c) => $0 ; exact-defined: a": "notConstant",
 }
 
 
@@ -48,13 +54,15 @@ def laws():
     initial = digest(source.read_text())
     output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
     theorems = {}
+    unreachable = {}
     for (line, lemma), raw in zip(LAWS.items(), output.splitlines(), strict=True):
         rule, (name, axioms) = json.loads(raw)
         require(rule == line.partition(": ")[0] and name == "GMIR.EGraph." + lemma,
                 "changed universal theorem")
-        theorems[rule] = dict(lemma=name, axioms=axioms)
+        group = unreachable if lemma == "notConstant" else theorems
+        group[rule] = dict(lemma=name, axioms=axioms)
     require(initial == digest(source.read_text()), "changed theorem source")
-    return dict(source=initial, theorems=theorems)
+    return dict(source=initial, theorems=theorems, unreachable=unreachable)
 
 
 def widths(name):
@@ -828,10 +836,14 @@ def report():
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)
     require(initial == proof_identity(), "checker changed during e-graph replay")
+    evidence = laws()
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
-                                    unsupported=unsupported, checks=rows, laws=laws())))
-    covered = len({r["rule"] for r in rows}) + len(LAWS)
-    print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions,", len(LAWS), "universal laws")
+                                    unsupported=unsupported, checks=rows, laws=evidence)))
+    covered = len({r["rule"] for r in rows}) + len(evidence["theorems"])
+    unreachable = len(evidence["unreachable"])
+    print("e-graph", covered, "/", covered + unreachable + len(unsupported), "entries,",
+          len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
+          unreachable, "unreachable")
 
 
 if __name__ == "__main__":

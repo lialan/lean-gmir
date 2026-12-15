@@ -208,6 +208,7 @@ def summary(recheck=False):
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 universalEgraphLaws=graph["laws"]["theorems"],
+                unreachableEgraphEntries=graph["laws"]["unreachable"],
                 offlineMaterializations=len(materialized["proofs"]),
                 foldedRegions=len(regions["proofs"]),
                 foldEvents=fold_coverage(regions["regions"], graph["unsupported"]),
