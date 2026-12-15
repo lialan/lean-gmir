@@ -253,6 +253,7 @@ class EGraph(unittest.TestCase):
         from egraph import computed_instances, WIDTHS
         expected = {
             "add-negconst":"7c", "mul-negconst":"83", "factor-shl-add":"80",
+            "udiv-pow2-to-lshr":"03", "urem-pow2-to-and":"1f",
             "mul-pow2-to-shl":"e0", "shl-to-mul":"e0",
             "sext-of-trunc-to-sextinreg":"ff", "sextinreg-to-shifts":"ff",
             "extract-to-trunc-lshr":"3",
@@ -267,7 +268,7 @@ class EGraph(unittest.TestCase):
                 domain = [(w,i,k) for w in WIDTHS for k in WIDTHS for i in range(1,w-k+1)]
                 key = (8,5,3)
             else:
-                domain = [(w,k,w) for w in WIDTHS for k in range(int(name != "factor-shl-add"),w)]
+                domain = [(w,k,w) for w in WIDTHS for k in range(int(name not in ("factor-shl-add","urem-pow2-to-and")),w)]
                 key = (8,5,8)
             self.assertCountEqual([(ws[0],n,out) for ws,n,out,_,_ in cases],domain)
             ws, _, _, src, dst = next(row for row in cases if (row[0][0],*row[1:3]) == key)
@@ -286,7 +287,25 @@ class EGraph(unittest.TestCase):
                 cert, = issue([dict(dag=wrong,samples=samples)])["body"]["certificates"]
                 self.assertEqual(cert["status"], "refuted")
         self.assertFalse(expected)
-        self.assertEqual(len(prove_chunk(proofs)),16)
+        self.assertEqual(len(prove_chunk(proofs)),20)
+
+    def test_division_by_one(self):
+        from candidates import prove_chunk
+        from egraph import WIDTHS, widths
+        proofs, bad = [], []
+        for name, lhs, rhs, drops in patterns():
+            if name not in ("udiv-one","sdiv-one","urem-one","srem-one"):
+                continue
+            self.assertEqual(widths(name), WIDTHS[1:] if name.startswith("s") else WIDTHS)
+            for w in widths(name):
+                proofs.extend(statements(lhs,rhs,drops,w))
+            if drops:
+                _, reverse = statements(lhs,rhs,drops,8)
+                self.assertEqual(reverse["guard"],["defined",8,0])
+                bad.append(dict(dag=dict(reverse,guard=["true"]),samples=[[["poison","00","00"]]]))
+        self.assertEqual(len(prove_chunk(proofs)),52)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"],"refuted")
 
     def test_cast_domains(self):
         from itertools import combinations

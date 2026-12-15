@@ -613,7 +613,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     simp only [Guard.holds] at hg
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
     repeat' first | subst o | rcases h with h | h
-    all_goals simp only [GMIR.Expr.eval, GMIR.Pieces.eval, extractBits]
+    all_goals simp only [GMIR.Expr.eval, GMIR.Pieces.eval, extractBits, divRem]
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,

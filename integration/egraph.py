@@ -17,7 +17,7 @@ def widths(name):
     if name in ("select-zext","select-sext","scmp-self","ucmp-self"):
         return WIDTHS[1:]
     # The signed literal +1 must be representable (SignedLiterals).
-    return WIDTHS[1:] if name == "smulo-overflow-one" else WIDTHS
+    return WIDTHS[1:] if name in ("smulo-overflow-one","sdiv-one","srem-one") else WIDTHS
 
 
 def annotation(name, drops):
@@ -114,6 +114,8 @@ def permutation_instances(name, lhs, rhs):
 
 
 def computed_patterns():
+    yield "udiv-pow2-to-lshr", "(G_UDIV ?a #c)", "(G_LSHR ?a $0)", None
+    yield "urem-pow2-to-and", "(G_UREM ?a #c)", "(G_AND ?a $0)", None
     yield "add-negconst", "(G_ADD ?a #c)", "(G_SUB ?a $0)", None
     yield "mul-negconst", "(G_MUL ?a #c)", "(G_SUB 0 (G_MUL ?a $0))", None
     yield "mul-pow2-to-shl", "(G_MUL ?a #c)", "(G_SHL ?a $0)", None
@@ -145,10 +147,14 @@ def computed_instances(name):
                     shifted = ("G_LSHR",w,[a,literal(w,offset)])
                     yield [w], offset, out, (f"G_EXTRACT:{offset}",out,[a]), ("G_TRUNC",out,[shifted])
             continue
-        for k in range(0 if name == "factor-shl-add" else 1,w):
+        for k in range(0 if name in ("factor-shl-add","urem-pow2-to-and") else 1,w):
             amount = literal(w,k)
             shl = ("G_SHL",w,[a,amount])
-            if name == "factor-shl-add":
+            if name == "udiv-pow2-to-lshr":
+                yield [w], k, w, ("G_UDIV",w,[a,literal(w,1 << k)]), ("G_LSHR",w,[a,amount])
+            elif name == "urem-pow2-to-and":
+                yield [w], k, w, ("G_UREM",w,[a,literal(w,1 << k)]), ("G_AND",w,[a,literal(w,(1 << k)-1)])
+            elif name == "factor-shl-add":
                 src = ("G_ADD",w,[shl,("G_SHL",w,[b,amount])])
                 yield [w,w], k, w, src, ("G_SHL",w,[("G_ADD",w,[a,b]),amount])
             elif name in ("mul-pow2-to-shl","shl-to-mul"):
@@ -299,6 +305,9 @@ def cast_instances(name, lhs, rhs):
 
 
 def patterns():
+    for kind in ("u","s"):
+        yield kind+"div-one", f"(G_{kind.upper()}DIV ?a 1)", "?a", None
+        yield kind+"rem-one", f"(G_{kind.upper()}REM ?a 1)", "0", "a"
     for side, keep, drop in (("l","a","b"),("r","b","a")):
         op = "G_FSH" + side.upper()
         yield f"fsh{side}-self-to-rot{side}", f"({op} ?a ?a ?c)", f"(G_ROT{side.upper()} ?a ?c)", None
