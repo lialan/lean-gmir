@@ -67,6 +67,8 @@ gmir prove examples/sign.mir
 gmir prove examples/convert.mir
 gmir prove examples/nan.mir
 gmir prove examples/divrem.mir
+gmir prove examples/amdgcn.mir
+gmir prove examples/mulhi.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir" --rewrite examples/xor.mir
@@ -140,6 +142,25 @@ or control flow.
 The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmlir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
 search. Certificates bind the exact input text, including comments.
+
+### Target-specific scalar intrinsics
+
+Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
+Use `G_INTRINSIC intrinsic(@llvm.amdgcn.mulhi.i24), %x, %y` with the
+base name and typed operands. The [adapter](AMDGCN.lean) checks the
+overload and binds the target, chip and mode in each DAG node. Other
+profiles are unsupported. The ten names cover signed and unsigned
+`mul` and `mulhi` on low 24-bit inputs, `sbfe`, `ubfe`, `class`,
+`frexp.mant`, `frexp.exp` and `cvt.off.f32.i4`. Poison propagates
+from every operand. Floating-point status flags are outside this profile.
+
+[amdgcn.mir](examples/amdgcn.mir) extracts the high word of a 64-bit
+intrinsic product. [mulhi.mir](examples/mulhi.mir) expresses the same
+source with generic truncations, extensions and a multiply. Both prove
+refinement to one signed high-word intrinsic. Changing both extensions
+to `G_ZEXT` and the target to `mulhi.u24` proves the unsigned variant.
+Changing only the target gives a replayable counterexample. These are
+model-level proofs. They do not verify instruction selection or hardware.
 
 ### Scalar operations and limits
 

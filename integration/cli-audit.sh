@@ -24,7 +24,7 @@ PY
 lake build
 python3 -S -m unittest discover -s tests -p test_cli.py -v
 sed 's/8/24/g' examples/xor.mir > examples/xor24.mir
-for name in xor weak nan xor24 fold products commute reassociate sign divrem convert; do
+for name in xor weak nan xor24 fold products commute reassociate sign divrem convert amdgcn mulhi; do
   .lake/build/bin/gmir prove "examples/$name.mir" --certificate "../$name.gmir"
 done
 RUN
@@ -61,7 +61,7 @@ from pathlib import Path
 for name, expected in [("xor","PROVED"), ("weak","REFUTED"), ("nan","REFUTED"),
                        ("xor24","PROVED"),
                        ("fold","PROVED"), ("products","PROVED"), ("commute","PROVED"),
-                       ("reassociate","PROVED"),
+                       ("reassociate","PROVED"), ("amdgcn","PROVED"), ("mulhi","PROVED"),
                        ("sign","PROVED"), ("divrem","PROVED"), ("convert","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())
     if result["replay"] != "ACCEPTED" or result["status"] != expected:

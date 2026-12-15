@@ -169,6 +169,37 @@ ret %y
                 count += 1
         self.assertEqual(count, 89)
 
+    def test_intrinsic_profile(self):
+        text = (EX/"mulhi.mir").read_text()
+        result = self.cli("prove", EX/"mulhi.mir")
+        self.assertEqual(result["status"], "PROVED")
+        body = result["certificate"]["body"]
+        self.assertEqual(body["dag"]["nodes"][-1][0],
+                         "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn.mulhi.i24")
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+        for old, new in [("gfx1100","gfx900"), ("ieee-preserve","flush"),
+                         ("amdgcn-amd-amdhsa","aarch64-linux-gnu"), ("mulhi.i24","rcp")]:
+            changed = text.replace(old, new)
+            self.path.write_text(changed)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+            self.reject(dict(body, rewrite=changed))
+        for bad in [text.split("\n",1)[1], text.replace("intrinsic(@", "intrinsic("),
+                    text.replace("), %x, %y", "), %x")]:
+            self.path.write_text(bad)
+            self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+
+    def test_intrinsic_signedness(self):
+        text = (EX/"amdgcn.mir").read_text()
+        self.path.write_text(text.replace(".i24",".u24"))
+        self.assertEqual(self.cli("prove", self.path)["status"], "PROVED")
+        self.path.write_text(text.replace("mulhi.i24","mulhi.u24"))
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "REFUTED")
+        self.assertEqual(result["proof"]["observed"]["outputs"], [["00000000","0000ffff"]])
+        self.package(result["certificate"]["body"])
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+
     def test_divrem(self):
         original = (EX/"divrem.mir").read_text()
         self.path.write_text(original)

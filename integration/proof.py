@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from mir import Invalid, Unsupported, evaluate, lower, parse, sample
+from mir import INTRINSIC, Invalid, Unsupported, evaluate, lower, parse, sample
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
 
 
@@ -18,11 +18,35 @@ def dependencies():
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
 
+def high_product(nodes, pair, single):
+    op, widths, args = nodes[pair[1]]
+    if (op != "G_UNMERGE_VALUES" or widths != [32,32] or pair[2] != 1 or args[0][0] != "n"):
+        return False
+    high, _, operands = nodes[single[1]]
+    if high not in (INTRINSIC+"mulhi.i24", INTRINSIC+"mulhi.u24"):
+        return False
+    product, _, factors = nodes[args[0][1]]
+    if product == high.replace("mulhi.", "mul."):
+        return factors == operands
+    if product != "G_MUL":
+        return False
+    extension = "G_SEXT" if high.endswith(".i24") else "G_ZEXT"
+    for factor, original in zip(factors, operands, strict=True):
+        if factor[0] != "n":
+            return False
+        cast, _, xs = nodes[factor[1]]
+        if cast != extension or xs[0][0] != "n" or nodes[xs[0][1]] != ["G_TRUNC",[24],[original]]:
+            return False
+    return True
+
+
 def local_step(nodes, src, dst):
     if src == dst:
         return "sameValue"
     if src[0] == dst[0] == "n":
         for pair, single in ((src,dst),(dst,src)):
+            if high_product(nodes, pair, single):
+                return "sameValue"
             op, ws, args = nodes[pair[1]]
             if op in ("G_SITOFP","G_UITOFP") and args[0][0] == "n":
                 ext, _, xs = nodes[args[0][1]]
@@ -221,14 +245,17 @@ def search(names, dag):
 
 
 def statement(dag):
-    return f'''import GMIR
+    gfx = any(op.startswith(INTRINSIC) for op, _, _ in dag["nodes"])
+    imports = "import GMIR" + ("\nimport AMDGCN" if gfx else "")
+    quote = "gfx1100%" if gfx else "gmir%"
+    return f'''{imports}
 open GMIR
 
 set_option exponentiation.threshold 1074
 set_option maxRecDepth 4096
 set_option maxHeartbeats 5000000
 
-def rewrite : Rule := gmir% r#"
+def rewrite : Rule := {quote} r#"
 {json.dumps(dag, indent=2)}
 "#
 
@@ -355,7 +382,8 @@ run_cmd do
 
 
 def kernel(source, *, replaying=False):
-    subprocess.run(["lake","env","leanchecker","GMIR"], cwd=ROOT, check=True,
+    modules = ["GMIR", "AMDGCN"] if "import AMDGCN" in source else ["GMIR"]
+    subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, check=True,
                    stdout=subprocess.DEVNULL, timeout=180)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"Replay.lean"

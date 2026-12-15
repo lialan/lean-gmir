@@ -88,7 +88,11 @@ def precondition(text, inputs):
     return result
 
 
-def parse_side(lines, inputs):
+GFX1100 = "amdgcn-amd-amdhsa gfx1100 ieee-preserve"
+INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
+
+
+def parse_side(lines, inputs, profile):
     # Map every named result to the existing instruction/slot representation.
     registers = {x: (x, w) for x, w in inputs}
     count = 0
@@ -129,7 +133,14 @@ def parse_side(lines, inputs):
             refs = [value]
         else:
             args = [a.strip() for a in arguments.split(",")]
-            if op in ("G_ICMP", "G_FCMP"):
+            if op == "G_INTRINSIC":
+                match = re.fullmatch(r"intrinsic\(@(llvm\.[a-z0-9_.]+)\)", args.pop(0))
+                expect(match, "expected intrinsic(@llvm.name)")
+                expect(profile, "missing target declaration")
+                op += ":" + profile.replace(" ", ":") + ":" + match[1]
+            elif op.startswith("G_INTRINSIC:"):
+                raise Invalid("expected G_INTRINSIC intrinsic(@llvm.name)")
+            elif op in ("G_ICMP", "G_FCMP"):
                 kind = "intpred" if op == "G_ICMP" else "floatpred"
                 pred = re.fullmatch(rf"{kind}\(([a-z]+)\)", args.pop(0))
                 expect(pred, f"expected {kind} predicate")
@@ -147,15 +158,21 @@ def parse_side(lines, inputs):
 def parse_text(text):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
     lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
+    profile = None
+    if lines and lines[0][1].startswith("target "):
+        triple, cpu, mode = array(lines.popleft()[1].split()[1:], 3)
+        profile = " ".join((triple, cpu, mode))
+        if profile != GFX1100:
+            raise Unsupported("target " + profile)
     inputs = []
     condition = ["true"]
     if lines and lines[0][1].startswith("inputs "):
         inputs = bindings(lines.popleft()[1][7:])
     if lines and lines[0][1].startswith("pre "):
         condition = precondition(lines.popleft()[1][4:], dict(inputs))
-    source, src = parse_side(lines, inputs)
+    source, src = parse_side(lines, inputs, profile)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst = parse_side(lines, inputs)
+    target, dst = parse_side(lines, inputs, profile)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
     return dict(inputs=inputs, guard=condition, source=source, target=target,
@@ -267,6 +284,8 @@ def lower(text):
                 expect(re.fullmatch(r"G_IS_FPCLASS:(0|[1-9][0-9]{0,3})", op), "invalid class mask")
             elif op.startswith("G_FCMP:"):
                 expect(re.fullmatch(r"G_FCMP:[a-z]+", op), "invalid comparison predicate")
+            elif op.startswith(INTRINSIC):
+                expect(re.fullmatch("[a-z0-9_.]+", op[len(INTRINSIC):]), "invalid intrinsic")
             elif op not in OPS:
                 raise Unsupported(op)
             expect(array(ws) and len(ws) <= 64 and len(array(args)) <= 8, "instruction shape")
@@ -323,7 +342,7 @@ def evaluate(dag, samples):
     result, = call("evalBatch", [dict(dag=dag, samples=samples)])
     if "diagnostic" in result:
         reason = result["reason"]
-        if reason in ("expression budget", "unsupported divisor"):
+        if reason in ("expression budget", "unsupported divisor", "unsupported intrinsic"):
             raise Unsupported(reason)
         # The CLI has already identified the opcode and checked profile limits.
         # A known opcode in the wrong overload can miss the binary decoder.

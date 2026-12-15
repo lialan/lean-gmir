@@ -1,0 +1,15 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %x:_(i32), %y:_(i32)
+
+%x24:_(i24) = G_TRUNC %x
+%y24:_(i24) = G_TRUNC %y
+%a:_(i64) = G_SEXT %x24
+%b:_(i64) = G_SEXT %y24
+%p:_(i64) = G_MUL %a, %b
+%lo:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %p
+ret %hi
+
+=>
+
+%hi:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.mulhi.i24), %x, %y
+ret %hi
