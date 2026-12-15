@@ -11,6 +11,29 @@ rejects instruction flags. Separate fixtures exercise choice, flag and lane
 behavior under additional assumptions. The production allowlist in
 [policy.json](integration/policy.json) is empty.
 
+### Checked results
+
+The [research index](results/b155276/results.json) records the run with
+[these checker sources](https://github.com/lialan/lean-gmlir/tree/b155276).
+The [operation ledger](results/b155276/ledger.json) links 283 declarations
+to their source locations, catalog statements and fold samples. The
+[solver inventory](results/b155276/clients.json) lists the exercised scope
+and unresolved work for each of 18 roles.
+
+| Population | Evidence | Outcome |
+| --- | --- | --- |
+| 128 ordinary rules | [Catalog](results/b155276/inventory.json) | 557 selected clause, 38 unselected clause and 555 DNF mappings checked |
+| 21 joint rules | [Catalog](results/b155276/inventory.json) | 42 mappings checked |
+| 177 candidate rules | [Candidate proofs](results/b155276/candidate-proofs.json) | 49 registry matches and 269 reconstructed proofs |
+| 1,187 historical entries | [Archive replay](results/b155276/archive-proofs.json) | 2,224 mappings proved and 142 unresolved |
+
+The populations overlap. The index lists all open historical mappings under
+`historical.replay.unresolved`. Its `artifacts` field gives the SHA-256
+of each run file. The saved JSON reports include build identities and
+proof inputs. To recheck correspondence to the consumer, regenerate
+the local files with the [consumer checks](#reproduce-the-consumer-checks).
+Only the standalone examples below use the portable CLI certificate format.
+
 ## Verify a rewrite
 
 Build once from this checkout. The standalone commands require the pinned Lean
