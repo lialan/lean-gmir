@@ -221,6 +221,10 @@ def summary(recheck=False):
     runs = parallel_runs(read("parallel"), discovery, pilot, policy["comparison"], checker)
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     migration = solver_clients(read("clients"), clients)
+    excluded = {"invalidLLVM":[], "unsupportedProfile":[]}
+    for row in graph["foldHooks"]["excluded"]:
+        key = "invalidLLVM" if row["reason"] == "different bit-field index widths" else "unsupportedProfile"
+        excluded[key].append(row)
     return dict(scope="research only", deployableVariants=[], consumer=PIN, solverSurface=migration,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
                 guardSearch=synthesis["summary"],
@@ -236,7 +240,9 @@ def summary(recheck=False):
                 unreachableEgraphEntries=graph["laws"]["unreachable"],
                 offlineMaterializations=len(materialized["proofs"]),
                 foldedRegions=len(regions["proofs"]),
-                foldEvents=fold_coverage(regions["regions"], graph["unsupported"]),
+                foldEvents=fold_coverage(regions["regions"], graph["foldHooks"]["witnesses"]),
+                foldWitnesses=graph["foldHooks"]["witnesses"],
+                excludedFoldTypes=excluded,
                 parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 codegenVsOff=dict(confidence=confidence, cases=comparison),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
@@ -261,4 +267,6 @@ if __name__ == "__main__":
         data = summary()
         path.write_bytes(canonical(data))
         print("Research only.",len(data["remainingSolverImports"]),"consumer solver importers,",
-              len(data["unsupportedEgraphEntries"]),"unsupported e-graph entries.")
+              len(data["unsupportedEgraphEntries"]),"unclassified e-graph entries,",
+              len(data["excludedFoldTypes"]["invalidLLVM"]), "invalid LLVM fold types,",
+              len(data["excludedFoldTypes"]["unsupportedProfile"]), "unsupported fold types.")

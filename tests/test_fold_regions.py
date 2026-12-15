@@ -10,6 +10,35 @@ from worker import call
 
 
 class FoldRegions(unittest.TestCase):
+    def test_hook_inventory(self):
+        from collections import Counter
+        from fold_hooks import inventory, propose
+        from worker import canonical
+        cases = list(inventory())
+        jobs = [dag for _,dag,_ in cases if dag]
+        skipped = [s for _,_,s in cases if s]
+        self.assertEqual(len(cases), 1950)
+        self.assertEqual(len({canonical(d) for d in jobs}), 1259)
+        self.assertEqual(len({canonical(s) for s in skipped}), 691)
+        self.assertEqual(len({name for name,d,_ in cases if d}), 90)
+        self.assertEqual(sum(len(d["outputs"]) for d in jobs), 1361)
+        self.assertEqual(Counter(s["reason"] for s in skipped), {
+            "different bit-field index widths":588, "count result cannot represent input width":56,
+            "non-saturating conversion outside f32 to i32":40, "more than eight split results":5,
+            "only nonzero divisor is signed minus one":2})
+        split = next(d for name,d,_ in cases if name == "fold-unmerge" and d and len(d["outputs"]) == 8)
+        propose([split])
+        self.assertEqual([int(x[2],16) for _,x in split["outputs"]], [1,0,0,0,0,0,0,0])
+
+    def test_bad_hook_proposal(self):
+        from unittest.mock import patch
+        from fold_hooks import inventory, propose
+        dag = next(d for _,d,_ in inventory() if d and len(d["outputs"]) == 1)
+        for pair in [["poison","poison"], ["0","1"]]:
+            with patch("fold_hooks.call",return_value=[dict(rows=[dict(guard=True,refines=True,outputs=[pair])])]):
+                with self.assertRaisesRegex(ValueError, "undefined fold"):
+                    propose([dag])
+
     def test_exact_fold(self):
         x, y = ["lit",8,"ff"], ["lit",8,"01"]
         zero = ["lit",8,"00"]

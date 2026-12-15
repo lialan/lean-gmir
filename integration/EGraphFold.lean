@@ -33,11 +33,30 @@ theorem independent (e f : Env) (a : Expr w) (h : closed a) : a.eval e = a.eval 
 
 private def empty : Env := ⟨fun _ _ => .poison, fun _ _ => ⟨0, 0⟩⟩
 
-/-- Each observed result must be a defined constant, including the carry.
-A poison source cannot justify a bidirectional fold. -/
+/-- The offline hook can produce a literal only for a closed, defined term. -/
+def computed (a : Expr w) : Option (BitVec w) :=
+  if closed a then
+    match a.eval empty with
+    | .val x => some x
+    | .poison => none
+  else none
+
+theorem computed_iff (a : Expr w) (x : BitVec w) :
+    computed a = some x ↔ closed a ∧ ∀ e, a.eval e = .val x := by
+  by_cases h : closed a
+  · simp only [computed, h, ↓reduceIte, true_and]
+    constructor
+    · intro hx e
+      rw [independent e empty a h]
+      cases hv : a.eval empty <;> simp [hv] at hx ⊢
+      exact hx
+    · intro hv
+      rw [hv empty]
+  · simp [computed, h]
+
+/-- Reject poison even if both sides would give the same failed fold. -/
 def matchesFold (o : Output) : Bool :=
-  closed o.src && closed o.dst && decide (o.src.eval empty = o.dst.eval empty) &&
-    decide (o.src.eval empty ≠ .poison)
+  (computed o.src).isSome && decide (computed o.src = computed o.dst)
 
 def ExactFold (r : Rule) : Prop :=
   ∀ e : Env, ∀ o ∈ r.outputs, ∃ x, o.src.eval e = .val x ∧ o.dst.eval e = .val x
@@ -46,11 +65,9 @@ theorem foldExact (r : Rule) (h : r.outputs.all matchesFold) : ExactFold r := by
   intro e o ho
   have he := List.all_eq_true.mp h o ho
   simp only [matchesFold, Bool.and_eq_true, decide_eq_true_eq] at he
-  obtain ⟨⟨⟨hs, ht⟩, eq⟩, defined⟩ := he
-  rw [independent e empty o.src hs, independent e empty o.dst ht, ← eq]
-  cases hv : o.src.eval empty with
-  | poison => exact absurd hv defined
-  | val v => exact ⟨v, rfl, rfl⟩
+  obtain ⟨x, hs⟩ := Option.isSome_iff_exists.mp he.1
+  exact ⟨x, ((computed_iff _ _).mp hs).2 e,
+    ((computed_iff _ _).mp (he.2.symm.trans hs)).2 e⟩
 
 theorem ExactFold.valid {r : Rule} (h : ExactFold r) : r.Valid := by
   intro e _ _ o ho

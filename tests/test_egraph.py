@@ -597,6 +597,7 @@ class EGraph(unittest.TestCase):
 
         with TemporaryDirectory() as tmp, patch("egraph.OUT", Path(tmp)), \
                 patch("egraph.inventory", side_effect=inventory), \
+                patch("egraph.fold_evidence", return_value={"proofs":[], "witnesses":{}}), \
                 patch("candidates.prove_chunk", return_value=fresh) as prove:
             path = Path(tmp)/"egraph.json"
             report()
@@ -624,11 +625,12 @@ class EGraph(unittest.TestCase):
         checks = [dict(row, index=i, dag=jobs[i], tier="kernel", axioms=[])
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)), \
+                patch("egraph.fold_evidence", return_value={"proofs":[1]}), \
                 patch("egraph.laws", return_value=laws()), \
                 patch("egraph.extension_evidence", return_value=extension_evidence()), \
                 patch("egraph.trip_evidence", return_value=trip_evidence()), \
                 patch("egraph.cast_evidence", return_value=cast_evidence()):
-            graph = dict(scope=SCOPE, dump="dump", unsupported=[], checks=checks, laws=laws(), byteCasts=cast_evidence(),
+            graph = dict(scope=SCOPE, dump="dump", unsupported=[], foldHooks={"proofs":[1]}, checks=checks, laws=laws(), byteCasts=cast_evidence(),
                          projections=projection_evidence(), extensions=extension_evidence(),
                          integerTrips=trip_evidence(), refuted={ROUNDTRIP: issue(roundtrip_jobs())})
             with self.assertRaisesRegex(ValueError, "wrong e-graph scope"):
@@ -641,6 +643,8 @@ class EGraph(unittest.TestCase):
                 validate(dict(graph, integerTrips={}))
             with self.assertRaisesRegex(ValueError, "byte casts"):
                 validate(dict(graph, byteCasts={}))
+            with self.assertRaisesRegex(ValueError, "changed fold evidence"):
+                validate(dict(graph, foldHooks={"proofs":[]}))
             with self.assertRaisesRegex(ValueError, "refuted rules"):
                 validate(dict(graph, refuted={}))
             with self.assertRaisesRegex(ValueError, "universal"):

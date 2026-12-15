@@ -36,7 +36,11 @@ def ledger():
     tracking = "llvm/lib/CodeGen/GlobalISel/GISelValueTracking.cpp"
     mi = "llvm/include/llvm/CodeGen/MachineInstr.h"
     impl = "lib/GIEGraph.cpp"
-    decls = {m.group(1):i for i,line in enumerate(source(llvm,rev,td).splitlines(),1)
+    definitions = source(llvm,rev,td)
+    for op in ("G_SBFX","G_UBFX"):
+        block = definitions.split("def " + op + " :",1)[1].split("}",1)[0]
+        require("(ins type0:$src, type1:$lsb, type1:$width)" in block, "changed bit-field types")
+    decls = {m.group(1):i for i,line in enumerate(definitions.splitlines(),1)
              if (m := re.match(r"def (G_\w+)\s*:",line))}
     refs = {docs:references(source(llvm,rev,docs),"### "),
             tracking:references(source(llvm,rev,tracking)),

@@ -45,7 +45,7 @@ else:
     def test_comparison_scripts_require_opt_in(self):
         env = os.environ.copy()
         env.pop("GIRS_DIFFERENTIAL", None)
-        for script, args in [("freeze", []), ("paired", []),
+        for script, args in [("freeze", []), ("paired", []), ("fold_oracle", []),
                              ("catalog_timing", ["oracle", "joint"])]:
             with self.subTest(script=script):
                 proc = subprocess.run(

@@ -591,7 +591,28 @@ Two further entries have unsatisfiable hooks. The compiler folds
 is empty or full. For every positive width, the constant itself and its
 bitwise complement give opposite answers. The results index lists these
 two proofs of unreachability separately from the 485 rewrites, one
-refuted rule and 90 unsupported fold entries.
+refuted rule and 90 constant folding hooks.
+
+[fold_hooks.py](integration/fold_hooks.py) enumerates 1,950 combinations
+of operand widths, result tuples and immediates for those 90 hooks.
+The legacy verifier defines the proposed constant by evaluating the
+left side. For each of 1,259 combinations the Lean evaluator proposes
+one concrete result tuple. The kernel then proves defined equality
+for all 1,361 slots. Every hook has at least one such witness.
+This checks applicability on those inputs. The separate MIR tests
+below inspect actual C++ results.
+
+The other 691 combinations are listed in `excludedFoldTypes`.
+The legacy verifier allows 588 with different bit-field index widths,
+although the pinned LLVM `GenericOpcodes.td` assigns both operands
+to `type1`. The scalar profile excludes 56 count types too narrow
+for the input width, 40 non-saturating FP conversions outside f32
+to i32, five splits with more than eight results and two signed
+one-bit divisions or remainders. Their only nonzero divisor is −1.
+The optional [oracle comparison](integration/fold_oracle.py) checks
+the full enumeration and compares values for 1,349 projections.
+The older verifier tests at most four slots per instruction, so it
+omits 12 slots of three eight-way splits.
 
 For `fptrunc-of-fpext-same`, the checker binds the exact rule text to
 six refutations under bitwise observation. It checks both directions of

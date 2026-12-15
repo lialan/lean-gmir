@@ -6,7 +6,8 @@ from functools import partial
 from candidates import check, checkpoint, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
-from fold_regions import check_fold_dump
+from fold_hooks import evidence as fold_evidence
+from fold_regions import check_fold_dump, fold_signatures
 from replay import sample
 from worker import ROOT, call, canonical, digest, issue, replay, require
 
@@ -873,7 +874,7 @@ def inventory():
     check_fold_dump(rules.splitlines())
     lines = rules.splitlines() + canonicalizations.splitlines()
     static = {line.partition(": ")[0] for line in canonicalizations.splitlines()}
-    unsupported = match(lines)
+    unsupported = sorted(set(match(lines)) - fold_signatures().keys())
     jobs = []
     rows = []
     for name, lhs, rhs, drops in patterns():
@@ -969,6 +970,7 @@ def validate(graph, recheck=False):
     require(canonical(graph["integerTrips"]) == canonical(trip_evidence()), "changed integer round trips")
     require(canonical(graph["projections"]) == canonical(projection_evidence()), "changed projections")
     require(canonical(graph["extensions"]) == canonical(extension_evidence()), "changed exact extensions")
+    require(canonical(graph["foldHooks"]) == canonical(fold_evidence()), "changed fold evidence")
     require(graph["refuted"].keys() == {ROUNDTRIP}, "changed refuted rules")
     check_roundtrip(graph["refuted"][ROUNDTRIP])
     for row, proof in zip(rows, graph["checks"], strict=True):
@@ -999,14 +1001,16 @@ def report():
     trips = trip_evidence()
     projections = projection_evidence()
     extensions = extension_evidence()
+    hooks = fold_evidence()
     path.write_bytes(canonical(dict(scope=SCOPE, dump=dump, **initial,
-                                    unsupported=unsupported, checks=rows, laws=evidence, byteCasts=casts,
+                                    unsupported=unsupported, foldHooks=hooks, checks=rows, laws=evidence, byteCasts=casts,
                                     integerTrips=trips, projections=projections, extensions=extensions,
                                     refuted={ROUNDTRIP: refutation})))
     covered = (len({r["rule"] for r in rows}) + len(evidence["theorems"]) + len(casts["statements"])
                + len(trips["rules"]) + len(projections["rules"]) + len(extensions["rules"]))
     unreachable = len(evidence["unreachable"])
-    print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported), "entries,",
+    print("e-graph", covered, "/", covered + unreachable + 1 + len(unsupported) + len(hooks["witnesses"]), "entries,",
+          len(hooks["witnesses"]), "additional fold hooks with", len(hooks["proofs"]), "typed witnesses,",
           len(rows), "directions,", len(evidence["theorems"]), "universal laws,",
           len(casts["statements"]), "byte casts,", len(trips["rules"]), "integer round trips,",
           len(projections["rules"]), "projections,", len(extensions["rules"]), "conditional extensions,",
