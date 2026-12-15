@@ -1,0 +1,10 @@
+{
+  "inputs": [["%x", 32], ["%y", 32]],
+  "guard": ["true"],
+  "source": [
+    ["%s", "G_ADD", [32], ["%x", "%y"]],
+    ["%c", "G_ICMP:ult", [1], ["%s", "%x"]]
+  ],
+  "target": [["%pair", "G_UADDO", [32, 1], ["%x", "%y"]]],
+  "outputs": [["%s", "%pair.0"], ["%c", "%pair.1"]]
+}

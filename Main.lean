@@ -152,7 +152,7 @@ def parse (b : ByteArray) : Result Json := do
   if j.compress != s then throw "noncanonical"
   return j
 
-def main : IO Unit := do
+def worker : IO Unit := do
   let input ← IO.getStdin
   let output ← IO.getStdout
   for _ in [:256] do
@@ -170,3 +170,13 @@ def main : IO Unit := do
     let hdr := ByteArray.mk (#[24,16,8,0].map fun i => (body.size >>> i).toUInt8)
     output.write (hdr ++ body)
     output.flush
+
+def main (args : List String) : IO UInt32 := do
+  if args.isEmpty then
+    worker
+    return 0
+  let some root := (← IO.appPath).parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)
+    | throw (IO.userError "missing Lake project")
+  let child ← IO.Process.spawn {
+    cmd := "python3", args := #["-E", "-s", "-S", (root / "integration/cli.py").toString] ++ args.toArray }
+  child.wait
