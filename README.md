@@ -397,10 +397,12 @@ paired code generation. Use a separate checkout for concurrent runs.
 to the generic Lean operations for defined inputs. It checks 24-bit
 multiplication, signed and unsigned field extraction with masked controls,
 floating classification and conversion of the low signed nibble to
-binary32 scaled by 1/16. The last proof checks that scaling raises no
-exception. Run `lake env lean integration/Intrinsic.lean` after building.
-The LLVM differential checks for these operations and both parts of
-`frexp` cover samples only.
+binary32 scaled by 1/16. The scaling step raises no exception.
+The paired `frexp` proof checks mantissa and exponent against the exact
+magnitude in least-subnormal units for binary16, binary32 and binary64.
+It covers signed zero, infinities, NaN quieting and exponent storage.
+Run `lake env lean integration/Intrinsic.lean` after building.
+The LLVM differential checks for all eight operations cover samples only.
 
 [choices.py](integration/choices.py) keeps the original unfrozen MIR
 for the extraction regression. It also generates four controls with
