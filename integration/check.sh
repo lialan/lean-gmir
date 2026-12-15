@@ -16,7 +16,7 @@ if find_spec("z3") or which("z3"):
 PY
 lake build
 lake env lean tests/TrustProbe.lean
-for suite in generic ordinary_check joint_check worker history queries fact_implication dominance inventory recheck clients discovery roundtrips pilot egraph opcheck amdgcn lanes vectors recipes projections results compare mibench; do
+for suite in generic ordinary_check joint_check worker history queries fact_implication dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors recipes projections results compare mibench; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/replay.py
@@ -43,6 +43,7 @@ python3 -S "$tool/eval_fp_conversions.py" --lean-roundtrips
 python3 -S integration/codegen.py
 python3 -S .consumer/tools/gisel-egraph/verify_rules.py --lean-subset
 python3 -S integration/materialize.py
+python3 -S integration/fold_regions.py
 python3 -S "$tool/gi-rule-synth.py" check-ops --lean-samples
 python3 -S integration/results.py
 python3 -S integration/ledger.py

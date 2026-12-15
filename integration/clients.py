@@ -26,7 +26,7 @@ ROLES = {
     "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
     "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets", "All modes and target proofs"),
     "projections": ("ops ir", "projections", "Enumerated scalar PHI predecessors", "CFG, pointer and memory contracts"),
-    "egraph": ("verify_rules", "egraph", "Offline rules and Add3 captures", "Remaining hooks and dynamic extractions"),
+    "egraph": ("verify_rules", "egraph", "Offline rules, Add3 captures and folded MIR regions", "Remaining hooks and dynamic extractions"),
     "history": ("history parallel agenda joint_tasks mine", "history", "Pilot SQL replay", "Full campaign resume"),
     "catalog": ("known mine_joint gi-rule-synth admission", "recheck", "Pinned scalar import and recheck", "General refresh and import"),
     "release": ("gi-rule-synth emit joint_emit", "pilot", "Historical bytes and isolated build", "Qualified deployment manifest"),

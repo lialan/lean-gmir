@@ -51,12 +51,17 @@ def ledger():
     require(folds["checker"] == identity() and results["checker"] == digest(folds["checker"])
             and results["artifacts"]["folds"] == digest(folds), "stale fold evidence")
     require(len(folds["counts"]) == 189, "incomplete operator inventory")
+    regions = load(OUT/"mir/fold-regions.json")
+    require(results["artifacts"]["mir/fold-regions"] == digest(regions), "stale region evidence")
     entries = {}
     for op in generic_inventory(llvm):
         entries[op] = dict(declaration={td:decls[op]},
                            mentions={k:v[op] for k,v in refs.items()}, folds=folds["counts"].get(op),
                            catalogStatements={}, deployment=False)
     require(folds["counts"].keys() <= entries.keys(), "unknown consumer opcode")
+    for proof in regions["proofs"]:
+        for op, _, _ in proof["dag"]["nodes"]:
+            entries[op.partition(":")[0]].setdefault("foldedRegions", []).append(proof["index"])
     for row, dags in inventory():
         for d in dags:
             for op, widths, _ in d["nodes"]:

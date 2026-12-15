@@ -12,6 +12,7 @@ from codegen import ARMS, CASES, RESULTS, capture_trace, check as check_codegen,
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
 from fact_implication import validate as validate_guards
+from fold_regions import collect as collect_regions
 from instances import PILOT_PROOF, check_instances
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
@@ -168,6 +169,8 @@ def summary(recheck=False):
     measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
+    regions = read("mir/fold-regions")
+    require(canonical(regions) == canonical(collect_regions()), "changed folded MIR regions")
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]
     require(all(r["checker"] == checker for r in (graph,folds,intrinsics)) and
             graph["prover"] == digest(PROVER.read_text()), "stale checker")
@@ -190,6 +193,7 @@ def summary(recheck=False):
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),
+                foldedRegions=len(regions["proofs"]),
                 parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,

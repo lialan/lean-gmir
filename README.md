@@ -276,6 +276,16 @@ checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
 
+The single-opcode sampler and the region tests have separate counts.
+[fold_regions.py](integration/fold_regions.py) runs 15 AMDGPU MIR regions
+through MachineVerifier and the e-graph pass. They cover all ten integer
+comparison predicates feeding select, four merge and extract offsets,
+and both slots of an unmerge feeding subtraction. The checker matches
+the exported operands to the input MIR and the extracted constant to
+the register copied to the return value. Lean checks both directions
+for the entire tuple of intermediate and final results on these constants.
+These fixtures do not establish universal folding laws.
+
 For each timed compilation, a separate untimed run dumps the complete
 machine function before and after each synth pass. The runner compares
 the emitted assembly and matcher logs between the runs. It checks the
@@ -307,11 +317,15 @@ python3 -S integration/ledger.py --check
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
+| `mir/fold-regions.json` | Before and after hashes, exported constants and 15 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
 
 The separate historical archive has 1,187 records and 2,366 maps. Only 30
-maps still have their original query file. The optional commands below
+maps still have their original query file. The main report checks overlap
+with the current registry and candidate proofs only. This accounts for
+74 registry matches and 269 reconstructed maps, leaving 1,976 unproved
+and 47 unsupported. The optional commands below
 reconstruct scalar proofs independently of file availability. The observed
 counts are 74 registry matches, 1,948 reconstructed maps, 297 unproved and
 47 unsupported. The archive has no deployment authority.
