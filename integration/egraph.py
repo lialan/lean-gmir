@@ -361,6 +361,19 @@ def inventory():
     return digest(dump), unsupported, rows, jobs
 
 
+def check_witnesses(jobs):
+    # Exhibit a defined input separately for each guard and orientation.
+    for i in range(0,len(jobs),64):
+        items = [dict(dag=d,samples=[[sample(w,0) for w in d["inputs"]]]) for d in jobs[i:i+64]]
+        for item, result in zip(items, call("evalBatch",items), strict=True):
+            witness, = result["rows"]
+            outputs = witness["outputs"]
+            require(witness["guard"] is True and witness["refines"] is True and
+                    len(outputs) == len(item["dag"]["outputs"]) and
+                    all(type(x) is str and x == y and x and all(c in "0123456789abcdef" for c in x)
+                        for x,y in outputs), "missing defined witness")
+
+
 def validate(graph, recheck=False):
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
@@ -369,6 +382,7 @@ def validate(graph, recheck=False):
                 "e-graph mapping")
     check(jobs, graph["checks"])
     if recheck:
+        check_witnesses(jobs)
         expected = [dict(row, **proof) for row, proof in zip(rows, prove(jobs), strict=True)]
         require(canonical(expected) == canonical(graph["checks"]), "changed e-graph proof")
     return len(rows)
@@ -379,13 +393,7 @@ def report():
     path.unlink(missing_ok=True)
     initial = proof_identity()
     dump, unsupported, rows, jobs = inventory()
-    # Exhibit a defined input separately for each guard and orientation.
-    for i in range(0,len(jobs),64):
-        items = [dict(dag=d,samples=[[sample(w,0) for w in d["inputs"]]]) for d in jobs[i:i+64]]
-        for result in call("evalBatch",items):
-            witness, = result["rows"]
-            require(witness["guard"] and witness["refines"] and
-                    all("poison" not in pair for pair in witness["outputs"]), "missing defined witness")
+    check_witnesses(jobs)
     proofs = prove(jobs)
     require(proofs == prove(jobs), "e-graph replay mismatch")
     for row, p in zip(rows,proofs,strict=True):

@@ -107,6 +107,13 @@ class EGraph(unittest.TestCase):
             fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]
             with patch("egraph.prove",return_value=fresh):
                 self.assertEqual(validate(graph, recheck=True), 2)
+                witness = dict(guard=True,refines=True,outputs=[["00","00"]])
+                for bad in (dict(witness,guard=False),dict(witness,guard=1),
+                            dict(witness,refines=False),dict(witness,outputs=[]),
+                            dict(witness,outputs=[["poison","poison"]])):
+                    with patch("egraph.call", return_value=[dict(rows=[witness]),dict(rows=[bad])]):
+                        with self.subTest(bad=bad), self.assertRaisesRegex(ValueError,"defined witness"):
+                            validate(graph, recheck=True)
                 forged = [dict(checks[0], axioms=["propext"]), checks[1]]
                 with self.assertRaisesRegex(ValueError,"changed e-graph proof"):
                     validate(dict(graph, checks=forged), recheck=True)
