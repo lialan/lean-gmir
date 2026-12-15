@@ -3,7 +3,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from archive import classify, snapshot
+from archive import classify, shared_statement, snapshot
 from candidates import CHUNK, check, proof_identity, prove, prove_chunk
 from catalog import joint
 from coverage_report import OUT, domain
@@ -35,7 +35,7 @@ def run(recheck=False):
     jobs = {}
     for r in rules:
         for m in domain(r["plan"]["guards"]["width_maps"], r["proofs"]):
-            dag = joint(r, dict(m))
+            dag = joint(r, dict(m)) or shared_statement(r, dict(m))
             if dag and canonical(dag) not in registry:
                 jobs[canonical(dag)] = dag
     dags = list(jobs.values())
@@ -48,7 +48,7 @@ def run(recheck=False):
     statements = dict.fromkeys(registry, "registry")
     for proof in proofs:
         statements[canonical(proof["dag"])] = "kernel"
-    rows = list(classify(rules, paths, statements))
+    rows = list(classify(rules, paths, statements, shared=True))
     counts = Counter(r["coverage"] for r in rows)
     require(len(rows) == 2366 and sum(r["present"] for r in rows) == 30, "historical maps")
     require(initial == proof_identity(), "checker changed during archive replay")

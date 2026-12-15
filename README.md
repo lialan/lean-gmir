@@ -842,8 +842,12 @@ with the current registry and candidate proofs only. This accounts for
 74 registry matches and 269 reconstructed maps, leaving 2,021 unproved
 and two unsupported. The optional commands below reconstruct scalar proofs
 independently of file availability. The observed counts are 74 registry
-matches, 1,994 reconstructed maps, 296 unproved and two unsupported
-shared freeze cases. The archive has no deployment authority.
+matches, 1,996 reconstructed maps and 296 unproved. Two reconstructed
+maps share the same proof for a suffix after a retained `G_FREEZE` prefix.
+For these rows `retainedOutput: 0` identifies the unchanged first output.
+The suffix proof quantifies over one arbitrary i1 value, including poison,
+bound to this output on both sides. Independent choices at different reads
+can refute the rewrite. The archive has no deployment authority.
 
 The importer can drop known poison flags from dying source instructions
 when neither the flagged value nor its users survive in the target.

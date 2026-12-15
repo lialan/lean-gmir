@@ -168,6 +168,10 @@ class Inventory(unittest.TestCase):
             archive_replay.run()
             archive_replay.run(recheck=True)
             report = load(path)
+            retained = [r for r in report["obligations"] if "retainedOutput" in r]
+            self.assertEqual([r["retainedOutput"] for r in retained], [0, 0])
+            self.assertEqual(retained[0]["statement"], retained[1]["statement"])
+            self.assertEqual(report["counts"], {"unproved": 2366})
             report["obligations"][0]["coverage"] = "kernel"
             changed = canonical(report)
             path.write_bytes(changed)
@@ -224,6 +228,34 @@ class Inventory(unittest.TestCase):
         bad["plan"]["erase_candidates"].append(2)
         bad["candidate"]["output_mapping"][0]["value"] = ["n",2,0]
         self.assertIsNone(joint(bad, widths))
+
+    def test_retained_freeze(self):
+        from archive import snapshot, shared_statement
+        from candidates import prove
+        from worker import call
+        rules, _ = snapshot()
+        frozen = [r for r in rules if any(n["op"] == "G_FREEZE" for n in r["source"]["instrs"])]
+        self.assertEqual(len(frozen), 2)
+        for r in frozen:
+            d = shared_statement(r, {1:1})
+            self.assertEqual(d["outputs"][0], [["in",0,1], ["in",0,1]])
+            self.assertEqual(d["nodes"][0], ["G_OR",[1],[["in",1,1],["in",0,1]]])
+            proof, = prove([d])
+            self.assertEqual(proof["tier"], "kernel")
+            bad = deepcopy(r)
+            bad["candidate"]["output_mapping"][0]["value"] = ["in",0]
+            with self.assertRaises(ValueError):
+                shared_statement(bad, {1:1})
+            bad = deepcopy(r)
+            bad["source"]["instrs"][0]["flags"] = ["disjoint"]
+            self.assertIsNone(shared_statement(bad, {1:1}))
+            # Give the second observation a different choice at the same site.
+            d["inputs"].append(1)
+            d["nodes"].insert(2, ["G_OR",[1],[["in",1,1],["in",2,1]]])
+            d["nodes"][3][2][1] = ["n",2,0]
+            d["outputs"][1][1] = ["n",3,0]
+            job = dict(dag=d, samples=[[["0","0","0"],["0","0","0"],["1","0","0"]]])
+            self.assertEqual(call("verifyBatch",[job])[0]["status"], "refuted")
 
     def test_historical_dags(self):
         from archive import snapshot
