@@ -2,6 +2,7 @@
 # Run the committed CLI without the consumer, site packages, network or user cache.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+audit=$PWD/integration/access.py
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp"/{home,bin}
@@ -68,20 +69,7 @@ for name, expected in [("xor","PROVED"), ("weak","REFUTED"), ("nan","REFUTED"),
 PY
 RUN
 
-python3 -S - "$tmp/trace" "$tmp/replay.trace" <<'PY'
-from pathlib import Path
-import re
-import sys
-for path in sys.argv[1:]:
-    seen = set()
-    with open(path, errors="replace") as trace:
-        for line in trace:
-            if re.search(r'(^|[/"])(lib)?z3([."/\-_]|$)|connect\(.*AF_INET', line, re.I):
-                raise SystemExit("unexpected dependency: " + line)
-            if "execve(" in line and line.rstrip().endswith("= 0"):
-                seen.add(Path(line.split('"')[1]).name)
-    if not {"gmir", "leanchecker", "lean", "python3"} <= seen:
-        raise SystemExit(f"incomplete trace: {sorted(seen)}")
-    print("Observed executables:", sorted(seen))
-print("Clean proof and counterexample replay passed")
-PY
+for trace in "$tmp/trace" "$tmp/replay.trace"; do
+  python3 -S "$audit" "$trace" gmir leanchecker lean python3
+done
+echo "Clean proof and counterexample replay passed"

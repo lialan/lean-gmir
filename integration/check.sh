@@ -20,7 +20,7 @@ bash integration/reflection.sh
 lake env lean integration/Context.lean
 lake env lean integration/VectorIndex.lean
 lake env lean integration/Intrinsic.lean
-for suite in setup oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do
+for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/logic_audit.py
