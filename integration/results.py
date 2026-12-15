@@ -6,6 +6,7 @@ import random
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
+from borrow import CASES as MIR, search as check_borrow
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
 from codegen import ARMS, CASES, RESULTS, capture_trace, check as check_codegen, command, metrics, replay_output
@@ -169,6 +170,7 @@ def summary(recheck=False):
     measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
+    check_borrow(MIR / "borrow.mir", read("mir/borrow"))
     regions = read("mir/fold-regions")
     require(canonical(regions) == canonical(collect_regions()), "changed folded MIR regions")
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]

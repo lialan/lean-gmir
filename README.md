@@ -338,6 +338,15 @@ the proposed tuple under stable inputs. It does not discover sibling groups
 or establish that a machine instruction has no other users.
 Run `python3 -S -m unittest discover -s tests -p test_siblings.py` after setup.
 
+[borrow.py](integration/borrow.py) runs the compiler extractor and the
+consumer's sibling discovery on [borrow.mir](tests/mir/borrow.mir). It
+checks both roots against their raw records, including the ordered frozen
+inputs, integer types, flags and use counts. At inputs 0 and 2³¹, adding
+and subtracting produce the same low word. Only subtraction sets the
+unsigned overflow flag. The worker replays this counterexample to
+`G_UADDO`, then Lean proves both outputs of `G_USUBO` for all i32 inputs.
+This experiment ends at discovery and does not apply a rewrite.
+
 ## Reproduce the compiler experiments
 
 Install CMake, Ninja, clang, lld and LLVM build prerequisites. Either export
@@ -424,6 +433,7 @@ python3 -S integration/ledger.py --check
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
+| `mir/borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |
 | `mir/fold-regions.json` | Before and after hashes, exported constants and 36 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
