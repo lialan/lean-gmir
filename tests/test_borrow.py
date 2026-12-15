@@ -37,3 +37,47 @@ class Borrow(unittest.TestCase):
         report["results"]["G_USUBO"]["proofs"][0]["dag"]["outputs"].reverse()
         with self.assertRaisesRegex(ValueError,"changed sibling evidence"):
             search(self.source,report)
+
+
+class VectorBorrow(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from borrow import vector_capture
+        cls.source = CASES / "vector-borrow.mir"
+        cls.before, cls.pair, cls.after = vector_capture(cls.source,"G_USUBO")
+
+    def test_bindings(self):
+        from borrow import vector_dag
+        for target, index, field, value in [
+            (False,2,"lanes",4), (False,3,"pred","slt"), (False,3,"uses",2),
+            (True,3,"mi","%5"), (True,2,"res",1), (True,3,"res",0),
+            (True,2,"flags",["nuw"]), (True,3,"type","i1"),
+            (True,3,"args",[{"in":1},{"in":0}]), (True,4,"op","G_SEXT")
+        ]:
+            before, after = deepcopy((self.before,self.after))
+            (after if target else before)[index]["expr"][field] = value
+            with self.subTest(field=field,target=target), self.assertRaises(ValueError):
+                vector_dag(before,self.pair,after,"G_USUBO")
+        for index, field, value in [(0,"lanes",1),(4,"reg","%4"),(4,"def","G_UADDO")]:
+            after = deepcopy(self.after)
+            after[index]["inputs"][0][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,"wrong vector use"):
+                vector_dag(self.before,self.pair,after,"G_USUBO")
+        pair = deepcopy(self.pair)
+        pair.inst.lifted = False
+        with self.assertRaises(ValueError):
+            vector_dag(self.before,pair,self.after,"G_USUBO")
+
+    def test_vector_replay(self):
+        from borrow import vector_search
+        result = vector_search(self.source)
+        cert, = result["refutation"]["body"]["certificates"]
+        self.assertEqual(cert["observed"]["outputs"], [
+            ["0000","0000"],["8000","8000"],["0","0"],["1","0"],
+            ["0000","0000"],["0001","0000"]])
+        dag = result["proofs"][0]["dag"]
+        self.assertEqual(dag["inputs"],[16]*4)
+        self.assertEqual(len(dag["outputs"]),6)
+        result["after"]["G_USUBO"][3]["expr"]["mi"] = "%5"
+        with self.assertRaisesRegex(ValueError,"changed vector borrow"):
+            vector_search(self.source,result)

@@ -6,7 +6,7 @@ import random
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
-from borrow import CASES as MIR, search as check_borrow
+from borrow import CASES as MIR, search as check_borrow, vector_search
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
 from clients import scan
@@ -202,6 +202,7 @@ def summary(recheck=False):
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
     check_borrow(MIR / "borrow.mir", read("mir/borrow"))
+    vector_search(MIR / "vector-borrow.mir", read("mir/vector-borrow"))
     regions = read("mir/fold-regions")
     require(canonical(regions) == canonical(collect_regions()), "changed folded MIR regions")
     graph, folds, intrinsics = [read(k) for k in ("egraph","folds","intrinsics")]

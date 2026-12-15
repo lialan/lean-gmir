@@ -454,6 +454,15 @@ unsigned overflow flag. The worker replays this counterexample to
 `G_UADDO`, then Lean proves both outputs of `G_USUBO` for all i32 inputs.
 This experiment ends at discovery and does not apply a rewrite.
 
+For [vector-borrow.mir](tests/mir/vector-borrow.mir) the consumer lifts
+the pair to scalar i16 patterns. The checker recovers two lanes from the
+raw records. It extracts each proposed instruction in a separate MIR file
+and checks that slots 0 and 1 share a definition. Lean checks both differences,
+both borrow bits and both zero extensions together. With inputs
+`[0,0]` and `[0,32768]`, only the second lane's flag and its extension
+distinguish addition from subtraction. The two candidate files are
+constructed by the test. They do not demonstrate a compiler firing.
+
 ## Reproduce the compiler experiments
 
 Install CMake, Ninja, clang, lld and LLVM build prerequisites. Either export
@@ -762,7 +771,7 @@ python3 -S integration/ledger.py --check
 | `synthesis.json` | Scalar guard searches, retries, proofs and refutations |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
-| `mir/borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |
+| `mir/borrow.json`, `mir/vector-borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |
 | `mir/fold-regions.json` | Before and after hashes, exported constants and 104 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
