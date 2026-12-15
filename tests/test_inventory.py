@@ -337,6 +337,16 @@ class Inventory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "changed historical evidence"):
                 archive_replay.run(recheck=True)
 
+            # Even on a fresh run, published successes bypass the probe.
+            # Only their statements are reused, never their axiom reports.
+            baseline = Path(tmp)/"baseline.json"
+            baseline.write_bytes(canonical(saved))
+            with patch.object(archive_replay, "BASELINE", baseline):
+                fresh = archive_replay.run()
+            probe.assert_called_once_with([dag])
+            self.assertEqual(fresh["counts"], {"kernel": 2366})
+            self.assertNotIn("sorryAx", fresh["proofs"][0]["axioms"])
+
     def test_archive_recheck(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch

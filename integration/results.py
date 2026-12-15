@@ -7,7 +7,7 @@ from statistics import mean
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
-from archive_replay import run as replay_archive
+from archive_replay import BASELINE as ARCHIVE_BASELINE, run as replay_archive
 from borrow import CASES as MIR, search as check_borrow, vector_search
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
@@ -215,6 +215,7 @@ def summary(recheck=False):
     require(replayed["checker"] == checker and replayed["prover"] == proofs["prover"],
             "stale historical proofs")
     files["archive-proofs"] = digest(replayed)
+    historical_replay(load(ARCHIVE_BASELINE)["obligations"], replayed["obligations"])
     review = historical_replay(historical.pop("obligations"), replayed["obligations"])
     historical["replay"] = dict(scope=replayed["scope"], **review,
                                 uniqueReconstructed=len(replayed["proofs"]))

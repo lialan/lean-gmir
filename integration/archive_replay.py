@@ -8,7 +8,9 @@ from archive import classify, shared_statement, snapshot
 from candidates import CHUNK, check, checkpoint, proof_identity, prove, prove_chunk
 from catalog import joint
 from coverage_report import OUT, domain, inventory
-from worker import canonical, checked_registry, load, require
+from worker import ROOT, canonical, checked_registry, load, require
+
+BASELINE = ROOT / "results/ecfe343/archive-proofs.json"
 
 
 def select(batch):
@@ -50,9 +52,10 @@ def run(recheck=False):
     chunks = [dags[i:i+CHUNK] for i in range(0,len(dags),CHUNK)]
     required = {canonical(dag) for row, dags in inventory() if row["role"] == "candidate"
                 for dag in dags}
+    # Published and local DAGs only select jobs from the rebuilt archive.
+    # A weaker probe must not silently drop a previously proved statement.
+    required.update(canonical(p["dag"]) for p in load(BASELINE)["proofs"])
     if recheck:
-        # The saved DAGs only select jobs from the independently rebuilt
-        # archive. Reconstruct every claimed success even if the probe misses.
         required.update(canonical(p["dag"]) for p in load(path)["proofs"])
     replay = partial(reconstruct, required=required, initial=None if recheck else initial)
     with ThreadPoolExecutor(max_workers=8) as pool:

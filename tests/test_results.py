@@ -264,6 +264,9 @@ class Measurements(unittest.TestCase):
         self.assertEqual(historical_replay([*overlap,other],partial),
                          dict(coverage={"registry":1,"kernel":2,"unproved":2},
                               unresolved=[overlap[2],other]))
+        # A new proof for c cannot compensate for losing b at the same count.
+        with self.assertRaisesRegex(ValueError, "lost proof"):
+            historical_replay(overlap, [overlap[0], row("b","unproved"), full[2], overlap[3]])
         for bad in [full[:-1], full[::-1], [full[0], dict(full[1],coverage="unproved"), *full[2:]],
                     [dict(full[0],statement="z"), *full[1:]],
                     [*full[:3], dict(full[3],retainedOutput=1)],

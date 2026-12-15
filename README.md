@@ -1087,11 +1087,13 @@ report's `obligations` by `coverage == "unproved"` to find each rule ID,
 width substitution and hashes of the record and statement. A missed proof
 leaves validity open.
 
-The checker compares every mapping across the two reports. It sends
-known candidates directly to strict proof reconstruction, since the
-bounded search can miss a provable statement. On recheck it also sends
-previously proved statements from the reconstructed archive directly to
-Lean. A saved proof cannot add a statement to the archive.
+The results index checks every mapping against both the catalog overlap
+and the published ecfe343 archive. Losing a proof fails this check even if
+a different mapping gains one. The archive runner sends known candidates
+and previously proved statements straight to Lean for strict reconstruction.
+It uses the published list on every run and the local report as well on
+recheck. These lists only select statements from the rebuilt archive.
+The bounded search still runs on every remaining statement.
 
 The first command below checkpoints successful batches in
 `.build/history.sqlite3` after two strict reconstructions. On restart,
