@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from compare import assess, check_group
+from compare import assess, check_group, compare
 from worker import ROOT, digest, load
 
 
@@ -34,20 +34,27 @@ class Comparison(unittest.TestCase):
         rows = [(dict(role="joint"), [{}])] * 42
         seed = self.policy["seeds"][0]
         rng = random.Random(seed)
+        replay = dict(registryQueries=42, kernelProofs=0, proofDigest=digest([]), certificateBytes=300)
         pairs = []
         for _ in range(5):
             p = pair(1)
             p["order"] = rng.sample(["oracle","lean"],2)
             p["oracle"].update(calls=42, workload=digest(rows), version="5.3.3")
-            p["lean"].update(registryQueries=42, kernelProofs=0, workload=digest(rows),
-                             proofDigest=digest([]))
+            p["lean"].update(replay, workload=digest(rows))
             pairs.append(p)
-        group = dict(pairs=pairs, count=42, roles=dict(joint=42), branches=42)
+        group = dict(pairs=pairs, count=42, roles=dict(joint=42), branches=42,
+                     summary=compare(pairs,self.policy))
 
         def check(data):
-            check_group("joint", data, rows, self.policy, random.Random(seed))
+            check_group("joint", data, rows, self.policy, random.Random(seed), replay)
 
         check(group)
+        for field, value in [("certificateBytes",1), ("proofDigest","forged")]:
+            forged = [dict(p,lean=dict(p["lean"],**{field:value})) for p in pairs]
+            with self.assertRaisesRegex(ValueError, field):
+                check(dict(group,pairs=forged))
+        with self.assertRaisesRegex(ValueError, "summary"):
+            check(dict(group,summary={}))
         for key, value in [("branches",43), ("roles",{}), ("pairs",pairs[:-1]),
                            ("pairs",pairs + [pairs[0]])]:
             with self.assertRaises(ValueError):
