@@ -234,7 +234,50 @@ def statements(before, after, regions):
                 and row["profitable"] is True and row["refinement"] is False and row["inputs"] == [],
                 "wrong fold context")
         check_original(nodes, row)
+        check_folds(nodes, row["rules"])
         yield obligation(nodes, constants(post, len(row["roots"])), row)
+
+
+def fold_name(op, arity):
+    if op == "G_MERGE_VALUES":
+        return f"fold-merge-{arity}"
+    if op == "G_UNMERGE_VALUES":
+        return "fold-unmerge"
+    if op.startswith("G_ICMP:"):
+        return "fold-icmp-" + op.split(":")[1]
+    return "fold-" + op.partition(":")[0][2:].lower().replace("_", "")
+
+
+def fold_signatures():
+    # The first instruction after the constants is the fold under test.
+    signatures = {}
+    for _, _, nodes in cases():
+        op, _, args = nodes[0]
+        name = fold_name(op, len(args))
+        if not op.startswith("G_ICMP:"):
+            op = op.partition(":")[0]
+        pattern = " ".join("#" + var for var in "abcd"[:len(args)])
+        suffix = " ; poison-exact" if op in ("G_FPTOSI","G_FPTOUI") else ""
+        line = f"{name}: ({op} {pattern}) => $0{suffix}"
+        require(signatures.setdefault(name,line) == line, "conflicting fold patterns")
+    return signatures
+
+
+def check_fold_dump(lines):
+    expected = fold_signatures()
+    actual = sorted(line for line in lines if line.startswith("fold-"))
+    require(len(expected) == 90 and actual == sorted(expected.values()), "changed fold patterns")
+
+
+def check_folds(nodes, rules):
+    op, widths, args = nodes[0]
+    # The pinned compiler swaps operands for these four comparisons.
+    swapped = {"G_ICMP:ult":"G_ICMP:ugt", "G_ICMP:ule":"G_ICMP:uge",
+               "G_ICMP:slt":"G_ICMP:sgt", "G_ICMP:sle":"G_ICMP:sge"}
+    op = swapped.get(op, op)
+    folds = {k:n for k,n in rules.items() if k.startswith("fold-")}
+    require(canonical(folds) == canonical({fold_name(op,len(args)):len(widths)}),
+            "wrong fold event or result count")
 
 
 def fold_coverage(rows, names):

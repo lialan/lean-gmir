@@ -19,6 +19,28 @@ class FoldRegions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fold_coverage([dict(rules=rules)],names)
 
+    def test_fold_binding(self):
+        from fold_regions import fold_signatures, check_folds, check_fold_dump
+        lines = fold_signatures()
+        self.assertEqual(len(lines), 90)
+        self.assertEqual(lines["fold-fptosi"], "fold-fptosi: (G_FPTOSI #a) => $0 ; poison-exact")
+        self.assertEqual(lines["fold-merge-3"], "fold-merge-3: (G_MERGE_VALUES #a #b #c) => $0")
+        check_fold_dump(lines.values())
+        for a, b in [(" ; poison-exact",""), ("#b","#a"), ("$0","$1"), ("G_ICMP:sle","G_ICMP:ule")]:
+            with self.assertRaisesRegex(ValueError,"changed fold patterns"):
+                check_fold_dump([line.replace(a,b) for line in lines.values()])
+        fixtures = {name:nodes for name,_,nodes in cases()}
+        for case, rule, count in [("compare_ult","fold-icmp-ugt",1), ("compare_sle","fold-icmp-sge",1),
+                                  ("uaddo_clear","fold-uaddo",2), ("split","fold-unmerge",2),
+                                  ("add","fold-add",1), ("merge3","fold-merge-3",1)]:
+            nodes = fixtures[case]
+            check_folds(nodes, {rule:count, "unrelated":1})
+            for bad in ({"fold-sub":count}, {rule:True}, {rule:3-count}, {rule:count,"fold-sub":1}):
+                with self.subTest(case=case, bad=bad), self.assertRaisesRegex(ValueError,"fold event"):
+                    check_folds(nodes, bad)
+        with self.assertRaisesRegex(ValueError,"fold event"):
+            check_folds(fixtures["compare_ult"], {"fold-icmp-uge":1})
+
     def test_changed_observer(self):
         body = """  bb.0:
     %4:_(s32) = G_CONSTANT i32 -3

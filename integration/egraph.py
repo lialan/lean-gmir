@@ -6,6 +6,7 @@ from functools import partial
 from candidates import check, checkpoint, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
+from fold_regions import check_fold_dump
 from replay import sample
 from worker import ROOT, call, canonical, digest, issue, replay, require
 
@@ -777,6 +778,7 @@ def inventory():
         "# Enforced by canonicalization, not applied as rules:\n")
     require(marker and len(rules.splitlines()) == 523 and
             len(canonicalizations.splitlines()) == 55, "unexpected rule inventory")
+    check_fold_dump(rules.splitlines())
     lines = rules.splitlines() + canonicalizations.splitlines()
     static = {line.partition(": ")[0] for line in canonicalizations.splitlines()}
     unsupported = match(lines)

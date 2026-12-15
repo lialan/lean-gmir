@@ -567,6 +567,10 @@ bit fields, and three- and four-way merges. The checker matches
 the exported operands to the input MIR and each extracted constant
 to the corresponding return register. Lean checks both directions
 for the entire tuple of intermediate and final results on these constants.
+The checker matches all 90 fold patterns in the compiler dump against
+the fixtures, including literal order and both poison annotations.
+For each region it checks the reported fold name and event count against
+the first operation on constants and its number of results.
 The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
