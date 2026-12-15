@@ -11,6 +11,123 @@ rejects instruction flags. Separate fixtures exercise choice, flag and lane
 behavior under additional assumptions. The production allowlist in
 [policy.json](integration/policy.json) is empty.
 
+## Verify a rewrite
+
+Build once from this checkout. The standalone commands require the pinned Lean
+toolchain (including Lake and leanchecker) and Python 3.13's standard library.
+They run offline without the consumer, LLVM, a solver or an AI service.
+Keep the executable in its Lake build tree. After changing source, rebuild it.
+
+```sh
+lake build
+export PATH="$PWD/.lake/build/bin:$PATH"
+gmir check examples/xor.mir
+gmir eval examples/xor.mir --inputs examples/inputs.json
+gmir prove examples/carry.mir
+work=$(mktemp -d)
+gmir prove examples/xor.mir --certificate "$work/proof.gmir"
+gmir replay "$work/proof.gmir"
+gmir prove examples/weak.mir --certificate "$work/counterexample.gmir"
+gmir replay "$work/counterexample.gmir"
+gmir export-lean examples/xor.mir > "$work/Export.lean"
+lake env lean "$work/Export.lean"
+gmir prove examples/unknown.mir
+```
+
+The first evaluation reports a true guard and the pair `["11","11"]`.
+For the weaker guard, setting both inputs to one with all bits known gives
+`["00","01"]`. A single admissible counterexample refutes validity.
+The last example is commutative addition at width 13. Its samples pass and
+search returns `UNKNOWN`.
+
+### Standalone MIR syntax
+
+Use UTF-8 JSON with exactly the five fields shown below. This is a pure
+scalar SSA subset of GMIR. LLVM MIR YAML, implicit operands, instruction
+flags, undef, vectors, memory and control flow are outside this interface.
+
+```json
+{
+  "inputs": [["%x", 8], ["%y", 8]],
+  "guard": ["zero", "%y"],
+  "source": [["%r", "G_XOR", [8], ["%x", "%y"]]],
+  "target": [],
+  "outputs": [["%r", "%x"]]
+}
+```
+
+- Inputs bind shared, stable values in declaration order. Names match
+  `%[A-Za-z_][A-Za-z_0-9]*`. Each side defines its own local instructions
+  in topological order. Use each definition on a path to a live-out.
+- Each instruction is `[name, opcode, resultWidths, operands]`. Widths are
+  integers from 1 to 256. Refer to a local result by `%name.slot`, starting
+  at zero. A bare name selects slot zero. Inputs have no suffix.
+  A literal like `["lit",13,"0001"]` uses exactly ceil(width/4) lowercase
+  hexadecimal digits with zero padding and no overflow.
+- Each output is a same-width pair in source, target order. The whole list
+  is checked under one environment. See [carry.mir](examples/carry.mir)
+  for both results of a single instruction.
+- The limits are 64 KiB, 16 inputs, 1–8 live-outs, 8 operands and results
+  per instruction, 64 instructions per side, 64 distinct nodes after
+  sharing, and 256 occurrences per expanded expression.
+- The opcode list in [mir.py](integration/mir.py) covers Boolean and
+  integer arithmetic, min/max, absolute value, shifts and rotates, byte and
+  bit reversal, integer casts, select, merge/unmerge, overflow and carry,
+  bit counts and `G_ICMP:predicate`. Predicates are `eq ne slt sgt ult ugt
+  sle sge ule uge`. Comparisons, select conditions and carry bits use i1.
+  [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
+
+The input file for `eval` maps every shared name to a hexadecimal string,
+`"poison"`, or `[value,knownZero,knownOne]`. Omitted masks are zero.
+Masks must be disjoint and agree with each defined value. Poison may carry
+consistent masks. A numeric zero alone gives no known-zero facts.
+
+| Guard | Requirement |
+| --- | --- |
+| `["true"]` | Unconditional |
+| `["defined","%x"]` | x is defined |
+| `["zero","%x"]`, `["ones","%x"]` | Known-zero or known-one mask covers every bit |
+| `["required","%x","fe"]` | Known-zero mask contains the requested bits |
+| `["masks","%x","%y",true]` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
+| `["ult","%x","%y"]` | Unsigned maximum of x is below the minimum of y according to their masks |
+| `["and",a,b]` | Both atomic guards hold |
+
+### Results and replay
+
+`check` returns `CHECKED` with the canonical DAG. `eval` returns `EVALUATED`
+with the guard, ordered pairs and pointwise refinement even if the guard is
+false. Neither outcome establishes validity.
+
+`prove` tries an exact registry match, identity and neutral-element proofs,
+then searches a finite set of assignments for a violation. It returns
+`PROVED`, `REFUTED` or `UNKNOWN` on stdout with exit code 0. Inspect the
+status before consuming any result. Only decisive answers include evidence.
+Without a filename, save the canonical JSON encoding of the `certificate`
+field (sorted keys, compact separators, ASCII escapes, one trailing newline).
+With `--certificate` the CLI writes those bytes directly to a new file and
+refuses to overwrite it. `export-lean` prints the typed proposition and,
+when decisive, a checked proof of validity or its negation. For `UNKNOWN`
+it prints just the definitions.
+
+Replay needs only the certificate and a freshly built matching checkout.
+It reconstructs the DAG from the bundled rewrite, checks names, mappings,
+versions and source hashes, then reconstructs a proof from data. It never
+runs certificate-supplied code or repeats search. A fresh Lean process
+checks the specified theorem or assignment, guard and failing output.
+The CLI also runs leanchecker on GMIR and audits transitive axioms. Hashes
+detect changes but do not authenticate the producer. Match the bundled
+rewrite against your intended input before relying on a certificate.
+
+Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
+profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1
+with a diagnostic on stderr. Neither authorizes pruning or deployment.
+
+Run `python3 -S -m unittest discover -s tests -p test_cli.py` after building.
+On Linux, `bash integration/cli-audit.sh` tests committed HEAD with Git and
+strace. It disables connections, checks process and file access, deletes
+the producer checkout and home, and replays both outcomes in a second
+clean build without the examples.
+
 ## Run the library
 
 Use Linux, Git, Bash, Python 3.13 and elan with the toolchain in
