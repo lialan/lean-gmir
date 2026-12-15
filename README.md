@@ -287,9 +287,12 @@ Run `bash integration/reflection.sh` to compare search, LRAT replay
 and a direct kernel proof of the same one-bit identity. Both
 `bv_decide?` and `bv_check` introduce an extra native axiom on
 the pinned toolchain. Kernel reduction of the reflected check stops at
-the LRAT parser. The test rejects both native proofs, corrupts one byte
-of the certificate and requires a parse failure. Only the direct proof
-passes the axiom policy. These controls run separately from CLI replay.
+the LRAT parser. Bypassing the parser with the seven clause additions
+still stops at `LRAT.Internal.check.go`. The runtime checker accepts the
+complete sequence and rejects it without the final empty clause. The
+test also corrupts one byte and requires a parse failure. Only the direct
+proof passes the axiom policy. These controls run separately from CLI
+replay.
 
 [TrustProbe.lean](tests/TrustProbe.lean) also tests an eight-round CEGAR
 limit. Uninterpreted function support proves congruence for an abstract

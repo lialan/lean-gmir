@@ -21,6 +21,16 @@ set_option maxHeartbeats 1500000 in
 example : Std.Tactic.BVDecide.Reflect.verifyBVExpr
     reflected._expr_def_1_1 reflected._cert_def_1_1 = true := by
   decide +kernel
+
+-- Bypass the parser with the seven additions checked against the saved proof.
+open Std.Tactic.BVDecide Std.Sat in
+set_option maxRecDepth 8192 in
+set_option maxHeartbeats 1500000 in
+example : reflected._expr_def_1_1.Unsat := by
+  apply BVLogicalExpr.unsat_of_bitblast
+  rw [← AIG.Entrypoint.relabelNat_unsat_iff, ← AIG.toCNF_equisat]
+  apply LRAT.check_sound steps
+  decide +kernel
 LEAN
 if timeout 30 lean "$tmp/Kernel.lean" > "$tmp/kernel.log" 2>&1; then
   echo 'Kernel reduction succeeded. Reassess the pinned trust boundary.' >&2
@@ -28,6 +38,7 @@ if timeout 30 lean "$tmp/Kernel.lean" > "$tmp/kernel.log" 2>&1; then
 fi
 grep -F 'Reduction got stuck at' "$tmp/kernel.log"
 grep -F 'LRAT.parseLRATProof' "$tmp/kernel.log"
+grep -F 'LRAT.Internal.check.go' "$tmp/kernel.log"
 
 printf '\377' | dd of="$tmp/proof.lrat" conv=notrunc status=none
 if timeout 30 lean "$tmp/Replay.lean" > "$tmp/damaged.log" 2>&1; then
