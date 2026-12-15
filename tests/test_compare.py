@@ -30,6 +30,21 @@ class Comparison(unittest.TestCase):
             with self.assertRaises(ValueError):
                 assess(pairs, self.policy)
 
+    def test_timing_identity(self):
+        from unittest.mock import patch
+        from compare import run
+
+        report = load(ROOT/"integration/policy.json")
+        timing = dict(scope="cold processes, pinned scalar catalog only", checker="c", prover="p",
+                      leanThreads=2, policy=report["comparison"], results={})
+        with patch.dict("os.environ", LEAN_NUM_THREADS="2"), \
+             patch("compare.proof_identity", return_value=dict(checker="c", prover="p")):
+            for change in [dict(leanThreads=1), dict(leanThreads=2.0), dict(scope="warm"),
+                           dict(checker="other"), dict(prover="other"), dict(policy={})]:
+                with patch("compare.load", side_effect=[dict(timing, **change), report]):
+                    with self.assertRaisesRegex(ValueError, "stale timing"):
+                        run()
+
     def test_catalog_schedule(self):
         rows = [(dict(role="joint"), [{}])] * 42
         seed = self.policy["seeds"][0]
@@ -39,8 +54,9 @@ class Comparison(unittest.TestCase):
         for _ in range(5):
             p = pair(1)
             p["order"] = rng.sample(["oracle","lean"],2)
-            p["oracle"].update(calls=42, workload=digest(rows), version="5.3.3")
-            p["lean"].update(replay, workload=digest(rows))
+            p["oracle"].update(calls=42, seconds=0.5, workload=digest(rows), version="5.3.3")
+            p["lean"].update(replay, workload=digest(rows), seconds=0.1, replaySeconds=0.1,
+                             initSeconds=0.5, kernelSeconds=0.01)
             pairs.append(p)
         group = dict(pairs=pairs, count=42, roles=dict(joint=42), branches=42,
                      summary=compare(pairs,self.policy))
@@ -49,6 +65,18 @@ class Comparison(unittest.TestCase):
             check_group("joint", data, rows, self.policy, random.Random(seed), replay)
 
         check(group)
+        for arm, fields in [("oracle", ["seconds"]),
+                            ("lean", ["seconds","initSeconds","replaySeconds","kernelSeconds"])]:
+            for field in fields:
+                for bad in [None, True, 0, -1, float("nan"), 1.1] + ([0.99] if arm == "lean" else []):
+                    invalid = dict(pairs[0][arm], **{field:bad})
+                    if bad is None:
+                        invalid.pop(field)
+                    with self.assertRaisesRegex(ValueError, "phase"):
+                        check(dict(group, pairs=[dict(pairs[0], **{arm:invalid}),*pairs[1:]]))
+        for key, value in [("count",42.0), ("branches",42.0), ("roles",dict(joint=42.0))]:
+            with self.assertRaisesRegex(ValueError, "domain"):
+                check(dict(group, **{key:value}))
         for field, value in [("certificateBytes",1), ("proofDigest","forged")]:
             forged = [dict(p,lean=dict(p["lean"],**{field:value})) for p in pairs]
             with self.assertRaisesRegex(ValueError, field):

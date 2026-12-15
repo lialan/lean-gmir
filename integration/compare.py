@@ -1,6 +1,7 @@
 """Assess cold catalog measurements against the frozen provisional margins."""
 from collections import Counter
 from math import ceil, isfinite
+import os
 import random
 import statistics
 
@@ -48,8 +49,9 @@ def check_group(name, group, rows, policy, rng, replay):
     expected = digest(rows)
     branches = sum(len(ds) for _,ds in rows)
     roles = Counter(r["role"] for r,_ in rows)
-    require(group["count"] == len(rows) == COUNTS[name] and
-            group["branches"] == branches and group["roles"] == roles, "catalog domain")
+    require(len(rows) == COUNTS[name] and
+            canonical([group["count"],group["branches"],group["roles"]]) ==
+            canonical([len(rows),branches,roles]), "catalog domain")
     pairs = group["pairs"]
     require(len(pairs) == policy["minimumPairs"], "wrong number of pairs")
     requirements = (ROOT/"integration/requirements.txt").read_text().splitlines()
@@ -59,9 +61,14 @@ def check_group(name, group, rows, policy, rng, replay):
     for p in pairs:
         require(p["order"] == rng.sample(["oracle","lean"],2), "changed pair order")
         oracle, lean = p["oracle"], p["lean"]
+        for arm, fields in [(oracle, ["seconds"]),
+                            (lean, ["seconds","initSeconds","replaySeconds","kernelSeconds"])]:
+            phases = [arm.get(k) for k in fields]
+            require(all(type(t) in (int,float) and isfinite(t) and t > 0 for t in phases)
+                    and sum(phases) <= arm["wallSeconds"], "invalid phase time")
         require("z3-solver==" + oracle["version"] in requirements, "oracle version")
         require(oracle["workload"] == lean["workload"] == expected and
-                oracle["calls"] == len(rows), "work mismatch")
+                type(oracle["calls"]) is int and oracle["calls"] == len(rows), "work mismatch")
         for key in ("kernelProofs", "registryQueries", "proofDigest", "certificateBytes"):
             require(canonical(lean[key]) == canonical(replay[key]), "changed " + key)
     require(canonical(group["summary"]) == canonical(compare(pairs, policy)), "changed timing summary")
@@ -71,8 +78,10 @@ def run():
     report = load(OUT/"catalog-timing.json")
     policy = load(ROOT/"integration/policy.json")["comparison"]
     initial = proof_identity()
-    require(all(report[k] == v for k,v in initial.items()) and
-            report["policy"] == policy, "stale timing")
+    threads = int(os.environ.setdefault("LEAN_NUM_THREADS", "2"))
+    expected = dict(scope="cold processes, pinned scalar catalog only", **initial,
+                    leanThreads=threads, policy=policy, results=report["results"])
+    require(threads > 0 and canonical(report) == canonical(expected), "stale timing")
     require(report["results"].keys() == COUNTS.keys(), "missing catalog")
     output = {}
     rng = random.Random(policy["seeds"][0])
@@ -83,6 +92,9 @@ def run():
         # Agreement across repetitions would also accept the same forged digest in every pair.
         check_group(name, group, rows, policy, rng, kernel(rows))
         output[name] = assess(group["pairs"],policy)
+        for arm in ("oracle","lean"):
+            mean = group["summary"][arm]["mean"]
+            output[name][arm] = dict(**group["summary"][arm], obligationsPerSecond=len(rows)/mean)
     require(initial == proof_identity(), "checker changed during timing replay")
     print(canonical(dict(scope="diagnostic cold processes only", results=output)).decode())
 
