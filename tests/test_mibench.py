@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from mibench import SHIFT_FILE, SHIFT_RULE, check_trace, compare, inputs, summarize, schedule
+from mibench import SHIFT_FILE, SHIFT_RULE, check_trace, compare, inputs, summarize, schedule, timing
 from worker import ROOT, load
 
 
@@ -47,6 +47,20 @@ class MiBench(unittest.TestCase):
         for change in [dict(insns=8),dict(code_bytes=29),dict(matched={SHIFT_RULE:1,"r":1})]:
             with self.assertRaises(ValueError):
                 summarize([sample(i,dict(on, **change)) for i in range(2)], *args)
+
+    def test_family_timing(self):
+        def sample(name, off, historical):
+            return dict(file=name, runs=dict(off=dict(seconds=off), pilot=dict(seconds=off-1),
+                                             historical=dict(seconds=historical)))
+
+        rows = [sample("validation/a/x",2,4), sample("validation/a/y",7,11),
+                sample("validation/b/x",5,4), sample("heldout/c/x",3,3)]
+        report = timing(rows, 0.95, 17)
+        self.assertEqual(report["validation"]["historical"],
+                         dict(families={"a":3,"b":-1}, mean=1, interval=[-1,3]))
+        self.assertEqual(report["validation"]["pilot"]["interval"], [-1,-1])
+        self.assertEqual(report["heldout"]["historical"]["mean"], 0)
+        self.assertEqual(timing(rows[::-1], 0.95, 17), report)
 
     def test_pass_trace(self):
         tag = " GISynthAArch64Combiner (gisynth-aarch64-combiner) ***:\n"

@@ -1,18 +1,20 @@
 """Paired AArch64 regression measurements on the historical corpus."""
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 from hashlib import sha256
 import subprocess
 from math import isfinite
 from pathlib import Path
 import random
 import re
+from statistics import mean
 import time
 
 from applications import BASELINE, digest
 from catalog import PIN, TOOL, pinned
 from coverage_report import OUT
 from ordinary_check import check
+from paired import interval
 from worker import ROOT, canonical, load, require
 from girs import emit, measure, targets
 
@@ -149,6 +151,26 @@ def summarize(samples, files, repetitions, allowed, seed):
     return deltas
 
 
+def timing(samples, confidence, seed):
+    # Each family gets one vote, regardless of the number of translation units.
+    groups = {}
+    for row in samples:
+        role, project, _ = Path(row["file"]).parts
+        group = groups.setdefault(role, {arm:defaultdict(list) for arm in ARMS[1:]})
+        runs = row["runs"]
+        for arm, families in group.items():
+            families[project].append(runs[arm]["seconds"] - runs["off"]["seconds"])
+    result = {}
+    for role, arms in groups.items():
+        result[role] = {}
+        for arm, families in arms.items():
+            deltas = {k:mean(families[k]) for k in sorted(families)}
+            values = list(deltas.values())
+            result[role][arm] = dict(families=deltas, mean=mean(values),
+                                     interval=interval(values, confidence, seed))
+    return result
+
+
 def run(root, recheck=False):
     path = OUT/"mibench-results.json"
     if not recheck:
@@ -193,7 +215,8 @@ def run(root, recheck=False):
                   flags=target.ll_flags + ["-verify-machineinstrs"],
                   enabled={a:measure.synth_flags(target, disabled[a]) for a in ARMS[1:]},
                   selection=profile["baseline"],
-                  samples=samples, deltas=deltas, shift=shift)
+                  samples=samples, deltas=deltas, shift=shift, confidence=policy["confidence"],
+                  pairedSeconds=timing(samples, policy["confidence"], seed))
     if recheck:
         require(path.read_bytes() == canonical(report), "changed MiBench report")
     else:
@@ -203,8 +226,9 @@ def run(root, recheck=False):
     for role in ("discovery","validation","heldout"):
         for arm in ARMS[1:]:
             rows = [v[arm] for k,v in deltas.items() if k.startswith(role+"/")]
+            stats = report["pairedSeconds"][role][arm]
             print(role, arm, len(rows), "files,", sum(r["insns"] for r in rows), "instructions,",
-                  sum(r["code_bytes"] for r in rows), "bytes delta")
+                  sum(r["code_bytes"] for r in rows), "bytes delta,", stats["mean"], "seconds delta,", stats["interval"])
 
 
 if __name__ == "__main__":
