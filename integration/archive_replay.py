@@ -1,4 +1,5 @@
 """Probe historical tuples, then strictly reconstruct every successful proof."""
+import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
@@ -23,10 +24,11 @@ def reconstruct(batch):
     return proofs
 
 
-def run():
+def run(recheck=False):
     OUT.mkdir(exist_ok=True)
     path = OUT/"archive-proofs.json"
-    path.unlink(missing_ok=True)
+    if not recheck:
+        path.unlink(missing_ok=True)
     initial = proof_identity()
     registry = checked_registry()
     rules, paths = snapshot()
@@ -52,9 +54,14 @@ def run():
     require(initial == proof_identity(), "checker changed during archive replay")
     report = dict(scope="historical scalar statements only", **initial,
                   counts=counts, proofs=proofs, obligations=rows)
-    path.write_bytes(canonical(report))
+    if recheck:
+        require(path.read_bytes() == canonical(report), "changed historical evidence")
+    else:
+        path.write_bytes(canonical(report))
     print(len(proofs), "unique reconstructed proofs,", dict(counts))
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    run(parser.parse_args().check)
