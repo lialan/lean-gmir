@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from clients import dependencies, paths
+from clients import dependencies, paths, references
 
 
 class Clients(unittest.TestCase):
@@ -22,6 +22,19 @@ class Clients(unittest.TestCase):
         self.assertEqual(routes["other"], ["other", "girs.known", "girs.check", "z3"])
         self.assertNotIn("cycle", routes)
         self.assertNotIn("unrelated", routes)
+
+    def test_lazy_uses(self):
+        source = """from . import oracle as z3
+x = z3.BoolVal(False)
+class Encoder:
+    def run(self):
+        # z3 is loaded twice on the next line.
+        return z3.And(x, z3.Not(x))
+message = 'z3.Not'
+"""
+        self.assertEqual(references(source), [[2,"<module>"], [6,"Encoder.run"], [6,"Encoder.run"]])
+        graph = {"girs.fp": dependencies(source), "girs.oracle": dependencies("import z3")}
+        self.assertEqual(paths(graph)["girs.fp"], ["girs.fp","girs.oracle","z3"])
 
     def test_solver_submodules(self):
         for stmt in ("from z3 import Solver", "import sys, z3", "from z3.z3 import X"):

@@ -25,6 +25,27 @@ def dependencies(source):
     return {"z3" if n.startswith("z3.") else n for n in names}
 
 
+def references(source):
+    """Locate z3 loads in the pinned code, including the lazy girs.oracle alias."""
+    scopes = []
+    sites = []
+
+    class Visitor(ast.NodeVisitor):
+        def visit_FunctionDef(self, node):
+            scopes.append(node.name)
+            self.generic_visit(node)
+            scopes.pop()
+
+        visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
+
+        def visit_Name(self, node):
+            if node.id == "z3" and isinstance(node.ctx, ast.Load):
+                sites.append([node.lineno, ".".join(scopes) or "<module>"])
+
+    Visitor().visit(ast.parse(source))
+    return sorted(sites)
+
+
 def paths(graph):
     routes = {}
     for root in graph:
@@ -56,6 +77,7 @@ def scan():
     result = {}
     for version, files in [("original", original), ("patched", working)]:
         graph, names, hashes = {}, {}, {}
+        uses = {}
         for path in sorted(files):
             if "/tests/" in path:
                 continue
@@ -65,14 +87,20 @@ def scan():
             p = Path(path)
             name = "girs." + p.stem if p.parent.name == "girs" else path
             names[name] = path
+            if sites := references(source):
+                uses[path] = sites
             graph[name] = dependencies(source)
         chains = paths(graph)
         direct = sorted(names[k] for k,v in chains.items() if len(v) == 2)
         require(direct == [p for p in inventory["z3Imports"][version] if "/tests/" not in p],
                 "solver import mismatch")
         indirect = {names[k]:[names[n] for n in v[:-1]] for k,v in chains.items() if len(v) > 2}
-        result[version] = dict(direct=direct, indirect=indirect, sources=hashes)
-        print(version, len(direct), "direct and", len(indirect), "indirect importers")
+        lazy = sorted(names[k] for k,v in graph.items() if "girs.oracle" in v)
+        require(uses.keys() <= set(direct + lazy), "unaccounted solver reference")
+        result[version] = dict(direct=direct, indirect=indirect, sources=hashes,
+                               lazy=lazy, references=uses)
+        print(version, len(direct), "direct and", len(indirect), "indirect importers,",
+              len(lazy), "via girs.oracle,", sum(map(len,uses.values())), "z3 loads")
     return dict(pin=PIN, scope="static girs imports outside tests", clients=result)
 
 
