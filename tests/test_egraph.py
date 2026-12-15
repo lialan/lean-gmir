@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
@@ -74,7 +74,7 @@ class EGraph(unittest.TestCase):
 
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *divrem_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -288,6 +288,44 @@ class EGraph(unittest.TestCase):
                 self.assertEqual(cert["status"], "refuted")
         self.assertFalse(expected)
         self.assertEqual(len(prove_chunk(proofs)),20)
+
+    def test_divrem_projections(self):
+        from copy import deepcopy
+        from candidates import prove
+        from egraph import WIDTHS, divrem_instances
+        proofs, bad = [], []
+        for name, lhs, rhs, _ in divrem_patterns():
+            signed = name.startswith("s")
+            slot = int(name.split("-")[1])
+            cases = set()
+            for w, divisor, reverse, dag in divrem_instances(lhs,rhs):
+                cases.add((w,divisor,reverse))
+                proofs.append(dag)
+                if (w,divisor) != (8,3):
+                    continue
+                pair = dag["outputs"][0][int(reverse)]
+                self.assertEqual(pair[2],slot)
+                self.assertEqual(dag["outputs"][1], [["n",pair[1],1-slot]]*2)
+                # 0xf6 is -10 signed and 246 unsigned.
+                samples = [[[x,"00","00"]] for x in ("f6","poison")]
+                row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                expected = ["fd","ff"] if signed else ["52","00"]
+                self.assertEqual(row["outputs"], [[v,v] for v in expected[::1-2*slot]])
+                self.assertEqual(poison["outputs"], [["poison","poison"]]*2)
+                for i in (0,1):
+                    swapped = deepcopy(dag)
+                    swapped["outputs"][i][int(reverse)] = ["n",pair[1],(slot+i+1)%2]
+                    bad.append(dict(dag=swapped,samples=samples[:1]))
+            for w in WIDTHS:
+                ds = set(range(1,2**w)) if w <= 3 else {1,2,3,2**(w-1),2**w-2,2**w-1}
+                if signed:
+                    ds.remove(2**w-1)
+                self.assertEqual({(d,r) for v,d,r in cases if v == w},
+                                 {(d,r) for d in ds for r in (False,True)})
+        self.assertEqual(len(prove(proofs)),252)
+        self.assertEqual(len(bad),16)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"],"refuted")
 
     def test_division_by_one(self):
         from candidates import prove_chunk

@@ -386,6 +386,13 @@ operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
 separate observations only. Its sampler has no direct `DIVREM` results.
 
+The offline e-graph check covers 403 of 578 entries with 9,932 directional
+proofs. The four `DIVREM` projections account for 252 of these. Each
+projection preserves the other slot as a live-out. The proofs quantify
+over the dividend and use every admitted divisor at widths one through
+three, then selected safe constants at larger widths. They do not cover
+variable divisors. The report lists the 175 remaining entries separately.
+
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 36 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
