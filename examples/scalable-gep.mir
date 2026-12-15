@@ -1,0 +1,10 @@
+inputs %0:_(<vscale x 2 x p0>)
+%o:_(i64) = G_MUL i64 3, i64 4
+%d:_(<vscale x 2 x i64>) = G_SPLAT_VECTOR %o
+%r:_(<vscale x 2 x p0>) = G_PTR_ADD %0, %d
+ret %r
+=>
+%1:_(i64) = G_CONSTANT i64 12
+%2:_(<vscale x 2 x i64>) = G_SPLAT_VECTOR %1(i64)
+%3:_(<vscale x 2 x p0>) = G_PTR_ADD %0, %2(<vscale x 2 x i64>)
+ret %3

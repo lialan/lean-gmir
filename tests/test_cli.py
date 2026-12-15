@@ -375,9 +375,19 @@ ret %a, %r
         self.path.write_text(text)
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "PROVED")
-        self.assertEqual(result["proof"]["steps"], ["dropChecks"])
+        self.assertEqual(result["proof"]["steps"], ["refineExpr"])
         self.path.write_text(text.replace("nuw nsw", "nuw"))
         self.assertEqual(self.cli("prove", self.path)["status"], "REFUTED")
+
+    def test_scalable_gep(self):
+        text = (EX/"scalable-gep.mir").read_text()
+        inputs, sides = text.split("\n", 1)
+        reference, actual = sides.split("=>\n")
+        for rewrite, status in [(text, "PROVED"), (inputs + "\n" + actual + "=>\n" + reference, "PROVED"),
+                                (text.replace("i64 12", "i64 13"), "REFUTED")]:
+            with self.subTest(rewrite=rewrite):
+                self.path.write_text(rewrite)
+                self.assertEqual(self.cli("prove", self.path)["status"], status)
 
     def test_scalable_guard(self):
         self.path.write_text("""%r:_(<vscale x 1 x s8>) = G_XOR %x(<vscale x 1 x s8>), %y(<vscale x 1 x s8>) KnownBits:00000000

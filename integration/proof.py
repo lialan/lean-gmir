@@ -85,10 +85,19 @@ def local_step(nodes, src, dst):
 AC_OPS = {"G_ADD": "add", "G_MUL": "mul", "G_AND": "and", "G_OR": "or", "G_XOR": "xor"}
 
 
-def drop_checks(nodes, src, dst):
-    """Build a kernel proof through strict binary operations only."""
+def refine_expr(nodes, src, dst):
+    """Prove refinement through strict binary operations and poison checks."""
     if src == dst:
         return "sameValue _"
+    # A constant stride can fold inside a larger address expression.
+    # Lean checks the product by definitional equality in either direction.
+    for expr, lit in ((src, dst), (dst, src)):
+        if expr[0] == "n" and lit[0] == "lit":
+            op, widths, args = nodes[expr[1]]
+            if op == "G_MUL" and all(a[0] == "lit" for a in args):
+                product = int(args[0][2], 16) * int(args[1][2], 16)
+                if product % (1 << widths[0]) == int(lit[2], 16):
+                    return "sameValue _"
     if src[0] != "n":
         return None
     op, _, args = nodes[src[1]]
@@ -96,14 +105,14 @@ def drop_checks(nodes, src, dst):
         if dst[0] == "n":
             target, _, other = nodes[dst[1]]
             if target == "require" and args[0] == other[0]:
-                if inner := drop_checks(nodes, args[1], other[1]):
+                if inner := refine_expr(nodes, args[1], other[1]):
                     return f"refineCheck _ ({inner})"
-        if inner := drop_checks(nodes, args[1], dst):
+        if inner := refine_expr(nodes, args[1], dst):
             return f"dropCheck _ ({inner})"
     if op in (*AC_OPS, "G_SUB") and dst[0] == "n" and nodes[dst[1]][0] == op:
         left, right = nodes[dst[1]][2]
-        a = drop_checks(nodes, args[0], left)
-        b = drop_checks(nodes, args[1], right)
+        a = refine_expr(nodes, args[0], left)
+        b = refine_expr(nodes, args[1], right)
         if a and b:
             return f"refineBin .{op[2:].lower()} ({a}) ({b})"
     return None
@@ -132,7 +141,7 @@ def congruence_steps(dag):
         factors.append(operands)
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
     return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
-            or ("dropChecks" if drop_checks(dag["nodes"], s, t) else None)
+            or ("refineExpr" if refine_expr(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
 
 
@@ -463,8 +472,8 @@ theorem verified : rewrite.Valid := by
                     hz = f"eq_of_beq {h}" if atom[0] == "zero" else f"knownZero e {w} {j} {h}"
                     source += f"  · exact (xorZero (e.read {w} {dst[1]}) _ _ (he {w} {j}) ({hz})).{side}\n"
                 continue
-            if step == "dropChecks":
-                term = drop_checks(dag["nodes"], src, dst)
+            if step == "refineExpr":
+                term = refine_expr(dag["nodes"], src, dst)
                 demand(term)
                 source += f"  · exact {term}\n"
                 continue

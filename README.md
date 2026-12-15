@@ -346,6 +346,34 @@ lake env lean "$work/Scalable.lean"
   `UNSUPPORTED`. The trusted frontend is responsible for checking that
   each lane depends only on that lane and shared scalars.
 
+### Extract a scalable GEP from GlobalISel
+
+Use an AArch64-enabled `llc` built with
+[LLVM PR 249683](https://github.com/llvm/llvm-project/pull/249683).
+Set `LLVM_SRC` to its llvm-project checkout and use the PR's
+[IR test](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/test/CodeGen/AArch64/GlobalISel/irtranslator-scalable-vector-gep.ll).
+Capture the generic instructions immediately after IR translation.
+Legalization can fall back to SelectionDAG for scalable `G_PTR_ADD`.
+
+```sh
+testdir="$LLVM_SRC/llvm/test/CodeGen/AArch64/GlobalISel"
+llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
+  -aarch64-enable-gisel-sve -stop-after=ir-translator \
+  "$testdir/irtranslator-scalable-vector-gep.ll" -o "$work/gep.mir"
+sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
+gmir prove examples/scalable-gep.mir
+```
+
+In [scalable-gep.mir](examples/scalable-gep.mir), the source models
+index 3 with a four-byte stride. The target comes from the function's
+`body`. Turn the incoming `%0:_(<vscale x 2 x p0>) = COPY $z0` into
+a typed input, keep the generic assignments, and replace the outgoing
+`$z0 = COPY %3(...)` and return instruction with `ret %3`.
+To check equivalence, swap the two fragments around `=>`, keep the
+input declaration first and prove the reverse direction too.
+This checks the extracted address computations against a hand-written
+GMIR reference. The translation from LLVM IR remains outside the proof.
+
 ### Target-specific scalar intrinsics
 
 Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
