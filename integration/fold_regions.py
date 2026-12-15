@@ -1,4 +1,5 @@
-"""Offline constant results from whole AMDGPU regions absent from the op dump."""
+"""Offline constant results from whole AMDGPU regions."""
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -66,9 +67,58 @@ def cases():
                 ["G_"+op,[32,1],[literal(32,x),literal(32,5),literal(1,bit)]],
                 ["G_ZEXT",[32],[["n",0,1]]]]
 
+    yield from scalar_cases()
+    body = """    %a:_(s8) = G_CONSTANT i8 11
+    %b:_(s8) = G_CONSTANT i8 22
+    %e:_(s8) = G_CONSTANT i8 33
+    %c:_(s24) = G_MERGE_VALUES %a(s8), %b(s8), %e(s8)
+    %d:_(s32) = G_ZEXT %c(s24)
+"""
+    yield "merge3", body, [["G_MERGE_VALUES",[24],[literal(8,x) for x in (11,22,33)]],
+                           ["G_ZEXT",[32],[c]]]
+
+
+def scalar_cases():
+    # Spell out the expected operand types as printed by the MIR round trip.
+    def single(op, args, uses, imm=None):
+        source = "".join(f"    %{k}:_(s{w}) = G_CONSTANT i{w} {x}\n"
+                         for k,(w,x) in zip("abce",args))
+        name = "G_" + op
+        source += f"    %d:_(s32) = {name} {uses}"
+        if imm is not None:
+            source += f", {imm}"
+            name += f":{imm}"
+        return op.lower(), source+"\n", [[name,[32],[literal(w,x) for w,x in args]]]
+
+    a, b, c = (32,-19088744), (32,5), (32,9)
+    for names, uses, args in [
+        ("ABS BSWAP BITREVERSE", "%a", [a]),
+        ("CTPOP CTLZ CTTZ CTLS", "%a(s32)", [a]),
+        ("""ADD SUB MUL AND OR XOR UDIV SDIV UREM SREM SMIN SMAX UMIN UMAX ABDS ABDU
+            UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL UMULH SMULH UADDSAT SADDSAT USUBSAT
+            SSUBSAT CLMUL CLMULR CLMULH""", "%a, %b", [a,b]),
+        ("SHL LSHR ASHR USHLSAT SSHLSAT ROTL ROTR", "%a, %b(s32)", [a,b]),
+        ("SCMP UCMP", "%a(s32), %b", [a,b]),
+        ("FSHL FSHR", "%a, %b, %c(s32)", [a,b,c]),
+        ("SBFX UBFX", "%a, %b(s32), %c", [a,b,c]),
+        ("TRUNC", "%a(s48)", [(48,1234567891234)]),
+        ("TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U", "%a(s64)", [(64,-12345678912)]),
+        ("ZEXT SEXT", "%a(s16)", [(16,-2345)]),
+        ("SITOFP UITOFP", "%a(s32)", [a]),
+        ("FPTOSI FPTOUI", "%a(s32)", [(32,0x41440000)]),
+        ("FPTOSI_SAT FPTOUI_SAT", "%a(s32)", [(32,0x7f800000)]),
+        ("FPEXT", "%a(s16)", [(16,12445)]),
+        ("FPTRUNC", "%a(s64)", [(64,4607458893166739456)]),
+        ("MERGE_VALUES", "%a(s8), %b(s8), %c(s8), %e(s8)", [(8,x) for x in (21,43,65,87)])]:
+        for op in names.split():
+            yield single(op, args, uses)
+    yield single("SEXT_INREG", [a], "%a", 12)
+    yield single("INSERT", [a,(8,-78)], "%a, %b(s8)", 11)
+    yield single("EXTRACT", [(64,-12345678912)], "%a(s64)", 11)
+
 
 def observers(nodes):
-    if nodes[-1][0] == "G_ZEXT":
+    if nodes[0][1] == [32,1]:
         return """    $vgpr0 = COPY %c(s32)
     $vgpr1 = COPY %e(s32)
     SI_RETURN implicit $vgpr0, implicit $vgpr1
@@ -120,7 +170,7 @@ def check_original(nodes, row):
                         op=op, type=f"s{w}", args=args)
             if op == "G_ICMP":
                 node["pred"] = suffix
-            if op == "G_EXTRACT":
+            if op in ("G_EXTRACT","G_INSERT","G_SEXT_INREG"):
                 node["imm"] = int(suffix)
             if len(widths) > 1:
                 node["res"] = j
@@ -133,7 +183,7 @@ def check_original(nodes, row):
 def obligation(nodes, values, row):
     literals = nodes[0][2]
     first = len(set(map(tuple,literals)))
-    offsets = [0,2] if nodes[-1][0] == "G_ZEXT" else [len(row["original"])-1]
+    offsets = [0,2] if nodes[0][1] == [32,1] else [len(row["original"])-1]
     roots = [(first+i, len(literals)+i) for i in offsets]
     require(len(row["roots"]) == len(values) == len(roots), "missing fold root")
     observed = {}
@@ -187,6 +237,19 @@ def statements(before, after, regions):
         yield obligation(nodes, constants(post, len(row["roots"])), row)
 
 
+def fold_coverage(rows, names):
+    # A swapped comparison can fire the opposite predicate's rule. Count
+    # the compiler's events separately from source names and tuple proofs.
+    hooks = {k for k in names if k.startswith("fold-")}
+    observed = Counter()
+    for row in rows:
+        folds = {k:n for k,n in row["rules"].items() if k.startswith("fold-")}
+        require(folds and folds.keys() <= hooks and all(type(n) is int and n > 0 for n in folds.values()),
+                "missing or unexpected fold event")
+        observed.update(folds)
+    return dict(observed=dict(observed), unobserved=sorted(hooks - observed.keys()))
+
+
 def collect():
     initial = proof_identity()
     binary = file_digest(BASELINE)
@@ -205,7 +268,7 @@ body: |
             text=True, input=mir, timeout=30) for passes in ("none","gisel-egraph-combiner")]
         rows = [json.loads(line,object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
     jobs = list(statements(before,after,rows))
-    require(len(jobs) == 36, "incomplete fold run")
+    require(len(jobs) == 104, "incomplete fold run")
     proofs = prove(jobs)
     require(initial == proof_identity() and binary == file_digest(BASELINE), "changed fold checker")
     return dict(**initial, compiler=binary, before=digest(before), after=digest(after),

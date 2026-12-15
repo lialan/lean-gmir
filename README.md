@@ -407,7 +407,7 @@ three, then selected safe constants at larger widths. They do not cover
 variable divisors. The report lists the 175 remaining entries separately.
 
 The region tests have separate counts.
-[fold_regions.py](integration/fold_regions.py) runs 36 AMDGPU MIR regions
+[fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
 comparison predicates feeding select, four merge and extract offsets,
 and both slots of an unmerge feeding subtraction. For signed and unsigned
@@ -417,11 +417,16 @@ addition both return registers share the same constant. Eight further cases
 toggle the incoming carry or borrow at the overflow boundary for signed
 and unsigned addition and subtraction. Equal operands in the unsigned
 subtraction have separate MIR registers and share an e-class.
-The checker matches
+The remaining 68 cases include scalar arithmetic, floating conversions,
+bit fields, and three- and four-way merges. The checker matches
 the exported operands to the input MIR and each extracted constant
 to the corresponding return register. Lean checks both directions
 for the entire tuple of intermediate and final results on these constants.
-These fixtures do not establish universal folding laws.
+The results index records the compiler's actual fold events separately.
+It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
+`ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
+four corresponding names unobserved. These fixtures do not establish
+universal folding laws or add to the 403 offline entries.
 
 For each timed compilation, a separate untimed run dumps the complete
 machine function before and after each synth pass. The runner compares
@@ -466,7 +471,7 @@ python3 -S integration/ledger.py --check
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
 | `mir/borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |
-| `mir/fold-regions.json` | Before and after hashes, exported constants and 36 tuple proofs |
+| `mir/fold-regions.json` | Before and after hashes, exported constants and 104 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
 

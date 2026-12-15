@@ -3,11 +3,22 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
-from fold_regions import cases, check_original, constants, obligation
+from fold_regions import cases, check_original, constants, fold_coverage, obligation
 from worker import call
 
 
 class FoldRegions(unittest.TestCase):
+    def test_observed_rules(self):
+        names = ["fold-icmp-ult","fold-icmp-ugt","fold-uaddo","icmp-eq-self"]
+        rows = [dict(fn="compare_ult", rules={"fold-icmp-ugt":1}),
+                dict(fn="compare_ugt", rules={"fold-icmp-ugt":1}),
+                dict(fn="uaddo_clear", rules={"fold-uaddo":2, "uaddo-0-to-add":1})]
+        self.assertEqual(fold_coverage(rows,names),
+                         dict(observed={"fold-icmp-ugt":2,"fold-uaddo":2}, unobserved=["fold-icmp-ult"]))
+        for rules in ({}, {"fold-unknown":1}, {"fold-uaddo":True}, {"fold-uaddo":0}):
+            with self.assertRaises(ValueError):
+                fold_coverage([dict(rules=rules)],names)
+
     def test_changed_observer(self):
         body = """  bb.0:
     %4:_(s32) = G_CONSTANT i32 -3
