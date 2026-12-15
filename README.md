@@ -13,7 +13,7 @@ behavior under additional assumptions. The production allowlist in
 
 ### Checked results
 
-The [research index](results/b155276/results.json) records the run with
+The original [research index](results/b155276/results.json) records the run with
 [these checker sources](https://github.com/lialan/lean-gmlir/tree/b155276).
 The [operation ledger](results/b155276/ledger.json) links 283 declarations
 to their source locations, catalog statements and fold samples. The
@@ -33,6 +33,13 @@ of each run file. The saved JSON reports include build identities and
 proof inputs. To recheck correspondence to the consumer, regenerate
 the local files with the [consumer checks](#reproduce-the-consumer-checks).
 Only the standalone examples below use the portable CLI certificate format.
+
+The [ecfe343 checker](https://github.com/lialan/lean-gmlir/tree/ecfe343)
+rechecked the [318 candidate mappings](results/ecfe343/candidate-proofs.json)
+and the [2,366 historical mappings](results/ecfe343/archive-proofs.json).
+It preserved all 2,224 earlier successes and proved 50 more. The remaining
+92 mappings are unresolved. This update covers those two populations only.
+The compiler measurements and full research index above remain at b155276.
 
 ## Verify a rewrite
 
@@ -1073,12 +1080,12 @@ part of the retention check.
 The report separates two counts for the same maps. Matching against the
 current registry and candidate set accounts for 74 registry matches and
 269 candidate proofs, leaving 2,021 unproved and two unsupported.
-Independent scalar replay reconstructs 1,798 distinct proofs covering
-2,150 maps. With the same 74 registry matches, 142 maps remain unproved.
-In `results.json`, `historical.replay.unresolved` lists these maps in
-archive order with the rule ID, width substitution and hashes of the
-record and statement. The list includes 106 distinct rules and 132
-distinct statements. A missed proof leaves validity open.
+At ecfe343, independent scalar replay reconstructs 1,848 distinct proofs
+covering 2,200 maps. With the same 74 registry matches, 92 maps remain
+unproved across 74 rules and 82 distinct statements. Filter the archive
+report's `obligations` by `coverage == "unproved"` to find each rule ID,
+width substitution and hashes of the record and statement. A missed proof
+leaves validity open.
 
 The checker compares every mapping across the two reports. It sends
 known candidates directly to strict proof reconstruction, since the
