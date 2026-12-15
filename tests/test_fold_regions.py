@@ -90,3 +90,19 @@ class FoldRegions(unittest.TestCase):
                       body.replace("%6:", "%5:")]:
             with self.assertRaises(ValueError):
                 constants(wrong, 2)
+
+    def test_carry_input(self):
+        expected = {"uadde":("ffffffff","00000000"), "sadde":("7fffffff","80000000"),
+                    "usube":("00000000","ffffffff"), "ssube":("80000000","7fffffff")}
+        for op, pair in expected.items():
+            for carry, value in enumerate(pair):
+                name = f"{op}_{carry}"
+                nodes = next(d for fn,_,d in cases() if fn == name)
+                outputs = [[["n",0,0],["lit",32,value]], [["n",0,1],["lit",1,str(carry)]],
+                           [["n",1,0],["lit",32,f"{carry:08x}"]]]
+                dag = dict(inputs=[],nodes=nodes,guard=["true"],outputs=outputs)
+                result, = call("evalBatch",[dict(dag=dag,samples=[[]])])
+                self.assertTrue(result["rows"][0]["refines"], name)
+                nodes[0][2][2] = ["lit",1,str(1-carry)]
+                wrong, = call("evalBatch",[dict(dag=dag,samples=[[]])])
+                self.assertFalse(wrong["rows"][0]["refines"], name)

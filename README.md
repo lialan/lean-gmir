@@ -337,13 +337,17 @@ comparison and scaling samples expose only result bits. These counts
 overlap and apply only to the sampled operands and environments.
 
 The region tests have separate counts.
-[fold_regions.py](integration/fold_regions.py) runs 28 AMDGPU MIR regions
+[fold_regions.py](integration/fold_regions.py) runs 36 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
 comparison predicates feeding select, four merge and extract offsets,
 and both slots of an unmerge feeding subtraction. For signed and unsigned
 addition, subtraction and multiplication the tests also check the value,
 overflow bit and its zero extension with and without overflow. In one
-addition both return registers share the same constant. The checker matches
+addition both return registers share the same constant. Eight further cases
+toggle the incoming carry or borrow at the overflow boundary for signed
+and unsigned addition and subtraction. Equal operands in the unsigned
+subtraction have separate MIR registers and share an e-class.
+The checker matches
 the exported operands to the input MIR and each extracted constant
 to the corresponding return register. Lean checks both directions
 for the entire tuple of intermediate and final results on these constants.
@@ -383,7 +387,7 @@ python3 -S integration/ledger.py --check
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
-| `mir/fold-regions.json` | Before and after hashes, exported constants and 28 tuple proofs |
+| `mir/fold-regions.json` | Before and after hashes, exported constants and 36 tuple proofs |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
 

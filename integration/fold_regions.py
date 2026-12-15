@@ -53,6 +53,19 @@ def cases():
                 ["G_"+op,[32,1],[literal(32,x),literal(32,y)]],
                 ["G_ZEXT",[32],[["n",0,1]]]]
 
+    # Only the incoming bit changes the overflow or borrow at these boundaries.
+    for op, x in [("UADDE",-6), ("SADDE",2147483642), ("USUBE",5), ("SSUBE",-2147483643)]:
+        for bit in (0,1):
+            body = f"""    %a:_(s32) = G_CONSTANT i32 {x}
+    %b:_(s32) = G_CONSTANT i32 5
+    %carry:_(s1) = G_CONSTANT i1 {str(bool(bit)).lower()}
+    %c:_(s32), %d:_(s1) = G_{op} %a, %b, %carry
+    %e:_(s32) = G_ZEXT %d(s1)
+"""
+            yield f"{op.lower()}_{bit}", body, [
+                ["G_"+op,[32,1],[literal(32,x),literal(32,5),literal(1,bit)]],
+                ["G_ZEXT",[32],[["n",0,1]]]]
+
 
 def observers(nodes):
     if nodes[-1][0] == "G_ZEXT":
@@ -88,10 +101,14 @@ def constants(body, count):
 def check_original(nodes, row):
     # The fixtures allocate constants first, then one register per result.
     literals = nodes[0][2]
-    constants = [dict(id=i, type=f"s{w}", value=f"0x{int(value,16):X}")
-                 for i, (_,w,value) in enumerate(literals)]
+    # Equal literals share an e-class, even when MIR allocates two registers.
+    refs = {}
+    constants = []
+    for arg in literals:
+        _,w,value = arg
+        k = refs.setdefault(tuple(arg),len(refs))
+        constants.append(dict(id=k, type=f"s{w}", value=f"0x{int(value,16):X}"))
     require(canonical(row["constants"]) == canonical(constants), "wrong source constants")
-    refs = {tuple(arg): i for i, arg in enumerate(literals)}
     expected = []
     for i, (name, widths, operands) in enumerate(nodes):
         op, _, suffix = name.partition(":")
@@ -99,7 +116,7 @@ def check_original(nodes, row):
         for j, w in enumerate(widths):
             k = len(refs)
             refs["n",i,j] = k
-            node = dict(id=k, instr=len(literals)+i, reg=f"%{k}", uses=1,
+            node = dict(id=k, instr=len(literals)+i, reg=f"%{len(literals)+len(expected)}", uses=1,
                         op=op, type=f"s{w}", args=args)
             if op == "G_ICMP":
                 node["pred"] = suffix
@@ -114,13 +131,16 @@ def check_original(nodes, row):
 
 
 def obligation(nodes, values, row):
-    roots = [2,4] if nodes[-1][0] == "G_ZEXT" else [3]
+    literals = nodes[0][2]
+    first = len(set(map(tuple,literals)))
+    offsets = [0,2] if nodes[-1][0] == "G_ZEXT" else [len(row["original"])-1]
+    roots = [(first+i, len(literals)+i) for i in offsets]
     require(len(row["roots"]) == len(values) == len(roots), "missing fold root")
     observed = {}
-    for i, value, binding in zip(roots, values, row["roots"], strict=True):
+    for (i, reg), value, binding in zip(roots, values, row["roots"], strict=True):
         selected = binding["optimized"]
         require(type(selected) is int and selected >= 0 and
-                canonical(binding) == canonical(dict(reg=f"%{i}", original=i, optimized=selected)),
+                canonical(binding) == canonical(dict(reg=f"%{reg}", original=i, optimized=selected)),
                 "wrong fold root")
         observed[i] = selected, value % (1<<32)
     ids = {}
@@ -185,7 +205,7 @@ body: |
             text=True, input=mir, timeout=30) for passes in ("none","gisel-egraph-combiner")]
         rows = [json.loads(line,object_pairs_hook=unique) for line in path.read_bytes().splitlines()]
     jobs = list(statements(before,after,rows))
-    require(len(jobs) == 28, "incomplete fold run")
+    require(len(jobs) == 36, "incomplete fold run")
     proofs = prove(jobs)
     require(initial == proof_identity() and binary == file_digest(BASELINE), "changed fold checker")
     return dict(**initial, compiler=binary, before=digest(before), after=digest(after),
