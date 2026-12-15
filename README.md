@@ -41,6 +41,18 @@ toolchain (including Lake and leanchecker) and Python 3.13's standard library.
 They run offline without the consumer, LLVM, a solver or an AI service.
 Keep the executable in its Lake build tree. After changing source, rebuild it.
 
+If the shell cannot find Lean or uses an older system Python, the
+following sets the search path for this shell with an existing default
+elan installation and a uv-managed Python 3.13. Skip this block if
+`lean`, `lake` and `python3` already resolve to the required tools.
+
+```sh
+py=$(uv python find --offline --managed-python 3.13)
+export PATH="$HOME/.elan/bin:$(dirname "$py"):$PATH"
+```
+
+Build and run the examples from the repository root.
+
 ```sh
 lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
