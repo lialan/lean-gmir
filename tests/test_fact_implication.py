@@ -49,6 +49,15 @@ class Facts(unittest.TestCase):
                 expected = "vacuous" if not models else "proved" if ok else "refuted"
                 self.assertEqual(result["status"],expected,(vw,p,d))
 
+    def test_wide_union(self):
+        # Once the shared first union holds, choosing the bits of the second
+        # union cannot falsify it. Avoid enumerating 2^64 such assignments.
+        left = ("all2", ("O", 1), ("Z", 2))
+        right = ("all2", ("Z", 0), ("O", 3))
+        cross = ("all2", ("O", 1), ("O", 3))
+        jobs = [([64]*4, 64, [left,right], [q]) for q in [[left], [cross,left]]]
+        self.assertEqual([r["status"] for r in check(jobs)], ["proved", "refuted"])
+
     def test_fp_analysis(self):
         # Concrete integral values are finite. Reporting integrality need not
         # narrow a separate class mask, even if the inferred facts are sound.

@@ -40,19 +40,20 @@ theorem mono (p : Formula) {f g : Facts} (h : f ⊆ g) : p.holds f → p.holds g
 
 /-- Enumerate only extensions required by the premise, stopping at the first
     counterexample. Failure of the continuation is upward closed. -/
-def seek : Formula → Facts → (Facts → Option Facts) → Option Facts
+def seek (stop : Formula) : Formula → Facts → (Facts → Option Facts) → Option Facts
   | yes, f, k => k f
   | no, _, _ => none
   | atom b, f, k => if (b.1, !b.2) ∈ f then none else k (b :: f)
-  | either p q, f, k => p.seek f k <|> q.seek f k
-  | both p q, f, k => p.seek f (fun g => q.seek g k)
+  | either p q, f, k => seek stop p f k <|> seek stop q f k
+  | both p q, f, k => seek stop p f (fun g => if stop.holds g then none else seek stop q g k)
 
 def Closed (k : Facts → Option Facts) : Prop :=
   ∀ f g : Facts, f ⊆ g → consistent g → k f = none → k g = none
 
-theorem seek_none (p : Formula) (f : Facts) (ok : consistent f)
-    (k : Facts → Option Facts) (up : Closed k) :
-    p.seek f k = none ↔ ∀ g : Facts, f ⊆ g → consistent g → p.holds g → k g = none := by
+theorem seek_none (p stop : Formula) (f : Facts) (ok : consistent f)
+    (k : Facts → Option Facts) (up : Closed k)
+    (cut : ∀ g, stop.holds g → k g = none) :
+    seek stop p f k = none ↔ ∀ g : Facts, f ⊆ g → consistent g → p.holds g → k g = none := by
   induction p generalizing f k with
   | yes =>
     simp only [seek, holds, forall_const]
@@ -71,26 +72,59 @@ theorem seek_none (p : Formula) (f : Facts) (ok : consistent f)
       · exact h _ (by simp) ((consistentCons ok b).mpr (by assumption)) (by simp)
   | either p q ip iq =>
     have alt (a b : Option Facts) : (a <|> b) = none ↔ a = none ∧ b = none := by cases a <;> simp
-    simp only [seek, alt, ip f ok k up, iq f ok k up, holds, Bool.or_eq_true]
+    simp only [seek, alt, ip f ok k up cut, iq f ok k up cut, holds, Bool.or_eq_true]
     grind
   | both p q ip iq =>
-    have step : Closed (fun g => q.seek g k) := by
+    let next := fun g => if stop.holds g then none else seek stop q g k
+    have spec (a : Facts) (c : consistent a) :
+        next a = none ↔ ∀ g : Facts, a ⊆ g → consistent g → q.holds g → k g = none := by
+      unfold next
+      split
+      · rename_i done
+        exact iff_of_true rfl fun g t _ _ => cut g (stop.mono t done)
+      · exact iq a c k up cut
+    have step : Closed next := by
       intro a b s c h
-      rw [iq a (consistentSubset s c) k up] at h
-      rw [iq b c k up]
+      rw [spec a (consistentSubset s c)] at h
+      rw [spec b c]
       exact fun g t => h g (List.Subset.trans s t)
-    rw [seek, ip f ok _ step]
+    have halt : ∀ g, stop.holds g → next g = none := by
+      intro g h
+      simp [next, h]
+    rw [seek, ip f ok next step halt]
     constructor
     · intro h g s c pq
       obtain ⟨a,b⟩ := Bool.and_eq_true _ _ |>.mp pq
-      exact (iq g c k up).mp (h g s c a) g (by simp) c b
+      exact (spec g c).mp (h g s c a) g (by simp) c b
     · intro h g s c a
-      apply (iq g c k up).mpr
+      apply (spec g c).mpr
       intro u t d b
       exact h u (List.Subset.trans s t) d (by simp [holds,p.mono t a,b])
 
+/-- Reusing an entire conjunct avoids enumerating all choices of an
+    already established wide bitwise union. -/
+def containsConjunct (goal : Formula) : Formula → Bool
+  | both p q => decide (goal = both p q) || containsConjunct goal p || containsConjunct goal q
+  | p => decide (goal = p)
+
+theorem conjunct_sound (goal p : Formula) (f : Facts) :
+    containsConjunct goal p → p.holds f → goal.holds f := by
+  induction p <;> simp only [containsConjunct, decide_eq_true_eq, Bool.or_eq_true, holds] <;> grind [holds]
+
+def covers (p : Formula) : Formula → Bool
+  | yes => true
+  | both q r => covers p q && covers p r
+  | q => containsConjunct q p
+
+theorem covers_sound (p q : Formula) (f : Facts) :
+    covers p q → p.holds f → q.holds f := by
+  induction q with
+  | yes => simp [holds]
+  | both q r iq ir => simp [covers, holds]; grind
+  | _ => exact conjunct_sound _ p f
+
 def counterexample (p q : Formula) : Option Facts :=
-  if p = q then none else p.seek [] fun g => if q.holds g then none else some g
+  if p = q then none else if covers p q then none else seek q p [] fun g => if q.holds g then none else some g
 
 theorem implication (p q : Formula) :
     counterexample p q = none ↔ ∀ g : Facts, consistent g → p.holds g → q.holds g := by
@@ -98,11 +132,14 @@ theorem implication (p q : Formula) :
   split
   · subst q
     simp
+  split
+  · rename_i h
+    exact iff_of_true rfl fun g _ => covers_sound p q g h
   · have up : Closed (fun g => if q.holds g then none else some g) := by
       intro f g sub _ h
       simp at h ⊢
       exact q.mono sub h
-    rw [seek_none p [] (by simp [consistent]) _ up]
+    rw [seek_none p q [] (by simp [consistent]) _ up (by simp_all)]
     simp
 
 end Formula
@@ -190,8 +227,10 @@ def Guard.formula : Guard → Formula
   | compare t u strict =>
     -- Compare zero-extended ~Z and O, keeping the suffix result on equality.
     (List.range (max t.w u.w)).foldl (fun rest k =>
-      let z := if k < t.w then t.bit k else yes
-      let o := if k < u.w then u.bit k else no
+      if k ≥ t.w then either (u.bit k) rest else
+      if k ≥ u.w then both (t.bit k) rest else
+      let z := t.bit k
+      let o := u.bit k
       either (both z o) (both (either z o) rest)) (if strict then no else yes)
   | active t u => conjunction ((List.range t.w).map fun k =>
       either (t.bit k) (u.atLeast (k+1)))
