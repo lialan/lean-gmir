@@ -9,8 +9,9 @@ sys.path.insert(0, str(TOOL))
 from girs import ir, ops, vector
 
 
-BASIC = {"G_AND", "G_OR", "G_XOR", "G_ADD", "G_SUB", "G_MUL",
-         "G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
+REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
+SCALAR = {"G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
+BASIC = SCALAR | REDUCTIONS | {"G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
 INDEXED = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT",
            "G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 
@@ -32,7 +33,12 @@ def lower(widths, source, target):
         else:
             require((name in INDEXED and attr.isdecimal()) or
                     (name in BASIC and not sep), "unsupported vector operator")
-        require(ops.typecheck(key,t,[check(a) for a in args]), "vector signature")
+        types = [check(a) for a in args]
+        require(ops.typecheck(key,t,types), "vector signature")
+        if name in REDUCTIONS:
+            require(t == ops.elem(types[0]), "undefined high reduction bits")
+        if name == "G_SELECT":
+            require(ops.elem(types[0]) == 1, "non-i1 vector condition")
         return t
 
     for w in widths:
@@ -46,7 +52,7 @@ def lower(widths, source, target):
         if ir.is_var(expr):
             return ["in",expr[1],lanes.svw[expr[1]]]
         key, w, *args = expr
-        require(key in BASIC and not ops.lanes(w), "unexpected scalar expression")
+        require(key in SCALAR and not ops.lanes(w), "unexpected scalar expression")
         return key, w, [scalar(a) for a in args]
 
     pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]

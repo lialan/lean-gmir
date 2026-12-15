@@ -52,6 +52,43 @@ class Vectors(unittest.TestCase):
         self.assertEqual(len(dag["nodes"]), 2)
         self.assertEqual(dag["outputs"][:2], dag["outputs"][2:])
 
+    def test_integer_reductions(self):
+        from candidates import prove
+        jobs = []
+        for op in ("ADD","MUL","AND","OR","XOR","SMAX","SMIN","UMAX","UMIN"):
+            reduction = ("G_VECREDUCE_"+op,8,X)
+            lanes = [("G_EXTRACT_VECTOR_ELT:"+str(i),8,X) for i in range(4)]
+            acc = lanes[0]
+            for lane in lanes[1:]:
+                acc = ("G_"+op,8,acc,lane)
+            dag, _ = lower([V4],reduction,acc)
+            self.assertEqual(dag["outputs"],[[["n",2,0]]*2])
+            jobs.append(dag)
+        self.assertEqual(len(prove(jobs)),9)
+        for expr in [("G_VECREDUCE_ADD",16,X), ("G_VECREDUCE_FADD",8,X)]:
+            with self.assertRaises(ValueError):
+                lower([V4],expr,expr)
+
+    def test_select_conditions(self):
+        mask = ("var",2)
+        src = ("G_SELECT",V2,mask,X,Y)
+        poison = ["poison","00","00"]
+        a, b = sample(8,10), sample(8,11)
+        for ty, bits, expected in [(1,[1],["0a","poison"]),
+                                   (ops.vec(2,1),[1,0],["0a","0b"])]:
+            def lane(i):
+                index = "G_EXTRACT_VECTOR_ELT:"+str(i)
+                cond = mask if ty == 1 else (index,1,mask)
+                return ("G_SELECT",8,cond,(index,8,X),(index,8,Y))
+            dst = ("G_BUILD_VECTOR",V2,lane(0),lane(1))
+            dag, _ = lower([V2,V2,ty],src,dst)
+            values = [a,poison,poison,b] + [sample(1,i) for i in bits]
+            result, = call("evalBatch",[dict(dag=dag,samples=[values])])
+            self.assertEqual(result["rows"][0]["outputs"],[[x,x] for x in expected])
+        for ty in [8,ops.vec(2,8),ops.vec(4,1)]:
+            with self.assertRaises(ValueError):
+                lower([V2,V2,ty],src,src)
+
     def test_unsupported(self):
         for expr in [("G_SHUFFLE_VECTOR:3.u.5.3",V4,X,Y),
                      ("G_SHUFFLE_VECTOR:3.0.5.8",V4,X,Y),

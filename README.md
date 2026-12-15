@@ -310,7 +310,9 @@ and profitability to separate checks.
 
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle
-expressions with stable inputs. Each proof checks one tuple of up to eight
+expressions with stable inputs. Selects take a shared i1 condition or one
+i1 per lane. The nine integer reductions require a result as wide as one
+lane. This excludes the unspecified high bits of wider results. Each proof checks one tuple of up to eight
 outputs and sixteen scalar inputs. Dynamic indices and undefined shuffle
 entries are rejected. Run the focused tests with
 `python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
