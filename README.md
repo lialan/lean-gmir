@@ -392,7 +392,10 @@ Use an AArch64-enabled `llc` built with
 [LLVM PR 249683](https://github.com/llvm/llvm-project/pull/249683).
 Set `LLVM_SRC` to its llvm-project checkout and use the PR's
 [IR test](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/test/CodeGen/AArch64/GlobalISel/irtranslator-scalable-vector-gep.ll).
-Capture the generic instructions immediately after IR translation.
+Capture the generic instructions immediately after IR translation, where
+[translateGetElementPtr](https://github.com/llvm/llvm-project/blob/828e632c35a63c2d0e2bfa254681e7b71b08096d/llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp#L2411)
+has emitted the generic address calculation. Look under each YAML
+`name:` in the `body: |` section.
 The original translator asserts on a scalable result, so there is no
 before-patch MIR to compare for this test. Later, AArch64 legalization
 can fall back to SelectionDAG for scalable `G_PTR_ADD`.
@@ -401,7 +404,7 @@ can fall back to SelectionDAG for scalable `G_PTR_ADD`.
 work=$(mktemp -d)
 testdir="$LLVM_SRC/llvm/test/CodeGen/AArch64/GlobalISel"
 llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
-  -aarch64-enable-gisel-sve -stop-after=ir-translator \
+  -aarch64-enable-gisel-sve -stop-after=ir-translator -verify-machineinstrs \
   "$testdir/irtranslator-scalable-vector-gep.ll" -o "$work/gep.mir"
 sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
 gmir validate "$testdir/irtranslator-scalable-vector-gep.ll" "$work/gep.mir" \
@@ -411,17 +414,22 @@ python3 -S examples/check-scalable-gep.py "$work/gep.mir" "$work/proofs"
 
 `gmir validate` derives an independent reference from the supplied IR,
 without using function-specific templates. It accepts straight-line integer
-binary operations and GEPs on integral p0, using little-endian AArch64
-register arguments and results. The supported GEP subset includes scalar,
-fixed and scalable indices, integer elements, arrays, unpacked literal
+binary operations, i32-to-i64 sign and zero extensions, and GEPs on
+integral p0, using little-endian AArch64 register arguments and results.
+The supported GEP subset includes scalar, fixed and scalable indices,
+scalable i64 constant splats, integer elements, arrays, unpacked literal
 structs and at most one variable index. Flagged GEPs require a single
-variable i64 index. The frontend uses the dump's DataLayout for field
+variable i64 index. The importer recognizes a constant inserted into
+lane zero of an otherwise unused undefined scalable vector and immediately
+read from the same lane. The frontend uses the dump's DataLayout for field
 padding, allocation stride and pointer width. It reports unsupported
 signatures, types and instructions per function. For IRTranslator cuts,
 `review` also stores the head translation check under each run's
-`validation`, even if the base compiler fails. The comparison counts
-still describe the two builds. The IR parser, layout and ABI mapping
-are trusted. The proofs cover the generated register and address model.
+`validation`, even if the base compiler fails. Read `validationCounts`
+for those results and `counts` for the two-build comparison. A function
+tested at two optimization levels contributes twice. The proofs cover the
+generated register and address model. The IR parser, layout calculation,
+lane-zero simplification and ABI mapping are trusted.
 
 Run the [example checker](examples/check-scalable-gep.py) from this
 repository after `lake build`. It matches the six test functions and
@@ -440,6 +448,15 @@ explicit `-stop-after=ir-translator`. If one side fails, the report records
 .lake/build/bin/gmir review "$testdir/irtranslator-scalable-vector-gep.ll" \
   --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC" --output "$work/comparison"
 ```
+
+To include the PR's `sve-gep.ll` and `combine-mul.mir` tests, use
+`gmir review 249683 --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"`.
+This fetches test inputs via `gh`. Supply the two compiler binaries
+yourself. The report records their hashes separately from the PR revisions.
+For `sve-gep.ll`, inspect the IRTranslator run with
+`-aarch64-enable-gisel-sve`. A scalable **result** with a fixed stride
+can be checked. A scalable **stride** can leave no translated body
+(`NO_COMPARABLE_GMIR`).
 
 An explicit test cut takes precedence. For a PR without one, filenames
 under `llvm/lib/` supply hints for IR translation, pre-legalization,
