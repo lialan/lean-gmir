@@ -122,7 +122,7 @@ consistent masks. A numeric zero alone gives no known-zero facts.
 | `["required","%x","fe"]` | Known-zero mask contains the requested bits |
 | `["masks","%x","%y",true]` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
 | `["ult","%x","%y"]` | Unsigned maximum of x is below the minimum of y according to their masks |
-| `["and",a,b]` | Both atomic guards hold |
+| `["and",a,b]` | Both atomic guards hold. For three atoms use `["and",a,["and",b,c]]` |
 
 ### Results and replay
 

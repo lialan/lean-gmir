@@ -192,6 +192,23 @@ class Commands(unittest.TestCase):
                     body["proof"]["premise"] = -1
                     self.reject(body)
 
+    def test_three_guards(self):
+        case = json.loads((EX/"xor.mir").read_bytes())
+        x, y = ["defined","%x"], ["defined","%y"]
+        for guard in (["and",["and",x,y],x], ["and",x,["and",y,["and",x,y]]]):
+            case["guard"] = guard
+            self.path.write_text(json.dumps(case))
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+        for mask, expected in [("ff","PROVED"), ("fb","REFUTED")]:
+            case["guard"] = ["and",x,["and",y,["required","%y",mask]]]
+            self.path.write_text(json.dumps(case))
+            body = self.cli("prove", self.path)["certificate"]["body"]
+            self.assertEqual(body["status"], expected)
+            self.package(body)
+            self.assertEqual(self.cli("replay", self.path)["status"], expected)
+            body["rewrite"] = body["rewrite"].replace(mask, "fe")
+            self.reject(body)
+
     def test_truncate_sum(self):
         self.path.write_text(json.dumps(dict(
             inputs=[["%a",23],["%b",23]], guard=["true"],

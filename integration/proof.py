@@ -79,8 +79,13 @@ def congruence_steps(dag):
             for s, t in dag["outputs"]]
 
 
-def atoms(guard):
-    return guard[1:] if guard[0] == "and" else [guard]
+def atoms(guard, h="hg"):
+    if guard[0] != "and":
+        yield guard, h
+        return
+    pair = f"(Bool.and_eq_true_iff.mp {h})"
+    yield guard[1], pair + ".1"
+    yield from atoms(guard[2], pair + ".2")
 
 
 def trials(widths, guard):
@@ -107,7 +112,7 @@ def trials(widths, guard):
 
     # Ask Lean for a value allowed by the mask that need not be zero.
     # This only proposes a row. Evaluation still checks the entire guard.
-    for atom in atoms(guard):
+    for atom, _ in atoms(guard):
         if atom[0] != "required":
             continue
         _, w, i, mask = atom
@@ -170,10 +175,8 @@ def specialize(dag):
 def consequences(guard):
     # Pair each candidate precondition with a term deriving it from hg.
     yield guard, "hg"
-    for i, atom in enumerate(atoms(guard), 1):
-        h = "hg"
+    for atom, h in atoms(guard):
         if guard[0] == "and":
-            h = f"(Bool.and_eq_true_iff.mp hg).{i}"
             yield atom, h
         if atom[0] == "required":
             _, w, j, mask = atom

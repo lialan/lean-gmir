@@ -55,14 +55,15 @@ def bits(w, s):
     return s
 
 
-def guard(g, inputs, atom=False):
+def guard(g, inputs, limit=3):
     expect(array(g) and type(g[0]) is str, "expected guard")
     op, *args = g
     if op == "true":
         array(args, 0)
         return g
-    if op == "and" and not atom:
-        return [op, *(guard(a, inputs, True) for a in array(args, 2))]
+    if op == "and" and limit > 1:
+        left, right = array(args, 2)
+        return [op, guard(left, inputs, 1), guard(right, inputs, limit-1)]
     if op not in ("zero", "ones", "defined", "required", "masks", "ult"):
         raise Unsupported("guard " + op)
     array(args, {"required":2, "masks":3, "ult":2}.get(op, 1))
