@@ -184,6 +184,17 @@ class Pilot(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check_joint(bad,"and_sub")
 
+    def test_frozen_reads(self):
+        from applications import frozen_reads
+        body = ["%a:_(i32) = G_FREEZE %input", "%b:_(i32) = G_FREEZE %input",
+                "%r:_(i32) = G_XOR %z, %a", "$vgpr0 = COPY %r(i32)",
+                "$vgpr1 = COPY %b(i32)", "$vgpr2 = COPY %a(i32)"]
+        self.assertEqual(frozen_reads(body), [0, 1, 0])
+        for bad in [body[:-1], body[1:], body + body[-1:],
+                    body[:-1] + ["$vgpr2 = COPY %input(i32)"]]:
+            with self.assertRaises(ValueError):
+                frozen_reads(bad)
+
     def test_joint_returns(self):
         from applications import CASES, joint
         text = (CASES/"joint.before.mir").read_text()

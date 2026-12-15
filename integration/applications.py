@@ -139,6 +139,37 @@ def shifted_xor(src, result, w, reverse, original=False, shared=False, frozen=Fa
     require(result == replacement, "wrong XOR replacement")
 
 
+def frozen_reads(body):
+    # The body check fixes the input, mask and instructions. Follow each
+    # physical return through either XOR orientation to its freeze site.
+    sites, reads = {}, []
+    for line in body:
+        if match := re.fullmatch(r"(%\w+):_\(i32\) = G_FREEZE %input", line):
+            name = match[1]
+            require(name not in sites, "duplicate freeze")
+            sites[name] = len(sites)
+        elif match := re.fullmatch(r"%r:_\(i32\) = G_XOR (%\w+), (%\w+)", line):
+            retained = match[2] if match[1] == "%z" else match[1]
+            require(retained in sites and "%z" in match.groups(), "missing frozen operand")
+            sites["%r"] = sites[retained]
+        elif match := re.fullmatch(r"\$vgpr(\d+) = COPY (%\w+)\(i32\)", line):
+            require(match[1] == str(len(reads)) and match[2] in sites, "wrong freeze observer")
+            reads.append(sites[match[2]])
+    require(len(reads) == 3, "missing freeze observer")
+    return reads
+
+
+def check_sharing(before, after, split):
+    source = frozen_reads(before)
+    good = list(zip(source, frozen_reads(after), strict=True))
+    bad = list(zip(source, frozen_reads(split), strict=True))
+    # Only numeric site pairs enter Lean. The rejected edit has passed
+    # MachineVerifier and differs solely at the second return.
+    env = dict(os.environ, GMIR_XOR_SITES=json.dumps([good, bad]))
+    subprocess.run(["lake", "env", "lean", "-DwarningAsError=true", "integration/XorSharing.lean"],
+                   cwd=ROOT, env=env, check=True, timeout=30)
+
+
 def ordinary(before, after):
     require(before.keys() == after.keys() and len(before) == 15, "changed function set")
     for w in (8, 16, 24, 32, 64):
@@ -215,6 +246,7 @@ def pilot(check=False):
             subprocess.run([LLC, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100",
                             "-verify-machineinstrs", "-run-pass=machineverifier", "-x", "mir",
                             "-", "-o", "/dev/null"], text=True, input=mir, check=True, timeout=30)
+            check_sharing(bs[fn], updated[fn], split)
             rejected(validate, bs[fn], split, 32, rev)
     for old, new in [("G_LSHR", "G_ASHR"), ("G_AND", "G_OR"), ("i8 4", "i8 3"),
                      ("G_SHL", "nuw G_SHL"), ("G_TRUNC %afull", "G_TRUNC %bfull")]:

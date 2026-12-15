@@ -749,6 +749,14 @@ Both operand orders must use that same freeze for all three returns.
 MachineVerifier accepts a second freeze for one return. The independent
 checker rejects it and Lean proves that the resulting pair can differ
 on poison input. These checks cover 18 pilot applications in total.
+[XorSharing.lean](integration/XorSharing.lean) proves a necessary and
+sufficient condition in the independent choice model for any positive
+width. Every pair of reads sharing a source choice must still share a
+target choice. Several independent choices may become one. The pilot
+traces the three returns back through both XOR orientations to the
+freeze definitions. Lean checks the resulting site pairs for the
+captured edits and the mutations. This result assumes the same read
+function at each corresponding use and a sound known-zero mask.
 Whether the compiler preserves sharing in general remains open.
 The joint fixtures check all four 32-bit return registers after splitting
 the two 64-bit results in the original user order. The UADDO fixture
