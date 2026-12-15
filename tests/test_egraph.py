@@ -4,12 +4,18 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
-from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
+from egraph import LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
+    def test_universal_laws(self):
+        data = laws()
+        self.assertEqual(len(data["theorems"]), 5)
+        self.assertEqual(data["theorems"]["freeze-of-defined"]["axioms"], [])
+        self.assertEqual({line.partition(": ")[0] for line in LAWS}, data["theorems"].keys())
+
     def test_extreme_comparisons(self):
         from candidates import prove
         from egraph import WIDTHS, range_statements
@@ -75,6 +81,11 @@ class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
+        for before, after in [(" ; refine-defined: a", ""), ("G_ASHR", "G_LSHR"),
+                              ("G_ANYEXT", "G_ZEXT"), ("$1", "$0")]:
+            with self.assertRaisesRegex(ValueError, "changed rule"):
+                match(lines + [line.replace(before, after) for line in LAWS])
+        lines.extend(LAWS)
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -517,7 +528,9 @@ class EGraph(unittest.TestCase):
         checks = [dict(row, index=i, dag=jobs[i], tier="kernel", axioms=[])
                   for i,row in enumerate(rows)]
         with patch("egraph.inventory",return_value=("dump",[],rows,jobs)):
-            graph = dict(dump="dump", unsupported=[], checks=checks)
+            graph = dict(dump="dump", unsupported=[], checks=checks, laws=laws())
+            with self.assertRaisesRegex(ValueError, "universal"):
+                validate(dict(graph, laws={}))
             fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]
             with patch("egraph.prove",return_value=fresh):
                 self.assertEqual(validate(graph, recheck=True), 2)

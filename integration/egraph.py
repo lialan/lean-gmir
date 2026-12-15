@@ -1,4 +1,5 @@
 """Offline checks on the actual llc dump. Never authorize a dynamic merge."""
+import json
 import subprocess
 from functools import partial
 
@@ -6,9 +7,34 @@ from candidates import check, checkpoint, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
 from replay import sample
-from worker import call, canonical, digest, require
+from worker import ROOT, call, canonical, digest, require
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
+
+
+# These theorems quantify over the widths and computed parameters directly.
+# Keep them separate from the fixed-width DAG proofs and their witnesses.
+LAWS = {
+    "trunc-of-anyext-narrow: (G_TRUNC (G_ANYEXT ?a)) => (G_TRUNC ?a)": "narrow",
+    "trunc-of-anyext-same: (G_TRUNC (G_ANYEXT ?a)) => ?a": "same",
+    "freeze-of-defined: (G_FREEZE ?a) => ?a ; refine-defined: a": "definedFreeze",
+    "ubfx-to-shift-mask: (G_UBFX ?a #l #w) => (G_AND (G_LSHR ?a $0) $1)": "unsignedField",
+    "sbfx-to-shifts: (G_SBFX ?a #l #w) => (G_ASHR (G_SHL ?a $0) $1)": "signedField",
+}
+
+
+def laws():
+    source = ROOT / "integration/EGraphLaws.lean"
+    initial = digest(source.read_text())
+    output = subprocess.check_output(["lake", "env", "lean", source], cwd=ROOT, timeout=90)
+    theorems = {}
+    for (line, lemma), raw in zip(LAWS.items(), output.splitlines(), strict=True):
+        rule, (name, axioms) = json.loads(raw)
+        require(rule == line.partition(": ")[0] and name == "GMIR.EGraph." + lemma,
+                "changed universal theorem")
+        theorems[rule] = dict(lemma=name, axioms=axioms)
+    require(initial == digest(source.read_text()), "changed theorem source")
+    return dict(source=initial, theorems=theorems)
 
 
 def widths(name):
@@ -570,6 +596,9 @@ def match(lines):
     for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
+    for line in LAWS:
+        name = line.partition(": ")[0]
+        require(by_name.pop(name, None) == line, "changed rule " + name)
     return sorted(by_name)
 
 
@@ -757,6 +786,7 @@ def check_witnesses(rows, jobs):
 def validate(graph, recheck=False):
     dump, unsupported, rows, jobs = inventory()
     require(graph["dump"] == dump and graph["unsupported"] == unsupported, "wrong e-graph dump")
+    require(canonical(graph["laws"]) == canonical(laws()), "changed universal evidence")
     for row, proof in zip(rows, graph["checks"], strict=True):
         require(all(canonical(proof[k]) == canonical(v) for k,v in row.items()),
                 "e-graph mapping")
@@ -779,9 +809,9 @@ def report():
         row.update(p)
     require(initial == proof_identity(), "checker changed during e-graph replay")
     path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
-                                    unsupported=unsupported, checks=rows)))
-    covered = len({r["rule"] for r in rows})
-    print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions")
+                                    unsupported=unsupported, checks=rows, laws=laws())))
+    covered = len({r["rule"] for r in rows}) + len(LAWS)
+    print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions,", len(LAWS), "universal laws")
 
 
 if __name__ == "__main__":

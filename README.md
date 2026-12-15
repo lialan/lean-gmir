@@ -467,9 +467,18 @@ operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
 separate observations only. Its sampler has no direct `DIVREM` results.
 
-The offline e-graph check covers 418 of 578 entries with 11,004 directional
-proofs. The four `DIVREM` projections account for 252 of these. Each
-projection preserves the other slot as a live-out. The proofs quantify
+The offline e-graph check covers 423 of 578 entries.
+[EGraphLaws.lean](integration/EGraphLaws.lean) proves five rules for
+arbitrary widths. Truncating an ANYEXT to the original width or less
+discards every possible fill. Removing FREEZE requires a defined stable
+input. The two bitfield rules require a nonempty field inside the operand.
+Lean proves the computed shift amounts are in range and checks the sign
+bit or low mask. The checker matches the exact rule text and records
+the theorem names, transitive axioms and source digest. These proofs
+do not verify that the compiler supplies the right constants or facts.
+
+The other 418 entries have 11,004 fixed-width directional proofs.
+The four `DIVREM` projections account for 252 of these. Each projection preserves the other slot as a live-out. The proofs quantify
 over the dividend and use every admitted divisor at widths one through
 three, then selected safe constants at larger widths. They do not cover
 variable divisors. A further 252 directions distribute division and
@@ -489,7 +498,7 @@ Reversing the high product rule requires a defined operand. Three population
 count rules add 274 directions. Zero extension, byte swapping and bit
 reversal preserve the count. The result width must represent every
 possible count, including the full intermediate width after extension.
-The report lists the 160 remaining entries separately.
+The report lists the 155 remaining entries separately.
 
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions
@@ -511,7 +520,7 @@ The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
 four corresponding names unobserved. These fixtures do not establish
-universal folding laws or add to the 418 offline entries.
+universal folding laws or add to the 423 offline entries.
 
 Before timing, the runner replays the 18 instances and binds their digest
 to the measurements. For each compilation, a separate untimed run dumps the complete
