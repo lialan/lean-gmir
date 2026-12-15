@@ -57,6 +57,16 @@ def offsetOf (op : String) : Result Nat := do
 def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
+  if ["G_SDIV","G_UDIV","G_SREM","G_UREM","G_SDIVREM","G_UDIVREM"].contains op then
+    let [a,b] := args | throw "division arity"
+    let paired := op.endsWith "DIVREM"
+    let signed := op.startsWith "G_S"
+    if ws != (if paired then [a.w,a.w] else [a.w]) then throw "division result"
+    let .lit d := (← b.atWidth a.w) | throw "unsupported divisor"
+    -- No dividend can trigger division by zero or signed min / -1.
+    if d == 0 || (signed && d.toInt == -1) then throw "unsupported divisor"
+    let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
+    return if paired then [term false, term true] else [term (op.endsWith "REM")]
   if op == "G_MERGE_VALUES" then
     let [w] := ws | throw "merge result"
     let a :: rest := args.reverse | throw "missing pieces"

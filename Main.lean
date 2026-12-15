@@ -130,7 +130,7 @@ def request (j : Json) : Result Json := do
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf method i with
     | .ok j => j
-    | .error msg => Json.mkObj [("diagnostic", .str (if msg == "unsupported" then msg else "malformed")),
+    | .error msg => Json.mkObj [("diagnostic", .str (if msg == "unsupported" || msg == "unsupported divisor" then "unsupported" else "malformed")),
                                ("reason", .str msg)])
 
 def readBytes (s : IO.FS.Stream) (n : Nat) : IO ByteArray := do

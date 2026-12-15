@@ -38,6 +38,14 @@ def operation(op, inputs, outputs, values, literals=()):
     return dict(dag=dag, samples=samples)
 
 
+def probe_literals(op):
+    if op in ("UBFX","SBFX"):
+        return [(8,2),(8,3)]
+    if op in ("SDIV","SREM","SDIVREM","UDIV","UREM","UDIVREM"):
+        return [(8,3)]
+    return []
+
+
 def probes():
     # Each group uses one defined case and a poison first operand.
     for expected, names in [
@@ -53,6 +61,10 @@ def probes():
             yield prefix+op+"O", [8,8], [8,1], [5,2], [expected,0]
         for op, expected in [("ADD",8),("SUB",2)]:
             yield prefix+op+"E", [8,8,1], [8,1], [5,2,1], [expected,0]
+        x, q, r = (249,254,255) if prefix == "S" else (7,2,1)
+        yield prefix+"DIV", [8], [8], [x], [q]
+        yield prefix+"REM", [8], [8], [x], [r]
+        yield prefix+"DIVREM", [8], [8,8], [x], [q,r]
         yield prefix+"ITOFP", [8], [32], [1], [0x3f800000]
         yield "FPTO"+prefix+"I", [32], [32], [0x3f800000], [1]
     for op, expected in [("ABS",5),("BITREVERSE",160),("CTLZ",5),("CTLZ_ZERO_POISON",5),
@@ -95,7 +107,7 @@ def report():
     cases = list(probes())
     jobs = []
     for name, ws, out, xs, _ in cases:
-        literals = [(8,2),(8,3)] if name in ("UBFX", "SBFX") else []
+        literals = probe_literals(name)
         jobs.append(operation("G_"+name, ws, out, [xs, [None]+xs[1:]], literals))
     for case, job, result in zip(cases, jobs, call("evalBatch", jobs), strict=True):
         name, ws, out, xs, expected = case

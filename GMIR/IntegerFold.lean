@@ -53,11 +53,8 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
     if v != w || !["UDIV","SDIV","UREM","SREM"].contains op then throw "division"
     let b := BitVec.ofNat w y
     if y == 0 || (op.startsWith "S" && a.toNat == 2^(w-1) && b.toInt == -1) then return absent
-    return response (match op with
-      | "UDIV" => a / b
-      | "UREM" => a % b
-      | "SDIV" => a.sdiv b
-      | _ => a.srem b)
+    let qr := divRem (op.startsWith "S") a b
+    return response (if op.endsWith "REM" then qr.2 else qr.1)
   | [(v,y),(k,z)] =>
     if op == "SBFX" || op == "UBFX" then
       if z == 0 || y + z > w then return absent

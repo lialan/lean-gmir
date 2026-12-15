@@ -81,7 +81,7 @@ def guard(g, inputs, atom=False):
 
 
 OPS = {"G_" + op for op in """
-AND OR XOR ADD SUB MUL SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
+AND OR XOR ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
 UADDSAT SADDSAT USUBSAT SSUBSAT USHLSAT SSHLSAT UMULH SMULH SCMP UCMP
 UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL ABDS ABDU CLMUL CLMULH CLMULR
 FSHL FSHR SBFX UBFX TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U
@@ -190,7 +190,7 @@ def evaluate(dag, samples):
     result, = call("evalBatch", [dict(dag=dag, samples=samples)])
     if "diagnostic" in result:
         reason = result["reason"]
-        if reason == "expression budget":
+        if reason in ("expression budget", "unsupported divisor"):
             raise Unsupported(reason)
         # The CLI has already identified the opcode and checked profile limits.
         # A known opcode in the wrong overload can miss the binary decoder.

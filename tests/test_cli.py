@@ -55,12 +55,12 @@ class Commands(unittest.TestCase):
         import sys
         sys.path.insert(0, str(ROOT / "integration"))
         self.addCleanup(sys.path.pop, 0)
-        from generic import probes, operation
+        from generic import probes, operation, probe_literals
         from mir import lower, evaluate
         count = 0
         for op, widths, results, values, expected in probes():
             with self.subTest(op=op):
-                literals = [(8,2),(8,3)] if op in ("UBFX","SBFX") else []
+                literals = probe_literals(op)
                 case = operation("G_"+op, widths, results, [values], literals)
                 names = ["%v"+str(i) for i in range(len(widths))]
                 operands = names + case["dag"]["nodes"][0][2][len(names):]
@@ -73,7 +73,24 @@ class Commands(unittest.TestCase):
                 row, = evaluate(dag, case["samples"])
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1
-        self.assertEqual(count, 79)
+        self.assertEqual(count, 85)
+
+    def test_divrem(self):
+        original = (EX/"divrem.mir").read_text()
+        self.path.write_text(original)
+        proof = self.work/"div.gmir"
+        self.assertEqual(self.cli("prove",self.path,"--certificate",proof)["status"],"PROVED")
+        self.assertEqual(self.cli("replay",proof)["status"],"PROVED")
+        case = json.loads(original)
+        case["outputs"][0][1], case["outputs"][1][1] = "%pair.1", "%pair.0"
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("prove",self.path)["status"],"REFUTED")
+        for operand in ['["lit", 8, "00"]', '["lit", 8, "ff"]', '"%x"']:
+            self.path.write_text(original.replace('["lit", 8, "fd"]',operand))
+            self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+        for old,new in [("[8, 8]","[8, 1]"), ('8, "fd"', '4, "d"')]:
+            self.path.write_text(original.replace(old,new))
+            self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
 
     def test_sign_bits(self):
         path = EX/"sign.mir"

@@ -15,6 +15,27 @@ def evaluate(*args):
 
 
 class GenericIntegers(unittest.TestCase):
+    def test_division(self):
+        for w in (1,2,3,4):
+            for signed in (True,False):
+                prefix = "G_S" if signed else "G_U"
+                lo = -(1 << (w-1)) if signed else 0
+                domain = range(lo,lo+(1<<w))
+                for d in domain:
+                    if d in (0,-1):
+                        continue
+                    expected = []
+                    for x in domain:
+                        q = abs(x)//abs(d)
+                        if (x < 0) != (d < 0):
+                            q = -q
+                        expected.append([bits(w,q),bits(w,x-q*d)])
+                    expected.append(["poison","poison"])
+                    values = [(i,) for i in domain] + [(None,)]
+                    for op,start,end in [("DIVREM",0,2),("DIV",0,1),("REM",1,2)]:
+                        got = evaluate(prefix+op,[w],[w]*(end-start),values,[(w,d)])
+                        self.assertEqual(got,[row[start:end] for row in expected],(op,w,d))
+
     def test_carry(self):
         for w in (1, 2, 3, 4):
             mod = 1 << w

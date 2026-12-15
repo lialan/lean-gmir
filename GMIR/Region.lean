@@ -64,6 +64,11 @@ def Op.eval : Op → Value w → Value w → Value w
   | .clmulh => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> w)
   | .clmulr => strict fun x y => BitVec.ofNat w (polynomialProduct x y >>> (w-1))
 
+/-- The DAG decoder excludes zero and signed minus one divisors. Concrete
+    folds check the dividend too, so they can also handle safe uses of -1. -/
+def divRem (signed : Bool) (a b : BitVec w) : BitVec w × BitVec w :=
+  if signed then (a.sdiv b, a.srem b) else (a / b, a % b)
+
 def rotate (left : Bool) : Value w → Value v → Value w
   | .val x, .val n => .val (if left then x.rotateLeft n.toNat else x.rotateRight n.toNat)
   | _, _ => .poison
@@ -86,6 +91,7 @@ inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
   | lit (x : BitVec n) : Expr n
   | bin (op : Op) (a b : Expr n) : Expr n
+  | division (signed paired remainder : Bool) (a : Expr n) (b : BitVec n) : Expr n
   | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
   | shlSat (signed : Bool) (a : Expr n) (b : Expr m) : Expr n
   | cmp3 (signed : Bool) (a b : Expr m) : Expr n
@@ -150,6 +156,10 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
   | _, .bin op a b => op.eval (a.eval e) (b.eval e)
+  | _, .division signed _ rem a b =>
+    match a.eval e with
+    | .poison => .poison
+    | .val x => let qr := divRem signed x b; .val (if rem then qr.2 else qr.1)
   | _, .rotateBy left a b => rotate left (a.eval e) (b.eval e)
   | w, .shlSat s a b =>
     shift (fun x n => sat w s ((if s then x.toInt else (x.toNat : Int)) * 2^n)) (a.eval e) (b.eval e)
@@ -205,6 +215,11 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .input i => pure (toJson [toJson "in", toJson i, toJson w])
   | w, .lit x => pure (toJson [toJson "lit", toJson w, toJson x.toHex])
   | w, .bin op a b => do node op.name [w] [← a.emit, ← b.emit]
+  | w, .division signed paired rem a b => do
+    let op := (if signed then "G_S" else "G_U") ++
+      (if paired then "DIVREM" else if rem then "REM" else "DIV")
+    node op (if paired then [w,w] else [w]) [← a.emit, ← (Expr.lit b).emit]
+      (if paired && rem then 1 else 0)
   | w, .rotateBy left a b => do node (if left then "G_ROTL" else "G_ROTR") [w] [← a.emit, ← b.emit]
   | w, .shlSat s a b => do node (if s then "G_SSHLSAT" else "G_USHLSAT") [w] [← a.emit, ← b.emit]
   | w, .cmp3 s a b => do node (if s then "G_SCMP" else "G_UCMP") [w] [← a.emit, ← b.emit]

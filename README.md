@@ -27,6 +27,7 @@ gmir prove examples/carry.mir
 gmir prove examples/fold.mir
 gmir prove examples/products.mir
 gmir prove examples/sign.mir
+gmir prove examples/divrem.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir"
@@ -73,9 +74,14 @@ flags, undef, vectors, memory and control flow are outside this interface.
 - The limits are 64 KiB, 16 inputs, 1–8 live-outs, 8 operands and results
   per instruction, 64 instructions per side, 64 distinct nodes after
   sharing, and 256 occurrences per expanded expression.
-- The CLI exposes all 70 integer opcodes with executable probes in
+- The CLI exposes 76 integer opcodes with executable probes in
   [generic.py](integration/generic.py). They include saturating arithmetic,
   high and carryless products, funnel shifts and bitfield operations.
+  The six signed and unsigned division and remainder operations require
+  a same-width nonzero literal divisor. Signed operations also exclude
+  −1 to avoid overflow for a minimum dividend. [divrem.mir](examples/divrem.mir)
+  pairs separate signed operations with the quotient in result slot 0 and
+  the remainder in slot 1 of a single `G_SDIVREM`.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
 - Nine additional operations use floating-point bit patterns. `G_FNEG`,
   `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS:mask` and `G_FCMP:predicate`
@@ -190,7 +196,7 @@ PY
 The script builds with Lake, checks the proof registry and exercises the
 worker. It writes `.build/generic.json`. The opcode inventory covers the 283
 declarations at the LLVM pin. The scalar DAG currently has executable probes
-for 79 of them. A probe checks concrete inputs. Registry entries record
+for 85 of them. A probe checks concrete inputs. Registry entries record
 specific proved statements.
 
 [Decode.lean](GMIR/Decode.lean) validates the DAG. [Main.lean](Main.lean)

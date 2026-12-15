@@ -21,6 +21,13 @@ def dependencies():
 def local_step(nodes, src, dst):
     if src == dst:
         return "sameValue"
+    if src[0] == dst[0] == "n":
+        for pair, single in ((src,dst),(dst,src)):
+            op, ws, args = nodes[pair[1]]
+            if op in ("G_UDIVREM","G_SDIVREM"):
+                projected = op[:3] + ("REM" if pair[2] else "DIV")
+                if nodes[single[1]] == [projected,ws[:1],args]:
+                    return "sameValue"
     if src[0] != "n":
         return None
     op, widths, args = nodes[src[1]]

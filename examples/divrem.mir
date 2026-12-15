@@ -1,0 +1,10 @@
+{
+  "inputs": [["%x", 8]],
+  "guard": ["true"],
+  "source": [
+    ["%q", "G_SDIV", [8], ["%x", ["lit", 8, "fd"]]],
+    ["%r", "G_SREM", [8], ["%x", ["lit", 8, "fd"]]]
+  ],
+  "target": [["%pair", "G_SDIVREM", [8, 8], ["%x", ["lit", 8, "fd"]]]],
+  "outputs": [["%q", "%pair.0"], ["%r", "%pair.1"]]
+}
