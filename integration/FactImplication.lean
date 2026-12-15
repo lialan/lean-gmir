@@ -159,6 +159,7 @@ inductive Guard where
   | fits (t : Mask) (signed : Bool) (precision emax : Nat)
   | classes (t : Mask) (allowed : Nat)
   | integral (t : Mask)
+  | bounds (t : Mask) (lo hi : Nat) (ranges : List (Nat × Nat))
   | defined (t : Mask)
   | span (t : Mask) (start stop : Nat)
   | union (t u : Mask)
@@ -174,6 +175,13 @@ def Guard.formula : Guard → Formula
   | classes t allowed => conjunction ((List.range 10).map fun k =>
       if allowed.testBit k then yes else t.bit (t.w+1+k))
   | integral t => t.bit (t.w+11)
+  | bounds t lo hi ranges =>
+    -- All integer ranges contain zero. Lower endpoints are zero or negative,
+    -- upper endpoints nonnegative. Larger encodings mean looser bounds in
+    -- both directions. Retain all weaker facts, including rounded ties.
+    conjunction (ranges.zipIdx.map fun ((l,h),j) =>
+      both (if lo ≤ l then t.bit (t.w+12+2*j) else yes)
+           (if hi ≤ h then t.bit (t.w+13+2*j) else yes))
   | fits t signed precision emax => t.fits signed precision emax
   | defined t => t.bit t.w
   | span t start stop => conjunction ((List.range' start (stop-start)).map t.bit)

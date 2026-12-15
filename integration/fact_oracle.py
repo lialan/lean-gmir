@@ -11,6 +11,8 @@ def compare():
         ([("fpintegral",0)],[("fpclass",0,504)]),
         ([("fpclass",0,264)],[("fpclass",0,504)]),
         ([("fpclass",0,264)],[("fpintegral",0)])]]
+    bounds = [("fprange",0,s,b) for s in (False,True) for b in (8,16,32,64)]
+    jobs += [([w],w,[a],[[b]]) for w in [16,32,64] for a in bounds for b in bounds]
     backend = smt.Z3Backend(timeout_ms=10000)
     for job,result in zip(jobs,check(jobs),strict=True):
         vw,rw,p,d = job

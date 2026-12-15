@@ -61,6 +61,21 @@ class Facts(unittest.TestCase):
                          ["refuted","proved","refuted","refuted","proved"])
         self.assertEqual(results[0]["facts"][0][3:5], (1023,True))
 
+    def test_ranges(self):
+        # Unsigned i8 and signed i8 imply separate tighter endpoints.
+        unsigned = ("fprange",0,False,8)
+        signed = ("fprange",0,True,8)
+        larger = ("fprange",0,True,16)
+        wide = ("fprange",0,True,32)
+        huge = ("fprange",0,True,64)
+        finite = ("fpclass",0,504)
+        cases = [([unsigned],[signed]), ([signed],[unsigned]), ([unsigned,signed],[larger]),
+                 ([larger],[finite]), ([finite],[larger]), ([],[huge]), ([huge],[wide])]
+        jobs = [([w],w,p,[q]) for w in [16,32,64] for p,q in cases]
+        for (vw,_,p,q),r in zip(jobs,check(jobs),strict=True):
+            ok = len(p) == 2 or (p == [huge] and vw == [16])
+            self.assertEqual(r["status"], "proved" if ok else "refuted", (vw,p,q))
+
     def test_precision(self):
         jobs = []
         for w,fw,precision in [(16,16,11), (32,32,24), (64,64,53)]:

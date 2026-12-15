@@ -1,5 +1,6 @@
 """Check positive mask implications on arbitrary consistent scalar facts."""
 from collections import Counter
+from functools import cache
 import json
 import subprocess
 import sys
@@ -11,8 +12,9 @@ sys.path.insert(0, str(TOOL))
 from girs import fp, precond, valuefacts
 
 
-SUPPORTED = {"fpclass", "fpintegral", "fitsfp", "def", "one", "all", "msb", "lowones", "hiones", "all2",
-             "ule", "ult", "ltw", "ugew", "abits", "lead", "trail", "leadc", "trailc"}
+@cache
+def ranges(w):
+    return [valuefacts.int_range(w,s,b) for s in (False,True) for b in (8,16,32,64)]
 
 
 def clause(vw, rw, pred):
@@ -31,6 +33,12 @@ def clause(vw, rw, pred):
                 require(fp.is_format(width(i)) and type(allowed) is int and
                         0 <= allowed <= valuefacts.ALL, "FP class")
                 fixed.append(dict(classes=dict(t=mask("O",i),allowed=allowed)))
+            case ("fprange", i, signed, bits):
+                w = width(i)
+                require(fp.is_format(w) and type(signed) is bool and type(bits) is int
+                        and bits in (8,16,32,64), "FP range")
+                lo,hi = valuefacts.int_range(w,signed,bits)
+                fixed.append(dict(bounds=dict(t=mask("O",i),lo=lo,hi=hi,ranges=ranges(w))))
             case ("fpintegral", i):
                 require(fp.is_format(width(i)), "FP integral")
                 fixed.append(dict(integral=dict(t=mask("O",i))))
@@ -97,12 +105,17 @@ def check(jobs):
             facts = [[0,0,False] for _ in vw]
             for (i,k), value in model:
                 require(type(i) is int and 0 <= i < len(vw) and type(k) is int and
-                        0 <= k <= vw[i]+11 and type(value) is bool, "fact model")
+                        0 <= k <= vw[i]+27 and type(value) is bool, "fact model")
                 if k > vw[i]:
                     require(value and fp.is_format(vw[i]), "FP model")
                     if len(facts[i]) == 3:
                         facts[i] = list(valuefacts.pack(facts[i]))
-                    if k == vw[i]+11:
+                    if k >= vw[i]+12:
+                        j,end = divmod(k-vw[i]-12,2)
+                        bound = ranges(vw[i])[j][end]
+                        old = facts[i][5+end]
+                        facts[i][5+end] = bound if old is None else min(old,bound)
+                    elif k == vw[i]+11:
                         facts[i][4] = True
                     else:
                         facts[i][3] &= ~(1 << (k-vw[i]-1))
@@ -112,6 +125,8 @@ def check(jobs):
                     facts[i][2] = True
                 else:
                     facts[i][int(value)] |= 1 << k
+            require(all(len(f) == 3 or (f[5] is None) == (f[6] is None) for f in facts),
+                    "missing FP endpoint")
             facts = list(map(tuple,facts))
             require(all(not z & o for z,o,*_ in facts) and precond.eval_pred(p,facts,vw,rw)
                     and not precond.eval_dnf(d,facts,vw,rw), "invalid fact counterexample")
@@ -126,8 +141,6 @@ def queries():
     for rule in pinned(TOOL/"rules.json")["rules"]:
         for alt in rule["disjuncts"] + rule["unselected_disjuncts"]:
             p = [precond.atom_from_json(a) for a in alt["pred_json"]]
-            if any(a[0] not in SUPPORTED for a in p):
-                continue
             for mapping in alt["width_maps"]:
                 widths = dict(mapping)
                 vw = [widths[w] for w in rule["vw"]]
