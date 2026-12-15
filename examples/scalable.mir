@@ -1,0 +1,9 @@
+%s:_(<vscale x 2 x i64>) = G_SPLAT_VECTOR %stride(i64)
+%o:_(<vscale x 2 x i64>) = nuw nsw G_MUL %index(<vscale x 2 x i64>), %s
+%r:_(<vscale x 2 x p0>) = G_PTR_ADD %base(<vscale x 2 x p0>), %o
+ret %r
+=>
+%s:_(<vscale x 2 x i64>) = G_SPLAT_VECTOR %stride
+%o:_(<vscale x 2 x i64>) = G_MUL %index, %s
+%r:_(<vscale x 2 x p0>) = G_PTR_ADD %base, %o
+ret %r

@@ -1,4 +1,4 @@
-"""Read a pure scalar or fixed-vector SSA rewrite. Lean checks the resulting typed DAG."""
+"""Read a pure scalar or vector SSA rewrite. Lean checks the resulting typed DAG."""
 from collections import deque
 import json
 import re
@@ -52,14 +52,18 @@ def shape(text):
         return 64
     if not text.startswith("<"):
         return width(int(text[1:]))
-    if "vscale" in text or " x f" in text:
-        raise Unsupported("expected fixed integer or p0 vector")
-    m = re.fullmatch(r"<([1-9][0-9]{0,2})\s+x\s+([is][1-9][0-9]{0,2}|p[0-9]+)>", text)
+    if " x f" in text:
+        raise Unsupported("expected integer or p0 vector")
+    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+([is][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
-    n = int(m[1])
+    n = int(m[2])
+    if m[1]:
+        if n > 64:
+            raise Unsupported("expected scalable factor up to 64")
+        return f"vscale x {n}", shape(m[3])
     if not 2 <= n <= 64:
         raise Unsupported("expected 2 to 64 lanes")
-    return n, shape(m[2])
+    return n, shape(m[3])
 
 
 def bindings(text):
@@ -551,3 +555,24 @@ def sample(names, dag, bindings):
             bits(w, value)
         row.append([value, bits(w, zero), bits(w, one)])
     return row
+
+
+def evaluate_inputs(names, dag, layout, bindings):
+    if not layout or "scalable" not in layout:
+        result, = evaluate(dag, [sample(names, dag, bindings)])
+        return result
+    expect(type(bindings) is dict and bindings.keys() == set(names), "input bindings")
+    factor = layout["scalable"]
+    vectors = {x for x,n,_ in layout["inputs"] if n != 1}
+    sizes = {len(array(bindings[x])) for x in vectors}
+    expect(len(sizes) <= 1, "inconsistent scalable input lengths")
+    count = sizes.pop() if sizes else factor
+    expect(count and count % factor == 0, "expected a positive multiple of the scalable factor")
+    if count > 256:
+        raise Unsupported("more than 256 evaluation lanes")
+    rows = [sample(names, dag, {x: v[i] if x in vectors else v for x,v in bindings.items()})
+            for i in range(count)]
+    results = evaluate(dag, rows)
+    return dict(vscale=count//factor, guard=all(r["guard"] for r in results),
+                refines=all(r["refines"] for r in results),
+                outputs=[r["outputs"][j] for j in range(len(dag["outputs"])) for r in results])

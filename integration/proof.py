@@ -314,7 +314,35 @@ def search(names, dag):
     return None
 
 
-def statement(dag):
+def splat_witness(layout, proof):
+    # Exhibit a concrete counterexample at vscale = 1, with identical lanes.
+    factor = layout["scalable"]
+    values = proof["witness"]
+    witness = {x: values[x] if n == 1 else [values[x]]*factor for x,n,_ in layout["inputs"]}
+    outputs = [pair for pair in proof["observed"]["outputs"] for _ in range(factor)]
+    return dict(witness=witness, observed=dict(proof["observed"], outputs=outputs, vscale=1),
+                output=factor*proof["output"])
+
+
+def lane_witness(layout, proof):
+    factor = layout["scalable"]
+    values = proof["witness"]
+    demand(type(values) is dict and type(proof["output"]) is int)
+    witness = {}
+    for x,n,_ in layout["inputs"]:
+        if n != 1:
+            demand(type(values[x]) is list and len(values[x]) == factor)
+        witness[x] = values[x] if n == 1 else values[x][0]
+    observed = proof["observed"]
+    demand(type(observed) is dict and type(observed["outputs"]) is list)
+    lane = dict(witness=witness, observed=dict(guard=True, refines=False,
+                outputs=observed["outputs"][::factor]), output=proof["output"]//factor)
+    demand(canonical(splat_witness(layout, lane)) == canonical(proof))
+    return lane
+
+
+def statement(dag, layout=None):
+    goal = f"rewrite.ScalableValid {layout['scalable']}" if layout and "scalable" in layout else "rewrite.Valid"
     gfx = any(op.startswith(INTRINSIC) for op, _, _ in dag["nodes"])
     imports = "import GMIR" + ("\nimport AMDGCN" if gfx else "")
     quote = "gfx1100%" if gfx else "gmir%"
@@ -329,7 +357,7 @@ def rewrite : Rule := {quote} r#"
 {json.dumps(dag, indent=2)}
 "#
 
-def proposition : Prop := rewrite.Valid
+def proposition : Prop := {goal}
 '''
 
 
@@ -342,10 +370,13 @@ def demand(ok):
         raise Rejected("inconsistent or stale evidence")
 
 
-def proof_source(names, dag, proof):
+def proof_source(names, dag, proof, layout=None):
     # No Lean snippets from the input or certificate are ever executed.
     demand(type(proof) is dict)
-    source = statement(dag)
+    scalable = layout and "scalable" in layout
+    if scalable and "witness" in proof:
+        proof = lane_witness(layout, proof)
+    source = statement(dag, layout)
     if proof.keys() == {"registry"}:
         index = proof["registry"]
         demand(type(index) is int and 0 <= index < 100000)
@@ -468,6 +499,18 @@ theorem counterexample : ¬rewrite.Valid ∧
 
 theorem verified : ¬rewrite.Valid := counterexample.1
 """
+    if scalable:
+        source = source.replace("theorem verified :", "theorem verifiedLane :")
+        if "witness" in proof:
+            source += '''
+theorem verified : ¬proposition :=
+  fun h => verifiedLane ((scalableValid_iff (by decide)).mp h)
+'''
+        else:
+            source += '''
+theorem verified : proposition :=
+  (scalableValid_iff (by decide)).mpr verifiedLane
+'''
     return source + '''
 open Lean
 run_cmd do
@@ -499,7 +542,7 @@ def kernel(source, *, replaying=False):
 
 
 def certify(text, names, dag, proof, layout=None):
-    source = proof_source(names, dag, proof)
+    source = proof_source(names, dag, proof, layout)
     body = dict(format=1, dependencies=dependencies(), rewrite=text, inputs=names, dag=dag,
                 status="REFUTED" if "witness" in proof else "PROVED", proof=proof,
                 lean=digest(source))
@@ -528,4 +571,6 @@ def replay(data, original=None):
     demand(kernel(source, replaying=True) == expected["axioms"])
     return dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
-                statementSHA256=digest(dag), axioms=expected["axioms"])
+                statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])
+                                       if layout and "scalable" in layout else dag),
+                axioms=expected["axioms"])

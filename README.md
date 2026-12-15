@@ -214,8 +214,8 @@ The trusted reader lowers flags into ordinary scalar operations and
 
 ### Integral pointer addresses
 
-The standalone text reader accepts scalar `p0` and fixed vectors such as
-`<2 x p0>` with 64-bit addresses and 64-bit indices. Use this profile
+The standalone text reader accepts scalar `p0`, `<N x p0>` and
+`<vscale x N x p0>` with 64-bit addresses and 64-bit indices. Use this profile
 only for integral address space zero with those widths. It compares
 addresses and poison. It does not establish pointer provenance, aliasing,
 memory safety or equivalence of accesses. Other address spaces and
@@ -289,11 +289,13 @@ of the rewrite.
 - Use `<N x iW>` or `<N x sW>` for 2–64 lanes. The scalar limits below
   apply after expansion, including 16 input lanes across all variables,
   16 guard atoms and 64 output lanes. Discarded operations are also checked
-  before projecting the result. Scalable and floating vectors are unsupported.
+  before projecting the result. Floating vectors are unsupported.
 - Integer arithmetic, casts, comparisons and multi-result operations
   work lane by lane. `G_SELECT` accepts a single i1 or one i1 per lane.
   Scalar bit packing, bit slicing and target intrinsics have no vector form.
-- Use `G_BUILD_VECTOR` with scalar operands, `G_BUILD_VECTOR_TRUNC` to
+- `G_SPLAT_VECTOR` broadcasts one scalar to every lane, truncating a wider
+  integer to the element width. Use `G_BUILD_VECTOR` with scalar operands,
+  `G_BUILD_VECTOR_TRUNC` to
   narrow them or `G_CONCAT_VECTORS` with equal input shapes.
   [shuffle.mir](examples/shuffle.mir) checks `shufflemask(3, 0, 5, 3)`
   over two four-lane vectors. Index 5 selects lane 1 of the second input.
@@ -309,6 +311,39 @@ of the rewrite.
 - `G_VECREDUCE_ADD`, `MUL`, `AND`, `OR`, `XOR`, `SMIN`, `SMAX`, `UMIN`
   and `UMAX` use the `G_VECREDUCE_` prefix and return one element-width
   scalar.
+
+### Scalable integer and pointer vectors
+
+Use `<vscale x N x iW>`, `<vscale x N x sW>` or `<vscale x N x p0>` with
+one common factor N from 1 through 64. The runtime length is N times a
+positive integer. All live-outs must have that length. Scalar operands
+can feed `G_SPLAT_VECTOR` or select a whole vector with `G_SELECT`.
+
+[scalable.mir](examples/scalable.mir) broadcasts a scalar stride and
+adds byte offsets to a vector of addresses. The source multiplication
+has two overflow flags. Dropping them preserves every defined result.
+
+```sh
+gmir eval examples/scalable.mir --inputs examples/scalable-inputs.json
+gmir prove examples/scalable.mir --certificate "$work/scalable.gmir"
+gmir replay "$work/scalable.gmir" --rewrite examples/scalable.mir
+gmir export-lean examples/scalable.mir > "$work/Scalable.lean"
+lake env lean "$work/Scalable.lean"
+```
+
+- `eval` infers `vscale` from equal-length vector inputs. The example
+  supplies four elements for N = 2, so `vscale` is 2. With only scalar
+  inputs it defaults to 1. Evaluation accepts up to 256 lanes. Guards
+  including KnownBits must hold in every lane.
+- `prove` checks one symbolic lane. Lean's
+  [scalableValid_iff](GMIR/Lanes.lean) lifts that proof to **every positive
+  scale**. The exported proposition is `rewrite.ScalableValid N`.
+  A refutation repeats a checked lane at `vscale = 1`. Replay verifies
+  that the witness and all reported outputs match this repetition.
+- Only pointwise operations are supported. Reductions, shuffles, element
+  extraction or insertion, and mixing fixed and scalable vectors return
+  `UNSUPPORTED`. The trusted frontend is responsible for checking that
+  each lane depends only on that lane and shared scalars.
 
 ### Target-specific scalar intrinsics
 
@@ -448,7 +483,8 @@ runs certificate-supplied code or repeats search. A fresh Lean process
 checks the specified theorem or assignment, guard and failing output.
 The CLI also runs leanchecker on GMIR and audits transitive axioms. The reply
 includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
-of the canonical typed DAG. Hashes do not authenticate the producer.
+of the canonical typed DAG. For scalable vectors the statement hash also
+includes the scalable factor. Hashes do not authenticate the producer.
 
 Use `gmir replay proof.gmir --rewrite rewrite.mir` when verifying a
 particular file. It rejects a certificate for another rewrite even if

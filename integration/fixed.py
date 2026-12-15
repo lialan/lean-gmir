@@ -1,4 +1,4 @@
-"""Expand fixed vectors, integral pointers and poison flags to scalar SSA."""
+"""Expand vectors, integral pointers and poison flags to scalar SSA."""
 from mir import COPIES, Unsupported, array, expect
 
 
@@ -10,8 +10,14 @@ def shape(t):
     return t if isinstance(t, tuple) else (1,t)
 
 
+def count(n):
+    # Scalable shapes use one symbolic lane. Horizontal operations must
+    # never consume this projection.
+    return 1 if isinstance(n, str) else n
+
+
 def lanes(name, n):
-    return [name] if n == 1 else [f"{name}[{i}]" for i in range(n)]
+    return [name] if count(n) == 1 else [f"{name}[{i}]" for i in range(n)]
 
 
 def expand_guard(g, inputs):
@@ -146,6 +152,11 @@ def expand_side(statements, inputs, returns, pointers, objects):
         *flags, op = op.split()
         types, groups = zip(*(read(a) for a in args), strict=True)
         n,w = results[0]
+        if any(isinstance(m, str) for m,_ in (*types, *results)):
+            if op.startswith(("G_VECREDUCE_", "G_SHUFFLE_VECTOR", "G_BUILD_VECTOR",
+                              "G_INSERT", "G_EXTRACT", "G_CONCAT_VECTORS", "G_VECTOR_COMPRESS",
+                              "G_UNMERGE_VALUES", "G_MERGE_VALUES", "G_STEP_VECTOR")):
+                raise Unsupported("non-pointwise scalable operation " + op)
         if op in COPIES:
             expect(len(results) == len(args) == 1, "copy arity")
             if op == "G_BITCAST" and types[0] != (n,w):
@@ -158,12 +169,12 @@ def expand_side(statements, inputs, returns, pointers, objects):
                 return groups
             op = "G_TRUNC" if types[0][1] > w else "G_ZEXT"
         if op == "G_SPLAT_VECTOR":
-            expect(len(results) == len(args) == 1 and n > 1 and
+            expect(len(results) == len(args) == 1 and n != 1 and
                    types[0][0] == 1 and types[0][1] >= w, "splat shape")
             x, = groups[0]
             if types[0][1] > w:
                 x, = emit("G_TRUNC", [w], [x])
-            return [[x]*n]
+            return [[x]*count(n)]
         if op in ("G_BUILD_VECTOR","G_BUILD_VECTOR_TRUNC"):
             expect(len(results) == 1 and n > 1 and len(args) == n and
                    all(t == types[0] and t[0] == 1 for t in types), "build shape")
@@ -211,7 +222,7 @@ def expand_side(statements, inputs, returns, pointers, objects):
                 acc, = emit(REDUCTIONS[op], [w], [acc,x])
             return [[acc]]
 
-        if n > 1 and (op.startswith(("G_INTRINSIC","G_FCMP","G_FP")) or op in (
+        if n != 1 and (op.startswith(("G_INTRINSIC","G_FCMP","G_FP")) or op in (
                 "G_FABS","G_FNEG","G_FCOPYSIGN","G_SITOFP","G_UITOFP","G_IS_FPCLASS",
                 "G_UNMERGE_VALUES","G_MERGE_VALUES","G_EXTRACT","G_INSERT") or
                 op.startswith(("G_IS_FPCLASS:","G_EXTRACT:","G_INSERT:"))):
@@ -224,7 +235,7 @@ def expand_side(statements, inputs, returns, pointers, objects):
             return [[flagged(op, flags, w, types[0][1], list(row))
                      for row in zip(*groups, strict=True)]]
         rows = [emit(op,[v for _,v in results],[g[i] if len(g)>1 else g[0] for g in groups])
-                for i in range(n)]
+                for i in range(count(n))]
         return list(zip(*rows, strict=True))
 
     for x,op,ws,args in statements:
@@ -247,6 +258,13 @@ def expand_side(statements, inputs, returns, pointers, objects):
 def expand(obj, pointers, ptr_out):
     inputs = dict(obj["inputs"])
     expect(len(inputs) == len(obj["inputs"]), "duplicate input")
+    shapes = {shape(t)[0] for t in inputs.values()}
+    for side in ("source", "target"):
+        shapes.update(shape(t)[0] for _,_,ws,_ in obj[side] for t in ws)
+    vectors = shapes - {1}
+    scalable = any(isinstance(n, str) for n in vectors)
+    if scalable and len(vectors) != 1:
+        raise Unsupported("expected one scalable vector shape")
     objects = set()
     source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]], pointers, objects)
     target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]], pointers, objects)
@@ -265,6 +283,10 @@ def expand(obj, pointers, ptr_out):
         types.append([n,w])
         outputs.extend([s,d] for s,d in zip(a,b,strict=True))
     layout = dict(inputs=[[x,*shape(t)] for x,t in inputs.items()], outputs=types)
+    if scalable:
+        if any(n == 1 for n,_ in types):
+            raise Unsupported("expected scalable live-outs")
+        layout["scalable"] = int(next(iter(vectors)).split()[-1])
     if pointers or ptr_out:
         layout.update(pointer_inputs=pointers, pointer_outputs=ptr_out)
     return dict(inputs=flat, source=source, target=target, guard=expand_guard(obj["guard"], inputs),

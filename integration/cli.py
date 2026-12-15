@@ -5,8 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from mir import Invalid, Unsupported, evaluate, read_rewrite, parse, sample
-from proof import Rejected, certify, kernel, replay, search, statement
+from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
+from proof import Rejected, certify, kernel, replay, search, statement, splat_witness
 from worker import canonical, digest
 
 
@@ -32,14 +32,15 @@ def run():
     if args.command == "check":
         return dict(status="CHECKED", dag=dag, **metadata)
     if args.command == "eval":
-        row = sample(names, dag, parse(args.inputs.read_bytes().decode()))
-        result, = evaluate(dag, [row])
+        result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
     proof = search(names, dag)
     if proof is None:
         if args.command == "export-lean":
-            return statement(dag)
+            return statement(dag, layout)
         return dict(status="UNKNOWN")
+    if layout and "scalable" in layout and "witness" in proof:
+        proof = splat_witness(layout, proof)
     source, body = certify(text, names, dag, proof, layout)
     body["axioms"] = kernel(source)
     if args.command == "export-lean":

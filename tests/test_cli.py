@@ -317,6 +317,75 @@ ret i8 0x48, %0
             self.assertEqual(self.cli("eval", case, "--inputs", self.path, code=2)["status"],
                              "INVALID_INPUT")
 
+    def test_scalable(self):
+        case = EX/"scalable.mir"
+        result = self.cli("eval", case, "--inputs", EX/"scalable-inputs.json")
+        self.assertEqual(result["vscale"], 2)
+        self.assertEqual(result["layout"]["scalable"], 2)
+        self.assertTrue(result["refines"])
+        self.assertEqual(result["outputs"], [["0000000000001000"]*2, ["0000000000002004"]*2,
+                                             ["poison","0000000000002ffc"], ["poison"]*2])
+        self.assertEqual(self.cli("prove", case, "--certificate", self.path)["status"], "PROVED")
+        self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["status"], "PROVED")
+        source = subprocess.check_output([BIN, "export-lean", case], cwd=self.work, text=True)
+        self.assertIn("def proposition : Prop := rewrite.ScalableValid 2", source)
+        exported = self.work/"Independent.lean"
+        exported.write_text(source + "\nexample : rewrite.ScalableValid 2 := verified\n")
+        subprocess.run(["lake", "env", "lean", exported], cwd=ROOT, check=True, timeout=90)
+
+    def test_scalable_witness(self):
+        self.path.write_text("""%r:_(<vscale x 2 x i8>) = G_ADD %a(<vscale x 2 x i8>), %b(<vscale x 2 x i8>)
+ret %a, %r
+=>
+%r:_(<vscale x 2 x i8>) = nuw G_ADD %a, %b
+ret %a, %r
+""")
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "REFUTED")
+        proof = result["proof"]
+        self.assertEqual(proof["output"], 2)
+        self.assertEqual(proof["observed"]["vscale"], 1)
+        sample = self.work/"inputs.json"
+        sample.write_text(json.dumps(proof["witness"]))
+        observed = self.cli("eval", self.path, "--inputs", sample)
+        self.assertEqual(proof["observed"], {k: observed[k] for k in proof["observed"]})
+        body = result["certificate"]["body"]
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+        body["proof"]["witness"]["%a"][1] = "00"
+        self.reject(body)
+
+    def test_scalable_shapes(self):
+        case = EX/"scalable.mir"
+        vals = json.loads((EX/"scalable-inputs.json").read_text())
+        for n, m, code in [(0,0,2), (1,1,2), (2,4,2), (3,3,2), (258,258,3)]:
+            vals["%index"], vals["%base"] = ["poison"]*n, ["poison"]*m
+            self.path.write_text(json.dumps(vals))
+            self.cli("eval", case, "--inputs", self.path, code=code)
+        for n, code in [("0", 2), ("65", 3), ("4", 3)]:
+            self.path.write_text(case.read_text().replace("vscale x 2", "vscale x "+n, 1))
+            self.cli("check", self.path, code=code)
+        for op in ["G_VECREDUCE_ADD %x", "G_EXTRACT_VECTOR_ELT %x, i32 0"]:
+            side = f"%r:_(i8) = {op}\nret %r\n"
+            self.path.write_text("inputs %x:_(<vscale x 1 x s8>)\n" + side + "=>\n" + side)
+            self.cli("check", self.path, code=3)
+
+    def test_scalable_guard(self):
+        self.path.write_text("""%r:_(<vscale x 1 x s8>) = G_XOR %x(<vscale x 1 x s8>), %y(<vscale x 1 x s8>) KnownBits:00000000
+ret %r
+=>
+ret %x
+""")
+        sample = self.work/"inputs.json"
+        sample.write_text('{"%x":["01","02"],"%y":[["00","00000000"],"01"]}')
+        result = self.cli("eval", self.path, "--inputs", sample)
+        self.assertFalse(result["guard"])
+        self.assertFalse(result["refines"])
+        self.assertEqual(result["outputs"], [["01","01"],["03","02"]])
+        sample.write_text('{"%x":["01","02"],"%y":[["00","00000000"],["00","00000000"]]}')
+        self.assertTrue(self.cli("eval", self.path, "--inputs", sample)["guard"])
+        self.assertEqual(self.cli("prove", self.path)["status"], "PROVED")
+
     def test_vector_routing(self):
         case = EX/"shuffle.mir"
         text = case.read_text()
