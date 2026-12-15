@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 
 from applications import BASELINE, digest as file_digest
 from catalog import CONSUMER, PIN, TOOL, XOR, JOINT, obligations, pinned
-from emit import ordinary, joint
+from emit import check_domain, joint, joint_domain, ordinary, xor_domain
 from replay import run
 from worker import ROOT, HEADER, canonical, digest, load, require
 
@@ -28,8 +28,7 @@ def selection(certs):
         require(c["status"] == "proved" and canonical(c["dag"]) == canonical(dag),
                 "missing pilot replay")
         rows.append([name, widths, role, c])
-    require([r[:3] for r in rows] == [[XOR, [[8,w]], k] for w in (8,16,32,64)
-            for k in ("dnf","commuted")] + [[JOINT, [[64,64]], "joint"]], "pilot domain")
+    check_domain(rows, xor_domain() + joint_domain())
     profile = pinned(TOOL / "targets/AMDGPU.json")["baseline"]
     require(profile["order"].count(XOR) == 1, "target selection")
     return dict(records=rows, target="amdgcn-amd-amdhsa", cpu="gfx1100",

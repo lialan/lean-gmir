@@ -41,6 +41,25 @@ class Pilot(unittest.TestCase):
                     check_sources(root, data)
                 (root/p).write_text(data[p])
 
+    def test_direct_emission(self):
+        from emit import ordinary, joint
+        certs = [dict(status="proved", dag=d) for _,_,_,d in obligations()] + [None]*4
+        rows = selection(certs)["records"]
+        xor = rows[:-1]
+        for bad in (xor[:-1], xor + xor[:1], xor[::-1], xor[:1] + xor[:1] + xor[2:]):
+            with self.subTest(size=len(bad)), self.assertRaises(ValueError):
+                ordinary(bad)
+        for i in (0, -1):
+            for field, value in ((3, dict(rows[i][3], status="unknown")),
+                                 (1, [[float(n) for n in rows[i][1][0]]])):
+                bad = deepcopy(rows)
+                bad[i][field] = value
+                with self.subTest(i=i,field=field), self.assertRaises(ValueError):
+                    if i == 0:
+                        ordinary(bad[:-1])
+                    else:
+                        joint(bad[-1])
+
     def test_domain(self):
         rows = list(obligations())
         certs = [dict(status="proved", dag=d) for _,_,_,d in rows] + [None]*4

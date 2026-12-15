@@ -3,17 +3,31 @@ from catalog import JOINT, XOR, literal
 from worker import canonical, require
 
 
+def xor_domain():
+    return [[XOR, [[8,w]], role] for w in (8,16,32,64) for role in ("dnf","commuted")]
+
+
+def joint_domain():
+    return [[JOINT, [[64,64]], "joint"]]
+
+
+def check_domain(rows, expected):
+    require(canonical([row[:3] for row in rows]) == canonical(expected)
+            and all(row[3]["status"] == "proved" for row in rows), "pilot domain")
+
+
 def ordinary(rows):
+    check_domain(rows, xor_domain())
     forms = {}
     schedules = []
-    for name, widths, role, cert in rows:
-        (base, w), = widths
+    for _, widths, role, cert in rows:
+        (_, w), = widths
         dag = cert["dag"]
         x, z = ["in",0,w], ["in",1,w]
         args = [x,z] if role == "dnf" else [z,x]
         expected = dict(inputs=[w,w], nodes=[["G_XOR",[w],args]], guard=["zero",w,1],
                         outputs=[[["n",0,0],x]])
-        require(name == XOR and base == 8 and canonical(dag) == canonical(expected),
+        require(canonical(dag) == canonical(expected),
                 "unsupported XOR binding")
         op, results, refs = dag["nodes"][0]
         a, b = [ref[1] for ref in refs]
@@ -49,14 +63,14 @@ def ordinary(rows):
 
 
 def joint(row):
-    name, widths, role, cert = row
+    check_domain([row], joint_domain())
+    name, _, _, cert = row
     d = cert["dag"]
     x, m, s, t = ["in",0,64], ["n",0,0], ["n",1,0], ["n",2,0]
     expected = dict(inputs=[64], guard=["defined",64,0], outputs=[[m,m],[s,t]],
                     nodes=[["G_AND",[64],[literal(64,15),x]], ["G_SUB",[64],[x,m]],
                            ["G_XOR",[64],[x,m]]])
-    require(name == JOINT and widths == [[64,64]] and role == "joint"
-            and canonical(d) == canonical(expected), "unsupported joint binding")
+    require(canonical(d) == canonical(expected), "unsupported joint binding")
     mask, anchor, replacement = d["nodes"]
     td = f"""def {name} : GICombineRule<
   (defs root:$root, gisynth_joint_plan:$plan),
