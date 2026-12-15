@@ -405,7 +405,15 @@ the emitted assembly and matcher logs between the runs. It checks the
 dump against the pinned pre-state and the expected change to all uses.
 The two negative controls must stay unchanged. The report separates
 ordinary guard passes, joint application messages and observed changes.
-These checks apply only to the four code generation fixtures.
+The results index requires identical code, register counts, scratch space
+and traces across all five repetitions for each arm and fixture. Its
+`codegenVsOff` field reports the enabled arms separately. Each entry
+gives changes in instruction count, bytes, registers and scratch space
+plus the mean difference in compiler wall time with a paired 95% bootstrap
+interval. These checks apply only to the four code generation fixtures.
+The timings include process startup and exclude the separate trace run.
+They do not measure execution of the generated code.
+
 [Pilot.lean](integration/Pilot.lean) proves the XOR replacement for both
 operand orders when retained reads have the same sharing on both sides.
 The proof keeps one assignment for all observers, including aliases.

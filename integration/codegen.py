@@ -1,11 +1,13 @@
 """Paired final-code controls for the two AMDGPU experiments."""
 import random
 import re
+from statistics import mean
 import subprocess
 import time
 
 from applications import BASELINE, LLC, OUT, ROOT, digest
 from catalog import JOINT, XOR
+from paired import interval
 from pilot import MANIFEST
 from worker import canonical, load, require
 
@@ -125,6 +127,25 @@ def check(case, group):
                 pilot["instructions"] <= off["instructions"], "unprofitable pilot")
     else:
         require(pilot["code"] == off["code"], "changed negative control")
+
+
+def compare(samples, confidence, seed):
+    """Summarize already validated triples, pairing by repetition within each fixture."""
+    metrics = ("instructions", "codeLenInByte", "TotalNumSgprs", "NumVgprs", "ScratchSize")
+    observed, times, report = {}, {}, {}
+    for sample in samples:
+        case, runs = sample["case"], sample["runs"]
+        # The output paths in the command change on every repetition.
+        state = canonical({arm:{k:v for k,v in runs[arm].items()
+                                if k not in ("pair","seconds","command")} for arm in ARMS})
+        require(observed.setdefault(case, state) == state, "unstable compiler output " + case)
+        for arm in ARMS[1:]:
+            times.setdefault((case,arm), []).append(runs[arm]["seconds"] - runs["off"]["seconds"])
+            delta = {k:runs[arm][k] - runs["off"][k] for k in metrics}
+            report.setdefault(case, {})[arm] = dict(delta=delta)
+    for (case,arm), values in times.items():
+        report[case][arm]["seconds"] = dict(mean=mean(values), interval=interval(values,confidence,seed))
+    return report
 
 
 def run():

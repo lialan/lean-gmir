@@ -9,6 +9,7 @@ from archive import archive
 from borrow import CASES as MIR, search as check_borrow
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
+from codegen import compare as compare_codegen
 from codegen import ARMS, CASES, RESULTS, capture_trace, check as check_codegen, command, metrics, replay_output
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
@@ -168,6 +169,8 @@ def summary(recheck=False):
             len(instances["instances"]) == 16, "stale observations")
     require(canonical(code["seed"]) == canonical(policy["comparison"]["seeds"][0]), "changed codegen seed")
     measurements(code["samples"],policy["comparison"]["minimumPairs"],code["seed"],recheck)
+    confidence = policy["comparison"]["confidence"]
+    comparison = compare_codegen(code["samples"], confidence, code["seed"])
     materialized = read("mir/add3")
     validate_materialization(materialized, recheck)
     check_borrow(MIR / "borrow.mir", read("mir/borrow"))
@@ -197,6 +200,7 @@ def summary(recheck=False):
                 offlineMaterializations=len(materialized["proofs"]),
                 foldedRegions=len(regions["proofs"]),
                 parallelRuns=runs, instances=len(instances["instances"]), measurementGroups=len(code["samples"]),
+                codegenVsOff=dict(confidence=confidence, cases=comparison),
                 remainingSolverImports=clients, unsupportedEgraphEntries=graph["unsupported"],
                 checkedIntrinsicSamples=intrinsic_count, checkedFoldSamples=total,
                 closedFoldProofs=len(folds["proofs"]), checkedFPStatuses=statuses,

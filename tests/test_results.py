@@ -58,6 +58,32 @@ class Measurements(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"compiler output"):
                     measurements(bad,2,17)
 
+    def test_paired_codegen(self):
+        from codegen import compare
+        samples = []
+        for i in range(5):
+            runs = {}
+            for arm in ARMS:
+                off = arm == "off"
+                runs[arm] = dict(seconds=0.25 if off else 0.125, pair=i, command=[str(i)],
+                                 code="ffff" if off else "ff", instructions=2 if off else 1,
+                                 codeLenInByte=2 if off else 1, TotalNumSgprs=32, NumVgprs=2,
+                                 ScratchSize=0, trace="trace")
+            samples.append(dict(case="xor", runs=runs))
+        report = compare(samples, 0.95, 17)
+        self.assertEqual(report["xor"]["pilot"]["seconds"],
+                         dict(mean=-0.125, interval=[-0.125, -0.125]))
+        self.assertEqual(report["xor"]["historical"]["delta"],
+                         dict(instructions=-1, codeLenInByte=-1, TotalNumSgprs=0,
+                              NumVgprs=0, ScratchSize=0))
+        for field, value in [("code","01"), ("trace","other"), ("NumVgprs",3),
+                             ("ScratchSize",1), ("TotalNumSgprs",33), ("instructions",True)]:
+            bad = deepcopy(samples)
+            for arm in ARMS[1:]:
+                bad[-1]["runs"][arm][field] = value
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError,"unstable"):
+                compare(bad, 0.95, 17)
+
     def test_guard_alone_cannot_establish_a_change(self):
         from codegen import ROOT, XOR, check_trace
         before = (ROOT / "tests/codegen/xor.before").read_text()
