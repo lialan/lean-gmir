@@ -83,6 +83,8 @@ class Review(unittest.TestCase):
                     self.assertIn("REFUTED", draft)
                     self.assertIn("gmir replay", draft)
                     self.assertIn(rule["location"], draft)
+                    self.assertIn("examples/narrow-shl-nsw.mir", draft)
+                    self.assertIn("0xffffffff", draft)
                 else:
                     self.assertIn("found no correctness issues", draft)
                     self.assertIn(rule["scope"], draft)

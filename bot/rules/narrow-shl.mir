@@ -1,9 +1,13 @@
-inputs %x:_(i64)
-pre %x(i64) KnownBits:000000000000000000000000000000000000000000000000000000000000000?
-%r:_(i64) = nsw G_SHL %x, i32 31
-ret %r
+inputs %in0:_(i32)
+%v1:_(i16) = G_TRUNC %in0(i32)
+%v2:_(i64) = G_ZEXT %v1(i16)
+%v3:_(i32) = G_CONSTANT i32 16
+%v4:_(i64) = nsw G_SHL %v2, %v3(i32)
+ret %v4
 =>
-%t:_(i32) = G_TRUNC %x
-%s:_(i32) = nsw G_SHL %t, i32 31
-%r:_(i64) = G_ZEXT %s
-ret %r
+%v1:_(i16) = G_TRUNC %in0(i32)
+%v3:_(i32) = G_CONSTANT i32 16
+%v5:_(i32) = G_ZEXT %v1(i16)
+%v6:_(i32) = nsw G_SHL %v5, %v3(i32)
+%v4:_(i64) = G_ZEXT %v6(i32)
+ret %v4

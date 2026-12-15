@@ -72,9 +72,9 @@ def verify(path):
             # Keep the concrete values in the draft tied to the replay.
             proof = replay["proof"]
             if (path.name != "narrow-shl.mir" or
-                    proof["witness"]["%x"][0] != "0000000000000001" or
+                    proof["witness"]["%in0"][0] != "ffffffff" or
                     proof["observed"] != dict(guard=True, refines=False,
-                                              outputs=[["0000000080000000", "poison"]])):
+                                              outputs=[["00000000ffff0000", "poison"]])):
                 raise ValueError("unexpected counterexample")
         return replay["status"]
 
@@ -96,34 +96,32 @@ def render(number, head, rule, status):
     flags = "`MI.getFlags()`"
     if head == reference:
         flags = f"[{flags}]({LLVM}/blob/{head}/{rule['location']})"
-    test = "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-narrow-shl-to-i32.mir"
+    test = "examples/narrow-shl-nsw.mir"
     return f"""Passing {flags} to the narrower `G_SHL` in {pr} can introduce poison
 when the original shift has `nsw`.
 
-In [`shl_i64_by_31_known_clz`]({LLVM}/blob/{reference}/{test}#L20-L25),
-the mask leaves at least 63 leading zeros, satisfying the KnownBits check.
-When the masked value is 1, the original `i64` shift gives `0x0000000080000000`.
-The `i32` shift with `nsw` produces poison because 2³¹ exceeds the signed
-32-bit range.
+In [this MIR regression case]({REPO}/blob/{version}/{test}), zero-extending
+an `i16` to `i64` guarantees 48 leading zeros. Shifting left by 16 meets
+the KnownBits check. For `0xffff`, the original shift gives
+`0x00000000ffff0000`. The same shift with `nsw` overflows signed `i32`.
 
 Could we drop `nsw` on the narrow shift and add this regression case?
 
-```diff
--    %5:_(i64) = G_SHL %3, %4
-+    %5:_(i64) = nsw G_SHL %3, %4
-```
-
-I reproduced the counterexample in the {source} with {link}.
-After [building the checker]({REPO}/tree/{version}#verify-a-rewrite),
-run these commands from its root.
+I checked the {source} with {link}. After
+[building the checker]({REPO}/tree/{version}#verify-a-rewrite), run these
+commands from its root.
 
 ```sh
 .lake/build/bin/gmir prove {model} --certificate narrow.gmir
 .lake/build/bin/gmir replay narrow.gmir --rewrite {model}
 ```
 
-The result is `REFUTED` with `%x = 1` and `replay = ACCEPTED`.
-I haven't run the patched `llc`."""
+The result is `REFUTED` with `%in0 = 0xffffffff` and `replay = ACCEPTED`.
+To compare the two compiler builds, run the following with their paths.
+
+```sh
+.lake/build/bin/gmir review {test} --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
+```"""
 
 
 def check_direction(path, text):

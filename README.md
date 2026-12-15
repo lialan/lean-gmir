@@ -393,6 +393,28 @@ a typed input, keep the generic assignments, and replace the outgoing
 To check equivalence, swap the two fragments around `=>`, keep the
 input declaration first and prove the reverse direction too.
 
+### Compare a single MIR combiner pass
+
+For a `.mir` test, `gmir review` runs the explicit `-run-pass` list on
+both compilers. A single-block fixture can end with physical output
+copies. Their register names and types must agree across the two dumps.
+The comparison observes all copied bits. For a narrow ABI return, check
+the actual return width before interpreting a register difference.
+
+[This AMDGPU fixture](examples/narrow-shl-nsw.mir) exercises the narrowing
+of a signed-no-wrap shift in [#237714](https://github.com/llvm/llvm-project/pull/237714)
+and [#238803](https://github.com/llvm/llvm-project/pull/238803).
+Use the unmodified compiler and a build with one of the patches.
+
+```sh
+.lake/build/bin/gmir review examples/narrow-shl-nsw.mir \
+  --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
+```
+
+The [extracted rewrite](bot/rules/narrow-shl.mir) is also usable directly
+with `gmir prove`. For input `0xffffffff`, the wide shift yields
+`0x00000000ffff0000`. Keeping `nsw` on the narrow shift introduces poison.
+
 ### Target-specific scalar intrinsics
 
 Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
