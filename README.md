@@ -399,12 +399,16 @@ operations and both slots of the corresponding `DIVREM` against the
 observed literals in both directions. The compiler supplies the two
 separate observations only. Its sampler has no direct `DIVREM` results.
 
-The offline e-graph check covers 403 of 578 entries with 9,932 directional
+The offline e-graph check covers 406 of 578 entries with 10,310 directional
 proofs. The four `DIVREM` projections account for 252 of these. Each
 projection preserves the other slot as a live-out. The proofs quantify
 over the dividend and use every admitted divisor at widths one through
 three, then selected safe constants at larger widths. They do not cover
-variable divisors. The report lists the 175 remaining entries separately.
+variable divisors. Three integer-to-float rules account for 378 directions.
+Lean checks all 21 widening integer width pairs with binary16, binary32
+and binary64 results. Signed conversion after zero extension must use
+unsigned conversion when dropping the extension. The report lists the
+172 remaining entries separately.
 
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions
@@ -426,7 +430,7 @@ The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
 four corresponding names unobserved. These fixtures do not establish
-universal folding laws or add to the 403 offline entries.
+universal folding laws or add to the 406 offline entries.
 
 For each timed compilation, a separate untimed run dumps the complete
 machine function before and after each synth pass. The runner compares

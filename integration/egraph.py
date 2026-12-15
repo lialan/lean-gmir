@@ -240,6 +240,10 @@ def piece_instances(name, drops):
 
 
 def cast_patterns():
+    for outer, inner, result in (("sitofp","sext","sitofp"), ("sitofp","zext","uitofp"),
+                                 ("uitofp","zext","uitofp")):
+        lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
+        yield f"{outer}-of-{inner}", lhs, f"(G_{result.upper()} ?a)", None
     for outer, inner in (("trunc","trunc"),("zext","zext"),("sext","sext"),("sext","zext")):
         lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
         yield f"{outer}-of-{inner}", lhs, f"(G_{inner.upper()} ?a)", None
@@ -269,6 +273,11 @@ def cast_instances(name, lhs, rhs):
             if not valid(inner,w,mid):
                 continue
             arg = (inner,mid,[a])
+            if outer in ("G_SITOFP","G_UITOFP"):
+                op = rhs.split()[0][1:]
+                for out in (16,32,64):
+                    yield [w], mid, out, (outer,out,[arg]), (op,out,[a])
+                continue
             if name.startswith("hoist-"):
                 b = ["in",1,w]
                 constant = name.endswith("-const")

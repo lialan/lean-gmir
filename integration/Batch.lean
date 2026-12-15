@@ -1,3 +1,4 @@
+import GMIR.Float
 import GMIR.MaskFolds
 import GMIR.Quote
 /- Reconstruct kernel proofs for scalar candidates outside the fixed registry. -/
@@ -617,7 +618,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try exact refinesRefl _
     all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
-      selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt])
+      selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt,
+      convertExtended, convertZeroExtended])
     all_goals try (solve
       | apply refinesEq
         first

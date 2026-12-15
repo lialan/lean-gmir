@@ -351,10 +351,13 @@ class EGraph(unittest.TestCase):
         pairs = set(combinations(WIDTHS,2))
         triples = set(combinations(WIDTHS,3))
         rules = list(cast_patterns())
-        self.assertEqual(len(rules),29)
+        self.assertEqual(len(rules),32)
         for name, lhs, rhs, _ in rules:
             rows = list(cast_instances(name,lhs,rhs))
             widths = [(ws[0],mid,out) for ws,mid,out,_,_ in rows]
+            if name.startswith(("sitofp-","uitofp-")):
+                self.assertCountEqual(widths, [(w,m,o) for w,m in pairs for o in (16,32,64)])
+                continue
             if name.endswith("-same") or name == "zext-of-trunc-to-and":
                 self.assertTrue(all(w == out for w,mid,out in widths))
             elif name.startswith("hoist-"):
@@ -369,7 +372,10 @@ class EGraph(unittest.TestCase):
 
     def test_cast_values(self):
         from catalog import Graph
-        cases = {"sext-of-zext": ([3],8,16,["7"],"0007"),
+        cases = {"sitofp-of-sext": ([8],32,16,["ff"],"bc00"),
+                 "sitofp-of-zext": ([8],32,16,["ff"],"5bf8"),
+                 "uitofp-of-zext": ([8],32,16,["ff"],"5bf8"),
+                 "sext-of-zext": ([3],8,16,["7"],"0007"),
                  "trunc-of-sext-wide": ([3],16,8,["4"],"fc"),
                  "trunc-of-zext-narrow": ([8],16,3,["fc"],"4"),
                  "hoist-sext-xor": ([3,3],8,8,["4","1"],"fd"),
