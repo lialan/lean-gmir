@@ -192,6 +192,26 @@ class Inventory(unittest.TestCase):
         self.assertEqual(select([*jobs, wrong_mask, wrong_sum, wrong_cmp]), jobs)
         self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
 
+    def test_disjoint_operands(self):
+        from archive import snapshot
+        from archive_replay import select
+        from candidates import prove
+        from catalog import joint
+        rules = {r["id"]: r for r in snapshot()[0]}
+        jobs = []
+        for suffix in ("3cc10c93a2", "ba39b57777", "b0bfe3bf5e", "92cd3fef6a",
+                       "0ee1df9521", "926ca7dc9a", "4d2b5e1806", "62cdd79524",
+                       "28e47e0e8c", "6037bd31d3"):
+            rule = rules["joint_" + suffix]
+            jobs.extend(joint(rule, dict(m)) for m in rule["plan"]["guards"]["width_maps"])
+        self.assertEqual(len(jobs), 10)
+        overlap, short = deepcopy([jobs[0], jobs[3]])
+        # Overlap bit 0 for XOR, and bit 7 for ADD.
+        overlap["nodes"][1][2][1][2] = "ffff0001"
+        short["nodes"][1][2][1][2] = "00000007"
+        self.assertEqual(select([*jobs, overlap, short]), jobs)
+        self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
+
     def test_self_shift_counts(self):
         from archive import snapshot
         from archive_replay import select

@@ -734,6 +734,23 @@ private def maskExpr : {w : Nat} → GMIR.Expr w → Bool
   | _, .resize _ a => maskExpr a
   | _, _ => false
 
+-- Bound a variable operand by the bits it could set. The final overlap
+-- check then reduces to a closed computation on masks.
+private theorem disjointAnd {w : Nat} (a b m : BitVec w) (h : a &&& m = 0) :
+    a &&& (b &&& m) = 0 := by
+  rw [BitVec.and_comm b, ← BitVec.and_assoc, h]
+  simp
+
+private theorem disjointShift {w : Nat} (a b : BitVec w) (n : Nat)
+    (h : a &&& (BitVec.allOnes w <<< n) = 0) : a &&& (b <<< n) = 0 := by
+  simpa only [BitVec.allOnes_shiftLeft_and_shiftLeft, BitVec.and_comm (b <<< n)]
+    using disjointAnd a (b <<< n) _ h
+
+private theorem disjointExtend {w v : Nat} (a : BitVec w) (b : BitVec v)
+    (h : (BitVec.allOnes w).setWidth v &&& b = 0) : a.setWidth v &&& b = 0 := by
+  rw [BitVec.and_comm] at h ⊢
+  simpa only [← BitVec.setWidth_and, BitVec.and_allOnes] using disjointAnd b (a.setWidth v) _ h
+
 theorem disjointOps {w : Nat} (e : Env) (he : e.Sound)
     (hg : (Guard.masks w 0 1 false).holds e)
     (op : Op) (h : op = .add ∨ op = .xor ∨ op = .or) :
@@ -895,6 +912,15 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     $permutationCases:tactic*
     $overflowCases:tactic*
     $polyCases:tactic*
+    all_goals try (solve
+      | simp [Op.eval, strict, bor, bxor, band, GMIR.add, shift, resizeVal, Refines]
+        with_reducible first
+          | symm; apply disjointXor
+          | symm; apply BitVec.add_eq_or_of_and_eq_zero
+        change _ &&& _ = (0 : BitVec _)
+        try with_reducible apply disjointExtend
+        with_reducible first | apply disjointAnd | apply disjointShift
+        decide)
     all_goals try (solve | simp (disch := decide) only [umulhOne, Refines])
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
