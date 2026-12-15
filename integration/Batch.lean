@@ -899,6 +899,18 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     $orderCases:tactic*
+    -- Expose the defined-count branch before unfolding Refines. The
+    -- replacement must not introduce poison for any in-range source.
+    all_goals try (solve
+      | rw [selfShift]
+        split
+        all_goals simp [resizeVal, Op.eval, band, strict, shift, apply_ite]
+        all_goals simp [Refines, BitVec.toNat_signExtend, BitVec.msb_eq_decide,
+          BitVec.toNat_setWidth, Nat.shiftRight_eq_div_pow]
+        all_goals first
+          | omega
+          | split <;> omega
+          | exact Nat.lt_of_le_of_lt Nat.and_le_left (by assumption))
     all_goals try simp only [selfShift]
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,rotate,threeWay,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,

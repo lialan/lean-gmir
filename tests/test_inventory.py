@@ -192,6 +192,23 @@ class Inventory(unittest.TestCase):
         self.assertEqual(select([*jobs, wrong_mask, wrong_sum, wrong_cmp]), jobs)
         self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
 
+    def test_self_shift_counts(self):
+        from archive import snapshot
+        from archive_replay import select
+        from candidates import prove
+        from catalog import joint
+        ids = {"joint_" + suffix for suffix in
+               ("38836f69da", "dc8167e9b9", "051b07410b", "784395e1aa", "c1731f4b08")}
+        jobs = [joint(rule, dict(m)) for rule in snapshot()[0] if rule["id"] in ids
+                for m in rule["plan"]["guards"]["width_maps"]]
+        self.assertEqual(len(jobs), 17)
+        # At x = 1 the source is defined, but sign extending bit 0 makes
+        # the target shift count all ones.
+        bad = deepcopy(next(d for d in jobs if d["nodes"][-2][0] == "G_SEXT_INREG:8"))
+        bad["nodes"][-2][0] = "G_SEXT_INREG:1"
+        self.assertEqual(select([*jobs, bad]), jobs)
+        self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
+
     def test_shift_masks(self):
         from archive import snapshot
         from archive_replay import select
