@@ -9,6 +9,7 @@ bash integration/extract.sh
 python3 -m unittest discover -s tests
 python3 "$tool/gi-rule-synth.py" recheck --timeout-ms 60000
 python3 integration/baseline.py
+python3 integration/fact_oracle.py
 for db in rules candidates; do
   python3 "$tool/gi-rule-synth.py" joint-recheck --rules "$tool/joint/$db.json" > ".build/$db.recheck.json"
 done

@@ -32,8 +32,24 @@ class Facts(unittest.TestCase):
                 self.assertIn(result["facts"],models)
                 self.assertFalse(precond.eval_dnf(d,result["facts"],vw,rw))
 
+    def test_relations(self):
+        for vw in ([2, 2], [2, 1], [1, 2]):
+            atoms = [(k,0,1) for k in ("ule","ult","abits","ltw","ugew")]
+            atoms += [(k,(b,0),1) for k in ("lead","trail","leadc","trailc") for b in "ZO"]
+            if vw[0] == vw[1]:
+                atoms.append(("all2",("O",0),("Z",1)))
+            masks = [[a] for a in atoms] + [[], [("all",("O",0)), ("ltw",0,1)]]
+            facts = list(product(*[[(z,o,False) for z,o in product(range(1 << w), repeat=2)
+                                    if not z & o] for w in vw]))
+            jobs = [(vw,1,p,[q]) for p,q in product(masks,repeat=2)]
+            for (_,_,p,d), result in zip(jobs, check(jobs), strict=True):
+                models = [f for f in facts if precond.eval_pred(p,f,vw,1)]
+                ok = all(precond.eval_dnf(d,f,vw,1) for f in models)
+                expected = "vacuous" if not models else "proved" if ok else "refuted"
+                self.assertEqual(result["status"],expected,(vw,p,d))
+
     def test_invalid(self):
         for atom in [("def",True), ("all",("X",0)), ("one",-1), ("def",1),
-                     ("ult",0,0), ("lowones",("O",0),1)]:
+                     ("ult",0,1), ("all2",("O",0),("Z",1)), ("lowones",("O",0),1)]:
             with self.assertRaises(ValueError):
                 check([([8],8,[atom],[[]])])

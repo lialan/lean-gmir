@@ -2,44 +2,189 @@ import Lean
 
 open Lean
 
-/-- One literal asserts that a particular bit is known zero or known one.
-    A separate positive literal represents definedness for each input. -/
 abbrev FactBit := (Nat × Nat) × Bool
-abbrev Clause := List FactBit
+abbrev Facts := List FactBit
 
-def consistent (p : Clause) : Bool :=
-  p.all fun l => !p.contains (l.1, !l.2)
+def consistent (f : Facts) : Bool :=
+  f.all fun l => !f.contains (l.1, !l.2)
 
-def entails (p : Clause) (d : List Clause) : Bool :=
-  d.any fun q => q.all fun l => p.contains l
-
-theorem consistentSubset {p f : Clause} (sub : p ⊆ f) (ok : consistent f) :
+theorem consistentSubset {p f : Facts} (sub : p ⊆ f) (ok : consistent f) :
     consistent p := by
   simp [consistent] at *
   intro i b
   exact ⟨fun h k => (ok i b).1 (sub h) (sub k), fun h k => (ok i b).2 (sub h) (sub k)⟩
 
-/-- The smallest consistent fact assignment satisfying p is p itself.
-    A positive DNF stays true when more facts are learned. -/
-theorem implication (p : Clause) (d : List Clause) (ok : consistent p) :
-    entails p d ↔ ∀ f : Clause, consistent f → p ⊆ f → ∃ q ∈ d, q ⊆ f := by
-  simp only [entails, List.any_eq_true, List.all_eq_true, List.contains_iff_mem]
-  constructor
-  · rintro ⟨q,hq,h⟩ f _ sub
-    exact ⟨q,hq,fun _ k => sub (h _ k)⟩
-  · intro h
-    obtain ⟨q,hq,sub⟩ := h p ok (fun _ k => k)
-    exact ⟨q,hq,fun _ k => sub k⟩
+theorem consistentCons {f : Facts} (ok : consistent f) (b : FactBit) :
+    consistent (b :: f) ↔ (b.1, !b.2) ∉ f := by
+  obtain ⟨i,_|_⟩ := b <;> simp [consistent] at * <;> grind
+
+inductive Formula where
+  | atom (bit : FactBit)
+  | both (left right : Formula)
+  | either (left right : Formula)
+  | yes
+  | no
+  deriving DecidableEq
+
+namespace Formula
+
+def holds : Formula → Facts → Bool
+  | atom b, f => f.contains b
+  | both p q, f => p.holds f && q.holds f
+  | either p q, f => p.holds f || q.holds f
+  | yes, _ => true
+  | no, _ => false
+
+theorem mono (p : Formula) {f g : Facts} (h : f ⊆ g) : p.holds f → p.holds g := by
+  induction p <;> simp [holds] at * <;> grind
+
+/-- Enumerate only extensions required by the premise, stopping at the first
+    counterexample. Failure of the continuation is upward closed. -/
+def seek : Formula → Facts → (Facts → Option Facts) → Option Facts
+  | yes, f, k => k f
+  | no, _, _ => none
+  | atom b, f, k => if (b.1, !b.2) ∈ f then none else k (b :: f)
+  | either p q, f, k => p.seek f k <|> q.seek f k
+  | both p q, f, k => p.seek f (fun g => q.seek g k)
+
+def Closed (k : Facts → Option Facts) : Prop :=
+  ∀ f g : Facts, f ⊆ g → consistent g → k f = none → k g = none
+
+theorem seek_none (p : Formula) (f : Facts) (ok : consistent f)
+    (k : Facts → Option Facts) (up : Closed k) :
+    p.seek f k = none ↔ ∀ g : Facts, f ⊆ g → consistent g → p.holds g → k g = none := by
+  induction p generalizing f k with
+  | yes =>
+    simp only [seek, holds, forall_const]
+    exact ⟨fun h g s c => up f g s c h, fun h => h f (by simp) ok⟩
+  | no => simp [seek, holds]
+  | atom b =>
+    simp only [seek, holds, List.contains_iff_mem]
+    constructor
+    · intro h g s c m
+      have sub : b :: f ⊆ g := List.cons_subset.mpr ⟨m,s⟩
+      rw [ite_eq_right ((consistentCons ok b).mp (consistentSubset sub c))] at h
+      exact up _ _ sub c h
+    · intro h
+      split
+      · rfl
+      · exact h _ (by simp) ((consistentCons ok b).mpr (by assumption)) (by simp)
+  | either p q ip iq =>
+    have alt (a b : Option Facts) : (a <|> b) = none ↔ a = none ∧ b = none := by cases a <;> simp
+    simp only [seek, alt, ip f ok k up, iq f ok k up, holds, Bool.or_eq_true]
+    grind
+  | both p q ip iq =>
+    have step : Closed (fun g => q.seek g k) := by
+      intro a b s c h
+      rw [iq a (consistentSubset s c) k up] at h
+      rw [iq b c k up]
+      exact fun g t => h g (List.Subset.trans s t)
+    rw [seek, ip f ok _ step]
+    constructor
+    · intro h g s c pq
+      obtain ⟨a,b⟩ := Bool.and_eq_true _ _ |>.mp pq
+      exact (iq g c k up).mp (h g s c a) g (by simp) c b
+    · intro h g s c a
+      apply (iq g c k up).mpr
+      intro u t d b
+      exact h u (List.Subset.trans s t) d (by simp [holds,p.mono t a,b])
+
+def counterexample (p q : Formula) : Option Facts :=
+  if p = q then none else p.seek [] fun g => if q.holds g then none else some g
+
+theorem implication (p q : Formula) :
+    counterexample p q = none ↔ ∀ g : Facts, consistent g → p.holds g → q.holds g := by
+  unfold counterexample
+  split
+  · subst q
+    simp
+  · have up : Closed (fun g => if q.holds g then none else some g) := by
+      intro f g sub _ h
+      simp at h ⊢
+      exact q.mono sub h
+    rw [seek_none p [] (by simp [consistent]) _ up]
+    simp
+
+end Formula
 
 run_cmd do
-  for name in [``consistentSubset, ``implication] do
-    for ax in ← collectAxioms name do
-      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-        throwError "untrusted axiom {ax} in {name}"
+  for ax in ← collectAxioms ``Formula.implication do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "untrusted axiom {ax}"
+
+structure Mask where
+  i : Nat
+  w : Nat
+  one : Bool
+  deriving FromJson
+
+open Formula
+
+def Mask.bit (t : Mask) (k : Nat) := atom ((t.i,k),t.one)
+
+def conjunction (xs : List Formula) := xs.foldr both yes
+
+/-- Compare an unsigned known-bit mask with a constant. The higher bit
+    decides the comparison unless it agrees with the threshold. -/
+def Mask.atLeast (t : Mask) (n : Nat) : Formula :=
+  if n ≥ 2^t.w then no else
+  (List.range t.w).foldl (fun rest k =>
+    if n.testBit k then both (t.bit k) rest else
+    match rest with
+    | yes => yes
+    | _ => either rest (t.bit k)) yes
+
+/-- ~Zero < n iff Zero ≥ 2^w - n. -/
+def Mask.below (t : Mask) (n : Nat) := t.atLeast (2^t.w - n)
+
+inductive Guard where
+  | defined (t : Mask)
+  | span (t : Mask) (start stop : Nat)
+  | union (t u : Mask)
+  | compare (t u : Mask) (strict : Bool)
+  | threshold (t : Mask) (n : Nat)
+  | active (t u : Mask)
+  | count (t u : Mask) (lead complement : Bool)
+  deriving FromJson
+
+def Guard.formula : Guard → Formula
+  | defined t => t.bit t.w
+  | span t start stop => conjunction ((List.range' start (stop-start)).map t.bit)
+  | union t u => conjunction ((List.range t.w).map fun k => either (t.bit k) (u.bit k))
+  | threshold t n => if t.one then t.atLeast n else t.below n
+  | compare t u strict =>
+    -- Compare zero-extended ~Z and O, keeping the suffix result on equality.
+    (List.range (max t.w u.w)).foldl (fun rest k =>
+      let z := if k < t.w then t.bit k else yes
+      let o := if k < u.w then u.bit k else no
+      either (both z o) (both (either z o) rest)) (if strict then no else yes)
+  | active t u => conjunction ((List.range t.w).map fun k =>
+      either (t.bit k) (u.atLeast (k+1)))
+  | count t u lead complement =>
+    -- Split once on a sufficient prefix length. Tests at adjacent
+    -- positions share one threshold rather than choosing bits independently.
+    let cases := (List.range (t.w+1)).map fun n =>
+      let bits := conjunction ((List.range n).map fun k => t.bit (if lead then t.w-1-k else k))
+      let bound := if complement then u.atLeast (t.w-n) else u.below (n+1)
+      both bits bound
+    cases.foldr either no
+
+def clause (p : List Guard) := conjunction (p.map Guard.formula)
 
 def main : IO Unit := do
   let line ← (← IO.getStdin).getLine
-  let jobs : List (Clause × List Clause) ← IO.ofExcept ((Json.parse line).bind fromJson?)
-  let results := jobs.map fun (p,d) =>
-    if !consistent p then "vacuous" else if entails p d then "proved" else "refuted"
+  let jobs : List (List Guard × List (List Guard)) ← IO.ofExcept ((Json.parse line).bind fromJson?)
+  let mut results := #[]
+  for (lhs,rhs) in jobs do
+    let p := clause lhs
+    let q := match rhs with
+      | [d] => clause d
+      | _ => (rhs.map clause).foldr either no
+    let result := match p.counterexample .no with
+      | none => ("vacuous", [])
+      | some _ =>
+        match p.counterexample q with
+        | none => ("proved", [])
+        | some g => ("refuted", g)
+    results := results.push result
   IO.println (toJson results).compress

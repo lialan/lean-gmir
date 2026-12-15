@@ -75,11 +75,13 @@ maps with infeasible guards. They contribute no evidence of a possible firing.
 
 [FactImplication.lean](integration/FactImplication.lean) checks implication
 over consistent known bits and definedness, independently of concrete values.
-The adapter accepts positive DNFs of `def`, `one`, `all`, `msb`, `lowones` and
-`hiones`. Of 595 clause maps, 307 use only these atoms, including 166 empty
-guards. Removing a single atom gives 148 counterexamples, each checked
-against the consumer predicates. This says the weaker facts do not imply
-the original guard. The rewrite itself might still be valid.
+The Lean search splits positive formulas into consistent extensions. The
+adapter supports masks, flag-free unsigned range comparisons and bit counts
+on 591 of 595 clause maps. The four remaining maps need FP facts. Of the
+591 guards, 24 are infeasible. Removing one atom at a time produces 561
+queries. In 24 the remaining facts still imply the guard. The other 537
+yield counterexamples checked against the consumer predicates. The rewrite
+itself might still be valid. The optional oracle checks each verdict.
 
 [vectors.py](integration/vectors.py) uses the pinned consumer's lane
 expansion for integer build, concat, constant extract, insert and shuffle

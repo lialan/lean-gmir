@@ -11,7 +11,8 @@ sys.path.insert(0, str(TOOL))
 from girs import precond
 
 
-SUPPORTED = {"def", "one", "all", "msb", "lowones", "hiones"}
+SUPPORTED = {"def", "one", "all", "msb", "lowones", "hiones", "all2",
+             "ule", "ult", "ltw", "ugew", "abits", "lead", "trail", "leadc", "trailc"}
 
 
 def clause(vw, rw, pred):
@@ -19,26 +20,45 @@ def clause(vw, rw, pred):
         require(type(i) is int and 0 <= i < len(vw), "fact variable")
         return vw[i]
 
-    bits = []
+    def mask(b,i):
+        require(b in ("Z","O"), "fact term")
+        return dict(i=i,w=width(i),one=b=="O")
+
+    fixed, other = [], []
     for atom in pred:
         match atom:
             case ("def", i):
-                bits.append(((i, width(i)), True))
+                fixed.append(dict(defined=dict(t=mask("O",i))))
             case ("one", i):
-                bits.extend(((i,k), k == 0) for k in range(width(i)))
+                fixed.append(dict(span=dict(t=mask("O",i),start=0,stop=1)))
+                fixed.append(dict(span=dict(t=mask("Z",i),start=1,stop=width(i))))
             case ("all" | "msb" as op, (kind,i)):
                 w = width(i)
-                require(kind in ("Z","O"), "fact term")
-                bits.extend(((i,k), kind == "O") for k in range(0 if op == "all" else w-1,w))
+                fixed.append(dict(span=dict(t=mask(kind,i),start=0 if op=="all" else w-1,stop=w)))
             case ("lowones" | "hiones" as op, (kind,i), j):
                 w = width(i)
                 n = rw if j == "r" else width(j)
-                require(kind in ("Z","O") and n <= w, "fact mask")
-                indices = range(n) if op == "lowones" else range(n,w)
-                bits.extend(((i,k), kind == "O") for k in indices)
+                require(n <= w, "fact mask")
+                start,stop = (0,n) if op=="lowones" else (n,w)
+                fixed.append(dict(span=dict(t=mask(kind,i),start=start,stop=stop)))
+            case ("all2", (a,i), (b,j)):
+                require(width(i) == width(j), "all2 widths")
+                other.append(dict(union=dict(t=mask(a,i),u=mask(b,j))))
+            case ("ltw",i,j):
+                other.append(dict(threshold=dict(t=mask("Z",i),n=width(j))))
+            case ("ugew",i,j):
+                other.append(dict(threshold=dict(t=mask("O",i),n=rw if j=="r" else width(j))))
+            case ("ule" | "ult" as op,i,j):
+                other.append(dict(compare=dict(t=mask("Z",i),u=mask("O",j),strict=op=="ult")))
+            case ("abits",i,j):
+                other.append(dict(active=dict(t=mask("Z",i),u=mask("O",j))))
+            case ("lead" | "trail" | "leadc" | "trailc" as op,(kind,i),j):
+                c = op.endswith("c")
+                other.append(dict(count=dict(t=mask(kind,i),u=mask("O" if c else "Z",j),
+                                             lead=op.startswith("lead"),complement=c)))
             case _:
                 raise ValueError("unsupported fact atom")
-    return list(dict.fromkeys(bits))
+    return fixed + other
 
 
 def check(jobs):
@@ -50,7 +70,7 @@ def check(jobs):
     toolchain()
     raw = canonical(requests)
     require(len(raw) <= 4194304, "fact batch")
-    cmd = ["lake","env","lean","--run","integration/FactImplication.lean"]
+    cmd = ["lean","--run","integration/FactImplication.lean"]
 
     def replay():
         return json.loads(subprocess.check_output(cmd, cwd=ROOT, input=raw+b"\n", timeout=60))
@@ -58,13 +78,17 @@ def check(jobs):
     statuses = replay()
     require(statuses == replay(), "changed implication replay")
     results = []
-    for (vw,rw,p,d),(lhs,_),s in zip(jobs,requests,statuses,strict=True):
-        require(s in ("proved","refuted","vacuous"), "fact result")
+    for (vw,rw,p,d),(s,model) in zip(jobs,statuses,strict=True):
+        require(s in ("proved","refuted","vacuous") and type(model) is list and
+                (s == "refuted" or not model), "fact result")
         result = dict(status=s)
         if s == "refuted":
             facts = [[0,0,False] for _ in vw]
-            for (i,k), value in lhs:
+            for (i,k), value in model:
+                require(type(i) is int and 0 <= i < len(vw) and type(k) is int and
+                        0 <= k <= vw[i] and type(value) is bool, "fact model")
                 if k == vw[i]:
+                    require(value, "negative definedness")
                     facts[i][2] = True
                 else:
                     facts[i][int(value)] |= 1 << k
@@ -76,7 +100,7 @@ def check(jobs):
     return results
 
 
-def catalog():
+def queries():
     jobs = []
     removals = []
     for rule in pinned(TOOL/"rules.json")["rules"]:
@@ -92,13 +116,18 @@ def catalog():
                 # Is the original guard still guaranteed after dropping one atom?
                 for i in range(len(p)):
                     removals.append((vw,rw,p[:i]+p[i+1:],[p]))
-    count = len(jobs)
+    require(len(jobs) == 591 and len(removals) == 561, "fact coverage")
+    return jobs, removals
+
+
+def catalog():
+    jobs, removals = queries()
     results = check(jobs + removals)
-    require(count == 307 and len(removals) == 148, "fact coverage")
-    require(all(r["status"] == "proved" for r in results[:count]), "inconsistent premise")
-    verdicts = Counter(r["status"] for r in results[count:])
-    require(verdicts == {"refuted":148}, "changed fact implications")
-    print(count, "of 595 clause maps,",len(removals),"atom removals",verdicts)
+    status = Counter(r["status"] for r in results[:len(jobs)])
+    changed = Counter(r["status"] for r in results[len(jobs):])
+    require(status == {"proved":567,"vacuous":24}, "guard feasibility")
+    require(changed == {"refuted":537,"proved":24}, "guard implication")
+    print(len(jobs), "of 595 clause maps", status, len(removals), "atom removals", changed)
 
 
 if __name__ == "__main__":
