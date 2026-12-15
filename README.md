@@ -401,19 +401,21 @@ particular file. It rejects a certificate for another rewrite even if
 that certificate is valid on its own. This comparison includes whitespace
 and line endings. Without `--rewrite`, replay checks the bundled input only.
 
-Three [saved certificates](results/b155276) exercise this comparison.
-Use the checker sources and examples at
-[b155276](https://github.com/lialan/lean-gmlir/tree/b155276) if the
-current checkout has different dependencies. From a matching build, run
+The [six standalone certificates](results/9feb67a) use the
+[9feb67a checker](https://github.com/lialan/lean-gmlir/tree/9feb67a).
+From a matching build, check each one against its example.
 
 ```sh
-for name in xor weak nan; do
-  gmir replay "results/b155276/$name.gmir" --rewrite "examples/$name.mir"
+for name in xor knownbits mulhi shuffle weak nan; do
+  gmir replay "results/9feb67a/$name.gmir" --rewrite "examples/$name.mir"
 done
 ```
 
-All three replays should return `ACCEPTED`. Only `xor` should return
-`PROVED`. The other two certificates establish counterexamples.
+All six should return `ACCEPTED`. The first four establish refinements.
+The other two return `REFUTED`. The weak guard permits both inputs to
+be one, and the floating-point conversion changes `7c01` to `7e01`.
+The [earlier certificates](results/b155276) require the
+[b155276 checker](https://github.com/lialan/lean-gmlir/tree/b155276).
 
 Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
 profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1
