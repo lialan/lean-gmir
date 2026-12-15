@@ -1084,8 +1084,14 @@ The checker compares every mapping across the two reports. It sends
 known candidates directly to strict proof reconstruction, since the
 bounded search can miss a provable statement. On recheck it also sends
 previously proved statements from the reconstructed archive directly to
-Lean. A saved proof cannot add a statement to the archive. The commands below run
-this part of the report separately.
+Lean. A saved proof cannot add a statement to the archive.
+
+The first command below checkpoints successful batches in
+`.build/history.sqlite3` after two strict reconstructions. On restart,
+the probe runs again, including on inconclusive statements. An identical
+batch with the same checker still requires one fresh strict reconstruction.
+The second command ignores the database and checks each successful batch
+twice against the saved report.
 
 Two reconstructed
 maps share the same proof for a suffix after a retained `G_FREEZE` prefix.

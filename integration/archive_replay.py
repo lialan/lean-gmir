@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 from archive import classify, shared_statement, snapshot
-from candidates import CHUNK, check, proof_identity, prove, prove_chunk
+from candidates import CHUNK, check, checkpoint, proof_identity, prove, prove_chunk
 from catalog import joint
 from coverage_report import OUT, domain, inventory
 from worker import canonical, checked_registry, load, require
@@ -16,7 +16,7 @@ def select(batch):
     return [d for d, r in zip(batch, replies, strict=True) if "diagnostic" not in r]
 
 
-def reconstruct(batch, required):
+def reconstruct(batch, required, initial=None):
     # The bounded probe may time out even for a known candidate. Always
     # reconstruct those statements strictly, without loading saved verdicts.
     pending = [d for d in batch if canonical(d) not in required]
@@ -24,6 +24,9 @@ def reconstruct(batch, required):
     selected = [d for d in batch if canonical(d) in required or canonical(d) in found]
     if not selected:
         return []
+    if initial is not None:
+        # Each selection fits one chunk. Never checkpoint a probe verdict.
+        return checkpoint(OUT/"history.sqlite3", initial, selected)
     proofs = prove(selected)
     require(proofs == prove(selected), "different historical replay")
     return proofs
@@ -51,8 +54,9 @@ def run(recheck=False):
         # The saved DAGs only select jobs from the independently rebuilt
         # archive. Reconstruct every claimed success even if the probe misses.
         required.update(canonical(p["dag"]) for p in load(path)["proofs"])
+    replay = partial(reconstruct, required=required, initial=None if recheck else initial)
     with ThreadPoolExecutor(max_workers=8) as pool:
-        proofs = [p for group in pool.map(partial(reconstruct, required=required), chunks) for p in group]
+        proofs = [p for group in pool.map(replay, chunks) for p in group]
     for i, p in enumerate(proofs):
         p["index"] = i
     check([jobs[canonical(p["dag"])] for p in proofs], proofs)

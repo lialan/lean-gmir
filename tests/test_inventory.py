@@ -260,6 +260,29 @@ class Inventory(unittest.TestCase):
         self.assertEqual(proof["dag"], dag)
         self.assertEqual(proof["tier"], "kernel")
 
+    def test_archive_resume_retries_unknowns(self):
+        import archive_replay
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from worker import canonical
+        dag = dict(inputs=[8], guard=["true"], nodes=[], outputs=[[["in",0,8],["in",0,8]]])
+        other = dict(dag, guard=["zero",8,0])
+        proof = dict(index=0, dag=dag, axioms=[], tier="kernel")
+        initial = dict(prover="batch")
+        with TemporaryDirectory() as tmp, patch.object(archive_replay, "OUT", Path(tmp)), \
+                patch("candidates.proof_identity", return_value=initial), \
+                patch("candidates.prove_chunk", return_value=[proof]) as prove, \
+                patch("archive_replay.select", return_value=[]) as probe:
+            for calls in (2, 3):
+                self.assertEqual(archive_replay.reconstruct(
+                    [dag, other], {canonical(dag)}, initial), [proof])
+                self.assertEqual(prove.call_count, calls)
+                probe.assert_called_with([other])
+            self.assertEqual(probe.call_count, 2)
+            prove.side_effect = FileNotFoundError
+            with self.assertRaises(FileNotFoundError):
+                archive_replay.reconstruct([dag, other], {canonical(dag)}, initial)
+
     def test_recheck_reconstructs_previous_successes(self):
         import archive_replay
         from tempfile import TemporaryDirectory
