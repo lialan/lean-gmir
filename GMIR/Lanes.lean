@@ -15,4 +15,20 @@ theorem liftLanes {r : Rule} (valid : r.Valid) {n m : Nat} (indices : Fin m → 
   intro lanes sound guard o member j
   exact valid _ (sound _) (guard j) o member
 
+/-- A pointwise rule has the same semantics at every positive runtime scale.
+    Scalar operands are shared in concrete executions. Allowing them to vary
+    by lane strengthens the forward direction. A constant environment suffices
+    to lift a counterexample in the reverse direction. -/
+def Rule.ScalableValid (r : Rule) (factor : Nat) : Prop :=
+  ∀ scale : Nat, 0 < scale → LaneValid r (scale * factor) (scale * factor) id
+
+theorem scalableValid_iff {r : Rule} {factor : Nat} (pos : 0 < factor) :
+    r.ScalableValid factor ↔ r.Valid := by
+  constructor
+  · intro h e sound guard o member
+    exact h 1 (by decide) (fun _ => e) (fun _ => sound) (fun _ => guard)
+      o member ⟨0, by simpa using pos⟩
+  · intro h _ _
+    exact liftLanes h id
+
 end GMIR
