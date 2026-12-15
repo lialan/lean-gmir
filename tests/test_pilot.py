@@ -109,3 +109,44 @@ class Pilot(unittest.TestCase):
         records[8] = records[0]
         with self.assertRaisesRegex(ValueError, "selection mismatch"):
             check_selection(selected,records,"hash")
+
+    def test_function_frame(self):
+        from instances import check_frame
+        module = '--- |\n  target triple = "amdgcn-amd-amdhsa"\n...\n'
+        header = "---\nname: first\nisSSA: true\nlegalized: false\ntracksRegLiveness: true\nselected: false\n"
+        body = "body: |\n  bb.0:\n...\n"
+        other = header.replace("first","next") + body
+        check_frame(module + header + body + other, "first", "amdgcn")
+        for bad in ("---\nname: first\n...\n", header + "isSSA: false\n" + body,
+                    (header + body)*2, header + body.replace("body: |","absent: |")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_frame(module + bad + other, "first", "amdgcn")
+
+    def test_extraction_indices(self):
+        from instances import check_xor, check_joint
+        x = dict(reg="%1",w=8,type="s8",**{"def":"G_TRUNC"})
+        z = dict(x,reg="%9",zero="0xFF",one="0x0",**{"def":"G_AND"})
+        expr = dict(op="G_XOR",bb=0,flags=[],uses=1,reg="%10",type="s8",w=8,
+                    args=[{"in":0},{"in":1}])
+        xor = dict(fn="xor_8_fwd",bb=0,root="%10",interior=1,expr=expr,inputs=[x,z])
+        check_xor(xor,8,False)
+        for bad in (dict(xor,bb=False), dict(xor,expr=dict(expr,uses=True)),
+                    dict(xor,expr=dict(expr,args=[{"in":False},{"in":1}])),
+                    dict(xor,inputs=[dict(x,**{"def":"G_FREEZE"}),z])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_xor(bad,8,False)
+
+        def reg(n, uses):
+            return dict(reg=f"%{n}",w=64,type="i64",uses=uses,defined=True)
+        x = dict(reg(2,2),pos=2,**{"def":"G_MERGE_VALUES"})
+        c = dict(reg(3,1),pos=3,const="0xF",**{"def":"G_CONSTANT"})
+        m = dict(op="G_AND",pos=4,flags=[],defs=[reg(4,2)],args=expr["args"])
+        s = dict(op="G_SUB",pos=5,flags=[],defs=[reg(5,1)],args=[{"in":0},{"node":0,"res":0}])
+        joint = dict(kind="region",fn="and_sub",bb=0,chunk=0,args_noundef=True,
+                     inputs=[x,c],instrs=[m,s])
+        check_joint(joint,"and_sub")
+        for bad in (dict(joint,fn="flag"), dict(joint,chunk=False),
+                    dict(joint,instrs=[m,dict(s,pos=4)]),
+                    dict(joint,instrs=[m,dict(s,args=[{"in":0},{"node":0,"res":False}])])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_joint(bad,"and_sub")

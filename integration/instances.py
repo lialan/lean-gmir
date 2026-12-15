@@ -34,10 +34,12 @@ def check_xor(row, w, reverse):
     a, z = row["inputs"][::(-1 if reverse else 1)]
     last = 10 if w < 32 else 7
     retained = "%3" if row["fn"] == "xor_known_zero_s16" else ("%1" if w < 32 else "%0")
-    require(row["bb"] == expr["bb"] == 0 and row["root"] == expr["reg"] == f"%{last}"
-            and expr["op"] == "G_XOR" and expr["flags"] == [] and expr["uses"] == 1
-            and expr["args"] == [{"in": 0}, {"in": 1}]
+    require(canonical([row["bb"],expr["bb"],row["interior"],expr["uses"]]) == b"[0,0,1,1]"
+            and row["root"] == expr["reg"] == f"%{last}"
+            and expr["op"] == "G_XOR" and expr["flags"] == []
+            and canonical(expr["args"]) == canonical([{"in":0},{"in":1}])
             and all(x["type"] == f"s{w}" and x["w"] == w for x in (expr,a,z))
+            and a["def"] == ("G_TRUNC" if w < 32 else "COPY")
             and a["reg"] == retained and z["reg"] == f"%{last-1}"
             and z["def"] == "G_AND" and int(z["zero"],16) == (1 << w)-1
             and int(z["one"],16) == 0, "wrong XOR binding or missing known bits")
@@ -51,23 +53,29 @@ def check_joint(row, fn):
     m, s = row["instrs"]
     md, = m["defs"]
     sd, = s["defs"]
-    require(row["bb"] == row["chunk"] == 0 and row["args_noundef"] is True
+    require(row["kind"] == "region" and row["fn"] == fn and row["args_noundef"] is True
+            and canonical([row["bb"],row["chunk"],x["pos"],c["pos"],m["pos"],s["pos"]])
+                == b"[0,0,2,3,4,5]"
             and x["defined"] is True and x["reg"] == "%2" and x["def"] == "G_MERGE_VALUES"
             and c["reg"] == "%3" and c["def"] == "G_CONSTANT" and int(c["const"],16) == 15
             and all(v["type"] == "i64" and v["w"] == 64 for v in (x,c,md,sd))
-            and [v["uses"] for v in (x,c,md,sd)] == [2,1,2,1]
+            and canonical([v["uses"] for v in (x,c,md,sd)]) == b"[2,1,2,1]"
             and md["reg"] == "%4" and sd["reg"] == "%5"
-            and m["op"] == "G_AND" and m["args"] == [{"in":0},{"in":1}] and not m["flags"]
-            and s["op"] == "G_SUB" and s["args"] == [{"in":i},{"node":0,"res":0}]
+            and m["op"] == "G_AND" and canonical(m["args"]) == canonical([{"in":0},{"in":1}]) and m["flags"] == []
+            and s["op"] == "G_SUB" and canonical(s["args"]) == canonical([{"in":i},{"node":0,"res":0}])
             and s["flags"] == (["nsw"] if fn == "flag" else []), "joint guard or frame")
 
 
 def check_frame(text, fn, triple):
-    require(f'target triple = "{triple}-amd-amdhsa"' in text, "target")
-    header = re.search(r"^name: +" + re.escape(fn) + r"\n(.*?)^body:", text, re.M | re.S)
-    require(header and all(re.search("^" + key + ": +" + val + "$", header[1], re.M)
-            for key,val in [("isSSA","true"),("legalized","false"),
-                            ("tracksRegLiveness","true"),("selected","false")]), "stage or SSA")
+    module, *functions = re.split(r"^---$", text, flags=re.M)
+    require(re.findall(r'^ +target triple = "(.*)"$', module, re.M) == [triple + "-amd-amdhsa"], "target")
+    matches = [doc for doc in functions if re.search(r"^name: +" + re.escape(fn) + "$", doc, re.M)]
+    require(len(matches) == 1, "missing or duplicate function")
+    header, body, _ = matches[0].partition("\nbody:")
+    require(body and re.findall(r"^name: +(.*)$", header, re.M) == [fn] and
+            all(re.findall("^" + key + ": +(.*)$", header, re.M) == [val]
+                for key,val in [("isSSA","true"),("legalized","false"),
+                                ("tracksRegLiveness","true"),("selected","false")]), "stage or SSA")
 
 
 def check_instances(check=False):
