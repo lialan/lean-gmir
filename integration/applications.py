@@ -2,11 +2,14 @@
 from functools import partial
 from hashlib import sha256
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
 import subprocess
 import time
+
+from worker import load
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".build/mir"
@@ -49,8 +52,10 @@ def capture(tag, src, passes, prefix=None, binary=LLC, *, check=False):
                 binary=digest(binary), source=digest(src), result=digest(dst))
     path = OUT / (tag + ".json")
     if check:
-        saved = json.loads(path.read_text())
-        require(saved["seconds"] > 0 and dict(saved, seconds=meta["seconds"]) == meta,
+        saved = load(path)
+        seconds = saved["seconds"]
+        require(type(seconds) is float and isfinite(seconds) and seconds > 0 and
+                dict(saved, seconds=meta["seconds"]) == meta,
                 "changed capture identity " + tag)
     else:
         path.write_text(json.dumps(meta))

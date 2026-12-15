@@ -47,13 +47,14 @@ def body(lines):
 
 
 def exported(row, inputs):
-    require(row["version"] == 3 and row["bb"] == 0 and row["stage"] == "pre-legalizer"
+    require(type(row["version"]) is int and row["version"] == 3 and
+            type(row["bb"]) is int and row["bb"] == 0 and row["stage"] == "pre-legalizer"
             and row["triple"] == TRIPLE + "-amd-amdhsa" and row["profitable"] is True
-            and row["refinement"] is False and not row["blocker"], "unsupported region")
+            and row["refinement"] is False and row["blocker"] == "", "unsupported region")
     roots, = row["roots"]
     bindings = {}
     for i, item in enumerate(row["inputs"]):
-        require(item["in"] == i and item["type"] == "s32" and item["def"] == "COPY"
+        require(type(item["in"]) is int and item["in"] == i and item["type"] == "s32" and item["def"] == "COPY"
                 and item["id"] not in bindings, "input type")
         bindings[item["id"]] = (i, item["reg"])
     require(sorted(r for _,r in bindings.values()) == [f"%{i}" for i in range(len(inputs))],
@@ -63,8 +64,11 @@ def exported(row, inputs):
         entries = row[side] if side == "optimized" else row["inputs"] + row["constants"] + row[side]
         for node in entries:
             k = node["id"]
-            require(type(k) is int and k not in values, "duplicate node")
+            require(type(k) is int and k >= 0 and k not in values, "invalid or duplicate node")
+            require(set(node) & {"in","value","op","args"} in ({"in"},{"value"},{"op","args"}),
+                    "ambiguous node")
             if "in" in node:
+                require(k in bindings and type(node["in"]) is int, "invalid input")
                 index, reg = bindings[k]
                 require(index == node["in"], "input binding")
                 value = ["in", int(reg[1:]), 32]
@@ -74,11 +78,18 @@ def exported(row, inputs):
                     require(re.fullmatch(r"0x[0-9A-Fa-f]{1,8}", node["value"]), "constant")
                     value = literal(32, int(node["value"],16))
                 else:
+                    require(type(node["args"]) is list and all(type(a) is int for a in node["args"]),
+                            "invalid operands")
                     left, right = node["args"]
                     require(node["op"] in OPS and left in values and right in values, "edge")
                     value = node["op"], 32, [values[left], values[right]]
             values[k] = value
-        yield values[roots[side]]
+        root = roots[side]
+        require(type(root) is int and root in values, "invalid root")
+        if side == "original":
+            require(any(n["id"] == root and n["reg"] == roots["reg"] for n in row[side]),
+                    "wrong root register")
+        yield values[root]
 
 
 def frame(text):

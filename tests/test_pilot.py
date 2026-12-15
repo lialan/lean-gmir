@@ -79,9 +79,11 @@ class Pilot(unittest.TestCase):
             with patch("applications.subprocess.check_output",return_value=result):
                 self.assertEqual(run(True), {"test":["bb.0:"]})
                 path = Path(tmp)/"capture.json"
-                path.write_text(json.dumps(dict(json.loads(path.read_text()),command=[])))
-                with self.assertRaisesRegex(ValueError,"changed capture identity"):
-                    run(True)
+                saved = json.loads(path.read_text())
+                for bad in [dict(command=[]), dict(seconds=True), dict(seconds=float("inf"))]:
+                    path.write_text(json.dumps(dict(saved, **bad)))
+                    with self.assertRaisesRegex(ValueError,"changed capture identity"):
+                        run(True)
 
     def test_codegen(self):
         from codegen import check

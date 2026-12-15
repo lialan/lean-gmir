@@ -275,14 +275,36 @@ class Materialization(unittest.TestCase):
     def test_bad_export(self):
         from materialize import exported
         row = dict(version=3,bb=0,stage="pre-legalizer",triple="amdgpu11.00-amd-amdhsa",
-                   profitable=True,refinement=False,blocker="",roots=[dict(original=0,optimized=1)],
+                   profitable=True,refinement=False,blocker="",roots=[dict(original=1,optimized=1,reg="%1")],
                    inputs=[{"id":0,"in":0,"reg":"%0","type":"s32","def":"COPY"}],
-                   constants=[],original=[],optimized=[{"id":0,"in":0}])
+                   constants=[],original=[dict(id=1,reg="%1",op="G_ADD",type="s32",args=[0,0])],
+                   optimized=[{"id":0,"in":0}])
         for node in (dict(id=0,type="s32",value="0x0"),
                      dict(id=1,type="s32",op="G_ADD",args=[1,0]),
                      dict(id=1,type="s32",value="0x100000000")):
             with self.assertRaises(ValueError):
                 list(exported(dict(row,optimized=row["optimized"]+[node]),["$vgpr0"]))
+
+    def test_export_types(self):
+        from materialize import exported
+        item = {"id":0, "in":0}
+        node = dict(id=1,type="s32",op="G_ADD",args=[0,0])
+        row = dict(version=3,bb=0,stage="pre-legalizer",triple="amdgpu11.00-amd-amdhsa",
+                   profitable=True,refinement=False,blocker="",roots=[dict(original=1,optimized=1,reg="%1")],
+                   inputs=[{**item,"reg":"%0","type":"s32","def":"COPY"}],constants=[],
+                   original=[dict(node,reg="%1")],optimized=[item,node])
+        def decode(**updates):
+            return list(exported(dict(row, **updates),["$vgpr0"]))
+        src, dst = decode()
+        self.assertEqual(src, dst)
+        for bad in [dict(bb=False), dict(optimized=[{**node,**item},node]),
+                    dict(optimized=[item,dict(node,value="0x0")]),
+                    dict(optimized=[item,dict(node,args=[False,0])]),
+                    dict(optimized=[{"id":0,"in":False},node]),
+                    dict(roots=[dict(row["roots"][0],optimized=True)]),
+                    dict(roots=[dict(row["roots"][0],reg="%0")])]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                decode(**bad)
 
     def test_frame(self):
         from materialize import frame
