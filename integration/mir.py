@@ -24,7 +24,8 @@ def invalid_number(value):
 
 def parse(text):
     try:
-        return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_number)
+        return json.loads(text, object_pairs_hook=unique, parse_float=invalid_number,
+                          parse_constant=invalid_number)
     except (ValueError, RecursionError) as e:
         raise Invalid(str(e)) from e
 

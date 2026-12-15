@@ -6,34 +6,62 @@ import subprocess
 import sys
 
 from mir import Invalid, Unsupported, evaluate, lower, parse, sample
+from proof import Rejected, certify, kernel, replay, search, statement
+from worker import canonical, digest
 
 
 def run():
     parser = argparse.ArgumentParser(prog="gmir")
     commands = parser.add_subparsers(dest="command", required=True)
-    for cmd in ("check", "eval"):
+    for cmd in ("check", "eval", "prove", "replay", "export-lean"):
         p = commands.add_parser(cmd)
         p.add_argument("file", type=Path)
         if cmd == "eval":
             p.add_argument("--inputs", type=Path, required=True)
+        if cmd == "prove":
+            p.add_argument("--certificate", type=Path)
     args = parser.parse_args()
-    names, dag = lower(args.file.read_bytes().decode())
+    data = args.file.read_bytes()
+    if args.command == "replay":
+        return replay(data)
+    text = data.decode()
+    names, dag = lower(text)
     if args.command == "check":
         return dict(status="CHECKED", dag=dag)
-    row = sample(names, dag, parse(args.inputs.read_bytes().decode()))
-    result, = evaluate(dag, [row])
-    return dict(status="EVALUATED", **result)
+    if args.command == "eval":
+        row = sample(names, dag, parse(args.inputs.read_bytes().decode()))
+        result, = evaluate(dag, [row])
+        return dict(status="EVALUATED", **result)
+    proof = search(names, dag)
+    if proof is None:
+        if args.command == "export-lean":
+            return statement(dag)
+        return dict(status="UNKNOWN")
+    source, body = certify(text, names, dag, proof)
+    body["axioms"] = kernel(source)
+    if args.command == "export-lean":
+        return source
+    package = dict(body=body, sha256=digest(body))
+    if args.certificate:
+        with args.certificate.open("xb") as out:
+            out.write(canonical(package) + b"\n")
+    return dict(status=body["status"], proof=proof,
+                certificate=str(args.certificate) if args.certificate else package)
 
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(run()))
+        result = run()
+        print(result if isinstance(result, str) else json.dumps(result))
     except (Invalid, UnicodeError) as e:
         print(json.dumps(dict(status="INVALID_INPUT", reason=str(e))))
         sys.exit(2)
     except Unsupported as e:
         print(json.dumps(dict(status="UNSUPPORTED", reason=str(e))))
         sys.exit(3)
-    except (OSError, subprocess.SubprocessError, ValueError) as e:
+    except Rejected as e:
+        print(json.dumps(dict(diagnostic="REPLAY_REJECTED", reason=str(e))), file=sys.stderr)
+        sys.exit(1)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
         print(json.dumps(dict(diagnostic="TOOL_ERROR", reason=str(e))), file=sys.stderr)
         sys.exit(1)
