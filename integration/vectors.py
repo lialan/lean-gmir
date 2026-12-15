@@ -28,15 +28,15 @@ class Lanes(vector.Lanes):
         iw = self.scalar_width(idx)
         lanes = self.of(v)
         if op == "G_INSERT_VECTOR_ELT":
-            if len(lanes) == 1 << iw:
-                return result
             value, = self.of(expr[3])
             ew = ops.elem(w)
             inside = ("G_ICMP:ult",1,idx,("const",iw,len(lanes)))
             expected, defined = [], []
             for j, old in enumerate(lanes):
                 test = ("G_ICMP:eq",1,idx,("const",iw,j))
-                checked = ("G_SELECT",ew,inside,old,("G_IMPLICIT_DEF",ew))
+                checked = old
+                if len(lanes) < 1 << iw:
+                    checked = ("G_SELECT",ew,inside,old,("G_IMPLICIT_DEF",ew))
                 expected.append(("G_SELECT",ew,test,value,checked))
                 defined.append(("G_SELECT",ew,test,value,old))
             require(result == tuple(expected), "unexpected insert lane expansion")

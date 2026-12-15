@@ -223,11 +223,11 @@ class Vectors(unittest.TestCase):
         from girs import vector
         def damaged(lanes, info, w, ws, attr, args):
             return vector._v_insert_elt(lanes,info,w,ws,attr,args)[::-1]
-        idx = ("G_AND",32,Y,("const",32,1))
-        expr = ("G_INSERT_VECTOR_ELT",V2,X,("var",2),idx)
         with patch.dict(vector._VECTOR, G_INSERT_VECTOR_ELT=damaged):
-            with self.assertRaisesRegex(ValueError,"insert lane expansion"):
-                lower([V2,32,8],expr,expr)
+            for iw, idx in [(1,Y), (32,("G_AND",32,Y,("const",32,1)))]:
+                expr = ("G_INSERT_VECTOR_ELT",V2,X,("var",2),idx)
+                with self.subTest(iw=iw), self.assertRaisesRegex(ValueError,"insert lane expansion"):
+                    lower([V2,iw,8],expr,expr)
 
     def test_indexed_rewrite(self):
         # Inserting a lane and reading it back refines to the inserted value.
