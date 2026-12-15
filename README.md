@@ -318,7 +318,15 @@ Dynamic element indices require exactly two, four or eight lanes and an
 index of one, two or three bits respectively. [VectorIndex.lean](integration/VectorIndex.lean)
 proves the extract fallback unobservable for every bit pattern and poison.
 The adapter checks the full comparison chain before replacing that fallback.
-Other dynamic domains and undefined shuffle entries are rejected. Run the focused tests with
+Other dynamic domains and undefined shuffle entries are rejected.
+
+For one fixed schedule, `vectors.synthesize` calls the consumer's precondition
+search with the unconditional case and single-register definedness guards.
+The guard must cover every lane, up to the decoder limit of three atoms.
+A witness must use the same known-bit masks across the lanes of a register.
+Lean replays the failing output before the consumer can prune a guard.
+Passing samples without a proof leave the query undecided.
+Run the focused tests with
 `python3 -S -m unittest discover -s tests -p test_vectors.py` after setup.
 
 ## Reproduce the compiler experiments

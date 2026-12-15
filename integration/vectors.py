@@ -1,12 +1,12 @@
 """Lower fixed integer girs expressions into one ordered, stable scalar tuple."""
 import sys
 
-from candidates import proof_identity, prove
+from candidates import proof_identity, prove, prove_chunk
 from catalog import Graph, TOOL, literal
-from worker import canonical, issue, replay, require
+from worker import call, canonical, issue, replay, require
 
 sys.path.insert(0, str(TOOL))
-from girs import ir, ops, vector
+from girs import ir, ops, synth, vector
 
 
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
@@ -36,7 +36,7 @@ class Lanes(vector.Lanes):
         return (defined,)
 
 
-def lower(widths, source, target):
+def lower(widths, source, target, *, defined=None):
     def check_type(t):
         require(type(t) is int and 1 <= ops.elem(t) <= 256 and
                 (ops.lanes(t) == 0 or 2 <= ops.lanes(t) <= 8), "unsupported scalar or vector type")
@@ -81,12 +81,21 @@ def lower(widths, source, target):
 
     pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]
     require(len(pairs) == max(1,ops.lanes(ir.width(source,widths))), "missing result lane")
-    return Graph().dag(lanes.svw, ["true"], pairs), lanes.origin
+    guard = ["true"]
+    if defined is not None:
+        require(type(defined) is int and 0 <= defined < len(widths), "guard register")
+        group = lanes.var_lanes[defined]
+        require(len(group) <= 3, "guard atom budget")
+        atoms = [["defined",lanes.svw[i],i] for i in group]
+        guard = atoms.pop()
+        for atom in reversed(atoms):
+            guard = ["and",atom,guard]
+    return Graph().dag(lanes.svw, guard, pairs), lanes.origin
 
 
-def verify(widths, source, target, saved=None):
-    dag, origins = lower(widths, source, target)
-    request = dict(widths=widths, source=source, target=target)
+def verify(widths, source, target, saved=None, *, defined=None):
+    dag, origins = lower(widths, source, target, defined=defined)
+    request = dict(widths=widths, source=source, target=target, defined=defined)
     result = dict(**proof_identity(), request=request, origins=origins, dag=dag, proofs=prove([dag]))
     if saved is None:
         saved = dict(result, proofs=prove([dag]))
@@ -94,16 +103,16 @@ def verify(widths, source, target, saved=None):
     return result
 
 
-def feedback(widths, source, target, witness, saved=None):
+def feedback(widths, source, target, witness, saved=None, *, defined=None):
     """Project a checked scalar witness back to one value and fact set per register."""
-    dag, origins = lower(widths, source, target)
+    dag, origins = lower(widths, source, target, defined=defined)
     require(len(witness) == len(origins), "vector witness arity")
     lanes = vector.Lanes(widths)
     for group in lanes.var_lanes:
         require(all(witness[k][1:] == witness[group[0]][1:] for k in group),
                 "inconsistent register masks")
     jobs = [dict(dag=dag, samples=[witness])]
-    request = dict(widths=widths, source=source, target=target, origins=origins)
+    request = dict(widths=widths, source=source, target=target, defined=defined, origins=origins)
     evidence = issue(jobs) if saved is None else saved["evidence"]
     cert, = replay(jobs, evidence)
     require(cert["status"] == "refuted" and canonical(cert["witness"]) == canonical(witness),
@@ -120,3 +129,41 @@ def feedback(widths, source, target, witness, saved=None):
     if saved is not None:
         require(canonical(result) == canonical(saved), "changed vector feedback")
     return result
+
+
+def synthesize(widths, source, target, facts, samples):
+    """Search one fixed schedule for an unconditional or single definedness guard."""
+    from types import SimpleNamespace
+
+    schedule = [(source, target, widths, {})]
+    backend = SimpleNamespace(calls=0)
+    rejected = []
+
+    def check(sched, dnf, counter, const_vars):
+        require(sched == schedule and not const_vars, "unexpected vector schedule")
+        pred, = dnf
+        if pred:
+            atom, = pred
+            if atom[0] != "def" or ops.lanes(widths[atom[1]]) > 3:
+                return "unknown", None
+            defined = atom[1]
+        else:
+            defined = None
+        counter.calls += 1
+        dag, _ = lower(widths, source, target, defined=defined)
+        reply, = call("evalBatch", [dict(dag=dag, samples=samples)])
+        for row, witness in zip(reply["rows"], samples, strict=True):
+            if row["guard"] and not row["refines"]:
+                result = feedback(widths, source, target, witness, defined=defined)
+                rejected.append(result)
+                return "invalid", result["counterexample"]
+        probe, = prove_chunk([dag], probe=True)
+        if "diagnostic" in probe:
+            return "unknown", None
+        return "valid", verify(widths, source, target, defined=defined)
+
+    vw, rw = vector.precond_widths(widths, ir.width(source,widths))
+    valid, stats = synth.synthesize_precondition(
+        source, target, widths, facts, schedule, backend, synth.SynthLimits(max_atoms=1),
+        fvw=vw, frw=rw, verify_fn=check)
+    return valid, stats, rejected

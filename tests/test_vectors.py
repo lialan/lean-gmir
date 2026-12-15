@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from candidates import prove
 from replay import sample
-from vectors import feedback, lower, verify
+from vectors import feedback, lower, synthesize, verify
 from worker import call
 from girs import ops
 
@@ -64,6 +64,33 @@ class Vectors(unittest.TestCase):
         damaged["evidence"]["body"]["certificates"][0]["witness"][0][0] = "01"
         with self.assertRaisesRegex(ValueError,"corrupt"):
             feedback([V2,8],src,X,xs,damaged)
+
+    def test_synthesis(self):
+        # The source reads Y only in the second lane. The target now
+        # requires Y to be defined in the first lane as well.
+        mix = ("G_SHUFFLE_VECTOR:0.3",V2,X,Y)
+        src, dst = ("G_XOR",V2,mix,mix), ("G_XOR",V2,Y,Y)
+        a = sample(8,1)
+        xs = [a,a,["poison","00","00"],a]
+        valid, stats, rejected = synthesize([V2,V2],src,dst,[(0,0,True)]*2,[xs])
+        self.assertEqual(stats["counterexamples"], 1)
+        self.assertEqual(stats["pruned_by_cex"], 1)
+        self.assertEqual(rejected[0]["env"], ((1,1),(None,1)))
+        (pred, saved), = valid
+        self.assertEqual(pred, (("def",1),))
+        self.assertEqual(saved["dag"]["guard"], ["and",["defined",8,2],["defined",8,3]])
+        verify([V2,V2],src,dst,saved,defined=1)
+        with self.assertRaisesRegex(ValueError,"inconclusive"):
+            feedback([V2,V2],src,dst,xs,defined=1)
+        with self.assertRaisesRegex(ValueError,"guard atom budget"):
+            lower([V4,V4],BUILD,MIX,defined=0)
+
+    def test_inconclusive_search(self):
+        # Identical samples alone cannot prove that two registers agree.
+        xs = [sample(8,0)] * 4
+        valid, stats, rejected = synthesize([V2,V2],X,Y,[(0,0)]*2,[xs])
+        self.assertEqual((valid,rejected), ([],[]))
+        self.assertEqual((stats["unknown"],stats["pruned_by_cex"]), (1,0))
 
     def test_shared_scalar(self):
         src = ("G_INSERT_VECTOR_ELT:1",V2,("G_BUILD_VECTOR",V2,X,X),Y)
