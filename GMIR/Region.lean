@@ -90,6 +90,13 @@ inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
   | lit (x : BitVec n) : Expr n
   | bin (op : Op) (a b : Expr n) : Expr n
+  -- The extension decoder binds the full profile and opcode to a typed operation.
+  | mulLow (name : String) (signed high : Bool) (a b : Expr 32) : Expr n
+  | maskedField (name : String) (signed : Bool) (a : Expr n) (offset size : Expr 32) : Expr n
+  | classMask (name : String) (a : Expr n) (mask : Expr 32) : Expr 1
+  | fraction (name : String) (a : Expr n) : Expr n
+  | exponent (name : String) (a : Expr m) : Expr n
+  | scaledNibble (name : String) (a : Expr 32) : Expr 32
   | division (signed paired remainder : Bool) (a : Expr n) (b : BitVec n) : Expr n
   | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
   | shlSat (signed : Bool) (a : Expr n) (b : Expr m) : Expr n
@@ -166,11 +173,57 @@ def absVal : Value w → Value w
   | .poison => .poison
   | .val x => .val (if x.slt 0 then -x else x)
 
+/-- Gradual underflow. The exponent for infinities and NaNs is zero.
+    Mantissa NaNs are quieted. No status flags are observed. -/
+def splitFP {w : Nat} (x : BitVec w) : BitVec w × Int := Id.run do
+  let f := if w == 16 then 10 else if w == 32 then 23 else 52
+  let bias := 2^(w-f-2) - 1
+  let m := FPBits.magnitude x
+  let e := m >>> f
+  if m == 0 then return (x, 0)
+  if e == 2*bias+1 then
+    return (if m % 2^f == 0 then x else x ||| BitVec.ofNat w (2^(f-1)), 0)
+  let k := if e == 0 then f - m.log2 else 0
+  let fraction := (m <<< k) % 2^f
+  let sign := x.toNat - m
+  return (BitVec.ofNat w (sign + (bias-1)*2^f + fraction), (max e 1 : Nat) + 1 - (bias : Int) - k)
+
+def mulLow24 (signed : Bool) (x y : Value 32) : Value w :=
+  let low := fun (a : Value 32) => resizeVal (w := w) signed (resizeVal false a : Value 24)
+  Op.mul.eval (low x) (low y)
+
+def maskedField (signed : Bool) (a : Value w) : Value 32 → Value 32 → Value w
+  | .val o, .val n =>
+    let start := o.toNat % w
+    let size := min (n.toNat % w) (w - start)
+    bitField signed start size a
+  | _, _ => .poison
+
 mutual
 def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
   | _, .bin op a b => op.eval (a.eval e) (b.eval e)
+  | _, .mulLow _ signed high a b =>
+    if high then extractBits 32 (mulLow24 signed (a.eval e) (b.eval e) : Value 64)
+    else mulLow24 signed (a.eval e) (b.eval e)
+  | _, .maskedField _ signed a o n => GMIR.maskedField signed (a.eval e) (o.eval e) (n.eval e)
+  | _, .classMask _ a mask =>
+    match mask.eval e with
+    | .val m => FPBits.classify m.toNat (a.eval e)
+    | .poison => .poison
+  | _, .fraction _ a =>
+    match a.eval e with
+    | .val x => .val (splitFP x).1
+    | .poison => .poison
+  | w, .exponent _ a =>
+    match a.eval e with
+    | .val x => .val (BitVec.ofInt w (splitFP x).2)
+    | .poison => .poison
+  | _, .scaledNibble _ a =>
+    match a.eval e with
+    | .val x => .val (FloatingFold.ldexp 1 (fromInteger 32 (x.setWidth 4).toInt) (-4)).1
+    | .poison => .poison
   | _, .division signed _ rem a b =>
     match a.eval e with
     | .poison => .poison
@@ -238,6 +291,12 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .input i => pure (toJson [toJson "in", toJson i, toJson w])
   | w, .lit x => pure (toJson [toJson "lit", toJson w, toJson x.toHex])
   | w, .bin op a b => do node op.name [w] [← a.emit, ← b.emit]
+  | w, .mulLow op _ _ a b => do node op [w] [← a.emit, ← b.emit]
+  | w, .maskedField op _ a o n => do node op [w] [← a.emit, ← o.emit, ← n.emit]
+  | _, .classMask op a b => do node op [1] [← a.emit, ← b.emit]
+  | w, .fraction op a => do node op [w] [← a.emit]
+  | w, .exponent op a => do node op [w] [← a.emit]
+  | _, .scaledNibble op a => do node op [32] [← a.emit]
   | w, .division signed paired rem a b => do
     let op := (if signed then "G_S" else "G_U") ++
       (if paired then "DIVREM" else if rem then "REM" else "DIV")

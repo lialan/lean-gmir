@@ -310,7 +310,8 @@ def decodeGuard (ws : Array Nat) (g : Json) : Result Guard := do
     return .conj (← decodeAtom ws l) tail
   | _ => decodeAtom ws g
 
-def decode (j : Json) : Result Rule := do
+def decodeWith (decodeNode : String → List Nat → List Term → Result (List Term))
+    (j : Json) : Result Rule := do
   let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
   let nodes ← (← j.getObjVal? "nodes").getArr?
   let outputs ← (← j.getObjVal? "outputs").getArr?
@@ -319,7 +320,7 @@ def decode (j : Json) : Result Rule := do
   let mut ns := #[]
   for n in nodes do
     let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"
-    let ts ← instruction op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
+    let ts ← decodeNode op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
     ns := ns.push ts
   let mut os := []
   -- Preserve the previous worst case of eight pairs of 256-term expressions.
@@ -334,5 +335,7 @@ def decode (j : Json) : Result Rule := do
   let r := Rule.mk ws.toList g os
   if r.json != j then throw "noncanonical DAG"
   return r
+
+def decode := decodeWith instruction
 
 end GMIR

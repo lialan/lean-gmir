@@ -632,9 +632,13 @@ The paired `frexp` proof checks mantissa and exponent against the exact
 magnitude in least-subnormal units for binary16, binary32 and binary64.
 It covers signed zero, infinities, NaN quieting and exponent storage.
 Run `lake env lean integration/Intrinsic.lean` after building.
-The LLVM differential checks generate 2,106 closed equalities from
-`llc` and `opt` results, including all ten class mask bits at each
-floating-point boundary. Rebuilding the results index regenerates the
+The LLVM differential checks generate 2,404 closed equalities. The
+original 2,106 use `llc` KnownBits or `opt` folds, including all ten
+class mask bits at each floating-point boundary. The 298 new
+`mulhi.i24` and `mulhi.u24` samples use the high word of LLVM's i64
+`mul.i24` and `mul.u24` KnownBits results as an indirect reference.
+LLVM lowers the i64 operation to a low/high pair. Both the scalar DAG
+and the sampling adapter must agree with each reference. Rebuilding the results index regenerates the
 samples and checks the equalities in Lean. These checks cover the
 sampled inputs only.
 

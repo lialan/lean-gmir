@@ -18,6 +18,14 @@ theorem mul24 (signed : Bool) (x y : BitVec 32) (width : w = 32 ∨ w = 64) :
         .ok (Op.mul.eval (low24 signed x) (low24 signed y)) := by
   cases signed <;> rcases width with rfl | rfl <;> exact ⟨rfl, rfl⟩
 
+/-- The high word of the 64-bit product, including sign extension. -/
+theorem mulHigh24 (signed : Bool) (x y : BitVec 32) :
+    let op := if signed then "mulhi.i24" else "mulhi.u24"
+    supports op 32 [32,32] = true ∧
+      (eval op 32 [32,32] [x.toNat,y.toNat]).map Value.val =
+        .ok (extractBits 32 (mulLow24 signed (.val x) (.val y) : Value 64)) := by
+  cases signed <;> exact ⟨rfl, rfl⟩
+
 /-- AMDGPU masks both controls and clips the field at the top bit.
     The zero-size case is separate from generic bitfield extraction. -/
 theorem bfe (signed : Bool) (x : BitVec w) (o n : BitVec 32) (width : w = 32 ∨ w = 64) :
@@ -171,7 +179,7 @@ theorem frexp (x : BitVec w) (width : w = 16 ∨ w = 32 ∨ w = 64) :
 
 open Lean in
 run_cmd do
-  for name in [``mul24, ``bfe, ``classTest, ``nibble, ``frexp] do
+  for name in [``mul24, ``mulHigh24, ``bfe, ``classTest, ``nibble, ``frexp] do
     for ax in ← collectAxioms name do
       unless [``propext, ``Quot.sound, ``Classical.choice].contains ax do
         throwError "unexpected axiom {ax} in {name}"

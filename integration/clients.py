@@ -24,7 +24,7 @@ ROLES = {
     "regions": ("region sibling vector", "vectors", "Stable integer tuples, reductions and bounded indices", "Out-of-range indices, choices and sibling discovery"),
     "joint": ("joint", "joint_check", "Stable scalar tuples", "General flag actions and external uses"),
     "floating": ("fp smt", "roundtrips", "Conversion proofs and fold samples", "Full FP environment and strict effects"),
-    "intrinsics": ("amdgcn ops", "amdgcn", "Eight gfx1100 sample sets and Lean model correspondences", "Other modes and compiler equivalence"),
+    "intrinsics": ("amdgcn ops", "amdgcn", "Ten gfx1100 sample sets and Lean model correspondences", "Other modes and compiler equivalence"),
     "projections": ("ops ir", "projections", "Enumerated scalar PHI predecessors", "CFG, pointer and memory contracts"),
     "egraph": ("verify_rules", "egraph", "Offline rules, Add3 captures and folded MIR regions", "Remaining hooks and dynamic extractions"),
     "history": ("history parallel agenda joint_tasks mine", "history", "Pilot SQL replay", "Full campaign resume"),

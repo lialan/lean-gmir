@@ -1,35 +1,22 @@
-import GMIR.Decode
+import GMIR.Quote
 
-/-! Target-specific sampling adapter, separate from target-independent GMIR. -/
+/-! Target-specific scalar adapter, separate from target-independent GMIR. -/
 namespace AMDGCN
 open Lean GMIR
 
-def names := ["mul.u24","mul.i24","ubfe","sbfe","class","frexp.mant","frexp.exp","cvt.off.f32.i4"]
+def names := ["mul.u24","mul.i24","mulhi.u24","mulhi.i24","ubfe","sbfe",
+              "class","frexp.mant","frexp.exp","cvt.off.f32.i4"]
 
 def supports (op : String) (w : Nat) (ws : List Nat) : Bool :=
   match op, ws with
   | "mul.u24", [32,32] | "mul.i24", [32,32] => w == 32 || w == 64
+  | "mulhi.u24", [32,32] | "mulhi.i24", [32,32] => w == 32
   | "ubfe", [v,32,32] | "sbfe", [v,32,32] => w == v && (w == 32 || w == 64)
   | "class", [v,32] => w == 1 && FPBits.supported v
   | "frexp.mant", [v] => w == v && FPBits.supported v
   | "frexp.exp", [v] => w == min v 32 && FPBits.supported v
   | "cvt.off.f32.i4", [32] => w == 32
   | _, _ => false
-
-/-- Gradual underflow. The exponent for infinities and NaNs is zero.
-    Mantissa NaNs are quieted. No status flags are observed. -/
-def splitFP {w : Nat} (x : BitVec w) : BitVec w × Int := Id.run do
-  let f := if w == 16 then 10 else if w == 32 then 23 else 52
-  let bias := 2^(w-f-2) - 1
-  let m := FPBits.magnitude x
-  let e := m >>> f
-  if m == 0 then return (x, 0)
-  if e == 2*bias+1 then
-    return (if m % 2^f == 0 then x else x ||| BitVec.ofNat w (2^(f-1)), 0)
-  let k := if e == 0 then f - m.log2 else 0
-  let fraction := (m <<< k) % 2^f
-  let sign := x.toNat - m
-  return (BitVec.ofNat w (sign + (bias-1)*2^f + fraction), (max e 1 : Nat) + 1 - (bias : Int) - k)
 
 def eval (op : String) (w : Nat) (ws xs : List Nat) : Result (BitVec w) := do
   match op, ws, xs with
@@ -38,6 +25,11 @@ def eval (op : String) (w : Nat) (ws xs : List Nat) : Result (BitVec w) := do
       let y := BitVec.ofNat 24 x
       if op == "mul.i24" then y.signExtend w else y.setWidth w
     return low a * low b
+  | "mulhi.u24", _, [a,b] | "mulhi.i24", _, [a,b] =>
+    let extend := fun x =>
+      let y := BitVec.ofNat 24 x
+      if op == "mulhi.i24" then y.signExtend 64 else y.setWidth 64
+    return ((extend a * extend b) >>> 32).setWidth w
   | "ubfe", _, [a,o,n] | "sbfe", _, [a,o,n] =>
     let start := o % w
     let size := min (n % w) (w - start)
@@ -70,5 +62,35 @@ def request (j : Json) : Result Json := do
     return (← hex v x).toNat
   let out ← eval op w ws xs
   return Json.mkObj [("value", .str (if values.contains "poison" then "poison" else out.toHex))]
+
+def opcodePrefix := "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn."
+
+def instruction (name : String) (ws : List Nat) (args : List GMIR.Term) : Result (List GMIR.Term) := do
+  if !name.startsWith opcodePrefix then return ← GMIR.instruction name ws args
+  let op := (name.drop opcodePrefix.length).toString
+  if !names.contains op then throw "unsupported intrinsic"
+  let [w] := ws | throw "intrinsic result"
+  if !supports op w (args.map GMIR.Term.w) then throw "intrinsic signature"
+  let cost := 1 + (args.map GMIR.Term.cost).sum
+  if cost > 256 then throw "expression budget"
+  match op, args with
+  | "mul.u24", [a,b] | "mul.i24", [a,b] | "mulhi.u24", [a,b] | "mulhi.i24", [a,b] =>
+    let x ← a.atWidth 32
+    let y ← b.atWidth 32
+    return [⟨w,.mulLow name (op.endsWith ".i24") (op.startsWith "mulhi.") x y,cost⟩]
+  | "ubfe", [a,o,n] | "sbfe", [a,o,n] =>
+    return [⟨w,.maskedField name (op == "sbfe") (← a.atWidth w) (← o.atWidth 32) (← n.atWidth 32),cost⟩]
+  | "class", [a,m] => return [⟨1,.classMask name a.term (← m.atWidth 32),cost⟩]
+  | "frexp.mant", [a] => return [⟨w,.fraction name (← a.atWidth w),cost⟩]
+  | "frexp.exp", [a] => return [⟨w,.exponent name a.term,cost⟩]
+  | "cvt.off.f32.i4", [a] => return [⟨32,.scaledNibble name (← a.atWidth 32),cost⟩]
+  | _, _ => throw "unsupported intrinsic"
+
+def decode := decodeWith instruction
+
+elab "gfx1100% " input:str : term => do
+  let .ok j := Json.parse input.getString | throwError "invalid GMIR JSON"
+  let .ok r := AMDGCN.decode j | throwError "invalid gfx1100 DAG"
+  return toExpr r
 
 end AMDGCN

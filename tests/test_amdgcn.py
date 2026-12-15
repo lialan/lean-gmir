@@ -26,6 +26,31 @@ class Intrinsics(unittest.TestCase):
                          ["fffffffffffffffe","01fffffe","ffffffff","00000000","1",
                           "ffe9","b800","bf000000","poison"])
 
+    def test_dag_signatures(self):
+        from generic import operation
+        from intrinsics import signatures
+
+        prefix = "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn."
+        jobs = []
+        for op,w,ws,_ in signatures():
+            rows = [[None if i == j else 0 for i in range(len(ws))] for j in range(len(ws))]
+            item = operation(prefix+op, ws, [w], rows)
+            jobs.append(item)
+            bad = operation(prefix+op, ws, [8], [])
+            self.assertEqual(call("evalBatch",[bad])[0]["reason"], "intrinsic signature")
+        self.assertEqual(len(jobs), 20)
+        for item, reply in zip(jobs,call("evalBatch",jobs),strict=True):
+            self.assertEqual([r["outputs"] for r in reply["rows"]],
+                             [[["poison","poison"]]] * len(item["samples"]))
+        for other in ("gfx900", "gfx1101"):
+            item = operation(prefix.replace("gfx1100",other)+"mulhi.i24", [32,32], [32], [])
+            self.assertIn("diagnostic", call("evalBatch",[item])[0])
+
+    def test_high_word(self):
+        jobs = [job("mulhi."+kind,32,[32,32],["ff800000","00000002"])
+                for kind in ("i24","u24")]
+        self.assertEqual(call("evalIntrinsic",jobs), [{"value":"ffffffff"},{"value":"00000000"}])
+
     def test_llvm_observations(self):
         from intrinsics import observation
         from opcheck import check_observations

@@ -84,7 +84,7 @@ def resultOf (method : String) (j : Json) : Result Json := do
   if method == "evalIntrinsic" then return ← AMDGCN.request j
   if method == "feasible" || method == "implies" then return ← query method j
   let dag ← j.getObjVal? "dag"
-  let r ← decode dag
+  let r ← AMDGCN.decode dag
   let rows ← (← j.getObjVal? "samples").getArr?
   if rows.size > 256 then throw "samples"
   let mut fields := [("dag",dag),("samples",.arr rows)]
