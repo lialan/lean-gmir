@@ -564,6 +564,36 @@ byte-identical. It checks every unpacked file against each certificate
 before building and replaying the certificates without the repository or
 example inputs.
 
+## Draft a GlobalISel review
+
+After [building the checker](#verify-a-rewrite) from a clean checkout,
+use an authenticated GitHub CLI to read an LLVM pull request.
+
+```sh
+python3 -S bot/review.py 237714 > review.md
+```
+
+The bot writes a Markdown draft to stdout for human review.
+It never posts comments, checks out PR code, or calls an AI service.
+An unrecognized diff or an unknown proof produces only a skip message on
+stderr. Tool errors, failed evidence checks, or a change to the PR head or
+base during verification fail the command without a draft.
+
+The [catalog](bot/catalog.json) maps SHA-256 fingerprints of reviewed
+implementation diffs to [local GMIR models](bot/rules). Matching ignores
+blob IDs, hunk line numbers and changes confined to `llvm/test/` and
+`llvm/unittests/`. Paths, hunk context and edits must otherwise match.
+Each reference commit identifies the LLVM example used to build the model.
+The correspondence between LLVM code and each model was reviewed manually.
+
+For a MIR model, the bot runs `gmir prove` and replays the certificate
+against the same file. For a Lean model, it rechecks the theorem and
+its reported axioms. Positive drafts describe forward refinement within
+the modeled scope. Counterexample drafts include reproduction commands.
+Check the model, matcher and linked revisions before posting.
+
+Run the offline tests with `python3 -S -m unittest discover -s tests -p test_review.py`.
+
 ## Run the library
 
 Use Linux, Git, Bash, Python 3.13 and elan with the toolchain in
