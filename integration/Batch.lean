@@ -400,6 +400,48 @@ theorem zeroCarry {w : Nat} (a b : Value w) :
         BitVec.ofInt_natCast, BitVec.ofNat_toNat, BitVec.setWidth_eq, ha, hs, hsa, hss]
       simp
 
+private theorem polyZero {w : Nat} (x y : BitVec w) (h : y = 0) : polynomialProduct x y = 0 := by
+  subst y
+  unfold polynomialProduct
+  generalize List.range w = l
+  induction l with
+  | nil => rfl
+  | cons i l ih => simp at ih ⊢; exact ih
+
+private theorem polyOne {w : Nat} (x y : BitVec w) (h : y = 1) : polynomialProduct x y = x.toNat := by
+  subst y
+  unfold polynomialProduct
+  have h (n : Nat) (hn : 0 < n) (hw : n ≤ w) :
+      (List.range n).foldl (fun acc i =>
+        if (1 : BitVec w).getLsbD i then acc ^^^ (x.toNat <<< i) else acc) 0 = x.toNat := by
+    induction n with
+    | zero => omega
+    | succ n ih =>
+      rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+      by_cases hz : n = 0
+      · subst n
+        simp [BitVec.getLsbD_one, show 0 < w by omega]
+      · rw [ih (by omega) (by omega)]
+        simp [hz]
+  cases w with
+  | zero => simp; omega
+  | succ w => exact h _ (by omega) (Nat.le_refl _)
+
+private theorem unsignedDistance {w : Nat} (x y : Value w) :
+    Op.sub.eval (Op.umax.eval x y) (Op.umin.eval x y) = Op.abdu.eval x y := by
+  cases x <;> cases y <;> simp [Op.eval, strict, sub, BitVec.ult_iff_toNat_lt]
+  split <;> apply BitVec.eq_of_toNat_eq <;>
+    rw [BitVec.toNat_sub_of_le (by rw [BitVec.le_def]; omega), BitVec.toNat_ofNat,
+      Nat.mod_eq_of_lt (by omega)] <;> omega
+
+private theorem selectAbsSgt {w : Nat} (x : Value w) (k z : BitVec w)
+    (hk : k = BitVec.allOnes w) (hz : z = 0) (hw : 0 < w) :
+    choose (compareVal .sgt x (.val k)) x (Op.sub.eval (.val z) x) = absVal x := by
+  subst k z
+  simp only [Op.eval]
+  cases x <;> simp [compareVal,choose,sub,strict,absVal,BitVec.slt_iff_toInt_lt, ofBoolOne, hw]
+  split <;> split <;> first | rfl | omega
+
 private theorem swappedBit {w : Nat} (x : BitVec w) (n i : Nat) (hw : 8*n ≤ w) (hi : i < 8*n) :
     ((List.range n).foldl (fun (b : BitVec w) j =>
       (b <<< 8) ||| ((x >>> (8*j)) &&& 255)) (0 : BitVec w)).getLsbD i =
@@ -422,6 +464,10 @@ private theorem swappedBit {w : Nat} (x : BitVec w) (n i : Nat) (hw : 8*n ≤ w)
       rw [ih (i-8) (by omega) (by omega)]
       congr 1
       omega
+
+private def carryless : {w : Nat} → GMIR.Expr w → Bool
+  | _, .bin .clmul .. | _, .bin .clmulh .. | _, .bin .clmulr .. => true
+  | _, _ => false
 
 private def permuted : {w : Nat} → GMIR.Expr w → Bool
   | _, .reverse .. | _, .rotateBy .. | _, .count _ (.reverse ..) => true
@@ -483,6 +529,10 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         all_goals try (solve | apply BitVec.eq_of_toInt_eq; simp; omega
                              | apply BitVec.eq_of_toNat_eq; simp; omega)
         all_goals first | omega | apply BitVec.eq_of_toInt_eq; omega | apply BitVec.eq_of_toNat_eq; omega)))
+  let mut polyCases := #[← `(tactic| skip)]
+  if r.outputs.any (fun o => carryless o.src || carryless o.dst) then
+    polyCases := polyCases.push (← `(tactic| all_goals try (solve
+      | simp (disch := decide) [Refines, Op.eval, strict, polyZero, polyOne])))
   let mut permutationCases := #[← `(tactic| skip)]
   if r.outputs.any (fun o => permuted o.src || permuted o.dst) then
     permutationCases := permutationCases.push (← `(tactic| all_goals try (solve
@@ -512,14 +562,13 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     repeat' first | subst o | rcases h with h | h
     all_goals simp only [GMIR.Expr.eval, extractBits]
     all_goals try exact refinesRefl _
-    all_goals try (solve | apply refinesEq; simp only [selectLeft, selectRight,
+    all_goals try (solve | apply refinesEq; simp (disch := decide) only [selectLeft, selectRight,
       selectCompare, selectShift, selectCast, selectAbs, selectCount, selectReverse, selectSat,
-      selectRotateLeft, selectRotateRight, zeroCarry])
+      selectRotateLeft, selectRotateRight, zeroCarry, unsignedDistance, selectAbsSgt])
     $casesStx:tactic*
     $permutationCases:tactic*
     $overflowCases:tactic*
-    all_goals try (solve | simp [Refines, rotate, Overflow.eval, uaddo, Op.eval, strict, GMIR.add, sub,
-      compareVal, shift, beq_comm, bne_comm, Int.add_comm, Nat.add_comm, Int.mul_comm, Nat.mul_comm])
+    $polyCases:tactic*
     all_goals try (solve | simp [Refines,Op.eval,strict,GMIR.add,bor,band,
       BitVec.add_assoc,BitVec.add_comm,addLeftComm])
     $orderCases:tactic*
@@ -582,7 +631,6 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         | rw [BitVec.neg_slt_zero (by decide)] at h
           grind)
     all_goals try simp (disch := decide) only [flipTop,flipTopRight,signFill,signShift]
-    all_goals try simp only [BitVec.xor_comm,beq_comm]
     all_goals try (solve | simp_all [BitVec.sub_eq_add_neg] <;> grind)
     all_goals try (solve | repeat' split
                            all_goals simp_all [BitVec.sub_eq_add_neg] <;> grind)

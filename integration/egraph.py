@@ -178,6 +178,16 @@ def cast_instances(name, lhs, rhs):
 
 
 def patterns():
+    yield "clmul-one", "(G_CLMUL ?a 1)", "?a", None
+    yield "clmul-zero", "(G_CLMUL ?a 0)", "0", "a"
+    yield "clmulr-zero", "(G_CLMULR ?a 0)", "0", "a"
+    yield "clmulh-zero", "(G_CLMULH ?a 0)", "0", "a"
+    yield "abds-from-max-min", "(G_SUB (G_SMAX ?a ?b) (G_SMIN ?a ?b))", "(G_ABDS ?a ?b)", None
+    yield "abdu-from-max-min", "(G_SUB (G_UMAX ?a ?b) (G_UMIN ?a ?b))", "(G_ABDU ?a ?b)", None
+    yield "abs-of-abs", "(G_ABS (G_ABS ?a))", "(G_ABS ?a)", None
+    yield "abs-from-smax-neg", "(G_SMAX ?a (G_SUB 0 ?a))", "(G_ABS ?a)", None
+    yield "abs-from-select-slt", "(G_SELECT (G_ICMP:slt ?a 0) (G_SUB 0 ?a) ?a)", "(G_ABS ?a)", None
+    yield "abs-from-select-sgt", "(G_SELECT (G_ICMP:sgt ?a -1) ?a (G_SUB 0 ?a))", "(G_ABS ?a)", None
     yield "select-true", "(G_SELECT -1 ?a ?b)", "?a", None
     yield "select-false", "(G_SELECT 0 ?a ?b)", "?b", None
     yield "select-same", "(G_SELECT ?c ?a ?a)", "?a", "c"
@@ -318,6 +328,8 @@ def statements(lhs, rhs, drops, w):
                     args = [visit(w), visit(w), visit(1)]
                 elif op == "G_SELECT":
                     args = [visit(1), visit(w), visit(w)]
+                elif op == "G_ABS":
+                    args = [visit(w)]
                 elif op in ("G_ZEXT","G_SEXT"):
                     args = [visit(1)]
                 elif op.startswith("G_ICMP:"):

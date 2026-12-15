@@ -22,6 +22,30 @@ class EGraph(unittest.TestCase):
             with self.assertRaises(ValueError):
                 match(bad)
 
+    def test_abs_and_carryless_products(self):
+        from candidates import prove_chunk
+        cases = {"abs-of-abs":"80", "abs-from-smax-neg":"80",
+                 "abs-from-select-slt":"80", "abs-from-select-sgt":"80",
+                 "abds-from-max-min":"ff", "abdu-from-max-min":"01",
+                 "clmul-one":"80", "clmul-zero":"00", "clmulr-zero":"00", "clmulh-zero":"00"}
+        proofs = []
+        for name, lhs, rhs, drops in patterns():
+            if name not in cases:
+                continue
+            want = cases.pop(name)
+            for reverse, dag in enumerate(statements(lhs, rhs, drops, 8)):
+                proofs.append(dag)
+                values = [[v,"00","00"] for v in ["80","7f"][:len(dag["inputs"])]]
+                poison = [["poison","00","00"], *values[1:]]
+                job = dict(dag=dag, samples=[values,poison])
+                good, bad = call("evalBatch",[job])[0]["rows"]
+                self.assertEqual(good["outputs"], [[want,want]], name)
+                self.assertEqual(bad["guard"], not (reverse and drops), name)
+                pair = ["poison","00" if drops else "poison"]
+                self.assertEqual(bad["outputs"], [pair[::-1] if reverse else pair], name)
+        self.assertFalse(cases)
+        self.assertEqual(len(prove_chunk(proofs)), 20)
+
     def test_permutations(self):
         from catalog import Graph
         rules = list(permutation_patterns())
