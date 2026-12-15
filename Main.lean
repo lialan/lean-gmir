@@ -90,16 +90,24 @@ def resultOf (method : String) (j : Json) : Result Json := do
   let mut fields := [("dag",dag),("samples",.arr rows)]
   if method == "replay" then fields := ("certificate",← j.getObjVal? "certificate") :: fields
   if j != Json.mkObj fields then throw "unexpected field"
-  let results ← rows.mapM (evaluate r)
-  if method == "evalBatch" then return Json.mkObj [("rows",.arr results)]
+  if method == "evalBatch" then
+    return Json.mkObj [("rows",.arr (← rows.mapM (evaluate r)))]
+  for row in rows do
+    discard <| env r row
   let mut answer := Json.mkObj [("status",.str "unknown")]
   if let some lemmaName := theoremIndex[dag.compress]? then
     answer := Json.mkObj [("status",.str "proved"),("lemma",.str lemmaName),("dag",dag)]
   else
-    for (row,i) in results.zipIdx do
+    -- Replay checks only the recorded assignment. Sample order belongs to search.
+    let candidates ← if method == "replay" then do
+      let cert ← j.getObjVal? "certificate"
+      pure #[← cert.getObjVal? "witness"]
+    else pure rows
+    for witness in candidates do
+      let row ← evaluate r witness
       if (← row.getObjValAs? Bool "guard") && !(← row.getObjValAs? Bool "refines") then
         answer := Json.mkObj [("status",.str "refuted"),("dag",dag),
-                              ("witness",rows[i]!),("observed",row)]
+                              ("witness",witness),("observed",row)]
         break
   if method == "replay" then
     if (← answer.getObjVal? "status") == .str "unknown" ||

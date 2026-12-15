@@ -36,6 +36,30 @@ class Protocol(unittest.TestCase):
         job["samples"] = []
         self.assertEqual(call("verifyBatch", [job]), [dict(status="unknown")])
 
+    def test_replay_checks_the_recorded_witness(self):
+        job = xor()
+        job["dag"]["guard"] = ["required",8,1,"fe"]
+        first = [["00","00","00"],["01","fe","01"]]
+        second = [["02","00","00"],["01","fe","01"]]
+        cert, = call("verifyBatch", [dict(job, samples=[second])])
+        self.assertEqual(cert["status"], "refuted")
+        accepted = dict(status="replay_accepted", checked=cert)
+        for samples in ([], [first,second]):
+            self.assertEqual(call("replay", [dict(job, samples=samples, certificate=cert)]),
+                             [accepted])
+        invalid = [
+            dict(cert, witness=first),
+            dict(cert, observed=dict(cert["observed"], refines=True)),
+            dict(cert, dag=xor()["dag"]),
+            dict(cert, extra=True),
+        ]
+        for y in (["00","ff","00"], ["01","00","00"], ["poison","ff","00"]):
+            row = [first[0],y]
+            result, = call("evalBatch", [dict(job, samples=[row])])
+            invalid.append(dict(cert, witness=row, observed=result["rows"][0]))
+        replies = call("replay", [dict(job, certificate=c) for c in invalid])
+        self.assertTrue(all("diagnostic" in reply for reply in replies))
+
     def test_poison_and_masks(self):
         job = xor()
         job["samples"] = [[["ff","00","00"],["poison","ff","00"]]]
