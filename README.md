@@ -393,6 +393,17 @@ checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
 
+[choices.py](integration/choices.py) keeps the original unfrozen MIR
+for the extraction regression. It also generates four controls with
+`G_FREEZE` on the byte input and requires the compiler's definedness fact.
+For an outside use it checks that both roots read the same `G_ANYEXT`.
+Under the stable shared model, [Choices.lean](GMIR/Choices.lean) proves
+that preserving the full extended value permits the XOR rewrite exactly
+when the high byte is 18. The BSWAP rewrite requires that byte to equal
+the input. Exhaustive evaluation matches 256 of 65,536 pairs for each.
+These are conditional proofs. The unfrozen records lack the definedness
+fact and the compiler's sharing policy remains outside the proof.
+
 [test_readback.py](tests/test_readback.py) runs MachineVerifier and
 the corpus extractor on two fixed vector inputs for AMDGPU and AArch64.
 It checks the frozen inputs, literal mask and register identities across

@@ -41,6 +41,7 @@ python3 -S integration/pilot.py
 python3 -S "$tool/eval_parallel.py" --lean-pilot
 python3 -S integration/instances.py
 python3 -S integration/choices.py
+python3 -S -m unittest discover -s tests -p test_choice_windows.py
 python3 -S -m unittest discover -s tests -p test_borrow.py
 python3 -S -m unittest discover -s tests -p test_readback.py
 python3 -S integration/borrow.py
