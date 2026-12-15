@@ -7,6 +7,20 @@ open Lean GMIR
 
 open Lean.Elab Lean.Meta
 
+private theorem unsignedRemainder {w : Nat} (x y : BitVec w) :
+    x - (x / y) * y = x % y := by
+  rw [BitVec.sub_eq_iff_eq_add, BitVec.mul_comm]
+  apply BitVec.eq_of_toNat_eq
+  simp only [BitVec.toNat_add, BitVec.toNat_umod, BitVec.toNat_mul, BitVec.toNat_udiv]
+  rw [Nat.add_mod_mod, Nat.mod_add_div, BitVec.toNat_mod_cancel]
+
+private theorem signedRemainder {w : Nat} (x y : BitVec w) :
+    x - x.sdiv y * y = x.srem y := by
+  rw [BitVec.sdiv_eq, BitVec.srem_eq]
+  cases x.msb <;> cases y.msb <;>
+    simp only [← unsignedRemainder, BitVec.neg_mul, BitVec.mul_neg, BitVec.neg_add,
+      BitVec.neg_neg, BitVec.sub_eq_add_neg] <;> rfl
+
 theorem carryLt {w : Nat} (x y : Value w) :
     compareVal .ult (Op.add.eval x y) x = (Overflow.uadd.eval x y).2 := by
   cases x <;> cases y <;> try rfl
@@ -630,7 +644,10 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))
     else casesStx := casesStx.push (← `(tactic| all_goals cases GMIR.Env.read $env $(quote w) $(quote i)))
   if r.outputs.any (fun o => (o.src matches .division ..) || (o.dst matches .division ..)) then
-    casesStx := casesStx.push (← `(tactic| all_goals try exact refinesRefl _))
+    casesStx := casesStx.push (← `(tactic| all_goals try (solve
+      | exact refinesRefl _
+      | simp only [Op.eval, GMIR.sub, strict, Refines, Bool.false_eq_true, ite_false, ite_true,
+          unsignedRemainder, signedRemainder])))
   -- Splitting all nested conditionals is expensive for unrelated mixed-width casts.
   let mut orderCases := #[← `(tactic| skip)]
   if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then

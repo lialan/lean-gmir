@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
@@ -74,7 +74,7 @@ class EGraph(unittest.TestCase):
 
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *division_patterns(), *divrem_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -293,6 +293,30 @@ class EGraph(unittest.TestCase):
                 self.assertEqual(cert["status"], "refuted")
         self.assertFalse(expected)
         self.assertEqual(len(prove_chunk(proofs)),20)
+
+    def test_remainder_from_division(self):
+        from copy import deepcopy
+        from candidates import prove
+        from egraph import remainder_instances
+        proofs, bad = [], []
+        for name, lhs, rhs, _ in remainder_patterns():
+            for w, d, reverse, dag in remainder_instances(lhs,rhs):
+                proofs.append(dag)
+                if (w,d) != (8,3):
+                    continue
+                samples = [[[x,"00","00"]] for x in ("f6","poison")]
+                row, poison = call("evalBatch",[dict(dag=dag,samples=samples)])[0]["rows"]
+                expected = "ff" if name.startswith("s") else "00"
+                self.assertEqual(row["outputs"], [[expected]*2])
+                self.assertEqual(poison["outputs"], [["poison"]*2])
+                wrong = deepcopy(dag)
+                mul, = [n for n in wrong["nodes"] if n[0] == "G_MUL"]
+                mul[2][1] = ["lit",8,"04"]
+                bad.append(dict(dag=wrong,samples=samples))
+        self.assertEqual(len(prove(proofs)),126)
+        self.assertEqual(len(bad),4)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"],"refuted")
 
     def test_select_division(self):
         from copy import deepcopy

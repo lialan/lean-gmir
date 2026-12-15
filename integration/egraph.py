@@ -470,6 +470,26 @@ def safe_divisors(w, signed):
             yield d
 
 
+def remainder_patterns():
+    for sign in ("u","s"):
+        lhs = f"(G_SUB ?a (G_MUL (G_{sign.upper()}DIV ?a ?b) ?b))"
+        yield f"{sign}rem-from-{sign}div", lhs, f"(G_{sign.upper()}REM ?a ?b)", None
+
+
+def remainder_instances(lhs, rhs):
+    div = lhs.split()[3][1:]
+    rem = rhs.split()[0][1:]
+    for w in WIDTHS:
+        x = ["in",0,w]
+        for d in safe_divisors(w,div == "G_SDIV"):
+            y = literal(w,d)
+            product = "G_MUL",w,[(div,w,[x,y]),y]
+            src, dst = ("G_SUB",w,[x,product]), (rem,w,[x,y])
+            for reverse in (False,True):
+                pair = (dst,src) if reverse else (src,dst)
+                yield w, d, reverse, Graph().dag([w],["true"],[pair])
+
+
 def division_patterns():
     for op in ("udiv","urem","sdiv","srem"):
         lhs = f"(G_{op.upper()} (G_SELECT ?c #a #b) #d)"
@@ -547,7 +567,7 @@ def fact_statements(lhs, rhs, w):
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *division_patterns(), *divrem_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -691,8 +711,13 @@ def inventory():
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
-    for name, lhs, rhs, _ in (*division_patterns(), *divrem_patterns()):
-        instances = division_instances(lhs) if name.startswith("select-fold-") else divrem_instances(lhs,rhs)
+    for name, lhs, rhs, _ in (*remainder_patterns(), *division_patterns(), *divrem_patterns()):
+        if name.startswith("select-fold-"):
+            instances = division_instances(lhs)
+        elif "-from-" in name:
+            instances = remainder_instances(lhs,rhs)
+        else:
+            instances = divrem_instances(lhs,rhs)
         for w, d, reverse, dag in instances:
             rows.append(dict(rule=name,width=w,divisor=d,
                              direction="reverse" if reverse else "forward",canonicalization=name in static))
