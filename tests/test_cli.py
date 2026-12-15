@@ -22,6 +22,50 @@ class Commands(unittest.TestCase):
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         return json.loads(result.stdout if code != 1 else result.stderr)
 
+    def test_dump(self):
+        text = """inputs %0:_(i8)
+; Quotient and remainder have distinct result registers.
+%1:_(i8) = G_CONSTANT i8 -3
+%2:_(i8) = G_SDIV %0(i8), %1
+%3:_(i8) = G_SREM %0, %1
+ret %2, %3
+=>
+%1:_(i8), %2:_(i8) = G_SDIVREM %0, i8 0xfd
+ret %1, %2 ; keep both
+"""
+        self.path.write_text(text)
+        expected = self.cli("check", EX/"divrem.mir")
+        self.assertEqual(self.cli("check", self.path), expected)
+        for old, new in [
+            ("i8 -3", "i8 256"), ("i8 -3", "i8 -129"), ("i8 -3", "i9 -3"),
+            ("%0(i8)", "%0(i16)"), ("%0(i8)", "%3"), ("ret %2, %3", "ret %2"),
+            ("ret %1, %2", "ret %1, %3"), ("%1:_(i8),", "%2:_(i8),"),
+            ("=>", ""), ("=>", "=>\n=>"), ("ret %1, %2", ""),
+            ("ret %2, %3", "ret %2, %3\nret %2, %3"),
+            ("G_SDIV %0", "G_SDIV exact %0"),
+            ("=>", "=>\n%4:_(i8) = G_CONSTANT i8 0"),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.path.write_text(text.replace(old, new))
+                self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+
+    def test_text_guards(self):
+        text = """inputs %x:_(s8), %y:_(s8)
+pre defined(%x) && masks(%x, %y, false) && ult(%x, %y)
+ret %x
+=>
+ret %y
+"""
+        self.path.write_text(text)
+        self.assertEqual(self.cli("check", self.path)["dag"]["guard"],
+                         ["and", ["defined",8,0],
+                          ["and", ["masks",8,0,1,False], ["ult",8,0,1]]])
+        for old, new in [("false", "0"), ("defined(%x)", "defined(%z)"),
+                         ("ult(%x, %y)", "required(%x, 0x100)"),
+                         ("ret %x", "pre zero(%x)\nret %x")]:
+            self.path.write_text(text.replace(old, new))
+            self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+
     def test_slots(self):
         reply = self.cli("check", EX/"carry.mir")
         self.assertEqual(reply["status"], "CHECKED")
@@ -97,6 +141,21 @@ class Commands(unittest.TestCase):
                                outputs=[[f"%r.{i}"]*2 for i in range(len(results))])
                 _, dag = lower(json.dumps(rewrite))
                 self.assertEqual(dag, case["dag"])
+
+                # The same probes in dump syntax must reach the identical Lean DAG.
+                inputs = ", ".join(f"{x}:_(i{w})" for x, w in zip(names, widths, strict=True))
+                defs = ", ".join(f"%r{i}:_(i{w})" for i, w in enumerate(results))
+                outputs = ", ".join(f"%r{i}" for i in range(len(results)))
+                opcode, _, imm = op.partition(":")
+                args = names + [f"i{w} {value}" for w, value in literals]
+                if opcode in ("ICMP", "FCMP"):
+                    kind = "intpred" if opcode == "ICMP" else "floatpred"
+                    args.insert(0, f"{kind}({imm})")
+                elif imm:
+                    args.append(imm)
+                side = f"{defs} = G_{opcode} {', '.join(args)}\nret {outputs}"
+                text = f"inputs {inputs}\n{side}\n=>\n{side}\n"
+                self.assertEqual(lower(text), (names, dag))
                 row, = evaluate(dag, case["samples"])
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1

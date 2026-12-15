@@ -1,4 +1,5 @@
 """Read a pure scalar SSA rewrite. Lean checks the resulting typed DAG."""
+from collections import deque
 import json
 import re
 
@@ -36,8 +37,133 @@ def array(value, size=None):
     return value
 
 
+REGISTER = r"%(?:[a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)"
+SCALAR = r"[isf]([1-9][0-9]{0,2})"
+
+
+def bindings(text):
+    result = []
+    for item in text.split(","):
+        match = re.fullmatch(rf"({REGISTER}):_\({SCALAR}\)", item.strip())
+        expect(match, f"expected typed register, got {item.strip()}")
+        result.append([match[1], width(int(match[2]))])
+    return result
+
+
+def bit_pattern(w, text):
+    expect(re.fullmatch(r"0x[0-9a-fA-F]{1,64}|-?[0-9]{1,78}", text),
+           f"expected integer, got {text}")
+    value = int(text, 16 if text.startswith("0x") else 10)
+    expect(-(1 << (w-1)) <= value < 1 << w, f"integer out of range for i{w}")
+    return f"{value % (1 << w):0{(w+3)//4}x}"
+
+
+def literal(text):
+    match = re.fullmatch(r"i([1-9][0-9]{0,2})\s+(\S+)", text)
+    expect(match, f"expected typed integer or register, got {text}")
+    w = width(int(match[1]))
+    return ["lit", w, bit_pattern(w, match[2])]
+
+
+def precondition(text, inputs):
+    terms = text.split("&&")
+    if len(terms) > 3:
+        raise Unsupported("more than three guards")
+    result = None
+    for term in reversed(terms):
+        match = re.fullmatch(r"([a-z]+)\(([^()]*)\)", term.strip())
+        expect(match, "expected guard predicate")
+        op = match[1]
+        args = [a.strip() for a in match[2].split(",")]
+        if op == "required":
+            x, mask = array(args, 2)
+            expect(x in inputs, "unknown guard input")
+            args[1] = bit_pattern(inputs[x], mask)
+        if op == "masks":
+            _, _, polarity = array(args, 3)
+            expect(polarity in ("true", "false"), "mask polarity")
+            args[2] = polarity == "true"
+        atom = [op, *args]
+        result = atom if result is None else ["and", atom, result]
+    return result
+
+
+def parse_side(lines, inputs):
+    # Map every named result to the existing instruction/slot representation.
+    registers = {x: (x, w) for x, w in inputs}
+    count = 0
+    unused_constants = set()
+    statements = []
+
+    def operand(text):
+        if not text.startswith("%"):
+            return literal(text)
+        match = re.fullmatch(rf"({REGISTER})(?:\({SCALAR}\))?", text)
+        expect(match and match[1] in registers, f"unknown register {text}")
+        ref, w = registers[match[1]]
+        expect(not match[2] or int(match[2]) == w, f"inconsistent width for {text}")
+        unused_constants.discard(match[1])
+        return ref
+
+    while lines:
+        number, line = lines.popleft()
+        if line.startswith("ret "):
+            outputs = [operand(item.strip()) for item in line[4:].split(",")]
+            expect(not unused_constants, "dead constant")
+            return statements, outputs
+        count += 1
+        if count > 64:
+            raise Unsupported("too many instructions")
+        lhs, sep, rhs = line.partition("=")
+        expect(sep, f"line {number} expected assignment or ret")
+        defs = bindings(lhs)
+        expect(len(defs) <= 64, "too many instruction results")
+        base = defs[0][0]
+        parts = rhs.split(None, 1)
+        expect(len(parts) == 2, f"line {number} expected opcode and operands")
+        op, arguments = parts
+        if op == "G_CONSTANT":
+            value = literal(arguments)
+            expect(len(defs) == 1 and defs[0][1] == value[1], "constant width mismatch")
+            unused_constants.add(base)
+            refs = [value]
+        else:
+            args = [a.strip() for a in arguments.split(",")]
+            if op in ("G_ICMP", "G_FCMP"):
+                kind = "intpred" if op == "G_ICMP" else "floatpred"
+                pred = re.fullmatch(rf"{kind}\(([a-z]+)\)", args.pop(0))
+                expect(pred, f"expected {kind} predicate")
+                op += ":" + pred[1]
+            elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
+                op += ":" + args.pop()
+            statements.append([base, op, [w for _, w in defs], [operand(a) for a in args]])
+            refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
+        for (x, w), ref in zip(defs, refs, strict=True):
+            expect(x not in registers, f"duplicate definition {x}")
+            registers[x] = (ref, w)
+    raise Invalid("missing ret")
+
+
+def parse_text(text):
+    stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
+    lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
+    inputs = []
+    condition = ["true"]
+    if lines and lines[0][1].startswith("inputs "):
+        inputs = bindings(lines.popleft()[1][7:])
+    if lines and lines[0][1].startswith("pre "):
+        condition = precondition(lines.popleft()[1][4:], dict(inputs))
+    source, src = parse_side(lines, inputs)
+    expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
+    target, dst = parse_side(lines, inputs)
+    expect(not lines, "unexpected text after target ret")
+    expect(len(src) == len(dst), "different numbers of live-outs")
+    return dict(inputs=inputs, guard=condition, source=source, target=target,
+                outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
+
+
 def name(value):
-    expect(type(value) is str and re.fullmatch(r"%[a-zA-Z_]\w*", value, re.ASCII),
+    expect(type(value) is str and re.fullmatch(REGISTER, value),
            "expected SSA name")
     return value
 
@@ -114,7 +240,7 @@ def check_conversion(op, ws, args, nodes):
 
 def lower(text):
     expect(len(text.encode()) <= 65536, "rewrite too large")
-    obj = parse(text)
+    obj = parse(text) if text.lstrip().startswith("{") else parse_text(text)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}
