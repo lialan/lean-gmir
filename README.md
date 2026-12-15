@@ -117,6 +117,7 @@ paired code generation. Use a separate checkout for concurrent runs.
 The following commands recheck saved evidence in the same build.
 
 ```sh
+python3 -S integration/fact_implication.py --check
 python3 -S integration/results.py --check
 python3 -S integration/clients.py --check
 python3 -S integration/ledger.py --check
@@ -125,6 +126,7 @@ python3 -S integration/ledger.py --check
 | Local artifact under `.build/` | Contents |
 | --- | --- |
 | `inventory.json`, `candidate-proofs.json`, `trust.log` | Width maps, proof tiers, witnesses and axiom reports |
+| `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
 | `codegen/measurements.json` | Per-case compiler arms, elapsed times and output identities |

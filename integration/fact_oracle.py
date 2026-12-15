@@ -5,7 +5,7 @@ from worker import require
 
 
 def compare():
-    original, removals = queries()
+    original, removals, _ = queries()
     jobs = original + removals
     jobs += [([w],w,p,[q]) for w in [16,32,64] for p,q in [
         ([("fpintegral",0)],[("fpclass",0,504)]),

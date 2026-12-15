@@ -11,6 +11,7 @@ from catalog import PIN, obligations
 from codegen import ARMS, CASES, RESULTS, check as check_codegen, command, metrics, replay_output
 from coverage_report import OUT, inventory, report as check_inventory
 from discover import run as discover
+from fact_implication import validate as validate_guards
 from instances import PILOT_PROOF, check_instances
 from egraph import validate as validate_graph
 from materialize import validate as validate_materialization
@@ -131,6 +132,8 @@ def summary(recheck=False):
         files[name] = file_digest(path)
         return load(path)
 
+    guards = read("guards")
+    validate_guards(guards)
     policy = load(ROOT / "integration/policy.json")
     require(policy["deployableVariants"] == [], "no qualified production variants")
     checker = identity()
@@ -182,6 +185,7 @@ def summary(recheck=False):
     clients = [p for p in catalog["z3Imports"]["patched"] if "/tests/" not in p]
     return dict(scope="research only", deployableVariants=[], consumer=PIN,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
+                guardFeasibility=guards["feasibility"], guardRemovals=guards["removals"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),
                 offlineMaterializations=len(materialized["proofs"]),

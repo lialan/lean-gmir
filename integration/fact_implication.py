@@ -1,12 +1,13 @@
 """Check positive mask implications on arbitrary consistent scalar facts."""
+import argparse
 from collections import Counter
 from functools import cache
 import json
 import subprocess
 import sys
 
-from catalog import TOOL, pinned
-from worker import ROOT, canonical, require, toolchain
+from catalog import PIN, TOOL, pinned
+from worker import ROOT, canonical, digest, require, toolchain, unique
 
 sys.path.insert(0, str(TOOL))
 from girs import fp, precond, valuefacts
@@ -92,10 +93,11 @@ def check(jobs):
     cmd = ["lean","--run","integration/FactImplication.lean"]
 
     def replay():
-        return json.loads(subprocess.check_output(cmd, cwd=ROOT, input=raw+b"\n", timeout=60))
+        return json.loads(subprocess.check_output(cmd, cwd=ROOT, input=raw+b"\n", timeout=60),
+                          object_pairs_hook=unique)
 
     statuses = replay()
-    require(statuses == replay(), "changed implication replay")
+    require(canonical(statuses) == canonical(replay()), "changed implication replay")
     results = []
     for (vw,rw,p,d),(s,model) in zip(jobs,statuses,strict=True):
         require(s in ("proved","refuted","vacuous") and type(model) is list and
@@ -136,32 +138,57 @@ def check(jobs):
 
 
 def queries():
+    keys = []
     jobs = []
     removals = []
+    removed = []
     for rule in pinned(TOOL/"rules.json")["rules"]:
-        for alt in rule["disjuncts"] + rule["unselected_disjuncts"]:
+        for index,alt in enumerate(rule["disjuncts"] + rule["unselected_disjuncts"]):
             p = [precond.atom_from_json(a) for a in alt["pred_json"]]
             for mapping in alt["width_maps"]:
                 widths = dict(mapping)
                 vw = [widths[w] for w in rule["vw"]]
                 rw = widths[rule["source_json"]["w"]]
+                key = dict(rule=rule["id"], clause=index, selected=index < len(rule["disjuncts"]),
+                           mapping=mapping)
+                keys.append(key)
                 jobs.append((vw,rw,p,[p]))
                 # Is the original guard still guaranteed after dropping one atom?
                 for i in range(len(p)):
+                    removed.append(dict(key, dropped=i))
                     removals.append((vw,rw,p[:i]+p[i+1:],[p]))
     require(len(jobs) == 595 and len(removals) == 567, "fact coverage")
-    return jobs, removals
+    return jobs, removals, keys + removed
 
 
 def catalog():
-    jobs, removals = queries()
-    results = check(jobs + removals)
+    jobs, removals, keys = queries()
+    requests = jobs + removals
+    results = check(requests)
     status = Counter(r["status"] for r in results[:len(jobs)])
     changed = Counter(r["status"] for r in results[len(jobs):])
     require(status == {"proved":571,"vacuous":24}, "guard feasibility")
     require(changed == {"refuted":543,"proved":24}, "guard implication")
-    print(len(jobs), "of 595 clause maps", status, len(removals), "atom removals", changed)
+    sources = [ROOT/"integration"/name for name in ("FactImplication.lean","fact_implication.py")]
+    sources += [TOOL/"girs"/name for name in ("precond.py","fp.py","valuefacts.py")]
+    return dict(pin=PIN, lean=toolchain(), sources={str(p.relative_to(ROOT)): digest(p.read_text())
+                for p in sources}, feasibility=status, removals=changed,
+                queries=[dict(**key, request=q, result=r)
+                         for key,q,r in zip(keys,requests,results,strict=True)])
+
+
+def validate(saved):
+    require(canonical(saved) == canonical(catalog()), "changed guard evidence")
 
 
 if __name__ == "__main__":
-    catalog()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check",action="store_true")
+    path = ROOT/".build/guards.json"
+    if parser.parse_args().check:
+        require(path.read_bytes() == canonical(catalog()), "changed guard evidence")
+    else:
+        path.unlink(missing_ok=True)
+        data = catalog()
+        path.write_bytes(canonical(data))
+        print("595 clause maps",data["feasibility"],"567 atom removals",data["removals"])

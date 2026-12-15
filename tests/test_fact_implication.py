@@ -1,10 +1,11 @@
 from itertools import product
 from pathlib import Path
+from unittest.mock import patch
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
-from fact_implication import check, precond
+from fact_implication import catalog, check, precond, validate
 
 
 class Facts(unittest.TestCase):
@@ -88,6 +89,20 @@ class Facts(unittest.TestCase):
         expected = ["proved","refuted","proved","refuted","proved",
                     "proved","proved","proved","refuted","proved"]
         self.assertEqual([r["status"] for r in check(jobs)], expected*3)
+
+    def test_evidence(self):
+        data = catalog()
+        rows = data["queries"]
+        self.assertEqual(len(rows), 1162)
+        self.assertEqual(sum(r["selected"] for r in rows[:595]), 557)
+        self.assertTrue(all("dropped" in r for r in rows[595:]))
+        index = next(i for i,r in enumerate(rows) if "facts" in r["result"])
+        with patch("fact_implication.catalog",return_value=data):
+            validate(data)
+            for bad in (rows[:-1], rows[::-1], [*rows[:index],dict(rows[index], result={"status":"proved"}),
+                                              *rows[index+1:]]):
+                with self.assertRaisesRegex(ValueError,"changed guard evidence"):
+                    validate(dict(data, queries=bad))
 
     def test_invalid(self):
         for atom in [("fpclass",0,1024), ("fpintegral",0), ("fitsfp",0,True,80),
