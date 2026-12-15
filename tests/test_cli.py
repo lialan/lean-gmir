@@ -51,6 +51,47 @@ class Commands(unittest.TestCase):
         self.path.write_text(original.replace("G_ADD", "G_LOAD"))
         self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    def test_integer_profile(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        from generic import probes, operation
+        from mir import lower, evaluate
+        count = 0
+        for op, widths, results, values, expected in probes():
+            if op.startswith(("FNEG","FABS","FCMP","FCOPYSIGN","IS_FPCLASS","FPTO","SITOFP","UITOFP")):
+                continue
+            with self.subTest(op=op):
+                literals = [(8,2),(8,3)] if op in ("UBFX","SBFX") else []
+                case = operation("G_"+op, widths, results, [values], literals)
+                names = ["%v"+str(i) for i in range(len(widths))]
+                operands = names + case["dag"]["nodes"][0][2][len(names):]
+                stmt = ["%r","G_"+op,results,operands]
+                rewrite = dict(inputs=list(zip(names,widths)), guard=["true"],
+                               source=[stmt],target=[stmt],
+                               outputs=[[f"%r.{i}"]*2 for i in range(len(results))])
+                _, dag = lower(json.dumps(rewrite))
+                self.assertEqual(dag, case["dag"])
+                row, = evaluate(dag, case["samples"])
+                self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
+                count += 1
+        self.assertEqual(count, 70)
+
+    def test_invalid_operands(self):
+        for op, status, code in [("G_ABS","INVALID_INPUT",2),
+                                 ("G_EXTRACT:0","INVALID_INPUT",2),
+                                 ("G_SEXT_INREG:13","INVALID_INPUT",2),
+                                 ("G_UBFX","UNSUPPORTED",3)]:
+            case = json.loads((EX/"unknown.mir").read_bytes())
+            stmt, = case["source"]
+            stmt[1] = op
+            if ":" in op:
+                stmt[3] = ["%x"]
+            if op == "G_UBFX":
+                stmt[3].append("%x")
+            self.path.write_text(json.dumps(case))
+            self.assertEqual(self.cli("check", self.path, code=code)["status"], status)
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

@@ -82,6 +82,9 @@ def guard(g, inputs, atom=False):
 
 OPS = {"G_" + op for op in """
 AND OR XOR ADD SUB MUL SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
+UADDSAT SADDSAT USUBSAT SSUBSAT USHLSAT SSHLSAT UMULH SMULH SCMP UCMP
+UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL ABDS ABDU CLMUL CLMULH CLMULR
+FSHL FSHR SBFX UBFX TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U
 BSWAP BITREVERSE TRUNC ZEXT SEXT SELECT MERGE_VALUES UNMERGE_VALUES
 UADDO SADDO USUBO SSUBO UMULO SMULO UADDE SADDE USUBE SSUBE
 CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON
@@ -112,7 +115,9 @@ def lower(text):
             x, op, ws, args = array(stmt, 4)
             expect(name(x) not in definitions and x not in inputs, "duplicate definition")
             expect(type(op) is str, "expected opcode")
-            if op not in OPS:
+            if op.partition(":")[0] in ("G_EXTRACT", "G_INSERT", "G_SEXT_INREG"):
+                expect(re.fullmatch(r"G_[A-Z_]+:(0|[1-9][0-9]{0,2})", op), "invalid immediate")
+            elif op not in OPS:
                 raise Unsupported(op)
             expect(array(ws) and len(ws) <= 8 and len(array(args)) <= 8, "instruction shape")
             for w in ws:
@@ -121,6 +126,9 @@ def lower(text):
                 if type(a) is not list:
                     expect(type(a) is str and (a in inputs or a.partition(".")[0] in definitions),
                            "undefined or forward reference")
+            if op in ("G_SBFX", "G_UBFX") and len(args) == 3 and any(
+                    type(a) is not list for a in args[1:]):
+                raise Unsupported("variable bitfield range")
             definitions[x] = (op, ws, args)
 
         def ref(a):
@@ -163,8 +171,12 @@ def evaluate(dag, samples):
     result, = call("evalBatch", [dict(dag=dag, samples=samples)])
     if "diagnostic" in result:
         reason = result["reason"]
-        if reason in ("expression budget", "unsupported"):
+        if reason == "expression budget":
             raise Unsupported(reason)
+        # The CLI has already identified the opcode and checked profile limits.
+        # A known opcode in the wrong overload can miss the binary decoder.
+        if reason == "unsupported":
+            raise Invalid("invalid instruction signature")
         raise Invalid(reason)
     return result["rows"]
 

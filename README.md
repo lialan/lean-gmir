@@ -70,12 +70,18 @@ flags, undef, vectors, memory and control flow are outside this interface.
 - The limits are 64 KiB, 16 inputs, 1–8 live-outs, 8 operands and results
   per instruction, 64 instructions per side, 64 distinct nodes after
   sharing, and 256 occurrences per expanded expression.
-- The opcode list in [mir.py](integration/mir.py) covers Boolean and
-  integer arithmetic, min/max, absolute value, shifts and rotates, byte and
-  bit reversal, integer casts, select, merge/unmerge, overflow and carry,
-  bit counts and `G_ICMP:predicate`. Predicates are `eq ne slt sgt ult ugt
-  sle sge ule uge`. Comparisons, select conditions and carry bits use i1.
+- The CLI exposes all 70 integer opcodes with executable probes in
+  [generic.py](integration/generic.py). They include saturating arithmetic,
+  high and carryless products, funnel shifts and bitfield operations.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
+- For `G_ICMP:predicate`, use `eq ne slt sgt ult ugt sle sge ule uge`.
+  The result, select conditions and carry bits use i1. Three-way comparisons
+  `G_SCMP` and `G_UCMP` require a result of at least two bits.
+- Write bit offsets after `G_INSERT:` or `G_EXTRACT:`, and the narrow
+  width after `G_SEXT_INREG:`, as unsigned decimal without leading zeros.
+  For example, `["%lo","G_EXTRACT:0",[8],["%x"]]` takes the low byte
+  of a wider input. `G_SBFX` and `G_UBFX` use two equal-width literal
+  operands after the value for the offset and nonzero field width.
 
 The input file for `eval` maps every shared name to a hexadecimal string,
 `"poison"`, or `[value,knownZero,knownOne]`. Omitted masks are zero.
