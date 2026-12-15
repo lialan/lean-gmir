@@ -27,6 +27,7 @@ gmir prove examples/carry.mir
 gmir prove examples/fold.mir
 gmir prove examples/products.mir
 gmir prove examples/commute.mir
+gmir prove examples/reassociate.mir
 gmir prove examples/sign.mir
 gmir prove examples/convert.mir
 gmir prove examples/nan.mir
@@ -44,8 +45,8 @@ gmir prove examples/unknown.mir
 The first evaluation reports a true guard and the pair `["11","11"]`.
 For the weaker guard, setting both inputs to one with all bits known gives
 `["00","01"]`. A single admissible counterexample refutes validity.
-The last example is reassociation of addition at width 13. Its samples pass and
-search returns `UNKNOWN`.
+The final example distributes multiplication over addition at width 13.
+Its samples pass and search returns `UNKNOWN`.
 
 ### Standalone MIR syntax
 
@@ -135,10 +136,15 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-floating-point sign identities and congruence under operand swaps.
+floating-point sign identities and congruence under reassociation and operand
+swaps.
 In [commute.mir](examples/commute.mir) each of `G_ADD`, `G_XOR`, `G_AND`,
 `G_OR` and `G_MUL` swaps its operands. The proof checks both the shared
 sum and the final product, including poison inputs.
+In [reassociate.mir](examples/reassociate.mir), the search matches
+`(x + y) + y` with `x + (y + y)` by counting both occurrences of y.
+For all five operations, the exported proof derives associativity and
+commutativity from Lean's bit-vector laws and checks the original grouping.
 In [sign.mir](examples/sign.mir) the two outputs show that double
 negation preserves all bits and absolute value ignores a preceding
 negation, including for signed zeros and NaN payloads.
@@ -223,7 +229,7 @@ On Linux, `bash integration/cli-audit.sh` tests committed HEAD with Git and
 strace. It disables connections, checks process and file access, deletes
 the producer checkout and home, and verifies that both archives are
 byte-identical. It checks every unpacked file against each certificate
-before building and replaying all ten cases without the repository or
+before building and replaying all eleven cases without the repository or
 example inputs.
 
 ## Run the library

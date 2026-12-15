@@ -58,22 +58,30 @@ def local_step(nodes, src, dst):
     return None
 
 
-COMMUTATIVE = {"G_ADD": "add", "G_MUL": "mul", "G_AND": "and", "G_OR": "or", "G_XOR": "xor"}
+AC_OPS = {"G_ADD": "add", "G_MUL": "mul", "G_AND": "and", "G_OR": "or", "G_XOR": "xor"}
 
 
 def congruence_steps(dag):
     # Intern typed applications bottom up, retaining result slots.
     # Different classes say nothing about whether the values can differ.
-    classes, ids = {}, []
+    classes, ids, factors = {}, [], []
 
     def key(ref):
         kind, i, slot = ref
         return (kind, ids[i], slot) if kind == "n" else tuple(ref)
 
     for op, widths, args in dag["nodes"]:
-        operands = tuple(map(key, args))
-        if op in COMMUTATIVE:
-            operands = tuple(sorted(operands))
+        # Flatten only the same single-result operation. Retain duplicates.
+        parts = []
+        for ref in args:
+            if op in AC_OPS and ref[0] == "n" and dag["nodes"][ref[1]][0] == op:
+                parts.extend(factors[ref[1]])
+            else:
+                parts.append(key(ref))
+        if op in AC_OPS:
+            parts.sort()
+        operands = tuple(parts)
+        factors.append(operands)
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
     return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
             for s, t in dag["outputs"]]
@@ -266,7 +274,7 @@ theorem verified : rewrite.Valid := by
         steps = proof["steps"]
         demand(type(steps) is list and len(steps) == len(dag["outputs"]))
         if "commuteCongr" in steps:
-            ops = [name for key, name in COMMUTATIVE.items()
+            ops = [name for key, name in AC_OPS.items()
                    if any(op == key for op, _, _ in dag["nodes"])]
             demand(ops)
             for op in ops:
@@ -276,8 +284,18 @@ theorem {op}Comm {{w : Nat}} (x y : Value w) :
     Op.{op}.eval x y = Op.{op}.eval y x := by
   cases x <;> cases y <;>
     simp only [Op.eval, add, band, bor, bxor, strict, BitVec.{op}_comm]
+
+set_option linter.unusedSimpArgs false in
+theorem {op}Assoc {{w : Nat}} (x y z : Value w) :
+    Op.{op}.eval (Op.{op}.eval x y) z = Op.{op}.eval x (Op.{op}.eval y z) := by
+  cases x <;> cases y <;> cases z <;>
+    simp only [Op.eval, add, band, bor, bxor, strict, BitVec.{op}_assoc]
+
+theorem {op}LeftComm {{w : Nat}} (x y z : Value w) :
+    Op.{op}.eval x (Op.{op}.eval y z) = Op.{op}.eval y (Op.{op}.eval x z) := by
+  rw [← {op}Assoc, {op}Comm x y, {op}Assoc]
 """
-            laws = ", ".join(op+"Comm" for op in ops)
+            laws = ", ".join(op+law for op in ops for law in ("Assoc","Comm","LeftComm"))
             source += "\nset_option linter.unusedSimpArgs false in\n"
         source += """
 theorem verified : rewrite.Valid := by

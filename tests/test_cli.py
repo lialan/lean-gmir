@@ -275,6 +275,24 @@ class Commands(unittest.TestCase):
         self.assertEqual(bad["status"], "REFUTED")
         self.assertEqual(bad["proof"]["output"], 0)
 
+    def test_reassociation(self):
+        case = dict(inputs=[["%x",13],["%y",13]], guard=["true"], source=[], target=[], outputs=[])
+        for i, op in enumerate(("G_ADD", "G_MUL", "G_AND", "G_OR", "G_XOR")):
+            a, b, c, d = (f"%{name}{i}" for name in "abcd")
+            case["source"].extend([[a,op,[13],["%x","%y"]], [b,op,[13],[a,"%y"]]])
+            case["target"].extend([[c,op,[13],["%y","%y"]], [d,op,[13],[c,"%x"]]])
+            case["outputs"].append([b,d])
+        self.path.write_text(json.dumps(case))
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "PROVED")
+        self.package(result["certificate"]["body"])
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+        case["target"][-2][3] = ["%x", "%y"]
+        self.path.write_text(json.dumps(case))
+        bad = self.cli("prove", self.path)
+        self.assertEqual(bad["status"], "REFUTED")
+        self.assertEqual(bad["proof"]["output"], 4)
+
     def test_product_congruence(self):
         path = EX/"products.mir"
         result = self.cli("prove", path)
