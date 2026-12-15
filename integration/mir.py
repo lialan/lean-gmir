@@ -59,7 +59,7 @@ def bindings(text):
     for item in text.split(","):
         match = re.fullmatch(rf"({REGISTER}):_\({TYPE}\)", item.strip())
         expect(match, f"expected typed register, got {item.strip()}")
-        result.append([match[1], shape(match[2])])
+        result.append((match[1], match[2]))
     return result
 
 
@@ -106,9 +106,9 @@ GFX1100 = "amdgcn-amd-amdhsa gfx1100 ieee-preserve"
 INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
 
-def parse_side(lines, inputs, profile):
+def parse_side(lines, inputs, profile, *, infer=False):
     # Map every named result to the existing instruction/slot representation.
-    registers = {x: (x, w) for x, w in inputs}
+    registers = {x: (x, t) for x, t in inputs.items()}
     count = 0
     unused = set()
     statements = []
@@ -117,10 +117,16 @@ def parse_side(lines, inputs, profile):
         if not text.startswith("%"):
             return literal(text)
         match = re.fullmatch(rf"({REGISTER})(?:\({TYPE}\))?", text)
-        expect(match and match[1] in registers, f"unknown register {text}")
-        ref, w = registers[match[1]]
-        expect(not match[2] or shape(match[2]) == w, f"inconsistent width for {text}")
-        unused.discard(ref.partition(".")[0] if isinstance(ref, str) else match[1])
+        expect(match, f"invalid register {text}")
+        x, annotation = match.groups()
+        if infer and x not in registers:
+            expect(annotation, f"missing type on first use of {x}")
+            inputs[x] = annotation
+            registers[x] = (x, annotation)
+        expect(x in registers, f"unknown register {text}")
+        ref, t = registers[x]
+        expect(not annotation or annotation.split() == t.split(), f"inconsistent type for {text}")
+        unused.discard(ref.partition(".")[0] if isinstance(ref, str) else x)
         return ref
 
     while lines:
@@ -136,13 +142,14 @@ def parse_side(lines, inputs, profile):
         expect(sep, f"line {number} expected assignment or ret")
         defs = bindings(lhs)
         expect(len(defs) <= 64, "too many instruction results")
+        widths = [shape(t) for _, t in defs]
         base = defs[0][0]
         parts = rhs.split(None, 1)
         expect(len(parts) == 2, f"line {number} expected opcode and operands")
         op, arguments = parts
         if op == "G_CONSTANT":
             value = literal(arguments)
-            expect(len(defs) == 1 and defs[0][1] == value[1], "constant width mismatch")
+            expect(len(defs) == 1 and widths[0] == value[1], "constant width mismatch")
             refs = [value]
         else:
             args = [a.strip() for a in arguments.split(",")]
@@ -169,12 +176,12 @@ def parse_side(lines, inputs, profile):
                 op += ":" + pred[1]
             elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
                 op += ":" + args.pop()
-            statements.append([base, op, [w for _, w in defs], [operand(a) for a in args]])
+            statements.append([base, op, widths, [operand(a) for a in args]])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
         unused.add(base)
-        for (x, w), ref in zip(defs, refs, strict=True):
+        for (x, t), ref in zip(defs, refs, strict=True):
             expect(x not in registers, f"duplicate definition {x}")
-            registers[x] = (ref, w)
+            registers[x] = (ref, t)
     raise Invalid("missing ret")
 
 
@@ -187,15 +194,16 @@ def parse_text(text):
         profile = " ".join((triple, cpu, mode))
         if profile != GFX1100:
             raise Unsupported("target " + profile)
-    inputs = []
-    condition = ["true"]
-    if lines and lines[0][1].startswith("inputs "):
-        inputs = bindings(lines.popleft()[1][7:])
-    if lines and lines[0][1].startswith("pre "):
-        condition = precondition(lines.popleft()[1][4:], dict(inputs))
-    source, src = parse_side(lines, inputs, profile)
+    explicit = lines and lines[0][1].startswith("inputs ")
+    declared = bindings(lines.popleft()[1][7:]) if explicit else []
+    types = dict(declared)
+    expect(len(types) == len(declared), "duplicate input")
+    pre = lines.popleft()[1][4:] if lines and lines[0][1].startswith("pre ") else None
+    source, src = parse_side(lines, types, profile, infer=not explicit)
+    inputs = [[x, shape(t)] for x, t in types.items()]
+    condition = precondition(pre, dict(inputs)) if pre else ["true"]
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst = parse_side(lines, inputs, profile)
+    target, dst = parse_side(lines, types, profile)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
     return dict(inputs=inputs, guard=condition, source=source, target=target,

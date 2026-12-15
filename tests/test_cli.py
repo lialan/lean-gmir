@@ -49,6 +49,27 @@ ret %1, %2 ; keep both
                 self.path.write_text(text.replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
 
+    def test_inferred_inputs(self):
+        text = """%r:_(i8) = G_XOR %9(i8), %2(i8)
+ret %r
+=>
+ret %9
+"""
+        self.path.write_text(text)
+        self.assertEqual(self.cli("check", self.path)["dag"]["inputs"], [8,8])
+        self.path.write_text("pre zero(%2)\n" + text)
+        self.assertEqual(self.cli("check", self.path), self.cli("check", EX/"xor.mir"))
+        for old, new in [("%2(i8)", "%2"), ("%2(i8)", "%r(i8)"),
+                         ("ret %r", "%2:_(i8) = G_ADD %r, %9\nret %2"),
+                         ("ret %9", "ret %2(f8)"), ("ret %9", "ret %3(i8)"),
+                         ("ret %9", "ret %r(i8)"), ("ret %9", "ret %9(i16)")]:
+            self.path.write_text(text.replace(old, new))
+            self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+        self.path.write_text("inputs %9:_(i8)\n" + text)
+        self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
+        self.path.write_text("ret %4(<2 x i8>)\n=>\nret %4")
+        self.assertEqual(self.cli("check", self.path)["layout"]["inputs"], [["%4",2,8]])
+
     def test_text_guards(self):
         text = """inputs %x:_(s8), %y:_(s8)
 pre defined(%x) && masks(%x, %y, false) && ult(%x, %y)

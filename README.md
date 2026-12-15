@@ -105,19 +105,20 @@ ret %q, %r
 ret %q, %r
 ```
 
-To use instructions from a dump, copy the assignments, declare
-their live-ins with `inputs` and add a `ret` on each side. The standalone
+To use instructions from a dump, copy the assignments and add a `ret` on each side. The standalone
 checker accepts one rewrite per UTF-8 file. It does not read full LLVM MIR
 YAML, physical registers, implicit operands, flags, undef, memory
 or control flow.
 
-- Declare shared inputs once in binding order. Omit `inputs` for a constant
-  rewrite. Both numeric registers like `%0` and names like `%x` work.
+- Omit `inputs` to infer live-ins in first-use order on the source side.
+  Type the first use of each external register, as in
+  `%r:_(i8) = G_XOR %9(i8), %2(i8)`. A target or `pre` cannot add inputs.
+  Alternatively, declare all shared inputs once in binding order.
   Each side has its own definitions, which must precede their uses.
   Each instruction must contribute to a returned value.
 - Widths range from 1 to 256. The scalar checker reads `i32`, `s32` and
   `f32` as 32 bits. The opcode determines how to interpret them.
-  Optional use annotations such as `%0(i32)` must agree in width.
+  Optional use annotations such as `%0(i32)` must match the original type.
 - Write a literal inline as `i8 -3`, `i8 253` or `i8 0xfd`. All three
   encode the same bits. You can also copy `%k:_(i8) = G_CONSTANT i8 -3`
   and use `%k` on that side. Floating-point literals use raw bits.
