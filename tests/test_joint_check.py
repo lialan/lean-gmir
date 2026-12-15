@@ -21,6 +21,26 @@ class JointCheck(unittest.TestCase):
         for r, original in zip(checked,self.rules,strict=True):
             self.assertEqual(r["plan"], {"original_only":False, **original["plan"]})
 
+    def test_historical_plans(self):
+        from archive import snapshot
+        from joint_check import reconstruct
+        rules, _ = snapshot()
+        r = next(r for r in rules if r["id"] == "joint_38836f69da")
+        self.assertEqual(r["plan"]["guards"]["width_maps"], [[[64,64]], [[64,16]], [[64,32]]])
+        # Adding the invalid width back to both records must fail too.
+        r["proofs"].append(dict(width_map=[[64,8]]))
+        r["plan"]["guards"]["width_maps"].append([[64,8]])
+        with self.assertRaisesRegex(ValueError, "joint domain"):
+            reconstruct(r)
+
+    def test_immediate_domain(self):
+        from joint_check import width_maps
+        node = dict(op="G_SEXT_INREG", ws=[32], attr=16)
+        self.assertEqual(width_maps([], [node]), [[[32,32]], [[32,64]]])
+        for x in (False, 0, -1, 32, 33):
+            with self.assertRaisesRegex(ValueError, "in-register"):
+                width_maps([], [dict(node, attr=x)])
+
     def test_coordinated_domain_loss(self):
         rule = deepcopy(next(r for r in self.rules if len(r["proofs"]) > 1))
         rule["proofs"].pop()

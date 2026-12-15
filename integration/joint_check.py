@@ -39,11 +39,16 @@ def width_maps(inputs, nodes):
     # class with portable literals can be specialized to other widths.
     widths = sorted({x["w"] for x in inputs} | {w for n in nodes for w in n["ws"]})
     wide = [w for w in widths if w > 1]
+    # The in-register immediate stays fixed when its operand is resized.
+    immediates = [n for n in nodes if n["op"] == "G_SEXT_INREG"]
+    for n in immediates:
+        require(type(n["attr"]) is int and 0 < n["attr"] < n["ws"][0],
+                "invalid in-register width")
     maps = [[[w, w] for w in widths]]
     if len(wide) == 1 and all("const" not in x or
             int(x["const"], 16) in (0, 1, (1 << x["w"]) - 1) for x in inputs):
         for new in (8, 16, 32, 64):
-            if new != wide[0]:
+            if new != wide[0] and all(n["attr"] < new for n in immediates):
                 maps.append([[w, new if w == wide[0] else w] for w in widths])
     return maps
 
@@ -62,7 +67,7 @@ def reconstruct(rule):
     changed = [p for p in outputs if p["value"] != ["n",*p["output"]]]
     replaced = {p["output"][0] for p in changed}
 
-    def closure(refs):
+    def closure(refs, *, support=False):
         seen = set()
         pending = list(map(tuple, refs))
         while pending:
@@ -73,7 +78,10 @@ def reconstruct(rule):
             kind, index, *_ = ref
             if kind in ("n","t"):
                 node = (nodes if kind == "n" else target)[index]
-                require(node["op"] != "G_FREEZE", "unsupported joint choice")
+                # A freeze reads its input once even when its result is
+                # shared. Retention and flag actions still follow the edge.
+                if support and node["op"] == "G_FREEZE":
+                    continue
                 pending.extend(map(tuple, node["args"]))
         return seen
 
@@ -87,7 +95,7 @@ def reconstruct(rule):
     reads = Counter(map(tuple, values))
     for n in [nodes[i] for i in kept] + target:
         reads.update(map(tuple,n["args"]))
-    shared = closure(r for r,count in reads.items() if count > 1)
+    shared = closure((r for r,count in reads.items() if count > 1), support=True)
     constants = {i for i,x in enumerate(inputs) if "const" in x}
     defined = {r[1] for r in shared if r[0] == "in"} - constants
     guards = dict(defined=sorted(defined), constant=sorted(constants),

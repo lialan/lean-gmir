@@ -6,6 +6,7 @@ import subprocess
 
 from catalog import CONSUMER, PIN, TOOL, joint
 from coverage_report import domain
+from joint_check import reconstruct
 from worker import canonical, digest, require, unique
 
 
@@ -33,6 +34,8 @@ def snapshot():
     paths = subprocess.check_output(["git","-C",root,"ls-tree","-r","--name-only",
                                      PIN,"--","proofs"],text=True).splitlines()
     require(len({r["id"] for r in rules}) == len(rules) == 1187, "historical records")
+    for rule in rules:
+        reconstruct(rule)
     return rules, set(paths)
 
 

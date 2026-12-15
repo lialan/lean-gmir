@@ -833,7 +833,11 @@ python3 -S integration/ledger.py --check
 | `results.json`, `clients.json`, `ledger.json` | Evidence index, solver import paths and opcode references |
 
 The separate historical archive has 1,187 records and 2,366 maps. Only 30
-maps still have their original query file. The main report checks overlap
+maps still have their original query file. Import rebuilds each match plan
+and derives its width domain. Four rules exclude six specializations
+because a fixed `G_SEXT_INREG` immediate must be below the new result
+width. A shared freeze stops guard propagation while its operand remains
+part of the retention check. The main report checks overlap
 with the current registry and candidate proofs only. This accounts for
 74 registry matches and 269 reconstructed maps, leaving 2,021 unproved
 and two unsupported. The optional commands below reconstruct scalar proofs
