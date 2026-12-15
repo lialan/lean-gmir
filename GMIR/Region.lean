@@ -388,6 +388,7 @@ inductive Guard where
   | ones (w i : Nat)
   | low (w small : Nat)
   | subset (w : Nat)
+  | knownBits (w i : Nat) (zero one : BitVec w)
   | required (w i : Nat) (mask : BitVec w)
   | zero (w i : Nat)
   | masks (w i j : Nat) (ones : Bool)
@@ -433,6 +434,8 @@ def Guard.holds (e : Env) : Guard → Bool
   | .subset w =>
     (e.facts w 0).one ||| (e.facts w 2).zero == BitVec.allOnes w &&
     (e.facts w 1).zero ||| (e.facts w 2).one == BitVec.allOnes w
+  | .knownBits w i z o =>
+    ((e.facts w i).zero &&& z == z) && ((e.facts w i).one &&& o == o)
   | .required w i mask => (e.facts w i).zero &&& mask == mask
   | .zero w i => (e.facts w i).zero == BitVec.allOnes w
   | .masks w i j useOnes =>
@@ -466,6 +469,8 @@ def Guard.json : Guard → Json
   | .low w k => toJson [toJson "low",toJson w,toJson k]
   | .subset w => toJson [toJson "subset",toJson w]
   | .always => toJson ["true"]
+  | .knownBits w i z o =>
+    toJson [toJson "knownbits", toJson w, toJson i, toJson z.toHex, toJson o.toHex]
   | .required w i mask => toJson [toJson "required", toJson w, toJson i, toJson mask.toHex]
   | .zero w i => toJson [toJson "zero", toJson w, toJson i]
   | .masks w i j o => toJson [toJson "masks", toJson w, toJson i, toJson j, toJson o]

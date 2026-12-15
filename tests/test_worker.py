@@ -26,6 +26,18 @@ class Protocol(unittest.TestCase):
             certs.extend(replay(batch, issue(batch)))
         self.assertTrue(all(c["status"] == "proved" for c in certs))
 
+    def test_known_bits(self):
+        job = xor()
+        job["dag"]["guard"] = ["knownbits",8,1,"84","48"]
+        job["samples"] = [[["00","00","00"], y] for y in (
+            ["5b","84","48"], ["5b","a4","5b"], ["5b","80","48"],
+            ["5b","84","40"], ["poison","84","48"])]
+        rows = call("evalBatch", [job])[0]["rows"]
+        self.assertEqual([r["guard"] for r in rows], [True,True,False,False,True])
+        for bad in ([8,1,"84","04"], [8,1,"84","4"], [8,2,"84","48"], [7,1,"04","48"]):
+            job["dag"]["guard"] = ["knownbits", *bad]
+            self.assertIn("diagnostic", call("evalBatch", [job])[0])
+
     def test_weak(self):
         job = xor()
         job["dag"]["guard"] = ["required",8,1,"fe"]

@@ -58,6 +58,31 @@ theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
 
 theorem sameValue (x : Value w) : Refines x x := by cases x <;> simp [Refines]
 
+/-- The masked result is fixed when every selected bit is known. -/
+theorem knownAnd (e : Env) (w i : Nat) (z o mask result : BitVec w)
+    (he : (e.facts w i).Contains (e.read w i))
+    (hg : (Guard.knownBits w i z o).holds e)
+    (covered : mask &&& (z ||| o) = mask) (value : mask &&& o = result) :
+    Refines (band (e.read w i) (.val mask)) (.val result) := by
+  cases h : e.read w i with
+  | poison => exact True.intro
+  | val x =>
+    rw [h] at he
+    obtain ⟨_, hz, ho⟩ := he
+    simp only [Guard.holds, Bool.and_eq_true, beq_iff_eq] at hg
+    subst result
+    change x &&& mask = mask &&& o
+    apply BitVec.eq_of_getLsbD_eq
+    intro j _
+    let atBit := fun b : BitVec w => b.getLsbD j
+    have a := congrArg atBit hz
+    have b := congrArg atBit ho
+    have c := congrArg atBit hg.1
+    have d := congrArg atBit hg.2
+    have f := congrArg atBit covered
+    simp [atBit] at a b c d f ⊢
+    grind
+
 /-- One local proof step for scalar expressions at arbitrary widths. -/
 theorem neutralRight (op : Op) (x : Value w) (c : BitVec w)
     (h : (match op with

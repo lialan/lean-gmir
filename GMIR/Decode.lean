@@ -286,6 +286,14 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     | "ones" => return .ones n k
     | "zero" => return .zero n k
     | _ => throw "guard"
+  | [.str "knownbits",w,i,.str zero,.str one] =>
+    let n ← width w
+    let k ← i.getNat?
+    if ws[k]? != some n then throw "guard operand"
+    let z ← hex n zero
+    let o ← hex n one
+    if z &&& o != 0 then throw "conflicting known bits"
+    return .knownBits n k z o
   | [.str "required",w,i,.str mask] =>
     let n ← width w
     let k ← i.getNat?
