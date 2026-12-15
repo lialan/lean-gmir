@@ -12,7 +12,7 @@ from worker import call, issue, replay
 class EGraph(unittest.TestCase):
     def test_universal_laws(self):
         data = laws()
-        self.assertEqual(len(data["theorems"]), 5)
+        self.assertEqual(len(data["theorems"]), 11)
         self.assertEqual(data["theorems"]["freeze-of-defined"]["axioms"], [])
         self.assertEqual({line.partition(": ")[0] for line in LAWS}, data["theorems"].keys())
 
@@ -82,7 +82,7 @@ class EGraph(unittest.TestCase):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
                  for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *remainder_patterns(), *division_patterns(), *divrem_patterns())]
         for before, after in [(" ; refine-defined: a", ""), ("G_ASHR", "G_LSHR"),
-                              ("G_ANYEXT", "G_ZEXT"), ("$1", "$0")]:
+                              ("G_CLMUL ", "G_MUL "), ("G_ANYEXT", "G_ZEXT"), ("$1", "$0")]:
             with self.assertRaisesRegex(ValueError, "changed rule"):
                 match(lines + [line.replace(before, after) for line in LAWS])
         lines.extend(LAWS)

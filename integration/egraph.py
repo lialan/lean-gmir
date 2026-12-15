@@ -20,6 +20,12 @@ LAWS = {
     "freeze-of-defined: (G_FREEZE ?a) => ?a ; refine-defined: a": "definedFreeze",
     "ubfx-to-shift-mask: (G_UBFX ?a #l #w) => (G_AND (G_LSHR ?a $0) $1)": "unsignedField",
     "sbfx-to-shifts: (G_SBFX ?a #l #w) => (G_ASHR (G_SHL ?a $0) $1)": "signedField",
+    "clmul-comm: (G_CLMUL ?a ?b) => (G_CLMUL ?b ?a)": "clmulComm",
+    "clmulh-comm: (G_CLMULH ?a ?b) => (G_CLMULH ?b ?a)": "clmulhComm",
+    "clmulr-comm: (G_CLMULR ?a ?b) => (G_CLMULR ?b ?a)": "clmulrComm",
+    "clmul-assoc: (G_CLMUL (G_CLMUL ?a ?b) ?c) => (G_CLMUL ?a (G_CLMUL ?b ?c))": "clmulAssoc",
+    "factor-clmul-xor: (G_XOR (G_CLMUL ?a ?b) (G_CLMUL ?a ?c)) => (G_CLMUL ?a (G_XOR ?b ?c))": "factor",
+    "factor-clmul-xor-id: (G_XOR (G_CLMUL ?a ?b) ?a) => (G_CLMUL ?a (G_XOR ?b 1))": "factorId",
 }
 
 

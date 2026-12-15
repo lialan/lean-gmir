@@ -69,12 +69,157 @@ theorem signedField (a : Value w) (l k : Nat) (hk : 0 < k) (bound : l + k ≤ w)
 example : (resizeVal false (anyext (.val 0#1) 2#3) : Value 2) ≠ resizeVal false (.val 0#1) := by decide
 example : ¬ Refines (freeze .poison 0#1) .poison := by simp [Refines, freeze]
 
+-- The finite XOR sum below keeps all product bits until a rule projects them.
+private def series (f : Nat → Nat) : Nat → Nat
+  | 0 => 0
+  | n+1 => series f n ^^^ f n
+
+private theorem linear (g : Nat → Nat) (zero : g 0 = 0)
+    (step : ∀ a b, g (a ^^^ b) = g a ^^^ g b) (f : Nat → Nat) (n : Nat) :
+    g (series f n) = series (fun i => g (f i)) n := by
+  induction n with
+  | zero => exact zero
+  | succ n ih => simp only [series, step, ih]
+
+private def scale (y : BitVec w) (a : Nat) (i : Nat) :=
+  if y.getLsbD i then a <<< i else 0
+
+private def product (y : BitVec w) (a : Nat) := series (scale y a) w
+
+private theorem full (x y : BitVec w) : polynomialProduct x y = product y x.toNat := by
+  unfold polynomialProduct product
+  suffices ∀ n, (List.range n).foldl (fun acc i =>
+      if y.getLsbD i then acc ^^^ (x.toNat <<< i) else acc) 0 =
+      series (scale y x.toNat) n from this w
+  intro n
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil, series]
+    cases h : y.getLsbD n <;> simp [scale, ih, h]
+
+private theorem scaleLinear (y : BitVec w) (i a b : Nat) :
+    scale y (a ^^^ b) i = scale y a i ^^^ scale y b i := by
+  apply Nat.eq_of_testBit_eq
+  intro j
+  unfold scale
+  split <;> simp [Nat.testBit_shiftLeft, Nat.testBit_xor, Bool.and_xor_distrib_left]
+
+private theorem productLinear (y : BitVec w) (a b : Nat) :
+    product y (a ^^^ b) = product y a ^^^ product y b := by
+  unfold product
+  suffices ∀ n, series (scale y (a ^^^ b)) n =
+      series (scale y a) n ^^^ series (scale y b) n from this w
+  intro n
+  induction n with
+  | zero => simp [series]
+  | succ n ih =>
+    simp only [series, ih, scaleLinear]
+    ac_rfl
+
+private theorem productZero (y : BitVec w) : product y 0 = 0 := by
+  simpa using productLinear y 0 0
+
+private theorem swap (x y : BitVec w) (a : Nat) :
+    product x (product y a) = product y (product x a) := by
+  change product x (series _ w) = _
+  rw [linear _ (productZero x) (productLinear x)]
+  unfold product
+  congr 1
+  funext i
+  rw [linear (fun t => scale y t i) (by simp [scale]) (scaleLinear y i)]
+  congr 1
+  funext j
+  simp only [scale]
+  split <;> split <;> simp [← Nat.shiftLeft_add, Nat.add_comm]
+
+private theorem bits (x : BitVec w) : product x 1 = x.toNat := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  have aux (n : Nat) : (series (scale x 1) n).testBit i =
+      (decide (i < n) && x.getLsbD i) := by
+    induction n with
+    | zero => simp [series]
+    | succ n ih =>
+      rw [series, Nat.testBit_xor, ih]
+      by_cases h : n = i
+      · subst n
+        cases e : x.getLsbD i <;> simp [scale, e, Nat.one_shiftLeft]
+      · have eq : i < n+1 ↔ i < n := by omega
+        cases e : x.getLsbD n <;> simp [scale, e, Nat.one_shiftLeft, h, eq]
+  unfold product
+  rw [aux]
+  by_cases h : i < w
+  · simpa [h] using (show x.getLsbD i = x.toNat.testBit i from rfl)
+  · change _ = x.getLsbD i
+    simp [h, BitVec.getLsbD_of_ge x i (by omega)]
+
+private theorem comm (x y : BitVec w) : polynomialProduct x y = polynomialProduct y x := by
+  rw [full, full, ← bits x, ← bits y, swap]
+
+private theorem truncate (y : BitVec w) (a : Nat) :
+    BitVec.ofNat w (product y (BitVec.ofNat w a).toNat) = BitVec.ofNat w (product y a) := by
+  suffices ∀ n, BitVec.ofNat w (series (scale y (BitVec.ofNat w a).toNat) n) =
+      BitVec.ofNat w (series (scale y a) n) from this w
+  intro n
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    simp only [series, BitVec.ofNat_xor, ih]
+    congr 1
+    unfold scale
+    split
+    · apply BitVec.eq_of_getLsbD_eq
+      intro i hi
+      simp only [BitVec.getLsbD_ofNat, Nat.testBit_shiftLeft, BitVec.toNat_ofNat,
+        Nat.testBit_mod_two_pow, show i - n < w by omega, decide_true, Bool.true_and]
+    · rfl
+
+theorem clmulComm (x y : Value w) : Op.clmul.eval x y = Op.clmul.eval y x := by
+  cases x <;> cases y <;> simp [Op.eval, strict, comm]
+
+theorem clmulhComm (x y : Value w) : Op.clmulh.eval x y = Op.clmulh.eval y x := by
+  cases x <;> cases y <;> simp [Op.eval, strict, comm]
+
+theorem clmulrComm (x y : Value w) : Op.clmulr.eval x y = Op.clmulr.eval y x := by
+  cases x <;> cases y <;> simp [Op.eval, strict, comm]
+
+theorem clmulAssoc (x y z : Value w) :
+    Op.clmul.eval (Op.clmul.eval x y) z = Op.clmul.eval x (Op.clmul.eval y z) := by
+  rw [clmulComm x y, clmulComm x (Op.clmul.eval y z)]
+  cases x <;> cases y <;> cases z <;> try rfl
+  simp only [Op.eval, strict, Value.val.injEq, full, truncate]
+  rw [swap]
+
+theorem factor (x y z : Value w) :
+    bxor (Op.clmul.eval x y) (Op.clmul.eval x z) = Op.clmul.eval x (bxor y z) := by
+  rw [clmulComm x y, clmulComm x z, clmulComm x (bxor y z)]
+  cases x <;> cases y <;> cases z <;>
+    simp [Op.eval, bxor, strict, full, productLinear, BitVec.ofNat_xor]
+
+theorem factorId (x y : Value w) :
+    bxor (Op.clmul.eval x y) x = Op.clmul.eval x (bxor y (.val 1)) := by
+  rw [← factor]
+  suffices Op.clmul.eval x (.val 1) = x by rw [this]
+  rw [clmulComm]
+  cases x with
+  | poison => rfl
+  | val a =>
+    simp only [Op.eval, strict, Value.val.injEq, full, BitVec.ofNat_eq_ofNat]
+    rw [truncate, bits, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
 open Lean in
 run_cmd do
   for (rule, name) in [
       ("trunc-of-anyext-narrow", ``narrow), ("trunc-of-anyext-same", ``same),
       ("freeze-of-defined", ``definedFreeze), ("ubfx-to-shift-mask", ``unsignedField),
-      ("sbfx-to-shifts", ``signedField)] do
+      ("sbfx-to-shifts", ``signedField),
+      ("clmul-comm", ``clmulComm),
+      ("clmulh-comm", ``clmulhComm),
+      ("clmulr-comm", ``clmulrComm),
+      ("clmul-assoc", ``clmulAssoc),
+      ("factor-clmul-xor", ``factor),
+      ("factor-clmul-xor-id", ``factorId)] do
     let axioms ← collectAxioms name
     for ax in axioms do
       unless [``propext, ``Quot.sound, ``Classical.choice].contains ax do
