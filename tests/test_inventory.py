@@ -175,6 +175,19 @@ class Inventory(unittest.TestCase):
                 archive_replay.run(recheck=True)
             self.assertEqual(path.read_bytes(), changed)
 
+    def test_joint_defined_inputs(self):
+        from archive import snapshot
+        from catalog import joint
+        rules, _ = snapshot()
+        r = next(r for r in rules if r["id"] == "joint_4fad9a340e")
+        widths = dict(r["proofs"][0]["width_map"])
+        self.assertEqual(joint(r, widths)["guard"],
+                         ["and", ["defined",1,0], ["and", ["defined",1,1], ["defined",1,2]]])
+        guards = r["candidate"]["required_guards"]
+        guards["defined"].extend(guards["distinct"])
+        guards["distinct"] = []
+        self.assertIsNone(joint(r, widths))
+
     def test_historical_dags(self):
         from archive import snapshot
         from catalog import joint

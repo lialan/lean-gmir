@@ -159,12 +159,16 @@ def joint(r, m):
     # Independent inputs universally quantify over equal values too.
     require(sorted(guards["distinct"] + guards["defined"] + guards["constant"])
             == list(range(len(src["inputs"]))), "joint guards")
-    if len(defined) == 2:
-        require(defined == [0,1] and ws[0] == ws[1], "joint defined")
-        guard = (["both", ws[0]] if len(ws) == 2 else
-                 ["and", ["defined", ws[0], 0], ["defined", ws[1], 1]])
+    if len(defined) > 3:
+        return None
+    if defined == [0,1] and len(ws) == 2 and ws[0] == ws[1]:
+        guard = ["both", ws[0]]
     else:
-        guard = ["defined", ws[defined[0]], defined[0]] if defined else ["true"]
+        # The worker accepts at most three right-associated guard atoms.
+        guard = ["true"]
+        for i in reversed(defined):
+            atom = ["defined", ws[i], i]
+            guard = atom if guard == ["true"] else ["and", atom, guard]
 
     def ref(a):
         if a[0] == "lit":
