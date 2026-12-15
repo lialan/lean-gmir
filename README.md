@@ -383,6 +383,12 @@ expressions with stable inputs. Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
 lane. This excludes the unspecified high bits of wider results. Each proof
 checks one tuple of up to eight outputs and sixteen scalar inputs.
+For little-endian targets, `G_BITCAST:r` can join whole lanes or split
+them into equal parts. The adapter checks the lane order and shares all
+result slots of each split. Packing a poison lane poisons the entire
+packed word. Splitting it again can lose a defined neighbor, so the
+round trip refines to the original vector in only one direction.
+
 For dynamic insert and extract, the index can cover exactly the lane
 numbers. A wider index must be masked by a literal smaller than the lane
 count or zero-extended from a type whose entire range fits.

@@ -19,6 +19,19 @@ INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 class Lanes(vector.Lanes):
     def _of(self, expr):
         result = super()._of(expr)
+        if expr[0] == "G_BITCAST:r":
+            _, t, source = expr
+            lanes = self.of(source)
+            a, b = ops.elem(ir.width(source,self.vw)), ops.elem(t)
+            if a > b:
+                expected = tuple((ops.make_key("G_UNMERGE_VALUES",None,j),b,x)
+                                 for x in lanes for j in range(a//b))
+            else:
+                n = b//a
+                expected = tuple(("G_MERGE_VALUES",b,*lanes[j:j+n])
+                                 for j in range(0,len(lanes),n))
+            require(result == expected, "unexpected little-endian regroup")
+            return result
         if expr[0] not in ELEMENT:
             return result
         # Check the consumer expansion before dropping any unreachable
@@ -70,7 +83,7 @@ def lower(widths, source, target, *, defined=None):
         if name == "G_SHUFFLE_VECTOR":
             require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
         else:
-            require((name in INDEXED and attr.isdecimal()) or
+            require(key == "G_BITCAST:r" or (name in INDEXED and attr.isdecimal()) or
                     (name in BASIC | ELEMENT and not sep), "unsupported vector operator")
         types = [check(a) for a in args]
         require(ops.typecheck(key,t,types), "vector signature")
@@ -93,14 +106,25 @@ def lower(widths, source, target, *, defined=None):
     lanes = Lanes(widths)
     require(len(lanes.svw) <= 16, "scalar input budget")
 
+    graph = Graph()
+
     def scalar(expr):
         if ir.is_var(expr):
             return ["in",expr[1],lanes.svw[expr[1]]]
         key, w, *args = expr
         if key == "const":
             return literal(w,args[0])
-        require((key in SCALAR or key == "G_ICMP:eq") and not ops.lanes(w), "unexpected scalar expression")
-        return key, w, [scalar(a) for a in args]
+        if key.partition("#")[0] == "G_UNMERGE_VALUES":
+            src, = args
+            slot = ops.parse(key)[2]
+            count = lanes.scalar_width(src) // w
+            node = ["G_UNMERGE_VALUES",[w]*count,[scalar(src)]]
+            if node not in graph.nodes:
+                graph.nodes.append(node)
+            return ["n",graph.nodes.index(node),slot]
+        require((key in SCALAR or key in ("G_ICMP:eq","G_MERGE_VALUES")) and
+                not ops.lanes(w), "unexpected scalar expression")
+        return graph.visit((key, w, [scalar(a) for a in args]))
 
     pairs = [(scalar(a),scalar(b)) for a,b in zip(lanes.of(source),lanes.of(target),strict=True)]
     require(len(pairs) == max(1,ops.lanes(ir.width(source,widths))), "missing result lane")
@@ -113,7 +137,7 @@ def lower(widths, source, target, *, defined=None):
         guard = atoms.pop()
         for atom in reversed(atoms):
             guard = ["and",atom,guard]
-    return Graph().dag(lanes.svw, guard, pairs), lanes.origin
+    return graph.dag(lanes.svw, guard, pairs), lanes.origin
 
 
 def verify(widths, source, target, saved=None, *, defined=None):

@@ -244,6 +244,43 @@ class Vectors(unittest.TestCase):
         self.assertEqual(len(proofs),5)
         self.assertEqual(prove(jobs),proofs)
 
+    def test_regroup(self):
+        halves = ops.vec(2,16)
+        split = ("G_BITCAST:r",V4,X)
+        packed = ("G_BITCAST:r",halves,split)
+        dag, _ = lower([halves],split,split)
+        self.assertEqual(dag["nodes"],[["G_UNMERGE_VALUES",[8,8],[["in",j,16]]] for j in range(2)])
+        self.assertEqual(dag["outputs"],[[["n",j,k]]*2 for j in range(2) for k in range(2)])
+        xs = [sample(16,0x1234),["poison","0000","0000"]]
+        result, = call("evalBatch",[dict(dag=dag,samples=[xs])])
+        self.assertEqual(result["rows"][0]["outputs"],[[x,x] for x in ("34","12","poison","poison")])
+        jobs = [lower([halves],packed,X)[0]]
+        # Packing makes the entire word poison if any of its lanes is poison.
+        wide = ("G_BITCAST:r",halves,X)
+        unpacked = ("G_BITCAST:r",V4,wide)
+        jobs.append(lower([V4],unpacked,X)[0])
+        self.assertEqual(len(prove(jobs)),2)
+        bad = [sample(8,1),["poison","00","00"],sample(8,2),sample(8,3)]
+        observed = feedback([V4],X,unpacked,bad)
+        self.assertEqual(observed["env"], ((1,None,2,3),))
+        feedback([V4],X,unpacked,bad,observed)
+
+    def test_regroup_order(self):
+        from unittest.mock import patch
+        from girs import vector
+        regroup = vector._regroup
+        def damaged(src, wa, wb):
+            return regroup(src[::-1],wa,wb)[::-1]
+        with patch.object(vector,"_regroup",damaged):
+            for source, target in [(32,V4),(V4,32)]:
+                expr = ("G_BITCAST:r",target,X)
+                with self.assertRaisesRegex(ValueError,"regroup"):
+                    lower([source],expr,expr)
+        for source, target in [(V4,16),(ops.vec(3,8),ops.vec(2,12)),(V4,V4)]:
+            expr = ("G_BITCAST:r",target,X)
+            with self.assertRaises(ValueError):
+                lower([source],expr,expr)
+
     def test_unsupported(self):
         for expr in [("G_SHUFFLE_VECTOR:3.u.5.3",V4,X,Y),
                      ("G_SHUFFLE_VECTOR:3.0.5.8",V4,X,Y),
