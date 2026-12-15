@@ -332,6 +332,20 @@ remaining facts still imply the guard. The other 543 yield counterexamples
 checked against the consumer predicates. The rewrite itself might still be
 valid. The optional oracle checks each verdict.
 
+[synthesis.py](integration/synthesis.py) runs the consumer's scalar guard
+search on 139 selected and unselected clauses from 128 ordinary rules.
+It starts with the catalog rewrite and one satisfying training sample
+per clause. A candidate needs a replayed theorem for every requested
+width map. An unconditional refutation can prune a predicate only when
+the same facts satisfy it. A missing proof yields an unknown answer.
+With 400 calls per search the grammar recovers 132 original guards.
+Retrying all 40 exhausted searches through two atoms recovers all 139.
+The 595 mappings use 588 distinct proofs and 65 additional refutations.
+The results index compares every mapping with the independent guard
+feasibility check, including the 24 impossible mappings. This measures
+recovery with the catalog theorem registry. It does not measure discovery
+of new rewrites or prove the recovered guards are weakest.
+
 Patch 11 checks both consumer guard filters over the entire proved width
 domain. For example, a zero sign bit implies an unsigned value below eight
 at width four. At width eight it permits 127. The filters retain a guard
@@ -664,6 +678,7 @@ The following commands recheck saved evidence in the same build.
 
 ```sh
 python3 -S integration/fact_implication.py --check
+python3 -S integration/synthesis.py --check
 python3 -S integration/results.py --check
 python3 -S integration/clients.py --check
 python3 -S integration/ledger.py --check
@@ -673,6 +688,7 @@ python3 -S integration/ledger.py --check
 | --- | --- |
 | `inventory.json`, `candidate-proofs.json`, `trust.log` | Width maps, proof tiers, witnesses and axiom reports |
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
+| `synthesis.json` | Scalar guard searches, retries, proofs and refutations |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
 | `pilot.json`, `mir/instances.json`, `mir/add3.json` | Generated build, captures and a checked e-graph materialization |
 | `mir/borrow.json` | Extracted sibling records, tuple proof and replayable counterexample |

@@ -23,6 +23,7 @@ from parallel import render
 from intrinsics import collect as collect_intrinsics
 from opcheck import collect as collect_folds, validate as validate_folds
 from roundtrips import collect as roundtrips
+from synthesis import validate as check_synthesis
 from worker import ROOT, canonical, checked_registry, digest, identity, load, require
 
 
@@ -132,6 +133,21 @@ def solver_clients(matrix, direct):
                 unresolved={k:r["unresolved"] for k,r in matrix["roles"].items() if r["unresolved"]})
 
 
+def guard_coverage(cases, queries):
+    # The fact checker numbers unselected clauses after the selected ones.
+    indices = Counter()
+    expected = []
+    for case in cases:
+        rule = case["id"]
+        for mapping, witness in zip(case["schedules"], case["witnesses"], strict=True):
+            expected.append((rule, indices[rule], case["role"] == "disjuncts", mapping,
+                             "vacuous" if witness is None else "proved"))
+        indices[rule] += 1
+    actual = [(q["rule"], q["clause"], q["selected"], q["mapping"], q["result"]["status"])
+              for q in queries if "dropped" not in q]
+    require(actual == expected, "inconsistent guard coverage")
+
+
 def summary(recheck=False):
     if recheck:
         check_inventory(check=True)
@@ -158,6 +174,9 @@ def summary(recheck=False):
     selected = cohorts(pilot_proofs)
     registry = {canonical(c["dag"]):c["lemma"] for m in catalog["manifests"]
                 for c in m["body"]["certificates"] if c["status"] == "proved"}
+    synthesis = read("synthesis")
+    check_synthesis(canonical(synthesis), checked_registry() if recheck else registry)
+    guard_coverage(synthesis["cases"], guards["queries"])
     proofs = read("candidate-proofs")
     count = candidates(proofs,checker,registry)
     historical = archive(registry, proofs["candidates"])
@@ -204,6 +223,7 @@ def summary(recheck=False):
     migration = solver_clients(read("clients"), clients)
     return dict(scope="research only", deployableVariants=[], consumer=PIN, solverSurface=migration,
                 checker=digest(checker), artifacts=files, registry=catalog["replayed"], targetCohorts=selected,
+                guardSearch=synthesis["summary"],
                 guardFeasibility=guards["feasibility"], guardRemovals=guards["removals"],
                 infeasible=catalog["infeasibleGuards"], candidateProofs=count, historical=historical,
                 offlineEgraphChecks=validate_graph(graph, recheck),

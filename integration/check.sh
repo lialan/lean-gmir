@@ -18,7 +18,7 @@ lake build
 lake env lean tests/TrustProbe.lean
 lake env lean integration/VectorIndex.lean
 lake env lean integration/Intrinsic.lean
-for suite in setup oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do
+for suite in setup oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 python3 -S integration/logic_audit.py
@@ -28,6 +28,7 @@ python3 -S "$tool/gi-rule-synth.py" refresh-known --lean
 python3 -S integration/clients.py
 python3 -S integration/history.py
 python3 -S integration/fact_implication.py
+python3 -S integration/synthesis.py
 python3 -S integration/candidates.py
 python3 -S "$tool/gi-rule-synth.py" recheck --lean
 python3 -S "$tool/gi-rule-synth.py" emit --lean-check

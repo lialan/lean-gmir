@@ -1,4 +1,5 @@
-"""Replay scalar precondition search over the pinned integer clause domains."""
+"""Replay scalar precondition search over the pinned ordinary clause domains."""
+import argparse
 from collections import Counter
 from types import SimpleNamespace
 import sys
@@ -10,22 +11,19 @@ from replay import sample
 from worker import call, canonical, checked_registry, digest, require
 
 sys.path.insert(0, str(TOOL))
-from girs import ir, ops, precond, synth
+from girs import ir, precond, synth, valuefacts
 
 
 def prepare(rules):
     cases = []
     for r in rules:
-        operators = (ops.parse(n[0])[0] for side in ("source_json","replacement_json")
-                     for n in ir.nodes(ir.from_json(r[side])))
-        if r.get("const_vars") or any(op.fp_operand or op.fp_result for op in operators):
-            continue
         for role in ("disjuncts","unselected_disjuncts"):
             for i, clause in enumerate(r[role]):
                 maps = domain(clause["width_maps"], clause["proofs"])
                 dags = [ordinary(r,dict(m),clause=clause) for m in maps]
                 pred = precond.canonical_pred(precond.atom_from_json(a) for a in clause["pred_json"])
                 cases.append(dict(id=r["id"], role=role, index=i, pred=pred, dags=dags,
+                                  constants=tuple(r.get("const_vars", ())),
                                   schedules=synth.rule_schedules(r,maps)))
     witnesses([(c,c["dags"]) for c in cases])
     return cases
@@ -68,12 +66,25 @@ def solve(cases):
     return jobs, key
 
 
-def facts(witness):
-    return [(int(z,16),int(o,16),x != "poison") for x,z,o in witness]
+def facts(witness, src, widths, constants):
+    # The pinned constant recipes use only total integer operations. Reject
+    # inexact bindings before sharing a negative sample with the search.
+    kinds = ir.var_kinds(src)
+    result = []
+    for i, ((x,z,o), w) in enumerate(zip(witness,widths,strict=True)):
+        f = (int(z,16),int(o,16),x != "poison")
+        if i in constants:
+            require(f[2] and f[1] == int(x,16) <= ir.mask(w) and
+                    f[0] == ir.mask(w) ^ f[1], "inexact constant")
+        if kinds.get(i) == "f" and f[2]:
+            f = valuefacts.concrete(f,int(x,16),w)
+        result.append(f)
+    return result
 
 
 def search(case, key, certs, limits=None):
     schedules = case["schedules"]
+    constants = case["constants"]
     training = next((i for i,w in enumerate(case["witnesses"]) if w is not None), None)
     if training is None:
         return dict(recovered=False,valid=[],stats={},infeasible=True)
@@ -84,10 +95,10 @@ def search(case, key, certs, limits=None):
         n = key.get((statement, ()))
         if n is not None and certs[n]["status"] == "refuted":
             require(canonical(certs[n]["dag"]) == statement, "wrong counterexample")
-            negatives.append((n, facts(certs[n]["witness"]), vw, src[1]))
+            negatives.append((n, facts(certs[n]["witness"],src,vw,constants), vw, src[1]))
 
     def check(request, dnf, backend, const_vars):
-        require(request == schedules and not const_vars, "changed schedules")
+        require(request == schedules and const_vars == constants, "changed schedules")
         p, = dnf
         backend.calls += 1
         for n, f, vw, rw in negatives:
@@ -103,9 +114,11 @@ def search(case, key, certs, limits=None):
         return ("valid",proofs) if len(proofs) == len(schedules) else ("unknown",None)
 
     src, tgt, widths, _ = schedules[training]
+    training_facts = facts(case["witnesses"][training],src,widths,constants)
+    require(precond.eval_pred(case["pred"],training_facts,widths,src[1]), "training guard")
     valid, stats = synth.synthesize_precondition(
-        src, tgt, widths, facts(case["witnesses"][training]), schedules,
-        SimpleNamespace(calls=0), limits or synth.SynthLimits(), verify_fn=check)
+        src, tgt, widths, training_facts, schedules,
+        SimpleNamespace(calls=0), limits or synth.SynthLimits(), const_vars=constants, verify_fn=check)
     valid = [(precond.canonical_pred(p),proofs) for p,proofs in valid]
     return dict(recovered=any(p == case["pred"] for p,_ in valid), valid=valid,
                 stats=stats, feedback=used, infeasible=False)
@@ -113,8 +126,8 @@ def search(case, key, certs, limits=None):
 
 def report(registry, database=":memory:"):
     cases = prepare(pinned(TOOL/"rules.json")["rules"])
-    require(len(cases) == 130 and len({c["id"] for c in cases}) == 119 and
-            sum(len(c["dags"]) for c in cases) == 564, "changed integer search domain")
+    require(len(cases) == 139 and len({c["id"] for c in cases}) == 128 and
+            sum(len(c["dags"]) for c in cases) == 595, "changed ordinary search domain")
     jobs, key = solve(cases)
     certs, counts = run(database,jobs,registry,1)
     rows = []
@@ -132,16 +145,29 @@ def report(registry, database=":memory:"):
             retries.update(retry["stats"])
             row["retry"] = retry
         rows.append(row)
-    summary = dict(clauses=len(rows), infeasible=sum(r["infeasible"] for r in rows),
+    summary = dict(clauses=len(rows), infeasibleClauses=sum(r["infeasible"] for r in rows),
+                   infeasibleMaps=sum(r["witnesses"].count(None) for r in rows),
+                   certificates=Counter(c["status"] for c in certs),
                    recovered=sum(r["recovered"] for r in rows),
                    afterRetry=sum(r.get("retry",r)["recovered"] for r in rows),
                    totals=totals, retries=retries)
+    require(summary["afterRetry"] == len(cases), "lost catalog precondition")
     return dict(cases=rows, certificates=certs, summary=summary), counts
 
 
+def validate(saved, registry):
+    regenerated, _ = report(registry)
+    require(saved == canonical(regenerated), "changed precondition search")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
     path = OUT/"synthesis.json"
-    path.unlink(missing_ok=True)
-    data, counts = report(checked_registry(), OUT/"synthesis.sqlite3")
-    path.write_bytes(canonical(data))
-    print(data["summary"], counts, digest(data))
+    if parser.parse_args().check:
+        validate(path.read_bytes(), checked_registry())
+    else:
+        path.unlink(missing_ok=True)
+        data, counts = report(checked_registry(), OUT/"synthesis.sqlite3")
+        path.write_bytes(canonical(data))
+        print(data["summary"], counts, digest(data))

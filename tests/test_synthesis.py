@@ -4,7 +4,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import TOOL, XOR, pinned
-from synthesis import search, prepare, solve
+from synthesis import facts, prepare, search, solve
 from worker import checked_registry
 from history import run
 
@@ -51,3 +51,21 @@ class ScalarSearch(unittest.TestCase):
         self.assertTrue(short["stats"]["budget_exhausted"])
         self.assertFalse(short["valid"])
         self.assertTrue(search(self.case,self.key,self.certs)["recovered"])
+
+    def test_constant_bindings(self):
+        src, _, widths, _ = self.case["schedules"][0]
+        samples = self.case["witnesses"][0]
+        for binding in (["poison","ff","00"], [samples[0][0],"00","00"], ["01","ff","00"]):
+            bad = [binding,samples[1]]
+            with self.assertRaisesRegex(ValueError, "inexact constant"):
+                facts(bad,src,widths,(0,))
+
+    def test_binary32_facts(self):
+        from girs import precond
+        rule, = [r for r in pinned(TOOL/"rules.json")["rules"] if r["id"] == "synth_sitofp_85481d55"]
+        case, = prepare([rule])
+        src, _, widths, _ = case["schedules"][0]
+        for bits, allowed in [("00000000",True), ("80000000",False),
+                              ("3f000000",False), ("7fc00000",False)]:
+            f = facts([[bits,"00000000","00000000"]],src,widths,())
+            self.assertEqual(precond.eval_pred(case["pred"],f,widths,32),allowed)

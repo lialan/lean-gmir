@@ -11,6 +11,18 @@ from results import cohorts, measurements, parallel_runs, probes
 
 
 class Measurements(unittest.TestCase):
+    def test_guard_coverage(self):
+        from results import guard_coverage
+        first = dict(id="r", role="disjuncts", schedules=[[[8,8]]], witnesses=[None])
+        other = dict(first, role="unselected_disjuncts", witnesses=[["sample"]])
+        q = dict(rule="r", clause=0, selected=True, mapping=[[8,8]], result=dict(status="vacuous"))
+        r = dict(q, clause=1, selected=False, result=dict(status="proved"))
+        guard_coverage([first,other], [q,r,dict(q,dropped=0)])
+        for bad in [[r], [q,dict(r,selected=True)], [q,dict(r,mapping=[[8,16]])],
+                    [dict(q,result=r["result"]),dict(r,result=q["result"])]]:
+            with self.assertRaisesRegex(ValueError, "inconsistent guard coverage"):
+                guard_coverage([first,other], bad)
+
     def test_client_inventory(self):
         from results import solver_clients
         direct = ["tools/oracle.py"]
