@@ -334,11 +334,16 @@ expressions with stable inputs. Selects take a shared i1 condition or one
 i1 per lane. The nine integer reductions require a result as wide as one
 lane. This excludes the unspecified high bits of wider results. Each proof
 checks one tuple of up to eight outputs and sixteen scalar inputs.
-Dynamic element indices require exactly two, four or eight lanes and an
-index of one, two or three bits respectively. [VectorIndex.lean](integration/VectorIndex.lean)
-proves the extract fallback unobservable for every bit pattern and poison.
-The adapter checks the full comparison chain before replacing that fallback.
-Other dynamic domains and undefined shuffle entries are rejected.
+For dynamic insert and extract, the index can cover exactly the lane
+numbers. A wider index must be masked by a literal smaller than the lane
+count or zero-extended from a type whose entire range fits.
+[VectorIndex.lean](integration/VectorIndex.lean) proves the bounds and
+shows that the fallback is unobservable, including for a poison index.
+The adapter checks the consumer's select chains before dropping the
+fallback. Tests cover 32- and 64-bit indices into two, four and eight
+lanes. For two lanes, Lean also proves that reading back at the same
+index refines to the inserted value. Unproved index bounds and undefined
+shuffle entries are rejected.
 
 For one fixed schedule, `vectors.synthesize` calls the consumer's precondition
 search with the unconditional case and single-register definedness guards.
@@ -447,7 +452,7 @@ The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
 four corresponding names unobserved. These fixtures do not establish
-universal folding laws or add to the 406 offline entries.
+universal folding laws or add to the 409 offline entries.
 
 For each timed compilation, a separate untimed run dumps the complete
 machine function before and after each synth pass. The runner compares

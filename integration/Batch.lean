@@ -51,6 +51,12 @@ theorem andOneNat {w : Nat} (x : BitVec w) :
   rw [BitVec.and_one_eq_setWidth_ofBool_getLsbD]
   cases w <;> cases h : x.getLsbD 0 <;> simp_all
 
+theorem lowBitCases {w : Nat} (x : BitVec w) :
+    x &&& 1#w = if x.getLsbD 0 then 1#w else 0#w := by
+  apply BitVec.eq_of_toNat_eq
+  rw [andOneNat]
+  cases w <;> cases h : x.getLsbD 0 <;> simp_all
+
 theorem selfShift {w : Nat} (x : BitVec w) :
     resizeVal (w := 1) false (shift (· <<< ·) (.val x) (.val x)) =
     if x.toNat < w then .val 0 else .poison := by
@@ -674,6 +680,7 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
     all_goals try (split <;> simp only [resizeVal,Refines,Op.eval,band,strict])
     all_goals try simp only [Op.eval,rotate,threeWay,compareVal,absVal,choose,shift,resizeVal,band,bor,bxor,
       GMIR.add,sub,strict]
+    all_goals try (solve | simp only [lowBitCases]; split <;> simp [Refines])
     all_goals try simp only [andOneNat,BitVec.toNat_ofBool, Bool.toNat]
     all_goals try simp [strict, choose,
         resizeVal, shift, compareVal, BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64)]

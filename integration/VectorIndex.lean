@@ -21,23 +21,72 @@ theorem extractPresent (idx : BitVec i) (lane : BitVec i → Value w) (fallback 
     · have rest := ih (by simpa [h] using present)
       simpa [extractLane, compareVal, choose, show (idx == j) = false from beq_eq_false_iff_ne.mpr h] using rest
 
-/-- Every bit pattern has a lane. A poison index poisons the first select.
-    In both cases the unspecified fallback is unobservable. -/
-theorem extractExhaustive (idx : Value i) (lane : BitVec i → Value w) (fallback : Value w) :
-    extractLane idx lane fallback ((List.range (2^i)).map (BitVec.ofNat i)) =
-      match idx with
+def indexInRange (n : Nat) : Value i → Prop
+  | .poison => True
+  | .val x => x.toNat < n
+
+theorem maskedIndex (x : Value i) (mask : BitVec i) (h : mask.toNat < n) :
+    indexInRange n (band x (.val mask)) := by
+  cases x with
+  | poison => trivial
+  | val x =>
+    simp only [band, strict, indexInRange, BitVec.toNat_and]
+    exact Nat.lt_of_le_of_lt Nat.and_le_right h
+
+theorem extendedIndex (x : Value k) (h : 2^k ≤ n) (hw : k ≤ i) :
+    indexInRange (i := i) n (resizeVal false x) := by
+  cases x with
+  | poison => trivial
+  | val x =>
+    simp only [resizeVal, Bool.false_eq_true, ite_false, indexInRange, BitVec.toNat_setWidth_of_le hw]
+    exact Nat.lt_of_lt_of_le x.isLt h
+
+/-- The consumer adds an unsigned range test to each inserted lane for wide indices. -/
+theorem insertInRange (idx : Value i) (j : BitVec i) (x old fallback : Value w)
+    (hn : n < 2^i)
+    (h : indexInRange n idx) :
+    choose (compareVal .eq idx (.val j)) x
+      (choose (compareVal .ult idx (.val (BitVec.ofNat i n))) old fallback) =
+      choose (compareVal .eq idx (.val j)) x old := by
+  cases idx with
+  | poison => rfl
+  | val x =>
+    change x.toNat < n at h
+    have lt : x.ult (BitVec.ofNat i n) := by
+      simpa [BitVec.ult_iff_toNat_lt, Nat.mod_eq_of_lt hn] using h
+    simp [compareVal, lt, choose]
+
+/-- A poison index poisons the first select. Otherwise a lane always matches. -/
+theorem extractInRange (idx : Value i) (lane : BitVec i → Value w) (fallback : Value w)
+    (hn : 0 < n) (h : indexInRange n idx) :
+    extractLane idx lane fallback ((List.range n).map (BitVec.ofNat i)) =
+      match (generalizing := false) idx with
       | .val x => lane x
       | .poison => .poison := by
   cases idx with
   | val x =>
     apply extractPresent
-    exact List.mem_map.mpr ⟨x.toNat, List.mem_range.mpr x.isLt, by simp⟩
+    exact List.mem_map.mpr ⟨x.toNat, List.mem_range.mpr h, by simp⟩
   | poison =>
-    generalize h : (List.range (2^i)).map (BitVec.ofNat i) = indices
+    generalize he : (List.range n).map (BitVec.ofNat i) = indices
     cases indices with
-    | nil => have := congrArg List.length h; simp at this
+    | nil => have := congrArg List.length he; simp at this; omega
     | cons j js => rfl
 
+theorem extractExhaustive (idx : Value i) (lane : BitVec i → Value w) (fallback : Value w) :
+    extractLane idx lane fallback ((List.range (2^i)).map (BitVec.ofNat i)) =
+      match (generalizing := false) idx with
+      | .val x => lane x
+      | .poison => .poison := by
+  apply extractInRange (n := 2^i) idx lane fallback (Nat.pow_pos (by decide))
+  cases idx with
+  | poison => trivial
+  | val x => exact x.isLt
+
+#print axioms maskedIndex
+#print axioms extendedIndex
+#print axioms insertInRange
+#print axioms extractInRange
 #print axioms extractExhaustive
 
 end GMIR

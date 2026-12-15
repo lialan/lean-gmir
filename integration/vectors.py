@@ -10,7 +10,7 @@ from girs import ir, ops, synth, vector
 
 
 REDUCTIONS = {"G_VECREDUCE_" + name for name in ops.VECREDUCE_INT}
-SCALAR = {"G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
+SCALAR = {"G_ZEXT", "G_SELECT", "G_SUB", *ops.VECREDUCE_INT.values()}
 BASIC = SCALAR | REDUCTIONS | {"G_BUILD_VECTOR", "G_CONCAT_VECTORS"}
 ELEMENT = {"G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"}
 INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
@@ -19,16 +19,31 @@ INDEXED = ELEMENT | {"G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"}
 class Lanes(vector.Lanes):
     def _of(self, expr):
         result = super()._of(expr)
-        if expr[0] != "G_EXTRACT_VECTOR_ELT":
+        if expr[0] not in ELEMENT:
             return result
-        # Match exactly the exhaustive chain proved in VectorIndex.lean
-        # before replacing the unreachable undefined fallback.
-        _, w, v, index = expr
+        # Check the consumer expansion before dropping any unreachable
+        # fallback. The matching bounds are proved in VectorIndex.lean.
+        op, w, v, *_, index = expr
         idx, = self.of(index)
         iw = self.scalar_width(idx)
+        lanes = self.of(v)
+        if op == "G_INSERT_VECTOR_ELT":
+            if len(lanes) == 1 << iw:
+                return result
+            value, = self.of(expr[3])
+            ew = ops.elem(w)
+            inside = ("G_ICMP:ult",1,idx,("const",iw,len(lanes)))
+            expected, defined = [], []
+            for j, old in enumerate(lanes):
+                test = ("G_ICMP:eq",1,idx,("const",iw,j))
+                checked = ("G_SELECT",ew,inside,old,("G_IMPLICIT_DEF",ew))
+                expected.append(("G_SELECT",ew,test,value,checked))
+                defined.append(("G_SELECT",ew,test,value,old))
+            require(result == tuple(expected), "unexpected insert lane expansion")
+            return tuple(defined)
         expected = ("G_IMPLICIT_DEF",w)
         defined = ("const",w,0)
-        for j, lane in reversed(list(enumerate(self.of(v)))):
+        for j, lane in reversed(list(enumerate(lanes))):
             test = ("G_ICMP:eq",1,idx,("const",iw,j))
             expected = ("G_SELECT",w,test,lane,expected)
             defined = ("G_SELECT",w,test,lane,defined)
@@ -47,6 +62,10 @@ def lower(widths, source, target, *, defined=None):
             require(not args and type(t) is int and 0 <= t < len(widths), "vector input")
             return widths[t]
         check_type(t)
+        if key == "const":
+            require(not ops.lanes(t) and len(args) == 1 and type(args[0]) is int
+                    and 0 <= args[0] < 1 << t, "vector scalar literal")
+            return t
         name, sep, attr = key.partition(":")
         if name == "G_SHUFFLE_VECTOR":
             require(all(i.isdecimal() for i in attr.split(".")), "undefined shuffle")
@@ -56,7 +75,11 @@ def lower(widths, source, target, *, defined=None):
         types = [check(a) for a in args]
         require(ops.typecheck(key,t,types), "vector signature")
         if name in ELEMENT and not sep:
-            require(1 << types[-1] == ops.lanes(types[0]), "non-exhaustive index domain")
+            n, limit = ops.lanes(types[0]), 1 << types[-1]
+            idx = args[-1]
+            masked = idx[0] == "G_AND" and ir.is_const(idx[3]) and idx[3][2] < n
+            extended = idx[0] == "G_ZEXT" and 1 << ir.width(idx[2],widths) <= n
+            require(limit == n or (limit > n and (masked or extended)), "unproved index domain")
         if name in REDUCTIONS:
             require(t == ops.elem(types[0]), "undefined high reduction bits")
         if name == "G_SELECT":

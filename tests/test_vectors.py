@@ -170,6 +170,43 @@ class Vectors(unittest.TestCase):
                         lower([vec,wrong,8],e,e)
         self.assertEqual(len(prove(jobs)),6)
 
+    def test_target_width_indices(self):
+        jobs = []
+        poison = ["poison","00","00"]
+        for iw in (32,64):
+            for k, n in ((1,2),(2,4),(3,8)):
+                v = ops.vec(n,8)
+                lanes = [sample(8,j) for j in range(n)]
+                lanes[0] = poison
+                for raw, idx in [(iw,("G_AND",iw,Y,("const",iw,n-1))),
+                                 (k,("G_ZEXT",iw,Y))]:
+                    src = ("G_INSERT_VECTOR_ELT",v,X,("var",2),idx)
+                    read = ("G_EXTRACT_VECTOR_ELT",8,X,idx)
+                    for expr in (src,read):
+                        dag, _ = lower([v,raw,8],expr,expr)
+                        jobs.append(dag)
+                        indices = [sample(raw,(1<<raw)-n+j) for j in range(n)]
+                        indices.append(["poison",*sample(raw,0)[1:]])
+                        samples = [lanes+[value,sample(8,42)] for value in indices]
+                        result, = call("evalBatch",[dict(dag=dag,samples=samples)])
+                        for j,row in enumerate(result["rows"]):
+                            if j == n:
+                                expected = [poison] * (n if expr == src else 1)
+                            elif expr == src:
+                                expected = lanes[:j] + [sample(8,42)] + lanes[j+1:]
+                            else:
+                                expected = [lanes[j]]
+                            self.assertEqual(row["outputs"],[[x[0]]*2 for x in expected])
+        self.assertEqual(len(prove(jobs)),24)
+
+    def test_wide_index_bounds(self):
+        for raw, idx in [(32,Y), (32,("G_AND",32,Y,("const",32,4))),
+                         (3,("G_ZEXT",32,Y))]:
+            for expr in (("G_EXTRACT_VECTOR_ELT",8,X,idx),
+                         ("G_INSERT_VECTOR_ELT",V4,X,("var",2),idx)):
+                with self.assertRaisesRegex(ValueError,"index domain"):
+                    lower([V4,raw,8],expr,expr)
+
     def test_damaged_extract(self):
         from unittest.mock import patch
         from girs import vector
@@ -181,12 +218,31 @@ class Vectors(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"lane expansion"):
                 lower([V2,1],expr,expr)
 
+    def test_damaged_insert(self):
+        from unittest.mock import patch
+        from girs import vector
+        def damaged(lanes, info, w, ws, attr, args):
+            return vector._v_insert_elt(lanes,info,w,ws,attr,args)[::-1]
+        idx = ("G_AND",32,Y,("const",32,1))
+        expr = ("G_INSERT_VECTOR_ELT",V2,X,("var",2),idx)
+        with patch.dict(vector._VECTOR, G_INSERT_VECTOR_ELT=damaged):
+            with self.assertRaisesRegex(ValueError,"insert lane expansion"):
+                lower([V2,32,8],expr,expr)
+
     def test_indexed_rewrite(self):
         # Inserting a lane and reading it back refines to the inserted value.
         index = ("var",2)
-        src = ("G_EXTRACT_VECTOR_ELT",8,("G_INSERT_VECTOR_ELT",V2,X,Y,index),index)
-        dag, _ = lower([V2,8,1],src,Y)
-        self.assertEqual(len(prove([dag])),1)
+        indices = [(1,index)]
+        for iw in (32,64):
+            indices.extend([(iw,("G_AND",iw,index,("const",iw,1))),
+                            (1,("G_ZEXT",iw,index))])
+        jobs = []
+        for raw, idx in indices:
+            src = ("G_EXTRACT_VECTOR_ELT",8,("G_INSERT_VECTOR_ELT",V2,X,Y,idx),idx)
+            jobs.append(lower([V2,8,raw],src,Y)[0])
+        proofs = prove(jobs)
+        self.assertEqual(len(proofs),5)
+        self.assertEqual(prove(jobs),proofs)
 
     def test_unsupported(self):
         for expr in [("G_SHUFFLE_VECTOR:3.u.5.3",V4,X,Y),
