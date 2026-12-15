@@ -828,6 +828,29 @@ class EGraph(unittest.TestCase):
 
 
 class Materialization(unittest.TestCase):
+    def test_per_use_inputs(self):
+        from materialize import couple_reads, Graph
+        x, y = ["in",0,32], ["in",1,32]
+        first = ("G_ADD",32,[x,y])
+        second = ("G_ADD",32,[y,x])
+        original = ("G_OR",32,[first,x])
+        changed = ("G_OR",32,[x,second])
+        bindings, (src, dst) = couple_reads(2, [original,changed])
+        self.assertEqual(bindings, [(0,0),(1,0),(0,1)])
+        # The same stable register on both reads conceals this difference.
+        dag = Graph().dag([32]*3, ["true"], [(src,dst)])
+        row = [[f"{v:08x}","00000000","00000000"] for v in (0,1,1)]
+        result, = call("evalBatch", [dict(dag=dag,samples=[row])])
+        self.assertEqual(result["rows"][0]["outputs"], [["00000001","00000002"]])
+        for bad in (first, ("G_OR",32,[first,y])):
+            with self.assertRaisesRegex(ValueError, "read count"):
+                couple_reads(2, [original,bad])
+
+        shared = ("G_OR",32,[first,first])
+        bindings, (tree,) = couple_reads(2, [shared])
+        self.assertEqual(bindings, [(0,0),(1,0)])
+        self.assertIs(tree[2][0], tree[2][1])
+
     def test_actual_mir(self):
         from materialize import body, Graph
         before = ["bb.0:", "liveins: $vgpr0", "%a:_(s32) = COPY $vgpr0",
@@ -942,7 +965,7 @@ class Materialization(unittest.TestCase):
                 p.write_bytes(b"previous")
             with (patch.object(m,"OUT",root), patch.object(m,"FILES",files),
                   patch.object(m,"REPORT",report), patch.object(m,"capture",capture),
-                  patch.object(m,"statements",return_value=[{}]),
+                  patch.object(m,"statements",return_value=[([], {})]),
                   patch.object(m,"identity",return_value={}), patch.object(m,"digest",return_value="h"),
                   patch.object(m,"prove",side_effect=[[{"index":0}],[]])):
                 with self.assertRaisesRegex(ValueError,"materialization replay"):

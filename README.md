@@ -581,6 +581,15 @@ changed quiet bit each time. This excludes the unconditional rule from
 this profile. It makes no claim about a compiler context that permits
 different NaN results.
 
+[materialize.py](integration/materialize.py) compares two Add3 functions
+before the pass, in the extracted graph and after materialization.
+Each live-in read has its own symbolic value. The checker pairs the nth
+read of a register in each graph by traversing operands from the root,
+visiting a shared definition once. It rejects changed read counts and
+records the bindings in `mir/add3.json`. Lean checks all six directed
+comparisons in one tuple per function. This checks a particular coupling
+for these captures. It does not justify arbitrary reuse of undef values.
+
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 104 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer

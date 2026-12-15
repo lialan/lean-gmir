@@ -140,6 +140,37 @@ def frame(text):
                   "registers:       []", text, flags=re.M)
 
 
+def couple_reads(count, trees):
+    # Match the nth read of each live-in across the three rooted SSA graphs.
+    # body and exported reuse the same tuple object for a definition's users.
+    slots = {(i,0): i for i in range(count)}
+    expected = None
+    results = []
+    for tree in trees:
+        reads = Counter()
+        definitions = {}
+
+        def visit(t):
+            op, w, args = t
+            if op == "lit":
+                return t
+            if op == "in":
+                i = w
+                require(0 <= i < count and args == 32, "invalid live-in")
+                key = (i, reads[i])
+                reads[i] += 1
+                return ["in", slots.setdefault(key, len(slots)), 32]
+            if id(t) not in definitions:
+                definitions[id(t)] = (op, w, [visit(arg) for arg in args])
+            return definitions[id(t)]
+
+        results.append(visit(tree))
+        require(set(reads) == set(range(count)) and (expected is None or reads == expected),
+                "changed live-in read count")
+        expected = reads
+    return list(slots), results
+
+
 def statements(files):
     captures = []
     frames = []
@@ -163,15 +194,17 @@ def statements(files):
         args, dst = body([s.strip() for s in after[name].splitlines() if s.strip()])
         original, selected = exported(region, ins)
         require(args == ins and original == src, "wrong original")
+        slots, (src, selected, dst) = couple_reads(len(ins), [src, selected, dst])
         pairs = [(src,selected),(selected,src),(src,dst),(dst,src),(selected,dst),(dst,selected)]
-        yield Graph().dag([32]*len(ins), ["true"], pairs)
+        yield slots, Graph().dag([32]*len(slots), ["true"], pairs)
 
 
 def validate(report, recheck=False, *, files=FILES):
     require(report["checker"] == identity() and report["prover"] == digest(PROVER)
             and report["compiler"] == digest(BASELINE) and
             report["inputs"] == [digest(p) for p in [SOURCE,*files]], "stale materialization")
-    jobs = list(statements(files))
+    slots, jobs = zip(*statements(files))
+    require(canonical(slots) == canonical(report["reads"]), "wrong live-in bindings")
     check(jobs, report["proofs"])
     if recheck:
         with TemporaryDirectory(dir=OUT) as tmp:
@@ -202,11 +235,11 @@ def run():
         files = [Path(tmp)/p.name for p in FILES]
         checker, prover = identity(), digest(PROVER)
         capture(files)
-        jobs = list(statements(files))
+        slots, jobs = zip(*statements(files))
         proofs = prove(jobs)
         require(proofs == prove(jobs), "materialization replay")
         report = dict(compiler=digest(BASELINE), checker=checker, prover=prover,
-                      inputs=[digest(p) for p in [SOURCE,*files]], proofs=proofs)
+                      inputs=[digest(p) for p in [SOURCE,*files]], reads=slots, proofs=proofs)
         validate(report, files=files)
         manifest = Path(tmp)/REPORT.name
         manifest.write_bytes(canonical(report))
