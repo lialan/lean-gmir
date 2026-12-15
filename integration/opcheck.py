@@ -102,7 +102,8 @@ def compare(name, rows):
 
 
 MULTI = OVERFLOW | {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
-CLOSED = OPS | MULTI | {"G_" + op for op in """
+DIVISION = {"G_"+s+op for s in "SU" for op in ("DIV","REM","DIVREM")}
+CLOSED = OPS | MULTI | DIVISION | {"G_" + op for op in """
     BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR TRUNC_SSAT_S TRUNC_SSAT_U
     TRUNC_USAT_U UBFX SBFX FPTOSI FPTOUI
 """.split()}
@@ -110,7 +111,7 @@ CLOSED = OPS | MULTI | {"G_" + op for op in """
 
 def fold_jobs(name, rows):
     """Choose one defined LLVM example per DAG signature and immediate."""
-    if name not in CLOSED:
+    if name not in CLOSED or name in DIVISION:
         return
     groups = defaultdict(dict)
     for row in rows:
@@ -146,9 +147,38 @@ def fold_jobs(name, rows):
         yield dag
 
 
+def division_jobs(samples):
+    """Check both DIVREM slots against llc's separate DIV and REM results."""
+    for prefix in ("G_U","G_S"):
+        div, rem = prefix+"DIV", prefix+"REM"
+        for q, r in zip(samples[div],samples[rem],strict=True):
+            w = q["w"]
+            require(q.keys() == r.keys() == {"w","ops","out"} and
+                    type(w) is int and w == r["w"] and len(q["ops"]) == 2 and
+                    q["ops"] == r["ops"] and
+                    (q["out"] is None) == (r["out"] is None), "unpaired division")
+            args = []
+            for operand in q["ops"]:
+                width, x = operand.split(":")
+                require(int(width) == w, "division width")
+                args.append(literal(w,number(w,x)))
+            divisor = int(args[1][2],16)
+            # The open DAG profile excludes -1 even for safe concrete dividends.
+            if divisor == 0 or (prefix == "G_S" and divisor == (1<<w)-1):
+                continue
+            require(q["out"] is not None, "missing division result")
+            nodes = [[div,[w],args], [rem,[w],args], [div+"REM",[w,w],args]]
+            values = [literal(w,number(w,row["out"])) for row in (q,r)]
+            outputs = []
+            for refs in ((["n",0,0],["n",1,0]), (["n",2,0],["n",2,1])):
+                for value, ref in zip(values,refs,strict=True):
+                    outputs.extend([[value,ref],[ref,value]])
+            yield dict(nodes=nodes,inputs=[],guard=["true"],outputs=outputs)
+
+
 def check_closed(jobs):
-    names = {d["nodes"][0][0].partition(":")[0] for d in jobs}
-    require(names == CLOSED and len(jobs) == 271, "closed fold inventory")
+    names = {op.partition(":")[0] for d in jobs for op,_,_ in d["nodes"]}
+    require(names == CLOSED and len(jobs) == 611, "closed fold inventory")
     for i in range(0,len(jobs),CHUNK):
         batch = jobs[i:i+CHUNK]
         replies = call("evalBatch", [dict(dag=d,samples=[[]]) for d in batch])
@@ -267,6 +297,9 @@ def collect():
         jobs.extend(fold_jobs(name, rows))
         strict.extend(strict_jobs(name, rows))
     checked, statuses, _ = validate(counts)
+    pairs = list(division_jobs({e["name"]:e.get("samples",[]) for e in table["operators"]}))
+    require(len(pairs) == 340, "paired division inventory")
+    jobs.extend(pairs)
     require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
     # Always regenerate source from the compiler dump, never from cached proofs.
     with ThreadPoolExecutor(max_workers=8) as pool:

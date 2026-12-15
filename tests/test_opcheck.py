@@ -24,6 +24,31 @@ class FoldSamples(unittest.TestCase):
         reverse, = fold_jobs("G_BITREVERSE",[dict(w=32,ops=["32:1"],out="80000000")])
         self.assertEqual(len(prove_chunk([pair,reverse])),2)
 
+    def test_paired_division(self):
+        from candidates import prove_chunk
+        from opcheck import division_jobs
+        from worker import call
+
+        q = dict(w=8,ops=["8:f9","8:03"],out="fe")
+        r = dict(q,out="ff")
+        def jobs(div, rem):
+            return list(division_jobs(dict(G_SDIV=[div],G_SREM=[rem],G_UDIV=[],G_UREM=[])))
+        for mismatch in (dict(r,w=16), dict(r,ops=q["ops"][::-1]), dict(r,out=None),
+                         dict(r,res=1)):
+            with self.assertRaisesRegex(ValueError,"unpaired"):
+                jobs(q,mismatch)
+        for d in ("00","ff"):
+            args = ["8:f9","8:"+d]
+            self.assertEqual(jobs(dict(q,ops=args),dict(r,ops=args)),[])
+        dag, = jobs(q,r)
+        self.assertEqual(len(prove_chunk([dag])),1)
+        swapped, = jobs(r,q)
+        result, = call("evalBatch",[dict(dag=swapped,samples=[[]])])
+        row, = result["rows"]
+        self.assertFalse(row["refines"])
+        self.assertEqual(len(row["outputs"]),8)
+        self.assertTrue(all(a != b for a,b in row["outputs"]))
+
     def test_conversion_widths(self):
         rows = [dict(w=w,ops=["8:01"],out=x) for w,x in
                 [(16,"3c00"),(32,"3f800000"),(64,"3ff0000000000000")]]

@@ -342,6 +342,14 @@ results. Of these, 58,320 include the compiler's exception masks. The
 comparison and scaling samples expose only result bits. These counts
 overlap and apply only to the sampled operands and environments.
 
+The kernel also checks 611 closed scalar rewrites. Of these, 271 use
+one example per selected operation signature and immediate. Another
+340 use paired quotient and remainder observations for identical
+8-bit or 32-bit operands with safe divisors. Each checks the separate
+operations and both slots of the corresponding `DIVREM` against the
+observed literals in both directions. The compiler supplies the two
+separate observations only. Its sampler has no direct `DIVREM` results.
+
 The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 36 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
