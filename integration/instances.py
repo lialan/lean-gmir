@@ -35,6 +35,11 @@ def check_xor(row, w, reverse):
     last = 10 if w < 32 else 7
     retained = "%3" if row["fn"] == "xor_known_zero_s16" else ("%1" if w < 32 else "%0")
     shared = row["fn"] in ("xor_shared", "xor_shared_rev")
+    if row["fn"] in ("xor_frozen", "xor_frozen_rev"):
+        require(a["def"] == "G_FREEZE" and a["noundef"] is True, "missing stable XOR input")
+        last, retained, shared = 8, "%1", True
+    else:
+        require(a["def"] == ("G_TRUNC" if w < 32 else "COPY"), "wrong retained input")
     ty = "i32" if shared else f"s{w}"
     require((not shared or w == 32)
             and canonical([row["bb"],expr["bb"],row["interior"],expr["uses"]])
@@ -43,7 +48,6 @@ def check_xor(row, w, reverse):
             and expr["op"] == "G_XOR" and expr["flags"] == []
             and canonical(expr["args"]) == canonical([{"in":0},{"in":1}])
             and all(x["type"] == ty and x["w"] == w for x in (expr,a,z))
-            and a["def"] == ("G_TRUNC" if w < 32 else "COPY")
             and a["reg"] == retained and z["reg"] == f"%{last-1}"
             and z["def"] == "G_AND" and int(z["zero"],16) == (1 << w)-1
             and int(z["one"],16) == 0, "wrong XOR binding or missing known bits")
@@ -129,12 +133,18 @@ def check_instances(check=False):
                    ["GMIR.Pilot.narrow" if w < 32 else "GMIR.Pilot.wide"])
     source = SHARED
     rows = facts(source, False)
-    for fn, rev in [("xor_shared", False), ("xor_shared_rev", True)]:
+    for fn in ("xor_shared", "xor_shared_rev", "xor_frozen", "xor_frozen_rev"):
+        rev = fn.endswith("_rev")
         row, = [r for r in rows if r["fn"] == fn]
         check_xor(row, 32, rev)
         rejected(check_xor, dict(row, expr=dict(row["expr"], uses=1)), 32, rev)
+        frozen = fn.startswith("xor_frozen")
+        if frozen:
+            bad = deepcopy(row)
+            bad["inputs"][int(rev)]["noundef"] = False
+            rejected(check_xor, bad, 32, rev)
         record(fn, "shared", "amdgcn", proofs[XOR_ID,32,"commuted" if rev else "dnf"], row,
-               ["GMIR.Pilot.shared"])
+               ["GMIR.Pilot.frozen" if frozen else "GMIR.Pilot.shared"])
     for source, tag, names in [(JOINT,"joint",["and_sub"]),
                                (CASES/"joint.before.mir","extra",["commuted","flag","swapped_users"])]:
         rows = facts(source, True)

@@ -532,8 +532,13 @@ The proof keeps one assignment for all observers, including aliases.
 The [two-use fixtures](tests/mir/xor.shared.mir) check both returned registers
 and the extractor's use count. A shared source XOR cannot produce two
 different defined observations of the same result. Lean checks this
-counterexample to treating the replacement reads as independent. Whether
-the compiler preserves the required sharing in general remains open.
+counterexample to treating the replacement reads as independent. Two
+further cases keep a third register observing the original `G_FREEZE`.
+Both operand orders must use that same freeze for all three returns.
+MachineVerifier accepts a second freeze for one return. The independent
+checker rejects it and Lean proves that the resulting pair can differ
+on poison input. These checks cover 18 pilot applications in total.
+Whether the compiler preserves sharing in general remains open.
 The joint fixtures check all four 32-bit return registers after splitting
 the two 64-bit results in the original user order. The UADDO fixture
 checks the sum and zero-extended carry together.

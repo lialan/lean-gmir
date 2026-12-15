@@ -99,7 +99,7 @@ def carry_returns(original, result):
             "$vgpr1 = COPY %7(s32)", ret], "lost sum or carry")
 
 
-def shifted_xor(src, result, w, reverse, original=False, shared=False):
+def shifted_xor(src, result, w, reverse, original=False, shared=False, frozen=False):
     # Match the complete input slice used by GMIR.Pilot.wide or .narrow.
     # In particular, an ANYEXT with another observer cannot use this proof.
     regs = (["$vgpr0_vgpr1", "$vgpr2_vgpr3", "$vgpr4_vgpr5"] if w == 64
@@ -132,6 +132,9 @@ def shifted_xor(src, result, w, reverse, original=False, shared=False):
         for body, value in [(expected, "%r"), (replacement, "%a")]:
             body[-1:] = [f"$vgpr1 = COPY {value}(s32)", ret + ", implicit $vgpr1"]
             body[:] = [line.replace("(s32)", "(i32)") for line in body]
+            if frozen:
+                body[2:3] = ["%input:_(i32) = COPY $vgpr0", "%a:_(i32) = G_FREEZE %input"]
+                body[-1:] = ["$vgpr2 = COPY %a(i32)", body[-1] + ", implicit $vgpr2"]
     require(w in (8,16,32,64) and src == expected, "wrong XOR source or observer")
     require(result == replacement, "wrong XOR replacement")
 
@@ -193,13 +196,26 @@ def pilot(check=False):
     ordinary(bx, ax)
     bs = run("shared-pre", SHARED, "none")
     updated = run("shared", SHARED, O)
-    require(bs.keys() == updated.keys() == {"xor_shared", "xor_shared_rev"}, "shared functions")
+    functions = {"xor_shared", "xor_shared_rev", "xor_frozen", "xor_frozen_rev"}
+    require(bs.keys() == updated.keys() == functions, "shared functions")
     for fn in bs:
-        rev = fn == "xor_shared_rev"
-        shifted_xor(bs[fn], updated[fn], 32, rev, shared=True)
+        rev = fn.endswith("_rev")
+        frozen = fn.startswith("xor_frozen")
+        validate = partial(shifted_xor, shared=True, frozen=frozen)
+        validate(bs[fn], updated[fn], 32, rev)
         bad = list(updated[fn])
-        bad[-2] = "$vgpr1 = COPY %b(i32)"
-        rejected(partial(shifted_xor, shared=True), bs[fn], bad, 32, rev)
+        bad[-2] = "$vgpr2 = COPY %input(i32)" if frozen else "$vgpr1 = COPY %b(i32)"
+        rejected(validate, bs[fn], bad, 32, rev)
+        if frozen:
+            # A separate freeze is well-formed but can split the choice.
+            split = list(updated[fn])
+            split[-3:-2] = ["%other:_(i32) = G_FREEZE %input", "$vgpr1 = COPY %other(i32)"]
+            mir = "---\nname: split\ntracksRegLiveness: true\nbody: |\n  " + split[0] + "\n"
+            mir += "".join("    " + line + "\n" for line in split[1:]) + "...\n"
+            subprocess.run([LLC, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1100",
+                            "-verify-machineinstrs", "-run-pass=machineverifier", "-x", "mir",
+                            "-", "-o", "/dev/null"], text=True, input=mir, check=True, timeout=30)
+            rejected(validate, bs[fn], split, 32, rev)
     for old, new in [("G_LSHR", "G_ASHR"), ("G_AND", "G_OR"), ("i8 4", "i8 3"),
                      ("G_SHL", "nuw G_SHL"), ("G_TRUNC %afull", "G_TRUNC %bfull")]:
         bad = [s.replace(old, new) for s in bx["xor_8_rev"]]

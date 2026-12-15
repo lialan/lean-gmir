@@ -77,6 +77,27 @@ theorem shared (a b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
   rw [← show y () = _ from hy]
   exact ⟨⟨(both false).1, (both true).1⟩, ⟨(both false).2, (both true).2⟩⟩
 
+/-- Both XOR users and the existing observer of the frozen operand retain
+    one choice. It can be any choice made by the target. -/
+theorem frozen (input b c : Value w) (k choice : BitVec w) (h : w ≤ 2 * k.toNat) :
+    ∃ sourceChoice,
+      let a := freeze input sourceChoice
+      let t := freeze input choice
+      let z := mask b c k
+      Refines a t ∧ PairRefines (bxor a z, bxor a z) (t, t) ∧
+        PairRefines (bxor z a, bxor z a) (t, t) :=
+  ⟨choice, sameValue _, shared _ b c k h⟩
+
+/-- Re-freezing a poison input at the second use can return a different word.
+    With both shift inputs zero the mask is defined and cannot hide the split. -/
+theorem splitFrozen :
+    ¬ ∃ choice : BitVec 32,
+      let a := freeze .poison choice
+      let r := bxor a (mask (.val 0) (.val 0) 16)
+      PairRefines (r, r) (freeze .poison 0, freeze .poison 1) ∧
+        Refines a (freeze .poison 0) := by
+  simp [freeze, mask, shift, band, bxor, strict, PairRefines, Refines]
+
 /-- One fill witnesses the sole observable COPY in either commutation. -/
 theorem narrow (a : Value 32) (b c : Value w) (k : BitVec w) (h : w ≤ 2 * k.toNat) :
     ∃ fill : BitVec 32,
@@ -157,7 +178,7 @@ theorem carryReturns (a b : Value 32) :
 
 open Lean in
 run_cmd do
-  for name in [``fillKnown, ``xorUses, ``incompatibleReads, ``wide, ``shared, ``narrow,
+  for name in [``fillKnown, ``xorUses, ``incompatibleReads, ``wide, ``shared, ``frozen, ``splitFrozen, ``narrow,
       ``jointReturns, ``wrongRegisters, ``carryReturns] do
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
