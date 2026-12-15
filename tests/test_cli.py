@@ -257,6 +257,41 @@ ret %r, %c, %a
         self.assertEqual(result["layout"]["outputs"], [[2,8],[2,1],[1,8]])
         self.assertEqual(result["outputs"], [[v,v] for v in ("01","05","1","0","0c")])
 
+    def test_vector_index(self):
+        text = """inputs %x:_(<4 x i8>), %i:_(i32)
+%k:_(i32) = G_AND %i, i32 3
+%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, %k
+%r:_(i8) = G_EXTRACT_VECTOR_ELT %x, %k
+ret %r, %v
+=>
+ret i8 0, %x
+"""
+        path = self.work/"inputs.json"
+        values = ["10","11","poison","13"]
+        for idx, pos in [("00000004",0), ("00000007",3), ("00000006",2), ("poison",None)]:
+            path.write_text(json.dumps({"%x":values, "%i":idx}))
+            expected = ["poison"]*5
+            if pos is not None:
+                expected = [values[pos]] + values
+                expected[pos+1] = "2a"
+            for op in ["G_AND %i, i32 3","G_UREM %i, i32 4"]:
+                self.path.write_text(text.replace("G_AND %i, i32 3",op))
+                result = self.cli("eval",self.path,"--inputs",path)
+                self.assertEqual([s for s,_ in result["outputs"]], expected)
+        for op in ["G_AND %i, i32 4","G_UREM %i, i32 5","G_ADD %i, i32 0"]:
+            self.path.write_text(text.replace("G_AND %i, i32 3",op))
+            self.cli("check", self.path, code=3)
+        for width in (1,2,3):
+            ext = text.replace("%i:_(i32)", f"%i:_(i{width})").replace("G_AND %i, i32 3","G_ZEXT %i")
+            self.path.write_text(ext)
+            self.cli("check", self.path, code=3 if width == 3 else 0)
+            direct = ext.replace("%k:_(i32) = G_ZEXT %i\n","").replace("%k","%i")
+            self.path.write_text(direct)
+            self.cli("check", self.path, code=0 if width == 2 else 3)
+            self.path.write_text(direct.replace("%v:_(<4 x i8>) = G_INSERT_VECTOR_ELT %x, i8 42, %i\n","")
+                                 .replace("ret %r, %v", "ret %r, %x"))
+            self.cli("check", self.path, code=3 if width == 3 else 0)
+
     def test_vector_guard(self):
         self.path.write_text((EX/"xor.mir").read_text().replace("i8","<4 x i8>"))
         data = self.work/"inputs.json"

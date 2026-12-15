@@ -194,8 +194,14 @@ of the rewrite.
   [shuffle.mir](examples/shuffle.mir) checks `shufflemask(3, 0, 5, 3)`
   over two four-lane vectors. Index 5 selects lane 1 of the second input.
   Repeated indices are allowed.
-- `G_EXTRACT_VECTOR_ELT` and `G_INSERT_VECTOR_ELT` take an in-range
-  scalar constant as their last operand.
+- `G_EXTRACT_VECTOR_ELT` and `G_INSERT_VECTOR_ELT` take a scalar index
+  as their last operand. Use an in-range constant, a sufficiently narrow
+  index, its zero extension, an AND with a literal below the lane count
+  or an unsigned remainder by a positive literal up to the lane count.
+  For instance, `%k:_(i32) = G_AND %i, i32 3` bounds the index of a
+  four-lane vector. A poison index poisons the result. For insertion
+  the index type must be wide enough to address every lane unless the
+  index is constant. Unproved ranges return `UNSUPPORTED`.
 - `G_VECREDUCE_ADD`, `MUL`, `AND`, `OR`, `XOR`, `SMIN`, `SMAX`, `UMIN`
   and `UMAX` use the `G_VECREDUCE_` prefix and return one element-width
   scalar.

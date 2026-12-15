@@ -45,6 +45,7 @@ def expand_guard(g, inputs):
 def expand_side(statements, inputs, returns):
     values = {x:(shape(t), lanes(x,shape(t)[0])) for x,t in inputs.items()}
     out = []
+    bounds = {}
 
     def read(a):
         if isinstance(a, list):
@@ -60,6 +61,28 @@ def expand_side(statements, inputs, returns):
             x += "_"
         out.append([x,op,widths,args])
         return [x if not i else f"{x}.{i}" for i in range(len(widths))]
+
+    def indexed(insert, groups, index, iw, w, bound):
+        # The width, AND mask, unsigned remainder or zero extension bounds
+        # every defined index. A poison index poisons each select.
+        v = groups[0]
+        if bound > len(v) or (insert and 1 << iw < len(v)):
+            raise Unsupported("unproved vector index range")
+
+        def select(j, x, y):
+            literal = ["lit", iw, f"{j:0{(iw+3)//4}x}"]
+            bit, = emit("G_ICMP:eq", [1], [index, literal])
+            result, = emit("G_SELECT", [w], [bit, x, y])
+            return result
+
+        if insert:
+            return [[select(j,groups[1][0],old) for j,old in enumerate(v)]]
+        # One equality must hold for any defined index. Keep a select
+        # even when the bound is one, to propagate poison.
+        result = v[0]
+        for j in reversed(range(bound)):
+            result = select(j, v[j], result)
+        return [[result]]
 
     def instruction(op, results, args):
         types, groups = zip(*(read(a) for a in args), strict=True)
@@ -93,7 +116,8 @@ def expand_side(statements, inputs, returns):
                    "element shape")
             index = groups[-1][0]
             if not isinstance(index, list):
-                raise Unsupported("variable vector index")
+                iw = types[-1][1]
+                return indexed(insert,groups,index,iw,w,bounds.get(args[-1],1 << iw))
             i = int(index[2],16)
             if i >= types[0][0]:
                 raise Unsupported("out-of-range vector index")
@@ -126,6 +150,14 @@ def expand_side(statements, inputs, returns):
         expect(args, "missing operands")
         results = [shape(t) for t in ws]
         groups = instruction(op,results,args)
+        # Only use bounds from scalar definitions checked by the DAG decoder.
+        if results[0][0] == 1:
+            if op == "G_ZEXT" and len(args) == 1:
+                bounds[x] = 1 << read(args[0])[0][1]
+            if op in ("G_AND","G_UREM") and len(args) == 2 and isinstance(args[1],list):
+                value = int(args[1][2],16)
+                if op == "G_AND" or value:
+                    bounds[x] = value + (op == "G_AND")
         for i,(t,refs) in enumerate(zip(results,groups,strict=True)):
             values[x if not i else f"{x}.{i}"] = t,list(refs)
     return out, [read(a) for a in returns]
