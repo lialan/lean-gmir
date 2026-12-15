@@ -54,22 +54,23 @@ def inputs(sources, report):
         for item in files:
             name = item["filename"]
             if (item["status"] != "removed" and name.startswith("llvm/test/CodeGen/")
-                    and name.endswith(".ll")):
+                    and name.endswith((".ll", ".mir"))):
                 yield name, github(f"contents/{quote(name)}?ref={head}", raw=True)
     else:
         for name in sources:
-            require(name.endswith(".ll"), "expected PR number or .ll tests")
+            require(name.endswith((".ll", ".mir")), "expected PR number or .ll/.mir tests")
             yield name, Path(name).read_bytes()
 
 
-def runs(text):
-    commands = "\n".join(re.findall(r"^[ \t]*;[ \t]*RUN:[ \t]*(.*)", text, re.M))
+def runs(text, mir=False):
+    commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", text, re.M))
     for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
-        if re.search(r"(?<!\S)--?global-isel(?:=(?:true|1))?(?=\s|$)", line):
+        pattern = r"run-pass(?==|\s)" if mir else r"global-isel(?:=(?:true|1))?(?=\s|$)"
+        if re.search(r"(?<!\S)--?" + pattern, line):
             yield line.strip()
 
 
-def options(line):
+def options(line, mir=False):
     tokens = shlex.split(line.split("|", 1)[0].replace("<", " < "))
     require(tokens[0] == "llc" and tokens.count("%s") == 1, "expected llc with one %s")
     out = []
@@ -84,6 +85,12 @@ def options(line):
         require(match, "unsupported RUN argument " + arg)
         key, value = match.groups()
         if key in ("stop-before", "stop-after", "simplify-mir"):
+            require(not mir, "unexpected cut on MIR input")
+            continue
+        if key == "run-pass" and mir:
+            value = value or next(it, "")
+            require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
+            out.append("-run-pass=" + value)
             continue
         require(key in OPTIONS, "unsupported option " + key)
         if value is None and key in ("mtriple", "mcpu", "mattr", "target-abi"):
@@ -92,11 +99,16 @@ def options(line):
         if key == "global-isel":
             require(value in (None, "true", "1"), "disabled GlobalISel")
         out.append("-" + key + ("=" + value if value else ""))
-    require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
+    if mir:
+        require(sum(a.startswith("-run-pass=") for a in out) == 1, "expected one pass list")
+    else:
+        require(any(x.split("=")[0] == "-global-isel" for x in out), "missing GlobalISel")
     return out
 
 
 def cuts(args, text):
+    if passes := [a for a in args if a.startswith("-run-pass=")]:
+        return passes
     match = re.search(r'^target triple = "([^"]+)"', text, re.M)
     triple = next((a.split("=")[1] for a in reversed(args) if a.startswith("-mtriple=")),
                   match[1] if match else "")
@@ -114,6 +126,11 @@ def functions(text, cut):
         flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
         expected = dict(failedISel="false", selected="false", regBankSelected="false",
                         legalized="false" if cut == "legalizer" else "true")
+        if cut.startswith("-run-pass="):
+            # MIR fixtures need not set legalized before invoking a combiner.
+            expected.pop("legalized")
+            if "legalizer" in cut.split("=")[1].split(","):
+                expected["legalized"] = "true"
         body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
         lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
         valid = all(flags.get(k) == v for k, v in expected.items())
@@ -127,7 +144,8 @@ def sha(path):
 
 
 def compile_side(binary, args, path, cut, dest):
-    argv = [str(binary), *args, "-stop-before=" + cut, "-o", "-", str(path)]
+    stop = [] if cut.startswith("-run-pass=") else ["-stop-before=" + cut]
+    argv = [str(binary), *args, *stop, "-o", "-", str(path)]
     info = dict(argv=argv, dump=dest.name)
     try:
         proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
@@ -234,17 +252,18 @@ def review(args):
                   for k,p in builds.items()}, tests=[], runs=[])
     cache, counts = {}, Counter()
     for i,(name,data) in enumerate(inputs(args.sources, report)):
-        path = directory/f"test-{i}.ll"
+        mir = name.endswith(".mir")
+        path = directory/f"test-{i}{Path(name).suffix}"
         path.write_bytes(data)
         text = data.decode()
         report["tests"].append(dict(name=name, file=path.name, sha256=sha(path)))
-        commands = list(runs(text))
+        commands = list(runs(text, mir))
         if not commands:
             counts["NO_COMPARABLE_GMIR"] += 1
             report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason="no RUN"))
         for line in commands:
             try:
-                flags = options(line)
+                flags = options(line, mir)
             except ValueError as exc:
                 counts["UNSUPPORTED"] += 1
                 report["runs"].append(dict(test=i, run=line, status="UNSUPPORTED", reason=str(exc)))

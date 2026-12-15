@@ -23,7 +23,7 @@ def run():
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
     p = commands.add_parser("review", help="compare GlobalISel tests with two llc builds")
-    p.add_argument("sources", nargs="+", help="LLVM PR number or local .ll files")
+    p.add_argument("sources", nargs="+", help="LLVM PR number or local .ll/.mir files")
     p.add_argument("--base-llc", type=Path, required=True)
     p.add_argument("--head-llc", type=Path, required=True)
     p.add_argument("--output", type=Path, help="new evidence directory")

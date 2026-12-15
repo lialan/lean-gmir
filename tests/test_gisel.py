@@ -40,6 +40,17 @@ class Review(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gisel.options("llc -global-isel %s " + value)
 
+    def test_run_pass(self):
+        for separator in ("=", " "):
+            line, = gisel.runs("# RUN: llc -run-pass" + separator +
+                               "aarch64-prelegalizer-combiner %s -o - | FileCheck %s", True)
+            args = gisel.options(line, True)
+            self.assertEqual(gisel.cuts(args, ""), ["-run-pass=aarch64-prelegalizer-combiner"])
+            self.assertTrue(gisel.functions(BODY, args[0])["f"])
+        with self.assertRaises(ValueError):
+            gisel.options("llc -run-pass=legalizer -load=library %s", True)
+        self.assertIsNone(gisel.functions(BODY, "-run-pass=legalizer")["f"])
+
     def test_stage(self):
         self.assertTrue(gisel.functions(BODY, "legalizer")["f"])
         for field in ["failedISel", "selected", "regBankSelected", "legalized"]:
