@@ -240,7 +240,9 @@ The numbered patches in [integration](integration) apply to
 [gisel-egraph-synth at a7472983d](https://github.com/lialan/gisel-egraph-synth/tree/a7472983dd51748e8c1a8669f1335991f7c5cd4b).
 Setup needs read access over SSH or a local Git repository containing that
 commit. It creates a detached checkout in `.consumer` and checks its patched
-tree. Keep local edits out of that checkout.
+tree. Rerunning setup upgrades a checkout that matches an earlier prefix
+of the patch series. The script refuses to update modified consumer sources.
+Use `--check` to compare against the entire series without applying changes.
 
 ```sh
 bash integration/setup.sh
