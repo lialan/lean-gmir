@@ -1,7 +1,8 @@
 """Offline checks on the actual llc dump. Never authorize a dynamic merge."""
 import subprocess
+from functools import partial
 
-from candidates import check, proof_identity, prove
+from candidates import check, checkpoint, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
 from replay import sample
@@ -528,8 +529,7 @@ def report():
     initial = proof_identity()
     dump, unsupported, rows, jobs = inventory()
     check_witnesses(jobs)
-    proofs = prove(jobs)
-    require(proofs == prove(jobs), "e-graph replay mismatch")
+    proofs = prove(jobs, run_chunk=partial(checkpoint, OUT/"history.sqlite3", initial))
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)
     require(initial == proof_identity(), "checker changed during e-graph replay")

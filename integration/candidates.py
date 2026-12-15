@@ -1,4 +1,4 @@
-"""Checkpoint candidate batches and replay each in a fresh Lean process."""
+"""Checkpoint proof batches and replay each in a fresh Lean process."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor

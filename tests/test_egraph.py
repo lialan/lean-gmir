@@ -215,6 +215,41 @@ class EGraph(unittest.TestCase):
                 self.assertEqual([r["outputs"] for r in rows],[[[want,want]],[["poison","poison"]]])
         self.assertFalse(cases)
 
+    def test_resume_requires_replay_before_publication(self):
+        import sqlite3
+        import subprocess
+        from tempfile import TemporaryDirectory
+        from egraph import report
+        jobs = list(statements("(G_XOR ?a ?a)", "0", "a", 8))
+        fresh = [dict(index=i, dag=d, tier="kernel", axioms=[]) for i,d in enumerate(jobs)]
+
+        def inventory():
+            rows = [dict(rule="xor-self", width=8, direction=d, canonicalization=False)
+                    for d in ("forward","reverse")]
+            return "dump", [], rows, jobs
+
+        with TemporaryDirectory() as tmp, patch("egraph.OUT", Path(tmp)), \
+                patch("egraph.inventory", side_effect=inventory), \
+                patch("candidates.prove_chunk", return_value=fresh) as prove:
+            path = Path(tmp)/"egraph.json"
+            report()
+            saved = path.read_bytes()
+            self.assertEqual(prove.call_count, 2)
+            report()
+            self.assertEqual(prove.call_count, 3)
+            self.assertEqual(path.read_bytes(), saved)
+            prove.side_effect = subprocess.TimeoutExpired("lean", 180)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                report()
+            self.assertFalse(path.exists())
+            prove.side_effect = None
+            with sqlite3.connect(Path(tmp)/"history.sqlite3") as db:
+                db.execute("UPDATE candidate_v1 SET payload=?", (b"{}",))
+            db.close()
+            with self.assertRaisesRegex(ValueError,"changed candidate checkpoint"):
+                report()
+            self.assertFalse(path.exists())
+
     def test_report_coverage(self):
         jobs = list(statements("(G_XOR ?a ?a)", "0", "a", 8))
         rows = [dict(rule="xor-self", width=8, direction=d, canonicalization=False)
