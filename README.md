@@ -442,7 +442,10 @@ For 16 non-strict operations, the kernel checks 25,116 result observations
 covering 25,074 distinct equalities. The sampler repeats 42 `G_FLDEXP`
 cases. `G_FMA` rounds once and `G_FMAD` rounds the product before adding.
 The min/max variants check the sign of zero and how each operation handles
-NaNs. These proof counts overlap the sampler total and apply only to the
+NaNs. A further 5,010 equalities cover 14 unary rounding, conversion and
+canonicalization operations. These include 1,647 cases where the compiler
+returns no constant. A concrete zero would fail those proofs.
+These proof counts overlap the sampler total and apply only to the
 sampled operands and environments.
 
 The kernel also checks 2,615 closed scalar rewrites across 81 operators.
@@ -493,7 +496,7 @@ The results index records the compiler's actual fold events separately.
 It observes 86 of 90 distinct `fold-*` names. Comparisons with `ult`,
 `ule`, `slt` and `sle` trigger the swapped predicate rules, leaving the
 four corresponding names unobserved. These fixtures do not establish
-universal folding laws or add to the 409 offline entries.
+universal folding laws or add to the 412 offline entries.
 
 For each timed compilation, a separate untimed run dumps the complete
 machine function before and after each synth pass. The runner compares

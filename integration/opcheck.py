@@ -34,13 +34,15 @@ MINMAX = {"G_" + op for op in """
     FMINNUM FMAXNUM FMINNUM_IEEE FMAXNUM_IEEE FMINIMUM FMAXIMUM FMINIMUMNUM FMAXIMUMNUM
 """.split()}
 NON_STRICT = MINMAX | {"G_" + n for n in ARITHMETIC} | {"G_FMAD","G_FLDEXP"}
-PROBES = STATUS | NON_STRICT | {
+UNARY_FP = {"G_" + op for op in """
+    FPTOSI FPTOUI LLROUND LROUND INTRINSIC_LRINT INTRINSIC_LLRINT
+    FCANONICALIZE FFLOOR FCEIL INTRINSIC_TRUNC FRINT FNEARBYINT INTRINSIC_ROUNDEVEN INTRINSIC_ROUND
+""".split()}
+PROBES = STATUS | NON_STRICT | UNARY_FP | {
     "G_STRICT_FLDEXP","G_STRICT_FCMP","G_STRICT_FCMPS"} | {"G_" + op for op in """
     ASSERT_ALIGN ASSERT_ZEXT ASSERT_SEXT BITREVERSE BSWAP CTLS CTLZ CTPOP CTTZ FSHL FSHR
     INSERT SADDE SBFX SDIV SREM SSUBE TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U UADDE UBFX UDIV UREM USUBE
-    FPTOSI FPTOUI FPTOSI_SAT FPTOUI_SAT LLROUND LROUND INTRINSIC_LRINT INTRINSIC_LLRINT
-    FPTRUNC FPEXT FCANONICALIZE FFLOOR FCEIL INTRINSIC_TRUNC FRINT FNEARBYINT
-    INTRINSIC_ROUNDEVEN INTRINSIC_ROUND
+    FPTOSI_SAT FPTOUI_SAT FPTRUNC FPEXT
 """.split()}
 
 
@@ -254,6 +256,19 @@ def floating_jobs(name, rows):
     return statements
 
 
+def unary_jobs(name, rows):
+    require(name in UNARY_FP, "unary opcode")
+    statements = []
+    for row in rows:
+        require(row.keys() == {"w","ops","out"} and len(row["ops"]) == 1, "unary fold fields")
+        width, x = row["ops"][0].split(":")
+        w, out = int(width), row["w"]
+        require(w in (16,32,64) and type(out) is int and 0 < out <= 256, "unary fold width")
+        expected = "none" if row["out"] is None else f'(some {number(out,row["out"])}#{out})'
+        statements.append(f'unary "{name[2:]}" {out} ({number(w,x)}#{w}) = .ok {expected}')
+    return statements
+
+
 def check_strict(statements):
     check_observations(statements, "GMIR.FloatingFold", "strict fold")
 
@@ -309,7 +324,7 @@ def collect():
     require(table['version'] == 1, 'fold version')
     counts = {}
     jobs = []
-    strict, ordinary = [], []
+    strict, ordinary, unary = [], [], []
     for entry in table["operators"]:
         name = entry["name"]
         rows = entry.get("samples", [])
@@ -318,7 +333,9 @@ def collect():
                             statuses=sum("status" in r for r in rows) if name in STATUS else 0)
         jobs.extend(fold_jobs(name, rows))
         observations = floating_jobs(name, rows)
-        if name in NON_STRICT:
+        if name in UNARY_FP:
+            unary.extend(unary_jobs(name, rows))
+        elif name in NON_STRICT:
             # The compiler repeats 42 FLDEXP samples. Prove every occurrence.
             expected = 8232 if name in ("G_FMA","G_FMAD") else 1008 if name == "G_FLDEXP" else 588
             distinct = 966 if name == "G_FLDEXP" else expected
@@ -333,12 +350,17 @@ def collect():
     jobs.extend(pairs)
     require(len(set(strict)) == len(strict) == 92394, "strict fold inventory")
     require(len(set(ordinary)) == 25074 and len(ordinary) == 25116, "non-strict fold inventory")
+    require(len(unary) == len(set(unary)) == 5010 and
+            sum(s.endswith(".ok none") for s in unary) == 1647, "unary fold inventory")
     # Always regenerate source from the compiler dump, never from cached proofs.
     with ThreadPoolExecutor(max_workers=8) as pool:
         chunks = (strict[i:i+512] for i in range(0,len(strict),512))
         list(pool.map(check_strict, chunks))
         chunks = (ordinary[i:i+512] for i in range(0,len(ordinary),512))
         list(pool.map(lambda batch: check_observations(batch, "GMIR.FloatingFold", "non-strict fold"), chunks))
+        chunks = (unary[i:i+512] for i in range(0,len(unary),512))
+        list(pool.map(lambda batch: check_observations(batch, "GMIR.FoldRequest", "unary fold"), chunks))
+    print(len(unary), "unary FP proofs including absent folds")
     print(len(ordinary), "non-strict FP result proofs")
     print(len(strict), "strict FP result proofs including", statuses, "exception masks")
     proofs = check_closed(jobs)
@@ -346,7 +368,7 @@ def collect():
     print(len(proofs), "closed fold proofs across", len(CLOSED), "operators")
     print("compiler folds", checked, "/", 150123, "samples across", len(OPS | PROBES), "operators")
     return dict(**initial,compiler=file_digest(binary),dump=digest(table),
-                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary)
+                counts=counts,proofs=proofs,strictProofs=strict, nonStrictProofs=ordinary, unaryProofs=unary)
 
 
 if __name__ == "__main__":

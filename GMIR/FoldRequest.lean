@@ -8,6 +8,26 @@ open Lean FloatingFold
 def observed {w : Nat} (r : Observation w) : Json :=
   toJson [Json.str r.1.toHex, toJson r.2]
 
+/-- One non-strict floating fold. A valid request may have no constant result. -/
+def unary (op : String) (out : Nat) {w : Nat} (a : BitVec w) :
+    Result (Option (BitVec out)) := do
+  if !FPBits.supported w then throw "input width"
+  if ["FPTOSI","FPTOUI","FPTOSI_SAT","FPTOUI_SAT","LLROUND","LROUND",
+      "INTRINSIC_LRINT","INTRINSIC_LLRINT"].contains op then
+    if w == 32 && out == 32 && (op == "FPTOSI" || op == "FPTOUI") then
+      match Binary32.toInteger (op == "FPTOSI") (.val (a.setWidth 32)) with
+      | .val b => return some (b.setWidth out)
+      | .poison => return none
+    return integer out op a
+  if FPBits.supported out && ((op == "FPTRUNC" && w > out) || (op == "FPEXT" && w < out)) then
+    return some (resize out a)
+  if out != w then throw "conversion width"
+  if op == "FCANONICALIZE" then return some ((if nan a then quiet a else a).setWidth out)
+  let some mode := [("FFLOOR",3),("FCEIL",2),("INTRINSIC_TRUNC",0),("FRINT",1),
+                    ("FNEARBYINT",1),("INTRINSIC_ROUNDEVEN",1),("INTRINSIC_ROUND",4)].lookup op
+    | throw "unsupported"
+  return some ((integral mode a).setWidth out)
+
 /-- Concrete compiler probes only. A response is never a proof or a refutation. -/
 def request (j : Json) : Result Json := do
   let [.str name,r,ty,attr,slot,args] := (← j.getArr?).toList | throw "fold fields"
@@ -32,21 +52,7 @@ def request (j : Json) : Result Json := do
     if v != w || out != 1 || p ≥ 16 then throw "comparison type"
     return observed (compareStrict (op == "FCMPS") p a (BitVec.ofNat w y))
   if !strictMode && rest.isEmpty && attr == .null then
-    if ["FPTOSI","FPTOUI","FPTOSI_SAT","FPTOUI_SAT","LLROUND","LROUND",
-        "INTRINSIC_LRINT","INTRINSIC_LLRINT"].contains op then
-      if w == 32 && out == 32 && (op == "FPTOSI" || op == "FPTOUI") then
-        match Binary32.toInteger (op == "FPTOSI") (.val (a.setWidth 32)) with
-        | .val b => return observed (b,0)
-        | .poison => return toJson [Json.null,toJson 0]
-      return toJson [toJson ((integer out op a).map BitVec.toHex),toJson 0]
-    if FPBits.supported out && ((op == "FPTRUNC" && w > out) || (op == "FPEXT" && w < out)) then
-      return observed (resize out a,0)
-    if out != w then throw "conversion width"
-    if op == "FCANONICALIZE" then return observed ((if nan a then quiet a else a),0)
-    let some mode := [("FFLOOR",3),("FCEIL",2),("INTRINSIC_TRUNC",0),("FRINT",1),
-                      ("FNEARBYINT",1),("INTRINSIC_ROUNDEVEN",1),("INTRINSIC_ROUND",4)].lookup op
-      | throw "unsupported"
-    return observed (integral mode a,0)
+    return toJson [toJson ((← unary op out a).map BitVec.toHex),toJson 0]
   if out != w || attr != .null then throw "fold result"
   if op == "FLDEXP" then
     let [(v,y)] := rest | throw "ldexp"

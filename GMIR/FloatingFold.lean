@@ -156,11 +156,12 @@ def saturatingInteger (v : Nat) (s : Bool) (x : BitVec w) : BitVec v :=
   if nan x then 0 else sat v s (toInt v 0 x)
 
 def integer (v : Nat) (op : String) (x : BitVec w) : Option (BitVec v) :=
-  let s := !op.startsWith "FPTOUI"
-  if op.endsWith "_SAT" then some (saturatingInteger v s x)
+  let s := op != "FPTOUI" && op != "FPTOUI_SAT"
+  if op == "FPTOSI_SAT" || op == "FPTOUI_SAT" then some (saturatingInteger v s x)
   else if nan x then none
   else
-    let mode := if op.startsWith "FPTO" then 0 else if op.endsWith "LROUND" then 4 else 1
+    let mode := if op == "FPTOSI" || op == "FPTOUI" then 0
+                else if op == "LROUND" || op == "LLROUND" then 4 else 1
     let n := toInt v mode x
     let result := sat v s n
     if (if s then result.toInt else (result.toNat : Int)) == n then some result else none

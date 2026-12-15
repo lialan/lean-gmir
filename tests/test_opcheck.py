@@ -130,6 +130,24 @@ class FoldSamples(unittest.TestCase):
                   for x in ("7d00","7e00")]
         self.assertEqual(call("evalFold",probes),[["1",1],["1",0],["1",1],["1",1]])
 
+    def test_unary_proofs(self):
+        from opcheck import unary_jobs, check_observations
+
+        def check(jobs):
+            check_observations(jobs,"GMIR.FoldRequest","unary fold")
+
+        nan = dict(w=32,ops=["32:7fc00000"],out=None)
+        overflow = dict(w=8,ops=["16:5800"],out=None)
+        half = dict(w=8,ops=["16:4100"],out="03")
+        check(unary_jobs("G_FPTOSI",[nan,overflow]) + unary_jobs("G_LROUND",[half]) +
+              unary_jobs("G_INTRINSIC_LRINT",[dict(half,out="02")]))
+        for bad in (dict(nan,out="0"),dict(overflow,out="0"),dict(half,out=None)):
+            with self.assertRaisesRegex(ValueError,"unary fold proof"):
+                check(unary_jobs("G_FPTOSI",[bad]))
+        for bad in (dict(nan,res=1),dict(nan,w=True),dict(nan,ops=["8:01"])):
+            with self.assertRaises(ValueError):
+                unary_jobs("G_FPTOSI",[bad])
+
     def test_non_strict_results(self):
         from opcheck import floating_jobs, check_observations
 
