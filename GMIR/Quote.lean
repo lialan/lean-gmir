@@ -58,6 +58,22 @@ theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
 
 theorem sameValue (x : Value w) : Refines x x := by cases x <;> simp [Refines]
 
+theorem dropCheck {a b : Value w} (c : Value 1) (h : Refines a b) :
+    Refines (requireBit c a) b := by
+  cases c with
+  | poison => trivial
+  | val x => simp only [requireBit, choose]; split <;> first | exact h | trivial
+
+theorem refineBin (op : Op) {a b x y : Value w} (ha : Refines a x) (hb : Refines b y) :
+    Refines (op.eval a b) (op.eval x y) := by
+  cases a with
+  | poison => cases op <;> trivial
+  | val a =>
+    cases b with
+    | poison => cases op <;> trivial
+    | val b =>
+      cases x <;> cases y <;> simp_all [Refines] <;> exact sameValue _
+
 /-- The masked result is fixed when every selected bit is known. -/
 theorem knownAnd (e : Env) (w i : Nat) (z o mask result : BitVec w)
     (he : (e.facts w i).Contains (e.read w i))

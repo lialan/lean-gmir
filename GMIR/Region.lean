@@ -89,6 +89,8 @@ mutual
 inductive Expr : Nat → Type where
   | input (id : Nat) : Expr n
   | lit (x : BitVec n) : Expr n
+  | requireBit (c : Expr 1) (a : Expr n) : Expr n
+  | within (a b lo hi : Expr n) : Expr 1
   | bin (op : Op) (a b : Expr n) : Expr n
   -- The extension decoder binds the full profile and opcode to a typed operation.
   | mulLow (name : String) (signed high : Bool) (a b : Expr 32) : Expr n
@@ -199,10 +201,25 @@ def maskedField (signed : Bool) (a : Value w) : Value 32 → Value 32 → Value 
     bitField signed start size a
   | _, _ => .poison
 
+def requireBit (c : Value 1) (a : Value w) := choose c a .poison
+
+/-- The offset has a separate no-wrap check. Equal addresses then mean a
+    zero displacement. An object interval includes its one-past address. -/
+def within : Value w → Value w → Value w → Value w → Value 1
+  | .val a, .val b, lo, hi =>
+    if a == b then .val 1 else
+    match lo, hi with
+    | .val l, .val h =>
+      .val (BitVec.ofBool (l != 0 && l.ule a && a.ule h && l.ule b && b.ule h))
+    | _, _ => .val 0
+  | _, _, _, _ => .poison
+
 mutual
 def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .input i => e.read _ i
   | _, .lit x => .val x
+  | _, .requireBit c a => GMIR.requireBit (c.eval e) (a.eval e)
+  | _, .within a b lo hi => GMIR.within (a.eval e) (b.eval e) (lo.eval e) (hi.eval e)
   | _, .bin op a b => op.eval (a.eval e) (b.eval e)
   | _, .mulLow _ signed high a b =>
     if high then extractBits 32 (mulLow24 signed (a.eval e) (b.eval e) : Value 64)
@@ -290,6 +307,8 @@ mutual
 def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .input i => pure (toJson [toJson "in", toJson i, toJson w])
   | w, .lit x => pure (toJson [toJson "lit", toJson w, toJson x.toHex])
+  | w, .requireBit c a => do node "require" [w] [← c.emit, ← a.emit]
+  | _, .within a b lo hi => do node "within" [1] [← a.emit, ← b.emit, ← lo.emit, ← hi.emit]
   | w, .bin op a b => do node op.name [w] [← a.emit, ← b.emit]
   | w, .mulLow op _ _ a b => do node op [w] [← a.emit, ← b.emit]
   | w, .maskedField op _ a o n => do node op [w] [← a.emit, ← o.emit, ← n.emit]

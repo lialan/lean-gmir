@@ -77,6 +77,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     for b in rest do xs := .more (← b.atWidth a.w) xs
     return [⟨w,.merge xs,cost⟩]
   match ws, args with
+  | [1], [a,b,lo,hi] =>
+    if op != "within" then throw "bounds opcode"
+    return [⟨1,.within a.term (← b.atWidth a.w) (← lo.atWidth a.w) (← hi.atWidth a.w),cost⟩]
   | w :: _ :: _, [a] =>
     if op != "G_UNMERGE_VALUES" || ws.length > 64 || a.w != w * ws.length ||
        !ws.all (· == w) then throw "unmerge shape"
@@ -93,6 +96,8 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let y ← b.atWidth w
     return [⟨w,.wrapped f x y,cost⟩, ⟨1,.overflow f x y,cost⟩]
   | [w], [a,b] =>
+    if op == "require" then
+      return [⟨w,.requireBit (← a.atWidth 1) (← b.atWidth w),cost⟩]
     if op.startsWith "G_INSERT:" then
       let i ← offsetOf op
       if b.w ≥ w || i + b.w > w then throw "insert range"
