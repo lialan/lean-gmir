@@ -680,6 +680,33 @@ listed in [mibench.json](integration/mibench.json). Run
 splits present. Performance limits are provisional. A successful research
 run does not authorize a production switch.
 
+### Evaluation and transport
+
+With the patched consumer and NumPy from the optional environment,
+run the following commands from the project root.
+
+```sh
+(
+  source .venv/bin/activate
+  bash integration/eval_timing.sh
+  python3 integration/eval_timing.py --check
+)
+```
+
+The benchmark compares scalar Python, NumPy, compiled Lean and the worker
+on identical inputs including poison. It tests `G_ABS`, `G_XOR` and
+`G_SELECT` at batch sizes 1, 32 and 256. The direct timer measures source
+evaluation after decoding. The worker timer includes process startup,
+transport, evaluation of the guard and both sides, and response validation.
+This difference prevents interpreting the entire gap as transport cost.
+
+The check runs each evaluator again, reconstructs the inputs, randomized
+orders and output hashes, and recomputes throughput and the 50th, 95th
+and 99th percentiles from `.build/eval-timing.json`. It also checks
+the request sizes, executable and source hashes, and Python and NumPy
+versions. It cannot verify elapsed time independently. With five repetitions
+the two upper percentiles both report the maximum.
+
 ### Measured limits
 
 The [recorded run](results/9e5b415) uses the catalog and measurement
