@@ -460,18 +460,43 @@ def divrem_patterns():
             yield name, f"(G_{sign.upper()}DIVREM:{slot} ?a ?b)", f"(G_{(sign+op).upper()} ?a ?b)", None
 
 
+def safe_divisors(w, signed):
+    # All safe divisors through i3. At larger widths include
+    # the high bit, minus two and the largest unsigned value.
+    limit = 1 << w
+    divisors = range(1,limit) if w <= 3 else (1,2,3,limit//2,limit-2,limit-1)
+    for d in divisors:
+        if not signed or d != limit-1:
+            yield d
+
+
+def division_patterns():
+    for op in ("udiv","urem","sdiv","srem"):
+        lhs = f"(G_{op.upper()} (G_SELECT ?c #a #b) #d)"
+        yield "select-fold-"+op, lhs, "(G_SELECT ?c $0 $1)", None
+
+
+def division_instances(lhs):
+    op = lhs.split()[0][1:]
+    for w in WIDTHS:
+        ws = [1,w,w]
+        c, a, b = [["in",i,v] for i,v in enumerate(ws)]
+        for d in safe_divisors(w,op.startswith("G_S")):
+            def apply(x):
+                return op,w,[x,literal(w,d)]
+            src = apply(("G_SELECT",w,[c,a,b]))
+            dst = "G_SELECT",w,[c,apply(a),apply(b)]
+            for reverse in (False,True):
+                pair = (dst,src) if reverse else (src,dst)
+                yield w, d, reverse, Graph().dag(ws,["true"],[pair])
+
+
 def divrem_instances(lhs, rhs):
     pair, index = lhs.split()[0][1:].split(":")
     slot = int(index)
     single = rhs.split()[0][1:]
     for w in WIDTHS:
-        limit = 1 << w
-        # All safe divisors through i3. At larger widths include
-        # the high bit, minus two and the largest unsigned value.
-        divisors = range(1,limit) if w <= 3 else (1,2,3,limit//2,limit-2,limit-1)
-        for d in divisors:
-            if pair == "G_SDIVREM" and d == limit-1:
-                continue
+        for d in safe_divisors(w,pair == "G_SDIVREM"):
             args = [["in",0,w],literal(w,d)]
             for reverse in (False,True):
                 g = Graph()
@@ -522,7 +547,7 @@ def fact_statements(lhs, rhs, w):
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *divrem_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *division_patterns(), *divrem_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -666,8 +691,9 @@ def inventory():
                 rows.append(dict(rule=name,width=w,direction=direction,
                                  canonicalization=name in static))
                 jobs.append(d)
-    for name, lhs, rhs, _ in divrem_patterns():
-        for w, d, reverse, dag in divrem_instances(lhs,rhs):
+    for name, lhs, rhs, _ in (*division_patterns(), *divrem_patterns()):
+        instances = division_instances(lhs) if name.startswith("select-fold-") else divrem_instances(lhs,rhs)
+        for w, d, reverse, dag in instances:
             rows.append(dict(rule=name,width=w,divisor=d,
                              direction="reverse" if reverse else "forward",canonicalization=name in static))
             jobs.append(dag)

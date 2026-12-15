@@ -5,7 +5,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
@@ -74,7 +74,7 @@ class EGraph(unittest.TestCase):
 
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *divrem_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns(), *fact_patterns(), *division_patterns(), *divrem_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -293,6 +293,38 @@ class EGraph(unittest.TestCase):
                 self.assertEqual(cert["status"], "refuted")
         self.assertFalse(expected)
         self.assertEqual(len(prove_chunk(proofs)),20)
+
+    def test_select_division(self):
+        from copy import deepcopy
+        from candidates import prove
+        from egraph import division_instances
+        proofs, bad = [], []
+        for name, lhs, _, _ in division_patterns():
+            op = name.split("-")[-1]
+            for w, d, reverse, dag in division_instances(lhs):
+                self.assertNotEqual(d,0)
+                if op.startswith("s"):
+                    self.assertNotEqual(d,2**w-1)
+                proofs.append(dag)
+                if (w,d) != (8,3):
+                    continue
+                samples = [[[c,"0","0"],["f6","00","00"],["05","00","00"]]
+                           for c in ("1","0","poison")]
+                result, = call("evalBatch",[dict(dag=dag,samples=samples)])
+                first = {"sdiv":"fd","srem":"ff","udiv":"52","urem":"00"}[op]
+                second = "01" if op.endswith("div") else "02"
+                self.assertEqual([r["outputs"][0] for r in result["rows"]],
+                                 [[first]*2,[second]*2,["poison"]*2])
+                swapped = deepcopy(dag)
+                division = swapped["outputs"][0][int(reverse)]
+                select = swapped["nodes"][division[1]][2][0]
+                args = swapped["nodes"][select[1]][2]
+                args[1],args[2] = args[2],args[1]
+                bad.append(dict(dag=swapped,samples=samples))
+        self.assertEqual(len(prove(proofs)),252)
+        self.assertEqual(len(bad),8)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"],"refuted")
 
     def test_divrem_projections(self):
         from copy import deepcopy

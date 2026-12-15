@@ -629,6 +629,8 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
       casesStx := casesStx.push (← `(tactic| all_goals
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))
     else casesStx := casesStx.push (← `(tactic| all_goals cases GMIR.Env.read $env $(quote w) $(quote i)))
+  if r.outputs.any (fun o => (o.src matches .division ..) || (o.dst matches .division ..)) then
+    casesStx := casesStx.push (← `(tactic| all_goals try exact refinesRefl _))
   -- Splitting all nested conditionals is expensive for unrelated mixed-width casts.
   let mut orderCases := #[← `(tactic| skip)]
   if r.outputs.all (fun o => orderExpr o.src && orderExpr o.dst) then
