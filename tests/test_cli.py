@@ -51,7 +51,7 @@ class Commands(unittest.TestCase):
         self.path.write_text(original.replace("G_ADD", "G_LOAD"))
         self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
-    def test_integer_profile(self):
+    def test_scalar_profile(self):
         import sys
         sys.path.insert(0, str(ROOT / "integration"))
         self.addCleanup(sys.path.pop, 0)
@@ -59,8 +59,6 @@ class Commands(unittest.TestCase):
         from mir import lower, evaluate
         count = 0
         for op, widths, results, values, expected in probes():
-            if op.startswith(("FNEG","FABS","FCMP","FCOPYSIGN","IS_FPCLASS","FPTO","SITOFP","UITOFP")):
-                continue
             with self.subTest(op=op):
                 literals = [(8,2),(8,3)] if op in ("UBFX","SBFX") else []
                 case = operation("G_"+op, widths, results, [values], literals)
@@ -75,7 +73,34 @@ class Commands(unittest.TestCase):
                 row, = evaluate(dag, case["samples"])
                 self.assertEqual([int(a,16) for a,_ in row["outputs"]], expected)
                 count += 1
-        self.assertEqual(count, 70)
+        self.assertEqual(count, 79)
+
+    def test_sign_bits(self):
+        path = EX/"sign.mir"
+        for x, absolute in [("80000000","00000000"),("ff800123","7f800123"),("poison","poison")]:
+            self.path.write_text(json.dumps({"%x":x}))
+            row = self.cli("eval", path, "--inputs", self.path)
+            self.assertEqual(row["outputs"], [[x,x],[absolute,absolute]])
+        reply = self.cli("prove", path, "--certificate", self.path.with_suffix(".gmir"))
+        self.assertEqual(reply["status"], "PROVED")
+        self.assertEqual(self.cli("replay", self.path.with_suffix(".gmir"))["status"], "PROVED")
+
+    def test_fp_profile(self):
+        def conversion(op, src, dst):
+            self.path.write_text(json.dumps(dict(
+                inputs=[["%x",src]], guard=["true"], target=[],
+                source=[["%r",op,[dst],["%x"]]], outputs=[["%r",["lit",dst,"0"*((dst+3)//4)]]])))
+        for op, src, dst in [("G_IS_FPCLASS:1024",32,1),("G_IS_FPCLASS:01",32,1),("G_FNEG",32,16)]:
+            conversion(op,src,dst)
+            self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
+        for op, src, dst in [("G_FPTOSI",32,64),("G_FPTOUI",16,32),("G_UITOFP",128,32)]:
+            conversion(op,src,dst)
+            self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+        conversion("G_FPTOSI",32,32)
+        data = self.work/"inputs.json"
+        data.write_text('{"%x":"7fc00000"}')
+        row = self.cli("eval",self.path,"--inputs",data)
+        self.assertEqual(row["outputs"],[["poison","00000000"]])
 
     def test_invalid_operands(self):
         for op, status, code in [("G_ABS","INVALID_INPUT",2),

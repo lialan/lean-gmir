@@ -88,8 +88,21 @@ FSHL FSHR SBFX UBFX TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U
 BSWAP BITREVERSE TRUNC ZEXT SEXT SELECT MERGE_VALUES UNMERGE_VALUES
 UADDO SADDO USUBO SSUBO UMULO SMULO UADDE SADDE USUBE SSUBE
 CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON
+FNEG FABS FCOPYSIGN FPTOSI FPTOUI SITOFP UITOFP
 """.split()}
 OPS.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
+
+
+def check_conversion(op, ws, args, nodes):
+    if len(ws) != 1 or len(args) != 1:
+        raise Invalid("conversion signature")
+    kind, i, slot = args[0]
+    src = nodes[i][1][slot] if kind == "n" else i if kind == "lit" else slot
+    if op in ("G_FPTOSI","G_FPTOUI"):
+        if src != 32 or ws != [32]:
+            raise Unsupported("expected binary32 to i32")
+    elif src > 64 or ws[0] not in (16,32,64):
+        raise Unsupported("expected at most 64 bits to binary16, binary32 or binary64")
 
 
 def lower(text):
@@ -117,6 +130,10 @@ def lower(text):
             expect(type(op) is str, "expected opcode")
             if op.partition(":")[0] in ("G_EXTRACT", "G_INSERT", "G_SEXT_INREG"):
                 expect(re.fullmatch(r"G_[A-Z_]+:(0|[1-9][0-9]{0,2})", op), "invalid immediate")
+            elif op.partition(":")[0] == "G_IS_FPCLASS":
+                expect(re.fullmatch(r"G_IS_FPCLASS:(0|[1-9][0-9]{0,3})", op), "invalid class mask")
+            elif op.startswith("G_FCMP:"):
+                expect(re.fullmatch(r"G_FCMP:[a-z]+", op), "invalid comparison predicate")
             elif op not in OPS:
                 raise Unsupported(op)
             expect(array(ws) and len(ws) <= 8 and len(array(args)) <= 8, "instruction shape")
@@ -147,6 +164,8 @@ def lower(text):
             expect(slot < len(ws), f"invalid result slot {a}")
             if x not in emitted:
                 node = [op, ws, [ref(arg) for arg in args]]
+                if op in ("G_FPTOSI","G_FPTOUI","G_SITOFP","G_UITOFP"):
+                    check_conversion(op, ws, node[2], nodes)
                 k = canonical(node)
                 if k not in indices:
                     indices[k] = len(nodes)

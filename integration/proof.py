@@ -27,6 +27,13 @@ def local_step(nodes, src, dst):
     if len(widths) != 1:
         return None
     w, = widths
+    if op in ("G_FNEG","G_FABS") and args[0][0] == "n":
+        inner, _, xs = nodes[args[0][1]]
+        if inner == "G_FNEG":
+            if op == "G_FNEG" and dst == xs[0]:
+                return "doubleNeg"
+            if op == "G_FABS" and dst[0] == "n" and nodes[dst[1]] == [op,widths,xs]:
+                return "absNeg"
     neutral = {"G_ADD":0, "G_SUB":0, "G_OR":0, "G_XOR":0, "G_AND":(1 << w)-1, "G_MUL":1}
     if op in neutral:
         lit = ["lit", w, format(neutral[op], f"0{(w+3)//4}x")]
@@ -245,9 +252,12 @@ theorem verified : rewrite.Valid := by
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         for step in steps:
-            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","productCongr"))
+            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","productCongr",
+                            "doubleNeg","absNeg"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"
+            elif step in ("doubleNeg","absNeg"):
+                source += f"  · simp only [Expr.eval, FPBits.{step}]\n    exact sameValue _\n"
             elif step == "productCongr":
                 source += "  · simp only [Expr.eval, Pieces.eval, mulComm]\n    exact sameValue _\n"
             elif step == "sourcePoison":

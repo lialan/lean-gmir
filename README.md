@@ -26,6 +26,7 @@ gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
 gmir prove examples/fold.mir
 gmir prove examples/products.mir
+gmir prove examples/sign.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir"
@@ -76,6 +77,16 @@ flags, undef, vectors, memory and control flow are outside this interface.
   [generic.py](integration/generic.py). They include saturating arithmetic,
   high and carryless products, funnel shifts and bitfield operations.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
+- Nine additional operations use floating-point bit patterns. `G_FNEG`,
+  `G_FABS`, `G_FCOPYSIGN`, `G_IS_FPCLASS:mask` and `G_FCMP:predicate`
+  support binary16, binary32 and binary64. Use a decimal class mask from
+  0 to 1023. The comparison predicates are
+  `false oeq ogt oge olt ole one ord uno ueq ugt uge ult ule une true`.
+  Classification and comparison return i1. `G_SITOFP` and `G_UITOFP`
+  accept up to 64 input bits and round to nearest with ties to even.
+  `G_FPTOSI` and `G_FPTOUI` convert binary32 to i32, truncate toward
+  zero and give poison for nonfinite or out-of-range results. This
+  interface has no exception state or fast-math flags.
 - For `G_ICMP:predicate`, use `eq ne slt sgt ult ugt sle sge ule uge`.
   The result, select conditions and carry bits use i1. Three-way comparisons
   `G_SCMP` and `G_UCMP` require a result of at least two bits.
@@ -107,7 +118,10 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-and congruence under commuted products. It then searches a finite set
+floating-point sign identities and congruence under commuted products.
+In [sign.mir](examples/sign.mir) the two outputs show that double
+negation preserves all bits and absolute value ignores a preceding
+negation, including for signed zeros and NaN payloads. It then searches a finite set
 of assignments for a violation. In [products.mir](examples/products.mir)
 both the 13-bit and 64-bit multiplications swap their operands. Lean
 proves commutativity including poison and transports equality through
@@ -292,7 +306,13 @@ checks, extraction and search, regeneration, plugin builds, 16 MIR instances,
 negative controls, fold and intrinsic samples, offline e-graph proofs and
 paired code generation. Use a separate checkout for concurrent runs.
 
-The single-opcode sampler and the region tests have separate counts.
+The single-opcode sampler compares 150,123 concrete results across 120
+operations. Lean also checks closed theorems for 92,394 strict floating-point
+results. Of these, 58,320 include the compiler's exception masks. The
+comparison and scaling samples expose only result bits. These counts
+overlap and apply only to the sampled operands and environments.
+
+The region tests have separate counts.
 [fold_regions.py](integration/fold_regions.py) runs 15 AMDGPU MIR regions
 through MachineVerifier and the e-graph pass. They cover all ten integer
 comparison predicates feeding select, four merge and extract offsets,
