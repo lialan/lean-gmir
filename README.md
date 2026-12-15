@@ -26,6 +26,7 @@ gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
 gmir prove examples/fold.mir
 gmir prove examples/products.mir
+gmir prove examples/commute.mir
 gmir prove examples/sign.mir
 gmir prove examples/divrem.mir
 work=$(mktemp -d)
@@ -41,7 +42,7 @@ gmir prove examples/unknown.mir
 The first evaluation reports a true guard and the pair `["11","11"]`.
 For the weaker guard, setting both inputs to one with all bits known gives
 `["00","01"]`. A single admissible counterexample refutes validity.
-The last example is commutative addition at width 13. Its samples pass and
+The last example is reassociation of addition at width 13. Its samples pass and
 search returns `UNKNOWN`.
 
 ### Standalone MIR syntax
@@ -124,7 +125,10 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-floating-point sign identities and congruence under commuted products.
+floating-point sign identities and congruence under operand swaps.
+In [commute.mir](examples/commute.mir) each of `G_ADD`, `G_XOR`, `G_AND`,
+`G_OR` and `G_MUL` swaps its operands. The proof checks both the shared
+sum and the final product, including poison inputs.
 In [sign.mir](examples/sign.mir) the two outputs show that double
 negation preserves all bits and absolute value ignores a preceding
 negation, including for signed zeros and NaN payloads. It then searches a finite set

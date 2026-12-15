@@ -22,7 +22,7 @@ PY
 lake build
 python3 -S -m unittest discover -s tests -p test_cli.py -v
 sed 's/8/24/g' examples/xor.mir > examples/xor24.mir
-for name in xor weak xor24 fold products sign divrem; do
+for name in xor weak xor24 fold products commute sign divrem; do
   .lake/build/bin/gmir prove "examples/$name.mir" --certificate "../$name.gmir"
 done
 RUN
@@ -45,13 +45,15 @@ replay/.lake/build/bin/gmir replay weak.gmir > negative.json
 replay/.lake/build/bin/gmir replay xor24.gmir > specialized.json
 replay/.lake/build/bin/gmir replay fold.gmir > fold.json
 replay/.lake/build/bin/gmir replay products.gmir > products.json
+replay/.lake/build/bin/gmir replay commute.gmir > commute.json
 replay/.lake/build/bin/gmir replay sign.gmir > sign.json
 replay/.lake/build/bin/gmir replay divrem.gmir > divrem.json
 python3 -S - <<'PY'
 import json
 from pathlib import Path
 for name, expected in [("positive","PROVED"), ("negative","REFUTED"), ("specialized","PROVED"),
-                       ("fold","PROVED"), ("products","PROVED"), ("sign","PROVED"), ("divrem","PROVED")]:
+                       ("fold","PROVED"), ("products","PROVED"), ("commute","PROVED"),
+                       ("sign","PROVED"), ("divrem","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())
     if result["replay"] != "ACCEPTED" or result["status"] != expected:
         raise SystemExit(result)

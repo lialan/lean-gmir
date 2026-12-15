@@ -125,7 +125,7 @@ class Commands(unittest.TestCase):
                                  ("G_SEXT_INREG:13","INVALID_INPUT",2),
                                  ("G_UBFX","UNSUPPORTED",3)]:
             case = json.loads((EX/"unknown.mir").read_bytes())
-            stmt, = case["source"]
+            stmt = case["source"][0]
             stmt[1] = op
             if ":" in op:
                 stmt[3] = ["%x"]
@@ -190,11 +190,22 @@ class Commands(unittest.TestCase):
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
 
+    def test_nested_commutation(self):
+        path = EX/"commute.mir"
+        result = self.cli("prove", path)
+        self.assertEqual(result["status"], "PROVED")
+        self.package(result["certificate"]["body"])
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+        self.path.write_text(path.read_text().replace("G_ADD", "G_SUB"))
+        bad = self.cli("prove", self.path)
+        self.assertEqual(bad["status"], "REFUTED")
+        self.assertEqual(bad["proof"]["output"], 0)
+
     def test_product_congruence(self):
         path = EX/"products.mir"
         result = self.cli("prove", path)
         self.assertEqual(result["status"], "PROVED")
-        self.assertEqual(result["proof"]["steps"], ["productCongr"]*2)
+        self.assertEqual(result["proof"]["steps"], ["commuteCongr"]*2)
         self.package(result["certificate"]["body"])
         self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
         case = json.loads(path.read_bytes())

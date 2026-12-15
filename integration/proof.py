@@ -51,8 +51,11 @@ def local_step(nodes, src, dst):
     return None
 
 
-def product_steps(dag):
-    # Intern typed applications bottom up. Only G_MUL may reorder arguments.
+COMMUTATIVE = {"G_ADD": "add", "G_MUL": "mul", "G_AND": "and", "G_OR": "or", "G_XOR": "xor"}
+
+
+def congruence_steps(dag):
+    # Intern typed applications bottom up, retaining result slots.
     # Different classes say nothing about whether the values can differ.
     classes, ids = {}, []
 
@@ -62,10 +65,10 @@ def product_steps(dag):
 
     for op, widths, args in dag["nodes"]:
         operands = tuple(map(key, args))
-        if op == "G_MUL":
+        if op in COMMUTATIVE:
             operands = tuple(sorted(operands))
         ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
-    return [local_step(dag["nodes"], s, t) or ("productCongr" if key(s) == key(t) else None)
+    return [local_step(dag["nodes"], s, t) or ("commuteCongr" if key(s) == key(t) else None)
             for s, t in dag["outputs"]]
 
 
@@ -174,7 +177,7 @@ def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
         return dict(registry=registry.index(dag))
-    steps = product_steps(dag)
+    steps = congruence_steps(dag)
     if all(steps):
         return dict(steps=steps)
     rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
@@ -245,28 +248,34 @@ theorem verified : rewrite.Valid := by
     elif proof.keys() == {"steps"}:
         steps = proof["steps"]
         demand(type(steps) is list and len(steps) == len(dag["outputs"]))
-        if "productCongr" in steps:
-            source += """
-theorem mulComm {w : Nat} (x y : Value w) :
-    Op.mul.eval x y = Op.mul.eval y x := by
-  cases x <;> cases y <;> simp [Op.eval, strict, BitVec.mul_comm]
-
+        if "commuteCongr" in steps:
+            ops = [name for key, name in COMMUTATIVE.items()
+                   if any(op == key for op, _, _ in dag["nodes"])]
+            demand(ops)
+            for op in ops:
+                source += f"""
 set_option linter.unusedSimpArgs false in
+theorem {op}Comm {{w : Nat}} (x y : Value w) :
+    Op.{op}.eval x y = Op.{op}.eval y x := by
+  cases x <;> cases y <;>
+    simp only [Op.eval, add, band, bor, bxor, strict, BitVec.{op}_comm]
 """
+            laws = ", ".join(op+"Comm" for op in ops)
+            source += "\nset_option linter.unusedSimpArgs false in\n"
         source += """
 theorem verified : rewrite.Valid := by
   intro e _ _ o h
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         for step in steps:
-            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","productCongr",
+            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
                             "doubleNeg","absNeg"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"
             elif step in ("doubleNeg","absNeg"):
                 source += f"  · simp only [Expr.eval, FPBits.{step}]\n    exact sameValue _\n"
-            elif step == "productCongr":
-                source += "  · simp only [Expr.eval, Pieces.eval, mulComm]\n    exact sameValue _\n"
+            elif step == "commuteCongr":
+                source += f"  · simp only [Expr.eval, Pieces.eval, {laws}]\n    exact sameValue _\n"
             elif step == "sourcePoison":
                 source += "  · exact True.intro\n"
             else:
