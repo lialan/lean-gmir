@@ -832,6 +832,7 @@ python3 -S integration/ledger.py --check
 | Local artifact under `.build/` | Contents |
 | --- | --- |
 | `inventory.json`, `candidate-proofs.json`, `trust.log` | Width maps, proof tiers, witnesses and axiom reports |
+| `archive.json`, `archive-proofs.json` | Historical overlap, independent scalar replay and per-map results |
 | `guards.json` | Clause and width identities, implication queries and counterexamples |
 | `synthesis.json` | Scalar guard searches, retries, proofs and refutations |
 | `discovery.json`, `parallel.json`, `history.sqlite3` | Recovered pilot rules, counterexamples, serial and parallel replay |
@@ -846,12 +847,19 @@ maps still have their original query file. Import rebuilds each match plan
 and derives its width domain. Four rules exclude six specializations
 because a fixed `G_SEXT_INREG` immediate must be below the new result
 width. A shared freeze stops guard propagation while its operand remains
-part of the retention check. The main report checks overlap
-with the current registry and candidate proofs only. This accounts for
-74 registry matches and 269 reconstructed maps, leaving 2,021 unproved
-and two unsupported. The optional commands below reconstruct scalar proofs
-independently of file availability. The observed counts are 74 registry
-matches, 2,149 reconstructed maps and 143 unproved. Two reconstructed
+part of the retention check.
+
+The report separates two counts for the same maps. Matching against the
+current registry and candidate set accounts for 74 registry matches and
+269 candidate proofs, leaving 2,021 unproved and two unsupported.
+Independent scalar replay reconstructs 1,798 distinct proofs covering
+2,150 maps. With the same 74 registry matches, 142 maps remain unproved.
+The checker compares every mapping across the two reports. It sends
+known candidates directly to strict proof reconstruction, since the
+bounded search can miss a provable statement. The commands below run
+this part of the report separately.
+
+Two reconstructed
 maps share the same proof for a suffix after a retained `G_FREEZE` prefix.
 For these rows `retainedOutput: 0` identifies the unchanged first output.
 The suffix proof quantifies over one arbitrary i1 value, including poison,

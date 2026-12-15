@@ -196,6 +196,21 @@ class Inventory(unittest.TestCase):
         self.assertEqual(select([*jobs, wrong_bit, wrong_mask, wrong_count]), jobs)
         self.assertEqual([p["dag"] for p in prove(jobs)], jobs)
 
+    def test_candidate_survives_inconclusive_probe(self):
+        from archive import snapshot
+        from archive_replay import reconstruct
+        from catalog import joint
+        from worker import canonical
+        from unittest.mock import patch
+        rule = next(r for r in snapshot()[0] if r["id"] == "joint_d413e46f69")
+        dag = joint(rule, {16:16,32:32})
+        other = dict(dag, outputs=[list(reversed(dag["outputs"][0]))])
+        with patch("archive_replay.select", return_value=[]) as probe:
+            proof, = reconstruct([other, dag], {canonical(dag)})
+            probe.assert_called_once_with([other])
+        self.assertEqual(proof["dag"], dag)
+        self.assertEqual(proof["tier"], "kernel")
+
     def test_archive_recheck(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch

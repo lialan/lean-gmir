@@ -2,11 +2,12 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from archive import classify, shared_statement, snapshot
 from candidates import CHUNK, check, proof_identity, prove, prove_chunk
 from catalog import joint
-from coverage_report import OUT, domain
+from coverage_report import OUT, domain, inventory
 from worker import canonical, checked_registry, require
 
 
@@ -15,8 +16,12 @@ def select(batch):
     return [d for d, r in zip(batch, replies, strict=True) if "diagnostic" not in r]
 
 
-def reconstruct(batch):
-    selected = select(batch)
+def reconstruct(batch, required):
+    # The bounded probe may time out even for a known candidate. Always
+    # reconstruct those statements strictly, without loading saved verdicts.
+    pending = [d for d in batch if canonical(d) not in required]
+    found = set(map(canonical, select(pending))) if pending else set()
+    selected = [d for d in batch if canonical(d) in required or canonical(d) in found]
     if not selected:
         return []
     proofs = prove(selected)
@@ -40,8 +45,10 @@ def run(recheck=False):
                 jobs[canonical(dag)] = dag
     dags = list(jobs.values())
     chunks = [dags[i:i+CHUNK] for i in range(0,len(dags),CHUNK)]
+    required = {canonical(dag) for row, dags in inventory() if row["role"] == "candidate"
+                for dag in dags}
     with ThreadPoolExecutor(max_workers=8) as pool:
-        proofs = [p for group in pool.map(reconstruct, chunks) for p in group]
+        proofs = [p for group in pool.map(partial(reconstruct, required=required), chunks) for p in group]
     for i, p in enumerate(proofs):
         p["index"] = i
     check([jobs[canonical(p["dag"])] for p in proofs], proofs)
@@ -59,6 +66,7 @@ def run(recheck=False):
     else:
         path.write_bytes(canonical(report))
     print(len(proofs), "unique reconstructed proofs,", dict(counts))
+    return report
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from statistics import mean
 
 from applications import BASELINE, digest as file_digest
 from archive import archive
+from archive_replay import run as replay_archive
 from borrow import CASES as MIR, search as check_borrow, vector_search
 from candidates import PROVER, check, report as check_candidates
 from catalog import PIN, obligations
@@ -73,6 +74,21 @@ def candidates(report, checker, registry):
     check(pending,proofs)
     require(len(expected) == 318 and len(pending) == 269, "incomplete candidate proofs")
     return len(expected)
+
+
+def historical_replay(overlap, replayed):
+    # The independent search may add proofs but must preserve every mapping
+    # already covered by the registry or the current candidate set.
+    for old, new in zip(overlap, replayed, strict=True):
+        expected = dict(old)
+        if old["coverage"] == "unsupported" and "retainedOutput" in new:
+            require(old["statement"] is None and new["statement"] is not None, "missing suffix")
+            expected.update(statement=new["statement"], retainedOutput=0)
+            expected["coverage"] = "unproved"
+        if expected["coverage"] == "unproved" and new["coverage"] == "kernel":
+            expected["coverage"] = "kernel"
+        require(canonical(new) == canonical(expected), "changed historical mapping or lost proof")
+    return Counter(row["coverage"] for row in replayed)
 
 
 def measurements(samples, pairs, seed, recheck=False):
@@ -194,7 +210,13 @@ def summary(recheck=False):
     else:
         path.write_bytes(canonical(historical))
     files["archive"] = file_digest(path)
-    del historical["obligations"]
+    replayed = replay_archive(recheck=recheck)
+    require(replayed["checker"] == checker and replayed["prover"] == proofs["prover"],
+            "stale historical proofs")
+    files["archive-proofs"] = digest(replayed)
+    counts = historical_replay(historical.pop("obligations"), replayed["obligations"])
+    historical["replay"] = dict(scope=replayed["scope"], coverage=counts,
+                                uniqueReconstructed=len(replayed["proofs"]))
     pilot = read("pilot")
     require(pilot["evidence"] == files["certificates"], "stale pilot")
     instances = read("mir/instances")

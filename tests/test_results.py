@@ -247,3 +247,21 @@ class Measurements(unittest.TestCase):
             list(classify([dict(rule,proofs=[])],{"a"},statements))
         with self.assertRaisesRegex(ValueError,"historical result"):
             list(classify([dict(rule,proofs=[dict(proof,result="unknown")])],{"a"},statements))
+
+    def test_historical_replay(self):
+        from results import historical_replay
+        def row(name, coverage):
+            return dict(id=name, widths=[[8,8]], record=name, statement=name, coverage=coverage,
+                        legacyFile=name, present=False)
+        overlap = [row("a","registry"), row("b","kernel"), row("c","unproved"),
+                   dict(row("d","unsupported"), statement=None)]
+        full = [*overlap[:2], row("c","kernel"), dict(row("d","kernel"),retainedOutput=0)]
+        self.assertEqual(historical_replay(overlap,full), {"registry":1,"kernel":3})
+        for bad in [full[:-1], full[::-1], [full[0], dict(full[1],coverage="unproved"), *full[2:]],
+                    [dict(full[0],statement="z"), *full[1:]],
+                    [*full[:3], dict(full[3],retainedOutput=1)],
+                    [*full[:2], dict(full[2],coverage="registry"), full[3]],
+                    [*full[:2], dict(full[2],coverage="unsupported"), full[3]],
+                    [*full[:2], dict(full[2],widths=[[8,16]]),full[3]]]:
+            with self.assertRaises(ValueError):
+                historical_replay(overlap,bad)
