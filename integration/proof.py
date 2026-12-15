@@ -24,6 +24,13 @@ def local_step(nodes, src, dst):
     if src[0] == dst[0] == "n":
         for pair, single in ((src,dst),(dst,src)):
             op, ws, args = nodes[pair[1]]
+            if op in ("G_SITOFP","G_UITOFP") and args[0][0] == "n":
+                ext, _, xs = nodes[args[0][1]]
+                direct = nodes[single[1]]
+                if ext == "G_ZEXT" and direct == ["G_UITOFP",ws,xs]:
+                    return "convertZeroExtended" if op == "G_SITOFP" else "convertExtended"
+                if ext == "G_SEXT" and op == "G_SITOFP" and direct == [op,ws,xs]:
+                    return "convertExtended"
             if op in ("G_UDIVREM","G_SDIVREM"):
                 projected = op[:3] + ("REM" if pair[2] else "DIV")
                 if nodes[single[1]] == [projected,ws[:1],args]:
@@ -270,11 +277,13 @@ theorem verified : rewrite.Valid := by
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         for step in steps:
             demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","commuteCongr",
-                            "doubleNeg","absNeg"))
+                            "doubleNeg","absNeg","convertExtended","convertZeroExtended"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"
             elif step in ("doubleNeg","absNeg"):
                 source += f"  · simp only [Expr.eval, FPBits.{step}]\n    exact sameValue _\n"
+            elif step in ("convertExtended","convertZeroExtended"):
+                source += f"  · simp (disch := decide) only [Expr.eval, {step}]\n    exact sameValue _\n"
             elif step == "commuteCongr":
                 source += f"  · simp only [Expr.eval, Pieces.eval, {laws}]\n    exact sameValue _\n"
             elif step == "sourcePoison":

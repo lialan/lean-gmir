@@ -92,6 +92,19 @@ class Commands(unittest.TestCase):
             self.path.write_text(original.replace(old,new))
             self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
 
+    def test_extended_conversion(self):
+        data = json.loads((EX/"convert.mir").read_text())
+        for status in ("PROVED", "REFUTED"):
+            self.path.write_text(json.dumps(data))
+            proof = self.work/(status+".gmir")
+            reply = self.cli("prove", self.path, "--certificate", proof)
+            self.assertEqual(reply["status"], status)
+            self.assertEqual(self.cli("replay",proof)["status"], status)
+            if status == "REFUTED":
+                self.assertEqual(reply["proof"]["output"], 1)
+                self.assertEqual(reply["proof"]["observed"]["outputs"][1], ["5bf8","bc00"])
+            data["outputs"][1][1] = "%signed"
+
     def test_sign_bits(self):
         path = EX/"sign.mir"
         for x, absolute in [("80000000","00000000"),("ff800123","7f800123"),("poison","poison")]:

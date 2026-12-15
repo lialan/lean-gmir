@@ -28,6 +28,7 @@ gmir prove examples/fold.mir
 gmir prove examples/products.mir
 gmir prove examples/commute.mir
 gmir prove examples/sign.mir
+gmir prove examples/convert.mir
 gmir prove examples/divrem.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
@@ -135,8 +136,14 @@ In [commute.mir](examples/commute.mir) each of `G_ADD`, `G_XOR`, `G_AND`,
 sum and the final product, including poison inputs.
 In [sign.mir](examples/sign.mir) the two outputs show that double
 negation preserves all bits and absolute value ignores a preceding
-negation, including for signed zeros and NaN payloads. It then searches a finite set
-of assignments for a violation. In [products.mir](examples/products.mir)
+negation, including for signed zeros and NaN payloads.
+[convert.mir](examples/convert.mir) drops sign and zero extensions before
+conversion to binary16. For input `ff`, signed conversion after zero
+extension produces 255 (`5bf8`). Direct signed conversion would produce
+−1 (`bc00`). The proof instead uses direct unsigned conversion for that output.
+
+When the initial proofs miss, the checker searches a finite set of
+assignments for a violation. In [products.mir](examples/products.mir)
 both the 13-bit and 64-bit multiplications swap their operands. Lean
 proves commutativity including poison and transports equality through
 the zero extension. A failed congruence check alone never refutes a rule.

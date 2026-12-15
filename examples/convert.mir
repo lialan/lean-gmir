@@ -1,0 +1,16 @@
+{
+  "inputs": [["%x", 8]],
+  "guard": ["true"],
+  "source": [
+    ["%s", "G_SEXT", [32], ["%x"]],
+    ["%z", "G_ZEXT", [32], ["%x"]],
+    ["%a", "G_SITOFP", [16], ["%s"]],
+    ["%b", "G_SITOFP", [16], ["%z"]],
+    ["%c", "G_UITOFP", [16], ["%z"]]
+  ],
+  "target": [
+    ["%signed", "G_SITOFP", [16], ["%x"]],
+    ["%unsigned", "G_UITOFP", [16], ["%x"]]
+  ],
+  "outputs": [["%a", "%signed"], ["%b", "%unsigned"], ["%c", "%unsigned"]]
+}
