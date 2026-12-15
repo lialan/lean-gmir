@@ -63,9 +63,9 @@ class Measurements(unittest.TestCase):
         from worker import digest
         records = {"a":dict(evidence=dict(body=dict(certificates=[1])))}
         pilot = dict(selected=dict(records=[]))
-        policy = dict(minimumPairs=1, workers=16)
+        policy = dict(minimumPairs=1, workers=16, seeds=[17])
         samples = [dict(pair=0, workers=n, proofs=digest([[1]]),
-                        generated=digest(["matcher"]), seconds=0.01) for n in (1,16)]
+                        generated=digest(["matcher"]), seconds=0.01) for n in (16,1)]
         data = dict(checker="a", corpus=digest(records), pilot=digest(pilot), samples=samples)
         args = records, pilot, policy, "a"
         self.assertEqual(parallel_runs(data,*args),2)
@@ -73,10 +73,10 @@ class Measurements(unittest.TestCase):
         for key in ("checker","corpus","pilot"):
             with self.assertRaisesRegex(ValueError,"stale"):
                 parallel_runs({**data,key:"changed"},*args)
-        for other in [samples[:1], samples * 2]:
+        for other in [samples[:1], samples * 2, samples[::-1]]:
             with self.assertRaisesRegex(ValueError,"parallel run"):
                 parallel_runs(dict(data,samples=other),*args)
-        for k,v in (("pair",1),("workers",2),("seconds",float("inf")),
+        for k,v in (("pair",1),("pair",False),("workers",True),("workers",2),("seconds",float("inf")),
                     ("proofs","other"),("generated","other")):
             with self.assertRaises(ValueError):
                 parallel_runs(dict(data,samples=[samples[0],{**samples[1],k:v}]),*args)

@@ -96,16 +96,16 @@ def parallel_runs(data, discovery, pilot, policy, checker):
     groups = [r["evidence"]["body"]["certificates"] for r in discovery.values()]
     proofs = digest(groups)
     generated = digest(render(groups, pilot["selected"]["records"]))
-    expected = {(i,n) for i in range(policy["minimumPairs"]) for n in (1,policy["workers"])}
+    rng = random.Random(policy["seeds"][0])
+    schedule = [[i,n] for i in range(policy["minimumPairs"])
+                for n in rng.sample([1, policy["workers"]], 2)]
+    observed = [[row["pair"],row["workers"]] for row in data["samples"]]
+    require(canonical(observed) == canonical(schedule), "changed parallel run schedule")
     for row in data["samples"]:
-        key = row["pair"], row["workers"]
-        require(key in expected, "unexpected or duplicate parallel run")
-        expected.remove(key)
         require(row["proofs"] == proofs and row["generated"] == generated,
                 "changed parallel result")
         seconds = row["seconds"]
         require(type(seconds) is float and isfinite(seconds) and seconds > 0, "bad search time")
-    require(not expected, "missing parallel run")
     return len(data["samples"])
 
 
