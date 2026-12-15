@@ -134,6 +134,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(result["status"], "PROVED")
         self.assertIn("specialization", result["proof"])
 
+    def test_constant_outputs(self):
+        case = json.loads((EX/"fold.mir").read_bytes())
+        for carry, expected in [("1","PROVED"), ("0","REFUTED")]:
+            with self.subTest(carry=carry):
+                case["outputs"][1][1][2] = carry
+                self.path.write_text(json.dumps(case))
+                result = self.cli("prove", self.path)
+                self.assertEqual(result["status"], expected)
+                if expected == "REFUTED":
+                    self.assertEqual(result["proof"]["output"], 1)
+                    self.assertEqual(result["proof"]["witness"], {})
+                self.package(result["certificate"]["body"])
+                self.assertEqual(self.cli("replay", self.path)["status"], expected)
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

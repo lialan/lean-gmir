@@ -145,11 +145,16 @@ def search(names, dag):
     steps = [local_step(dag["nodes"], s, t) for s,t in dag["outputs"]]
     if all(steps):
         return dict(steps=steps)
-    rows = list(trials(dag["inputs"], dag["guard"]))
+    rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
     for row, result in zip(rows, evaluate(dag, rows), strict=True):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
             return dict(witness=dict(zip(names,row,strict=True)), observed=result, output=i)
+        if not names:
+            # The evaluator suggests a proof step. Lean reduces each closed
+            # expression again under the universally quantified environment.
+            return dict(steps=["sourcePoison" if s == "poison" else "sameValue"
+                               for s, _ in result["outputs"]])
     for i, (guard, _) in enumerate(consequences(dag["guard"])):
         if proof := specialize(dict(dag, guard=guard)):
             return dict(proof, premise=i)
@@ -214,9 +219,11 @@ theorem verified : rewrite.Valid := by
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         for step in steps:
-            demand(step in ("sameValue","neutralLeft","neutralRight"))
+            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"
+            elif step == "sourcePoison":
+                source += "  · exact True.intro\n"
             else:
                 source += f"  · simp only [Expr.eval]\n    exact {step} _ _ _ (by decide)\n"
     else:

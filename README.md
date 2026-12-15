@@ -24,6 +24,7 @@ export PATH="$PWD/.lake/build/bin:$PATH"
 gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
+gmir prove examples/fold.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir"
@@ -105,8 +106,15 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-then searches a finite set of assignments for a violation. For a `required`
-guard it also asks Lean for a nonzero value allowed by the mask. For example,
+then searches a finite set of assignments for a violation. With no inputs,
+Lean can reduce every output directly. In [fold.mir](examples/fold.mir),
+adding 255 and 1 produces an eight-bit zero and a carry of one. Shifting
+by the word width gives source poison, so the replacement may use a
+defined value there. Changing the carry to zero yields a refutation with
+the empty input assignment.
+
+For a `required` guard the search also asks Lean for a nonzero value
+allowed by the mask. For example,
 replacing the XOR guard with `["required","%y","fb"]` lets y be `04`.
 Every proposed witness must satisfy the entire guard. If these checks
 are inconclusive, it tries specializing existing Lean theorems to the
