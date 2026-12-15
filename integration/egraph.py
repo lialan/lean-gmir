@@ -71,6 +71,47 @@ def fold_instances(name, lhs):
             yield ws, w, out, src, dst
 
 
+def permutation_patterns():
+    for op in ("bswap", "bitreverse"):
+        f = "G_" + op.upper()
+        yield op+"-involution", f"({f} ({f} ?a))", "?a", None
+        for bit in ("and", "or", "xor"):
+            g = "G_" + bit.upper()
+            name = f"hoist-{op}-{bit}"
+            yield name, f"({g} ({f} ?a) ({f} ?b))", f"({f} ({g} ?a ?b))", None
+            yield name+"-const", f"({g} ({f} ?a) #c)", f"({f} ({g} ?a $0))", None
+    for op in ("rotl", "rotr"):
+        f = "G_" + op.upper()
+        for bit in ("and", "or", "xor"):
+            g = "G_" + bit.upper()
+            yield f"factor-{op}-{bit}", f"({g} ({f} ?a #k) ({f} ?b #k))", f"({f} ({g} ?a ?b) #k)", None
+    for op, dual in (("ctlz","cttz"), ("cttz","ctlz")):
+        yield op+"-of-bitreverse", f"(G_{op.upper()} (G_BITREVERSE ?a))", f"(G_{dual.upper()} ?a)", None
+
+
+def permutation_instances(name, lhs, rhs):
+    for w in WIDTHS:
+        if "bswap" in name and w % 16:
+            continue
+        a, b, k = [["in",i,w] for i in range(3)]
+        op, inner = [token[1:] for token in lhs.split()[:2]]
+        if name.endswith("-involution"):
+            yield [w], w, w, (op,w,[(op,w,[a])]), a
+        elif name.endswith("-of-bitreverse"):
+            for out in WIDTHS:
+                if 2**out > w:
+                    yield [w], w, out, (op,out,[(inner,w,[a])]), (rhs.split()[0][1:],out,[a])
+        else:
+            # Quantify over the constant too. For a hoisted literal, $0 is
+            # its inverse image under this same involution.
+            args = [k] if "#k" in lhs else []
+            def perm(x):
+                return inner, w, [x, *args]
+            src = op, w, [perm(a), b if "#c" in lhs else perm(b)]
+            dst = perm((op, w, [a, perm(b) if "#c" in lhs else b]))
+            yield [w] * (2+len(args)), w, w, src, dst
+
+
 def cast_patterns():
     for outer, inner in (("trunc","trunc"),("zext","zext"),("sext","sext"),("sext","zext")):
         lhs = f"(G_{outer.upper()} (G_{inner.upper()} ?a))"
@@ -252,7 +293,7 @@ def patterns():
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -351,6 +392,7 @@ def inventory():
                 jobs.append(d)
     mixed = [(name, cast_instances(name,lhs,rhs)) for name,lhs,rhs,_ in cast_patterns()]
     mixed.extend((name, fold_instances(name,lhs)) for name,lhs,_,_ in fold_patterns())
+    mixed.extend((name, permutation_instances(name,lhs,rhs)) for name,lhs,rhs,_ in permutation_patterns())
     for name, instances in mixed:
         for ws, mid, out, src, dst in instances:
             for direction, pair in (("forward",(src,dst)),("reverse",(dst,src))):

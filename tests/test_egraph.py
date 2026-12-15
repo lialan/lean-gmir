@@ -5,13 +5,14 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
+from egraph import permutation_instances, permutation_patterns
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]
@@ -20,6 +21,31 @@ class EGraph(unittest.TestCase):
         for bad in [lines[:-1], lines + lines[:1]]:
             with self.assertRaises(ValueError):
                 match(bad)
+
+    def test_permutations(self):
+        from catalog import Graph
+        rules = list(permutation_patterns())
+        self.assertEqual(len(rules), 22)
+        total = 0
+        for name, lhs, rhs, _ in rules:
+            instances = list(permutation_instances(name, lhs, rhs))
+            total += len(instances)
+            if "bswap" in name:
+                self.assertEqual([row[1] for row in instances], [16,32,64])
+            ws, _, _, src, dst = next(row for row in instances if row[1:3] == (16,16))
+            values = [[v,"0000","0000"] for v in ["0123","4080","0013"][:len(ws)]]
+            poison = [["poison","0000","0000"], *values[1:]]
+            job = dict(dag=Graph().dag(ws,["true"],[(src,dst)]), samples=[values,poison])
+            good, bad = call("evalBatch",[job])[0]["rows"]
+            self.assertTrue(good["refines"], name)
+            self.assertEqual(bad["outputs"], [["poison","poison"]])
+            if name.endswith("-xor-const"):
+                # Using the matched literal directly in place of its inverse is unsound.
+                dst[2][0][2][1] = ["in",1,16]
+                dag = Graph().dag(ws,["true"],[(src,dst)])
+                result, = call("evalBatch",[dict(dag=dag,samples=[values])])
+                self.assertFalse(result["rows"][0]["refines"], name)
+        self.assertEqual(total, 182)
 
     def test_select_folds(self):
         from catalog import Graph
