@@ -364,6 +364,19 @@ axiom sets include its dependencies. Run `lake env lean .build/Logic.lean`
 to check the file independently, or `python3 -S integration/logic_audit.py --check`
 to reconstruct both files and check their contents.
 
+The [saved theorems](results/b155276/Logic.lean) and
+[axiom report](results/b155276/logic.json) cover those 29 mappings at
+[b155276](https://github.com/lialan/lean-gmlir/tree/b155276). To check
+the theorems without a consumer checkout or LLVM, run the following
+commands after `lake build`. The output pairs each zero-based theorem
+index with its transitive axioms. The import step above is still needed
+to check correspondence to the consumer rules.
+
+```sh
+lake env leanchecker GMIR
+lake env lean results/b155276/Logic.lean
+```
+
 Re-running `python3 -S integration/candidates.py` resumes completed batches
 from `.build/history.sqlite3`. A fresh Lean process still checks each batch.
 The first run saves a batch only after two matching proofs. Use
