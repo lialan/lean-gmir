@@ -189,7 +189,7 @@ refuses to overwrite it. `export-lean` prints the typed proposition and,
 when decisive, a checked proof of validity or its negation. For `UNKNOWN`
 it prints just the definitions.
 
-Replay needs only the certificate and a freshly built matching checkout.
+Replay needs the certificate and a matching build of the checker.
 It reconstructs the DAG from the bundled rewrite, checks names, mappings,
 versions and source hashes, then reconstructs a proof from data. It never
 runs certificate-supplied code or repeats search. A fresh Lean process
@@ -202,11 +202,29 @@ Malformed input exits 2 (`INVALID_INPUT`) and unsupported operations or
 profiles exit 3 (`UNSUPPORTED`). Evidence rejection and tool failures exit 1
 with a diagnostic on stderr. Neither authorizes pruning or deployment.
 
+To transfer a checker with its evidence, package the committed source
+that produced the certificate. The optional revision argument defaults
+to HEAD. Use the same Python and Lean toolchain on the receiving system.
+
+```sh
+bash integration/cli-package.sh HEAD > "$work/checker.tar.gz"
+(
+  cd "$work"
+  tar -xzf checker.tar.gz
+  cd lean-gmlir
+  lake build
+  .lake/build/bin/gmir replay ../proof.gmir
+  .lake/build/bin/gmir replay ../counterexample.gmir
+)
+```
+
 Run `python3 -S -m unittest discover -s tests -p test_cli.py` after building.
 On Linux, `bash integration/cli-audit.sh` tests committed HEAD with Git and
 strace. It disables connections, checks process and file access, deletes
-the producer checkout and home, and replays both outcomes in a second
-clean build without the examples.
+the producer checkout and home, and verifies that both archives are
+byte-identical. It checks every unpacked file against each certificate
+before building and replaying all ten cases without the repository or
+example inputs.
 
 ## Run the library
 

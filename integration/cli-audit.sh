@@ -10,6 +10,7 @@ tools="$tmp/bin:$(lean --print-prefix)/bin:/usr/bin:/bin"
 git clone -q --local --no-hardlinks . "$tmp/src"
 cd "$tmp/src"
 revision=$(git rev-parse HEAD)
+bash integration/cli-package.sh > "$tmp/producer.tar.gz"
 env -i HOME="$tmp/home" PATH="$tools" LEAN_NUM_THREADS=2 \
   strace --seccomp-bpf -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
   -e inject=connect:error=ENETUNREACH -o "$tmp/trace" bash -eu <<'RUN'
@@ -31,30 +32,33 @@ RUN
 cd - >/dev/null
 rm -rf "$tmp/src" "$tmp/home"
 mkdir "$tmp/clean"
-git clone -q --local --no-hardlinks . "$tmp/replay"
-cd "$tmp/replay"
-git checkout -q --detach "$revision"
+bash integration/cli-package.sh "$revision" > "$tmp/replay.tar.gz"
+cmp "$tmp/producer.tar.gz" "$tmp/replay.tar.gz"
+tar -xzf "$tmp/replay.tar.gz" -C "$tmp"
+cd "$tmp/lean-gmlir"
 env -i HOME="$tmp/clean" PATH="$tools" LEAN_NUM_THREADS=2 \
   strace --seccomp-bpf -f -s 1024 -e trace=execve,execveat,open,openat,openat2,connect \
   -e inject=connect:error=ENETUNREACH -o "$tmp/replay.trace" bash -eu <<'RUN'
-rm -r examples
+python3 -S - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+files = {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
+         for p in Path(".").rglob("*") if p.is_file()}
+for cert in Path("..").glob("*.gmir"):
+    if json.loads(cert.read_bytes())["body"]["dependencies"]["files"] != files:
+        raise SystemExit(f"package does not match {cert}")
+PY
 lake build
 cd ..
-replay/.lake/build/bin/gmir replay xor.gmir > positive.json
-replay/.lake/build/bin/gmir replay weak.gmir > negative.json
-replay/.lake/build/bin/gmir replay nan.gmir > nan.json
-replay/.lake/build/bin/gmir replay xor24.gmir > specialized.json
-replay/.lake/build/bin/gmir replay fold.gmir > fold.json
-replay/.lake/build/bin/gmir replay products.gmir > products.json
-replay/.lake/build/bin/gmir replay commute.gmir > commute.json
-replay/.lake/build/bin/gmir replay sign.gmir > sign.json
-replay/.lake/build/bin/gmir replay divrem.gmir > divrem.json
-replay/.lake/build/bin/gmir replay convert.gmir > convert.json
+for cert in *.gmir; do
+  lean-gmlir/.lake/build/bin/gmir replay "$cert" > "${cert%.gmir}.json"
+done
 python3 -S - <<'PY'
 import json
 from pathlib import Path
-for name, expected in [("positive","PROVED"), ("negative","REFUTED"), ("nan","REFUTED"),
-                       ("specialized","PROVED"),
+for name, expected in [("xor","PROVED"), ("weak","REFUTED"), ("nan","REFUTED"),
+                       ("xor24","PROVED"),
                        ("fold","PROVED"), ("products","PROVED"), ("commute","PROVED"),
                        ("sign","PROVED"), ("divrem","PROVED"), ("convert","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())
