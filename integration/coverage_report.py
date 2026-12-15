@@ -40,11 +40,13 @@ def imports():
 
 
 def domain(maps, saved):
-    require(maps and len(set(map(canonical, maps))) == len(maps), "duplicate or empty domain")
     for m in maps:
         require(m and len(dict(m)) == len(m) and all(type(w) is int and w > 0
                 for pair in m for w in pair), "invalid width map")
-    require(sorted(maps) == sorted(p["width_map"] for p in saved), "saved domain mismatch")
+    require(maps and len({tuple(map(tuple, sorted(m))) for m in maps}) == len(maps),
+            "duplicate or empty domain")
+    require(Counter(map(canonical, maps)) == Counter(canonical(p["width_map"]) for p in saved),
+            "saved domain mismatch")
     return maps
 
 

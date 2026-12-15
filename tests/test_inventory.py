@@ -28,6 +28,18 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             list(ordinary_rows(r))
 
+    def test_width_map_identity(self):
+        from coverage_report import domain
+        m = [[1,1],[32,8]]
+        for bad in (True, 1.0):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "domain mismatch"):
+                domain([m], [dict(width_map=[[1,bad],[32,8]])])
+        duplicate = [m, m[::-1]]
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            domain(duplicate, [dict(width_map=w) for w in duplicate])
+        maps = [m, [[1,1],[32,16]]]
+        self.assertEqual(domain(maps, [dict(width_map=w) for w in reversed(maps)]), maps)
+
     def test_vacuous_widths(self):
         from coverage_report import impossible_guard, inventory
         from worker import call
