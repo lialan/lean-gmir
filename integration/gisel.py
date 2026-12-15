@@ -104,6 +104,9 @@ def options(line, mir=False):
             require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
             out.append("-run-pass=" + value)
             continue
+        if key == "pass-remarks-missed" and value == "gisel*":
+            out.append(arg)
+            continue
         require(key in OPTIONS, "unsupported option " + key)
         if value is None and key in ("mtriple", "mcpu", "mattr", "target-abi"):
             value = next(it, "")
@@ -333,7 +336,7 @@ def snapshot(path):
 
 
 def validate_functions(ir, target, bodies, directory, cache):
-    from ir import definitions, reference
+    from ir import definitions, fold_insert_extract, reference
     source = definitions(ir)
     results = {}
     for name in sorted(source.keys() | bodies.keys()):
@@ -341,7 +344,7 @@ def validate_functions(ir, target, bodies, directory, cache):
             results[name] = dict(status="NO_COMPARABLE_GMIR")
             continue
         try:
-            signature, inputs, actual = computation(bodies[name])
+            signature, inputs, actual = computation(fold_insert_extract(bodies[name]))
             expected = reference(source[name], signature, target)
         except (Invalid, Unsupported) as exc:
             results[name] = dict(status="UNSUPPORTED", reason=str(exc))
@@ -439,6 +442,9 @@ def review(args):
                 counts[run["status"]] += 1
     if not counts:
         counts["NO_COMPARABLE_GMIR"] += 1
-    report.update(counts=dict(counts))
+    validation = Counter(item["status"] for run in report["runs"]
+                         for item in run.get("validation", {}).values())
+    report.update(counts=dict(counts), validationCounts=dict(validation))
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return dict(output=str(directory), counts=dict(counts), uniqueDirections=len(cache))
+    return dict(output=str(directory), counts=dict(counts), validationCounts=dict(validation),
+                uniqueDirections=len(cache))

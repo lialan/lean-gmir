@@ -75,3 +75,55 @@ class Translation(unittest.TestCase):
                            dict(triple="aarch64", layout="e-i64:64"))
         self.assertIn("nsw G_ADD", ref)
         read_rewrite("inputs %in0:_(i32)\n"+ref+"=>\n"+ref)
+
+    def test_extensions(self):
+        signature = ("RET_ReallyLR implicit $x0", [("$w0","i32")], [("$x0","i64")])
+        target = dict(triple="aarch64", layout="e-i64:64")
+        for op in ("sext", "zext"):
+            source = f"""define i64 @f(i32 %x) {{
+              %a = {op} i32 %x to i64
+              ret i64 %a
+            }}"""
+            self.assertIn(f"G_{op.upper()} %in0", ir.reference(ir.definitions(source)["f"], signature, target))
+            with self.assertRaises(gisel.Unsupported):
+                ir.reference(ir.definitions(source.replace("to i64", "to i16"))["f"], signature, target)
+
+    def test_splat(self):
+        signature, _, _ = gisel.computation(gisel.functions(DUMP, "ir-translator")["addresses"])
+        source = IR.replace("i64 3", "<vscale x 2 x i64> splat (i64 3)")
+        target = dict(triple="aarch64", layout="e-i64:64")
+        ref = ir.reference(ir.definitions(source)["addresses"], signature, target)
+        self.assertIn("G_SPLAT_VECTOR i64 12", ref)
+        with self.assertRaises(gisel.Unsupported):
+            ir.reference(ir.definitions(source.replace("x 2 x i64", "x 4 x i64"))["addresses"], signature, target)
+
+        seed = """%0:_(<vscale x 2 x i64>) = G_IMPLICIT_DEF
+%1:_(i64) = G_CONSTANT i64 -1
+%2:_(i64) = G_CONSTANT i64 0
+%3:_(<vscale x 2 x i64>) = G_INSERT_VECTOR_ELT %0, %1(i64), %2(i64)
+%4:_(i64) = G_EXTRACT_VECTOR_ELT %3(<vscale x 2 x i64>), %2(i64)"""
+        self.assertEqual(ir.fold_insert_extract(seed.splitlines()), ["%4:_(i64) = G_CONSTANT i64 -1"])
+        with self.assertRaises(gisel.Unsupported):
+            ir.fold_insert_extract(seed.splitlines()+["%5:_(<vscale x 2 x i64>) = COPY %3"])
+        for bad in [seed.replace("i64 0", "i64 1"), seed.replace("i64>), %2", "i64>), %1")]:
+            self.assertEqual(ir.fold_insert_extract(bad.splitlines()), bad.splitlines())
+
+    def test_base_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            test, base, head = d/"test.ll", d/"base", d/"head"
+            test.write_text("; RUN: llc -global-isel -stop-after=ir-translator "
+                            "-pass-remarks-missed='gisel*' %s -o -\n" + IR)
+            base.write_text("#!/bin/sh\nexit 1\n")
+            head.write_text("#!/bin/sh\ncat <<'END'\n" + DUMP + "END\n")
+            base.chmod(0o755)
+            head.chmod(0o755)
+            result = json.loads(subprocess.check_output(
+                [gisel.BIN, "review", test, "--base-llc", base, "--head-llc", head, "--output", d/"out"]))
+            self.assertEqual(result["counts"], {"COMPILATION_FAILURE": 1})
+            self.assertEqual(result["validationCounts"], {"PROVED": 1})
+            report = json.loads((d/"out/report.json").read_text())
+            self.assertEqual(report["validationCounts"], result["validationCounts"])
+            item = report["runs"][0]["validation"]["addresses"]
+            for direction in ("forward", "reverse"):
+                self.assertEqual(item[direction]["replay"], "ACCEPTED")
