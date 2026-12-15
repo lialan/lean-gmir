@@ -21,12 +21,13 @@ if importlib.util.find_spec("z3") or shutil.which("z3"):
 PY
 lake build
 python3 -S -m unittest discover -s tests -p test_cli.py -v
-for name in xor weak; do
+sed 's/8/24/g' examples/xor.mir > examples/xor24.mir
+for name in xor weak xor24; do
   .lake/build/bin/gmir prove "examples/$name.mir" --certificate "../$name.gmir"
 done
 RUN
 
-# Transfer just the two certificates. Remove both the producer and its HOME.
+# Transfer just the three certificates. Remove both the producer and its HOME.
 cd - >/dev/null
 rm -rf "$tmp/src" "$tmp/home"
 mkdir "$tmp/clean"
@@ -41,10 +42,11 @@ lake build
 cd ..
 replay/.lake/build/bin/gmir replay xor.gmir > positive.json
 replay/.lake/build/bin/gmir replay weak.gmir > negative.json
+replay/.lake/build/bin/gmir replay xor24.gmir > specialized.json
 python3 -S - <<'PY'
 import json
 from pathlib import Path
-for name, expected in [("positive","PROVED"), ("negative","REFUTED")]:
+for name, expected in [("positive","PROVED"), ("negative","REFUTED"), ("specialized","PROVED")]:
     result = json.loads(Path(name+".json").read_bytes())
     if result["replay"] != "ACCEPTED" or result["status"] != expected:
         raise SystemExit(result)

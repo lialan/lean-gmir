@@ -92,6 +92,31 @@ class Commands(unittest.TestCase):
             self.path.write_text(json.dumps(case))
             self.assertEqual(self.cli("check", self.path, code=code)["status"], status)
 
+    def test_specializations(self):
+        for example, old, width in [("xor",8,24), ("carry",32,13)]:
+            with self.subTest(example=example):
+                self.path.write_text((EX/f"{example}.mir").read_text().replace(str(old),str(width)))
+                result = self.cli("prove", self.path)
+                self.assertEqual(result["status"], "PROVED")
+                body = result["certificate"]["body"]
+                proof = body["proof"]
+                self.assertIn("specialization", proof)
+                self.package(body)
+                self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+                proof["specialization"][0] = -1
+                self.reject(body)
+
+    def test_truncate_sum(self):
+        self.path.write_text(json.dumps(dict(
+            inputs=[["%a",23],["%b",23]], guard=["true"],
+            source=[["%x","G_TRUNC",[7],["%a"]], ["%y","G_TRUNC",[7],["%b"]],
+                    ["%sum","G_ADD",[7],["%x","%y"]]],
+            target=[["%z","G_ADD",[23],["%a","%b"]], ["%t","G_TRUNC",[7],["%z"]]],
+            outputs=[["%sum","%t"]])))
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "PROVED")
+        self.assertIn("specialization", result["proof"])
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

@@ -54,6 +54,50 @@ def trials(widths):
             yield [binding(v, n if j == i else 0) for j,v in enumerate(widths)]
 
 
+def families(dag):
+    # Generate only closed terms from validated widths. This list is separate
+    # from the fixed consumer schedules and is never used for deployment.
+    widths = set(dag["inputs"])
+    for _, results, _ in dag["nodes"]:
+        widths.update(results)
+    terms = []
+    for w in sorted(set(dag["inputs"])):
+        terms.extend([f"logic {w}", f"[carryRule {w}]", f"countRules {w}",
+                      f"disjointFolds {w}", f"moreFolds {w}",
+                      f"[minMax {w} false, minMax {w} true, selectXor {w}, cmpXor {w}, "
+                      f"productCmp {w} true, productCmp {w} false, "
+                      f"selectCmp {w} true, selectCmp {w} false]"])
+        if w > 1:
+            terms.extend([f"booleanRules {w} (by decide)", f"[doubleAdd {w} (by decide)]"])
+    if len(widths) == 2:
+        k, w = sorted(widths)
+        terms.extend([f"casts {k} {w} (by decide)", f"truncFolds {k} {w} (by decide)"])
+        if w == 2*k:
+            terms.append(f"fieldRules {k}")
+    if len(widths) == 3:
+        k, v, w = sorted(widths)
+        terms.extend([f"[truncRule {w} {v} {k} (by decide)]", f"narrowFolds {w} {v} {k} (by decide)"])
+    return terms
+
+
+def specialize(dag):
+    terms = families(dag)
+    if not terms:
+        return None
+    source = statement(dag) + f"""
+#eval do
+  let groups : List (List Checked) := [{", ".join(terms)}]
+  let matchesGoal := fun c : Checked => c.rule.json == rewrite.json
+  let hit := groups.zipIdx.findSome? fun (group, i) =>
+    (List.findIdx? matchesGoal group).map fun j => [i,j]
+  IO.println (Lean.toJson hit).compress
+"""
+    raw = subprocess.check_output(["lake","env","lean","--stdin"], input=source,
+                                  cwd=ROOT, text=True, timeout=90)
+    match = json.loads(raw)
+    return dict(specialization=match) if match is not None else None
+
+
 def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
@@ -66,7 +110,7 @@ def search(names, dag):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
             return dict(witness=dict(zip(names,row,strict=True)), observed=result, output=i)
-    return None
+    return specialize(dag)
 
 
 def statement(dag):
@@ -103,6 +147,16 @@ def proof_source(names, dag, proof):
         source += f"""
 theorem verified : rewrite.Valid :=
   (checkedRules[{index}]'(by decide)).proof
+"""
+    elif proof.keys() == {"specialization"}:
+        hit = proof["specialization"]
+        demand(type(hit) is list and len(hit) == 2 and all(type(i) is int for i in hit))
+        i, j = hit
+        terms = families(dag)
+        demand(0 <= i < len(terms) and 0 <= j < 256)
+        source += f"""
+theorem verified : rewrite.Valid :=
+  (({terms[i]})[{j}]'(by decide)).proof
 """
     elif proof.keys() == {"steps"}:
         steps = proof["steps"]

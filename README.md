@@ -105,7 +105,13 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-then searches a finite set of assignments for a violation. It returns
+then searches a finite set of assignments for a violation. If these checks
+are inconclusive, it tries specializing existing Lean theorems to the
+input and result widths. For example, changing every width in the XOR
+example to 24 still gives a proof. Replay checks the recorded theorem
+instance directly. The fixed consumer schedules are unchanged.
+
+The command returns
 `PROVED`, `REFUTED` or `UNKNOWN` on stdout with exit code 0. Inspect the
 status before consuming any result. Only decisive answers include evidence.
 Without a filename, save the canonical JSON encoding of the `certificate`
