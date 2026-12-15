@@ -147,11 +147,12 @@ def capture(files):
 
 def run():
     REPORT.unlink(missing_ok=True)
+    checker, prover = identity(), digest(PROVER)
     capture(FILES)
     jobs = list(statements())
     proofs = prove(jobs)
     require(proofs == prove(jobs), "materialization replay")
-    report = dict(compiler=digest(BASELINE), checker=identity(), prover=digest(PROVER),
+    report = dict(compiler=digest(BASELINE), checker=checker, prover=prover,
                   inputs=[digest(p) for p in [SOURCE,*FILES]], proofs=proofs)
     validate(report)
     REPORT.write_bytes(canonical(report))

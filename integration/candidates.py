@@ -14,6 +14,10 @@ PROVER = ROOT / "integration/Batch.lean"
 CHUNK = 64
 
 
+def proof_identity():
+    return dict(checker=identity(), prover=digest(PROVER.read_text()))
+
+
 def check(jobs, replies, *, probe=False):
     allowed = set(load(ROOT / "integration/policy.json")["allowedAxioms"])
     for i, (dag, reply) in enumerate(zip(jobs, replies, strict=True)):
@@ -60,6 +64,7 @@ def prove(jobs):
 
 def report(recheck=False):
     OUT.mkdir(exist_ok=True)
+    initial = proof_identity()
     registry = checked_registry()
     pairs = [(item, dag) for item, (dag,) in
              ((r, ds) for r, ds in inventory() if r["role"] == "candidate")]
@@ -78,7 +83,8 @@ def report(recheck=False):
             item.update(next(results))
     rows = [r for r, _ in pairs]
     counts = Counter(r["tier"] for r in rows)
-    data = dict(checker=identity(), prover=digest(PROVER.read_text()), counts=counts,
+    require(initial == proof_identity(), "checker changed during candidate replay")
+    data = dict(**initial, counts=counts,
                 scope="pure-stable-scalar-v1", candidates=rows)
     path = OUT / "candidate-proofs.json"
     if recheck:

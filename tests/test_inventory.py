@@ -116,6 +116,23 @@ class Inventory(unittest.TestCase):
             weaker = dict(job,dag=dict(d,guard=g))
             self.assertEqual(call("verifyBatch",[weaker])[0]["status"], "refuted")
 
+    def test_candidate_prover_change(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        import candidates
+        from catalog import carry
+        from worker import canonical
+        dag = carry()
+        with TemporaryDirectory() as tmp, patch.object(candidates, "OUT", Path(tmp)), \
+                patch.object(candidates, "checked_registry", return_value={canonical(dag):"sumAndCarry"}), \
+                patch.object(candidates, "inventory", return_value=[
+                    (dict(role="candidate"),[dag]) for _ in range(318)]), \
+                patch.object(candidates, "prove", return_value=[]), \
+                patch.object(candidates, "proof_identity", side_effect=[{"prover":"a"},{"prover":"b"}]):
+            with self.assertRaisesRegex(ValueError, "changed during candidate replay"):
+                candidates.report()
+            self.assertFalse((Path(tmp)/"candidate-proofs.json").exists())
+
     def test_candidate_proofs(self):
         import subprocess
         from candidates import prove, check

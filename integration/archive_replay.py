@@ -3,10 +3,10 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
 from archive import classify, snapshot
-from candidates import CHUNK, PROVER, check, prove, prove_chunk
+from candidates import CHUNK, check, proof_identity, prove, prove_chunk
 from catalog import joint
 from coverage_report import OUT, domain
-from worker import canonical, checked_registry, digest, identity, require
+from worker import canonical, checked_registry, require
 
 
 def select(batch):
@@ -27,6 +27,7 @@ def run():
     OUT.mkdir(exist_ok=True)
     path = OUT/"archive-proofs.json"
     path.unlink(missing_ok=True)
+    initial = proof_identity()
     registry = checked_registry()
     rules, paths = snapshot()
     jobs = {}
@@ -48,8 +49,9 @@ def run():
     rows = list(classify(rules, paths, statements))
     counts = Counter(r["coverage"] for r in rows)
     require(len(rows) == 2366 and sum(r["present"] for r in rows) == 30, "historical maps")
-    report = dict(scope="historical scalar statements only", checker=identity(),
-                  prover=digest(PROVER.read_text()), counts=counts, proofs=proofs, obligations=rows)
+    require(initial == proof_identity(), "checker changed during archive replay")
+    report = dict(scope="historical scalar statements only", **initial,
+                  counts=counts, proofs=proofs, obligations=rows)
     path.write_bytes(canonical(report))
     print(len(proofs), "unique reconstructed proofs,", dict(counts))
 

@@ -1,11 +1,11 @@
 """Offline checks on the actual llc dump. Never authorize a dynamic merge."""
 import subprocess
 
-from candidates import PROVER, check, prove
+from candidates import check, proof_identity, prove
 from catalog import Graph, literal
 from coverage_report import OUT
 from replay import sample
-from worker import call, canonical, digest, identity, require
+from worker import call, canonical, digest, require
 
 WIDTHS = (1, 2, 3, 8, 16, 32, 64)
 
@@ -368,6 +368,7 @@ def validate(graph, recheck=False):
 def report():
     path = OUT / "egraph.json"
     path.unlink(missing_ok=True)
+    initial = proof_identity()
     dump, unsupported, rows, jobs = inventory()
     # Exhibit a defined input separately for each guard and orientation.
     for i in range(0,len(jobs),64):
@@ -380,8 +381,8 @@ def report():
     require(proofs == prove(jobs), "e-graph replay mismatch")
     for row, p in zip(rows,proofs,strict=True):
         row.update(p)
-    path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump,
-                                    checker=identity(), prover=digest(PROVER.read_text()),
+    require(initial == proof_identity(), "checker changed during e-graph replay")
+    path.write_bytes(canonical(dict(scope="offline stable scalar only", dump=dump, **initial,
                                     unsupported=unsupported, checks=rows)))
     covered = len({r["rule"] for r in rows})
     print("e-graph", covered, "/", covered + len(unsupported), "entries,", len(rows), "directions")

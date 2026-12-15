@@ -10,11 +10,11 @@ import subprocess
 import sys
 import time
 
-from candidates import prove
+from candidates import proof_identity, prove
 from catalog import TOOL, pinned
 from coverage_report import OUT, inventory
 from paired import interval, lean
-from worker import ROOT, canonical, checked_registry, digest, identity, load, require
+from worker import ROOT, canonical, checked_registry, digest, load, require
 
 COUNTS = {"ordinary":1150, "joint":42, "candidate":318}
 
@@ -90,6 +90,7 @@ def compare(pairs, policy):
 
 
 def run():
+    initial = proof_identity()
     threads = os.environ.setdefault("LEAN_NUM_THREADS", "2")
     path = OUT/"catalog-timing.json"
     path.unlink(missing_ok=True)
@@ -115,8 +116,9 @@ def run():
         results[name] = dict(count=count,roles=Counter(r["role"] for r,_ in rows),
                              branches=sum(len(ds) for _,ds in rows), pairs=pairs,
                              summary=compare(pairs,policy))
+    require(initial == proof_identity(), "checker changed during timing")
     path.write_bytes(canonical(dict(scope="cold processes, pinned scalar catalog only",
-                                     checker=identity(),leanThreads=int(threads),policy=policy,results=results)))
+                                     **initial,leanThreads=int(threads),policy=policy,results=results)))
 
 
 if __name__ == "__main__":

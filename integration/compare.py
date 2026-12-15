@@ -3,9 +3,10 @@ from math import ceil, isfinite
 import random
 import statistics
 
+from candidates import proof_identity
 from catalog_timing import COUNTS, workload
 from coverage_report import OUT
-from worker import ROOT, canonical, digest, identity, load, require
+from worker import ROOT, canonical, digest, load, require
 
 
 def losses(pairs):
@@ -45,7 +46,8 @@ def assess(pairs, policy):
 def run():
     report = load(OUT/"catalog-timing.json")
     policy = load(ROOT/"integration/policy.json")["comparison"]
-    require(report["checker"] == identity() and report["policy"] == policy, "stale timing")
+    require(all(report[k] == v for k,v in proof_identity().items()) and
+            report["policy"] == policy, "stale timing")
     require(report["results"].keys() == COUNTS.keys(), "missing catalog")
     output = {}
     for name, group in report["results"].items():
