@@ -5,14 +5,45 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from unittest.mock import patch
 from egraph import annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
-from egraph import computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
+from egraph import range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
 
 
 class EGraph(unittest.TestCase):
+    def test_extreme_comparisons(self):
+        from candidates import prove
+        from egraph import WIDTHS, range_statements
+        rules = list(range_patterns())
+        self.assertEqual(len(rules), 8)
+        proofs, bad = [], []
+        for name, lhs, _, _ in rules:
+            for w in WIDTHS:
+                forward, reverse = range_statements(lhs,w)
+                proofs.extend((forward,reverse))
+                self.assertEqual(forward["guard"], ["true"])
+                self.assertEqual(reverse["guard"], ["defined",w,0])
+            forward, reverse = range_statements(lhs,8)
+            pred = name.split("-")[1]
+            minimum, maximum = ("80","7f") if pred.startswith("s") else ("00","ff")
+            expected = "1" if pred.endswith("e") else "0"
+            bound = minimum if pred[1:] in ("lt","ge") else maximum
+            self.assertEqual(forward["nodes"][0][2][1], ["lit",8,bound])
+            def sample(v):
+                return [[v,"00","00"]]
+            samples = [sample(v) for v in (minimum,maximum,"poison")]
+            result, = call("evalBatch",[dict(dag=forward,samples=samples)])
+            self.assertEqual([row["outputs"][0] for row in result["rows"]],
+                             [[expected]*2,[expected]*2,["poison",expected]])
+            bad.append(dict(dag=dict(reverse,guard=["true"]),samples=samples[-1:]))
+            forward["nodes"][0][2][1][2] = "01"
+            bad.append(dict(dag=forward,samples=samples[:2]))
+        self.assertEqual(len(prove(proofs)), 112)
+        for cert in replay(bad,issue(bad)):
+            self.assertEqual(cert["status"], "refuted")
+
     def test_dump(self):
         lines = [f"{name}: {lhs} => {rhs}" + annotation(name,drops)
-                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns())]
+                 for name,lhs,rhs,drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns())]
         self.assertEqual(match(lines + ["other: ?a => ?a"]), ["other"])
         for marker in (" ; poison-exact", " ; exact-defined:"):
             altered = [line.partition(marker)[0] for line in lines]

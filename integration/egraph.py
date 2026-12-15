@@ -425,10 +425,24 @@ def patterns():
         yield op + ("-ones" if c == "-1" else "-zero"), f"(G_{op.upper()} ?a {c})", c, "a"
 
 
+def range_patterns():
+    # Equality and inequality have no constant result at a positive width.
+    for pred in ("ult","ule","ugt","uge","slt","sle","sgt","sge"):
+        yield f"icmp-{pred}-range", f"(G_ICMP:{pred} ?a #c)", "$0", "a"
+
+
+def range_statements(lhs, w):
+    pred = lhs.split()[0].split(":")[1]
+    low, high = ("smin","smax") if pred.startswith("s") else ("0","-1")
+    bound = low if pred[1:] in ("lt","ge") else high
+    result = "1" if pred.endswith("e") else "0"
+    return statements(lhs.replace("#c",bound), result, "a", w)
+
+
 def match(lines):
     by_name = {line.partition(": ")[0]:line for line in lines}
     require(len(by_name) == len(lines), "duplicate rule")
-    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns()):
+    for name, lhs, rhs, drops in (*patterns(), *cast_patterns(), *fold_patterns(), *permutation_patterns(), *piece_patterns(), *computed_patterns(), *range_patterns()):
         expected = f"{name}: {lhs} => {rhs}" + annotation(name,drops)
         require(by_name.pop(name, None) == expected, "changed rule " + name)
     return sorted(by_name)
@@ -550,6 +564,12 @@ def inventory():
                 rows.append(dict(rule=name,width=out,inputWidth=ws[0],parameter=parameter,
                                  direction=direction,canonicalization=name in static))
                 jobs.append(Graph().dag(ws, ["true"], [pair]))
+    for name, lhs, _, _ in range_patterns():
+        for w in WIDTHS:
+            for direction, d in zip(("forward","reverse"), range_statements(lhs,w), strict=True):
+                rows.append(dict(rule=name,width=1,inputWidth=w,direction=direction,
+                                 canonicalization=name in static))
+                jobs.append(d)
     return digest(dump), unsupported, rows, jobs
 
 
