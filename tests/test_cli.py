@@ -148,6 +148,31 @@ class Commands(unittest.TestCase):
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
 
+    def test_product_congruence(self):
+        path = EX/"products.mir"
+        result = self.cli("prove", path)
+        self.assertEqual(result["status"], "PROVED")
+        self.assertEqual(result["proof"]["steps"], ["productCongr"]*2)
+        self.package(result["certificate"]["body"])
+        self.assertEqual(self.cli("replay", self.path)["status"], "PROVED")
+        case = json.loads(path.read_bytes())
+        case["target"][2][3][0] = "%extend"
+        self.path.write_text(json.dumps(case))
+        bad = self.cli("prove", self.path)
+        self.assertEqual(bad["status"], "REFUTED")
+        self.assertEqual(bad["proof"]["output"], 1)
+
+        # A free product function can distinguish x*0 and y*0. On real
+        # defined inputs both are zero, so no such model may be learned.
+        zero = ["lit",13,"0000"]
+        case = dict(inputs=[["%x",13],["%y",13]],
+                    guard=["and",["defined","%x"],["defined","%y"]],
+                    source=[["%p","G_MUL",[13],["%x",zero]]],
+                    target=[["%q","G_MUL",[13],["%y",zero]]],
+                    outputs=[["%p","%q"]])
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("prove", self.path)["status"], "UNKNOWN")
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

@@ -37,6 +37,24 @@ def local_step(nodes, src, dst):
     return None
 
 
+def product_steps(dag):
+    # Intern typed applications bottom up. Only G_MUL may reorder arguments.
+    # Different classes say nothing about whether the values can differ.
+    classes, ids = {}, []
+
+    def key(ref):
+        kind, i, slot = ref
+        return (kind, ids[i], slot) if kind == "n" else tuple(ref)
+
+    for op, widths, args in dag["nodes"]:
+        operands = tuple(map(key, args))
+        if op == "G_MUL":
+            operands = tuple(sorted(operands))
+        ids.append(classes.setdefault((op, tuple(widths), operands), len(classes)))
+    return [local_step(dag["nodes"], s, t) or ("productCongr" if key(s) == key(t) else None)
+            for s, t in dag["outputs"]]
+
+
 def atoms(guard):
     return guard[1:] if guard[0] == "and" else [guard]
 
@@ -142,7 +160,7 @@ def search(names, dag):
     registry = call("capabilities", [])["checked"]
     if dag in registry:
         return dict(registry=registry.index(dag))
-    steps = [local_step(dag["nodes"], s, t) for s,t in dag["outputs"]]
+    steps = product_steps(dag)
     if all(steps):
         return dict(steps=steps)
     rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
@@ -213,15 +231,25 @@ theorem verified : rewrite.Valid := by
     elif proof.keys() == {"steps"}:
         steps = proof["steps"]
         demand(type(steps) is list and len(steps) == len(dag["outputs"]))
+        if "productCongr" in steps:
+            source += """
+theorem mulComm {w : Nat} (x y : Value w) :
+    Op.mul.eval x y = Op.mul.eval y x := by
+  cases x <;> cases y <;> simp [Op.eval, strict, BitVec.mul_comm]
+
+set_option linter.unusedSimpArgs false in
+"""
         source += """
 theorem verified : rewrite.Valid := by
   intro e _ _ o h
   simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at h
   rcases h with """ + " | ".join(["rfl"] * len(steps)) + "\n"
         for step in steps:
-            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight"))
+            demand(step in ("sameValue","sourcePoison","neutralLeft","neutralRight","productCongr"))
             if step == "sameValue":
                 source += "  · exact sameValue _\n"
+            elif step == "productCongr":
+                source += "  · simp only [Expr.eval, Pieces.eval, mulComm]\n    exact sameValue _\n"
             elif step == "sourcePoison":
                 source += "  · exact True.intro\n"
             else:

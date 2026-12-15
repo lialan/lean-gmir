@@ -25,6 +25,7 @@ gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
 gmir prove examples/fold.mir
+gmir prove examples/products.mir
 work=$(mktemp -d)
 gmir prove examples/xor.mir --certificate "$work/proof.gmir"
 gmir replay "$work/proof.gmir"
@@ -106,7 +107,12 @@ with the guard, ordered pairs and pointwise refinement even if the guard is
 false. Neither outcome establishes validity.
 
 `prove` tries an exact registry match, identity and neutral-element proofs,
-then searches a finite set of assignments for a violation. With no inputs,
+and congruence under commuted products. It then searches a finite set
+of assignments for a violation. In [products.mir](examples/products.mir)
+both the 13-bit and 64-bit multiplications swap their operands. Lean
+proves commutativity including poison and transports equality through
+the zero extension. A failed congruence check alone never refutes a rule.
+With no inputs,
 Lean can reduce every output directly. In [fold.mir](examples/fold.mir),
 adding 255 and 1 produces an eight-bit zero and a carry of one. Shifting
 by the word width gives source poison, so the replacement may use a
