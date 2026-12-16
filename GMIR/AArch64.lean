@@ -106,6 +106,21 @@ theorem sqaddCopies (x y hiX hiY : BitVec 64) :
   rw [sqadd, BitVec.setWidth_append_eq_right, BitVec.setWidth_append_eq_right]
   rfl
 
+/-- Only the low lane of each SIMD operand is used. Its upper bits are
+    arbitrary for both live-ins and copies from general-purpose registers. -/
+theorem neonCopies (w : Nat) (signed sub : Bool) (x y : BitVec w)
+    (hiX hiY : BitVec (128 - w)) :
+    let op : Op := if sub then (if signed then .ssubsat else .usubsat)
+                   else (if signed then .saddsat else .uaddsat)
+    let lane := fun v : BitVec (128 - w + w) =>
+      if signed then (v.setWidth w).toInt else ((v.setWidth w).toNat : Int)
+    let a := lane (hiX ++ x)
+    let b := lane (hiY ++ y)
+    op.eval (.val x) (.val y) = .val (sat w signed (if sub then a - b else a + b)) := by
+  dsimp only
+  simp only [BitVec.setWidth_append_eq_right]
+  cases signed <;> cases sub <;> rfl
+
 /-- An explicit target policy for a non-native v3i16 load at alignment 8.
     Each event records its relative offset, size and guaranteed alignment. -/
 def loadEvents (offset size align : Nat) : List (Nat × Nat × Nat) :=

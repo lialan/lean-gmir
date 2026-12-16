@@ -380,6 +380,60 @@ def volatile_split(lines):
         return "volatileResult", "AArch64.volatileResult"
 
 
+def neon_banks(lines):
+    """Compare banked and selected MIR for scalar NEON saturating arithmetic."""
+    if not 16 <= len(lines) <= 19 or lines[:2] != ["banks aarch64", "bb.0:"] or lines[8] != "=>":
+        return
+    src, dst = lines[1:8], lines[9:]
+    if src[:2] != dst[:2] or src[-1] != dst[-1]:
+        return
+    op = re.fullmatch(rf"({REGISTER}):(gpr|fpr)\(i(32|64)\) = G_INTRINSIC "
+                      rf"intrinsic\(@llvm\.aarch64\.neon\.([su]q(?:add|sub))\), "
+                      rf"({REGISTER}), ({REGISTER})", src[4])
+    if not op:
+        return
+    result, bank, w, name, x, y = op.groups()
+    if len({x, y, result}) != 3:
+        return
+    gpr, fpr = f"gpr{w}all", f"fpr{w}"
+    gp, fp = ("$x", "$d") if w == "64" else ("$w", "$s")
+    out = (gp if bank == "gpr" else fp) + "0"
+    if src[-2:] != [f"{out} = COPY {result}", f"RET_ReallyLR implicit {out}"]:
+        return
+    regs = [line.partition(":")[0] for line in dst[2:-2]]
+    if not all(re.fullmatch(REGISTER, r) for r in regs) or len(set(regs)) != len(regs):
+        return
+    inputs, operands = [], []
+    pos = 4
+    for i, reg in enumerate((x, y)):
+        if src[2+i] == f"{reg}:gpr(i{w}) = COPY {gp}{i}":
+            inputs.append(gp + str(i))
+            if dst[2+i] != f"{reg}:{gpr} = COPY {inputs[-1]}":
+                return
+            tmp = dst[pos].partition(":")[0]
+            if dst[pos] != f"{tmp}:{fpr} = COPY {reg}":
+                return
+            operands.append(tmp)
+            pos += 1
+        elif src[2+i] == f"{reg}:fpr(i{w}) = COPY {fp}{i}":
+            inputs.append(fp + str(i))
+            if dst[2+i] != f"{reg}:{fpr} = COPY {inputs[-1]}":
+                return
+            operands.append(reg)
+        else:
+            return
+    if src[1] != "liveins: " + ", ".join(inputs):
+        return
+    value = dst[pos].partition(":")[0] if bank == "gpr" else result
+    tail = [f"{value}:{fpr} = {name.upper()}v1i{w} " + ", ".join(operands)]
+    if bank == "gpr":
+        tail.append(f"{result}:{gpr} = COPY {value}")
+    if dst[pos:] == tail + src[-2:]:
+        signed = "true" if name.startswith("s") else "false"
+        sub = "true" if name.endswith("sub") else "false"
+        return "neonCopies", f"AArch64.neonCopies {w} {signed} {sub}"
+
+
 def aarch64(obj, widths):
     if len(obj["outputs"]) != 1 or obj["guard"] != ["true"]:
         return
@@ -469,6 +523,8 @@ def interleaved_store(lines):
 
 
 def match(obj):
+    if "banks" in obj:
+        return neon_banks(obj["banks"])
     if "interleave" in obj:
         return interleaved_store(obj["interleave"])
     if "volatile" in obj:

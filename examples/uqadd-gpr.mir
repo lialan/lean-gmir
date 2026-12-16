@@ -1,0 +1,19 @@
+banks aarch64
+bb.0:
+liveins: $w0, $w1
+%a:gpr(i32) = COPY $w0
+%b:gpr(i32) = COPY $w1
+%result:gpr(i32) = G_INTRINSIC intrinsic(@llvm.aarch64.neon.uqadd), %a, %b
+$w0 = COPY %result
+RET_ReallyLR implicit $w0
+=>
+bb.0:
+liveins: $w0, $w1
+%a:gpr32all = COPY $w0
+%b:gpr32all = COPY $w1
+%tmp:fpr32 = COPY %a
+%right:fpr32 = COPY %b
+%sum:fpr32 = UQADDv1i32 %tmp, %right
+%result:gpr32all = COPY %sum
+$w0 = COPY %result
+RET_ReallyLR implicit $w0

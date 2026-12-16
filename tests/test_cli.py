@@ -955,9 +955,21 @@ ret i16 0
         for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
                      "si64-bf16", "ui64-bf16", "sdivfix-sext", "sdivfix-constant",
                      "frexp-trunc", "frexp-sext", "ldexp-sext", "wave-counter",
-                     "readanylane", "bf16-aarch64", "sqadd-gpr", "volatile-v3i16"):
+                     "readanylane", "bf16-aarch64", "sqadd-gpr", "volatile-v3i16",
+                     "sqadd-mixed", "uqadd-gpr"):
             with self.subTest(name=name):
                 self.check_replay((EX/(name+".mir")).read_text(), "PROVED")
+
+    def test_neon_banks(self):
+        mixed = (EX/"sqadd-mixed.mir").read_text()
+        fpr = mixed.replace("$x1", "$d1").replace("gpr(i64)", "fpr(i64)")
+        fpr = fpr.replace("gpr64all", "fpr64").replace("%tmp:fpr64 = COPY %rhs\n", "")
+        self.path.write_text(fpr.replace("%tmp", "%rhs"))
+        self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        gpr = (EX/"uqadd-gpr.mir").read_text()
+        for op in ("sqsub", "uqsub"):
+            self.path.write_text(gpr.replace("uqadd", op).replace("UQADD", op.upper()))
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
 
     def test_aarch64_rounding(self):
         text = (EX/"bf16-aarch64.mir").read_text()
@@ -999,6 +1011,14 @@ ret i16 0
                 ("bf16-aarch64", "G_FADD", "G_FREM"),
                 ("sqadd-gpr", "fpr64", "gpr64all"),
                 ("sqadd-gpr", "COPY %y", "COPY %x"),
+                ("sqadd-mixed", "COPY %rhs", "COPY %lhs"),
+                ("sqadd-mixed", "gpr64all", "fpr64"),
+                ("sqadd-mixed", "%tmp", "%lhs"),
+                ("sqadd-mixed", "SQADDv1i64", "UQADDv1i64"),
+                ("sqadd-mixed", "%lhs, %tmp", "%tmp, %lhs"),
+                ("uqadd-gpr", "COPY %sum", "COPY %a"),
+                ("uqadd-gpr", "fpr32", "fpr64"),
+                ("uqadd-gpr", "gpr32all = COPY %sum", "fpr32 = COPY %sum"),
                 ("volatile-v3i16", "v3i16-as-halfwords", "v3i16"),
                 ("volatile-v3i16", "align 2", "align 4"),
                 ("volatile-v3i16", "i64 4", "i64 6"),

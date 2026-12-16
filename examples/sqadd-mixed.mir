@@ -1,0 +1,17 @@
+banks aarch64
+bb.0:
+liveins: $d0, $x1
+%lhs:fpr(i64) = COPY $d0
+%rhs:gpr(i64) = COPY $x1
+%result:fpr(i64) = G_INTRINSIC intrinsic(@llvm.aarch64.neon.sqadd), %lhs, %rhs
+$d0 = COPY %result
+RET_ReallyLR implicit $d0
+=>
+bb.0:
+liveins: $d0, $x1
+%lhs:fpr64 = COPY $d0
+%rhs:gpr64all = COPY $x1
+%tmp:fpr64 = COPY %rhs
+%result:fpr64 = SQADDv1i64 %lhs, %tmp
+$d0 = COPY %result
+RET_ReallyLR implicit $d0

@@ -13,7 +13,7 @@ run_cmd do
                  ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
                  ``Legalizer.countedExit, ``Legalizer.countedMask, ``Legalizer.countedDivergence,
                  ``Legalizer.readAnyLane, ``Legalizer.readFirstUniform, ``Legalizer.divergentReads,
-                 ``AArch64.volatileResult,
+                 ``AArch64.volatileResult, ``AArch64.neonCopies,
                  ``AArch64.interleavedStore, ``AArch64.swappedStore,
                  ``HalfPack.three, ``HalfPack.five,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
