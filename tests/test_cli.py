@@ -918,6 +918,16 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_volatile_widening(self):
+        text = (EX/"volatile-no-widen.mir").read_text()
+        for good in (text, text.replace("3 x", "7 x").replace("4 x", "8 x").replace("i16", "i8")):
+            self.path.write_text(good)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for old, new in (("forbid", "allow"), ("align 8", "align 4"), ("align 8", "align 7"),
+                         ("4 x", "3 x"), ("3 x", "4 x"), ("4 x i16", "4 x i8")):
+            self.path.write_text(text.replace(old, new))
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_mips_replay(self):
         self.check_replay((EX/"mips-load.mir").read_text(), "PROVED")
 

@@ -92,6 +92,12 @@ theorem volatileEvents :
 
 
 
+/-- Alignment alone cannot justify changing a volatile event's width. -/
+theorem forbidWiden (size wide align : Nat) (h : size < wide ∧ size < align)
+    (addr : Nat) :
+    size < align ∧ ¬ observesLoads true [(addr, size)] [(addr, wide)] := by
+  exact ⟨h.2, by simp [observesLoads, Nat.ne_of_lt h.1]⟩
+
 /-- The counter wraps at i32. Only the mask is shared after reconvergence. -/
 def countedLoop {w : Nat} (live acc : BitVec w) (counter : BitVec 32) :
     List (BitVec w) → BitVec w × BitVec 32

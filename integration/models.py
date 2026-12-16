@@ -346,6 +346,21 @@ def frexp(obj, widths):
     return "frexpResize", f"FloatingFold.frexpResize {w} {mid} {dst} (by decide) (by decide)"
 
 
+def volatile_load(lines):
+    if len(lines) != 2:
+        return volatile_split(lines)
+    src = re.fullmatch(r"volatile load <([1-9][0-9]{0,3}) x i(8|16|32|64)> align ([1-9][0-9]{0,5})", lines[0])
+    if not src:
+        return
+    lanes, width, align = map(int, src.groups())
+    wide = 1 << (lanes - 1).bit_length()
+    size = lanes * (width // 8)
+    if wide == lanes or align <= size or align & (align - 1):
+        return
+    if lines[1] == f"=> forbid widening to <{wide} x i{width}>":
+        return "forbidWiden", f"Legalizer.forbidWiden {size} {wide * (width // 8)} {align} (by decide)"
+
+
 def volatile_split(lines):
     """Only the explicit AArch64 halfword policy may change event boundaries."""
     if len(lines) != 19 or lines[0] != "volatile aarch64 v3i16-as-halfwords" or lines[6] != "=>":
@@ -569,7 +584,7 @@ def match(obj):
     if "interleave" in obj:
         return interleaved_store(obj["interleave"])
     if "volatile" in obj:
-        return volatile_split(obj["volatile"])
+        return volatile_load(obj["volatile"])
     if "stack" in obj:
         return stack_capture(obj["stack"])
     if "wave" in obj:

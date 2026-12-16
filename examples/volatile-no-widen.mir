@@ -1,0 +1,2 @@
+volatile load <3 x i16> align 8
+=> forbid widening to <4 x i16>

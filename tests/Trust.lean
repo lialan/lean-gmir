@@ -15,7 +15,7 @@ run_cmd do
                  ``Legalizer.readAnyLane, ``Legalizer.readFirstUniform, ``Legalizer.divergentReads,
                  ``AArch64.volatileResult, ``AArch64.neonCopies,
                  ``AArch64.interleavedStore, ``AArch64.swappedStore,
-                 ``Mips.word, ``Mips.boundaries,
+                 ``Legalizer.forbidWiden, ``Mips.word, ``Mips.boundaries,
                  ``HalfPack.three, ``HalfPack.five,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,
