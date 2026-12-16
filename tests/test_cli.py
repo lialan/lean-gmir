@@ -918,6 +918,26 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_mips_replay(self):
+        self.check_replay((EX/"mips-load.mir").read_text(), "PROVED")
+
+    def test_mips(self):
+        load = (EX/"mips-load.mir").read_text()
+        store = (EX/"mips-store.mir").read_text()
+        fold = (EX/"mips-fold.mir").read_text()
+        micro = fold.replace("mips", "mips micro").replace("32764", "2044").replace("32767", "2047")
+        for text in (load, store, fold, micro, load.replace("mips", "mips micro").replace("32765", "2045"),
+                     store.replace("mips", "mips micro").replace("-32768", "-2048").replace("-32765", "-2045")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for text in (load.replace("3, %DEF", "3, %LWL"), load.replace("%addr, 0", "%p, 0"),
+                     load.replace("32765", "32764"), store.replace("BE", "LE"),
+                     store.replace("SWL", "SWR"), store.replace("-32768", "-32769"),
+                     fold.replace("32764", "32765").replace("32767", "32768"),
+                     micro.replace("2044", "2045").replace("2047", "2048")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 

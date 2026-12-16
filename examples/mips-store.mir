@@ -1,0 +1,17 @@
+mips BE
+bb.0:
+liveins: $r4, $r5
+%p:gprb(p0) = COPY $r4
+%off:gprb(s32) = G_CONSTANT i32 -32768
+%addr:gprb(p0) = G_PTR_ADD %p, %off
+%v:gprb(s32) = COPY $r5
+G_STORE %v, %addr :: (store (s32), align 1)
+RetRA
+=>
+bb.0:
+liveins: $r4, $r5
+%p:gpr32 = COPY $r4
+%v:gpr32 = COPY $r5
+SWL %v, %p, -32768 :: (store (s32), align 1)
+SWR %v, %p, -32765 :: (store (s32), align 1)
+RetRA

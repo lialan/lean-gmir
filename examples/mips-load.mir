@@ -1,0 +1,20 @@
+mips LE
+bb.0:
+liveins: $r4
+%p:gprb(p0) = COPY $r4
+%off:gprb(s32) = G_CONSTANT i32 32765
+%addr:gprb(p0) = G_PTR_ADD %p, %off
+%v:gprb(s32) = G_LOAD %addr :: (load (s32), align 1)
+$r2 = COPY %v
+RetRA implicit $r2
+=>
+bb.0:
+liveins: $r4
+%p:gpr32 = COPY $r4
+%off:gpr32 = ORi $r0, 32765
+%addr:gpr32 = ADDu %p, %off
+%DEF:gpr32 = IMPLICIT_DEF
+%LWL:gpr32 = LWL %addr, 3, %DEF :: (load (s32), align 1)
+%v:gpr32 = LWR %addr, 0, %LWL :: (load (s32), align 1)
+$r2 = COPY %v
+RetRA implicit $r2
