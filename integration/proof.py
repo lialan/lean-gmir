@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import models
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
 
@@ -13,6 +14,7 @@ def dependencies():
     files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
+                               "integration/bitwise.py", "integration/models.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
                                "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
@@ -266,7 +268,8 @@ def families(dag):
             terms.append(f"fieldRules {k}")
     if len(widths) == 3:
         k, v, w = sorted(widths)
-        terms.extend([f"[truncRule {w} {v} {k} (by decide)]", f"narrowFolds {w} {v} {k} (by decide)"])
+        terms.extend([f"[truncRule {w} {v} {k} (by decide), splitTrunc {w} {v} {k} (by decide)]",
+                      f"narrowFolds {w} {v} {k} (by decide)"])
     return terms
 
 
@@ -339,6 +342,80 @@ def known_and(dag, src, dst):
     return None
 
 
+def masked_input(guard, ref, mask, result, *, orc=False):
+    if ref[0] != "in":
+        return None
+    _, i, w = ref
+    m = int(mask, 16)
+
+    def spread(bits):
+        return sum(255 << j for j in range(0,w,8) if (bits >> j) & 255)
+
+    for atom, h in atoms(guard):
+        if atom[:3] != ["knownbits",w,i]:
+            continue
+        z, o = atom[3:]
+        zero, one = int(z,16), int(o,16)
+        if orc:
+            zero, one = ~spread(~zero), spread(one)
+        if m & (zero | one) == m and m & one == int(result,16):
+            args = f"e {w} {i} 0x{z} 0x{o} 0x{mask} 0x{result} (he {w} {i}) {h}"
+            if orc:
+                return f"Transfer.orcMask {args} (by decide)"
+            return f"knownAnd {args} (by decide) (by decide)"
+
+
+def transfer_step(dag, src, dst):
+    """Derive masked bits or a sign-extension round trip from the operands."""
+    nodes = dag["nodes"]
+    if src[0] != "n":
+        return None
+    op, widths, args = nodes[src[1]]
+    w = widths[0]
+    if op == "G_AND" and args[1][0] == "lit" and dst[0] == "lit":
+        root = args[0]
+        mask, result = args[1][2], dst[2]
+        prop = f"fun v : Value {w} => Refines (band v (.val 0x{mask})) (.val 0x{result})"
+    elif op == "G_SEXT" and args[0][0] == "n":
+        trunc, ks, values = nodes[args[0][1]]
+        if trunc != "G_TRUNC" or values != [dst]:
+            return None
+        root = dst
+        k, = ks
+        prop = f"fun v : Value {w} => Refines (resizeVal true (resizeVal false v : Value {k})) v"
+    else:
+        return None
+    if root[0] != "n":
+        return None
+    kind, _, refs = nodes[root[1]]
+    if kind == "G_ORC_B" and op == "G_AND":
+        return masked_input(dag["guard"], refs[0], mask, result, orc=True)
+    if kind not in ("G_SMAX","G_SMIN","G_UMAX","G_UMIN") or refs[0][0] != "n":
+        return None
+    inner, _, pair = nodes[refs[0][1]]
+    if inner != kind:
+        return None
+    terms, values = [], []
+    for ref in pair + refs[1:]:
+        if op == "G_AND":
+            term = masked_input(dag["guard"], ref, mask, result)
+            if not term:
+                return None
+            terms.append(f"({term})")
+            values.append(f"(e.read {w} {ref[1]})")
+        else:
+            if ref[0] != "n":
+                return None
+            ext, _, xs = nodes[ref[1]]
+            if ext != op or xs[0][0] != "in" or xs[0][2] != k:
+                return None
+            value = f"(e.read {k} {xs[0][1]})"
+            terms.append(f"(Transfer.signRoundTrip (w := {w}) (by decide) {value})")
+            values.append(f"(resizeVal true {value})")
+    flags = f"{str(kind.startswith('G_S')).lower()} {str(kind.endswith('MAX')).lower()}"
+    return f"Transfer.preserve {flags} {' '.join(values)} ({prop}) {' '.join(terms)}"
+
+
 def binary_boolean(dag):
     return (dag["inputs"] == [1, 1] and dag["guard"] == ["true"]
             and len(dag["outputs"]) == 1
@@ -347,11 +424,13 @@ def binary_boolean(dag):
 
 
 def search(names, dag):
+    if "model" in dag:
+        return dict(model=dag["model"])
     registry = call("capabilities", [])["checked"]
     if dag in registry:
         return dict(registry=registry.index(dag))
     steps = congruence_steps(dag)
-    steps = [step or known_and(dag,s,t)
+    steps = [step or known_and(dag,s,t) or ("transfer" if transfer_step(dag,s,t) else None)
              for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if len(steps) > 1 or any(a[0] == "knownbits" for a,_ in atoms(dag["guard"])):
         steps = [step or guarded_xor(dag,s,t)
@@ -378,7 +457,18 @@ def search(names, dag):
     for i, (guard, _) in enumerate(consequences(dag["guard"])):
         if proof := specialize(dict(dag, guard=guard)):
             return dict(proof, premise=i)
+    if bitwise_candidate(dag):
+        return dict(bitwise=True)
     return None
+
+
+def bitwise_candidate(dag):
+    # Bound case splitting in the bitwise tactic. Each input adds a poison case.
+    ops = {op for op, _, _ in dag["nodes"]}
+    return (dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and ({"G_SHL", "G_ZEXT"} <= ops or {"G_LSHR", "G_TRUNC"} <= ops)
+            and ops <= {"G_TRUNC", "G_ZEXT", "G_SHL", "G_ASHR", "G_LSHR",
+                        "G_OR", "G_AND", "G_XOR", "G_ICMP:eq", "require"})
 
 
 def splat_witness(layout, proof):
@@ -440,11 +530,24 @@ def demand(ok):
 def proof_source(names, dag, proof, layout=None):
     # No Lean snippets from the input or certificate are ever executed.
     demand(type(proof) is dict)
+    if "model" in dag:
+        kind, term = models.match(dag["mir"])
+        demand(proof == dict(model=kind) and dag["model"] == kind)
+        return f"""import GMIR
+open GMIR
+
+def claim {{p : Prop}} (_ : p) : Prop := p
+theorem verified : claim ({term}) := {term}
+""" + AUDIT
     scalable = layout and "scalable" in layout
     if scalable and "witness" in proof:
         proof = lane_witness(layout, proof)
     source = statement(dag, layout)
-    if proof.keys() == {"registry"}:
+    if proof.keys() == {"bitwise"}:
+        demand(proof["bitwise"] is True and bitwise_candidate(dag))
+        from bitwise import BIT_TACTICS, theorem
+        source += BIT_TACTICS + theorem(dag, declare=False)
+    elif proof.keys() == {"registry"}:
         index = proof["registry"]
         demand(type(index) is int and 0 <= index < 100000)
         source += f"""
@@ -529,6 +632,11 @@ theorem verified : rewrite.Valid := by
       simp [strict, compareVal, Refines] <;> decide +revert
 """
                 continue
+            if step == "transfer":
+                term = transfer_step(dag, src, dst)
+                demand(term)
+                source += f"  · exact {term}\n"
+                continue
             if step == "bitEquality":
                 term = bit_equality(dag["nodes"], src, dst)
                 demand(term)
@@ -592,7 +700,10 @@ theorem verified : ¬proposition :=
 theorem verified : proposition :=
   (scalableValid_iff (by decide)).mpr verifiedLane
 '''
-    return source + '''
+    return source + AUDIT
+
+
+AUDIT = '''
 open Lean
 run_cmd do
   let axs ← collectAxioms ``verified

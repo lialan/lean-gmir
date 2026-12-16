@@ -1,0 +1,13 @@
+inputs %x:_(i32), %a:_(i32)
+%v:_(i16) = G_TRUNC %x
+%amt:_(i16) = G_TRUNC %a
+%t:_(i16) = G_ROTR %v, %amt
+%r:_(i32) = G_ANYEXT %t
+ret %r
+=>
+%lo:_(i32) = G_AND %x, i32 65535
+%hi:_(i32) = G_SHL %x, i64 16
+%rep:_(i32) = G_OR %lo, %hi
+%amt:_(i64) = G_ANYEXT %a
+%r:_(i32) = G_ROTR %rep, %amt
+ret %r

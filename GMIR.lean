@@ -1,3 +1,5 @@
+import GMIR.WidenRotate
+import GMIR.Transfer
 import GMIR.Quote
 import GMIR.Lanes
 import GMIR.Choices

@@ -1,5 +1,5 @@
 """Expand vectors, integral pointers and poison flags to scalar SSA."""
-from mir import COPIES, Unsupported, array, expect
+from mir import COPIES, MINMAX3, Unsupported, array, expect
 
 
 REDUCTIONS = {"G_VECREDUCE_"+op: "G_"+op for op in
@@ -174,6 +174,11 @@ def expand_side(statements, inputs, returns, pointers, objects):
                               "G_INSERT", "G_EXTRACT", "G_CONCAT_VECTORS", "G_VECTOR_COMPRESS",
                               "G_UNMERGE_VALUES", "G_MERGE_VALUES", "G_STEP_VECTOR")):
                 raise Unsupported("non-pointwise scalable operation " + op)
+        if op in MINMAX3:
+            expect(not flags and len(results) == 1 and types == ((n,w),)*3, "min/max3 signature")
+            binary = MINMAX3[op]
+            return [[emit(binary, [w], [emit(binary, [w], [a,b])[0], c])[0]
+                     for a,b,c in zip(*groups, strict=True)]]
         if op in COPIES:
             expect(len(results) == len(args) == 1, "copy arity")
             if op == "G_BITCAST" and types[0] != (n,w):

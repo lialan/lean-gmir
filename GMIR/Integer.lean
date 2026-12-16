@@ -21,6 +21,17 @@ def truncRule (w m k : Nat) (h : k ≤ m) : Checked :=
       | poison => trivial
       | val x => exact BitVec.setWidth_setWidth_of_le x h⟩
 
+def splitTrunc (w m k : Nat) (h : k ≤ m) : Checked :=
+  let a : Expr w := input 0
+  ⟨single [w] .always (resize false a : Expr k) (resize false (resize false a : Expr m)),
+    "splitTrunc", by
+      apply singleProof
+      intro e _ _
+      simp only [Expr.eval,a]
+      cases e.read w 0 with
+      | poison => trivial
+      | val x => exact (BitVec.setWidth_setWidth_of_le x h).symm⟩
+
 def casts (small w : Nat) (h : small < w) : List Checked :=
   let a : Expr w := input 0
   let b : Expr w := input 1

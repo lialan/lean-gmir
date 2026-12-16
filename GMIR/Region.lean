@@ -68,6 +68,15 @@ def Op.eval : Op → Value w → Value w → Value w
 def divRem (signed : Bool) (a b : BitVec w) : BitVec w × BitVec w :=
   if signed then (a.sdiv b, a.srem b) else (a / b, a % b)
 
+/-- Every bit of a byte is set iff at least one bit of that byte was set. -/
+def orcWord (x : BitVec w) : BitVec w :=
+  (BitVec.ofBoolListLE ((List.range w).map fun i =>
+    x.extractLsb' (i / 8 * 8) 8 != 0)).setWidth w
+
+def orcVal : Value w → Value w
+  | .val x => .val (orcWord x)
+  | .poison => .poison
+
 def rotate (left : Bool) : Value w → Value v → Value w
   | .val x, .val n => .val (if left then x.rotateLeft n.toNat else x.rotateRight n.toNat)
   | _, _ => .poison
@@ -99,6 +108,7 @@ inductive Expr : Nat → Type where
   | fraction (name : String) (a : Expr n) : Expr n
   | exponent (name : String) (a : Expr m) : Expr n
   | scaledNibble (name : String) (a : Expr 32) : Expr 32
+  | orc (a : Expr n) : Expr n
   | division (signed paired remainder : Bool) (a : Expr n) (b : BitVec n) : Expr n
   | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
   | shlSat (signed : Bool) (a : Expr n) (b : Expr m) : Expr n
@@ -241,6 +251,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     match a.eval e with
     | .val x => .val (FloatingFold.ldexp 1 (fromInteger 32 (x.setWidth 4).toInt) (-4)).1
     | .poison => .poison
+  | _, .orc a => orcVal (a.eval e)
   | _, .division signed _ rem a b =>
     match a.eval e with
     | .poison => .poison
@@ -316,6 +327,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .fraction op a => do node op [w] [← a.emit]
   | w, .exponent op a => do node op [w] [← a.emit]
   | _, .scaledNibble op a => do node op [32] [← a.emit]
+  | w, .orc a => do node "G_ORC_B" [w] [← a.emit]
   | w, .division signed paired rem a b => do
     let op := (if signed then "G_S" else "G_U") ++
       (if paired then "DIVREM" else if rem then "REM" else "DIV")

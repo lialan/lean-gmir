@@ -5,7 +5,9 @@ import Lean.Elab.Command
 open Lean GMIR
 
 run_cmd do
-  let proofs := [``dropCheck, ``refineCheck, ``refineBin, ``liftLanes, ``scalableValid_iff, ``Overflow.poison, ``Carry.poison, ``extractInsert, ``extractMerge, ``mergeParts, ``Count.dropZeroPoison, ``FPBits.doubleNeg, ``FPBits.absNeg, ``boundedOnesImpossible, ``xorFill, ``badFill, ``swapFill, ``sharedFill, ``sharedSwap, ``sharedXor, ``andSubNSW, ``extendTruncated,
+  let proofs := [``widenRotate, ``truncateRotate, ``Transfer.minMax3, ``Transfer.orcKnown,
+                 ``Transfer.preserve, ``Transfer.signRoundTrip, ``Transfer.orcMask,
+                 ``dropCheck, ``refineCheck, ``refineBin, ``liftLanes, ``scalableValid_iff, ``Overflow.poison, ``Carry.poison, ``extractInsert, ``extractMerge, ``mergeParts, ``Count.dropZeroPoison, ``FPBits.doubleNeg, ``FPBits.absNeg, ``boundedOnesImpossible, ``xorFill, ``badFill, ``swapFill, ``sharedFill, ``sharedSwap, ``sharedXor, ``andSubNSW, ``extendTruncated,
                  ``maskZero, ``xorZero, ``xorObservations, ``xorCancel, ``orXor, ``absorb,
                  ``orDist, ``xorDist, ``maskedAnd, ``weakenedMask, ``subtractMask, ``andSub,
                  ``swapped, ``sumAndCarry, ``splitFreeze, ``cancelAdd, ``disjointAdd, ``singleProof,

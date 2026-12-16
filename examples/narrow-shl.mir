@@ -1,0 +1,12 @@
+inputs %x:_(i32)
+%narrow:_(i16) = G_TRUNC %x
+%masked:_(i16) = G_AND %narrow, i16 16383
+%extend:_(i32) = G_ZEXT %masked
+%r:_(i32) = nuw nsw G_SHL %extend, i32 2
+ret %r
+=>
+%narrow:_(i16) = G_TRUNC %x
+%masked:_(i16) = G_AND %narrow, i16 16383
+%shift:_(i16) = nuw G_SHL %masked, i16 2
+%r:_(i32) = G_ZEXT %shift
+ret %r

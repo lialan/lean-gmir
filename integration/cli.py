@@ -56,17 +56,27 @@ def run():
     if args.command == "check":
         return dict(status="CHECKED", dag=dag, **metadata)
     if args.command == "eval":
+        if "model" in dag:
+            raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
     proof = search(names, dag)
+    if proof is not None:
+        if layout and "scalable" in layout and "witness" in proof:
+            proof = splat_witness(layout, proof)
+        source, body = certify(text, names, dag, proof, layout)
+        # The bitwise tactic is speculative. Only emit a certificate after Lean
+        # closes every goal, including the poison conditions.
+        try:
+            body["axioms"] = kernel(source, replaying="bitwise" in proof)
+        except (Rejected, subprocess.TimeoutExpired):
+            if "bitwise" not in proof:
+                raise
+            proof = None
     if proof is None:
         if args.command == "export-lean":
             return statement(dag, layout)
         return dict(status="UNKNOWN")
-    if layout and "scalable" in layout and "witness" in proof:
-        proof = splat_witness(layout, proof)
-    source, body = certify(text, names, dag, proof, layout)
-    body["axioms"] = kernel(source)
     if args.command == "export-lean":
         return source
     package = dict(body=body, sha256=digest(body))

@@ -1,0 +1,7 @@
+inputs %x:_(i32), %y:_(i32), %z:_(i32)
+pre %x KnownBits:000000000000000000000000???????? && %y KnownBits:000000000000000000000000???????? && %z KnownBits:000000000000000000000000????????
+%v:_(i32) = G_AMDGPU_SMIN3 %x, %y, %z
+%m:_(i32) = G_AND %v, i32 0xffffff00
+ret %m
+=>
+ret i32 0

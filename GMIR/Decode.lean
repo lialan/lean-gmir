@@ -138,6 +138,9 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
         let .lit x := a.term | throw "count result too narrow"
         if !f.fits w x then throw "count result too narrow"
       return [⟨w,.count f a.term,cost⟩]
+    if op == "G_ORC_B" then
+      if w != 32 && w != 64 then throw "ORC.B width"
+      return [⟨w,.orc (← a.atWidth w),cost⟩]
     if op == "G_BSWAP" || op == "G_BITREVERSE" then
       if op == "G_BSWAP" && w % 16 != 0 then throw "byte swap width"
       return [⟨w,.reverse (op == "G_BSWAP") (← a.atWidth w),cost⟩]

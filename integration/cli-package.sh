@@ -3,6 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=$(git rev-parse --verify "${1:-HEAD}^{commit}")
+extra=()
+if git cat-file -e "$revision:integration/models.py" 2>/dev/null; then
+  extra+=(integration/models.py integration/bitwise.py)
+fi
 git -c tar.umask=0022 archive --format=tar --prefix=lean-gmir/ "$revision" -- \
   'GMIR/*.lean' GMIR.lean AMDGCN.lean Main.lean lean-toolchain lakefile.toml \
-  lake-manifest.json integration/{cli,mir,fixed,proof,worker,gisel,slices,ir,cfg}.py | gzip -n
+  lake-manifest.json integration/{cli,mir,fixed,proof,worker,gisel,slices,ir,cfg}.py "${extra[@]}" | gzip -n

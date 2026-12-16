@@ -843,6 +843,58 @@ ret %dst
             replay = self.cli("replay", cert, "--rewrite", self.path)
             self.assertEqual((replay["status"], replay["replay"]), (status, "ACCEPTED"))
 
+    def test_legalizer_controls(self):
+        for name, old, new in [("narrow-shl", "nuw G_SHL", "nuw nsw G_SHL"),
+                               ("orc-b", "?????1", "??????"),
+                               ("min3-known", "ret i32 0", "ret i32 1")]:
+            with self.subTest(name=name):
+                self.path.write_text((EX / (name + ".mir")).read_text().replace(old, new))
+                result = self.cli("prove", self.path)
+                self.assertEqual(result["status"], "REFUTED")
+                self.package(result["certificate"]["body"])
+                self.assertEqual(self.cli("replay", self.path)["replay"], "ACCEPTED")
+
+    def test_target_bits(self):
+        self.path.write_text(json.dumps({"%x": "0000000100008000"}))
+        case = self.work / "orc.mir"
+        case.write_text("%v:_(i64) = G_ORC_B %x(i64)\nret %v\n=>\nret i64 0\n")
+        self.assertEqual(self.cli("eval", case, "--inputs", self.path)["outputs"][0][0],
+                         "000000ff0000ff00")
+        case.write_text(case.read_text().replace("i64", "i16"))
+        self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
+        case.write_text((EX/"min3-known.mir").read_text().replace("%x, %y, %z", "%x, %y"))
+        self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
+
+    def test_inconclusive_bitwise(self):
+        # The trial inputs miss x = 8. An open goal must never produce a certificate.
+        self.path.write_text("""inputs %x:_(i8)
+%a:_(i8) = G_LSHR %x, i8 1
+%b:_(i8) = G_AND %a, %x
+%c:_(i8) = G_XOR %b, %x
+%d:_(i8) = G_AND %c, i8 8
+%e:_(i16) = G_ZEXT %d
+%f:_(i16) = G_SHL %e, i16 1
+ret %f
+=>
+ret i16 0
+""")
+        cert = self.work / "missing.gmir"
+        self.assertEqual(self.cli("prove", self.path, "--certificate", cert), dict(status="UNKNOWN"))
+        self.assertFalse(cert.exists())
+
+    def test_legalizer_proofs(self):
+        for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr"):
+            with self.subTest(name=name):
+                case = EX / (name + ".mir")
+                result = self.cli("prove", case)
+                self.assertEqual(result["status"], "PROVED")
+                self.package(result["certificate"]["body"])
+                self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
+
+    def test_rotate_mask_boundary(self):
+        self.path.write_text((EX/"widen-rotr.mir").read_text().replace("65535", "65534"))
+        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

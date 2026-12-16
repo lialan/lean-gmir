@@ -378,6 +378,7 @@ def guard(g, inputs, limit=3, expanded=False):
     return result
 
 
+MINMAX3 = {"G_AMDGPU_"+op+"3": "G_"+op for op in ("SMIN", "SMAX", "UMIN", "UMAX")}
 OPS = {"G_" + op for op in """
 AND OR XOR ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
 UADDSAT SADDSAT USUBSAT SSUBSAT USHLSAT SSHLSAT UMULH SMULH SCMP UCMP
@@ -386,7 +387,7 @@ FSHL FSHR SBFX UBFX TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U
 BSWAP BITREVERSE TRUNC ZEXT SEXT SELECT MERGE_VALUES UNMERGE_VALUES
 UADDO SADDO USUBO SSUBO UMULO SMULO UADDE SADDE USUBE SSUBE
 CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON
-FNEG FABS FCOPYSIGN
+FNEG FABS FCOPYSIGN ORC_B
 """.split()}
 OPS.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
 
@@ -423,9 +424,13 @@ def read_rewrite(text):
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
+        if any(op == "G_ANYEXT" for key in ("source", "target") for _, op, _, _ in obj[key]):
+            from models import match
+            if hit := match(obj):
+                return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
         if pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
-                " " in op or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
+                " " in op or op in MINMAX3 or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
                 for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj, pointers, ptr_out)
