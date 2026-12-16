@@ -678,7 +678,30 @@ def x86(lines):
         return "x86Vector", f"X86.vector .{cpu} .{op[2:].lower()} {w} {n} {size} (by decide) (by decide)"
 
 
+def asm(lines):
+    """One opaque AMDGPU side effect with the =v,v register contract."""
+    if len(lines) != 9:
+        return
+    src = re.fullmatch(r'asm (bf16|f16) "=v,v" sideeffect (&"[^"\\]+")', lines[0])
+    if not src:
+        return
+    ty, template = src.groups()
+    if lines[1:] == [
+            "=>",
+            f"%bits:_(i16) = G_BITCAST %x({ty})",
+            "%wide:_(i32) = G_ANYEXT %bits(i16)",
+            "%arg:vgpr_32_lo256 = COPY %wide(i32)",
+            f"INLINEASM {template}, sideeffect attdialect, regdef:VGPR_32_Lo256, "
+            "def %15, reguse:VGPR_32_Lo256, %arg",
+            "%copy:_(i32) = COPY %15",
+            "%low:_(i16) = G_TRUNC %copy(i32)",
+            f"%result:_({ty}) = G_BITCAST %low(i16)"]:
+        return "asmGlue", "@InlineAsm.glue"
+
+
 def match(obj):
+    if "asm" in obj:
+        return asm(obj["asm"])
     if "x86" in obj:
         return x86(obj["x86"])
     if "ds" in obj:

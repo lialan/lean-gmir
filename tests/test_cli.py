@@ -1020,6 +1020,24 @@ ret i16 0
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
 
+    def test_asm_replay(self):
+        self.check_replay((EX/"asm-half.mir").read_text(), "PROVED")
+
+    def test_asm(self):
+        half = (EX/"asm-half.mir").read_text()
+        for text in (half, half.replace("f16", "bf16"), half.replace("; use", "; other")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for old, new in (("use", "other"), ("=v,v", "=s,v"), ("VGPR", "SGPR"),
+                         ("sideeffect attdialect", "attdialect"), ("COPY %15", "COPY %14"),
+                         ("G_ANYEXT", "G_ZEXT"), ("%bits(i16)", "%x(f16)"),
+                         ("%low:_(i16)", "%low:_(f16)"), ("%x(f16)", "%x(bf16)"),
+                         ("G_TRUNC", "G_FPTRUNC"), ("INLINEASM", "INLINEASM_BR")):
+            self.assertIn(old, half)
+            self.path.write_text(half.replace(old, new, 1))
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 

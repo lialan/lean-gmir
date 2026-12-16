@@ -1,0 +1,9 @@
+asm f16 "=v,v" sideeffect &"; use $0, $1"
+=>
+%bits:_(i16) = G_BITCAST %x(f16)
+%wide:_(i32) = G_ANYEXT %bits(i16)
+%arg:vgpr_32_lo256 = COPY %wide(i32)
+INLINEASM &"; use $0, $1", sideeffect attdialect, regdef:VGPR_32_Lo256, def %15, reguse:VGPR_32_Lo256, %arg
+%copy:_(i32) = COPY %15
+%low:_(i16) = G_TRUNC %copy(i32)
+%result:_(f16) = G_BITCAST %low(i16)
