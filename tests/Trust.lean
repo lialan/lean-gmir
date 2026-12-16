@@ -12,7 +12,7 @@ run_cmd do
                  ``AArch64.sqaddCopies, ``AArch64.volatileSplit, ``AArch64.roundArithmetic,
                  ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
                  ``Legalizer.countedExit, ``Legalizer.readAnyLane,
-                 ``BFloat.roundToOdd32, ``BFloat.arithmeticBits,
+                 ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,
                  ``Legalizer.volatileEvents, ``FixedDivision.unsignedZero, ``FixedDivision.signedZero, ``Freeze.project,
                  ``FixedDivision.widen, ``FixedDivision.lowerWide, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,

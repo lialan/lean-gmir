@@ -5,6 +5,7 @@ import GMIR.FPRefine
 import GMIR.FloatScale
 import GMIR.WaveExit
 import GMIR.BFloatLower
+import GMIR.BFloat64
 import GMIR.ScalableInsert
 import GMIR.Freeze
 import GMIR.FixedWide

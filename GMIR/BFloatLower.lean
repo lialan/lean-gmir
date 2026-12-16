@@ -37,7 +37,7 @@ def wide (signed : Bool) (x : BitVec 32) : Bool :=
 def value (signed : Bool) (x : BitVec 32) : Int :=
   if signed then x.toInt else x.toNat
 
-private theorem sticky32_eq (s : Bool) (x : BitVec 32) :
+theorem sticky32_eq (s : Bool) (x : BitVec 32) :
     value s (sticky32 x) = odd (value s x) := by
   have hx := x.isLt
   let a := x ||| ((x &&& 255) + 255)

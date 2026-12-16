@@ -1,0 +1,28 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %x:_(i64)
+%r:_(bf16) = G_SITOFP %x
+ret %r
+=>
+%lo:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %x
+%xor:_(i32) = G_XOR %lo, %hi
+%opposite:_(i32) = G_ASHR %xor, i32 31
+%cap:_(i32) = G_ADD i32 32, %opposite
+%ls:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.sffbh), %hi
+%count:_(i32) = G_SUB %ls, i32 1
+%shift:_(i32) = G_UMIN %count, %cap
+%norm:_(i64) = G_SHL %x, %shift
+%low:_(i32), %high:_(i32) = G_UNMERGE_VALUES %norm
+%adjust:_(i32) = G_UMIN i32 1, %low
+%word:_(i32) = G_OR %high, %adjust
+%byte:_(i32) = G_AND %word, i32 255
+%sticky:_(i32) = G_ADD %byte, i32 255
+%bits:_(i32) = G_OR %word, %sticky
+%odd:_(i32) = G_AND %bits, i32 -256
+%mag:_(i32) = G_ADD %word, i32 16777216
+%wide:_(i1) = G_ICMP intpred(ugt), %mag, i32 33554431
+%n:_(i32) = G_SELECT %wide, %odd, %word
+%f:_(f32) = G_SITOFP %n
+%scale:_(i32) = G_SUB i32 32, %shift
+%scaled:_(f32) = G_FLDEXP %f, %scale
+%r:_(bf16) = G_FPTRUNC %scaled
+ret %r

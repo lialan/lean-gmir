@@ -121,20 +121,44 @@ def fixed_division(w, src, dst):
             return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
 
 
+def normalize64(signed):
+    """Match the high-word count, shift cap and low-word sticky bit together."""
+    def halves(x):
+        return [("G_UNMERGE_VALUES", ((32, 32), i), x) for i in (0, 1)]
+
+    lo, hi = halves(0)
+    if signed:
+        sign = ("G_ASHR", 32, ("G_XOR", 32, lo, hi), lit(32, 31))
+        cap = ("G_ADD", 32, lit(32, 32), sign)
+        count = (INTRINSIC + "sffbh", 32, hi)
+        shift = ("G_UMIN", 32, ("G_SUB", 32, count, lit(32, 1)), cap)
+    else:
+        shift = ("G_CTLZ", 32, hi)
+    lo, hi = halves(("G_SHL", 64, 0, shift))
+    n = ("G_OR", 32, hi, ("G_UMIN", 32, lit(32, 1), lo))
+    return n, ("G_SUB", 32, lit(32, 32), shift)
+
+
 def bfloat(obj, widths, src, dst):
     guard = obj["guard"]
     arm = obj.get("profile") == AARCH64
-    if not arm and widths == [32] and guard == ["true"]:
+    if not arm and widths in ([32], [64]) and guard == ["true"]:
         for signed in (False, True):
             op = "G_SITOFP" if signed else "G_UITOFP"
-            low = ("G_AND", 32, 0, lit(32, 255))
+            if src != (op, "bf16", 0):
+                continue
+            n, scale = normalize64(signed) if widths == [64] else (0, None)
+            low = ("G_AND", 32, n, lit(32, 255))
             sticky = ("G_ADD", 32, low, lit(32, 255))
-            odd = ("G_AND", 32, ("G_OR", 32, 0, sticky), lit(32, -256))
-            mag = ("G_ADD", 32, 0, lit(32, 1 << 24)) if signed else 0
+            odd = ("G_AND", 32, ("G_OR", 32, n, sticky), lit(32, -256))
+            mag = ("G_ADD", 32, n, lit(32, 1 << 24)) if signed else n
             wide = ("G_ICMP:ugt", 1, mag, lit(32, (1 << (25 if signed else 24)) - 1))
-            value = ("G_SELECT", 32, wide, odd, 0)
-            if src == (op, "bf16", 0) and dst == ("G_FPTRUNC", "bf16", (op, 32, value)):
-                return "roundToOdd32", f"BFloat.roundToOdd32 {str(signed).lower()}"
+            value = (op, 32, ("G_SELECT", 32, wide, odd, n))
+            if scale is not None:
+                value = ("G_FLDEXP", 32, value, scale)
+            if dst == ("G_FPTRUNC", "bf16", value):
+                rule = f"roundToOdd{widths[0]}"
+                return rule, f"BFloat.{rule} {str(signed).lower()}"
     premise = ["true"] if arm else ["quietpayload", *(x for x, _ in obj["inputs"])]
     if widths != ["bf16", "bf16"] or guard != premise:
         return
