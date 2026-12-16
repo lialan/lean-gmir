@@ -1,0 +1,14 @@
+inputs %v:_(<vscale x 2 x i64>), %x:_(i64), %i:_(i32)
+%r:_(<vscale x 2 x i64>) = G_INSERT_VECTOR_ELT %v, %x, %i
+ret %r
+=>
+%lo:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %x
+%words:_(<vscale x 4 x i32>) = G_BITCAST %v
+%m:_(<vscale x 4 x i1>) = G_SPLAT_VECTOR i1 1
+%a:_(<vscale x 4 x i32>) = G_VSLIDE1DOWN_VL %words, %words, %lo, %m, i32 2
+%b:_(<vscale x 4 x i32>) = G_VSLIDE1DOWN_VL %a, %a, %hi, %m, i32 2
+%tmp:_(<vscale x 2 x i64>) = G_BITCAST %b
+%vl:_(i32) = G_ADD %i, i32 1
+%mask:_(<vscale x 2 x i1>) = G_SPLAT_VECTOR i1 1
+%r:_(<vscale x 2 x i64>) = G_VSLIDEUP_VL %v, %tmp, %i, %mask, %vl
+ret %r

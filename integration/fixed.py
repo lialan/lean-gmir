@@ -284,6 +284,11 @@ def expand_side(statements, inputs, returns, pointers, objects):
         return list(zip(*rows, strict=True))
 
     for x,op,ws,args in statements:
+        if op == "G_IMPLICIT_DEF":
+            expect(not args and len(ws) == 1, "implicit definition")
+            n,w = shape(ws[0])
+            values[x] = (n,w), [emit(op,[w],[])[0] for _ in range(count(n))]
+            continue
         expect(args, "missing operands")
         results = [shape(t) for t in ws]
         groups = instruction(op,results,args)

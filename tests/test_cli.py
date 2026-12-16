@@ -891,9 +891,38 @@ ret i16 0
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
 
-    def test_rotate_mask_boundary(self):
-        self.path.write_text((EX/"widen-rotr.mir").read_text().replace("65535", "65534"))
-        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+    def test_quantified_rewrites(self):
+        for name in ("mask-insert", "slide-insert", "freeze-lanes",
+                     "sdivfix", "udivfixsat"):
+            with self.subTest(name=name):
+                case = EX / (name + ".mir")
+                result = self.cli("prove", case)
+                self.assertEqual(result["status"], "PROVED")
+                self.package(result["certificate"]["body"])
+                self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
+
+    def test_split_freeze(self):
+        text = (EX/"freeze-lanes.mir").read_text()
+        self.path.write_text(text.replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], "REFUTED")
+        body = result["certificate"]["body"]
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+        body["proof"]["witness"] = [0, 0]
+        self.reject(body)
+
+    def test_model_boundaries(self):
+        for name, old, new in [("widen-rotr", "65535", "65534"),
+                               ("mask-insert", "intpred(ne)", "intpred(eq)"),
+                               ("slide-insert", "%hi, %m", "%lo, %m"),
+                               ("slide-insert", "i32 2", "i32 1"),
+                               ("sdivfix", "intpred(slt)", "intpred(sgt)"),
+                               ("sdivfix", "i64 8", "i64 7"),
+                               ("udivfixsat", "G_TRUNC_USAT_U", "G_TRUNC")]:
+            with self.subTest(name=name, new=new):
+                self.path.write_text((EX/(name+".mir")).read_text().replace(old, new))
+                self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
     def test_unknown(self):
         path = self.work / "missing.gmir"

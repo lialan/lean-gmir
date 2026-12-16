@@ -1,0 +1,17 @@
+inputs %x:_(i32), %y:_(i32)
+%r:_(i32) = G_SDIVFIX %x, %y, 8
+ret %r
+=>
+%a:_(i64) = G_SEXT %x
+%b:_(i64) = G_SEXT %y
+%n:_(i64) = G_SHL %a, i64 8
+%q:_(i64) = G_SDIV %n, %b
+%rem:_(i64) = G_SREM %n, %b
+%inexact:_(i1) = G_ICMP intpred(ne), %rem, i64 0
+%xor:_(i64) = G_XOR %rem, %b
+%negative:_(i1) = G_ICMP intpred(slt), %xor, i64 0
+%adjust:_(i1) = G_AND %inexact, %negative
+%dec:_(i64) = G_SUB %q, i64 1
+%floor:_(i64) = G_SELECT %adjust, %dec, %q
+%r:_(i32) = G_TRUNC %floor
+ret %r

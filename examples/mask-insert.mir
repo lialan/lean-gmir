@@ -1,0 +1,12 @@
+inputs %v:_(<vscale x 8 x i1>), %x:_(i1), %i:_(i32)
+%r:_(<vscale x 8 x i1>) = G_INSERT_VECTOR_ELT %v, %x, %i
+ret %r
+=>
+%wide:_(<vscale x 8 x i8>) = G_ZEXT %v
+%elt:_(i8) = G_ANYEXT %x
+%ins:_(<vscale x 8 x i8>) = G_INSERT_VECTOR_ELT %wide, %elt, %i
+%ones:_(<vscale x 8 x i8>) = G_SPLAT_VECTOR i8 1
+%masked:_(<vscale x 8 x i8>) = G_AND %ins, %ones
+%zero:_(<vscale x 8 x i8>) = G_SPLAT_VECTOR i8 0
+%r:_(<vscale x 8 x i1>) = G_ICMP intpred(ne), %masked, %zero
+ret %r

@@ -1,0 +1,9 @@
+%x:_(<2 x s1024>) = G_IMPLICIT_DEF
+%v:_(<2 x s1024>) = G_FREEZE %x
+%a:_(s1024), %b:_(s1024) = G_UNMERGE_VALUES %v
+ret %a, %b, %a
+=>
+%x:_(s1024) = G_IMPLICIT_DEF
+%a:_(s1024) = G_FREEZE %x
+%b:_(s1024) = G_FREEZE %x
+ret %a, %b, %a

@@ -38,7 +38,7 @@ def array(value, size=None):
 
 
 REGISTER = r"%(?:[a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)"
-TYPE = r"(p[0-9]+|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
+TYPE = r"(p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
 
 
 def pointer(t):
@@ -46,13 +46,15 @@ def pointer(t):
 
 
 def shape(text):
+    if text == "s1024":
+        return 1024
     if text.startswith("p"):
         if text != "p0":
             raise Unsupported("only integral 64-bit p0 pointers")
         return 64
     if not text.startswith("<"):
         return width(int(text[1:]))
-    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+([isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
+    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+(s1024|[isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
     if m[3].startswith("f") and (m[1] or m[3] not in ("f16","f32","f64")):
         raise Unsupported("expected fixed binary16, binary32 or binary64 lanes")
@@ -234,6 +236,13 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
         widths = [shape(t) for _, t in defs]
         base = defs[0][0]
         parts = rhs.split(None, 1)
+        if parts == ["G_IMPLICIT_DEF"]:
+            expect(len(defs) == 1 and not pointer(defs[0][1]), "implicit definition")
+            expect(base not in registers, "duplicate definition")
+            registers[base] = (base, defs[0][1])
+            statements.append([base, parts[0], widths, []])
+            unused.add(base)
+            continue
         expect(len(parts) == 2, f"line {number} expected opcode and operands")
         op, arguments = parts
         flags = set()
@@ -253,7 +262,11 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             refs = [value]
         else:
             args = [a.strip() for a in arguments.split(",")]
-            if op == "G_SHUFFLE_VECTOR":
+            if op in DIVFIX:
+                expect(len(args) == 3, "expected fixed division operands and scale")
+                if re.fullmatch("[0-9]+", args[2]):
+                    args[2] = "i32 " + args[2]
+            elif op == "G_SHUFFLE_VECTOR":
                 mask = re.fullmatch(r"shufflemask\(([0-9, ]+)\)", ",".join(args[2:]))
                 expect(mask, "expected constant shufflemask")
                 indices = [a.strip() for a in mask[1].split(",")]
@@ -378,6 +391,7 @@ def guard(g, inputs, limit=3, expanded=False):
     return result
 
 
+DIVFIX = {"G_SDIVFIX", "G_UDIVFIX", "G_SDIVFIXSAT", "G_UDIVFIXSAT"}
 MINMAX3 = {"G_AMDGPU_"+op+"3": "G_"+op for op in ("SMIN", "SMAX", "UMIN", "UMAX")}
 OPS = {"G_" + op for op in """
 AND OR XOR ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
@@ -424,16 +438,25 @@ def read_rewrite(text):
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
-        if any(op == "G_ANYEXT" for key in ("source", "target") for _, op, _, _ in obj[key]):
-            from models import match
-            if hit := match(obj):
-                return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
+        from models import match
+        if hit := match(obj):
+            return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
-        if pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
+        ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
+        frozen = "G_FREEZE" in ops
+        if frozen and (pointers or ptr_out or ops - {"G_FREEZE", "G_IMPLICIT_DEF", "COPY",
+                "G_BUILD_VECTOR", "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR"}):
+            raise Unsupported("unsupported freeze region")
+        if not frozen and any((t[1] if isinstance(t, tuple) else t) > 256 for t in types):
+            raise Unsupported("width above 256")
+        if frozen or pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
                 " " in op or op in MINMAX3 or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
                 for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj, pointers, ptr_out)
+            if frozen:
+                from frozen import decode
+                return decode(obj, layout)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}

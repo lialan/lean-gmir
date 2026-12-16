@@ -1,3 +1,6 @@
+import GMIR.ScalableInsert
+import GMIR.Freeze
+import GMIR.FixedWide
 import GMIR.WidenRotate
 import GMIR.Transfer
 import GMIR.Quote

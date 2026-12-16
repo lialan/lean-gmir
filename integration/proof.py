@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import frozen
 import models
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
@@ -14,7 +15,7 @@ def dependencies():
     files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
-                               "integration/bitwise.py", "integration/models.py",
+                               "integration/bitwise.py", "integration/frozen.py", "integration/models.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
                                "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
@@ -424,6 +425,8 @@ def binary_boolean(dag):
 
 
 def search(names, dag):
+    if "freeze" in dag:
+        return frozen.search(dag["outputs"])
     if "model" in dag:
         return dict(model=dag["model"])
     registry = call("capabilities", [])["checked"]
@@ -499,6 +502,8 @@ def lane_witness(layout, proof):
 
 
 def statement(dag, layout=None):
+    if "freeze" in dag:
+        return frozen.statement(dag)
     goal = f"rewrite.ScalableValid {layout['scalable']}" if layout and "scalable" in layout else "rewrite.Valid"
     gfx = any(op.startswith(INTRINSIC) for op, _, _ in dag["nodes"])
     imports = "import GMIR" + ("\nimport AMDGCN" if gfx else "")
@@ -530,6 +535,8 @@ def demand(ok):
 def proof_source(names, dag, proof, layout=None):
     # No Lean snippets from the input or certificate are ever executed.
     demand(type(proof) is dict)
+    if "freeze" in dag:
+        return frozen.proof_source(dag, proof, demand) + AUDIT
     if "model" in dag:
         kind, term = models.match(dag["mir"])
         demand(proof == dict(model=kind) and dag["model"] == kind)

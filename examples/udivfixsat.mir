@@ -1,0 +1,10 @@
+inputs %x:_(i32), %y:_(i32)
+%r:_(i32) = G_UDIVFIXSAT %x, %y, 8
+ret %r
+=>
+%a:_(i64) = G_ZEXT %x
+%b:_(i64) = G_ZEXT %y
+%n:_(i64) = G_SHL %a, i64 8
+%q:_(i64) = G_UDIV %n, %b
+%r:_(i32) = G_TRUNC_USAT_U %q
+ret %r

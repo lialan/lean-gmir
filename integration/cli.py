@@ -56,7 +56,7 @@ def run():
     if args.command == "check":
         return dict(status="CHECKED", dag=dag, **metadata)
     if args.command == "eval":
-        if "model" in dag:
+        if "model" in dag or "freeze" in dag:
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
