@@ -1,0 +1,5 @@
+ds lds init-m0
+%v:vgpr(s32) = G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.ds.append), p3 65532
+=>
+$m0 = S_MOV_B32 -1
+%v:vgpr_32 = DS_APPEND 65532, 0

@@ -971,6 +971,26 @@ ret i16 0
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    def test_ds_replay(self):
+        self.check_replay((EX/"ds-gds.mir").read_text(), "PROVED")
+
+    def test_ds(self):
+        lds, gds, const = [(EX/f"ds-{name}.mir").read_text() for name in ("lds", "gds", "constant")]
+        plain = lds.replace(" init-m0", "").replace("$m0 = S_MOV_B32 -1\n", "")
+        for text in (lds, gds, const, plain.replace("65532", "4"),
+                     plain.replace("append", "consume").replace("APPEND", "CONSUME")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for text in (lds.replace("65532", "65536"), plain.replace("65532", "6"),
+                     lds.replace("init-m0", ""), lds.replace("p3", "p2"),
+                     lds.replace("65532, 0", "0, 0"), lds.replace("APPEND", "CONSUME"),
+                     gds.replace("0, 1", "4, 1"), gds.replace("0, 1", "0, 0"),
+                     gds.replace("addr, 16", "addr, 15"), gds.replace("gds", "no-gds"),
+                     gds.replace("4096", "65536"), gds.replace("aligned-u16", "s32"),
+                     const.replace("1052672", "16"), const.replace("p2 16", "p2 65552")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 

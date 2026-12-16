@@ -61,4 +61,56 @@ theorem med3Nnan (x : BitVec 32) :
       (Med3.median x 0x40000000 0x40800000) :=
   Med3.guarded true x _ _ (by decide) (.inl rfl)
 
+/-- An opaque memory transition returns a word and the new memory.
+    The observable event includes the operation, address space, byte
+    address and GDS size. M0 and SCC are dead after selection. -/
+structure DSEvent where
+  append : Bool
+  gds : Bool
+  address : BitVec 16
+  size : BitVec 16
+
+def selectedDS (append gds : Bool) (offset : BitVec 16) (m0 : BitVec 32) : DSEvent :=
+  if gds then ⟨append, true, m0.extractLsb' 16 16, m0.setWidth 16⟩
+  else ⟨append, false, offset, 0⟩
+
+theorem lds (append init : Bool) (address offset : Nat)
+    (ok : address < 65536 ∧ address % 4 = 0 ∧ offset = address)
+    (State : Type) (run : DSEvent → State → BitVec 32 × State)
+    (m0 : BitVec 32) (s : State) :
+    address < 65536 ∧ address % 4 = 0 ∧
+    run ⟨append, false, BitVec.ofNat 16 address, 0⟩ s =
+      run (selectedDS append false (BitVec.ofNat 16 offset) (if init then -1 else m0)) s := by
+  rw [ok.2.2]
+  exact ⟨ok.1, ok.2.1, rfl⟩
+
+def packM0 (address size : BitVec 16) : BitVec 32 :=
+  (address.setWidth 32 <<< 16) ||| size.setWidth 32
+
+theorem gds (append : Bool) (size address : BitVec 16)
+    (State : Type) (run : DSEvent → State → BitVec 32 × State) (s : State) :
+    run ⟨append, true, address, size⟩ s =
+      run (selectedDS append true 0 (packM0 address size)) s := by
+  have eq : packM0 address size = address ++ size := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [packM0, BitVec.getLsbD_or, BitVec.getLsbD_shiftLeft,
+      BitVec.getLsbD_setWidth, BitVec.getLsbD_append]
+    grind
+  rw [eq]
+  have hi : (address ++ size).extractLsb' 16 16 = address := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i h
+    simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_append]
+    grind
+  have lo : (address ++ size).setWidth 16 = size := BitVec.setWidth_append_eq_right
+  simp [selectedDS, hi, lo]
+
+theorem constantGDS (append : Bool) (size address : BitVec 16) (m0 : BitVec 32)
+    (packed : m0 = packM0 address size)
+    (State : Type) (run : DSEvent → State → BitVec 32 × State) (s : State) :
+    run ⟨append, true, address, size⟩ s = run (selectedDS append true 0 m0) s := by
+  rw [packed]
+  exact gds _ _ _ State run s
+
 end GMIR.AMDGPU

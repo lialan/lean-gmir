@@ -609,7 +609,46 @@ def mips(lines):
                             "(by decide) (by decide) (by decide)")
 
 
+def ds(lines):
+    """Compare a single append/consume event with M0 and SCC dead on exit."""
+    if len(lines) not in (4, 5, 7) or lines[2] != "=>":
+        return
+    src = re.fullmatch(r"%v:vgpr\(s32\) = G_INTRINSIC_W_SIDE_EFFECTS "
+                       r"intrinsic\(@llvm\.amdgcn\.ds\.(append|consume)\), "
+                       r"p([23]) ([0-9]{1,5}|%addr:sgpr\(aligned-u16\))", lines[1])
+    if not src:
+        return
+    op, space, ptr = src.groups()
+    append = str(op == "append").lower()
+    instr = f"%v:vgpr_32 = DS_{op.upper()} "
+    addr = int(ptr) if ptr.isdigit() else None
+    if addr is not None and (addr >= 65536 or addr % 4):
+        return
+    if space == "3":
+        if addr is None or lines[0] not in ("ds lds", "ds lds init-m0"):
+            return
+        init = lines[0] == "ds lds init-m0"
+        setup = ["$m0 = S_MOV_B32 -1"] if init else []
+        if lines[3:] == setup + [instr + f"{addr}, 0"]:
+            return "lds", f"AMDGPU.lds {append} {str(init).lower()} {addr} {addr} (by decide)"
+        return
+    gds = re.fullmatch(r"ds gds size ([0-9]{1,5})", lines[0])
+    if not gds or not 0 < int(gds[1]) < 65536 or lines[-1] != instr + "0, 1":
+        return
+    size = int(gds[1])
+    if addr is None:
+        if lines[3:-1] == ["%hi:sreg_32 = S_LSHL_B32 %addr, 16",
+                           f"%packed:sreg_32 = S_OR_B32 %hi, {size}", "$m0 = COPY %packed"]:
+            return "gds", f"AMDGPU.gds {append} {size}"
+    else:
+        packed = (addr << 16) | size
+        if lines[3:-1] == [f"$m0 = S_MOV_B32 {packed}"]:
+            return "constantGDS", f"AMDGPU.constantGDS {append} {size} {addr} {packed} (by decide)"
+
+
 def match(obj):
+    if "ds" in obj:
+        return ds(obj["ds"])
     if "mips" in obj:
         return mips(obj["mips"])
     if "banks" in obj:
