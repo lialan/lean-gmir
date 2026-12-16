@@ -22,6 +22,80 @@ theorem roundArithmetic (x y : BitVec 16) (z : BitVec 32) (h : Arithmetic x y z)
   | left s => exact ⟨s, .inr (.inl rfl)⟩
   | right s => exact ⟨s, .inr (.inr rfl)⟩
 
+open FloatingFold
+
+private theorem notNan (s : Bool) (a : Nat) (h : a ≤ infinity 32) :
+    ¬nan (withSign s a : BitVec 32) := by
+  have he : FPBits.magnitude (withSign s a : BitVec 32) = a := by
+    simp [infinity, hidden, fraction] at h
+    cases s <;> simp [FPBits.magnitude, withSign] <;> omega
+  simp only [nan, FPBits.classBit, he, decide_eq_true_eq]
+  simp [infinity, hidden, fraction] at h ⊢
+  split
+  · omega
+  repeat' split
+  all_goals decide
+
+private theorem packed (rm a b : Nat) (s : Bool) :
+    ¬nan (pack 32 rm s a b).1 := by
+  have aux (bits flags : Nat) (finite : Bool) :
+      ¬nan ((if bits ≥ infinity 32 then
+        if finite then (withSign s (infinity 32 - 1), 16)
+        else (withSign s (infinity 32), 20)
+        else (withSign s bits, flags) : Observation 32).1) := by
+    split
+    · split <;> apply notNan <;> decide
+    · apply notNan
+      omega
+  let shift := (a / b).log2 - fraction 32
+  let d := b <<< shift
+  let bits := shift * hidden 32 + roundQuotient rm s a d
+  exact aux bits (if a % d == 0 then 0 else if bits < hidden 32 then 24 else 16)
+    (rm == 0 || (rm == 2 && s) || (rm == 3 && !s))
+
+private theorem quietBf (x : BitVec 16) :
+    quiet (x ++ (0#16)) = BFloat.payload x (BitVec.ofBool x.msb) := by
+  have e : BitVec.ofBool x.msb ++ x.setWidth 15 = x := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    rw [BitVec.getLsbD_append, BitVec.getLsbD_setWidth]
+    split
+    · simp_all
+    · have : i = 15 := by omega
+      subst i
+      rw [BitVec.getLsbD_ofBool, BitVec.msb_eq_getLsbD_last]; rfl
+  unfold BFloat.payload
+  rw [e]
+  rfl
+
+/-- The concrete binary fold chooses a quieted operand, the default NaN
+    or a number. Only the value is observed, with arbitrary rounding mode. -/
+theorem roundBinary (op : String) (rm : Nat) (x y : BitVec 16) :
+    let z := (binary op rm (x ++ 0#16) (y ++ 0#16)).1
+    BFloat.truncate z = BFloat.roundBits z := by
+  apply roundArithmetic x y
+  simp only [binary, Id.run, pure]
+  split
+  · simp only [propagate]
+    split
+    · rw [quietBf]; exact .left _
+    · rw [quietBf]; exact .right _
+  · rename_i h
+    have hx : ¬nan (x ++ 0#16) := by simp only [Bool.or_eq_true, not_or] at h; exact h.1
+    have inv : Arithmetic x y (invalid 32).1 := .preferred 0
+    have rounded (s : Bool) (a b : Nat) :
+        Arithmetic x y (pack 32 rm s a b).1 := .number _ (packed rm a b s)
+    have special (s : Bool) (a : Nat) (h : a ≤ infinity 32) :
+        Arithmetic x y (withSign s a) := .number _ (notNan s a h)
+    repeat' split
+    all_goals
+      try unfold addExact
+      first
+      | with_reducible apply rounded
+      | with_reducible apply special; decide
+      | exact inv
+      | exact .number _ hx
+
 /-- Model a 64-bit GPR to scalar SIMD copy by the low lane of a 128-bit
     register. The unrelated upper bits cannot affect the return value. -/
 def sqadd (a b : BitVec 128) : BitVec 64 :=

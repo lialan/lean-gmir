@@ -9,7 +9,7 @@ run_cmd do
                  ``AMDGPU.med3Nnan, ``Med3.guarded, ``Med3.oldGuard,
                  ``FPBits.normalBits, ``FPBits.narrowHalf, ``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN, ``Legalizer.volatileV3I16,
                  ``BFloat.arithmetic, ``BFloat.unguarded, ``BFloat.convert32, ``BFloat.convert64,
-                 ``AArch64.sqaddCopies, ``AArch64.volatileSplit, ``AArch64.roundArithmetic,
+                 ``AArch64.sqaddCopies, ``AArch64.volatileSplit, ``AArch64.roundArithmetic, ``AArch64.roundBinary,
                  ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
                  ``Legalizer.countedExit, ``Legalizer.readAnyLane,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,

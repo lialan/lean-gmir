@@ -201,7 +201,7 @@ def bfloat(obj, widths, src, dst):
         top = ("G_TRUNC", 16, ("G_LSHR", 32, total, lit(32, 16)))
         if src == ("G_FPTRUNC", "bf16", z) and dst == ("G_BITCAST", "bf16", top):
             if arm:
-                return "aarch64Arithmetic", "AArch64.roundArithmetic"
+                return "aarch64Binary", f'AArch64.roundBinary "{op[2:]}"'
             return "quietPayload", "BFloat.arithmeticBits"
 
 

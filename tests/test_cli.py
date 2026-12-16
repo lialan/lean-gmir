@@ -926,6 +926,15 @@ ret i16 0
             with self.subTest(name=name):
                 self.check_replay((EX/(name+".mir")).read_text(), "PROVED")
 
+    def test_aarch64_rounding(self):
+        text = (EX/"bf16-aarch64.mir").read_text()
+        for op in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"):
+            with self.subTest(op=op):
+                self.path.write_text(text.replace("G_FADD", op))
+                self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        self.path.write_text(text.replace("i32 32767", "i32 32768"))
+        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_legalizer_limits(self):
         for name, old, new in [
                 ("udivfix-zero", "%y, 0", "%y, 1"),
