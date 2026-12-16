@@ -920,7 +920,7 @@ ret i16 0
 
     def test_legalizer_replay(self):
         for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
-                     "si64-bf16", "ui64-bf16",
+                     "si64-bf16", "ui64-bf16", "sdivfix-sext", "sdivfix-constant",
                      "frexp-trunc", "frexp-sext", "ldexp-sext", "wave-counter",
                      "readanylane", "bf16-aarch64", "sqadd-gpr", "volatile-v3i16"):
             with self.subTest(name=name):
@@ -931,6 +931,11 @@ ret i16 0
                 ("udivfix-zero", "%y, 0", "%y, 1"),
                 ("sdivfix-zero", "G_SDIVFIX", "G_SDIVFIXSAT"),
                 ("sdivfix-zero", "intpred(slt)", "intpred(sgt)"),
+                ("sdivfix-sext", "%x, 16", "%x, 25"),
+                ("sdivfix-sext", "i64 8", "i64 7"),
+                ("sdivfix-constant", "i32 768", "i32 769"),
+                ("sdivfix-constant", "i32 3", "i32 4"),
+                ("sdivfix-constant", "intpred(slt)", "intpred(sgt)"),
                 ("freeze-trunc", "%a:_(i96) = G_FREEZE %x\n%t:_(i32) = G_TRUNC %a",
                  "%t:_(i32) = G_TRUNC %x"),
                 ("frexp-sext", "G_SEXT", "G_ZEXT"),

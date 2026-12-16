@@ -384,6 +384,7 @@ is unavailable for these models and frozen choices.
 | [Widen rotate](examples/widen-rotr.mir) | i8 or i16 repeated to i32, with arbitrary high bits of the shift amount and a matching source choice |
 | [Mask insert](examples/mask-insert.mir) and [RV32 insert](examples/slide-insert.mir) | Defined index, low-bit extraction or two low-word-first slides. RV32 requires fewer than 2³² lanes, an all-ones mask and an undisturbed tail |
 | [Fixed-point division](examples/sdivfix.mir) | Scalar width `w` widened to at most 256 bits. Unsigned scale ≤ `w`, signed scale < `w`. The intermediate needs `w + scale` bits plus one signed correction bit. [Example at scale 15](examples/sdivfix16.mir). Optional saturation, defined source executions only |
+| Same-width fixed-point division | Zero scale for unsigned and non-saturating signed division. Non-saturating signed division also supports [sign extension with room to shift](examples/sdivfix-sext.mir) and [exact constant reduction](examples/sdivfix-constant.mir). Both require a floor correction |
 | [Integer to bf16](examples/itobf16.mir) and [bf16 arithmetic](examples/bf16-add.mir) | i32 round-to-odd path or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand |
 | [Median](examples/med3-nnan.mir) | Ordered binary32 bounds 2 and 4 and inner `nnan` |
 | [Packed FP8 or BF8](examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |

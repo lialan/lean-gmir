@@ -178,6 +178,43 @@ theorem signedZero (w : Nat) (hw : 1 < w) (expanded : Bool) (x y z : BitVec w)
     split <;> simp [Int.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg]
   · contradiction
 
+/-- A sign-extended dividend leaves enough room for a same-width shift. -/
+theorem signedExtend (w narrow scale : Nat) (expanded : Bool)
+    (room : 1 < w ∧ 1 < narrow ∧ narrow + scale ≤ w) (x y z : BitVec w)
+    (defined : spec true false scale ((x.setWidth narrow).signExtend w) y = some z) :
+    let a := (x.setWidth narrow).signExtend w <<< scale
+    y ≠ 0 ∧ (a ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded a y = z := by
+  let v := x.setWidth narrow
+  have hw : narrow ≤ w := by omega
+  have shift : (v.signExtend w <<< scale).toInt = v.toInt * 2^scale := by
+    have pos : (0 : Int) < 2^scale := Int.pow_pos (by decide)
+    have hl := Int.mul_le_mul_of_nonneg_right (BitVec.le_toInt v) (Int.le_of_lt pos)
+    have hu := Int.mul_lt_mul_of_pos_right (BitVec.toInt_lt (x := v)) pos
+    rw [Int.neg_mul, ← Int.pow_add] at hl
+    rw [← Int.pow_add] at hu
+    have hpow := Nat.pow_le_pow_right (by decide : 0 < 2)
+      (show narrow - 1 + scale ≤ w - 1 by omega)
+    have bound : (2:Int)^(narrow-1+scale) ≤ 2^(w-1) := by simpa using Int.ofNat_le.mpr hpow
+    rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.toInt_mul,
+        BitVec.toInt_signExtend_of_le hw, BitVec.toInt_twoPow, ite_eq_right (by omega),
+        ite_eq_right (by omega)]
+    have := halfWidth (wide := w) room.1
+    exact Int.bmod_eq_of_le (by omega) (by omega)
+  apply signedZero w room.1 expanded
+  unfold v at shift
+  simpa only [spec, integer, ite_true, shift, BitVec.toInt_signExtend_of_le hw,
+    Int.pow_zero, Int.mul_one] using defined
+
+/-- A constant denominator divisible by the scale can be reduced exactly. -/
+theorem signedConstant (w scale : Nat) (expanded : Bool) (b d : BitVec w)
+    (h : 1 < w ∧ b.toInt = d.toInt * 2^scale) (x z : BitVec w)
+    (defined : spec true false scale x b = some z) :
+    d ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ d ≠ BitVec.allOnes w) ∧ floorDiv expanded x d = z := by
+  apply signedZero w h.1 expanded
+  have hp : (0:Int) < 2^scale := Int.pow_pos (by decide)
+  simpa only [spec, integer, ite_true, h.2, Int.mul_fdiv_mul_of_pos_left _ _ hp,
+    Int.mul_eq_zero, Int.ne_of_gt hp, or_false, Int.pow_zero, Int.mul_one] using defined
+
 theorem truncationWrong :
     floorDiv false (-256 : BitVec 64) 3 ≠ (-256 : BitVec 64).sdiv 3 := by decide
 

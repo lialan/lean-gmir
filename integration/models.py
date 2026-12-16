@@ -76,15 +76,36 @@ def scalable(widths, src, dst):
             return "slideInsert", "@Legalizer.slideRV32"
 
 
-def fixed_division(w, src, dst):
+def fixed_division(widths, src, dst):
     if (not isinstance(src, tuple) or len(src) != 5 or src[0] not in DIVFIX
-            or src[1:4] != (w, 0, 1) or not isinstance(src[4], tuple)
+            or not isinstance(src[1], int) or not isinstance(src[4], tuple)
             or src[4][:2] != ("lit", 32)):
         return
+    w, lhs, rhs = src[1:4]
     signed = src[0].startswith("G_S")
     sat = src[0].endswith("SAT")
     scale = int(src[4][2], 16)
-    if scale + signed > w:
+    if scale + signed > w or w > 256:
+        return
+    # The sign extension or exact reduction of a literal denominator
+    # discharges the two same-width shift conditions without a guard.
+    if signed and not sat and w > 1 and scale:
+        if (widths == [w, w] and rhs == 1 and isinstance(lhs, tuple)
+                and lhs[1:] == (w, 0) and (m := re.fullmatch(r"G_SEXT_INREG:([1-9][0-9]{0,2})", lhs[0]))):
+            n = int(m[1])
+            if 1 < n <= w - scale:
+                for sw in {w, 64}:
+                    a = ("G_SHL", w, lhs, lit(sw, scale))
+                    if (expanded := floor_pattern(w, a, rhs, dst)) is not None:
+                        return "signedExtend", f"FixedDivision.signedExtend {w} {n} {scale} {expanded} (by decide)"
+        if widths == [w] and lhs == 0 and isinstance(rhs, tuple) and rhs[:2] == ("lit", w):
+            b = int(rhs[2], 16)
+            signed_b = b - (1 << w) if b >> (w - 1) else b
+            d, rem = divmod(signed_b, 1 << scale)
+            if d and not rem and (expanded := floor_pattern(w, lhs, lit(w, d), dst)) is not None:
+                return "signedConstant", (f"FixedDivision.signedConstant {w} {scale} {expanded} "
+                                          f"{b} {d % (1 << w)} (by decide)")
+    if widths != [w, w] or (lhs, rhs) != (0, 1):
         return
     same = scale == 0 and (not signed or (not sat and w > 1))
     if same and not signed and dst == ("G_UDIV", w, 0, 1):
@@ -104,21 +125,31 @@ def fixed_division(w, src, dst):
         wide, a, b = w, 0, 1
     else:
         return
-    q = ("G_SDIV" if signed else "G_UDIV", wide, a, b)
-    for expanded in ([False, True] if signed else [False]):
-        result = q
-        if signed:
-            rem = (("G_SUB", wide, a, ("G_MUL", wide, q, b)) if expanded
-                   else ("G_SREM", wide, a, b))
-            inexact = ("G_ICMP:ne", 1, rem, lit(wide, 0))
-            negative = ("G_ICMP:slt", 1, ("G_XOR", wide, rem, b), lit(wide, 0))
-            result = ("G_SELECT", wide, ("G_AND", 1, inexact, negative),
-                      ("G_SUB", wide, q, lit(wide, 1)), q)
-        if dst == result:
-            if wide == w:
-                return "signedZero", f"FixedDivision.signedZero {w} (by decide) {str(expanded).lower()}"
-            flags = " ".join(str(x).lower() for x in (signed, sat, expanded))
-            return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
+    if signed:
+        expanded = floor_pattern(wide, a, b, dst)
+        if expanded is None:
+            return
+        if wide == w:
+            return "signedZero", f"FixedDivision.signedZero {w} (by decide) {expanded}"
+    elif dst == ("G_UDIV", wide, a, b):
+        expanded = "false"
+    else:
+        return
+    flags = f"{str(signed).lower()} {str(sat).lower()} {expanded}"
+    return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
+
+
+def floor_pattern(w, a, b, dst):
+    q = ("G_SDIV", w, a, b)
+    for expanded in (False, True):
+        rem = ("G_SUB", w, a, ("G_MUL", w, q, b)) if expanded else ("G_SREM", w, a, b)
+        for cw in (1, 32):
+            inexact = ("G_ICMP:ne", cw, rem, lit(w, 0))
+            negative = ("G_ICMP:slt", cw, ("G_XOR", w, rem, b), lit(w, 0))
+            result = ("G_SELECT", w, ("G_AND", cw, inexact, negative),
+                      ("G_SUB", w, q, lit(w, 1)), q)
+            if dst == result:
+                return str(expanded).lower()
 
 
 def normalize64(signed):
@@ -412,8 +443,8 @@ def match(obj):
         if (src == ("G_FMAXNUM", 32, ("nnan G_FMINNUM", 32, 0, hi), lo)
                 and dst == ("G_AMDGPU_FMED3", 32, 0, lo, hi)):
             return "med3Nnan", "AMDGPU.med3Nnan"
-    if ops & DIVFIX and len(widths) == 2 and widths[0] == widths[1] and isinstance(widths[0], int):
-        return fixed_division(widths[0], src, dst)
+    if ops & DIVFIX:
+        return fixed_division(widths, src, dst)
     if widths == [32, 32]:
         return rotate(src, dst)
     if (2 <= len(widths) <= 3 and isinstance(widths[0], tuple)
