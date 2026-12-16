@@ -1,7 +1,7 @@
 """Closed instruction patterns with quantified semantics outside scalar Rule."""
 import re
 
-from mir import DIVFIX, REGISTER, literal
+from mir import DIVFIX, INTRINSIC, REGISTER, literal
 
 
 def graph(obj, side, output):
@@ -161,14 +161,52 @@ def wave_exit(lines):
         return "waveExit", f"Legalizer.waveExit {w}"
 
 
+def stack_capture(lines):
+    """Observe a saved pointer and the restored SP across one arbitrary write."""
+    shift = {"stack flat": 0, "stack wave32": 5, "stack wave64": 6}.get(lines[0])
+    if shift is None or len(lines) != (5 if shift == 0 else 6):
+        return
+    copy = re.fullmatch(rf"({REGISTER}):_\(p5\) = COPY \$sp", lines[1])
+    if not copy or copy[1] == "%after":
+        return
+    saved = copy[1]
+    if shift:
+        addr = re.fullmatch(rf"({REGISTER}):_\(p5\) = G_AMDGPU_WAVE_ADDRESS ({REGISTER})", lines[2])
+        if not addr or addr[2] != saved or addr[1] in (saved, "%after"):
+            return
+        saved = addr[1]
+    if lines[-3:] == ["$sp = COPY %after", f"$sp = COPY {copy[1]}", f"=> restore {saved}"]:
+        return "stackCapture", f"AMDGPU.stackCapture {shift}"
+
+
+PACKED = {INTRINSIC + "cvt.pk." + fmt + ".f32" for fmt in ("fp8", "bf8")}
+
+
+def packed(src, dst):
+    # The same conversion bytes occur on both sides. Word selection controls
+    # which half of the old destination survives.
+    for high, mask in ((False, 0xffff0000), (True, 0xffff)):
+        for ones in (False, True):
+            outer, inner = ("G_OR", "G_AND") if ones else ("G_AND", "G_OR")
+            changed = (inner, 32, 2, lit(32, mask ^ 0xffffffff if ones else mask))
+            for op in PACKED:
+                for sel in ((1, -1) if high else (0,)):
+                    value = (op, 32, 0, 1, lit(32, -1 if ones else 0), lit(32, sel))
+                    if src == (outer, 32, changed, value) and dst == (outer, 32, 2, value):
+                        return "packedMask", f"AMDGPU.packedMask {str(high).lower()} {str(ones).lower()}"
+
+
 def match(obj):
+    if "stack" in obj:
+        return stack_capture(obj["stack"])
     if "wave" in obj:
         return wave_exit(obj["wave"])
     if obj["pointers"] or obj["pointer_outputs"] or len(obj["outputs"]) != 1:
         return
     ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
     bf = any(w == "bf16" for key in ("source", "target") for _, _, ws, _ in obj[key] for w in ws)
-    if not bf and not ops.intersection(DIVFIX | {"G_INSERT_VECTOR_ELT", "G_ANYEXT"}):
+    if not bf and not ops.intersection(DIVFIX | PACKED | {
+            "G_INSERT_VECTOR_ELT", "G_ANYEXT", "G_AMDGPU_FMED3"}):
         return
     widths = [w for _, w in obj["inputs"]]
     a, b = obj["outputs"][0]
@@ -177,6 +215,13 @@ def match(obj):
         return bfloat(obj, widths, src, dst)
     if obj["guard"] != ["true"]:
         return
+    if widths == [32, 32, 32]:
+        return packed(src, dst)
+    if widths == [32]:
+        lo, hi = lit(32, 0x40000000), lit(32, 0x40800000)
+        if (src == ("G_FMAXNUM", 32, ("nnan G_FMINNUM", 32, 0, hi), lo)
+                and dst == ("G_AMDGPU_FMED3", 32, 0, lo, hi)):
+            return "med3Nnan", "AMDGPU.med3Nnan"
     if widths == [32, 32]:
         return fixed_division(src, dst) or rotate(src, dst)
     if (2 <= len(widths) <= 3 and isinstance(widths[0], tuple)

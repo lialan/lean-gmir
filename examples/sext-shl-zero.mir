@@ -1,0 +1,10 @@
+inputs %x:_(i32)
+%v:_(i32) = G_AND %x, i32 0x7fffffff
+%e:_(i128) = G_SEXT %v
+%r:_(i128) = G_SHL %e, i64 0
+ret %r
+=>
+%v:_(i32) = G_AND %x, i32 0x7fffffff
+%s:_(i32) = G_SHL %v, i64 0
+%r:_(i128) = G_ZEXT %s
+ret %r

@@ -1,0 +1,7 @@
+inputs %x:_(f32)
+%m:_(f32) = nnan G_FMINNUM %x, i32 0x40800000
+%r:_(f32) = G_FMAXNUM %m, i32 0x40000000
+ret %r
+=>
+%r:_(f32) = G_AMDGPU_FMED3 %x, i32 0x40000000, i32 0x40800000
+ret %r

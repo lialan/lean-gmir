@@ -157,6 +157,7 @@ INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
 
 FLAGS = {
+    "nnan": {"G_FMINNUM"},
     "nuw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC", "G_PTR_ADD"},
     "nsw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC"},
     "nusw": {"G_PTR_ADD"},
@@ -283,6 +284,9 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 match = re.fullmatch(r"intrinsic\(@(llvm\.[a-z0-9_.]+)\)", args.pop(0))
                 expect(match, "expected intrinsic(@llvm.name)")
                 expect(profile, "missing target declaration")
+                if match[1] in ("llvm.amdgcn.cvt.pk.fp8.f32", "llvm.amdgcn.cvt.pk.bf8.f32"):
+                    if len(args) == 4 and args[-1] in ("0", "-1", "1"):
+                        args[-1] = "i32 " + args[-1]
                 op += ":" + profile.replace(" ", ":") + ":" + match[1]
             elif op.startswith("G_INTRINSIC:"):
                 raise Invalid("expected G_INTRINSIC intrinsic(@llvm.name)")
@@ -440,10 +444,13 @@ def read_rewrite(text):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith("wave "):
-            obj = dict(wave=[line.strip() for line in text.splitlines() if line.strip()])
+        if text.lstrip().startswith(("wave ", "stack ")):
+            kind = text.split(None, 1)[0]
+            obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
                 return [], dict(model=hit[0], mir=obj), None
+            if kind == "stack":
+                raise Unsupported("expected a captured stack pointer and matching restore")
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
@@ -454,6 +461,8 @@ def read_rewrite(text):
             raise Unsupported("unmodeled bf16 rewrite or missing payload premise")
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
         ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
+        if "G_AMDGPU_FMED3" in ops or "nnan G_FMINNUM" in ops:
+            raise Unsupported("unmodeled median or missing inner nnan")
         frozen = "G_FREEZE" in ops
         if frozen and (pointers or ptr_out or ops - {"G_FREEZE", "G_IMPLICIT_DEF", "COPY",
                 "G_BUILD_VECTOR", "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR"}):

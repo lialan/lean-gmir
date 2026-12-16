@@ -1,0 +1,9 @@
+inputs %x:_(i32)
+%field:_(i32) = G_UBFX %x, i32 3, i32 2
+%b:_(i32) = G_AND %field, i32 2
+%r:_(i1) = G_ICMP intpred(ne), %b, i32 0
+ret %r
+=>
+%b:_(i32) = G_AND %x, i32 16
+%r:_(i1) = G_ICMP intpred(ne), %b, i32 0
+ret %r

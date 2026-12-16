@@ -366,6 +366,20 @@ def masked_input(guard, ref, mask, result, *, orc=False):
             return f"knownAnd {args} (by decide) (by decide)"
 
 
+def field_test(nodes, output):
+    if output[0] != "n":
+        return
+    pred, _, args = nodes[output[1]]
+    if pred not in ("G_ICMP:eq", "G_ICMP:ne") or args[0][0] != "n":
+        return
+    op, widths, operands = nodes[args[0][1]]
+    if op != "G_AND" or operands[1][0] != "lit" or args[1][0] != "lit" or int(args[1][2], 16):
+        return
+    mask = int(operands[1][2], 16)
+    if mask.bit_count() == 1:
+        return pred, widths, operands[0], mask.bit_length() - 1
+
+
 def transfer_step(dag, src, dst):
     """Derive masked bits or a sign-extension round trip from the operands."""
     nodes = dag["nodes"]
@@ -373,6 +387,15 @@ def transfer_step(dag, src, dst):
         return None
     op, widths, args = nodes[src[1]]
     w = widths[0]
+    if (test := field_test(nodes, src)) and test[2][0] == "n":
+        pred, ws, field, bit = test
+        kind, _, operands = nodes[field[1]]
+        if kind == "G_UBFX" and operands[0][0] == "in":
+            x, offset, size = operands
+            off, n = int(offset[2], 16), int(size[2], 16)
+            if bit < n and field_test(nodes, dst) == (pred, ws, x, off + bit):
+                inv = str(pred == "G_ICMP:eq").lower()
+                return f"testField (e.read {x[2]} {x[1]}) {off} {n} {bit} {inv} (by decide) (by decide)"
     if op in ("G_FPTOSI", "G_FPTOUI") and w == 8 and dst[0] == "n":
         trunc, _, operands = nodes[dst[1]]
         x, = args
@@ -483,8 +506,9 @@ def bitwise_candidate(dag):
     # Bound case splitting in the bitwise tactic. Each input adds a poison case.
     ops = {op for op, _, _ in dag["nodes"]}
     return (dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
-            and ({"G_SHL", "G_ZEXT"} <= ops or {"G_LSHR", "G_TRUNC"} <= ops)
-            and ops <= {"G_TRUNC", "G_ZEXT", "G_SHL", "G_ASHR", "G_LSHR",
+            and ({"G_SHL", "G_ZEXT"} <= ops or {"G_LSHR", "G_TRUNC"} <= ops
+                 or {"G_MERGE_VALUES", "G_TRUNC"} <= ops)
+            and ops <= {"G_MERGE_VALUES", "G_TRUNC", "G_SEXT", "G_ZEXT", "G_SHL", "G_ASHR", "G_LSHR",
                         "G_OR", "G_AND", "G_XOR", "G_ICMP:eq", "require"})
 
 

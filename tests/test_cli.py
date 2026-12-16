@@ -846,6 +846,9 @@ ret %dst
     def test_legalizer_controls(self):
         for name, old, new in [("narrow-shl", "nuw G_SHL", "nuw nsw G_SHL"),
                                ("orc-b", "?????1", "??????"),
+                               ("ubfx-test", "i32 16", "i32 8"),
+                               ("sext-shl-zero", "0x7fffffff", "-1"),
+                               ("merge-bytes", "i32 8", "i32 7"),
                                ("min3-known", "ret i32 0", "ret i32 1")]:
             with self.subTest(name=name):
                 self.path.write_text((EX / (name + ".mir")).read_text().replace(old, new))
@@ -884,7 +887,8 @@ ret i16 0
 
     def test_legalizer_proofs(self):
         for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr",
-                     "normal-bits", "f16-to-i8", "f16-to-u8"):
+                     "normal-bits", "f16-to-i8", "f16-to-u8",
+                     "merge-bytes", "sext-shl-zero", "merge-f16", "ubfx-test"):
             with self.subTest(name=name):
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
@@ -894,7 +898,8 @@ ret i16 0
 
     def test_quantified_rewrites(self):
         for name in ("mask-insert", "slide-insert", "freeze-lanes",
-                     "sdivfix", "udivfixsat", "itobf16", "bf16-add"):
+                     "sdivfix", "udivfixsat", "itobf16", "bf16-add",
+                     "packed-fp8", "med3-nnan", "stack-capture"):
             with self.subTest(name=name):
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
@@ -932,6 +937,12 @@ ret i16 0
 
     def test_model_boundaries(self):
         for name, old, new in [("widen-rotr", "65535", "65534"),
+                               ("med3-nnan", "nnan ", ""),
+                               ("stack-capture", "COPY %captured", "COPY $sp"),
+                               ("stack-capture", "ADDRESS %captured", "ADDRESS %after"),
+                               ("stack-capture", "%captured", "%after"),
+                               ("packed-fp8", "-65536", "-65535"),
+                               ("packed-fp8", "i32 0, i32 0", "i32 0, i32 1"),
                                ("mask-insert", "intpred(ne)", "intpred(eq)"),
                                ("slide-insert", "%hi, %m", "%lo, %m"),
                                ("slide-insert", "i32 2", "i32 1"),

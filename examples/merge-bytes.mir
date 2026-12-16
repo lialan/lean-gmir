@@ -1,0 +1,11 @@
+inputs %a:_(i32), %b:_(i32)
+%l:_(i8) = G_TRUNC %a
+%h:_(i8) = G_TRUNC %b
+%r:_(i16) = G_MERGE_VALUES %l, %h
+ret %r
+=>
+%lo:_(i32) = G_AND %a, i32 255
+%hi:_(i32) = G_SHL %b, i32 8
+%join:_(i32) = G_OR %lo, %hi
+%r:_(i16) = G_TRUNC %join
+ret %r

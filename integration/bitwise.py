@@ -77,7 +77,7 @@ theorem verified : rewrite.Valid := by
     intro i hi
     try simp only [{facts}]
     try simp only [{projection}BitVec.getLsbD_sshiftRight, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft,
-      BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, BitVec.getLsbD_or,
+      BitVec.getLsbD_signExtend, BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, BitVec.getLsbD_or,
       BitVec.getLsbD_xor, BitVec.getLsbD_not, BitVec.getLsbD_zero, BitVec.msb_eq_getLsbD_last] at *
     grind only [BitVec.getLsbD_of_ge]
 '''

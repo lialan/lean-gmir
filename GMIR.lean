@@ -1,3 +1,5 @@
+import GMIR.BitTest
+import GMIR.AMDGPUState
 import GMIR.FPRefine
 import GMIR.WaveExit
 import GMIR.BFloatLower

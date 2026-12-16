@@ -1,0 +1,12 @@
+inputs %x:_(<5 x f16>)
+%r:_(i80) = G_BITCAST %x
+ret %r
+=>
+%a:_(f16), %b:_(f16), %c:_(f16), %d:_(f16), %e:_(f16) = G_UNMERGE_VALUES %x
+%u:_(i16) = G_BITCAST %a
+%v:_(i16) = G_BITCAST %b
+%w:_(i16) = G_BITCAST %c
+%y:_(i16) = G_BITCAST %d
+%z:_(i16) = G_BITCAST %e
+%r:_(i80) = G_MERGE_VALUES %u, %v, %w, %y, %z
+ret %r

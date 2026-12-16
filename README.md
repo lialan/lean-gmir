@@ -341,10 +341,53 @@ lake env lean "$work/Scalable.lean"
   scale**. The exported proposition is `rewrite.ScalableValid N`.
   A refutation repeats a checked lane at `vscale = 1`. Replay verifies
   that the witness and all reported outputs match this repetition.
-- Only pointwise operations are supported. Reductions, shuffles, element
-  extraction or insertion, and mixing fixed and scalable vectors return
-  `UNSUPPORTED`. The trusted frontend is responsible for checking that
-  each lane depends only on that lane and shared scalars.
+- This lane proof requires pointwise operations. The separate insert
+  models below handle specific cross-lane rewrites. Other cross-lane
+  operations and mixed fixed and scalable vectors remain unsupported.
+
+### Check a legalizer rewrite
+
+Run these examples from the repository root after building `gmir`.
+
+```sh
+work=$(mktemp -d)
+for name in narrow-shl widen-rotr freeze-lanes slide-insert stack-capture
+do
+  gmir prove "examples/$name.mir" --certificate "$work/$name.gmir"
+  gmir replay "$work/$name.gmir" --rewrite "examples/$name.mir"
+done
+```
+
+For scalar rewrites the CLI can try bit-level reasoning and transfer
+lemmas. See [narrowing a shift](examples/narrow-shl.mir), [testing a bit
+inside a field](examples/ubfx-test.mir), [known bits of ORC.B](examples/orc-b.mir)
+and [converting through i16](examples/f16-to-i8.mir). An inconclusive
+proof attempt leaves the result `UNKNOWN` and produces no certificate.
+
+[Freeze](examples/freeze-lanes.mir) checks all output lanes together.
+Two uses of a frozen register must agree. Splitting a shared choice into
+two independent choices can produce a replayable counterexample.
+
+When the proof contains `model`, the [Python matcher](integration/models.py)
+selects a quantified Lean theorem from the typed instruction pattern.
+Replay repeats that match and checks the theorem. The translation from
+MIR to the theorem and the target assumptions below remain trusted.
+Use `gmir export-lean` to inspect the selected theorem. Concrete `eval`
+is unavailable for these models and frozen choices.
+
+| Example | Scope of the proof |
+| --- | --- |
+| [Widen rotate](examples/widen-rotr.mir) | i8 or i16 repeated to i32, with arbitrary high bits of the shift amount and a matching source choice |
+| [Mask insert](examples/mask-insert.mir) and [RV32 insert](examples/slide-insert.mir) | Defined index, low-bit extraction or two low-word-first slides. RV32 requires fewer than 2³² lanes, an all-ones mask and an undisturbed tail |
+| [Fixed-point division](examples/sdivfix.mir) | i32 operands widened to i64, scale 8, signed floor correction and optional saturation on the defined domain |
+| [Integer to bf16](examples/itobf16.mir) and [bf16 arithmetic](examples/bf16-add.mir) | i32 round-to-odd path or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand |
+| [Median](examples/med3-nnan.mir) | Ordered binary32 bounds 2 and 4 and inner `nnan` |
+| [Packed FP8 or BF8](examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |
+| [Wave exit](examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates |
+| [Stack capture](examples/stack-capture.mir) | An arbitrary SP update between save and restore. `stack wave32` and `stack wave64` assume the saved wave offset is a multiple of 32 and 64 respectively. `stack flat` requires no alignment |
+
+These examples isolate local obligations. Applying the result to LLVM
+also requires checking the matcher, its premises and the emitted code.
 
 ### Compare two LLVM MIR snapshots
 
@@ -368,8 +411,13 @@ independent shared inputs. The result has a `SLICE_` prefix because an
 abstract counterexample might be unreachable in actual memory. Changes
 confined to memory operands have status `MEMORY_OPERAND_CHANGE`. Inspect
 the old and new annotations, including alignment, before relying on them.
-Volatile and atomic accesses, reordered memory, unmodeled effects and
-unrecognized return boundaries prevent a proof.
+Extending scalar loads and truncating stores expose the memory width.
+With explicit byte order, one ordinary scalar access can match disjoint
+parts with the same base, contiguous bytes and per-byte alignment. This
+comparison assumes ordinary accessible memory and ignores faults and
+concurrent observations. Volatile loads must preserve the complete event
+sequence including width, address and memory operands. Changed volatile
+events, volatile stores and atomics are unsupported.
 
 The dump importer expands AArch64 fixed-vector immediate `G_VASHR` and
 `G_VLSHR` and AMDGPU `G_AMDGPU_CVT_F32_UBYTE0` through `UBYTE3` only

@@ -1,0 +1,6 @@
+stack wave64
+%captured:_(p5) = COPY $sp
+%saved:_(p5) = G_AMDGPU_WAVE_ADDRESS %captured
+$sp = COPY %after
+$sp = COPY %captured
+=> restore %saved

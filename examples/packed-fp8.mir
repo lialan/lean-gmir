@@ -1,0 +1,10 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %x:_(f32), %y:_(f32), %z:_(i32)
+%a:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.cvt.pk.fp8.f32), %x, %y, i32 0, i32 0
+%b:_(i32) = G_OR %z, i32 -65536
+%r:_(i32) = G_AND %b, %a
+ret %r
+=>
+%a:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.cvt.pk.fp8.f32), %x, %y, i32 0, i32 0
+%r:_(i32) = G_AND %z, %a
+ret %r
