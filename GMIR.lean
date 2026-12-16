@@ -1,4 +1,5 @@
 import GMIR.AArch64
+import GMIR.X86
 import GMIR.Mips
 import GMIR.BitTest
 import GMIR.AMDGPUState

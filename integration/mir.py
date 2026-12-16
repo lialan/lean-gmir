@@ -461,7 +461,7 @@ def read_rewrite(text):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith(("ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
+        if text.lstrip().startswith(("x86 ", "ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
             kind = text.split(None, 1)[0]
             obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
@@ -470,6 +470,8 @@ def read_rewrite(text):
                 raise Unsupported("unmodeled mips operation or mismatched target")
             if kind == "ds":
                 raise Unsupported("unmodeled ds operation or mismatched target")
+            if kind == "x86":
+                raise Unsupported("unmodeled x86 operation or mismatched target")
             if kind == "interleave":
                 raise Unsupported("unmodeled interleaved store or mismatched lane order")
             if kind == "banks":

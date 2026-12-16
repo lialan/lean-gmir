@@ -1,0 +1,4 @@
+x86 avx512vl
+G_ABS <2 x s64>
+=>
+legal G_ABS <2 x s64>

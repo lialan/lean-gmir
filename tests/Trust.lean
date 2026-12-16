@@ -18,6 +18,7 @@ run_cmd do
                  ``Legalizer.forbidWiden, ``Mips.word, ``Mips.boundaries,
                  ``Legalizer.classifyExit, ``Legalizer.constantBank,
                  ``AMDGPU.lds, ``AMDGPU.gds, ``AMDGPU.constantGDS,
+                 ``X86.vector, ``X86.featureBounds,
                  ``HalfPack.three, ``HalfPack.five,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,

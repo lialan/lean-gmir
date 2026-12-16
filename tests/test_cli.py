@@ -991,6 +991,35 @@ ret i16 0
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    def test_x86_replay(self):
+        self.check_replay((EX/"x86-mulh.mir").read_text(), "PROVED")
+
+    def test_x86(self):
+        for op, width, profiles in (
+                ("G_ABS", 8, ("ssse3", "avx2", "avx512bw")),
+                ("G_ABS", 16, ("ssse3", "avx2", "avx512bw")),
+                ("G_ABS", 32, ("ssse3", "avx2", "avx512f")),
+                ("G_ABS", 64, ("avx512vl", "avx512vl", "avx512f")),
+                ("G_SMULH", 16, ("sse2", "avx2", "avx512bw")),
+                ("G_UMULH", 16, ("sse2", "avx2", "avx512bw"))):
+            for bits, profile in zip((128, 256, 512), profiles):
+                inst = f"{op} <{bits // width} x s{width}>"
+                self.path.write_text(f"x86 {profile}\n{inst}\n=>\nlegal {inst}")
+                self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        a, m = [(EX/f"x86-{name}.mir").read_text() for name in ("abs", "mulh")]
+        for text in ("x86 avx\nG_ABS <16 x s8>\n=>\nlegal G_ABS <16 x s8>",
+                     m, m.replace("32 x", "19 x"), m.replace("SMULH", "UMULH"),
+                     a.replace("2 x", "1 x", 1).replace("legal", "pad")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for text in (a.replace("avx512vl", "avx512f"), a.replace("avx512vl", "avx2"),
+                     m.replace("avx2", "sse2"), m.replace("split", "legal"),
+                     m.replace("SMULH", "UMULH", 1), m.replace("s16", "s32"),
+                     m.replace("16 x", "8 x"), m.replace("avx2", "avx512bw")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 

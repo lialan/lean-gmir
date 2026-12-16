@@ -646,7 +646,41 @@ def ds(lines):
             return "constantGDS", f"AMDGPU.constantGDS {append} {size} {addr} {packed} (by decide)"
 
 
+def x86(lines):
+    """Require a supported native width and the PR's direct, pad or split action."""
+    if len(lines) != 4 or lines[2] != "=>":
+        return
+    profiles = ("sse2", "ssse3", "avx", "avx2", "avx512f", "avx512vl", "avx512bw")
+    cpu = lines[0].removeprefix("x86 ")
+    if cpu not in profiles:
+        return
+    src = re.fullmatch(r"(G_ABS|G_SMULH|G_UMULH) <([1-9][0-9]{0,3}) x s(8|16|32|64)>", lines[1])
+    if not src:
+        return
+    op, count, width = src.groups()
+    w, n = int(width), int(count)
+    avx2 = cpu not in ("sse2", "ssse3", "avx")
+    avx512 = cpu.startswith("avx512")
+    if op == "G_ABS":
+        if cpu == "sse2" or (w == 64 and not avx512):
+            return
+    elif w != 16:
+        return
+    wide = avx512 if w >= 32 else cpu == "avx512bw"
+    bits = 512 if wide else 256 if avx2 else 128
+    size = min(max(n, 128 // w), bits // w)
+    if size * w not in (128, 256, 512):
+        return
+    if w == 64 and size < 8 and cpu != "avx512vl":
+        return
+    action = "legal" if size == n else "pad" if n < size else "split"
+    if lines[3] == f"{action} {op} <{size} x s{w}>":
+        return "x86Vector", f"X86.vector .{cpu} .{op[2:].lower()} {w} {n} {size} (by decide) (by decide)"
+
+
 def match(obj):
+    if "x86" in obj:
+        return x86(obj["x86"])
     if "ds" in obj:
         return ds(obj["ds"])
     if "mips" in obj:

@@ -1,0 +1,4 @@
+x86 avx2
+G_SMULH <32 x s16>
+=>
+split G_SMULH <16 x s16>
