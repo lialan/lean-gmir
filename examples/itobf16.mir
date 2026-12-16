@@ -1,0 +1,14 @@
+inputs %x:_(i32)
+%r:_(bf16) = G_SITOFP %x
+ret %r
+=>
+%lo:_(i32) = G_AND %x, i32 255
+%sticky:_(i32) = G_ADD %lo, i32 255
+%bits:_(i32) = G_OR %x, %sticky
+%odd:_(i32) = G_AND %bits, i32 -256
+%mag:_(i32) = G_ADD %x, i32 16777216
+%wide:_(i1) = G_ICMP intpred(ugt), %mag, i32 33554431
+%n:_(i32) = G_SELECT %wide, %odd, %x
+%f:_(f32) = G_SITOFP %n
+%r:_(bf16) = G_FPTRUNC %f
+ret %r

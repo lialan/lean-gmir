@@ -1,9 +1,9 @@
 """Project matched machine traces to typed, pure SSA obligations."""
 import re
 
-from mir import CONVERSIONS, COPIES, OPS, POINTER_OPS, REGISTER, TYPE, Unsupported, bindings
+from mir import CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER, TYPE, Unsupported, bindings
 
-PURE = OPS | COPIES | POINTER_OPS | CONVERSIONS | set("""
+PURE = OPS | DIVFIX | set(MINMAX3) | COPIES | POINTER_OPS | CONVERSIONS | set("""
 G_CONSTANT G_ICMP G_FCMP G_BUILD_VECTOR G_BUILD_VECTOR_TRUNC G_CONCAT_VECTORS
 G_EXTRACT_VECTOR_ELT G_INSERT_VECTOR_ELT G_SPLAT_VECTOR G_SHUFFLE_VECTOR
 G_EXTRACT_SUBVECTOR G_INSERT_SUBVECTOR G_UMULL G_SMULL G_EXTRACT G_INSERT
@@ -29,11 +29,39 @@ def memory_change(left, right):
             continue
         op, sep, old = a.partition(" :: ")
         other, _, new = b.partition(" :: ")
-        if op != other or not sep or not new or not re.search(r"\bG_(LOAD|STORE) ", op):
+        if op != other or not sep or not new or not re.search(r"\bG_((?:[SZ]EXT)?LOAD|STORE) ", op):
             return None
         changes.append(dict(line=i+1, base=old, head=new))
     if changes:
         return dict(status="MEMORY_OPERAND_CHANGE", changes=changes)
+
+
+def fresh_prefix(lines, prefix):
+    while any(prefix in line for line in lines):
+        prefix += "_"
+    return prefix
+
+
+def expand_accesses(lines):
+    """Expose the memory width while preserving the original memory operand."""
+    prefix = fresh_prefix(lines, "%loaded")
+    for i, line in enumerate(lines):
+        store = re.fullmatch(rf"G_STORE ({REGISTER})\(([is]\d+)\), ({REGISTER}\(p0\))"
+                             r" :: (\(store \(([is]\d+)\).*)", line)
+        if store and int(store[2][1:]) > int(store[5][1:]):
+            reg, ty, addr, mmo, narrow = store.groups()
+            yield f"{prefix}{i}:_({narrow}) = G_TRUNC {reg}({ty})"
+            yield f"G_STORE {prefix}{i}({narrow}), {addr} :: {mmo}"
+            continue
+        m = re.fullmatch(rf"({REGISTER}):_\(([is][1-9]\d{{0,2}})\) = (G_[SZ]EXT)LOAD "
+                         rf"({REGISTER}\(p\d+\)) :: (\(load \(([is][1-9]\d{{0,2}})\).*)", line)
+        if not m:
+            yield line
+            continue
+        reg, ty, op, addr, mmo, narrow = m.groups()
+        check(int(narrow[1:]) < int(ty[1:]), "expected extending scalar load")
+        yield f"{prefix}{i}:_({narrow}) = G_LOAD {addr} :: {mmo}"
+        yield f"{reg}:_({ty}) = {op} {prefix}{i}({narrow})"
 
 
 def trace(lines, fixture, ids):
@@ -52,7 +80,7 @@ def trace(lines, fixture, ids):
         check(reg in types and (not ty or types[reg] == ty), "unknown or mistyped " + reg)
         return ids_by_reg[reg]
 
-    for line in lines[1:] if ret is None else lines[1:-1]:
+    for line in expand_accesses(lines[1:] if ret is None else lines[1:-1]):
         if line.startswith("liveins:") and not types:
             continue
         if out := OUTPUT.fullmatch(line):
@@ -72,14 +100,14 @@ def trace(lines, fixture, ids):
             load = re.fullmatch(rf"G_LOAD ({REGISTER})\((p\d+)\)", rhs)
             store = re.fullmatch(rf"G_STORE ({REGISTER})\({TYPE}\), ({REGISTER})\((p\d+)\)", stmt)
             check(load or store, "unmodeled memory instruction " + line)
-            check(not re.search(r"\b(volatile|atomic|unordered|monotonic|acquire|release|seq_cst)\b", mmo),
+            check(not re.search(r"\b(atomic|unordered|monotonic|acquire|release|seq_cst)\b", mmo),
                   "ordered memory access")
             if load:
                 result = re.fullmatch(rf"({REGISTER}):_\({TYPE}\)", lhs)
                 check(result, "invalid load result")
                 reg, ty = result.groups()
                 addr, ptr = load.groups()
-                kind = "load"
+                kind = "volatile load" if mmo.startswith("(volatile load ") else "load"
             else:
                 reg, ty, addr, ptr = store.groups()
                 value(reg, ty)
@@ -87,7 +115,7 @@ def trace(lines, fixture, ids):
                 kind = "store"
             check(re.fullmatch(r'\((?:(?:invariant|dereferenceable|"amdgpu-noclobber") )*'
                                + kind + r' \(' + re.escape(ty) + r'\)(?:[ ,].*)?\)', mmo),
-                  "expected ordinary full-width " + kind)
+                  "expected full-width " + kind)
             effects.append((kind, ty, value(addr, ptr), mmo))
             if load:
                 key = f"load{len(effects)}"
@@ -122,12 +150,102 @@ def trace(lines, fixture, ids):
     return boundary, {p: (x, types[x]) for p,x in live.items() if x in needed}, "\n".join(body)+"\n"
 
 
-def project(left, right, fixture):
+def byte_accesses(lines, live, body, little, store):
+    """Compare disjoint accesses through shared input or output bytes."""
+    pointers, constants, footprint = {}, {}, {}
+    prefix = fresh_prefix(lines, "%byte")
+    code = []
+    serial = 0
+    if store:
+        body, roots = body.rsplit("ret ", 1)
+        roots = roots.strip().split(", ")
+        written = {}
+    for line in expand_accesses(lines[1:-1]):
+        if m := re.fullmatch(rf"({REGISTER}):_\(p0\) = COPY (\$\w+)", line):
+            pointers[m[1]] = (m[2], 0)
+        elif m := re.fullmatch(rf"({REGISTER}):_\([is]64\) = G_CONSTANT i64 ([0-9]{{1,3}})", line):
+            constants[m[1]] = int(m[2])
+        elif m := re.fullmatch(rf"({REGISTER}):_\(p0\) = G_PTR_ADD ({REGISTER})(?:\(p0\))?, ({REGISTER})(?:\([is]64\))?", line):
+            if m[2] in pointers and m[3] in constants:
+                base, delta = pointers[m[2]]
+                pointers[m[1]] = base, delta + constants[m[3]]
+        elif " :: " in line:
+            ty = r"([is])(8|16|24|32|40|48|56|64)"
+            op = (rf"G_STORE ({REGISTER})\({ty}\), " if store else
+                  rf"({REGISTER}):_\({ty}\) = G_LOAD ")
+            kind = "store" if store else "load"
+            access = re.fullmatch(op + rf"({REGISTER})\(p0\) :: \({kind} "
+                                  r"\(\2\3\), align (1|2|4|8|16|32|64)\)", line)
+            check(access and access[4] in pointers, "expected aligned ordinary scalar " + kind)
+            reg, kind, bits, ptr, align = access.groups()
+            serial += 1
+            base, start = pointers[ptr]
+            offsets = list(range(start, start + int(bits)//8))
+            for offset in offsets:
+                check(offset not in footprint, "overlapping accesses")
+                # Each byte inherits the alignment implied by its access.
+                delta = offset - start
+                footprint[offset] = (base, min(int(align), delta & -delta) if delta else int(align))
+            if store:
+                check(reg == roots[serial-1], "store root mismatch")
+            elif live.pop(f"load{serial}", None) is None:
+                continue
+            if not little:
+                offsets.reverse()
+            for i, offset in enumerate(offsets):
+                name = prefix + str(offset)
+                if store:
+                    part = reg
+                    if i:
+                        part = name + "sh"
+                        code.append(f"{part}:_(i{bits}) = G_LSHR {reg}, i64 {8*i}")
+                    if bits != "8":
+                        code.append(f"{name}:_(i8) = G_TRUNC {part}")
+                    written[offset] = reg if bits == "8" else name
+                    continue
+                live[f"byte{offset}"] = name, "i8"
+                if bits == "8":
+                    code.append(f"{reg}:_({kind}8) = COPY {name}(i8)")
+                    continue
+                part = name + "ext"
+                code.append(f"{part}:_(i{bits}) = G_ZEXT {name}")
+                if i == 0:
+                    acc = part
+                else:
+                    shifted = name + "sh"
+                    code.append(f"{shifted}:_(i{bits}) = G_SHL {part}, i{bits} {8*i}")
+                    out = reg if i+1 == len(offsets) else name + "or"
+                    code.append(f"{out}:_({kind}{bits}) = G_OR {acc}, {shifted}")
+                    acc = out
+    check(footprint and set(footprint) == set(range(len(footprint)))
+          and len({p for p, _ in footprint.values()}) == 1, "expected contiguous byte range")
+    if store:
+        outputs = [written[i] for i in range(len(written))] + roots[serial:]
+        body += "\n".join([*code, "ret " + ", ".join(outputs)]) + "\n"
+    else:
+        body = "\n".join([*code, body])
+    return sorted(footprint.items()), body
+
+
+def project(left, right, fixture, *, little=None):
     ids = {}
     a, x, src = trace(left, fixture, ids)
     b, y, dst = trace(right, fixture, ids)
-    check(a[1] == b[1], "different memory order, address, type or metadata")
-    check(a == b, "different physical boundaries")
+    memory = a[1]
+    if a[1] != b[1]:
+        check(all(op != "volatile load" for op, *_ in a[1] + b[1]),
+              "different volatile events (order, address, width or metadata)")
+        check(min(len(a[1]), len(b[1])) == 1 and len(a[1]) != len(b[1]),
+              "different memory order, address, type or metadata")
+        check(little is not None, "memory split needs an explicit byte order")
+        check(len({op for op, *_ in a[1] + b[1]}) == 1, "mixed loads and stores")
+        store = a[1][0][0] == "store"
+        first, src = byte_accesses(left, x, src, little, store)
+        second, dst = byte_accesses(right, y, dst, little, store)
+        check(first == second, "different byte footprint or alignment")
+        memory = dict(bytes=first, endian="little" if little else "big",
+                      base=a[1], head=b[1])
+    check(a[0] == b[0] and a[2] == b[2], "different physical boundaries")
     inputs = sorted(x.keys() | y.keys())
     types = []
     for p in inputs:
@@ -140,20 +258,24 @@ def project(left, right, fixture):
         names = {live[p][0]: f"%in{i}" for i,p in enumerate(inputs) if p in live}
         return re.sub(REGISTER, lambda m: names.get(m[0], "%v"+m[0][1:]), text)
 
-    info = dict(inputs=inputs, outputs=[p for p,_ in a[2]], memory=a[1])
+    info = dict(inputs=inputs, outputs=[p for p,_ in a[2]], memory=memory)
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info
 
 
 def lower_instructions(lines, triple):
     """Expand target instructions only when the dump identifies the target."""
-    prefix = "%lower"
-    while any(prefix in line for line in lines):
-        prefix += "_"
+    prefix = fresh_prefix(lines, "%lower")
     code, expanded = [], []
     arch = triple.partition("-")[0]
     for line in lines:
         tmp = prefix + str(len(code))
-        if m := re.fullmatch(rf"({REGISTER}):_\((<\d+ x [is](8|16|32|64)>)\) = "
+        if target := re.search(r" = (G_AMDGPU_[SU]M(?:IN|AX)3|G_ORC_B) ", line):
+            if target[1] == "G_ORC_B":
+                check(arch in ("riscv32", "riscv64"), "expected RISC-V triple")
+            else:
+                check(re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", arch), "expected AMDGPU triple")
+            expanded.append(target[1])
+        elif m := re.fullmatch(rf"({REGISTER}):_\((<\d+ x [is](8|16|32|64)>)\) = "
                              rf"G_V([AL])SHR ({REGISTER})(?:\(\2\))?, (\d+)", line):
             reg, ty, width, shift, value, amount = m.groups()
             check(arch == "aarch64" and 0 < int(amount) < int(width), "unsupported vector shift")

@@ -38,7 +38,7 @@ def array(value, size=None):
 
 
 REGISTER = r"%(?:[a-zA-Z_][a-zA-Z_0-9]*|0|[1-9][0-9]*)"
-TYPE = r"(p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
+TYPE = r"(bf16|p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
 
 
 def pointer(t):
@@ -46,6 +46,8 @@ def pointer(t):
 
 
 def shape(text):
+    if text == "bf16":
+        return text
     if text == "s1024":
         return 1024
     if text.startswith("p"):
@@ -133,6 +135,8 @@ def precondition(terms, types):
         if op == "required":
             x, mask = array(args, 2)
             expect(x in types, "unknown guard input")
+            if types[x] == "bf16":
+                raise Unsupported("bf16 guard")
             w = shape(types[x])
             args[1] = bit_pattern(w[1] if isinstance(w, tuple) else w, mask)
         if op == "masks":
@@ -435,12 +439,19 @@ def read_rewrite(text):
     if text.lstrip().startswith("{"):
         obj = parse(text)
     else:
+        from models import match
+        if text.lstrip().startswith("wave "):
+            obj = dict(wave=[line.strip() for line in text.splitlines() if line.strip()])
+            if hit := match(obj):
+                return [], dict(model=hit[0], mir=obj), None
+            raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
-        from models import match
         if hit := match(obj):
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
+        if "bf16" in types:
+            raise Unsupported("unmodeled bf16 rewrite or missing payload premise")
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
         ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
         frozen = "G_FREEZE" in ops

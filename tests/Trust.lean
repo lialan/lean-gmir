@@ -5,7 +5,11 @@ import Lean.Elab.Command
 open Lean GMIR
 
 run_cmd do
-  let proofs := [``FixedDivision.widen32, ``FixedDivision.lower32, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,
+  let proofs := [``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN, ``Legalizer.volatileV3I16,
+                 ``BFloat.arithmetic, ``BFloat.unguarded, ``BFloat.convert32, ``BFloat.convert64,
+                 ``BFloat.roundToOdd32, ``BFloat.arithmeticBits,
+                 ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,
+                 ``Legalizer.volatileEvents, ``FixedDivision.widen32, ``FixedDivision.lower32, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,
                  ``FixedDivision.lower, ``FixedDivision.xorSign, ``Legalizer.insertFP, ``Legalizer.insertMask, ``Legalizer.slideZero,
                  ``Legalizer.slideRV32, ``Legalizer.insertSelf, ``Freeze.matchChoices, ``Freeze.splitChoice,
                  ``widenRotate, ``truncateRotate, ``Transfer.minMax3, ``Transfer.orcKnown,

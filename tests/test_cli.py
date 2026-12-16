@@ -893,7 +893,7 @@ ret i16 0
 
     def test_quantified_rewrites(self):
         for name in ("mask-insert", "slide-insert", "freeze-lanes",
-                     "sdivfix", "udivfixsat"):
+                     "sdivfix", "udivfixsat", "itobf16", "bf16-add"):
             with self.subTest(name=name):
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
@@ -912,6 +912,23 @@ ret i16 0
         body["proof"]["witness"] = [0, 0]
         self.reject(body)
 
+    def test_wave_exit(self):
+        case = EX/"wave-exit.mir"
+        body = self.cli("prove", case)["certificate"]["body"]
+        self.assertEqual(body["status"], "PROVED")
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
+        text = case.read_text().replace("64", "32")
+        self.path.write_text(text.replace("SI_LOOP %next", "SI_LOOP %copy"))
+        self.assertEqual(self.cli("check", self.path)["dag"]["model"], "waveExit")
+        for old, new in [("wave 32", "wave 64"), ("G_PHI %copy", "G_PHI %counter"),
+                         ("SI_LOOP %next", "SI_LOOP %acc"), ("COPY %next", "COPY %zero"),
+                         ("%bb.1, %zero", "%bb.2, %zero"), ("uniform %exit", "uniform %acc"),
+                         ("i32 0", "i32 1"), ("%copy:", "%next:")]:
+            with self.subTest(new=new):
+                self.path.write_text(text.replace(old, new))
+                self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_model_boundaries(self):
         for name, old, new in [("widen-rotr", "65535", "65534"),
                                ("mask-insert", "intpred(ne)", "intpred(eq)"),
@@ -919,6 +936,10 @@ ret i16 0
                                ("slide-insert", "i32 2", "i32 1"),
                                ("sdivfix", "intpred(slt)", "intpred(sgt)"),
                                ("sdivfix", "i64 8", "i64 7"),
+                               ("itobf16", "i32 -256", "i32 -512"),
+                               ("itobf16", "33554431", "33554432"),
+                               ("bf16-add", "32767", "32768"),
+                               ("bf16-add", "pre quietpayload(%x, %y)", ""),
                                ("udivfixsat", "G_TRUNC_USAT_U", "G_TRUNC")]:
             with self.subTest(name=name, new=new):
                 self.path.write_text((EX/(name+".mir")).read_text().replace(old, new))

@@ -1,5 +1,7 @@
-"""Match closed rewrites outside the deterministic scalar DAG."""
-from mir import DIVFIX, literal
+"""Closed instruction patterns with quantified semantics outside scalar Rule."""
+import re
+
+from mir import DIVFIX, REGISTER, literal
 
 
 def graph(obj, side, output):
@@ -93,15 +95,86 @@ def fixed_division(src, dst):
         return "fixedDivision", f"FixedDivision.lower32 {str(signed).lower()} {str(sat).lower()}"
 
 
+def bfloat(obj, widths, src, dst):
+    guard = obj["guard"]
+    if widths == [32] and guard == ["true"]:
+        for signed in (False, True):
+            op = "G_SITOFP" if signed else "G_UITOFP"
+            low = ("G_AND", 32, 0, lit(32, 255))
+            sticky = ("G_ADD", 32, low, lit(32, 255))
+            odd = ("G_AND", 32, ("G_OR", 32, 0, sticky), lit(32, -256))
+            mag = ("G_ADD", 32, 0, lit(32, 1 << 24)) if signed else 0
+            wide = ("G_ICMP:ugt", 1, mag, lit(32, (1 << (25 if signed else 24)) - 1))
+            value = ("G_SELECT", 32, wide, odd, 0)
+            if src == (op, "bf16", 0) and dst == ("G_FPTRUNC", "bf16", (op, 32, value)):
+                return "roundToOdd32", f"BFloat.roundToOdd32 {str(signed).lower()}"
+    if widths != ["bf16", "bf16"] or guard != ["quietpayload", *(x for x, _ in obj["inputs"])]:
+        return
+    for op in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"):
+        z = (op, 32, ("G_FPEXT", 32, 0), ("G_FPEXT", 32, 1))
+        bits = ("G_BITCAST", 32, z)
+        low = ("G_AND", 32, ("G_LSHR", 32, bits, lit(32, 16)), lit(32, 1))
+        total = ("G_ADD", 32, ("G_ADD", 32, bits, lit(32, 32767)), low)
+        top = ("G_TRUNC", 16, ("G_LSHR", 32, total, lit(32, 16)))
+        if src == ("G_FPTRUNC", "bf16", z) and dst == ("G_BITCAST", "bf16", top):
+            return "quietPayload", "BFloat.arithmeticBits"
+
+
+def wave_exit(lines):
+    """Match a single if.break recurrence, with a fresh predicate per step."""
+    if len(lines) < 14 or len(lines) > 64 or not lines[-1].startswith("=> uniform "):
+        return
+    header = re.fullmatch(rf"wave (32|64) breaks ({REGISTER})", lines[0])
+    if not header:
+        return
+    w, cond = header.groups()
+    ty = f"i{w}"
+    zero = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_CONSTANT {ty} 0", lines[2])
+    phi = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI ({REGISTER})\({ty}\), %bb\.1, "
+                       rf"({REGISTER})\({ty}\), %bb\.0", lines[5])
+    if not zero or not phi or phi[3] != zero[1]:
+        return
+    acc, step, init = phi.groups()
+    if lines[1:2] != ["bb.0:"] or lines[3:5] != ["bb.1:", "successors: %bb.2, %bb.1"]:
+        return
+    if lines[6] != (f"{step}:sreg_{w}_xexec({ty}) = G_INTRINSIC "
+                    f"intrinsic(@llvm.amdgcn.if.break), {cond}(i1), {acc}({ty})"):
+        return
+    defs = [cond, init, acc, step]
+    i = 7
+    while copy := re.fullmatch(rf"({REGISTER}):_\({ty}\) = COPY ({REGISTER})\({ty}\)", lines[i]):
+        if copy[2] not in defs[3:]:
+            return
+        defs.append(copy[1])
+        i += 1
+    loop = re.fullmatch(rf"SI_LOOP ({REGISTER})\({ty}\), %bb\.1, implicit-def \$exec, "
+                        r"implicit-def \$scc, implicit \$exec", lines[i])
+    if not loop or loop[1] not in defs[3:] or lines[i+1:i+3] != ["G_BR %bb.2", "bb.2:"]:
+        return
+    if len(lines) != i+7:
+        return
+    out = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI ({REGISTER})\({ty}\), %bb\.1", lines[i+3])
+    if not out or out[2] not in defs[3:] or len(set(defs + [out[1]])) != len(defs)+1:
+        return
+    if lines[i+4:] == [f"G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.end.cf), {out[1]}({ty})",
+                       "S_ENDPGM 0", f"=> uniform {out[1]}"]:
+        return "waveExit", f"Legalizer.waveExit {w}"
+
+
 def match(obj):
+    if "wave" in obj:
+        return wave_exit(obj["wave"])
     if obj["pointers"] or obj["pointer_outputs"] or len(obj["outputs"]) != 1:
         return
     ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
-    if not ops.intersection(DIVFIX | {"G_INSERT_VECTOR_ELT", "G_ANYEXT"}):
+    bf = any(w == "bf16" for key in ("source", "target") for _, _, ws, _ in obj[key] for w in ws)
+    if not bf and not ops.intersection(DIVFIX | {"G_INSERT_VECTOR_ELT", "G_ANYEXT"}):
         return
     widths = [w for _, w in obj["inputs"]]
     a, b = obj["outputs"][0]
     src, dst = graph(obj, "source", a), graph(obj, "target", b)
+    if bf:
+        return bfloat(obj, widths, src, dst)
     if obj["guard"] != ["true"]:
         return
     if widths == [32, 32]:

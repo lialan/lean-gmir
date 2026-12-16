@@ -18,4 +18,13 @@ theorem insertFP {w factor scale : Nat} (v : Fin (scale * factor) → Value w)
   · simp [hi,h]
   · simp [hi, show ¬(idx.val ≤ i.val ∧ i.val < idx.val + 1) by omega]
 
+/-- Byte offsets touched by a list of (offset, size) load events. This
+    observation forgets event boundaries, ordering constraints and faults. -/
+def bytes (events : List (Nat × Nat)) :=
+  events.flatMap fun (offset, size) => (List.range size).map (offset + ·)
+
+theorem volatileV3I16 :
+    bytes [(0,2),(2,2),(4,2)] = bytes [(0,6)] ∧
+    bytes [(0,8)] ≠ bytes [(0,6)] := by decide
+
 end GMIR.Legalizer

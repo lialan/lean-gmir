@@ -20,6 +20,44 @@ RET_ReallyLR"""
 HEAD = BODY.replace("%4(i32)", "%2(i32)").replace("%0", "%12")
 
 
+WIDE = """bb.0:
+%0:_(p0) = COPY $x0
+%1:_(i24) = G_LOAD %0(p0) :: (load (i24), align 4)
+$w0 = COPY %1(i24)
+RET_ReallyLR implicit $w0"""
+
+SPLIT = """bb.0:
+%0:_(p0) = COPY $x0
+%2:_(i16) = G_LOAD %0(p0) :: (load (i16), align 4)
+%3:_(i64) = G_CONSTANT i64 2
+%4:_(p0) = G_PTR_ADD %0, %3(i64)
+%5:_(i8) = G_LOAD %4(p0) :: (load (i8), align 2)
+%6:_(i24) = G_ZEXT %2(i16)
+%7:_(i24) = G_ZEXT %5(i8)
+%8:_(i24) = G_CONSTANT i24 8
+%9:_(i24) = G_SHL %6, %8(i24)
+%1:_(i24) = G_OR %9, %7(i24)
+$w0 = COPY %1(i24)
+RET_ReallyLR implicit $w0"""
+
+
+STORE = """bb.0:
+%0:_(p0) = COPY $x0
+%1:_(i32) = COPY $w1
+G_STORE %1(i32), %0(p0) :: (store (s24), align 4)
+RET_ReallyLR"""
+
+STORE_PARTS = """bb.0:
+%0:_(p0) = COPY $x0
+%1:_(i32) = COPY $w1
+%2:_(i32) = G_LSHR %1, i64 8
+%3:_(i64) = G_CONSTANT i64 2
+%4:_(p0) = G_PTR_ADD %0, %3(i64)
+G_STORE %2(i32), %0(p0) :: (store (s16), align 4)
+G_STORE %1(i32), %4(p0) :: (store (s8), align 2)
+RET_ReallyLR"""
+
+
 def dump(body):
     return "---\nname: f\nbody: |\n  " + body.replace("\n", "\n  ") + "\n...\n"
 
@@ -61,6 +99,71 @@ class Slices(unittest.TestCase):
         for head in changes:
             with self.subTest(head=head), self.assertRaises(gisel.Unsupported):
                 project(BODY.splitlines(), head.splitlines(), False)
+
+    def test_volatile_events(self):
+        left = BODY.replace("load (", "volatile load (").splitlines()
+        right = HEAD.replace("load (", "volatile load (").splitlines()
+        _, _, _, info = project(left, right, False)
+        self.assertEqual(info["memory"][0][0], "volatile load")
+        vector = WIDE.replace("i24", "<3 x i16>").replace("load (", "volatile load (")
+        for other in (vector.replace("3 x", "4 x"), vector.replace("volatile ", ""),
+                      SPLIT.replace("load (", "volatile load (")):
+            with self.subTest(other=other), self.assertRaisesRegex(gisel.Unsupported, "volatile events"):
+                project(vector.splitlines(), other.splitlines(), False, little=True)
+
+    def test_split_load(self):
+        for order, expected in [("E", "SLICE_PROVED"), ("e", "SLICE_REFUTED")]:
+            with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
+                d = Path(tmp)
+                a, b = d/"a.mir", d/"b.mir"
+                layout = f'target datalayout = "{order}-p:64:64"\n'
+                a.write_text(layout + dump(WIDE))
+                b.write_text(layout + dump(SPLIT))
+                subprocess.check_output([gisel.BIN, "diff", a, b, "--output", d/"out"])
+                result = json.loads((d/"out/report.json").read_bytes())["functions"]["f"]
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["boundary"]["inputs"], ["byte0", "byte1", "byte2"])
+                for direction in ("forward", "reverse"):
+                    self.assertEqual(result[direction]["replay"], "ACCEPTED")
+
+    def test_split_store(self):
+        for little, expected in [(False, "SLICE_PROVED"), (True, "SLICE_REFUTED")]:
+            with self.subTest(little=little), tempfile.TemporaryDirectory() as tmp:
+                result = gisel.compare(STORE.splitlines(), STORE_PARTS.splitlines(),
+                                       Path(tmp), {}, False, little)
+                self.assertEqual(result["status"], expected, result)
+                for direction in ("forward", "reverse"):
+                    self.assertEqual(result[direction]["replay"], "ACCEPTED")
+        for old, new in [("i64 2", "i64 1"), ("align 2", "align 4"),
+                         ("store (s8)", "volatile store (s8)")]:
+            with self.assertRaises(gisel.Unsupported):
+                project(STORE.splitlines(), STORE_PARTS.replace(old, new).splitlines(),
+                        False, little=False)
+
+    def test_split_boundary(self):
+        with self.assertRaises(gisel.Unsupported):
+            project(WIDE.splitlines(), SPLIT.splitlines(), False)
+        for old, new in [("i64 2", "i64 1"), ("i64 2", "i64 3"), ("$x0", "$x1"),
+                         ("align 2", "align 4"), ("load (i8)", "volatile load (i8)"),
+                         ("load (i8)", "load (i8) from %ir.p")]:
+            with self.subTest(new=new), self.assertRaises(gisel.Unsupported):
+                project(WIDE.splitlines(), SPLIT.replace(old, new).splitlines(), False, little=False)
+
+    def test_extending_load(self):
+        from mir import read_rewrite
+        for ext in ("SEXT", "ZEXT"):
+            folded = WIDE.replace("G_LOAD", "G_"+ext+"LOAD").replace("load (i24)", "load (i16)")
+            plain = folded.replace("%1:_(i24) = G_"+ext, "%2:_(i16) = G_")
+            plain = plain.replace("$w0 =", f"%1:_(i24) = G_{ext} %2(i16)\n$w0 =")
+            decl, a, b, info = project(plain.splitlines(), folded.splitlines(), False)
+            self.assertEqual(info["memory"][0][1], "i16")
+            _, dag, _ = read_rewrite(decl + a + "=>\n" + b)
+            self.assertEqual(*dag["outputs"][0])
+            self.assertEqual(dag["nodes"][0][0], "G_"+ext)
+            for bad in (folded.replace("i16", "i24"), folded.replace("align 4", "align 2"),
+                        folded.replace("load (", "volatile load (")):
+                with self.assertRaises(gisel.Unsupported):
+                    project(plain.splitlines(), bad.splitlines(), False)
 
     def test_mmo(self):
         left = BODY.splitlines()

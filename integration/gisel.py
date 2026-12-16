@@ -203,7 +203,7 @@ def compile_side(binary, args, path, cut, dest):
         return dict(info, error=proc.stderr[:1024].decode(errors="replace") or "llc failed"), {}
     text = proc.stdout.decode()
     info.update(target_fields(text))
-    info["littleEndian"] = info["layout"].startswith("e")
+    info["littleEndian"] = byte_order(info["layout"])
     return info, functions(text, cut)
 
 
@@ -288,7 +288,7 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False, 
         right, after = lower_instructions(right, triple)
         cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
         inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
-                                         flatten(right) if cfg[1] else right, fixture)
+                                         flatten(right) if cfg[1] else right, fixture, little=little)
         if before or after:
             info["expanded"] = dict(triple=triple, base=before, head=after)
         if any(cfg):
@@ -319,6 +319,10 @@ def output_dir(args):
     if args.output:
         directory.mkdir(parents=True)
     return directory
+
+
+def byte_order(layout):
+    return {"e": True, "E": False}.get(layout.partition("-")[0])
 
 
 def target_fields(text):
@@ -375,7 +379,7 @@ def diff(args):
     cache, results = {}, {}
     for name in sorted(left.keys() | right.keys()):
         results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                a["layout"].startswith("e"), fixture=True, triple=a["triple"])
+                                byte_order(a["layout"]), fixture=True, triple=a["triple"])
     return save(directory, dict(base=a, head=b, functions=results), cache)
 
 
@@ -431,7 +435,7 @@ def review(args):
                 elif not any(sides.values()):
                     run["status"] = "NO_COMPARABLE_GMIR"
                 else:
-                    little = all(run[k]["littleEndian"] for k in builds)
+                    little = byte_order(run["head"]["layout"])
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
                         item = compare(sides["base"].get(fn), sides["head"].get(fn),
                                        directory, cache, args.diff_only, little, fixture=mir,
