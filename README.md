@@ -389,6 +389,9 @@ is unavailable for these models and frozen choices.
 | [Median](examples/med3-nnan.mir) | Ordered binary32 bounds 2 and 4 and inner `nnan` |
 | [Packed FP8 or BF8](examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |
 | [Wave exit](examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates. Block numbers, PHI incoming order, successor order and copies of the loop mask may vary |
+| [Wave exit with a counter](examples/wave-counter.mir) | The mask records which active lanes left. An independent wrapping i32 counter is captured per lane and can differ at the exit |
+| [First and arbitrary active lanes](examples/readanylane.mir) | The first lane is computed from EXEC. The replacement may pick any active lane. Requires nonempty EXEC and uniform active i32 values at a single program point |
+| [Volatile v3i16](examples/volatile-v3i16.mir) | The explicit AArch64 policy assumes three ordered halfword events for a non-native six-byte load at alignment 8. The proof checks the event trace and the three little-endian return lanes for arbitrary read values. The general memory comparison still preserves event boundaries |
 | [Stack capture](examples/stack-capture.mir) | An arbitrary SP update between save and restore. `stack wave32` and `stack wave64` assume the saved wave offset is a multiple of 32 and 64 respectively. `stack flat` requires no alignment |
 
 These examples isolate local obligations. Applying the result to LLVM

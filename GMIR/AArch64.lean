@@ -118,4 +118,19 @@ theorem volatileSplit :
     loadEvents 0 6 8 ≠ loadEvents 0 8 8 ∧
     Legalizer.bytes [(0,2),(2,2),(4,2)] = Legalizer.bytes [(0,6)] := by decide
 
+/-- Each volatile event may return a different halfword. Only the three
+    little-endian lanes of the return register are observable. -/
+theorem volatileResult (a b c padding : BitVec 16) :
+    let d := padding ++ c ++ b ++ a
+    loadEvents 0 6 8 = loadEvents 0 2 8 ++ loadEvents 2 2 2 ++ loadEvents 4 2 4 ∧
+    d.extractLsb' 0 16 = a ∧ d.extractLsb' 16 16 = b ∧ d.extractLsb' 32 16 = c := by
+  refine ⟨volatileSplit.1, ?_, ?_, ?_⟩
+  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_extractLsb', BitVec.getLsbD_append]
+    simp only [hi, decide_true, Bool.true_and, Nat.zero_add, ite_true]
+    repeat' split
+    all_goals first | omega | congr 1 <;> omega
+
 end GMIR.AArch64

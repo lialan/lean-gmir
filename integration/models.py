@@ -224,7 +224,7 @@ def counted_exit(lines, w, cond):
     mask = lines[:3] + lines[4:7] + lines[8:-10] + lines[-8:-4] + lines[-3:]
     regs = [cond] + [line.partition(":")[0] for line in lines if line.startswith("%")]
     if len(set(regs)) == len(regs) and wave_exit(mask):
-        return "countedExit", f"Legalizer.countedExit {w}"
+        return "countedMask", f"Legalizer.countedMask {w}"
 
 
 def wave_exit(lines):
@@ -377,7 +377,7 @@ def volatile_split(lines):
         return block[-3] == f"{result}:_(<3 x i16>) = G_BUILD_VECTOR " + ", ".join(lanes)
 
     if access(lines[1:6], False) and access(lines[7:], True):
-        return "volatileSplit", "AArch64.volatileSplit"
+        return "volatileResult", "AArch64.volatileResult"
 
 
 def aarch64(obj, widths):
@@ -418,10 +418,12 @@ def match(obj):
     a, b = obj["outputs"][0]
     src, dst = graph(obj, "source", a), graph(obj, "target", b)
     if "G_AMDGPU_READANYLANE" in ops:
+        first = INTRINSIC + "readfirstlane"
+        convergent = first.replace("G_INTRINSIC:", "G_INTRINSIC_CONVERGENT:")
         if (widths == [32] and obj["guard"] == ["uniform", obj["inputs"][0][0]]
-                and src == (INTRINSIC + "readfirstlane", 32, 0)
+                and src in ((first, 32, 0), (convergent, 32, 0))
                 and dst == ("G_AMDGPU_READANYLANE", 32, 0)):
-            return "readAnyLane", "Legalizer.readAnyLane"
+            return "readFirstUniform", "Legalizer.readFirstUniform"
         return
     if bf:
         return bfloat(obj, widths, src, dst)

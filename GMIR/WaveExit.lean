@@ -117,6 +117,37 @@ theorem countedExit (w : Nat) (live : BitVec w) (steps : List (BitVec w × Nat))
   rw [erase]
   exact (waveExit w live steps).2
 
+/-- Record the post-increment value carried by each exit edge. -/
+def counterSteps {w : Nat} (counter : BitVec 32) :
+    List (BitVec w) → List (BitVec w × Nat)
+  | [] => []
+  | m :: ms => (m, (counter + 1).toNat) :: counterSteps (counter + 1) ms
+
+/-- The exit mask records exactly the live lanes with a captured count.
+    Two lanes can leave with different counts despite sharing the mask. -/
+theorem countedMask (w : Nat) (live : BitVec w) (steps : List (BitVec w)) :
+    let mask := (countedLoop live 0 0 steps).1
+    mask = live &&& steps.foldr (· ||| ·) 0 ∧
+    ∀ lane : Fin w, mask.getLsbD lane.val =
+      (live.getLsbD lane.val && (capture lane (counterSteps 0 steps)).isSome) := by
+  have erase (c : BitVec 32) : (counterSteps c steps).map Prod.fst = steps := by
+    induction steps generalizing c with
+    | nil => rfl
+    | cons m ms ih => simp [counterSteps, ih]
+  have h := countedExit w live (counterSteps 0 steps)
+  rw [erase] at h
+  refine ⟨?_, h⟩
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [h ⟨i, hi⟩, ← exitRead, exitMask, erase]
+
+theorem countedDivergence :
+    let steps : List (BitVec 64) := [1, 2]
+    let trace := counterSteps 0 steps
+    countedLoop 3 0 0 steps = (3, 2) ∧
+    capture 0 trace = some 1 ∧ capture 1 trace = some 2 ∧
+    capture 2 trace = none ∧ capture 0 (counterSteps (-1) steps) = some 0 := by decide
+
 /-- An inreg value is uniform over the current active lanes. Inactive
     lanes are unconstrained. Both reads require a nonempty EXEC. -/
 theorem readAnyLane (w : Nat) (active : BitVec w) (x : Fin w → BitVec 32)
@@ -125,5 +156,29 @@ theorem readAnyLane (w : Nat) (active : BitVec w) (x : Fin w → BitVec 32)
     (ha : active.getLsbD anyLane.val) :
     x first = x anyLane ∧ ∀ i : Fin w, active.getLsbD i.val → x anyLane = x i :=
   ⟨uniform first anyLane hf ha, fun i hi => uniform anyLane i ha hi⟩
+
+/-- Choose the first active lane in increasing lane order. No result is
+    promised for an empty EXEC mask. -/
+def firstActive {w : Nat} (active : BitVec w) : Option (Fin w) :=
+  (List.finRange w).find? fun lane => active.getLsbD lane.val
+
+theorem readFirstUniform (w : Nat) (active : BitVec w) (x : Fin w → BitVec 32)
+    (uniform : ∀ i j : Fin w, active.getLsbD i.val → active.getLsbD j.val → x i = x j)
+    (anyLane : Fin w) (ha : active.getLsbD anyLane.val) :
+    (firstActive active).map x = some (x anyLane) ∧
+    ∀ i : Fin w, active.getLsbD i.val → x anyLane = x i := by
+  unfold firstActive
+  cases h : (List.finRange w).find? (fun i => active.getLsbD i.val) with
+  | none => exact False.elim (List.find?_eq_none.mp h anyLane (List.mem_finRange anyLane) ha)
+  | some i =>
+    have hi := List.find?_some (p := fun j : Fin w => active.getLsbD j.val) h
+    obtain ⟨eq, all⟩ := readAnyLane w active x uniform i anyLane hi ha
+    exact ⟨congrArg some eq, all⟩
+
+theorem divergentReads :
+    let x := fun i : Fin 32 => BitVec.ofNat 32 i.val
+    firstActive (0#32) = none ∧
+    (firstActive (6#32)).map x = some 1 ∧
+    (6#32).getLsbD 2 ∧ (firstActive (6#32)).map x ≠ some (x 2) := by decide
 
 end GMIR.Legalizer

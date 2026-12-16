@@ -287,15 +287,18 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 args = args[:2]
             elif op.startswith("G_SHUFFLE_VECTOR:"):
                 raise Invalid("expected G_SHUFFLE_VECTOR with shufflemask")
-            elif op == "G_INTRINSIC":
+            elif op in ("G_INTRINSIC", "G_INTRINSIC_CONVERGENT"):
                 match = re.fullmatch(r"intrinsic\(@(llvm\.[a-z0-9_.]+)\)", args.pop(0))
                 expect(match, "expected intrinsic(@llvm.name)")
                 expect(profile, "missing target declaration")
+                if op == "G_INTRINSIC_CONVERGENT" and (
+                        profile != GFX1100 or match[1] != "llvm.amdgcn.readfirstlane"):
+                    raise Unsupported("unmodeled convergent intrinsic")
                 if match[1] in ("llvm.amdgcn.cvt.pk.fp8.f32", "llvm.amdgcn.cvt.pk.bf8.f32"):
                     if len(args) == 4 and args[-1] in ("0", "-1", "1"):
                         args[-1] = "i32 " + args[-1]
                 op += ":" + profile.replace(" ", ":") + ":" + match[1]
-            elif op.startswith("G_INTRINSIC:"):
+            elif op.startswith(("G_INTRINSIC:", "G_INTRINSIC_CONVERGENT:")):
                 raise Invalid("expected G_INTRINSIC intrinsic(@llvm.name)")
             elif op in ("G_ICMP", "G_FCMP"):
                 kind = "intpred" if op == "G_ICMP" else "floatpred"
