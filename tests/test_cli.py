@@ -918,6 +918,22 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_interleave_replay(self):
+        self.check_replay((EX/"st2.mir").read_text(), "PROVED")
+
+    def test_interleave(self):
+        for k in (2, 3, 4):
+            text = (EX/f"st{k}.mir").read_text()
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+            for old, new in [("store (", "volatile store ("), (", %p\n", ", %v\n"),
+                             ("align 4", "align 1"), ("shufflemask(", "shufflemask(1, "),
+                             (("%y, %x" if k == 2 else f"st{k}), %a, %b"),
+                              ("%x, %y" if k == 2 else f"st{k}), %b, %a"))]:
+                self.assertIn(old, text)
+                self.path.write_text(text.replace(old, new))
+                self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_pack_three(self):
         self.check_replay((EX/"pack-bf16.mir").read_text(), "PROVED")
 

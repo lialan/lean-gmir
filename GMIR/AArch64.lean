@@ -133,4 +133,30 @@ theorem volatileResult (a b c padding : BitVec 16) :
     repeat' split
     all_goals first | omega | congr 1 <;> omega
 
+/-- Map each little-endian store byte to its input lane. Memory outside
+    the ordinary, non-wrapping store is unchanged. -/
+def storeWords (mem : Nat → BitVec 8) (ptr : Nat) (input : Nat → BitVec 32)
+    (indices : List Nat) (addr : Nat) : BitVec 8 :=
+  if ptr ≤ addr then
+    match indices[(addr - ptr) / 4]? with
+    | none => mem addr
+    | some i => (input i).extractLsb' (((addr - ptr) % 4) * 8) 8
+  else mem addr
+
+/-- ST2, ST3 and ST4 emit one element per operand before advancing
+    to the next lane. Part numbers refer to the concatenated inputs. -/
+def interleave (lanes : Nat) (parts : List Nat) : List Nat :=
+  (List.range lanes).flatMap fun i => parts.map fun p => p * lanes + i
+
+theorem interleavedStore (lanes : Nat) (parts mask : List Nat)
+    (h : mask = interleave lanes parts)
+    (mem : Nat → BitVec 8) (ptr : Nat) (input : Nat → BitVec 32) :
+    storeWords mem ptr input mask = storeWords mem ptr input (interleave lanes parts) := by
+  rw [h]
+
+theorem swappedStore :
+    let x := fun i => BitVec.ofNat 32 i
+    storeWords (fun _ => 0) 8 x [2,0,3,1] 8 ≠
+      storeWords (fun _ => 0) 8 x (interleave 2 [0,1]) 8 := by decide
+
 end GMIR.AArch64

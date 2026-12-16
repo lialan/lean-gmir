@@ -414,7 +414,63 @@ def half_pack(n, src, dst):
         return "packFive", "HalfPack.five"
 
 
+def interleaved_store(lines):
+    """One ordinary aligned i32-vector store and one NEON structure store."""
+    if lines[0] != "interleave aarch64" or lines.count("=>") != 1:
+        return
+    mid = lines.index("=>")
+    src, dst = lines[1:mid], lines[mid+1:]
+    if len(dst) < 6 or src[:2] != ["bb.0:", "%p:_(p0) = COPY $x0"]:
+        return
+    store = re.fullmatch(r"G_INTRINSIC_W_SIDE_EFFECTS intrinsic\(@llvm\.aarch64\.neon\.st([234])\), "
+                         r"(.+), %p", dst[-2])
+    if not store:
+        return
+    k = int(store[1])
+    if len(dst) != k+4 or dst[:-2] != src[:k+2] or dst[-1] != "RET_ReallyLR":
+        return
+    inputs = []
+    for i, line in enumerate(dst[2:-2]):
+        m = re.fullmatch(rf"({REGISTER}):_\(<([24]) x i32>\) = COPY \$([dq]){i}", line)
+        if not m or (m[2], m[3]) not in (("2", "d"), ("4", "q")):
+            return
+        if i and n != int(m[2]):
+            return
+        n = int(m[2])
+        inputs.append(m[1])
+    operands = store[2].split(", ")
+    if sorted(operands) != sorted(inputs) or len(set(inputs + ["%p"])) != k+1:
+        return
+    body = src[k+2:]
+    if k == 2:
+        args = inputs
+    else:
+        args = []
+        for a, b in (inputs[:2], (inputs[2], inputs[-1])):
+            name = body[0].partition(":")[0] if body else ""
+            if (not re.fullmatch(REGISTER, name) or name in inputs + args + ["%p"] or
+                    body[0] != f"{name}:_(<{2*n} x i32>) = G_CONCAT_VECTORS {a}, {b}"):
+                return
+            args.append(name)
+            body = body[1:]
+    ty = f"<{n*k} x i32>"
+    if len(body) != 3 or body[-1] != dst[-1]:
+        return
+    shuffle = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_SHUFFLE_VECTOR "
+                           + re.escape(", ".join(args)) + r", shufflemask\(([0-9, ]+)\)", body[0])
+    if not shuffle or shuffle[1] in inputs + args + ["%p"]:
+        return
+    if body[1] != f"G_STORE {shuffle[1]}({ty}), %p(p0) :: (store ({ty}), align 4)":
+        return
+    parts = [inputs.index(x) for x in operands]
+    mask = [p*n+i for i in range(n) for p in parts]
+    if shuffle[2] == ", ".join(map(str, mask)):
+        return "interleavedStore", f"AArch64.interleavedStore {n} {parts} {mask} (by decide)"
+
+
 def match(obj):
+    if "interleave" in obj:
+        return interleaved_store(obj["interleave"])
     if "volatile" in obj:
         return volatile_split(obj["volatile"])
     if "stack" in obj:

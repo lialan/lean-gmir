@@ -1,0 +1,19 @@
+interleave aarch64
+bb.0:
+%p:_(p0) = COPY $x0
+%a:_(<4 x i32>) = COPY $q0
+%b:_(<4 x i32>) = COPY $q1
+%c:_(<4 x i32>) = COPY $q2
+%ab:_(<8 x i32>) = G_CONCAT_VECTORS %a, %b
+%cd:_(<8 x i32>) = G_CONCAT_VECTORS %c, %c
+%v:_(<12 x i32>) = G_SHUFFLE_VECTOR %ab, %cd, shufflemask(0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11)
+G_STORE %v(<12 x i32>), %p(p0) :: (store (<12 x i32>), align 4)
+RET_ReallyLR
+=>
+bb.0:
+%p:_(p0) = COPY $x0
+%a:_(<4 x i32>) = COPY $q0
+%b:_(<4 x i32>) = COPY $q1
+%c:_(<4 x i32>) = COPY $q2
+G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.aarch64.neon.st3), %a, %b, %c, %p
+RET_ReallyLR

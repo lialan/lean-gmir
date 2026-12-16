@@ -461,11 +461,13 @@ def read_rewrite(text):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith(("wave ", "stack ", "volatile ")):
+        if text.lstrip().startswith(("wave ", "stack ", "volatile ", "interleave ")):
             kind = text.split(None, 1)[0]
             obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
                 return [], dict(model=hit[0], mir=obj), None
+            if kind == "interleave":
+                raise Unsupported("unmodeled interleaved store or mismatched lane order")
             if kind == "volatile":
                 raise Unsupported("unmodeled volatile load decomposition")
             if kind == "stack":
