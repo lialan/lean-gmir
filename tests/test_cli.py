@@ -918,6 +918,29 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_wave_users(self):
+        wave = (EX/"wave-temporal.mir").read_text()
+        small = wave.replace("wave 64", "wave 32").replace("i64", "i32").replace("sreg_64", "sreg_32")
+        users = (EX/"phi-users.mir").read_text()
+        pair = "divergent G_PHI, divergent G_PHI"
+        scalar = users.replace("vgpr", "sgpr")
+        for text in (wave, small, users, scalar.replace(pair, "none"), scalar.replace(pair, "other"),
+                     scalar.replace(pair, "divergent G_PHI, uniform G_PHI"),
+                     users.replace("G_CONSTANT i32", "G_FCONSTANT bits32"),
+                     users.replace("32", "16"), users.replace("32", "64")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
+        for text in (wave.replace("temporal %9", "temporal %8"), small.replace("SI_LOOP %3", "SI_LOOP %4"),
+                     wave.replace("G_PHI %6", "G_PHI %1"), users.replace(pair, "none"), scalar,
+                     users.replace(pair, "divergent G_PHI, other"), users.replace("divergent", "uniform"),
+                     users.replace("uses %c", "uses %y"), users.replace("s32", "s8")):
+            self.path.write_text(text)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+    def test_wave_users_replay(self):
+        self.check_replay((EX/"phi-users.mir").read_text(), "PROVED")
+        self.check_replay((EX/"wave-temporal.mir").read_text(), "PROVED")
+
     def test_volatile_widening(self):
         text = (EX/"volatile-no-widen.mir").read_text()
         for good in (text, text.replace("3 x", "7 x").replace("4 x", "8 x").replace("i16", "i8")):

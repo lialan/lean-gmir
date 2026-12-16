@@ -16,6 +16,7 @@ run_cmd do
                  ``AArch64.volatileResult, ``AArch64.neonCopies,
                  ``AArch64.interleavedStore, ``AArch64.swappedStore,
                  ``Legalizer.forbidWiden, ``Mips.word, ``Mips.boundaries,
+                 ``Legalizer.classifyExit, ``Legalizer.constantBank,
                  ``HalfPack.three, ``HalfPack.five,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,

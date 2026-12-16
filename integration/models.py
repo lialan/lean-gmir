@@ -223,7 +223,13 @@ def counted_exit(lines, w, cond):
         return
     mask = lines[:3] + lines[4:7] + lines[8:-10] + lines[-8:-4] + lines[-3:]
     regs = [cond] + [line.partition(":")[0] for line in lines if line.startswith("%")]
-    if len(set(regs)) == len(regs) and wave_exit(mask):
+    if len(set(regs)) != len(regs):
+        return
+    if mask[-1].endswith(f", temporal {out}"):
+        mask[-1] = mask[-1].removesuffix(f", temporal {out}")
+        if wave_exit(mask):
+            return "classifyExit", f"Legalizer.classifyExit {w} (by decide)"
+    elif wave_exit(mask):
         return "countedMask", f"Legalizer.countedMask {w}"
 
 
@@ -262,7 +268,8 @@ def wave_exit(lines):
         return
     defs = [cond, zero[1], acc, step]
     i = 7
-    while copy := re.fullmatch(rf"({REGISTER}):_\({ty}\) = COPY ({REGISTER})\({ty}\)", lines[i]):
+    while i + 7 < len(lines) and (copy := re.fullmatch(
+            rf"({REGISTER}):_\({ty}\) = COPY ({REGISTER})\({ty}\)", lines[i])):
         if copy[2] not in defs[3:]:
             return
         defs.append(copy[1])
@@ -393,6 +400,32 @@ def volatile_split(lines):
 
     if access(lines[1:6], False) and access(lines[7:], True):
         return "volatileResult", "AArch64.volatileResult"
+
+
+def constant_bank(lines):
+    """A complete non-debug use summary for an ordinary scalar constant."""
+    if len(lines) != 4 or lines[0] != "banks amdgpu ordinary":
+        return
+    const = re.fullmatch(rf"({REGISTER}):_\(s(16|32|64)\) = (G_F?CONSTANT) (i|bits)(16|32|64) (-?[0-9]{{1,20}})", lines[1])
+    if not const:
+        return
+    reg, width, opcode, kind, size, value = const.groups()
+    if width != size or (kind == "bits") != (opcode == "G_FCONSTANT"):
+        return
+    if not -(1 << (int(width) - 1)) <= int(value) < 1 << int(width):
+        return
+    start = f"uses {reg} = "
+    if not lines[2].startswith(start):
+        return
+    kinds = {"divergent G_PHI": ".divergentPhi", "uniform G_PHI": ".uniformPhi", "other": ".other"}
+    users = lines[2][len(start):]
+    uses = [] if users == "none" else users.split(", ")
+    if len(uses) > 64 or any(u not in kinds for u in uses):
+        return
+    vgpr = bool(uses) and all(u == "divergent G_PHI" for u in uses)
+    if lines[3] == f"=> {'vgpr' if vgpr else 'sgpr'} {reg}":
+        args = ", ".join(kinds[u] for u in uses)
+        return "constantBank", f"Legalizer.constantBank {width} [{args}] {str(vgpr).lower()} (by decide)"
 
 
 def neon_banks(lines):
@@ -580,7 +613,7 @@ def match(obj):
     if "mips" in obj:
         return mips(obj["mips"])
     if "banks" in obj:
-        return neon_banks(obj["banks"])
+        return constant_bank(obj["banks"]) or neon_banks(obj["banks"])
     if "interleave" in obj:
         return interleaved_store(obj["interleave"])
     if "volatile" in obj:

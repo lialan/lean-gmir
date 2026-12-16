@@ -1,0 +1,4 @@
+banks amdgpu ordinary
+%c:_(s32) = G_CONSTANT i32 1
+uses %c = divergent G_PHI, divergent G_PHI
+=> vgpr %c

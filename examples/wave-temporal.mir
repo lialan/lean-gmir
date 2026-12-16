@@ -1,0 +1,23 @@
+wave 64 breaks %5
+  bb.0:
+    %0:_(i64) = G_CONSTANT i64 0
+    %10:_(i32) = G_CONSTANT i32 0
+
+  bb.1:
+    successors: %bb.2, %bb.1
+
+    %1:_(i64) = G_PHI %3(i64), %bb.1, %0(i64), %bb.0
+    %2:_(i32) = G_PHI %4(i32), %bb.1, %10(i32), %bb.0
+    %3:sreg_64_xexec(i64) = G_INTRINSIC intrinsic(@llvm.amdgcn.if.break), %5(i1), %1(i64)
+    %6:_(i64) = COPY %3(i64)
+    %7:_(i32) = G_CONSTANT i32 1
+    %4:_(i32) = G_ADD %2, %7
+    SI_LOOP %3(i64), %bb.1, implicit-def $exec, implicit-def $scc, implicit $exec
+    G_BR %bb.2
+
+  bb.2:
+    %8:_(i64) = G_PHI %6(i64), %bb.1
+    %9:_(i32) = G_PHI %4(i32), %bb.1
+    G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.end.cf), %8(i64)
+    S_ENDPGM 0
+=> uniform %8, temporal %9

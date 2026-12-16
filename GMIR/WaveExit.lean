@@ -154,6 +154,46 @@ theorem countedDivergence :
     capture 0 trace = some 1 ∧ capture 1 trace = some 2 ∧
     capture 2 trace = none ∧ capture 0 (counterSteps (-1) steps) = some 0 := by decide
 
+/-- A finite trace witnesses why the counter must stay on the temporal
+    divergence list. The mask instead agrees with per-lane capture for
+    every finite trace, including early termination. -/
+theorem classifyExit (w : Nat) (hw : w = 32 ∨ w = 64)
+    (live : BitVec w) (steps : List (BitVec w)) :
+    (∀ lane : Fin w, (countedLoop live 0 0 steps).1.getLsbD lane.val =
+      (live.getLsbD lane.val && (capture lane (counterSteps 0 steps)).isSome)) ∧
+    (∃ trace : List (BitVec w), ∃ i j : Fin w,
+      (countedLoop 3 0 0 trace).1 = 3 ∧
+      capture i (counterSteps 0 trace) = some 1 ∧
+      capture j (counterSteps 0 trace) = some 2) := by
+  refine ⟨(countedMask w live steps).2, ?_⟩
+  rcases hw with rfl | rfl
+  all_goals exact ⟨[1, 2], 0, 1, by decide⟩
+
+inductive ConstantUse where
+  | divergentPhi | uniformPhi | other
+  deriving DecidableEq
+
+def useVGPR (uses : List ConstantUse) : Bool :=
+  !uses.isEmpty && uses.all (· == .divergentPhi)
+
+/-- Users are the complete non-debug use list, with PHI uniformity
+    supplied at the definition. On a taken edge a broadcast constant
+    and the original scalar agree for each incoming active lane. -/
+theorem constantBank (width : Nat) (uses : List ConstantUse) (vgpr : Bool)
+    (policy : useVGPR uses = vgpr)
+    (x : BitVec width) (edge : Nat → Bool) (other : Nat → BitVec width)
+    (written : Nat → BitVec width) (copy : ∀ i, edge i → written i = x) :
+    (vgpr = true ↔ uses ≠ [] ∧ ∀ u ∈ uses, u = .divergentPhi) ∧
+    (fun i => if edge i then written i else other i) =
+      (fun i => if edge i then x else other i) := by
+  constructor
+  · rw [← policy]
+    cases uses <;> simp [useVGPR]
+  · funext i
+    split
+    · exact copy i (by assumption)
+    · rfl
+
 /-- An inreg value is uniform over the current active lanes. Inactive
     lanes are unconstrained. Both reads require a nonempty EXEC. -/
 theorem readAnyLane (w : Nat) (active : BitVec w) (x : Fin w → BitVec 32)
