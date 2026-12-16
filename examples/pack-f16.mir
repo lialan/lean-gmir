@@ -1,0 +1,29 @@
+inputs %in0:_(<5 x i32>)
+%v1:_(<5 x i16>) = G_TRUNC %in0(<5 x i32>)
+%v2:_(<5 x f16>) = G_BITCAST %v1(<5 x i16>)
+%v3:_(i80) = G_BITCAST %v2(<5 x f16>)
+%v4:_(i96) = G_ANYEXT %v3(i80)
+ret %v4
+=>
+%vUV:_(i32), %vUV1:_(i32), %vUV2:_(i32), %vUV3:_(i32), %vUV4:_(i32) = G_UNMERGE_VALUES %in0(<5 x i32>)
+%vC:_(i32) = G_CONSTANT i32 65535
+%vAND:_(i32) = G_AND %vUV, %vC
+%vAND1:_(i32) = G_AND %vUV1, %vC
+%vC1:_(i32) = G_CONSTANT i32 16
+%vSHL:_(i32) = G_SHL %vAND1, %vC1(i32)
+%vOR:_(i32) = G_OR %vAND, %vSHL
+%vAND2:_(i32) = G_AND %vUV2, %vC
+%vAND3:_(i32) = G_AND %vUV3, %vC
+%vSHL1:_(i32) = G_SHL %vAND3, %vC1(i32)
+%vOR1:_(i32) = G_OR %vAND2, %vSHL1
+%vMV:_(i64) = G_MERGE_VALUES %vOR(i32), %vOR1(i32)
+%vAND4:_(i32) = G_AND %vUV4, %vC
+%vC2:_(i32) = G_CONSTANT i32 0
+%vSHL2:_(i32) = G_SHL %vC2, %vC1(i32)
+%vOR2:_(i32) = G_OR %vAND4, %vSHL2
+%vOR3:_(i32) = G_OR %vC2, %vSHL2
+%vMV1:_(i64) = G_MERGE_VALUES %vOR2(i32), %vOR3(i32)
+%vDEF:_(i64) = G_IMPLICIT_DEF
+%vMV2:_(s192) = G_MERGE_VALUES %vMV(i64), %vMV1(i64), %vDEF(i64)
+%vTRUNC:_(i96) = G_TRUNC %vMV2(s192)
+ret %vTRUNC

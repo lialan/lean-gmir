@@ -8,6 +8,7 @@ import GMIR.BFloatLower
 import GMIR.BFloat64
 import GMIR.ScalableInsert
 import GMIR.Freeze
+import GMIR.HalfPack
 import GMIR.FixedWide
 import GMIR.WidenRotate
 import GMIR.Transfer

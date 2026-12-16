@@ -394,6 +394,26 @@ def aarch64(obj, widths):
             return "sqaddCopies", "AArch64.sqaddCopies"
 
 
+def half_pack(n, src, dst):
+    trunc = ("G_TRUNC", (n, 16), 0)
+    if src != ("G_ANYEXT", 16*(n+1), ("G_BITCAST", 16*n, ("G_BITCAST", (n, 16), trunc))):
+        return
+    lanes = [("G_AND", 32, ("G_UNMERGE_VALUES", ((32,)*n, i), 0), lit(32, 65535))
+             for i in range(n)]
+    lanes.extend([lit(32, 0)] * (8-n))
+
+    def word(i):
+        return ("G_OR", 32, lanes[i], ("G_SHL", 32, lanes[i+1], lit(32, 16)))
+
+    low = ("G_MERGE_VALUES", 64, word(0), word(2))
+    if n == 3 and dst == low:
+        return "packThree", "HalfPack.three"
+    high = ("G_MERGE_VALUES", 64, word(4), word(6))
+    wide = ("G_MERGE_VALUES", 192, low, high, ("G_IMPLICIT_DEF", 64))
+    if n == 5 and dst == ("G_TRUNC", 96, wide):
+        return "packFive", "HalfPack.five"
+
+
 def match(obj):
     if "volatile" in obj:
         return volatile_split(obj["volatile"])
@@ -429,6 +449,8 @@ def match(obj):
         return bfloat(obj, widths, src, dst)
     if obj["guard"] != ["true"]:
         return
+    if widths in ([(3, 32)], [(5, 32)]) and "G_ANYEXT" in ops:
+        return half_pack(widths[0][0], src, dst)
     if "G_FLDEXP" in ops and len(widths) == 2:
         w, k = widths
         if (w in (16, 32, 64) and isinstance(k, int) and k <= 32

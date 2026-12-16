@@ -14,6 +14,7 @@ run_cmd do
                  ``Legalizer.countedExit, ``Legalizer.countedMask, ``Legalizer.countedDivergence,
                  ``Legalizer.readAnyLane, ``Legalizer.readFirstUniform, ``Legalizer.divergentReads,
                  ``AArch64.volatileResult,
+                 ``HalfPack.three, ``HalfPack.five,
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,
                  ``Legalizer.volatileEvents, ``FixedDivision.unsignedZero, ``FixedDivision.signedZero, ``Freeze.project,

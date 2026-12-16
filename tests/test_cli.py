@@ -918,6 +918,23 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_pack_three(self):
+        self.check_replay((EX/"pack-bf16.mir").read_text(), "PROVED")
+
+    def test_pack_five(self):
+        self.check_replay((EX/"pack-f16.mir").read_text(), "PROVED")
+
+    def test_pack_limits(self):
+        for name, old, new in [
+                ("pack-bf16", "i32 65535", "i32 65534"),
+                ("pack-f16", "%vMV1(i64), %vDEF(i64)", "%vDEF(i64), %vMV1(i64)"),
+                ("bitcast-bf16", "G_BITCAST %x", "G_FABS %x")]:
+            text = (EX/(name+".mir")).read_text()
+            self.assertIn(old, text)
+            self.path.write_text(text.replace(old, new))
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+        self.assertEqual(self.cli("check", EX/"bitcast-bf16.mir")["status"], "CHECKED")
+
     def test_legalizer_replay(self):
         for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
                      "si64-bf16", "ui64-bf16", "sdivfix-sext", "sdivfix-constant",

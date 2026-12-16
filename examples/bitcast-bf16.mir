@@ -1,0 +1,10 @@
+inputs %x:_(<3 x bf16>)
+%r:_(i48) = G_BITCAST %x
+ret %r
+=>
+%a0:_(bf16), %a1:_(bf16), %a2:_(bf16) = G_UNMERGE_VALUES %x
+%b0:_(i16) = G_BITCAST %a0
+%b1:_(i16) = G_BITCAST %a1
+%b2:_(i16) = G_BITCAST %a2
+%r:_(i48) = G_MERGE_VALUES %b0, %b1, %b2
+ret %r

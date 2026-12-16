@@ -56,7 +56,7 @@ def shape(text):
         return 64
     if not text.startswith("<"):
         return width(int(text[1:]))
-    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+(s1024|[isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
+    m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+(bf16|s1024|[isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
     if m[3].startswith("f") and m[3] not in ("f16","f32","f64"):
         raise Unsupported("expected binary16, binary32 or binary64 lanes")
@@ -135,7 +135,7 @@ def precondition(terms, types):
         if op == "required":
             x, mask = array(args, 2)
             expect(x in types, "unknown guard input")
-            if types[x] == "bf16":
+            if "bf16" in types[x]:
                 raise Unsupported("bf16 guard")
             w = shape(types[x])
             args[1] = bit_pattern(w[1] if isinstance(w, tuple) else w, mask)
@@ -474,6 +474,24 @@ def read_rewrite(text):
         obj = parse_text(text)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
+        if any(isinstance(t, tuple) and t[1] == "bf16" for t in types):
+            if obj["guard"] != ["true"]:
+                raise Unsupported("bfloat vector guard")
+            # Restrict bfloat lanes to representation changes. Never route
+            # arithmetic on these lanes to binary16 semantics.
+            def payload_width(t):
+                if isinstance(t, tuple):
+                    return t[0], payload_width(t[1])
+                return 16 if t == "bf16" else t
+
+            for x in obj["inputs"]:
+                x[1] = payload_width(x[1])
+            for _, op, ws, _ in obj["source"] + obj["target"]:
+                if op not in {"G_BITCAST", "G_UNMERGE_VALUES", "G_MERGE_VALUES", "COPY",
+                              "G_TRUNC", "G_AND", "G_OR", "G_SHL", "G_ANYEXT", "G_IMPLICIT_DEF"}:
+                    raise Unsupported("expected bit operations on bfloat lanes")
+                ws[:] = map(payload_width, ws)
+            types = list(map(payload_width, types))
         if hit := match(obj):
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
         if obj.get("profile") == AARCH64:

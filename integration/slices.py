@@ -122,6 +122,14 @@ def trace(lines, fixture, ids):
                 define(reg, ty, key)
                 live[key] = reg
             continue
+        if eq and rhs == "G_IMPLICIT_DEF":
+            defs = bindings(lhs)
+            check(len(defs) == 1, "expected one implicit result")
+            reg, ty = defs[0]
+            # Do not intern independent nondeterministic choices across traces.
+            define(reg, ty, object())
+            code.append(([reg], [], line))
+            continue
         op = re.match(r"(?:[a-z]+ )*(G_\w+|COPY) ", rhs)
         check(eq and op and op[1] in PURE and not re.search(r"\$|;|\b(implicit|undef)\b", line),
               "unmodeled instruction " + line)

@@ -1,0 +1,20 @@
+inputs %in0:_(<3 x i32>)
+%v1:_(<3 x i16>) = G_TRUNC %in0(<3 x i32>)
+%v2:_(<3 x bf16>) = G_BITCAST %v1(<3 x i16>)
+%v3:_(i48) = G_BITCAST %v2(<3 x bf16>)
+%v4:_(i64) = G_ANYEXT %v3(i48)
+ret %v4
+=>
+%vUV:_(i32), %vUV1:_(i32), %vUV2:_(i32) = G_UNMERGE_VALUES %in0(<3 x i32>)
+%vC:_(i32) = G_CONSTANT i32 65535
+%vAND:_(i32) = G_AND %vUV, %vC
+%vAND1:_(i32) = G_AND %vUV1, %vC
+%vC1:_(i32) = G_CONSTANT i32 16
+%vSHL:_(i32) = G_SHL %vAND1, %vC1(i32)
+%vOR:_(i32) = G_OR %vAND, %vSHL
+%vAND2:_(i32) = G_AND %vUV2, %vC
+%vC2:_(i32) = G_CONSTANT i32 0
+%vSHL1:_(i32) = G_SHL %vC2, %vC1(i32)
+%vOR1:_(i32) = G_OR %vAND2, %vSHL1
+%vMV:_(i64) = G_MERGE_VALUES %vOR(i32), %vOR1(i32)
+ret %vMV
