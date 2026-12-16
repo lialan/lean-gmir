@@ -1,0 +1,10 @@
+inputs %v:_(<2 x i32>)
+%f:_(<2 x i32>) = G_FREEZE %v
+%r:_(<2 x i32>) = G_SHUFFLE_VECTOR %f, %f, shufflemask(1, 1)
+ret %r
+=>
+%x:_(i32) = G_EXTRACT_VECTOR_ELT %v, i32 1
+%a:_(i32) = G_FREEZE %x
+%b:_(i32) = G_FREEZE %a
+%r:_(<2 x i32>) = G_BUILD_VECTOR %a, %b
+ret %r

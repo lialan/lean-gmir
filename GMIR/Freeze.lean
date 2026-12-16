@@ -19,14 +19,37 @@ def Valid (w : Nat) (outputs : List (Read × Read)) : Prop :=
   ∀ (env : Nat → Value w) (target : Nat → BitVec w), ∃ source : Nat → BitVec w,
     ∀ p ∈ outputs, observe env source p.1 = observe env target p.2
 
+/-- Each source choice follows one target observation. A frozen implicit
+    definition can also follow a target lane with a defined live-in. -/
 theorem matchChoices (outputs : List (Read × Read)) (mapping : List Nat)
-    (h : ∀ p ∈ outputs, p.1.input = p.2.input ∧ mapping[p.1.choice]? = some p.2.choice) :
+    (h : ∀ p ∈ outputs, (p.1.input = none ∨ p.1.input = p.2.input) ∧
+      ((mapping[p.1.choice]?.bind fun i => outputs[i]?).map Prod.snd) = some p.2) :
     Valid w outputs := by
   intro env target
-  refine ⟨fun i => target (mapping[i]?.getD 0), ?_⟩
+  let bits (r : Read) := match observe env target r with
+    | .val v => v
+    | .poison => 0
+  refine ⟨fun k => (((mapping[k]?.bind fun i => outputs[i]?).map Prod.snd).map bits).getD 0, ?_⟩
   intro p hp
   obtain ⟨a,b⟩ := h p hp
-  simp [observe, a, b]
+  dsimp only [observe]
+  rw [b]
+  rcases a with a | a <;> rw [a] <;>
+    cases e : (p.2.input.map env).getD .poison <;> simp [bits, observe, e, freeze]
+
+/-- A defined source input fixes the result. Pick a different value for
+    every other live-in and every target choice. -/
+theorem wrongInput (outputs : List (Read × Read)) (hw : 0 < w)
+    (p : Read × Read) (hp : p ∈ outputs) (defined : p.1.input ≠ none)
+    (different : p.1.input ≠ p.2.input) : ¬Valid w outputs := by
+  intro h
+  obtain ⟨source, eq⟩ := h (fun i => .val (if p.1.input = some i then 1 else 0)) (fun _ => 0)
+  have he := eq p hp
+  cases hs : p.1.input with
+  | none => contradiction
+  | some i =>
+    cases ht : p.2.input <;>
+      simp [observe, hs, ht, freeze] at different he <;> omega
 
 theorem splitChoice (outputs : List (Read × Read)) (hw : 0 < w)
     (a b : Read × Read) (ha : a ∈ outputs) (hb : b ∈ outputs)

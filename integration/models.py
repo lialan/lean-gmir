@@ -76,23 +76,39 @@ def scalable(widths, src, dst):
             return "slideInsert", "@Legalizer.slideRV32"
 
 
-def fixed_division(src, dst):
-    if not isinstance(src, tuple) or src[0] not in DIVFIX or src[1:] != (32, 0, 1, lit(32, 8)):
+def fixed_division(w, src, dst):
+    if (not isinstance(src, tuple) or len(src) != 5 or src[0] not in DIVFIX
+            or src[1:4] != (w, 0, 1) or not isinstance(src[4], tuple)
+            or src[4][:2] != ("lit", 32)):
         return
     signed = src[0].startswith("G_S")
     sat = src[0].endswith("SAT")
-    ext = "G_SEXT" if signed else "G_ZEXT"
-    a = ("G_SHL", 64, (ext, 64, 0), lit(64, 8))
-    b = (ext, 64, 1)
-    q = ("G_SDIV" if signed else "G_UDIV", 64, a, b)
-    if signed:
-        rem = ("G_SREM", 64, a, b)
-        inexact = ("G_ICMP:ne", 1, rem, lit(64, 0))
-        negative = ("G_ICMP:slt", 1, ("G_XOR", 64, rem, b), lit(64, 0))
-        q = ("G_SELECT", 64, ("G_AND", 1, inexact, negative), ("G_SUB", 64, q, lit(64, 1)), q)
+    scale = int(src[4][2], 16)
     trunc = ("G_TRUNC_SSAT_S" if signed else "G_TRUNC_USAT_U") if sat else "G_TRUNC"
-    if dst == (trunc, 32, q):
-        return "fixedDivision", f"FixedDivision.lower32 {str(signed).lower()} {str(sat).lower()}"
+    if (not isinstance(dst, tuple) or len(dst) != 3 or dst[:2] != (trunc, w)
+            or not isinstance(dst[2], tuple)):
+        return
+    wide = dst[2][1]
+    if (not isinstance(wide, int) or not w < wide <= 256 or scale + signed > w
+            or w + scale + signed > wide):
+        return
+    ext = "G_SEXT" if signed else "G_ZEXT"
+    a, b = (ext, wide, 0), (ext, wide, 1)
+    if scale:
+        a = ("G_SHL", wide, a, lit(wide, scale))
+    q = ("G_SDIV" if signed else "G_UDIV", wide, a, b)
+    for expanded in ([False, True] if signed else [False]):
+        result = q
+        if signed:
+            rem = (("G_SUB", wide, a, ("G_MUL", wide, q, b)) if expanded
+                   else ("G_SREM", wide, a, b))
+            inexact = ("G_ICMP:ne", 1, rem, lit(wide, 0))
+            negative = ("G_ICMP:slt", 1, ("G_XOR", wide, rem, b), lit(wide, 0))
+            result = ("G_SELECT", wide, ("G_AND", 1, inexact, negative),
+                      ("G_SUB", wide, q, lit(wide, 1)), q)
+        if dst[2] == result:
+            flags = " ".join(str(x).lower() for x in (signed, sat, expanded))
+            return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
 
 
 def bfloat(obj, widths, src, dst):
@@ -124,36 +140,50 @@ def wave_exit(lines):
     """Match a single if.break recurrence, with a fresh predicate per step."""
     if len(lines) < 14 or len(lines) > 64 or not lines[-1].startswith("=> uniform "):
         return
-    header = re.fullmatch(rf"wave (32|64) breaks ({REGISTER})", lines[0])
-    if not header:
+    declaration = re.fullmatch(rf"wave (32|64) breaks ({REGISTER})", lines[0])
+    if not declaration:
         return
-    w, cond = header.groups()
+    w, cond = declaration.groups()
     ty = f"i{w}"
     zero = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_CONSTANT {ty} 0", lines[2])
-    phi = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI ({REGISTER})\({ty}\), %bb\.1, "
-                       rf"({REGISTER})\({ty}\), %bb\.0", lines[5])
-    if not zero or not phi or phi[3] != zero[1]:
+    blocks = [line[:-1] for line in lines if re.fullmatch(r"bb\.(?:0|[1-9][0-9]*):", line)]
+    if not zero or len(blocks) != 3 or len(set(blocks)) != 3:
         return
-    acc, step, init = phi.groups()
-    if lines[1:2] != ["bb.0:"] or lines[3:5] != ["bb.1:", "successors: %bb.2, %bb.1"]:
+    entry, header, exit_block = blocks
+    if (lines[1] != entry + ":" or lines[3] != header + ":" or
+            lines[4] not in (f"successors: %{exit_block}, %{header}",
+                             f"successors: %{header}, %{exit_block}")):
         return
-    if lines[6] != (f"{step}:sreg_{w}_xexec({ty}) = G_INTRINSIC "
-                    f"intrinsic(@llvm.amdgcn.if.break), {cond}(i1), {acc}({ty})"):
+    incoming = rf"({REGISTER})\({ty}\), %(bb\.[0-9]+)"
+    phi = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI {incoming}, {incoming}", lines[5])
+    if not phi:
         return
-    defs = [cond, init, acc, step]
+    edges = {phi[3]: phi[2], phi[5]: phi[4]}
+    if edges.get(entry) != zero[1] or header not in edges:
+        return
+    acc = phi[1]
+    step, sep, rhs = lines[6].partition(":")
+    if not sep or not re.fullmatch(REGISTER, step) or rhs != (
+            f"sreg_{w}_xexec({ty}) = G_INTRINSIC intrinsic(@llvm.amdgcn.if.break), "
+            f"{cond}(i1), {acc}({ty})"):
+        return
+    defs = [cond, zero[1], acc, step]
     i = 7
     while copy := re.fullmatch(rf"({REGISTER}):_\({ty}\) = COPY ({REGISTER})\({ty}\)", lines[i]):
         if copy[2] not in defs[3:]:
             return
         defs.append(copy[1])
         i += 1
-    loop = re.fullmatch(rf"SI_LOOP ({REGISTER})\({ty}\), %bb\.1, implicit-def \$exec, "
+    loop = re.fullmatch(rf"SI_LOOP ({REGISTER})\({ty}\), %{re.escape(header)}, implicit-def \$exec, "
                         r"implicit-def \$scc, implicit \$exec", lines[i])
-    if not loop or loop[1] not in defs[3:] or lines[i+1:i+3] != ["G_BR %bb.2", "bb.2:"]:
+    if not loop or loop[1] not in defs[3:] or edges[header] not in defs[3:]:
+        return
+    if lines[i+1:i+3] != [f"G_BR %{exit_block}", exit_block + ":"]:
         return
     if len(lines) != i+7:
         return
-    out = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI ({REGISTER})\({ty}\), %bb\.1", lines[i+3])
+    out = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_PHI ({REGISTER})\({ty}\), "
+                       rf"%{re.escape(header)}", lines[i+3])
     if not out or out[2] not in defs[3:] or len(set(defs + [out[1]])) != len(defs)+1:
         return
     if lines[i+4:] == [f"G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.end.cf), {out[1]}({ty})",
@@ -222,8 +252,10 @@ def match(obj):
         if (src == ("G_FMAXNUM", 32, ("nnan G_FMINNUM", 32, 0, hi), lo)
                 and dst == ("G_AMDGPU_FMED3", 32, 0, lo, hi)):
             return "med3Nnan", "AMDGPU.med3Nnan"
+    if ops & DIVFIX and len(widths) == 2 and widths[0] == widths[1] and isinstance(widths[0], int):
+        return fixed_division(widths[0], src, dst)
     if widths == [32, 32]:
-        return fixed_division(src, dst) or rotate(src, dst)
+        return rotate(src, dst)
     if (2 <= len(widths) <= 3 and isinstance(widths[0], tuple)
             and isinstance(widths[0][0], str) and widths[0][1] == widths[1]
             and isinstance(src, tuple)):

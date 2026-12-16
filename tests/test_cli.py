@@ -898,7 +898,8 @@ ret i16 0
 
     def test_quantified_rewrites(self):
         for name in ("mask-insert", "slide-insert", "freeze-lanes",
-                     "sdivfix", "udivfixsat", "itobf16", "bf16-add",
+                     "freeze-shuffle", "sdivfix", "sdivfix16", "udivfixsat",
+                     "itobf16", "bf16-add",
                      "packed-fp8", "med3-nnan", "stack-capture"):
             with self.subTest(name=name):
                 case = EX / (name + ".mir")
@@ -906,6 +907,43 @@ ret i16 0
                 self.assertEqual(result["status"], "PROVED")
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
+
+    def check_replay(self, text, status):
+        self.path.write_text(text)
+        result = self.cli("prove", self.path)
+        self.assertEqual(result["status"], status)
+        rewrite = self.work / "original.mir"
+        rewrite.write_text(text)
+        self.package(result["certificate"]["body"])
+        replay = self.cli("replay", self.path, "--rewrite", rewrite)
+        self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
+
+    def test_fixed_widths(self):
+        text = (EX/"sdivfix16.mir").read_text()
+        # Signed saturated division at scale zero omits the shift.
+        zero = text.replace("G_SDIVFIX %x, %y, 15", "G_SDIVFIXSAT %x, %y, 0")
+        zero = zero.replace("%n:_(i32) = G_SHL %a, i32 15\n", "").replace("%n,", "%a,")
+        zero = zero.replace("G_TRUNC ", "G_TRUNC_SSAT_S ").replace(
+            "%rem:_(i32) = G_SREM %a, %b",
+            "%prod:_(i32) = G_MUL %q, %b\n%rem:_(i32) = G_SUB %a, %prod")
+        self.check_replay(zero, "PROVED")
+        unsigned = (EX/"udivfixsat.mir").read_text().replace("i32", "i8").replace("i64", "i16")
+        self.check_replay(unsigned.replace("G_UDIVFIXSAT", "G_UDIVFIX").replace(
+            "G_TRUNC_USAT_U", "G_TRUNC"), "PROVED")
+        for bad in (zero.replace("G_MUL %q, %b", "G_MUL %q, %a"),
+                    text.replace("i32", "i31"), text.replace(" 15", " 16"),
+                    text.replace("G_SEXT", "G_ZEXT"), unsigned.replace("i16", "i15")):
+            self.path.write_text(bad)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+    def test_freeze_routing(self):
+        text = (EX/"freeze-shuffle.mir").read_text()
+        self.check_replay(text.replace("G_FREEZE %a", "G_FREEZE %x"), "REFUTED")
+        self.check_replay(text.replace("%v, i32 1", "%v, i32 0"), "REFUTED")
+        implicit = "%u:_(<2 x i32>) = G_IMPLICIT_DEF\n%f:_(<2 x i32>) = G_FREEZE %u"
+        self.check_replay(text.replace("%f:_(<2 x i32>) = G_FREEZE %v", implicit), "PROVED")
+        self.path.write_text(text.replace("%v, i32 1", "%v, i32 2"))
+        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
     def test_split_freeze(self):
         text = (EX/"freeze-lanes.mir").read_text()
@@ -925,6 +963,16 @@ ret i16 0
         self.package(body)
         self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
         text = case.read_text().replace("64", "32")
+        renamed = text.replace("bb.0", "bb.8").replace("bb.1", "bb.11").replace("bb.2", "bb.23")
+        renamed = renamed.replace("%next(i32), %bb.11, %zero(i32), %bb.8",
+                                  "%zero(i32), %bb.8, %next(i32), %bb.11")
+        renamed = renamed.replace("%bb.23, %bb.11", "%bb.11, %bb.23")
+        self.check_replay(renamed.replace("%next(i32), %bb.11", "%copy(i32), %bb.11", 1), "PROVED")
+        for bad in (renamed.replace("bb.8", "bb.11"), renamed.replace("%bb.8", "%bb.11"),
+                    renamed.replace("%next(i32), %bb.11", "%acc(i32), %bb.11", 1),
+                    renamed.replace("G_BR %bb.23", "G_BR %bb.8")):
+            self.path.write_text(bad)
+            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
         self.path.write_text(text.replace("SI_LOOP %next", "SI_LOOP %copy"))
         self.assertEqual(self.cli("check", self.path)["dag"]["model"], "waveExit")
         for old, new in [("wave 32", "wave 64"), ("G_PHI %copy", "G_PHI %counter"),

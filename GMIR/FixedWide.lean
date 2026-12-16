@@ -2,21 +2,37 @@ import GMIR.FixedDivision
 
 namespace GMIR.FixedDivision
 
+variable {wide : Nat}
+
 /-- The signed correction uses the sign of the XOR, after a truncating
-    division and remainder. The decrement is performed in i64. -/
-def floor64 (a b : BitVec 64) :=
+    division and remainder. The decrement is performed at the widened width. -/
+def floorDiv (expanded : Bool) (a b : BitVec wide) :=
   let q := a.sdiv b
-  let r := a.srem b
+  let r := if expanded then a - q * b else a.srem b
   if r ≠ 0 ∧ (r ^^^ b).toInt < 0 then q - 1 else q
 
-private theorem floor64_eq (a b : BitVec 64) (lo : -2^40 ≤ a.toInt)
-    (hi : a.toInt < 2^40) (nz : b.toInt ≠ 0) :
-    (floor64 a b).toInt = a.toInt.fdiv b.toInt := by
-  have hn : a ≠ BitVec.intMin 64 := by
+private theorem halfWidth (hw : 1 < wide) :
+    (↑(2^wide : Nat) : Int) = 2^(wide-1) * 2 := by
+  rw [Int.natCast_pow, show (↑(2 : Nat) : Int) = 2 by rfl, ← Int.pow_succ,
+      show (wide - 1).succ = wide by omega]
+
+private theorem floorDiv_eq (expanded : Bool) (a b : BitVec wide) (hw : 1 < wide)
+    (lo : -2^(wide-1) < a.toInt) (hi : a.toInt < 2^(wide-1)) (nz : b.toInt ≠ 0) :
+    (floorDiv expanded a b).toInt = a.toInt.fdiv b.toInt := by
+  have hn : a ≠ BitVec.intMin wide := by
     intro h
-    rw [h, BitVec.toInt_intMin] at lo
+    rw [h, BitVec.toInt_intMin, Nat.mod_eq_of_lt (Nat.pow_lt_pow_right
+      (by decide : 1 < 2) (show wide - 1 < wide by omega)), Int.natCast_pow,
+      show (↑(2 : Nat) : Int) = 2 by rfl] at lo
     omega
   have hq := BitVec.toInt_sdiv_of_ne_or_ne a b (Or.inl hn)
+  have rem : a - a.sdiv b * b = a.srem b := by
+    conv =>
+      rhs
+      rw [← BitVec.ofInt_toInt (x := a.srem b), BitVec.toInt_srem, Int.tmod_def,
+        ← hq, Int.mul_comm, Int.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg,
+        BitVec.ofInt_mul]
+    simp [BitVec.sub_eq_add_neg]
   have hr : a.srem b ≠ 0 ↔ a.toInt.tmod b.toInt ≠ 0 := by
     rw [← BitVec.toInt_srem, Ne, Ne, ← BitVec.toInt_inj]
     simp
@@ -25,49 +41,65 @@ private theorem floor64_eq (a b : BitVec 64) (lo : -2^40 ≤ a.toInt)
     rw [Int.natAbs_tdiv]
     exact habs
   rw [← floorAdjust _ _ nz]
-  dsimp only [floor64, adjust]
-  simp only [hr, xorSign, BitVec.toInt_srem]
+  dsimp only [floorDiv, adjust]
+  simp only [rem, ite_self, hr, xorSign, BitVec.toInt_srem]
   split
-  · rw [BitVec.toInt_sub, hq, show (1 : BitVec 64).toInt = 1 by decide]
+  · rw [BitVec.toInt_sub, hq, show (1 : BitVec wide).toInt = 1 from BitVec.toInt_one hw]
+    have := halfWidth hw
     exact Int.bmod_eq_of_le (by omega) (by omega)
   · exact hq
 
-/-- The scale-eight widening path in the i32 legalizer test. The source
-    excludes zero divisors and non-saturating out-of-range quotients. -/
-theorem widen32 (s saturate : Bool) (x y : BitVec 32) :
-    spec s saturate 8 x y =
+/-- One spare bit beyond the scaled input rules out signed division
+    overflow and leaves room for the rounding correction. -/
+theorem widen (w wide scale : Nat) (s saturate expanded : Bool)
+    (room : 0 < w ∧ w + scale + (if s then 1 else 0) ≤ wide) (x y : BitVec w) :
+    spec s saturate scale x y =
       if integer s y = 0 then none else
-        finish 32 s saturate (if s then
-          (floor64 (x.signExtend 64 <<< 8) (y.signExtend 64)).toInt
-        else (((x.setWidth 64 <<< 8) / y.setWidth 64).toNat : Int)) := by
+        finish w s saturate (if s then
+          (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide)).toInt
+        else (((x.setWidth wide <<< scale) / y.setWidth wide).toNat : Int)) := by
+  have hw : w ≤ wide := by omega
   cases s
-  · simp only [spec, integer, Bool.false_eq_true, ite_false, BitVec.toNat_udiv,
-      BitVec.toNat_shiftLeft, BitVec.toNat_setWidth_of_le (by decide : 32 ≤ 64),
-      Nat.shiftLeft_eq, Nat.mod_eq_of_lt (show x.toNat * 2^8 < 2^64 by omega)]
-    rw [Int.fdiv_eq_tdiv_of_nonneg (by omega) (by omega)]
+  · have bound := Nat.mul_lt_mul_of_pos_right x.isLt (Nat.two_pow_pos scale)
+    rw [← Nat.pow_add] at bound
+    have lt := Nat.lt_of_lt_of_le bound
+      (Nat.pow_le_pow_right (by decide) (show w + scale ≤ wide by omega))
+    simp only [spec, integer, Bool.false_eq_true, ite_false, BitVec.toNat_udiv,
+      BitVec.toNat_shiftLeft, BitVec.toNat_setWidth_of_le hw,
+      Nat.shiftLeft_eq, Nat.mod_eq_of_lt lt]
+    have nn : (0:Int) ≤ ↑x.toNat * 2^scale := Int.mul_nonneg (by omega) (Int.pow_nonneg (by decide))
+    rw [Int.fdiv_eq_tdiv_of_nonneg nn (by omega)]
     rw [Int.tdiv_eq_ediv_of_nonneg (by omega)]
     simp
-  · simp only [spec, integer, ite_true]
+  · simp only [ite_true] at room
+    simp only [spec, integer, ite_true]
     split
     · rfl
     · rename_i h
-      have hl := BitVec.le_toInt x
-      have hu := BitVec.toInt_lt (x := x)
-      have ha : (x.signExtend 64 <<< 8).toInt = x.toInt * 2^8 := by
+      have pos : (0 : Int) < 2^scale := Int.pow_pos (by decide)
+      have hl := Int.mul_le_mul_of_nonneg_right (BitVec.le_toInt x) (Int.le_of_lt pos)
+      have hu := Int.mul_lt_mul_of_pos_right (BitVec.toInt_lt (x := x)) pos
+      rw [Int.neg_mul, ← Int.pow_add] at hl
+      rw [← Int.pow_add] at hu
+      have strict := Int.pow_lt_pow_of_lt (by decide : (1:Int) < 2)
+        (show w - 1 + scale < wide - 1 by omega)
+      have ha : (x.signExtend wide <<< scale).toInt = x.toInt * 2^scale := by
         rw [BitVec.shiftLeft_eq_mul_twoPow, BitVec.toInt_mul,
-          BitVec.toInt_signExtend_of_le (by decide), show (BitVec.twoPow 64 8).toInt = 2^8 by decide]
+          BitVec.toInt_signExtend_of_le hw, BitVec.toInt_twoPow,
+          ite_eq_right (by omega), ite_eq_right (by omega)]
+        have := halfWidth (wide := wide) (by omega)
         exact Int.bmod_eq_of_le (by omega) (by omega)
-      have hb := BitVec.toInt_signExtend_of_le (x := y) (by decide : 32 ≤ 64)
-      rw [floor64_eq _ _ (by omega) (by omega) (by omega), ha, hb]
+      have hb := BitVec.toInt_signExtend_of_le (x := y) hw
+      rw [floorDiv_eq expanded _ _ (by omega) (by omega) (by omega) (by omega), ha, hb]
 
-/-- Only defined source executions constrain the widened result. The
-    non-saturating target truncates even for out-of-range quotients. -/
-theorem lower32 (s saturate : Bool) (x y z : BitVec 32)
-    (defined : spec s saturate 8 x y = some z) :
-    let q := if s then (floor64 (x.signExtend 64 <<< 8) (y.signExtend 64)).toInt
-             else (((x.setWidth 64 <<< 8) / y.setWidth 64).toNat : Int)
-    (if saturate then sat 32 s q else BitVec.ofInt 32 q) = z := by
-  rw [widen32] at defined
+/-- Only defined source executions constrain the widened result. -/
+theorem lowerWide (w wide scale : Nat) (s saturate expanded : Bool)
+    (room : 0 < w ∧ w + scale + (if s then 1 else 0) ≤ wide) (x y z : BitVec w)
+    (defined : spec s saturate scale x y = some z) :
+    let q := if s then (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide)).toInt
+             else (((x.setWidth wide <<< scale) / y.setWidth wide).toNat : Int)
+    (if saturate then sat w s q else BitVec.ofInt w q) = z := by
+  rw [widen w wide scale s saturate expanded room] at defined
   unfold finish at defined
   dsimp only
   split at defined
@@ -84,6 +116,6 @@ theorem splitScale (a b : Int) (l r : Nat) (exactDiv : (2:Int)^r ∣ b) :
   exact Int.mul_fdiv_mul_of_pos_left _ _ (Int.pow_pos (by decide))
 
 theorem truncationWrong :
-    floor64 (-256) 3 ≠ (-256 : BitVec 64).sdiv 3 := by decide
+    floorDiv false (-256 : BitVec 64) 3 ≠ (-256 : BitVec 64).sdiv 3 := by decide
 
 end GMIR.FixedDivision

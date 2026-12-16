@@ -301,6 +301,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 index = args.pop()
                 expect(re.fullmatch("[0-9]{1,3}", index), "expected subvector index")
                 op += ":" + index
+            elif op.startswith(("G_INSERT_SUBVECTOR:", "G_EXTRACT_SUBVECTOR:")):
+                raise Invalid("expected a separate subvector index")
             elif op in ("G_VASHR", "G_VLSHR"):
                 raise Unsupported("AArch64-specific " + op)
             operands = [operand(a) for a in args]
@@ -464,9 +466,13 @@ def read_rewrite(text):
         if "G_AMDGPU_FMED3" in ops or "nnan G_FMINNUM" in ops:
             raise Unsupported("unmodeled median or missing inner nnan")
         frozen = "G_FREEZE" in ops
-        if frozen and (pointers or ptr_out or ops - {"G_FREEZE", "G_IMPLICIT_DEF", "COPY",
-                "G_BUILD_VECTOR", "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR"}):
-            raise Unsupported("unsupported freeze region")
+        if frozen:
+            allowed = {"G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",
+                       "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR",
+                       "G_SPLAT_VECTOR", "G_INSERT_VECTOR_ELT", "G_EXTRACT_VECTOR_ELT",
+                       "G_INSERT_SUBVECTOR", "G_EXTRACT_SUBVECTOR"}
+            if pointers or ptr_out or any(op.partition(":")[0] not in allowed for op in ops):
+                raise Unsupported("unsupported freeze region")
         if not frozen and any((t[1] if isinstance(t, tuple) else t) > 256 for t in types):
             raise Unsupported("width above 256")
         if frozen or pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(

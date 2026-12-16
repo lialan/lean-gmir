@@ -365,8 +365,12 @@ and [converting through i16](examples/f16-to-i8.mir). An inconclusive
 proof attempt leaves the result `UNKNOWN` and produces no certificate.
 
 [Freeze](examples/freeze-lanes.mir) checks all output lanes together.
-Two uses of a frozen register must agree. Splitting a shared choice into
-two independent choices can produce a replayable counterexample.
+[Shuffles and constant indices](examples/freeze-shuffle.mir) route frozen
+lanes without creating choices. Freezing an already frozen lane preserves
+its choice. Splitting a shared choice or selecting the wrong live-in can
+produce a replayable counterexample. A frozen implicit definition can
+follow a more defined target lane. Guarded and scalable regions remain
+unsupported.
 
 When the proof contains `model`, the [Python matcher](integration/models.py)
 selects a quantified Lean theorem from the typed instruction pattern.
@@ -379,11 +383,11 @@ is unavailable for these models and frozen choices.
 | --- | --- |
 | [Widen rotate](examples/widen-rotr.mir) | i8 or i16 repeated to i32, with arbitrary high bits of the shift amount and a matching source choice |
 | [Mask insert](examples/mask-insert.mir) and [RV32 insert](examples/slide-insert.mir) | Defined index, low-bit extraction or two low-word-first slides. RV32 requires fewer than 2³² lanes, an all-ones mask and an undisturbed tail |
-| [Fixed-point division](examples/sdivfix.mir) | i32 operands widened to i64, scale 8, signed floor correction and optional saturation on the defined domain |
+| [Fixed-point division](examples/sdivfix.mir) | Scalar width `w` widened to at most 256 bits. Unsigned scale ≤ `w`, signed scale < `w`. The intermediate needs `w + scale` bits plus one signed correction bit. [Example at scale 15](examples/sdivfix16.mir). Optional saturation, defined source executions only |
 | [Integer to bf16](examples/itobf16.mir) and [bf16 arithmetic](examples/bf16-add.mir) | i32 round-to-odd path or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand |
 | [Median](examples/med3-nnan.mir) | Ordered binary32 bounds 2 and 4 and inner `nnan` |
 | [Packed FP8 or BF8](examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |
-| [Wave exit](examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates |
+| [Wave exit](examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates. Block numbers, PHI incoming order, successor order and copies of the loop mask may vary |
 | [Stack capture](examples/stack-capture.mir) | An arbitrary SP update between save and restore. `stack wave32` and `stack wave64` assume the saved wave offset is a multiple of 32 and 64 respectively. `stack flat` requires no alignment |
 
 These examples isolate local obligations. Applying the result to LLVM
