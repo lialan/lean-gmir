@@ -109,7 +109,7 @@ inductive Expr : Nat → Type where
   | exponent (name : String) (a : Expr m) : Expr n
   | scaledNibble (name : String) (a : Expr 32) : Expr 32
   | orc (a : Expr n) : Expr n
-  | division (signed paired remainder : Bool) (a : Expr n) (b : BitVec n) : Expr n
+  | division (signed paired remainder : Bool) (a b : Expr n) : Expr n
   | rotateBy (left : Bool) (a : Expr n) (b : Expr m) : Expr n
   | shlSat (signed : Bool) (a : Expr n) (b : Expr m) : Expr n
   | cmp3 (signed : Bool) (a b : Expr m) : Expr n
@@ -253,9 +253,8 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
     | .poison => .poison
   | _, .orc a => orcVal (a.eval e)
   | _, .division signed _ rem a b =>
-    match a.eval e with
-    | .poison => .poison
-    | .val x => let qr := divRem signed x b; .val (if rem then qr.2 else qr.1)
+    strict (fun x y => let qr := divRem signed x y; if rem then qr.2 else qr.1)
+      (a.eval e) (b.eval e)
   | _, .rotateBy left a b => rotate left (a.eval e) (b.eval e)
   | w, .shlSat s a b =>
     shift (fun x n => sat w s ((if s then x.toInt else (x.toNat : Int)) * 2^n)) (a.eval e) (b.eval e)
@@ -331,7 +330,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .division signed paired rem a b => do
     let op := (if signed then "G_S" else "G_U") ++
       (if paired then "DIVREM" else if rem then "REM" else "DIV")
-    node op (if paired then [w,w] else [w]) [← a.emit, ← (Expr.lit b).emit]
+    node op (if paired then [w,w] else [w]) [← a.emit, ← b.emit]
       (if paired && rem then 1 else 0)
   | w, .rotateBy left a b => do node (if left then "G_ROTL" else "G_ROTR") [w] [← a.emit, ← b.emit]
   | w, .shlSat s a b => do node (if s then "G_SSHLSAT" else "G_USHLSAT") [w] [← a.emit, ← b.emit]
@@ -394,7 +393,21 @@ def Binary32.fits (s : Bool) (f : Facts 32) :=
   (List.range 34).any fun n =>
     decide (limit s f ≤ 2^n) && f.zero.toNat % 2^(n-24) == 2^(n-24)-1
 
+/-- Both operands are defined, representable at k bits and safe to divide
+    at both widths. No trap is represented as a poison value. -/
+def divFits (signed : Bool) (k : Nat) : Value w → Value w → Bool
+  | .val x, .val y =>
+    let a := x.setWidth k
+    let b := y.setWidth k
+    y != 0 && b != 0 &&
+      if signed then
+        x.toInt == a.toInt && y.toInt == b.toInt &&
+        !(x == BitVec.intMin w && y == -1) && !(a == BitVec.intMin k && b == -1)
+      else x.toNat == a.toNat && y.toNat == b.toNat
+  | _, _ => false
+
 inductive Guard where
+  | divFits (signed : Bool) (w k i j : Nat)
   | fits (s : Bool)
   | integral
   | conj (left right : Guard)
@@ -426,6 +439,7 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .divFits s w k i j => GMIR.divFits s k (e.read w i) (e.read w j)
   | .fits s => Binary32.fits s (e.facts 32 0)
   | .integral => Binary32.integral (e.read 32 0)
   | .conj l r => l.holds e && r.holds e
@@ -475,6 +489,8 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .divFits s w k i j =>
+    toJson [toJson (if s then "sdivfits" else "udivfits"), toJson w, toJson i, toJson j, toJson k]
   | .fits s => toJson [toJson "fits32",toJson s]
   | .integral => toJson ["integral32"]
   | .conj l r => toJson [toJson "and",l.json,r.json]

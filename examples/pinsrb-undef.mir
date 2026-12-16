@@ -1,0 +1,6 @@
+select x86 sse4.1 v16i8
+G_BUILD_VECTOR undef, %x, undef, undef, undef, undef, undef, %y, undef, undef, undef, undef, undef, undef, undef, undef
+=>
+base undef
+PINSRB anyext %x, 1
+PINSRB anyext %y, 7

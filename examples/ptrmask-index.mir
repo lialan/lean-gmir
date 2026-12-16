@@ -1,0 +1,11 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %p:_(p8), %m:_(i48)
+%r:_(p8) = G_PTRMASK %p, %m
+ret %r
+=>
+%lo:_(i64), %hi:_(i64) = G_UNMERGE_VALUES %p
+%ext:_(i64) = G_ANYEXT %m
+%mask:_(i64) = G_OR %ext, i64 -281474976710656
+%low:_(i64) = G_AND %lo, %mask
+%r:_(p8) = G_MERGE_VALUES %low, %hi
+ret %r

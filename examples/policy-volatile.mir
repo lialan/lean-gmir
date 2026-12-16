@@ -1,0 +1,5 @@
+policy volatile scalarize <3 x i16>
+=>
+volatile load 2 at 0
+volatile load 2 at 2
+volatile load 2 at 4

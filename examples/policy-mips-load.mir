@@ -1,0 +1,6 @@
+policy mips load s64 %wide
+%hint = G_ASSERT_SEXT %wide, 48
+%copy = COPY %hint
+use %hint G_UNMERGE_VALUES
+use %copy gpr
+=> gpr

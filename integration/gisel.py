@@ -1,4 +1,4 @@
-"""Compare GlobalISel snapshots from two explicitly supplied llc builds."""
+"""Compare GlobalISel snapshots across builds or pass boundaries."""
 from collections import Counter
 import hashlib
 import json
@@ -104,6 +104,11 @@ def options(line, mir=False):
             require(re.fullmatch(r"[\w-]+(?:,[\w-]+)*", value), "invalid pass list")
             out.append("-run-pass=" + value)
             continue
+        if mir and key in ("aarch64postlegalizercombiner-only-enable-rule",
+                           "amdgpupostlegalizercombiner-only-enable-rule"):
+            require(value == "simplify_demanded_bits", "unsupported combiner rule")
+            out.append(arg)
+            continue
         if key == "pass-remarks-missed" and value == "gisel*":
             out.append(arg)
             continue
@@ -158,7 +163,12 @@ def cuts(args, text, hints=()):
     return ["legalizer", bank]
 
 
-def functions(text, cut):
+# Legalized, RegBankSelected, Selected in pipeline order.
+STAGES = [("false", "false", "false"), ("true", "false", "false"),
+          ("true", "true", "false"), ("true", "true", "true")]
+
+
+def functions(text, cut, *, forward=False):
     result = {}
     for doc in re.split(r"^--- *\n", text, flags=re.M)[1:]:
         name = re.search(r"^name: +(.+?) *$", doc, re.M)
@@ -166,18 +176,30 @@ def functions(text, cut):
             continue
         require(name[1] not in result, "duplicate MachineFunction")
         flags = dict(re.findall(r"^(\w+): +(true|false) *$", doc, re.M))
-        expected = dict(failedISel="false", selected="false", regBankSelected="false",
-                        legalized="false" if cut in ("ir-translator", "legalizer") else "true")
-        if cut == "dump" or cut.startswith("-run-pass="):
-            # MIR fixtures need not set legalized before invoking a combiner.
-            expected.pop("legalized")
-            if "legalizer" in cut.partition("=")[2].split(","):
-                expected["legalized"] = "true"
         body = re.search(r"^body: *\|\n(.*?)^\.\.\.", doc, re.M | re.S)
         lines = [s.strip() for s in body[1].splitlines() if s.strip()] if body else []
-        valid = all(flags.get(k, "false" if cut == "dump" else None) == v
-                    for k, v in expected.items()) and flags.get("isSSA") != "false"
-        result[name[1]] = lines if valid and lines else None
+        if forward:
+            # Only full llc dumps identify both the SSA and selection stages.
+            keys = ("legalized", "regBankSelected", "selected")
+            stage = tuple(flags.get(k) for k in keys)
+            valid = (flags.get("isSSA") == "true" and flags.get("failedISel") == "false"
+                     and stage in STAGES)
+            if "legalizer" in cut.partition("=")[2].split(","):
+                valid = valid and stage[0] == "true"
+            if "instruction-select" in cut.partition("=")[2].split(","):
+                valid = valid and stage[2] == "true"
+            result[name[1]] = (lines, STAGES.index(stage)) if valid and lines else None
+        else:
+            expected = dict(failedISel="false", selected="false", regBankSelected="false",
+                            legalized="false" if cut in ("ir-translator", "legalizer") else "true")
+            if cut == "dump" or cut.startswith("-run-pass="):
+                # MIR fixtures need not set legalized before invoking a combiner.
+                expected.pop("legalized")
+                if "legalizer" in cut.partition("=")[2].split(","):
+                    expected["legalized"] = "true"
+            valid = all(flags.get(k, "false" if cut == "dump" else None) == v
+                        for k, v in expected.items()) and flags.get("isSSA") != "false"
+            result[name[1]] = lines if valid and lines else None
     return result
 
 
@@ -186,7 +208,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def compile_side(binary, args, path, cut, dest):
+def compile_side(binary, args, path, cut, dest, *, forward=False):
     stop = []
     if not cut.startswith("-run-pass=") and not any(x.startswith("-stop-") for x in args):
         after = {"ir-translator": "ir-translator", "after-legalizer": "legalizer"}
@@ -204,7 +226,9 @@ def compile_side(binary, args, path, cut, dest):
     text = proc.stdout.decode()
     info.update(target_fields(text))
     info["littleEndian"] = byte_order(info["layout"])
-    return info, functions(text, cut)
+    if forward:
+        info["subtargets"] = subtargets(text)
+    return info, functions(text, cut, forward=forward)
 
 
 def computation(lines, *, fixture=False):
@@ -267,13 +291,15 @@ def verify(directory, text, cache):
         require(replay["replay"] == "ACCEPTED" and replay["status"] == status,
                 "certificate replay failed")
         item.update(certificate=cert.name, replay="ACCEPTED")
+        if model := replay["proof"].get("model"):
+            item["proofModel"] = model
     elif "reason" in answer:
         item.update(reason=answer["reason"])
     cache[key] = item
     return item
 
 
-def compare(left, right, directory, cache, diff_only, little, *, fixture=False, triple=""):
+def compare(left, right, directory, cache, diff_only, little, *, fixture=False, triple="", forward=False):
     if not left or not right:
         return dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
     if left == right:
@@ -297,12 +323,66 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False, 
             raise Unsupported("unknown or big-endian bitcast")
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
-    result = directions(directory, cache, inputs, src, dst)
+    if forward:
+        result = refinement(directory, cache, inputs + src + "=>\n" + dst)
+    else:
+        result = directions(directory, cache, inputs, src, dst)
     if any(cfg):
         result["status"] = "CFG_" + result["status"]
     elif info["memory"]:
         result["status"] = "SLICE_" + result["status"]
     return dict(result, boundary=info)
+
+
+def refinement(directory, cache, rewrite):
+    item = verify(directory, rewrite, cache)
+    return dict(status=item["status"], forward=item)
+
+
+def subtargets(text):
+    """Read per-function CPU and feature attributes from the embedded IR."""
+    groups = dict(re.findall(r"^ +attributes #(\d+) = \{ (.*) \}$", text, re.M))
+    result = {}
+    for name, group in re.findall(r"^ +define [^@\n]+@([\w.]+)\([^\n]*\)(?: #(\d+))? \{$", text, re.M):
+        if group and group not in groups:
+            continue
+        attrs = groups.get(group, "")
+        result[name] = dict(re.findall(r'"(target-cpu|target-features)"="([^"]*)"', attrs))
+    return result
+
+
+def compare_pass(name, before, after, a, b, directory, cache, diff_only):
+    if not before or not after:
+        return dict(status="NO_COMPARABLE_GMIR", base=bool(before), head=bool(after))
+    left, start = before
+    right, end = after
+    target = a["subtargets"].get(name)
+    little = byte_order(a["layout"])
+    if not a["triple"] or little is None or target is None or target != b["subtargets"].get(name):
+        return dict(status="UNSUPPORTED", reason="missing target or incompatible subtargets")
+    if start > end:
+        return dict(status="UNSUPPORTED", reason="reversed pass stages")
+    if diff_only or left == right:
+        return dict(status="NO_GMIR_CHANGE" if left == right else "GMIR_CHANGE")
+    if (start, end) == (2, 3):
+        model = "banks aarch64"
+    elif end < 2 and any("@llvm.aarch64.neon.st" in line for line in right):
+        model = "interleave aarch64"
+    elif end < 2:
+        return compare(left, right, directory, cache, False, little, fixture=True,
+                       triple=a["triple"], forward=True)
+    else:
+        return dict(status="UNSUPPORTED", reason="unmodeled register bank or selection stage")
+    features = target.get("target-features", "").split(",")
+    if (a["triple"].partition("-")[0] != "aarch64" or not little
+            or "+neon" not in features or "-neon" in features):
+        return dict(status="UNSUPPORTED", reason="expected little-endian AArch64 with explicit NEON")
+    if any("SQRDML" in line for line in right) and ("+rdm" not in features or "-rdm" in features):
+        return dict(status="UNSUPPORTED", reason="expected explicit RDM")
+    if model == "interleave aarch64" and not any(" :: " in line for line in right):
+        return dict(status="UNSUPPORTED", reason="missing target store memory operand")
+    rewrite = "\n".join([model, *left, "=>", *right, ""])
+    return dict(refinement(directory, cache, rewrite), model=model)
 
 
 def directions(directory, cache, inputs, src, dst):
@@ -373,14 +453,24 @@ def diff(args):
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
     require((a["triple"], a["layout"]) == (b["triple"], b["layout"]), "incompatible targets")
-    left, right = functions(base, "dump"), functions(head, "dump")
+    left = functions(base, "dump", forward=args.forward)
+    right = functions(head, "dump", forward=args.forward)
+    if args.forward:
+        a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
     require(left and right, "expected LLVM YAML MIR dumps")
     directory = output_dir(args)
     cache, results = {}, {}
     for name in sorted(left.keys() | right.keys()):
-        results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                byte_order(a["layout"]), fixture=True, triple=a["triple"])
-    return save(directory, dict(base=a, head=b, functions=results), cache)
+        if args.forward:
+            results[name] = compare_pass(name, left.get(name), right.get(name), a, b,
+                                         directory, cache, args.diff_only)
+        else:
+            results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
+                                    byte_order(a["layout"]), fixture=True, triple=a["triple"])
+    report = dict(base=a, head=b, functions=results)
+    if args.forward:
+        report["forwardOnly"] = True
+    return save(directory, report, cache)
 
 
 def save(directory, report, cache):
@@ -392,8 +482,11 @@ def save(directory, report, cache):
 
 def review(args):
     directory = output_dir(args)
-    builds = dict(base=args.base_llc.resolve(), head=args.head_llc.resolve())
-    report = dict(output=str(directory), compilers={k: dict(path=str(p), sha256=sha(p))
+    forward = args.command == "pass"
+    builds = (dict(base=args.llc.resolve(), head=args.llc.resolve()) if forward else
+              dict(base=args.base_llc.resolve(), head=args.head_llc.resolve()))
+    hashes = {path: sha(path) for path in set(builds.values())}
+    report = dict(output=str(directory), compilers={k: dict(path=str(p), sha256=hashes[p])
                   for k,p in builds.items()}, tests=[], runs=[])
     cache, counts = {}, Counter()
     for i,(name,data) in enumerate(inputs(args.sources, report)):
@@ -402,10 +495,11 @@ def review(args):
         path.write_bytes(data)
         text = data.decode()
         report["tests"].append(dict(name=name, file=path.name, sha256=sha(path)))
-        commands = list(runs(text, mir))
+        commands = [] if forward and not mir else list(runs(text, mir))
         if not commands:
             counts["NO_COMPARABLE_GMIR"] += 1
-            report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason="no RUN"))
+            reason = "expected a MIR pass test" if forward and not mir else "no RUN"
+            report["runs"].append(dict(test=i, status="NO_COMPARABLE_GMIR", reason=reason))
         for line in commands:
             try:
                 flags = options(line, mir)
@@ -419,8 +513,10 @@ def review(args):
                 report["runs"].append(run)
                 sides = {}
                 for side, binary in builds.items():
+                    stage = "-run-pass=none" if forward and side == "base" else cut
+                    argv = [stage if flag == cut else flag for flag in flags]
                     run[side], sides[side] = compile_side(
-                        binary, flags, path, cut, directory/f"{index}-{side}.mir")
+                        binary, argv, path, stage, directory/f"{index}-{side}.mir", forward=forward)
                 if cut == "ir-translator" and sides["head"] and not args.diff_only:
                     _, target = snapshot(directory/run["head"]["dump"])
                     _, source = snapshot(path)
@@ -437,9 +533,13 @@ def review(args):
                 else:
                     little = byte_order(run["head"]["layout"])
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
-                        item = compare(sides["base"].get(fn), sides["head"].get(fn),
-                                       directory, cache, args.diff_only, little, fixture=mir,
-                                       triple=run["head"]["triple"])
+                        left, right = sides["base"].get(fn), sides["head"].get(fn)
+                        if forward:
+                            item = compare_pass(fn, left, right, run["base"], run["head"],
+                                                directory, cache, args.diff_only)
+                        else:
+                            item = compare(left, right, directory, cache, args.diff_only, little,
+                                           fixture=mir, triple=run["head"]["triple"])
                         run["functions"][fn] = item
                         counts[item["status"]] += 1
                     continue
@@ -448,6 +548,8 @@ def review(args):
         counts["NO_COMPARABLE_GMIR"] += 1
     validation = Counter(item["status"] for run in report["runs"]
                          for item in run.get("validation", {}).values())
+    if forward:
+        report["forwardOnly"] = True
     report.update(counts=dict(counts), validationCounts=dict(validation))
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     return dict(output=str(directory), counts=dict(counts), validationCounts=dict(validation),

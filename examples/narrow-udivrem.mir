@@ -1,0 +1,11 @@
+inputs %x:_(i64), %y:_(i64)
+pre udivfits(%x, %y, 32)
+%q:_(i64), %r:_(i64) = G_UDIVREM %x, %y
+ret %q, %r
+=>
+%a:_(i32), %ah:_(i32) = G_UNMERGE_VALUES %x
+%b:_(i32), %bh:_(i32) = G_UNMERGE_VALUES %y
+%q:_(i32), %r:_(i32) = G_UDIVREM %a, %b
+%u:_(i64) = G_MERGE_VALUES %q, i32 0
+%v:_(i64) = G_MERGE_VALUES %r, i32 0
+ret %u, %v

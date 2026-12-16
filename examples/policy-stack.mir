@@ -1,0 +1,2 @@
+policy stack v256:128:256 stack 16 min 4 stride 12
+=> align 16 access 4

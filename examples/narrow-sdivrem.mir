@@ -1,0 +1,11 @@
+inputs %x:_(i64), %y:_(i64)
+pre sdivfits(%x, %y, 32)
+%q:_(i64), %r:_(i64) = G_SDIVREM %x, %y
+ret %q, %r
+=>
+%a:_(i32) = G_TRUNC %x
+%b:_(i32) = G_TRUNC %y
+%q:_(i32), %r:_(i32) = G_SDIVREM %a, %b
+%u:_(i64) = G_SEXT %q
+%v:_(i64) = G_SEXT %r
+ret %u, %v

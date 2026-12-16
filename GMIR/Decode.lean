@@ -54,7 +54,19 @@ def offsetOf (op : String) : Result Nat := do
   let some i := field.toNat? | throw "field offset"
   return i
 
-def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
+/-- Match the exact input pair or its low parts, in operand order. -/
+def Guard.permitsDiv (s : Bool) {n : Nat} (a b : Expr n) : Guard → Bool
+  | .conj l r => l.permitsDiv s a b || r.permitsDiv s a b
+  | .divFits signed w k i j =>
+    signed == s && match a, b with
+    | .input x, .input y => n == w && x == i && y == j
+    | @Expr.part u _ (.input x) 0, @Expr.part v _ (.input y) 0
+    | @Expr.resize u _ false (.input x), @Expr.resize v _ false (.input y) =>
+      n == k && u == w && v == w && x == i && y == j
+    | _, _ => false
+  | _ => false
+
+def instruction (g : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
   if ["G_SDIV","G_UDIV","G_SREM","G_UREM","G_SDIVREM","G_UDIVREM"].contains op then
@@ -62,11 +74,13 @@ def instruction (op : String) (ws : List Nat) (args : List Term) : Result (List 
     let paired := op.endsWith "DIVREM"
     let signed := op.startsWith "G_S"
     if ws != (if paired then [a.w,a.w] else [a.w]) then throw "division result"
-    let .lit d := (← b.atWidth a.w) | throw "unsupported divisor"
-    if d == 0 then throw "unsupported divisor"
-    if signed && d.toInt == -1 then
-      let .lit x := a.term | throw "unsupported divisor"
-      if x.toNat == 2^(a.w-1) then throw "unsupported divisor"
+    let d ← b.atWidth a.w
+    if let .lit y := d then
+      if y == 0 then throw "unsupported divisor"
+      if signed && y.toInt == -1 then
+        let .lit x := a.term | throw "unsupported divisor"
+        if x.toNat == 2^(a.w-1) then throw "unsupported divisor"
+    else if !g.permitsDiv signed a.term d then throw "unsupported divisor"
     let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
     return if paired then [term false, term true] else [term (op.endsWith "REM")]
   if op == "G_MERGE_VALUES" then
@@ -294,6 +308,14 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     | "ones" => return .ones n k
     | "zero" => return .zero n k
     | _ => throw "guard"
+  | [.str op,w,i,j,.num k] =>
+    if op != "sdivfits" && op != "udivfits" then throw "guard"
+    let n ← width w
+    let m ← width (.num k)
+    let x ← i.getNat?
+    let y ← j.getNat?
+    if m > n || ws[x]? != some n || ws[y]? != some n then throw "division guard"
+    return .divFits (op == "sdivfits") n m x y
   | [.str "knownbits",w,i,.str zero,.str one] =>
     let n ← width w
     let k ← i.getNat?
@@ -323,7 +345,7 @@ def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 16) : Result Guard :
   | 0, _ => throw "too many guards"
   | _, _ => decodeAtom ws g
 
-def decodeWith (decodeNode : String → List Nat → List Term → Result (List Term))
+def decodeWith (decodeNode : Guard → String → List Nat → List Term → Result (List Term))
     (j : Json) : Result Rule := do
   let ws ← (← (← j.getObjVal? "inputs").getArr?).mapM width
   let nodes ← (← j.getObjVal? "nodes").getArr?
@@ -333,7 +355,7 @@ def decodeWith (decodeNode : String → List Nat → List Term → Result (List 
   let mut ns := #[]
   for n in nodes do
     let [.str op, .arr widths, .arr args] := (← n.getArr?).toList | throw "node"
-    let ts ← decodeNode op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
+    let ts ← decodeNode g op (← widths.toList.mapM width) (← args.toList.mapM (ref ws ns))
     ns := ns.push ts
   let mut os := []
   -- Preserve the previous worst case of eight pairs of 256-term expressions.

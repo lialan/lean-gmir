@@ -15,9 +15,9 @@ def dependencies():
     files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
     files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
-                               "integration/bitwise.py", "integration/frozen.py", "integration/models.py",
+                               "integration/bitwise.py", "integration/frozen.py", "integration/models.py", "integration/selection.py", "integration/policies.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
+                               "integration/verify.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -454,6 +454,127 @@ def transfer_step(dag, src, dst):
     return f"Transfer.preserve {flags} {' '.join(values)} ({prop}) {' '.join(terms)}"
 
 
+def field_step(nodes, src, dst):
+    if src[0] != "n":
+        return None
+    op, widths, args = nodes[src[1]]
+    if op not in ("G_UBFX", "G_SBFX", INTRINSIC+"ubfe", INTRINSIC+"sbfe"):
+        return None
+    w, = widths
+    x, off, size = args
+    if x[0] != "in" or size[0] != "lit":
+        return None
+    k = int(size[2],16)
+    val = f"(e.read {w} {x[1]})"
+    if op.startswith(INTRINSIC):
+        if k % w or dst[0] != "lit" or int(dst[2],16) or off[0] == "n":
+            return None
+        offset = f"(e.read 32 {off[1]})" if off[0] == "in" else f"(.val 0x{off[2]})"
+        signed = str(op.endswith("sbfe")).lower()
+        return (f"zeroMaskedField {signed} {val} {offset} (.val {k}) "
+                "(by intro v h; cases h; decide)")
+    if off[0] != "lit" or int(off[2],16):
+        return None
+    if k == w and x == dst:
+        return f"fullBitField {str(op == 'G_SBFX').lower()} {val}"
+    if op != "G_UBFX" or dst[0] != "n":
+        return None
+    kind, _, operands = nodes[dst[1]]
+    if kind != "G_AND" or operands[0] != x:
+        return None
+    mask = operands[1]
+    if mask[0] == "n":
+        shift, _, refs = nodes[mask[1]]
+        if shift != "G_LSHR" or refs[0][0] != "lit" or refs[1][0] != "n":
+            return None
+        sub, _, amounts = nodes[refs[1][1]]
+        if (int(refs[0][2],16) != (1 << w)-1 or sub != "G_SUB" or w >= 1 << size[1] or
+                amounts[0][0] != "lit" or int(amounts[0][2],16) != w or amounts[1] != size):
+            return None
+    elif mask[0] != "lit" or int(mask[2],16) != (1 << k)-1:
+        return None
+    return f"refineEq (lowField {val} {k} {(1 << k)-1} (by decide))"
+
+
+def buffer_mask(nodes, src, dst):
+    def match(ref, op, widths, slot=0):
+        if ref[0] == "n" and ref[2] == slot and nodes[ref[1]][:2] == [op,widths]:
+            return nodes[ref[1]][2]
+
+    lhs = match(src, "G_AND", [128])
+    rhs = match(dst, "G_MERGE_VALUES", [128])
+    if not lhs or not rhs or len(rhs) != 2 or lhs[0][0] != "in":
+        return None
+    p, padded = lhs
+    low, high = rhs
+    wide = match(padded, "G_OR", [128])
+    masked = match(low, "G_AND", [64])
+    if not wide or wide[1] != ["lit",128,"ffffffffffffffffffff000000000000"] or not masked:
+        return None
+    if match(high, "G_UNMERGE_VALUES", [64,64], 1) != [p] or masked[0] != ["n",high[1],0]:
+        return None
+    ext = match(wide[0], "G_ZEXT", [128])
+    pad = match(masked[1], "G_OR", [64])
+    if not ext or not pad or pad[1] != ["lit",64,"ffff000000000000"]:
+        return None
+    m = pad[0]
+    if ext[0][0] == "in" and ext[0][2] == 48 and match(m, "G_ZEXT", [64]) == ext:
+        return f"bufferIndexMask e (.input {p[1]}) (.input {ext[0][1]})"
+    if m[0] == "in" and match(ext[0], "G_TRUNC", [48]) == [m]:
+        mask = f"(.input {m[1]})"
+    elif m[0] == "lit" and ext[0] == ["lit",48,m[2][-12:]]:
+        mask = f"(.lit 0x{m[2]})"
+    else:
+        return None
+    return f"bufferMask e (.input {p[1]}) {mask}"
+
+
+def narrow_div(dag, src, dst):
+    if src[0] != "n" or dst[0] != "n":
+        return None
+    nodes = dag["nodes"]
+    op, _, args = nodes[src[1]]
+    ext, _, refs = nodes[dst[1]]
+    halves = ext == "G_MERGE_VALUES" and refs[1:] == [["lit",32,"00000000"]]
+    if (not halves and ext not in ("G_SEXT", "G_ZEXT")) or refs[0][0] != "n":
+        return None
+    narrow, _, parts = nodes[refs[0][1]]
+    signed = ext == "G_SEXT"
+    prefix = "G_S" if signed else "G_U"
+    pair = prefix + "DIVREM"
+    rem = op == prefix + "REM" or src[2] == 1
+    single = prefix + ("REM" if rem else "DIV")
+    if op not in (single, pair) or narrow not in (single, pair):
+        return None
+    if narrow == pair and refs[0][2] != int(rem):
+        return None
+    for atom, h in atoms(dag["guard"]):
+        if atom[0] != ("sdivfits" if signed else "udivfits"):
+            continue
+        _, w, i, j, k = atom
+        if args != [["in",i,w],["in",j,w]]:
+            continue
+        split = ["G_UNMERGE_VALUES",[32,32]] if halves else ["G_TRUNC",[k]]
+        if not all(p[0] == "n" and p[2] == 0 and nodes[p[1]] == [*split,[a]]
+                   for p,a in zip(parts,args,strict=True)):
+            continue
+        flags = " ".join(str(b).lower() for b in (op == pair, narrow == pair, rem))
+        if halves:
+            if (w,k) == (64,32):
+                return f"unsignedHalves e {i} {j} {flags} {h}"
+        else:
+            return f"narrowDiv e {w} {k} {i} {j} {str(signed).lower()} {flags} (by decide) {h}"
+
+
+def specialized_step(dag, src, dst):
+    for step, term in (("narrowDiv", narrow_div(dag,src,dst)),
+                       ("bufferMask", buffer_mask(dag["nodes"],src,dst)),
+                       ("bitField", field_step(dag["nodes"],src,dst))):
+        if term:
+            return step, term
+    return None, None
+
+
 def binary_boolean(dag):
     return (dag["inputs"] == [1, 1] and dag["guard"] == ["true"]
             and len(dag["outputs"]) == 1
@@ -470,7 +591,7 @@ def search(names, dag):
     if dag in registry:
         return dict(registry=registry.index(dag))
     steps = congruence_steps(dag)
-    steps = [step or known_and(dag,s,t) or ("transfer" if transfer_step(dag,s,t) else None)
+    steps = [step or known_and(dag,s,t) or ("transfer" if transfer_step(dag,s,t) else None) or specialized_step(dag,s,t)[0]
              for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if len(steps) > 1 or any(a[0] == "knownbits" for a,_ in atoms(dag["guard"])):
         steps = [step or guarded_xor(dag,s,t)
@@ -680,6 +801,11 @@ theorem verified : rewrite.Valid := by
             if step == "transfer":
                 term = transfer_step(dag, src, dst)
                 demand(term)
+                source += f"  · exact {term}\n"
+                continue
+            if step in ("narrowDiv", "bufferMask", "bitField"):
+                kind, term = specialized_step(dag, src, dst)
+                demand(kind == step)
                 source += f"  · exact {term}\n"
                 continue
             if step == "bitEquality":

@@ -63,6 +63,8 @@ Build and run the examples from the repository root.
 ```sh
 lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
+gmir verify examples/xor.mir
+gmir verify --pr 215500
 gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
@@ -90,7 +92,8 @@ The first evaluation reports a true guard and the pair `["11","11"]`.
 For the weaker guard, setting both inputs to one with all bits known gives
 `["00","01"]`. A single admissible counterexample refutes validity.
 The final example distributes multiplication over addition at width 13.
-Its samples pass and search returns `UNKNOWN`.
+Its samples pass and `gmir prove` returns `UNKNOWN`. Running
+`gmir verify examples/unknown.mir` proves it with the additional Lean tactic.
 
 ### Standalone MIR syntax
 
@@ -147,11 +150,39 @@ or control flow.
 | `required(%x, 0xfe)` | Known-zero mask contains the requested bits |
 | `masks(%x, %y, true)` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
 | `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
+| `udivfits(%x, %y, 32)` | Both inputs are defined, fit unsigned i32 and y is nonzero |
+| `sdivfits(%x, %y, 32)` | Both inputs are defined and fit signed i32. Division must be safe at both widths |
 | `defined(%x) && zero(%y)` | All predicates hold. Combine up to three with `&&` |
 
 The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
 search. Certificates bind the exact input text, including comments.
+
+### Guarded division and remainder
+
+The final argument of `udivfits` or `sdivfits` is a positive width no
+larger than the common input width. Both guards exclude zero divisors.
+The signed guard also excludes signed minimum divided by −1 at either
+width. A guard applies to the named inputs in order, their truncations
+or their low unmerged parts. A false guard makes no claim about the result.
+
+The [signed example](examples/narrow-sdivrem.mir) models the 64-to-32-bit
+rewrite in [LLVM PR 237617](https://github.com/llvm/llvm-project/pull/237617).
+The [unsigned example](examples/narrow-udivrem.mir) uses the split and
+merge from [LLVM PR 246209](https://github.com/llvm/llvm-project/pull/246209)
+and models its software division helper as a 32-bit `G_UDIVREM`.
+[Division.lean](GMIR/Division.lean) proves the guards follow from sound
+sign-bit counts (at least 34 and 33 respectively) or known-zero high
+halves, given defined inputs and a nonzero divisor. The proofs assume
+the LLVM analysis facts and the helper's arithmetic contract.
+
+```sh
+for name in narrow-sdivrem narrow-udivrem ptrmask-index ptrmask-p8 bfe-width ubfx-mask
+do
+  gmir prove "examples/$name.mir" --certificate "$work/$name.gmir"
+  gmir replay "$work/$name.gmir" --rewrite "examples/$name.mir"
+done
+```
 
 ### Inline KnownBits
 
@@ -219,8 +250,8 @@ The standalone text reader accepts scalar `p0`, `<N x p0>` and
 `<vscale x N x p0>` with 64-bit addresses and 64-bit indices. Use this profile
 only for integral address space zero with those widths. It compares
 addresses and poison. It does not establish pointer provenance, aliasing,
-memory safety or equivalence of accesses. Other address spaces and
-target-specific pointer layouts are unsupported.
+memory safety or equivalence of accesses. The following operations use the
+flat `p0` layout.
 
 - `G_PTR_ADD` adds an i64 byte displacement per lane. `nuw` checks unsigned
   addition. `nusw` checks that adding a signed displacement to the unsigned
@@ -245,6 +276,22 @@ gmir eval examples/ptr.mir --inputs examples/ptr-inputs.json
 gmir prove examples/ptr.mir --certificate "$work/ptr.gmir"
 gmir replay "$work/ptr.gmir" --rewrite examples/ptr.mir
 ```
+
+### AMDGPU buffer descriptors
+
+With `target amdgcn-amd-amdhsa gfx1100 ieee-preserve`, scalar `p8` uses
+`p8:128:128:128:48`. [G_PTRMASK](examples/ptrmask-index.mir) masks only
+the low 48 bits and preserves the upper 80. The reader also accepts
+`COPY` and splits or merges of two 64-bit halves. It rejects other
+operations on this pointer type and mixtures with `p0`.
+
+The [legalizer rewrite](https://github.com/llvm/llvm-project/pull/246989)
+can start with a 48-bit mask or [truncate an i64](examples/ptrmask-p8.mir).
+The reader replaces a 48-to-64-bit `G_ANYEXT` with zero extension only
+when every use ORs in `0xffff000000000000` and the extended value is
+never returned directly. [PtrMask.lean](GMIR/PtrMask.lean) proves that
+every fill gives the same padded mask. These proofs compare descriptor
+bits and poison and assume the stated layout.
 
 ### Fixed integer vectors
 
@@ -561,6 +608,72 @@ The [extracted rewrite](bot/rules/narrow-shl.mir) is also usable directly
 with `gmir prove`. For input `0xffffffff`, the wide shift yields
 `0x00000000ffff0000`. Keeping `nsw` on the narrow shift introduces poison.
 
+### Verify rewrites and bundled LLVM PR models
+
+After building, use `gmir verify` with one or more standalone GMIR rewrites
+or with the numbers of [bundled LLVM PRs](#bundled-llvm-prs).
+
+```sh
+gmir verify examples/xor.mir examples/weak.mir
+gmir verify examples/shift-ge32/ashr-exact.mir
+gmir verify --pr 215500
+gmir verify --pr 233470 --output checks-233470
+gmir verify --pr 215500 233470
+```
+
+The JSON response gives the overall status and the directory containing
+`report.json`, the inputs and any certificates. Use `--output` to choose a
+new directory. For files, inspect `results` for the verdict on each rewrite.
+The first example reports `PROVED` for XOR and `REFUTED` for the weaker guard.
+
+For each file the checker runs `gmir prove` and replays any certificate
+against the original bytes. If search returns `UNKNOWN`, it also tries
+a bitwise Lean proof for eligible scalar rewrites with one to four inputs
+and an optional extra input guarded by `defined`. This proof is regenerated
+on each run. Inconclusive checks stay `UNKNOWN`.
+
+#### Bundled LLVM PRs
+
+`--pr` selects local models at the revisions below. Use `gmir review` with
+two builds to compare compiler outputs for another revision or PR.
+The checker proves the forward refinements in one Lean batch. It separately
+replays a counterexample certificate for each deliberately incorrect
+control. A successful run reports `PROVED` for the models and `REFUTED` for
+each control. A failed proof leaves the batch `UNKNOWN`.
+
+For [LLVM PR 215500](https://github.com/llvm/llvm-project/pull/215500)
+at `0336e3cd4cca`, the [eight scalar models](examples/shift-ge32) split an
+i64 shift into i32 halves. They cover all combinations of `nsw` and `nuw`
+on SHL and both settings of `exact` on LSHR and ASHR. Using `s | 32`
+covers every defined amount from 32 to 63 and includes overshifts.
+The ASHR model shares one high word across both uses. It does not model
+independent undef uses or verify LLVM's KnownBits analysis or matcher.
+The negative control puts `exact` on the ASHR sign fill as well.
+
+The AArch64 and AMDGPU examples come from
+[LLVM PR 233470](https://github.com/llvm/llvm-project/pull/233470).
+The [fixtures](examples/demanded-bits.zip) contain the four MIR tests,
+the patched pass outputs, two negative controls and the LLVM license.
+They were captured with PR head `dc8ee2e27ca6` applied to `42897217fda3`.
+
+Add `--llc /path/to/patched/llc` to rerun
+the first MIR RUN line of each test with an assertions-enabled build and
+require byte-identical dumps. The checker compares each input against its
+post-pass outputs in the forward direction. It covers all 48 functions in
+the two new tests and three selected functions in the other two files.
+
+The batch proves 40 changed and 11 unchanged scalar output expressions
+(counted by function). Four cases model the upper bits of `G_ANYEXT`
+as an arbitrary defined input shared across corresponding extensions.
+Two assume the `G_ASSERT_ZEXT` input fits in 16 bits. The result assumes the MIR
+extraction and excludes the C++ matcher, KnownBits analysis and legality.
+
+To recheck a single extracted rewrite, use the same command with its path.
+
+```sh
+gmir verify checks-233470/AMDGPU_multi_use_xor_bypass_rhs.mir
+```
+
 ### Target-specific scalar intrinsics
 
 Put `target amdgcn-amd-amdhsa gfx1100 ieee-preserve` before `inputs`.
@@ -589,9 +702,10 @@ model-level proofs. They do not verify instruction selection or hardware.
 - The CLI exposes 76 integer opcodes with executable probes in
   [generic.py](integration/generic.py). They include saturating arithmetic,
   high and carryless products, funnel shifts and bitfield operations.
-  The six signed and unsigned division and remainder operations require
-  a same-width nonzero literal divisor. A signed divisor of −1 requires
-  a literal dividend other than the signed minimum. Count operations require
+  The six signed and unsigned division and remainder operations accept
+  [guarded input pairs](#guarded-division-and-remainder) or a same-width
+  nonzero literal divisor. A signed literal divisor of −1 requires a
+  literal dividend other than the signed minimum. Count operations require
   enough result bits for the input width or, for a literal, its actual count.
   [Decode.lean](GMIR/Decode.lean) checks the exact operand and result types.
 - Thirteen additional operations use floating-point bit patterns. `G_FNEG`,
@@ -619,12 +733,34 @@ model-level proofs. They do not verify instruction selection or hardware.
   For example, `%lo:_(i8) = G_EXTRACT %x, 0` takes the low byte
   of a wider input. `G_SBFX` and `G_UBFX` use two equal-width literal
   operands after the value for the offset and nonzero field width.
+  The field must fit. [bfe-width.mir](examples/bfe-width.mir) distinguishes
+  a full generic field from an AMDGPU intrinsic width reduced modulo
+  the value width. [ubfx-mask.mir](examples/ubfx-mask.mir) checks a
+  zero-offset extraction against a computed low-bit mask.
 
 The JSON input file for `eval` maps every shared name to a hexadecimal string,
 `"poison"`, `[value,"pattern"]` or `[value,knownZero,knownOne]`. The pattern
 uses the KnownBits syntax above. Omitted masks are zero.
 Masks must be disjoint and agree with each defined value. Poison may carry
 consistent masks. A numeric zero alone gives no known-zero facts.
+
+### Additional Lean checks
+
+After `lake build`, run `lake env lean tests/Trust.lean` to check the
+axioms of the following proofs and run the arithmetic boundary examples.
+These models have no standalone MIR syntax.
+
+| Model | What the proofs cover |
+| --- | --- |
+| [Transfer](GMIR/Transfer.lean) | Intersection of known bits and minimum sign-bit count for MIN3/MAX3, and ORC.B transfer within one byte |
+| [FixedDivision](GMIR/FixedDivision.lean) | Signed floor correction, XOR sign test and signed or unsigned saturation with exact intermediate integers |
+| [BFloat](GMIR/BFloat.lean) | Sticky bit and round-to-odd for shifts 17 through 24, plus a sufficient condition for skipping NaN handling when rounding binary32 to bfloat16 |
+| [Med3](GMIR/Med3.lean) | A QNaN counterexample to the old outer-MAX guard in [LLVM PR 249142](https://github.com/llvm/llvm-project/pull/249142) and refinement with ordered numeric bounds and a non-NaN input or inner `nnan`, assuming canonicalized binary32 inputs |
+| [Legalizer](GMIR/Legalizer.lean) | One scalable insertion via a tail-undisturbed slide, EXEC mask algebra for one waterfall iteration and byte offsets touched by a volatile three-lane i16 load |
+
+The byte-offset check ignores event boundaries and faults. The models
+do not establish memory equivalence, loop behavior, target instruction
+semantics or the correctness of the LLVM matchers.
 
 ### Results and replay
 
@@ -1066,8 +1202,8 @@ Each lane shares one instruction between its wrapped result and i1 flag.
 Tests prove six two-lane examples and replay a counterexample that leaves
 the sums unchanged and swaps the two carry bits.
 
-Signed and unsigned division and remainder use the scalar literal
-restrictions above. The adapter checks every divisor before extracting
+Signed and unsigned division and remainder in this adapter still use
+the scalar literal restrictions above. The adapter checks every divisor before extracting
 a subset of lanes. A trap in a discarded lane rejects the whole query.
 Two-lane proofs relate separate division and remainder to both slots
 of one `G_SDIVREM` or `G_UDIVREM` per lane.
@@ -1255,7 +1391,7 @@ operands, signed division or remainder by −1 and selection of the
 divisor. The equations require defined operands and exclude division by
 zero and signed minimum divided by −1. Both literal branches of the
 select must be safe. Its condition may be poison. These side conditions
-do not expand the CLI's literal divisor policy.
+are separate from the CLI guards for narrowing.
 
 Four fixed-point multiplication rules preserve the value and the
 overflow domain under operand exchange. Lean uses the offline verifier's

@@ -65,8 +65,8 @@ def request (j : Json) : Result Json := do
 
 def opcodePrefix := "G_INTRINSIC:amdgcn-amd-amdhsa:gfx1100:ieee-preserve:llvm.amdgcn."
 
-def instruction (name : String) (ws : List Nat) (args : List GMIR.Term) : Result (List GMIR.Term) := do
-  if !name.startsWith opcodePrefix then return ← GMIR.instruction name ws args
+def instruction (g : Guard) (name : String) (ws : List Nat) (args : List GMIR.Term) : Result (List GMIR.Term) := do
+  if !name.startsWith opcodePrefix then return ← GMIR.instruction g name ws args
   let op := (name.drop opcodePrefix.length).toString
   if !names.contains op then throw "unsupported intrinsic"
   let [w] := ws | throw "intrinsic result"

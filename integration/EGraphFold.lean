@@ -6,11 +6,16 @@ mutual
 def closed : {w : Nat} → Expr w → Bool
   | _, .input _ => false
   | _, .lit _ => true
-  | _, .division _ _ _ a _ | _, .fpSign _ a | _, .fpClass _ a | _, .fpResize a
+  | _, .requireBit a b => closed a && closed b
+  | _, .within a b l h => closed a && closed b && closed l && closed h
+  | _, .mulLow _ _ _ a b | _, .classMask _ a b => closed a && closed b
+  | _, .maskedField _ _ a b c => closed a && closed b && closed c
+  | _, .orc a | _, .fraction _ a | _, .exponent _ a | _, .scaledNibble _ a
+  | _, .fpSign _ a | _, .fpClass _ a | _, .fpResize a
   | _, .fromFPSat _ a | _, .fromFP _ a | _, .toFP _ a | _, .sextInReg _ a
   | _, .resize _ a | _, .abs a | _, .truncSat _ a | _, .extract _ a
   | _, .bfx _ a _ _ | _, .part a _ | _, .count _ a | _, .reverse _ a => closed a
-  | _, .bin _ a b | _, .rotateBy _ a b | _, .shlSat _ a b | _, .cmp3 _ a b
+  | _, .division _ _ _ a b | _, .bin _ a b | _, .rotateBy _ a b | _, .shlSat _ a b | _, .cmp3 _ a b
   | _, .shl a b | _, .lshr a b | _, .ashr a b | _, .copySign a b
   | _, .fcmp _ a b | _, .cmp _ a b | _, .insert _ a b | _, .wrapped _ a b
   | _, .overflow _ a b => closed a && closed b

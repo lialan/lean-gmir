@@ -22,6 +22,13 @@ def run():
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
+    p = commands.add_parser("verify", help="verify GMIR rewrites or bundled LLVM PR models")
+    inputs = p.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
+    inputs.add_argument("--pr", nargs="+", choices=["215500", "233470"],
+                        help="verify bundled models offline")
+    p.add_argument("--llc", type=Path, help="regenerate PR 233470 dumps with a patched llc")
+    p.add_argument("--output", type=Path, help="new directory for report.json and evidence")
     p = commands.add_parser("validate", help="check LLVM IR against an IRTranslator dump")
     p.add_argument("ir", type=Path)
     p.add_argument("dump", type=Path)
@@ -31,6 +38,12 @@ def run():
     p.add_argument("after", type=Path)
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
+    p.add_argument("--forward", action="store_true", help="check only before-to-after refinement")
+    p = commands.add_parser("pass", help="check MIR before and after a RUN pass pipeline")
+    p.add_argument("sources", nargs="+", help="LLVM PR number or local .mir files")
+    p.add_argument("--llc", type=Path, required=True)
+    p.add_argument("--output", type=Path, help="new evidence directory")
+    p.add_argument("--diff-only", action="store_true")
     p = commands.add_parser("review", help="compare GlobalISel tests with two llc builds")
     p.add_argument("sources", nargs="+", help="LLVM PR number or local .ll/.mir files")
     p.add_argument("--base-llc", type=Path, required=True)
@@ -38,13 +51,18 @@ def run():
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
     args = parser.parse_args()
+    if args.command == "verify":
+        if args.llc and "233470" not in (args.pr or []):
+            parser.error("--llc requires --pr 233470")
+        from verify import run_verification
+        return run_verification(args)
     if args.command == "validate":
         from gisel import validate
         return validate(args)
     if args.command == "diff":
         from gisel import diff
         return diff(args)
-    if args.command == "review":
+    if args.command in ("review", "pass"):
         from gisel import review
         return review(args)
     data = args.file.read_bytes()
@@ -91,6 +109,8 @@ if __name__ == "__main__":
     try:
         result = run()
         print(result if isinstance(result, str) else json.dumps(result))
+        if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED"):
+            sys.exit(2 if result["status"] == "INVALID_INPUT" else 3)
     except (Invalid, UnicodeError) as e:
         print(json.dumps(dict(status="INVALID_INPUT", reason=str(e))))
         sys.exit(2)

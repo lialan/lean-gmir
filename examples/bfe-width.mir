@@ -1,0 +1,7 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %x:_(i64), %o:_(i32)
+%a:_(i64) = G_INTRINSIC intrinsic(@llvm.amdgcn.sbfe), %x, %o, i32 64
+%b:_(i64) = G_UBFX %x, i32 0, i32 64
+ret %a, %b
+=>
+ret i64 0, %x

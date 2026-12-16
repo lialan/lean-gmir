@@ -42,10 +42,12 @@ TYPE = r"(bf16|p[0-9]+|s1024|[isf][1-9][0-9]{0,2}|<[^<>]+>)"
 
 
 def pointer(t):
-    return t == "p0" or t.endswith("p0>")
+    return t in ("p0", "p8") or t.endswith("p0>")
 
 
 def shape(text):
+    if text == "p8":
+        return 128
     if text == "bf16":
         return text
     if text == "s1024":
@@ -60,6 +62,8 @@ def shape(text):
     expect(m, "invalid vector type")
     if m[3].startswith("f") and m[3] not in ("f16","f32","f64"):
         raise Unsupported("expected binary16, binary32 or binary64 lanes")
+    if m[3] == "p8":
+        raise Unsupported("vector buffer resource pointers")
     n = int(m[2])
     if m[1]:
         if n > 64:
@@ -132,6 +136,10 @@ def precondition(terms, types):
                 expect(known[x] == pattern, f"inconsistent KnownBits for {x}")
                 continue
             known[x] = pattern
+        if op in ("udivfits", "sdivfits"):
+            _, _, k = array(args, 3)
+            expect(re.fullmatch("[1-9][0-9]{0,2}", k), "division width")
+            args[2] = int(k)
         if op == "required":
             x, mask = array(args, 2)
             expect(x in types, "unknown guard input")
@@ -178,6 +186,22 @@ def check_pointers(op, defs, types):
     dst = pointer(defs[0][1])
     ps = [pointer(t) for t in types]
     if not any(pointer(t) for _,t in defs) and not any(ps) and op not in POINTER_OPS:
+        return
+    if "p8" in types or any(t == "p8" for _,t in defs):
+        results = [t for _,t in defs]
+        if op == "G_PTRMASK":
+            valid = results == ["p8"] and types in (["p8","i48"], ["p8","s48"])
+        elif op == "G_UNMERGE_VALUES":
+            valid = types == ["p8"] and len(results) == 2 and all(
+                t in ("i64","s64") for t in results)
+        elif op == "G_MERGE_VALUES":
+            valid = results == ["p8"] and len(types) == 2 and all(
+                t in ("i64","s64") for t in types)
+        elif op == "COPY":
+            valid = results == types == ["p8"]
+        else:
+            raise Unsupported("buffer resource pointer operation " + op)
+        expect(valid, "invalid p8 signature for " + op)
         return
     expect(len(defs) == 1, "pointer result count")
     if op in ("G_PTR_ADD", "G_PTRMASK"):
@@ -231,7 +255,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
         if line.startswith("ret "):
             outputs = [operand(item.strip()) for item in line[4:].split(",")]
             expect(not unused, "dead definition")
-            return statements, [r for r,_ in outputs], [pointer(t) for _,t in outputs]
+            ptrs = {t for _,t in registers.values() if pointer(t)}
+            if any(profile == AARCH64 or (t == "p8") != bool(profile) for t in ptrs):
+                raise Unsupported("pointer layout for target profile")
+            return statements, [r for r,_ in outputs], [pointer(t) for _,t in outputs], "p8" in ptrs
         count += 1
         if count > 64:
             raise Unsupported("too many instructions")
@@ -348,20 +375,17 @@ def parse_text(text):
     guards = []
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
-    source, src, src_ptrs = parse_side(lines, types, profile, infer=not explicit, guards=guards)
+    source, src, src_ptrs, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst, dst_ptrs = parse_side(lines, types, profile)
+    target, dst, dst_ptrs, dst_p8 = parse_side(lines, types, profile)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
     expect(src_ptrs == dst_ptrs, "live-out pointer mismatch")
     pointers = [x for x,t in types.items() if pointer(t)]
-    if profile and (pointers or any(src_ptrs) or any(
-            op.split()[-1] in POINTER_OPS for _,op,_,_ in source+target)):
-        raise Unsupported("pointer layout for target profile")
     obj = dict(inputs=inputs, guard=condition, source=source, target=target,
-                pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_ptrs) if p],
+                p8=src_p8 or dst_p8, pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_ptrs) if p],
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
     if profile == AARCH64:
         obj["profile"] = profile
@@ -397,6 +421,12 @@ def guard(g, inputs, limit=3, expanded=False):
     if op == "and" and limit > 1:
         left, right = array(args, 2)
         return [op, guard(left, inputs, 1, expanded), guard(right, inputs, limit-1, expanded)]
+    if op in ("udivfits", "sdivfits"):
+        x, y, k = array(args, 3)
+        expect(name(x, expanded) in inputs and name(y, expanded) in inputs, "division inputs")
+        _, i, w = inputs[x]
+        expect(inputs[y][2] == w and width(k) <= w, "division guard width")
+        return [op, w, i, inputs[y][1], k]
     if op not in ("zero", "ones", "defined", "required", "knownbits", "masks", "ult"):
         raise Unsupported("guard " + op)
     array(args, {"required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
@@ -461,11 +491,13 @@ def read_rewrite(text):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith(("asm ", "x86 ", "ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
+        if text.lstrip().startswith(("policy ", "select ", "asm ", "x86 ", "ds ", "mips ", "wave ", "stack ", "volatile ", "interleave ", "banks ")):
             kind = text.split(None, 1)[0]
             obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
                 return [], dict(model=hit[0], mir=obj), None
+            if kind in ("select", "policy"):
+                raise Unsupported("unsupported or mismatched " + kind + " projection")
             if kind == "mips":
                 raise Unsupported("unmodeled mips operation or mismatched target")
             if kind == "ds":
@@ -506,6 +538,7 @@ def read_rewrite(text):
             types = list(map(payload_width, types))
         if hit := match(obj):
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
+        p8 = obj.pop("p8")
         if obj.get("profile") == AARCH64:
             raise Unsupported("unmodeled AArch64 rewrite")
         if "bf16" in types:
@@ -529,6 +562,8 @@ def read_rewrite(text):
                 for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj, pointers, ptr_out)
+            if p8:
+                layout["pointer_layout"] = "p8:128:128:128:48"
             if frozen:
                 from frozen import decode
                 return decode(obj, layout)

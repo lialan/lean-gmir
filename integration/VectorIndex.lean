@@ -35,12 +35,12 @@ theorem maskedIndex (x : Value i) (mask : BitVec i) (h : mask.toNat < n) :
 
 theorem remainderIndex (e : Env) (x : Expr i) (d : BitVec i)
     (hd : 0 < d.toNat) (h : d.toNat ≤ n) :
-    indexInRange n ((Expr.division false false true x d).eval e) := by
+    indexInRange n ((Expr.division false false true x (.lit d)).eval e) := by
   rw [Expr.eval]
   cases x.eval e with
   | poison => trivial
   | val a =>
-    simp only [indexInRange, divRem, Bool.false_eq_true, ite_false, ite_true, BitVec.toNat_umod]
+    simp only [Expr.eval, strict, indexInRange, divRem, Bool.false_eq_true, ite_false, ite_true, BitVec.toNat_umod]
     exact Nat.lt_of_lt_of_le (Nat.mod_lt _ hd) h
 
 theorem unreachableInsert (idx : BitVec i) (j : Nat) (x old : Value w)

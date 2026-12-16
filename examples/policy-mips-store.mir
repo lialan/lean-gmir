@@ -1,0 +1,5 @@
+policy mips store s16 %v
+def %in fpr
+%h = G_ASSERT_ALIGN %in, 4
+%v = COPY %h
+=> gpr

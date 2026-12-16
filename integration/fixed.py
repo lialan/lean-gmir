@@ -27,10 +27,10 @@ def expand_guard(g, inputs):
     while True:
         term = g[1] if g[0] == "and" else g
         op, *args = term
-        if op not in ("zero","ones","defined","required","knownbits","masks","ult"):
+        if op not in ("zero","ones","defined","required","knownbits","masks","ult","udivfits","sdivfits"):
             raise Unsupported("guard " + op)
-        array(args, {"required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
-        count = 2 if op in ("masks","ult") else 1
+        array(args, {"udivfits":3, "sdivfits":3, "required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
+        count = 2 if op in ("masks","ult","udivfits","sdivfits") else 1
         names = args[:count]
         expect(all(x in inputs for x in names), "unknown guard input")
         expect(all(inputs[x] == inputs[names[0]] for x in names), "guard type mismatch")
@@ -275,6 +275,12 @@ def expand_side(statements, inputs, returns, pointers, objects):
         expect(all(m == n for m,_ in results), "result lane mismatch")
         for i,(m,_) in enumerate(types):
             expect(m == n or (op == "G_SELECT" and i == 0 and m == 1), "operand lane mismatch")
+        if op == "G_PTRMASK" and types[1][1] < w:
+            # Preserve descriptor bits outside the address space's index.
+            pad = (1 << w) - (1 << types[1][1])
+            mask, = emit("G_ZEXT", [w], groups[1])
+            padded, = emit("G_OR", [w], [mask, ["lit", w, f"{pad:0{(w+3)//4}x}"]])
+            return [emit("G_AND", [w], [groups[0][0], padded])]
         if flags or op in ("G_PTR_ADD", "G_PTRMASK"):
             expect(len(results) == 1, "flagged result count")
             return [[flagged(op, flags, w, types[0][1], list(row))
@@ -291,6 +297,15 @@ def expand_side(statements, inputs, returns, pointers, objects):
             continue
         expect(args, "missing operands")
         results = [shape(t) for t in ws]
+        if op == "G_ANYEXT":
+            # GMIR.paddedMask permits every fill when no observer can read it.
+            users = [(kind, operands) for _,kind,_,operands in statements if x in operands]
+            if (results != [(1,64)] or len(args) != 1 or read(args[0])[0] != (1,48)
+                    or x in returns or not users or any(
+                        kind != "G_OR" or operands != [x, ["lit",64,"ffff000000000000"]]
+                        for kind,operands in users)):
+                raise Unsupported("observable G_ANYEXT")
+            op = "G_ZEXT"
         groups = instruction(op,results,args)
         # Only use bounds from scalar definitions checked by the DAG decoder.
         if results[0][0] == 1:

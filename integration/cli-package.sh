@@ -7,6 +7,12 @@ extra=()
 if git cat-file -e "$revision:integration/models.py" 2>/dev/null; then
   extra+=(integration/models.py integration/bitwise.py)
 fi
+if git cat-file -e "$revision:integration/selection.py" 2>/dev/null; then
+  extra+=(integration/selection.py integration/policies.py)
+fi
+if git cat-file -e "$revision:integration/verify.py" 2>/dev/null; then
+  extra+=(integration/verify.py)
+fi
 if git cat-file -e "$revision:integration/frozen.py" 2>/dev/null; then
   extra+=(integration/frozen.py)
 fi

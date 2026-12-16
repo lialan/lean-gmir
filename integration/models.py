@@ -1,7 +1,9 @@
 """Closed instruction patterns with quantified semantics outside scalar Rule."""
 import re
+import policies
+import selection
 
-from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, literal
+from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, TYPE, literal
 
 
 def graph(obj, side, output):
@@ -428,11 +430,30 @@ def constant_bank(lines):
         return "constantBank", f"Legalizer.constantBank {width} [{args}] {str(vgpr).lower()} (by decide)"
 
 
+def neon_operands(lines):
+    """Elide llc's optional use types only when they agree with the definition."""
+    types = {}
+    result = []
+    for line in lines:
+        lhs, eq, rhs = line.partition(" = ")
+        if not line.startswith("G_STORE "):
+            def use(m):
+                return m[1] if types.get(m[1]) == m[2] else m[0]
+            line = (lhs + eq if eq else "") + re.sub(rf"({REGISTER})\({TYPE}\)", use,
+                                                    rhs if eq else line)
+        if eq:
+            for item in lhs.split(", "):
+                if m := re.fullmatch(rf"({REGISTER}):(?:_|gpr|fpr)\({TYPE}\)", item):
+                    types[m[1]] = m[2]
+        result.append(line)
+    return result
+
+
 def neon_banks(lines):
     """Compare banked and selected MIR for scalar NEON saturating arithmetic."""
     if not 16 <= len(lines) <= 19 or lines[:2] != ["banks aarch64", "bb.0:"] or lines[8] != "=>":
         return
-    src, dst = lines[1:8], lines[9:]
+    src, dst = neon_operands(lines[1:8]), lines[9:]
     if src[:2] != dst[:2] or src[-1] != dst[-1]:
         return
     op = re.fullmatch(rf"({REGISTER}):(gpr|fpr)\(i(32|64)\) = G_INTRINSIC "
@@ -522,10 +543,25 @@ def interleaved_store(lines):
         return
     mid = lines.index("=>")
     src, dst = lines[1:mid], lines[mid+1:]
-    if len(dst) < 6 or src[:2] != ["bb.0:", "%p:_(p0) = COPY $x0"]:
+    if len(src) < 7 or len(dst) < 6 or src[0] != dst[0] or not re.fullmatch(
+            r"bb\.\d+(?: \(%ir-block\.[\w.]+\))?:", src[0]):
+        return
+    live = src[1].startswith("liveins: ")
+    if live:
+        inputs = re.findall(r" = COPY (\$\w+)$", "\n".join(src), re.M)
+        if src[1] != dst[1] or sorted(src[1].removeprefix("liveins: ").split(", ")) != sorted(inputs):
+            return
+        src, dst = src[:1] + src[2:], dst[:1] + dst[2:]
+    src, dst = neon_operands(src), neon_operands(dst)
+    pointer = re.fullmatch(rf"({REGISTER}):_\(p0\) = COPY \$x0", src[1])
+    if not pointer:
+        return
+    p = pointer[1]
+    instruction, sep, mmo = dst[-2].partition(" :: ")
+    if (live and not sep) or (sep and (not mmo or src[-2].partition(" :: ")[2] != mmo)):
         return
     store = re.fullmatch(r"G_INTRINSIC_W_SIDE_EFFECTS intrinsic\(@llvm\.aarch64\.neon\.st([234])\), "
-                         r"(.+), %p", dst[-2])
+                         r"(.+), " + re.escape(p), instruction)
     if not store:
         return
     k = int(store[1])
@@ -541,28 +577,42 @@ def interleaved_store(lines):
         n = int(m[2])
         inputs.append(m[1])
     operands = store[2].split(", ")
-    if sorted(operands) != sorted(inputs) or len(set(inputs + ["%p"])) != k+1:
+    if sorted(operands) != sorted(inputs) or len(set(inputs + [p])) != k+1:
         return
     body = src[k+2:]
-    if k == 2:
-        args = inputs
-    else:
+    used = set(inputs + [p])
+    args = inputs
+    if k > 2:
+        # IRTranslator can form the two halves with identity shuffles.
+        # For ST3 the high padding lanes must never reach the final store.
+        pad = inputs[-1]
+        if k == 3 and body and "G_IMPLICIT_DEF" in body[0]:
+            pad = body[0].partition(":")[0]
+            if (not re.fullmatch(REGISTER, pad) or pad in used or
+                    body.pop(0) != f"{pad}:_(<{n} x i32>) = G_IMPLICIT_DEF"):
+                return
+            used.add(pad)
         args = []
-        for a, b in (inputs[:2], (inputs[2], inputs[-1])):
+        for a, b in (inputs[:2], (inputs[2], pad)):
             name = body[0].partition(":")[0] if body else ""
-            if (not re.fullmatch(REGISTER, name) or name in inputs + args + ["%p"] or
-                    body[0] != f"{name}:_(<{2*n} x i32>) = G_CONCAT_VECTORS {a}, {b}"):
+            if not re.fullmatch(REGISTER, name) or name in used:
+                return
+            lhs = f"{name}:_(<{2*n} x i32>) = "
+            lanes = [str(i) if i < n or b in inputs else "undef" for i in range(2*n)]
+            if body.pop(0) not in (lhs + f"G_CONCAT_VECTORS {a}, {b}",
+                                   lhs + f"G_SHUFFLE_VECTOR {a}, {b}, shufflemask({', '.join(lanes)})"):
                 return
             args.append(name)
-            body = body[1:]
+            used.add(name)
     ty = f"<{n*k} x i32>"
     if len(body) != 3 or body[-1] != dst[-1]:
         return
     shuffle = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_SHUFFLE_VECTOR "
                            + re.escape(", ".join(args)) + r", shufflemask\(([0-9, ]+)\)", body[0])
-    if not shuffle or shuffle[1] in inputs + args + ["%p"]:
+    if not shuffle or shuffle[1] in used:
         return
-    if body[1] != f"G_STORE {shuffle[1]}({ty}), %p(p0) :: (store ({ty}), align 4)":
+    prefix = f"G_STORE {shuffle[1]}({ty}), {p}(p0) :: (store ({ty})"
+    if not re.fullmatch(re.escape(prefix) + r"(?: into %ir\.[\w.]+)?, align 4\)", body[1]):
         return
     parts = [inputs.index(x) for x in operands]
     mask = [p*n+i for i in range(n) for p in parts]
@@ -700,6 +750,10 @@ def asm(lines):
 
 
 def match(obj):
+    if "select" in obj:
+        return selection.build_bytes(obj["select"])
+    if "policy" in obj:
+        return policies.match(obj["policy"])
     if "asm" in obj:
         return asm(obj["asm"])
     if "x86" in obj:
@@ -709,7 +763,8 @@ def match(obj):
     if "mips" in obj:
         return mips(obj["mips"])
     if "banks" in obj:
-        return constant_bank(obj["banks"]) or neon_banks(obj["banks"])
+        return (constant_bank(obj["banks"]) or neon_banks(obj["banks"]) or
+                selection.selected(obj["banks"], neon_operands))
     if "interleave" in obj:
         return interleaved_store(obj["interleave"])
     if "volatile" in obj:

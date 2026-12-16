@@ -1,0 +1,8 @@
+inputs %x:_(i32)
+%r:_(i32) = G_UBFX %x, i32 0, i32 13
+ret %r
+=>
+%amt:_(i32) = G_SUB i32 32, i32 13
+%mask:_(i32) = G_LSHR i32 -1, %amt
+%r:_(i32) = G_AND %x, %mask
+ret %r

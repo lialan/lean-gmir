@@ -1,0 +1,2 @@
+policy st2 <2 x i32> shufflemask(2, 0, 3, 1)
+=> reject

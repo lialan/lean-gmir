@@ -1,0 +1,17 @@
+banks aarch64
+bb.0:
+liveins: $d0, $d1
+%a:fpr(f64) = COPY $d0
+%b:fpr(f64) = COPY $d1
+%res:gpr(i64) = G_INTRINSIC intrinsic(@llvm.aarch64.neon.facge), %a(f64), %b(f64)
+$x0 = COPY %res(i64)
+RET_ReallyLR implicit $x0
+=>
+bb.0:
+liveins: $d0, $d1
+%a:fpr64 = COPY $d0
+%b:fpr64 = COPY $d1
+%3:fpr64 = nofpexcept FACGE64 %a, %b, implicit $fpcr
+%res:gpr64all = COPY %3
+$x0 = COPY %res
+RET_ReallyLR implicit $x0

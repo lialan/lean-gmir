@@ -1,0 +1,18 @@
+banks aarch64
+bb.0:
+liveins: $w0, $w1
+%a:gpr(i32) = COPY $w0
+%b:gpr(i32) = COPY $w1
+%x:gpr(i16) = G_TRUNC %a(i32)
+%y:gpr(i16) = G_TRUNC %b(i32)
+%m:gpr(i32) = G_MERGE_VALUES %x(i16), %y(i16)
+$w0 = COPY %m(i32)
+RET_ReallyLR implicit $w0
+=>
+bb.0:
+liveins: $w0, $w1
+%a:gpr32 = COPY $w0
+%b:gpr32 = COPY $w1
+%m:gpr32 = BFMWri %a, %b, 16, 15
+$w0 = COPY %m
+RET_ReallyLR implicit $w0

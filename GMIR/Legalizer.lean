@@ -18,6 +18,25 @@ theorem insertFP {w factor scale : Nat} (v : Fin (scale * factor) → Value w)
   · simp [hi,h]
   · simp [hi, show ¬(idx.val ≤ i.val ∧ i.val < idx.val + 1) by omega]
 
+/-- Sequential CMPX instructions intersect EXEC with each comparison. -/
+def cmpx {w : Nat} (exec : BitVec w) (tests : List (BitVec w)) :=
+  tests.foldl (· &&& ·) exec
+
+theorem cmpxMask {w : Nat} (exec : BitVec w) (tests : List (BitVec w)) :
+    cmpx exec tests = exec &&& tests.foldr (· &&& ·) (BitVec.allOnes w) := by
+  induction tests generalizing exec with
+  | nil => simp [cmpx]
+  | cons a l ih => simpa [cmpx, BitVec.and_assoc] using ih (exec &&& a)
+
+/-- The old XOR and the new ANDN2 agree on the remaining lanes. -/
+theorem waterfall {w : Nat} (exec : BitVec w) (tests : List (BitVec w)) :
+    exec ^^^ cmpx exec tests = exec &&& ~~~(cmpx exec tests) := by
+  rw [cmpxMask]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [hi]
+  grind
+
 /-- Byte offsets touched by a list of (offset, size) load events. This
     observation forgets event boundaries, ordering constraints and faults. -/
 def bytes (events : List (Nat × Nat)) :=

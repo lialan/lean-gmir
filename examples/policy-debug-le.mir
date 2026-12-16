@@ -1,0 +1,6 @@
+policy debug LE piece 16
+%x = G_MERGE_VALUES %a, %b
+DBG_VALUE %x, !1, fragment 8, 21
+=>
+DBG_VALUE %a, !1, fragment 8, 16
+DBG_VALUE %b, !1, fragment 24, 5

@@ -1,0 +1,7 @@
+policy wave 64
+bb.1 %break:i64 = IF_BREAK
+bb.1 %mask:i64 = COPY %break
+bb.1 SI_LOOP %mask
+bb.2 %saved:i64 = SI_ELSE
+%exit:i64 = G_PHI %break %bb.1, %saved %bb.2
+=> uniform %exit

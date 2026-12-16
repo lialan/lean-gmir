@@ -9,6 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"integration"))
 import gisel
+import mir
 
 
 BODY = """---
@@ -80,6 +81,17 @@ class Review(unittest.TestCase):
             gisel.options("llc -run-pass=legalizer -load=library %s", True)
         self.assertIsNone(gisel.functions(BODY, "-run-pass=legalizer")["f"])
 
+    def test_demanded_bits_rule(self):
+        for arch in ("aarch64", "amdgpu"):
+            flag = f"-{arch}postlegalizercombiner-only-enable-rule="
+            line = f"llc -run-pass={arch}-postlegalizer-combiner %s " + flag
+            self.assertEqual(gisel.options(line + "simplify_demanded_bits", True)[-1],
+                             flag + "simplify_demanded_bits")
+            with self.assertRaises(ValueError):
+                gisel.options(line + "another_rule", True)
+            with self.assertRaises(ValueError):
+                gisel.options("llc -global-isel %s " + flag + "simplify_demanded_bits")
+
     def test_output_copy_fixture(self):
         lines = gisel.functions(BODY, "-run-pass=combiner")["f"]
         fragment = lines[:-1]
@@ -135,3 +147,121 @@ class Review(unittest.TestCase):
             self.assertEqual(run("mismatch"), {"UNSUPPORTED": 2})
             head.write_text("#!/bin/sh\nexit 1\n")
             self.assertEqual(run("failure"), {"COMPILATION_FAILURE": 2})
+
+    def test_pass_report(self):
+        header = """--- |
+  target triple = "aarch64"
+  target datalayout = "e-m:e"
+  define void @f() {
+    unreachable
+  }
+...
+"""
+        before = header + BODY.replace("body:", "isSSA: true\nbody:")
+        after = before.replace("legalized: false", "legalized: true").replace("G_ADD %0, %2", "COPY %0(i32)")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            test = d/"case.mir"
+            test.write_text("# RUN: llc -run-pass=legalizer %s | FileCheck %s\n")
+            llc = d/"llc"
+            llc.write_text(f"""#!/bin/sh
+case "$1" in
+-run-pass=none) cat <<'END'
+{before}END
+;;
+-run-pass=legalizer) cat <<'END'
+{after}END
+;;
+*) exit 1 ;;
+esac
+""")
+            llc.chmod(0o755)
+            out = d/"result"
+            subprocess.check_output([gisel.BIN, "pass", test, "--llc", llc, "--output", out])
+            report = json.loads((out/"report.json").read_text())
+            self.assertTrue(report["forwardOnly"])
+            self.assertEqual(report["counts"], {"PROVED": 1})
+            run, = report["runs"]
+            fn = run["functions"]["f"]
+            self.assertEqual(fn["forward"]["replay"], "ACCEPTED")
+            self.assertNotIn("reverse", fn)
+            cmd = [gisel.BIN, "diff", out/run["base"]["dump"], out/run["head"]["dump"],
+                   "--forward", "--diff-only", "--output", d/"saved"]
+            self.assertEqual(json.loads(subprocess.check_output(cmd))["counts"], {"GMIR_CHANGE": 1})
+            head = out/run["head"]["dump"]
+            head.write_text(head.read_text().replace("aarch64", "amdgcn"))
+            mismatch = subprocess.run(cmd, capture_output=True)
+            self.assertNotEqual(mismatch.returncode, 0)
+            self.assertIn(b"incompatible targets", mismatch.stderr)
+            llc.write_text("#!/bin/sh\nexit 1\n")
+            result = subprocess.check_output([gisel.BIN, "pass", test, "--llc", llc, "--output", d/"bad"])
+            self.assertEqual(json.loads(result)["counts"], {"COMPILATION_FAILURE": 1})
+
+    def test_pass_stages(self):
+        full = BODY.replace("body:", "isSSA: true\nbody:")
+        for text in (BODY, full.replace("failedISel: false", "failedISel: true"),
+                     full.replace("selected: false", "selected: true")):
+            self.assertIsNone(gisel.functions(text, "dump", forward=True)["f"])
+        for cut in ("legalizer", "instruction-select"):
+            self.assertIsNone(gisel.functions(full, "-run-pass=" + cut, forward=True)["f"])
+        self.assertEqual(gisel.functions(full, "dump", forward=True)["f"][1], 0)
+
+    def test_pass_banks(self):
+        text = (ROOT/"examples/sqadd-mixed.mir").read_text().replace(
+            "), %lhs, %rhs", "), %lhs(i64), %rhs(i64)").replace("COPY %result\n=>", "COPY %result(i64)\n=>")
+        src = text.splitlines()[1:]
+        mid = src.index("=>")
+        src, dst = src[:mid], src[mid+1:]
+        ir = '  define void @f(ptr %p) #2 {\n  attributes #2 = { "target-cpu"="generic" "target-features"="+neon" }'
+        target = dict(layout="e", triple="aarch64", subtargets=gisel.subtargets(ir))
+        self.assertEqual(target["subtargets"]["f"]["target-cpu"], "generic")
+
+        def compare(a, b, start=2, end=3):
+            return gisel.compare_pass("f", (src, start), (dst, end), a, b, None, {}, False)
+
+        with patch.object(gisel, "verify", return_value={"status": "CHECKED"}) as verify:
+            self.assertEqual(compare(target, target)["model"], "banks aarch64")
+            self.assertEqual(verify.call_args.args[1], text)
+            self.assertEqual(mir.read_rewrite(text)[1]["model"], "neonCopies")
+            with self.assertRaises(mir.Unsupported):
+                mir.read_rewrite(text.replace("%rhs(i64)", "%rhs(i32)"))
+            for bad in (dict(target, layout="E"), dict(target, triple="amdgcn"),
+                        dict(target, subtargets={}), dict(target, subtargets={"f": {"target-features": "-neon"}})):
+                self.assertEqual(compare(bad, bad)["status"], "UNSUPPORTED")
+            other = dict(target, subtargets=gisel.subtargets(ir.replace("generic", "other")))
+            self.assertEqual(compare(target, other)["status"], "UNSUPPORTED")
+            self.assertEqual(compare(target, target, 3, 2)["status"], "UNSUPPORTED")
+            verify.assert_called_once()
+
+    def test_pass_interleave(self):
+        text = """interleave aarch64
+bb.1 (%ir-block.0):
+liveins: $q0, $q1, $q2, $x0
+%0:_(p0) = COPY $x0
+%1:_(<4 x i32>) = COPY $q0
+%2:_(<4 x i32>) = COPY $q1
+%3:_(<4 x i32>) = COPY $q2
+%6:_(<4 x i32>) = G_IMPLICIT_DEF
+%4:_(<8 x i32>) = G_SHUFFLE_VECTOR %1(<4 x i32>), %2, shufflemask(0, 1, 2, 3, 4, 5, 6, 7)
+%5:_(<8 x i32>) = G_SHUFFLE_VECTOR %3(<4 x i32>), %6, shufflemask(0, 1, 2, 3, undef, undef, undef, undef)
+%7:_(<12 x i32>) = G_SHUFFLE_VECTOR %4(<8 x i32>), %5, shufflemask(0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11)
+G_STORE %7(<12 x i32>), %0(p0) :: (store (<12 x i32>) into %ir.ptr, align 4)
+RET_ReallyLR
+=>
+bb.1 (%ir-block.0):
+liveins: $q0, $q1, $q2, $x0
+%0:_(p0) = COPY $x0
+%1:_(<4 x i32>) = COPY $q0
+%2:_(<4 x i32>) = COPY $q1
+%3:_(<4 x i32>) = COPY $q2
+G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.aarch64.neon.st3), %1(<4 x i32>), %2(<4 x i32>), %3(<4 x i32>), %0(p0) :: (store (<12 x i32>) into %ir.ptr, align 4)
+RET_ReallyLR
+"""
+        self.assertEqual(mir.read_rewrite(text)[1]["model"], "interleavedStore")
+        for a, b in [("0, 1, 2", "1, 0, 2"), ("0, 4, 8", "0, 4, 12"),
+                     ("%ir.ptr", "%ir.other"), ("$q0, $q1", "$q1, $q1"), ("align 4", "align 1")]:
+            with self.assertRaises(mir.Unsupported):
+                mir.read_rewrite(text.replace(a, b, 1))
+        swapped = (ROOT/"examples/st2.mir").read_text().replace("%y, %x, %p", "%x, %y, %p")
+        with self.assertRaises(mir.Unsupported):
+            mir.read_rewrite(swapped)

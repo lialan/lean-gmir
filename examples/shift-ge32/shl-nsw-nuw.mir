@@ -1,0 +1,11 @@
+inputs %x:_(i64), %s:_(i32)
+%a:_(i32) = G_OR %s, i32 32
+%r:_(i64) = nsw nuw G_SHL %x, %a
+ret %r
+=>
+%a:_(i32) = G_OR %s, i32 32
+%k:_(i32) = G_AND %a, i32 31
+%lo:_(i32), %hi:_(i32) = G_UNMERGE_VALUES %x
+%v:_(i32) = nsw nuw G_SHL %lo, %k
+%r:_(i64) = G_MERGE_VALUES i32 0, %v
+ret %r

@@ -10,6 +10,65 @@ EX = ROOT / "examples"
 
 
 class Commands(unittest.TestCase):
+    def test_narrow_division(self):
+        case = EX/"narrow-sdivrem.mir"
+        for x,y,expected in [
+            (-7,3,True), (7,-3,True), (0,0,False), (1 << 31,1,False),
+            (-(1 << 31),-1,False), (-(1 << 31),1,True), (0,1 << 32,False),
+            (None,2,False), (1,None,False),
+        ]:
+            def encode(v):
+                return "poison" if v is None else f"{v % (1<<64):016x}"
+            self.path.write_text(json.dumps({"%x":encode(x), "%y":encode(y)}))
+            result = self.cli("eval",case,"--inputs",self.path)
+            self.assertEqual(result["guard"],expected)
+            if expected:
+                q = abs(x)//abs(y) * (-1 if (x < 0) != (y < 0) else 1)
+                self.assertEqual(result["outputs"], [[encode(v)]*2 for v in (q,x-q*y)])
+        for old,new in [("pre sdivfits(%x, %y, 32)", ""), ("sdivfits","udivfits"),
+                        (", 32)", ", 16)"), ("%a, %b","%b, %a")]:
+            self.path.write_text(case.read_text().replace(old,new))
+            self.assertEqual(self.cli("check",self.path,code=3)["reason"], "unsupported divisor")
+
+        unsigned = (EX/"narrow-udivrem.mir").read_text()
+        for old,new in [("%a, %b", "%ah, %b"), ("%a, %b", "%a, %bh")]:
+            self.path.write_text(unsigned.replace(old,new))
+            self.assertEqual(self.cli("check",self.path,code=3)["reason"], "unsupported divisor")
+        for x,y,valid in [(0xffffffff,1,True), (1<<32,1,False), (1,0,False), (1,1<<32,False)]:
+            self.path.write_text(json.dumps({"%x":f"{x:016x}", "%y":f"{y:016x}"}))
+            result = self.cli("eval",EX/"narrow-udivrem.mir","--inputs",self.path)
+            self.assertEqual(result["guard"],valid)
+            if valid:
+                self.assertEqual(result["outputs"], [[f"{v:016x}"]*2 for v in divmod(x,y)])
+
+    def test_buffer_mask(self):
+        text = (EX/"ptrmask-index.mir").read_text()
+        for bad in [text.split("\n",1)[1], text.replace("-281474976710656","0"),
+                    text.replace("ret %r\n=>", "ret %r, i64 0\n=>").rstrip() + ", %ext"]:
+            self.path.write_text(bad)
+            self.assertEqual(self.cli("check",self.path,code=3)["status"],"UNSUPPORTED")
+        self.path.write_text(text.replace("i48","i47"))
+        self.cli("check",self.path,code=2)
+        self.path.write_text((EX/"ptrmask-p8.mir").read_text().replace("-281474976710656","0"))
+        body = self.cli("prove",self.path)["certificate"]["body"]
+        self.assertEqual(body["status"],"REFUTED")
+        self.package(body)
+        self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
+
+    def test_narrowing_and_masks_replay(self):
+        for name in ("narrow-sdivrem","narrow-udivrem","ptrmask-index","ptrmask-p8",
+                     "bfe-width","ubfx-mask"):
+            with self.subTest(name=name):
+                case = EX/(name+".mir")
+                body = self.cli("prove",case)["certificate"]["body"]
+                self.assertEqual(body["status"],"PROVED")
+                self.package(body)
+                self.assertEqual(self.cli("replay",self.path,"--rewrite",case)["status"],"PROVED")
+        for width in (0,65):
+            text = (EX/"bfe-width.mir").read_text().replace("i32 0, i32 64",f"i32 0, i32 {width}")
+            self.path.write_text(text)
+            self.cli("check",self.path,code=2)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -1236,6 +1295,36 @@ ret i16 0
             with self.subTest(name=name, new=new):
                 self.path.write_text((EX/(name+".mir")).read_text().replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
+    def test_verify_files(self):
+        out = self.work/"checks"
+        original = (EX/"unknown.mir").read_text()
+        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
+        answer = self.cli("verify", EX/"shift-ge32/ashr-exact.mir", EX/"weak.mir",
+                          EX/"unknown.mir", self.path, "--output", out)
+        self.assertEqual(answer["status"], "REFUTED")
+        rows = answer["results"]
+        self.assertEqual([r["status"] for r in rows],
+                         ["PROVED", "REFUTED", "PROVED", "UNKNOWN"])
+        self.assertEqual(rows[1]["replay"], "ACCEPTED")
+        self.assertEqual(json.loads((out/"report.json").read_text())["results"], rows)
+
+    def test_verify_invalid(self):
+        for text, code, status in [("missing", 2, "INVALID_INPUT"),
+                                   ((EX/"xor.mir").read_text().replace("G_XOR", "G_LOAD"),
+                                    3, "UNSUPPORTED")]:
+            self.path.write_text(text)
+            answer = self.cli("verify", self.path, "--output", self.work/status, code=code)
+            self.assertEqual(answer["status"], status)
+
+    def test_verify_pr(self):
+        out = self.work/"checks"
+        answer = self.cli("verify", "--pr", "215500", "--output", out)
+        self.assertEqual(answer["status"], "PROVED")
+        self.assertEqual(answer["proved"], 8)
+        self.assertEqual(answer["controls"], {"bad-sign-fill": "REFUTED"})
+        report = json.loads((out/"report.json").read_text())
+        self.assertEqual(report["controls"]["bad-sign-fill"]["replay"], "ACCEPTED")
 
     def test_unknown(self):
         path = self.work / "missing.gmir"

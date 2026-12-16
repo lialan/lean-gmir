@@ -6,8 +6,15 @@ open Lean GMIR
 
 run_cmd do
   let proofs := [``testField, ``AMDGPU.packedMask, ``AMDGPU.stackCapture, ``AMDGPU.staleRead,
-                 ``AMDGPU.med3Nnan, ``Med3.guarded, ``Med3.oldGuard,
-                 ``FPBits.normalBits, ``FPBits.narrowHalf, ``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN, ``Legalizer.volatileV3I16,
+                 ``Selection.merge, ``Selection.unmerge, ``Selection.buildBytes, ``Selection.bankTransfer,
+                 ``Selection.insertBits, ``Selection.shuffle, ``Selection.shuffleMismatch, ``Policies.splat, ``Policies.stack, ``Policies.salvage,
+                 ``Policies.mipsBank, ``Policies.maskPhi, ``Policies.splitLoad,
+                 ``AMDGPU.med3Nnan, ``signedMatcher, ``unsignedMatcher, ``unsignedHalves,
+                 ``signedRange, ``unsignedRange, ``narrowDiv,
+                 ``FPBits.normalBits, ``FPBits.narrowHalf, ``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN,
+                 ``Med3.guarded, ``Med3.oldGuard, ``Legalizer.insertFP,
+                 ``Legalizer.waterfall, ``Legalizer.volatileV3I16,
+                 ``paddedMask, ``bufferMask, ``bufferIndexMask, ``fullBitField, ``zeroMaskedField,
                  ``BFloat.arithmetic, ``BFloat.unguarded, ``BFloat.convert32, ``BFloat.convert64,
                  ``AArch64.sqaddCopies, ``AArch64.volatileSplit, ``AArch64.roundArithmetic, ``AArch64.roundBinary,
                  ``FloatingFold.frexpResize, ``FloatingFold.extendScale,
@@ -26,7 +33,7 @@ run_cmd do
                  ``Legalizer.volatileEvents, ``FixedDivision.unsignedZero, ``FixedDivision.signedZero, ``Freeze.project,
                  ``FixedDivision.signedExtend, ``FixedDivision.signedConstant,
                  ``FixedDivision.widen, ``FixedDivision.lowerWide, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,
-                 ``FixedDivision.lower, ``FixedDivision.xorSign, ``Legalizer.insertFP, ``Legalizer.insertMask, ``Legalizer.slideZero,
+                 ``FixedDivision.lower, ``FixedDivision.xorSign, ``Legalizer.insertMask, ``Legalizer.slideZero,
                  ``Legalizer.slideRV32, ``Legalizer.insertSelf, ``Freeze.matchChoices, ``Freeze.wrongInput, ``Freeze.splitChoice,
                  ``widenRotate, ``truncateRotate, ``Transfer.minMax3, ``Transfer.orcKnown,
                  ``Transfer.preserve, ``Transfer.signRoundTrip, ``Transfer.orcMask,
@@ -49,3 +56,16 @@ run_cmd do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
         throwError "untrusted axiom {ax} in {name}"
     logInfo m!"{name} {axioms}"
+
+-- Concrete controls for the arithmetic models that do not have CLI syntax.
+example : FixedDivision.spec true false 1 (-7#8) 3 = some (-5#8) := by decide
+example : FixedDivision.spec true false 1 7#8 (-3#8) = some (-5#8) := by decide
+example : FixedDivision.spec true true 0 (-128#8) (-1) = some 127 := by decide
+example : FixedDivision.spec true false 0 (-128#8) (-1) = none := by decide
+example : FixedDivision.spec false true 2 255#8 2 = some 255 := by decide
+example : FixedDivision.spec false true 1 7#8 0 = none := by decide
+
+-- A signaling NaN or a payload entirely in the discarded bits needs handling.
+example : BFloat.truncate 0x7f800001 ≠ BFloat.round 0x7f800001 := by decide
+example : BFloat.truncate 0x7fc10000 = BFloat.round 0x7fc10000 := by decide
+example : BFloat.round 0x3f808000 = 0x3f80 ∧ BFloat.round 0x3f818000 = 0x3f82 := by decide

@@ -1,3 +1,5 @@
+import GMIR.Policies
+import GMIR.Selection
 import GMIR.AArch64
 import GMIR.InlineAsm
 import GMIR.X86
@@ -15,6 +17,13 @@ import GMIR.HalfPack
 import GMIR.FixedWide
 import GMIR.WidenRotate
 import GMIR.Transfer
+import GMIR.BFloat
+import GMIR.Med3
+import GMIR.Legalizer
+import GMIR.FixedDivision
+import GMIR.BitFieldBounds
+import GMIR.PtrMask
+import GMIR.Division
 import GMIR.Quote
 import GMIR.Lanes
 import GMIR.Choices
