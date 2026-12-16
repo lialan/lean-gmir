@@ -1,0 +1,7 @@
+inputs %x:_(f16)
+%a:_(i8) = G_FPTOSI %x
+ret %a
+=>
+%b:_(i16) = G_FPTOSI %x
+%r:_(i8) = G_TRUNC %b
+ret %r

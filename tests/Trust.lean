@@ -5,7 +5,7 @@ import Lean.Elab.Command
 open Lean GMIR
 
 run_cmd do
-  let proofs := [``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN, ``Legalizer.volatileV3I16,
+  let proofs := [``FPBits.normalBits, ``FPBits.narrowHalf, ``BFloat.stickyBit, ``BFloat.oddPreserves, ``BFloat.skipNaN, ``Legalizer.volatileV3I16,
                  ``BFloat.arithmetic, ``BFloat.unguarded, ``BFloat.convert32, ``BFloat.convert64,
                  ``BFloat.roundToOdd32, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,

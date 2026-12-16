@@ -373,6 +373,20 @@ def transfer_step(dag, src, dst):
         return None
     op, widths, args = nodes[src[1]]
     w = widths[0]
+    if op in ("G_FPTOSI", "G_FPTOUI") and w == 8 and dst[0] == "n":
+        trunc, _, operands = nodes[dst[1]]
+        x, = args
+        if (trunc == "G_TRUNC" and operands[0][0] == "n" and x[0] == "in"
+                and x[2] == 16 and nodes[operands[0][1]] == [op, [16], args]):
+            return f"FPBits.narrowHalf {str(op == 'G_FPTOSI').lower()} (e.read 16 {x[1]})"
+    if op.startswith("G_IS_FPCLASS:") and dst[0] == "lit" and args[0][0] == "n":
+        mask = int(op.split(":")[1])
+        outer, width, ys = nodes[args[0][1]]
+        if (outer == "G_OR" and width == [32] and ys[0][0] == "n"
+                and ys[1] == ["lit", 32, "3f800000"] and int(dst[2], 16) == bool(mask & 256)):
+            inner, _, xs = nodes[ys[0][1]]
+            if inner == "G_AND" and xs[0][0] == "in" and xs[1] == ["lit", 32, "007fffff"]:
+                return f"FPBits.normalBits (e.read 32 {xs[0][1]}) {mask}"
     if op == "G_AND" and args[1][0] == "lit" and dst[0] == "lit":
         root = args[0]
         mask, result = args[1][2], dst[2]

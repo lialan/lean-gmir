@@ -1,0 +1,8 @@
+inputs %x:_(i32)
+%m:_(i32) = G_AND %x, i32 8388607
+%b:_(i32) = G_OR %m, i32 1065353216
+%f:_(f32) = G_BITCAST %b
+%r:_(i1) = G_IS_FPCLASS %f, 256
+ret %r
+=>
+ret i1 1

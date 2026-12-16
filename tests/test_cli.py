@@ -883,7 +883,8 @@ ret i16 0
         self.assertFalse(cert.exists())
 
     def test_legalizer_proofs(self):
-        for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr"):
+        for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr",
+                     "normal-bits", "f16-to-i8", "f16-to-u8"):
             with self.subTest(name=name):
                 case = EX / (name + ".mir")
                 result = self.cli("prove", case)
