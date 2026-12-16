@@ -1,0 +1,10 @@
+%v:_(<2 x i96>) = G_IMPLICIT_DEF
+%f:_(<2 x i96>) = G_FREEZE %v
+%e:_(i96) = G_EXTRACT_VECTOR_ELT %f, i32 0
+%t:_(i32) = G_TRUNC %e
+ret %t
+=>
+%x:_(i96) = G_IMPLICIT_DEF
+%a:_(i96) = G_FREEZE %x
+%t:_(i32) = G_TRUNC %a
+ret %t

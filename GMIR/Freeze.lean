@@ -37,6 +37,21 @@ theorem matchChoices (outputs : List (Read × Read)) (mapping : List Nat)
   rcases a with a | a <;> rw [a] <;>
     cases e : (p.2.input.map env).getD .poison <;> simp [bits, observe, e, freeze]
 
+/-- Truncation observes only the low bits of an already shared choice. -/
+def low (k : Nat) : Value w → Value k
+  | .val v => .val (v.setWidth k)
+  | .poison => .poison
+
+def Projected (w k : Nat) (outputs : List (Read × Read)) : Prop :=
+    ∀ (env : Nat → Value w) (target : Nat → BitVec w), ∃ source : Nat → BitVec w,
+      ∀ p ∈ outputs, low k (observe env source p.1) = low k (observe env target p.2)
+
+theorem project (k : Nat) (outputs : List (Read × Read)) (h : Valid w outputs) :
+    Projected w k outputs := by
+  intro env target
+  obtain ⟨source, eq⟩ := h env target
+  exact ⟨source, fun p hp => congrArg (low k) (eq p hp)⟩
+
 /-- A defined source input fixes the result. Pick a different value for
     every other live-in and every target choice. -/
 theorem wrongInput (outputs : List (Read × Read)) (hw : 0 < w)

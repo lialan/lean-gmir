@@ -918,6 +918,42 @@ ret i16 0
         replay = self.cli("replay", self.path, "--rewrite", rewrite)
         self.assertEqual((replay["replay"], replay["status"]), ("ACCEPTED", status))
 
+    def test_legalizer_replay(self):
+        for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
+                     "frexp-trunc", "frexp-sext", "ldexp-sext", "wave-counter",
+                     "readanylane", "bf16-aarch64", "sqadd-gpr", "volatile-v3i16"):
+            with self.subTest(name=name):
+                self.check_replay((EX/(name+".mir")).read_text(), "PROVED")
+
+    def test_legalizer_limits(self):
+        for name, old, new in [
+                ("udivfix-zero", "%y, 0", "%y, 1"),
+                ("sdivfix-zero", "G_SDIVFIX", "G_SDIVFIXSAT"),
+                ("sdivfix-zero", "intpred(slt)", "intpred(sgt)"),
+                ("freeze-trunc", "%a:_(i96) = G_FREEZE %x\n%t:_(i32) = G_TRUNC %a",
+                 "%t:_(i32) = G_TRUNC %x"),
+                ("frexp-sext", "G_SEXT", "G_ZEXT"),
+                ("frexp-sext", "G_SEXT %wide", "G_SEXT %r"),
+                ("frexp-trunc", "i16", "i4"),
+                ("ldexp-sext", "G_SEXT", "G_ZEXT"),
+                ("wave-counter", "uniform %8", "uniform %9"),
+                ("wave-counter", "G_ADD %2", "G_ADD %1"),
+                ("wave-counter", "SI_LOOP %3", "SI_LOOP %4"),
+                ("wave-counter", "%10", "%0"),
+                ("readanylane", "pre uniform(%x)", ""),
+                ("bf16-aarch64", "G_FADD", "G_FREM"),
+                ("sqadd-gpr", "fpr64", "gpr64all"),
+                ("sqadd-gpr", "COPY %y", "COPY %x"),
+                ("volatile-v3i16", "align 2", "align 4"),
+                ("volatile-v3i16", "i64 4", "i64 6"),
+                ("volatile-v3i16", "<3 x", "<4 x"),
+                ("volatile-v3i16", "%2(i16), %5(i16)", "%5(i16), %2(i16)")]:
+            with self.subTest(name=name, new=new):
+                text = (EX/(name+".mir")).read_text()
+                self.assertIn(old, text)
+                self.path.write_text(text.replace(old, new))
+                self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+
     def test_fixed_widths(self):
         text = (EX/"sdivfix16.mir").read_text()
         # Signed saturated division at scale zero omits the shift.

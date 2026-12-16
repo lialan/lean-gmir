@@ -115,6 +115,69 @@ theorem splitScale (a b : Int) (l r : Nat) (exactDiv : (2:Int)^r ∣ b) :
   conv => lhs; arg 2; rw [← Int.ediv_mul_cancel exactDiv]
   exact Int.mul_fdiv_mul_of_pos_left _ _ (Int.pow_pos (by decide))
 
+/-- With no fractional bits unsigned division never needs saturation. -/
+theorem unsignedZero (w : Nat) (hw : 0 < w) (saturate : Bool) (x y z : BitVec w)
+    (defined : spec false saturate 0 x y = some z) :
+    y ≠ 0 ∧ x / y = z := by
+  rw [widen w w 0 false saturate false (by simp [hw])] at defined
+  simp only [integer, Bool.false_eq_true, ite_false, BitVec.setWidth_eq,
+    BitVec.shiftLeft_zero, finish] at defined
+  split at defined
+  · contradiction
+  · rename_i nz
+    refine ⟨by intro h; simp [h] at nz, ?_⟩
+    have hi := (x / y).isLt
+    rw [show 2^w = 2^(w-1)*2 by rw [← Nat.pow_succ]; congr; omega] at hi
+    have eq : BitVec.ofInt w (x / y).toNat = x / y := by
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofInt, ← Int.natCast_emod]
+      rw [Nat.mod_eq_of_lt (x / y).isLt, Int.toNat_natCast]
+    have upper : ((x / y).toNat : Int) ≤ 2 * 2^(w-1) - 1 := by
+      rw [show (2:Int)^(w-1) = ↑((2:Nat)^(w-1)) by simp]
+      omega
+    cases saturate <;> simp only [sat, Bool.false_eq_true, ite_false, ite_true,
+      Int.min_eq_left upper, Int.max_eq_right (Int.natCast_nonneg _), eq, Option.some.injEq] at defined <;> exact defined
+
+/-- In the signed, non-saturating case a defined result excludes min / -1. -/
+theorem signedZero (w : Nat) (hw : 1 < w) (expanded : Bool) (x y z : BitVec w)
+    (defined : spec true false 0 x y = some z) :
+    y ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded x y = z := by
+  simp only [spec, finish, integer, ite_true, Bool.false_eq_true, ite_false,
+    Int.pow_zero, Int.mul_one] at defined
+  split at defined
+  · contradiction
+  rename_i nz
+  split at defined
+  · rename_i repr
+    have qeq : (x.sdiv y) = BitVec.ofInt w (x.toInt.tdiv y.toInt) := by
+      rw [← BitVec.toInt_inj, BitVec.toInt_sdiv, BitVec.toInt_ofInt]
+    have safe : x ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w := by
+      by_cases h : x = BitVec.intMin w
+      · right
+        intro e
+        rw [h, e, BitVec.toInt_allOnes, ite_eq_left (by omega : 0 < w), BitVec.toInt_intMin,
+          Nat.mod_eq_of_lt (Nat.pow_lt_pow_right (by decide : 1 < 2) (by omega)),
+          Int.natCast_pow, show (↑(2 : Nat) : Int) = 2 by rfl] at repr
+        have bound := BitVec.toInt_lt (x := BitVec.ofInt w ((-(2:Int)^(w-1)).fdiv (-1)))
+        simp at repr bound
+        omega
+      · exact Or.inl h
+    refine ⟨by intro h; simp [h] at nz, safe, ?_⟩
+    have rem : x - x.sdiv y * y = x.srem y := by
+      conv =>
+        rhs
+        rw [← BitVec.ofInt_toInt (x := x.srem y), BitVec.toInt_srem, Int.tmod_def,
+          Int.mul_comm, Int.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg, BitVec.ofInt_mul]
+      simp [BitVec.sub_eq_add_neg, qeq]
+    have hr : x.srem y ≠ 0 ↔ x.toInt.tmod y.toInt ≠ 0 := by
+      rw [← BitVec.toInt_srem, Ne, Ne, ← BitVec.toInt_inj]
+      simp
+    rw [Option.some.inj defined |>.symm, ← floorAdjust _ _ nz]
+    simp only [floorDiv, rem, ite_self, hr, xorSign, BitVec.toInt_srem, adjust]
+    rw [qeq]
+    split <;> simp [Int.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg]
+  · contradiction
+
 theorem truncationWrong :
     floorDiv false (-256 : BitVec 64) 3 ≠ (-256 : BitVec 64).sdiv 3 := by decide
 

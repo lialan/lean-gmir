@@ -1,0 +1,8 @@
+inputs %x:_(f32)
+%v:_(<vscale x 4 x f32>) = G_SPLAT_VECTOR %x
+%r:_(<vscale x 4 x i1>) = G_IS_FPCLASS %v, 3
+ret %r
+=>
+%b:_(i1) = G_IS_FPCLASS %x, 3
+%r:_(<vscale x 4 x i1>) = G_SPLAT_VECTOR %b
+ret %r

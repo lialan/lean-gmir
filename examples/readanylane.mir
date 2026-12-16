@@ -1,0 +1,8 @@
+target amdgcn-amd-amdhsa gfx1100 ieee-preserve
+inputs %x:_(i32)
+pre uniform(%x)
+%r:_(i32) = G_INTRINSIC intrinsic(@llvm.amdgcn.readfirstlane), %x
+ret %r
+=>
+%r:_(i32) = G_AMDGPU_READANYLANE %x
+ret %r

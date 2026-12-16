@@ -90,4 +90,40 @@ theorem volatileEvents :
   simp only [observesLoads, Bool.false_eq_true, ite_false, ite_true]
   decide
 
+
+
+/-- The counter wraps at i32. Only the mask is shared after reconvergence. -/
+def countedLoop {w : Nat} (live acc : BitVec w) (counter : BitVec 32) :
+    List (BitVec w) → BitVec w × BitVec 32
+  | [] => (acc, counter)
+  | m :: ms =>
+    if live = 0 then (acc, counter) else
+      countedLoop (live &&& ~~~m) (acc ||| (live &&& m)) (counter + 1) ms
+
+theorem countedExit (w : Nat) (live : BitVec w) (steps : List (BitVec w × Nat)) :
+    let mask := (countedLoop live 0 0 (steps.map Prod.fst)).1
+    ∀ lane : Fin w, mask.getLsbD lane.val =
+      (live.getLsbD lane.val && (capture lane steps).isSome) := by
+  have erase (ms : List (BitVec w)) (l a : BitVec w) (c : BitVec 32) :
+      (countedLoop l a c ms).1 = loopPhi l a ms := by
+    induction ms generalizing l a c with
+    | nil => rfl
+    | cons m ms ih =>
+      rw [countedLoop, loopPhi]
+      split
+      · rfl
+      · exact ih _ _ _
+  dsimp only
+  rw [erase]
+  exact (waveExit w live steps).2
+
+/-- An inreg value is uniform over the current active lanes. Inactive
+    lanes are unconstrained. Both reads require a nonempty EXEC. -/
+theorem readAnyLane (w : Nat) (active : BitVec w) (x : Fin w → BitVec 32)
+    (uniform : ∀ i j : Fin w, active.getLsbD i.val → active.getLsbD j.val → x i = x j)
+    (first anyLane : Fin w) (hf : active.getLsbD first.val)
+    (ha : active.getLsbD anyLane.val) :
+    x first = x anyLane ∧ ∀ i : Fin w, active.getLsbD i.val → x anyLane = x i :=
+  ⟨uniform first anyLane hf ha, fun i hi => uniform anyLane i ha hi⟩
+
 end GMIR.Legalizer

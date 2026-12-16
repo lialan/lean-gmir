@@ -1,0 +1,6 @@
+inputs %x:_(i32), %y:_(i32)
+%r:_(i32) = G_UDIVFIX %x, %y, 0
+ret %r
+=>
+%r:_(i32) = G_UDIV %x, %y
+ret %r

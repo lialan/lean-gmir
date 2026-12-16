@@ -1,6 +1,8 @@
+import GMIR.AArch64
 import GMIR.BitTest
 import GMIR.AMDGPUState
 import GMIR.FPRefine
+import GMIR.FloatScale
 import GMIR.WaveExit
 import GMIR.BFloatLower
 import GMIR.ScalableInsert

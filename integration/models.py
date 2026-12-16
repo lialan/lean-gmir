@@ -1,7 +1,7 @@
 """Closed instruction patterns with quantified semantics outside scalar Rule."""
 import re
 
-from mir import DIVFIX, INTRINSIC, REGISTER, literal
+from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, literal
 
 
 def graph(obj, side, output):
@@ -84,18 +84,26 @@ def fixed_division(w, src, dst):
     signed = src[0].startswith("G_S")
     sat = src[0].endswith("SAT")
     scale = int(src[4][2], 16)
+    if scale + signed > w:
+        return
+    same = scale == 0 and (not signed or (not sat and w > 1))
+    if same and not signed and dst == ("G_UDIV", w, 0, 1):
+        return "unsignedZero", f"FixedDivision.unsignedZero {w} (by decide) {str(sat).lower()}"
     trunc = ("G_TRUNC_SSAT_S" if signed else "G_TRUNC_USAT_U") if sat else "G_TRUNC"
-    if (not isinstance(dst, tuple) or len(dst) != 3 or dst[:2] != (trunc, w)
-            or not isinstance(dst[2], tuple)):
+    if (isinstance(dst, tuple) and len(dst) == 3 and dst[:2] == (trunc, w)
+            and isinstance(dst[2], tuple)):
+        wide = dst[2][1]
+        if not isinstance(wide, int) or not w < wide <= 256 or w + scale + signed > wide:
+            return
+        dst = dst[2]
+        ext = "G_SEXT" if signed else "G_ZEXT"
+        a, b = (ext, wide, 0), (ext, wide, 1)
+        if scale:
+            a = ("G_SHL", wide, a, lit(wide, scale))
+    elif same and signed:
+        wide, a, b = w, 0, 1
+    else:
         return
-    wide = dst[2][1]
-    if (not isinstance(wide, int) or not w < wide <= 256 or scale + signed > w
-            or w + scale + signed > wide):
-        return
-    ext = "G_SEXT" if signed else "G_ZEXT"
-    a, b = (ext, wide, 0), (ext, wide, 1)
-    if scale:
-        a = ("G_SHL", wide, a, lit(wide, scale))
     q = ("G_SDIV" if signed else "G_UDIV", wide, a, b)
     for expanded in ([False, True] if signed else [False]):
         result = q
@@ -106,14 +114,17 @@ def fixed_division(w, src, dst):
             negative = ("G_ICMP:slt", 1, ("G_XOR", wide, rem, b), lit(wide, 0))
             result = ("G_SELECT", wide, ("G_AND", 1, inexact, negative),
                       ("G_SUB", wide, q, lit(wide, 1)), q)
-        if dst[2] == result:
+        if dst == result:
+            if wide == w:
+                return "signedZero", f"FixedDivision.signedZero {w} (by decide) {str(expanded).lower()}"
             flags = " ".join(str(x).lower() for x in (signed, sat, expanded))
             return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
 
 
 def bfloat(obj, widths, src, dst):
     guard = obj["guard"]
-    if widths == [32] and guard == ["true"]:
+    arm = obj.get("profile") == AARCH64
+    if not arm and widths == [32] and guard == ["true"]:
         for signed in (False, True):
             op = "G_SITOFP" if signed else "G_UITOFP"
             low = ("G_AND", 32, 0, lit(32, 255))
@@ -124,7 +135,8 @@ def bfloat(obj, widths, src, dst):
             value = ("G_SELECT", 32, wide, odd, 0)
             if src == (op, "bf16", 0) and dst == ("G_FPTRUNC", "bf16", (op, 32, value)):
                 return "roundToOdd32", f"BFloat.roundToOdd32 {str(signed).lower()}"
-    if widths != ["bf16", "bf16"] or guard != ["quietpayload", *(x for x, _ in obj["inputs"])]:
+    premise = ["true"] if arm else ["quietpayload", *(x for x, _ in obj["inputs"])]
+    if widths != ["bf16", "bf16"] or guard != premise:
         return
     for op in ("G_FADD", "G_FSUB", "G_FMUL", "G_FDIV"):
         z = (op, 32, ("G_FPEXT", 32, 0), ("G_FPEXT", 32, 1))
@@ -133,7 +145,31 @@ def bfloat(obj, widths, src, dst):
         total = ("G_ADD", 32, ("G_ADD", 32, bits, lit(32, 32767)), low)
         top = ("G_TRUNC", 16, ("G_LSHR", 32, total, lit(32, 16)))
         if src == ("G_FPTRUNC", "bf16", z) and dst == ("G_BITCAST", "bf16", top):
+            if arm:
+                return "aarch64Arithmetic", "AArch64.roundArithmetic"
             return "quietPayload", "BFloat.arithmeticBits"
+
+
+def counted_exit(lines, w, cond):
+    """Remove only an independent i32 induction variable and its exit PHI."""
+    if len(lines) < 19:
+        return
+    entry, header = lines[1][:-1], lines[4][:-1]
+    zero = re.fullmatch(rf"({REGISTER}):_\(i32\) = G_CONSTANT i32 0", lines[3])
+    one = re.fullmatch(rf"({REGISTER}):_\(i32\) = G_CONSTANT i32 1", lines[-10])
+    phi = re.fullmatch(rf"({REGISTER}):_\(i32\) = G_PHI ({REGISTER})\(i32\), "
+                       rf"%{re.escape(header)}, ({REGISTER})\(i32\), %{re.escape(entry)}", lines[7])
+    if not zero or not one or not phi or phi[3] != zero[1]:
+        return
+    if lines[-9] != f"{phi[2]}:_(i32) = G_ADD {phi[1]}, {one[1]}":
+        return
+    out, _, rhs = lines[-4].partition(":")
+    if not re.fullmatch(REGISTER, out) or rhs != f"_(i32) = G_PHI {phi[2]}(i32), %{header}":
+        return
+    mask = lines[:3] + lines[4:7] + lines[8:-10] + lines[-8:-4] + lines[-3:]
+    regs = [cond] + [line.partition(":")[0] for line in lines if line.startswith("%")]
+    if len(set(regs)) == len(regs) and wave_exit(mask):
+        return "countedExit", f"Legalizer.countedExit {w}"
 
 
 def wave_exit(lines):
@@ -144,6 +180,8 @@ def wave_exit(lines):
     if not declaration:
         return
     w, cond = declaration.groups()
+    if lines[3].startswith("%"):
+        return counted_exit(lines, w, cond)
     ty = f"i{w}"
     zero = re.fullmatch(rf"({REGISTER}):_\({ty}\) = G_CONSTANT {ty} 0", lines[2])
     blocks = [line[:-1] for line in lines if re.fullmatch(r"bb\.(?:0|[1-9][0-9]*):", line)]
@@ -226,24 +264,122 @@ def packed(src, dst):
                         return "packedMask", f"AMDGPU.packedMask {str(high).lower()} {str(ones).lower()}"
 
 
+def frexp(obj, widths):
+    if len(widths) != 1 or widths[0] not in (16, 32, 64) or obj["guard"] != ["true"]:
+        return
+    w = widths[0]
+    if len(obj["source"]) != 1 or len(obj["target"]) not in (1, 2):
+        return
+    a, b = obj["source"][0], obj["target"][0]
+    for stmt in (a, b):
+        if (stmt[1] != "G_FFREXP" or len(stmt[2]) != 2 or stmt[2][0] != w
+                or not isinstance(stmt[2][1], int) or stmt[2][1] > 256
+                or stmt[3] != [obj["inputs"][0][0]]):
+            return
+    dst, mid = a[2][1], b[2][1]
+    exponent = b[0] + ".1"
+    if dst != mid:
+        if len(obj["target"]) != 2 or mid not in ((16, 32) if w == 16 else (32,)):
+            return
+        name, op, result, args = obj["target"][1]
+        if (op != ("G_TRUNC" if dst < mid else "G_SEXT")
+                or result != [dst] or args != [exponent]):
+            return
+        exponent = name
+    if obj["outputs"] != [[a[0], b[0]], [a[0] + ".1", exponent]]:
+        return
+    return "frexpResize", f"FloatingFold.frexpResize {w} {mid} {dst} (by decide) (by decide)"
+
+
+def volatile_split(lines):
+    """Only the explicit AArch64 halfword policy may change event boundaries."""
+    if len(lines) != 19 or lines[0] != "volatile aarch64 v3i16-as-halfwords" or lines[6] != "=>":
+        return
+
+    def access(block, split):
+        if block[0] != "bb.0:" or block[-1] != "RET_ReallyLR implicit $d0":
+            return False
+        regs = [line.partition(":")[0] for line in block[1:-2]]
+        if len(set(regs)) != len(regs) or not all(re.fullmatch(REGISTER, x) for x in regs):
+            return False
+        base, result = regs[0], regs[-1]
+        if block[1] != f"{base}:_(p0) = COPY $x0" or block[-2] != f"$d0 = COPY {result}(<3 x i16>)":
+            return False
+        if not split:
+            return block[2] == (f"{result}:_(<3 x i16>) = G_LOAD {base}(p0) :: "
+                                "(volatile load (<3 x i16>), align 8)")
+        lanes = []
+        for i, align in enumerate((8, 2, 4)):
+            ptr, val = regs[3*i:3*i+2]
+            if i:
+                offset = regs[3*i-1]
+                if block[3*i:3*i+2] != [f"{offset}:_(i64) = G_CONSTANT i64 {2*i}",
+                                        f"{ptr}:_(p0) = G_PTR_ADD {base}, {offset}(i64)"]:
+                    return False
+            if block[3*i+2] != f"{val}:_(i16) = G_LOAD {ptr}(p0) :: (volatile load (i16), align {align})":
+                return False
+            lanes.append(val + "(i16)")
+        return block[-3] == f"{result}:_(<3 x i16>) = G_BUILD_VECTOR " + ", ".join(lanes)
+
+    if access(lines[1:6], False) and access(lines[7:], True):
+        return "volatileSplit", "AArch64.volatileSplit"
+
+
+def aarch64(obj, widths):
+    if len(obj["outputs"]) != 1 or obj["guard"] != ["true"]:
+        return
+    a, b = obj["outputs"][0]
+    src, dst = graph(obj, "source", a), graph(obj, "target", b)
+    if widths == ["bf16", "bf16"]:
+        return bfloat(obj, widths, src, dst)
+    op = "G_INTRINSIC:" + AARCH64.replace(" ", ":") + ":llvm.aarch64.neon.sqadd"
+    if widths == [64, 64] and src == (op, 64, 0, 1):
+        add = ("fpr64 SQADDv1i64", 64, ("fpr64 COPY", 64, 0), ("fpr64 COPY", 64, 1))
+        if dst == ("gpr64all COPY", 64, add):
+            return "sqaddCopies", "AArch64.sqaddCopies"
+
+
 def match(obj):
+    if "volatile" in obj:
+        return volatile_split(obj["volatile"])
     if "stack" in obj:
         return stack_capture(obj["stack"])
     if "wave" in obj:
         return wave_exit(obj["wave"])
-    if obj["pointers"] or obj["pointer_outputs"] or len(obj["outputs"]) != 1:
+    if obj["pointers"] or obj["pointer_outputs"]:
+        return
+    widths = [w for _, w in obj["inputs"]]
+    if obj.get("profile") == AARCH64:
+        return aarch64(obj, widths)
+    if len(obj["outputs"]) == 2:
+        return frexp(obj, widths)
+    if len(obj["outputs"]) != 1:
         return
     ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
     bf = any(w == "bf16" for key in ("source", "target") for _, _, ws, _ in obj[key] for w in ws)
     if not bf and not ops.intersection(DIVFIX | PACKED | {
-            "G_INSERT_VECTOR_ELT", "G_ANYEXT", "G_AMDGPU_FMED3"}):
+            "G_INSERT_VECTOR_ELT", "G_ANYEXT", "G_AMDGPU_FMED3", "G_FLDEXP", "G_AMDGPU_READANYLANE"}):
         return
-    widths = [w for _, w in obj["inputs"]]
     a, b = obj["outputs"][0]
     src, dst = graph(obj, "source", a), graph(obj, "target", b)
+    if "G_AMDGPU_READANYLANE" in ops:
+        if (widths == [32] and obj["guard"] == ["uniform", obj["inputs"][0][0]]
+                and src == (INTRINSIC + "readfirstlane", 32, 0)
+                and dst == ("G_AMDGPU_READANYLANE", 32, 0)):
+            return "readAnyLane", "Legalizer.readAnyLane"
+        return
     if bf:
         return bfloat(obj, widths, src, dst)
     if obj["guard"] != ["true"]:
+        return
+    if "G_FLDEXP" in ops and len(widths) == 2:
+        w, k = widths
+        if (w in (16, 32, 64) and isinstance(k, int) and k <= 32
+                and src == ("G_FLDEXP", w, 0, 1)):
+            if dst == src:
+                return "ldexp", f"FloatingFold.extendScale {w} {k} {k} (by decide)"
+            if k < 32 and dst == ("G_FLDEXP", w, 0, ("G_SEXT", 32, 1)):
+                return "extendScale", f"FloatingFold.extendScale {w} {k} 32 (by decide)"
         return
     if widths == [32, 32, 32]:
         return packed(src, dst)

@@ -1,0 +1,7 @@
+inputs %x:_(f32), %s:_(i16)
+%r:_(f32) = G_FLDEXP %x, %s
+ret %r
+=>
+%e:_(i32) = G_SEXT %s
+%r:_(f32) = G_FLDEXP %x, %e
+ret %r

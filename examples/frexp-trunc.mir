@@ -1,0 +1,7 @@
+inputs %x:_(f16)
+%r:_(f16), %e:_(i8) = G_FFREXP %x
+ret %r, %e
+=>
+%r:_(f16), %wide:_(i16) = G_FFREXP %x
+%e:_(i8) = G_TRUNC %wide
+ret %r, %e

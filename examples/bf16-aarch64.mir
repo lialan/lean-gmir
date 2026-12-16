@@ -1,0 +1,20 @@
+target aarch64-unknown-linux-gnu generic ieee-preserve
+inputs %x:_(bf16), %y:_(bf16)
+%a:_(f32) = G_FPEXT %x
+%b:_(f32) = G_FPEXT %y
+%z:_(f32) = G_FADD %a, %b
+%r:_(bf16) = G_FPTRUNC %z
+ret %r
+=>
+%a:_(f32) = G_FPEXT %x
+%b:_(f32) = G_FPEXT %y
+%z:_(f32) = G_FADD %a, %b
+%u:_(i32) = G_BITCAST %z
+%hi:_(i32) = G_LSHR %u, i32 16
+%low:_(i32) = G_AND %hi, i32 1
+%bias:_(i32) = G_ADD %u, i32 32767
+%sum:_(i32) = G_ADD %bias, %low
+%shift:_(i32) = G_LSHR %sum, i32 16
+%top:_(i16) = G_TRUNC %shift
+%r:_(bf16) = G_BITCAST %top
+ret %r

@@ -58,8 +58,8 @@ def shape(text):
         return width(int(text[1:]))
     m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+(s1024|[isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
     expect(m, "invalid vector type")
-    if m[3].startswith("f") and (m[1] or m[3] not in ("f16","f32","f64")):
-        raise Unsupported("expected fixed binary16, binary32 or binary64 lanes")
+    if m[3].startswith("f") and m[3] not in ("f16","f32","f64"):
+        raise Unsupported("expected binary16, binary32 or binary64 lanes")
     n = int(m[2])
     if m[1]:
         if n > 64:
@@ -152,6 +152,7 @@ def precondition(terms, types):
     return result
 
 
+AARCH64 = "aarch64-unknown-linux-gnu generic ieee-preserve"
 GFX1100 = "amdgcn-amd-amdhsa gfx1100 ieee-preserve"
 INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
@@ -236,11 +237,17 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             raise Unsupported("too many instructions")
         lhs, sep, rhs = line.partition("=")
         expect(sep, f"line {number} expected assignment or ret")
+        bank = None
+        if profile == AARCH64 and (m := re.fullmatch(rf"({REGISTER}):(gpr64all|fpr64)", lhs.strip())):
+            bank = m[2]
+            lhs = m[1] + ":_(i64)"
         defs = bindings(lhs)
         expect(len(defs) <= 64, "too many instruction results")
         widths = [shape(t) for _, t in defs]
         base = defs[0][0]
         parts = rhs.split(None, 1)
+        if bank and parts[0] not in ("COPY", "SQADDv1i64"):
+            raise Unsupported("unmodeled register bank instruction")
         if parts == ["G_IMPLICIT_DEF"]:
             expect(len(defs) == 1 and not pointer(defs[0][1]), "implicit definition")
             expect(base not in registers, "duplicate definition")
@@ -311,6 +318,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                        "expected integer type for " + op)
             check_pointers(op, defs, [t for _,t in operands])
             op = " ".join([*(f for f in FLAGS if f in flags), op])
+            if bank:
+                op = bank + " " + op
             statements.append([base, op, widths, [r for r,_ in operands]])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
         unused.add(base)
@@ -327,7 +336,7 @@ def parse_text(text):
     if lines and lines[0][1].startswith("target "):
         triple, cpu, mode = array(lines.popleft()[1].split()[1:], 3)
         profile = " ".join((triple, cpu, mode))
-        if profile != GFX1100:
+        if profile not in (GFX1100, AARCH64):
             raise Unsupported("target " + profile)
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
@@ -348,9 +357,12 @@ def parse_text(text):
     if profile and (pointers or any(src_ptrs) or any(
             op.split()[-1] in POINTER_OPS for _,op,_,_ in source+target)):
         raise Unsupported("pointer layout for target profile")
-    return dict(inputs=inputs, guard=condition, source=source, target=target,
+    obj = dict(inputs=inputs, guard=condition, source=source, target=target,
                 pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_ptrs) if p],
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
+    if profile == AARCH64:
+        obj["profile"] = profile
+    return obj
 
 
 def name(value, expanded=False):
@@ -446,11 +458,13 @@ def read_rewrite(text):
         obj = parse(text)
     else:
         from models import match
-        if text.lstrip().startswith(("wave ", "stack ")):
+        if text.lstrip().startswith(("wave ", "stack ", "volatile ")):
             kind = text.split(None, 1)[0]
             obj = {kind: [line.strip() for line in text.splitlines() if line.strip()]}
             if hit := match(obj):
                 return [], dict(model=hit[0], mir=obj), None
+            if kind == "volatile":
+                raise Unsupported("unmodeled volatile load decomposition")
             if kind == "stack":
                 raise Unsupported("expected a captured stack pointer and matching restore")
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
@@ -459,6 +473,8 @@ def read_rewrite(text):
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         if hit := match(obj):
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
+        if obj.get("profile") == AARCH64:
+            raise Unsupported("unmodeled AArch64 rewrite")
         if "bf16" in types:
             raise Unsupported("unmodeled bf16 rewrite or missing payload premise")
         pointers, ptr_out = obj.pop("pointers"), obj.pop("pointer_outputs")
@@ -467,7 +483,7 @@ def read_rewrite(text):
             raise Unsupported("unmodeled median or missing inner nnan")
         frozen = "G_FREEZE" in ops
         if frozen:
-            allowed = {"G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",
+            allowed = {"G_TRUNC", "G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",
                        "G_UNMERGE_VALUES", "G_CONCAT_VECTORS", "G_SHUFFLE_VECTOR",
                        "G_SPLAT_VECTOR", "G_INSERT_VECTOR_ELT", "G_EXTRACT_VECTOR_ELT",
                        "G_INSERT_SUBVECTOR", "G_EXTRACT_SUBVECTOR"}
