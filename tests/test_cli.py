@@ -1338,9 +1338,15 @@ ret i16 0
         self.assertEqual(rows["253220"]["subvectorOnly"], 10)
         self.assertEqual(rows["253355"]["prePatchRefuted"], 4)
         self.assertEqual(rows["253355"]["patchedUnchanged"], 4)
-        self.assertEqual(rows["253498"]["equivalent"], 10)
-        self.assertEqual(rows["253498"]["changed"], 8)
+        self.assertEqual(rows["253498"]["equivalent"], 15)
+        self.assertEqual(rows["253498"]["changed"], 13)
         report = json.loads((out/"report.json").read_text())
+        for name, width in [("rotl_i8", 8), ("rotr_i8", 8), ("rotl_i16", 16),
+                            ("rotr_i16", 16), ("fshr_i8_const_fold_overshift_2", 8)]:
+            case = report["snapshots"]["253498"]["cases"][name + "-rbs"]
+            self.assertTrue(case["changed"])
+            pair = (out / case["file"]).read_text()
+            self.assertEqual(pair.count(f"_(i{width}) = G_TRUNC"), 2)
         for row in report["snapshots"]["253355"]["cases"].values():
             self.assertFalse(row["before"]["observed"]["refines"])
 

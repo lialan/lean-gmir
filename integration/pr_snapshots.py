@@ -12,6 +12,23 @@ def dumps(text):
     return result
 
 
+def normalize(lines):
+    return [re.sub(r"(%\w+):(?:gpr|_)", r"\1", s)
+            if " = " not in s else s.split(" = ")[0].replace(":gpr", ":_") +
+            " = " + re.sub(r"(%\w+):(?:gpr|_)", r"\1", s.split(" = ")[1])
+            for s in lines]
+
+
+def reverse_pair(pair):
+    header = ""
+    for prefix in ("inputs ", "pre "):
+        if pair.startswith(prefix):
+            line, pair = pair.split("\n", 1)
+            header += line + "\n"
+    left, right = pair.split("=>\n")
+    return header + right + "=>\n" + left
+
+
 def rotations(read):
     from verify import rewrite
     for stage in ("legal", "rbs"):
@@ -31,13 +48,56 @@ def rotations(read):
                 pairs = [("before-rbs", old[name][0], new[name][0]),
                          ("after-rbs", old[name][1], new[name][1])]
             for cut, left, right in pairs:
-                def normalize(lines):
-                    return [re.sub(r"(%\w+):(?:gpr|_)", r"\1", s)
-                            if " = " not in s else s.split(" = ")[0].replace(":gpr", ":_") +
-                            " = " + re.sub(r"(%\w+):(?:gpr|_)", r"\1", s.split(" = ")[1])
-                            for s in lines]
                 pair, model = rewrite(normalize(left), normalize(right))
                 yield name + "-" + cut, pair, model
+
+    # The narrow tests have identical normalized GMIR on both sides of
+    # register bank selection. Check each distinct pair once.
+    for stage, file, names in (
+        ("rbs", "fsh.ll", ("rotl_i8", "rotr_i8", "rotl_i16", "rotr_i16")),
+        ("funnel", "funnel-shift.ll", ("fshr_i8_const_fold_overshift_2",)),
+    ):
+        ir = read("llvm/test/CodeGen/AArch64/" + file)
+        old, new = (dumps(read(stage + "-" + side + ".mir")) for side in ("old", "new"))
+        for name in names:
+            match = re.search(r"^define i(8|16) @" + name + r"\(", ir, re.M)
+            require(match, "expected narrow return type")
+            width = match[1]
+            before, after = map(normalize, old[name])
+            patched, selected = map(normalize, new[name])
+            require(before == after and patched == selected, "bank selection changed " + name)
+            # Only the old trace extends the shift count. Put it on the
+            # target side for rewrite() to expose its arbitrary upper bits.
+            pair, model = rewrite(patched, before)
+            pair, count = re.subn(r"^ret (%\w+)$",
+                                  rf"%narrow:_(i{width}) = G_TRUNC \1(i32)\nret %narrow",
+                                  reverse_pair(pair), flags=re.M)
+            require(count == 2, "expected a single return register on each side")
+            yield name + "-rbs", pair, f"i{width} return, {model}"
+
+
+def narrow_shift(width, left):
+    """Reduce both masked counts modulo the return width, including negation."""
+    amount = "(0#32 - s)" if left else "s"
+    power = width.bit_length() - 1
+    return f"""
+  have count (a : Nat) : a &&& {width-1} < 32 := Nat.lt_of_le_of_lt Nat.and_le_right (by decide)
+  have reduce (a : Nat) : a &&& {width-1} = a % {width} := Nat.and_two_pow_sub_one_eq_mod _ {power}
+  have upper (a b : Nat) : (a ||| b &&& 0xffffffff00000000) % {width} = a % {width} := by
+    rw [show {width} = 2^{power} by rfl, Nat.or_mod_two_pow, Nat.and_mod_two_pow]
+    simp
+  simp [count]
+  simp only [reduce, Nat.mod_mod_of_dvd _ (show {width} ∣ 2^32 by decide),
+    Nat.mod_mod_of_dvd _ (show {width} ∣ 2^64 by decide), upper]
+  try rw [BitVec.or_comm (BitVec.setWidth {width} _ <<< _)]
+  congr 2
+  rename_i b x s
+  have hb := s.isLt
+  have hy := ((BitVec.setWidth 64 {amount}) ||| b &&& 0xffffffff00000000#64).isLt
+  have hu := upper (BitVec.setWidth 64 {amount}).toNat b.toNat
+  simp at hy hu
+  omega
+"""
 
 
 def stores(read):
@@ -133,7 +193,7 @@ HASHES = {
     "253207": "be8cf7fed24c588572593a560f0b736f4b5aaf785d4e2cabbb11aed1e8152f06",
     "253220": "130eaf9271b0c8adb30e1a58fdd392568d4e6b52855eeed3eae2c3c908b4134a",
     "253355": "363d9cb151117940f9ddb31b84eeb47d0de96aba6785e05eb49be3a54225af28",
-    "253498": "0cd37546e41ee6395dda68d50f45c88cdfa44bd3ea90659d6d52653e649be146",
+    "253498": "c672ccf06df3cada601cf2dfd2f2787a84618aaa4251f2fcc89548f33d900d8f",
 }
 
 
@@ -143,7 +203,7 @@ def run(args, directory):
     from zipfile import ZipFile
     from mir import read_rewrite
     from proof import AUDIT, Rejected, proof_source, search
-    from verify import EXAMPLES, check, scalar
+    from verify import EXAMPLES, check, theorem
 
     require(set(args.pr) <= HASHES.keys(), "run 215500 and 233470 separately from trace snapshots")
     snapshots, dags, extra = {}, [], []
@@ -169,16 +229,14 @@ def run(args, directory):
                 row = dict(file=file, scope=scope, sha256=hashlib.sha256(pair.encode()).hexdigest())
                 rows[key] = row
                 if pr == "253498":
-                    dag = scalar(pair)
-                    require(dag, "expected scalar rotation")
                     # Reparse to get the canonical node order for the reverse rule.
-                    header, sides = pair.split("\n", 1)
-                    if sides.startswith("pre "):
-                        guard, sides = sides.split("\n", 1)
-                        header += "\n" + guard
-                    left, right = sides.split("=>\n")
-                    reverse = scalar(header + "\n" + right + "=>\n" + left)
-                    dags.extend([dag, reverse])
+                    dag = read_rewrite(pair)[1]
+                    reverse = read_rewrite(reverse_pair(pair))[1]
+                    if match := re.fullmatch(r"rot([lr])_i(8|16)-rbs", key):
+                        finish = narrow_shift(int(match[2]), match[1] == "l")
+                        extra.extend(theorem(d, finish=finish) for d in (dag, reverse))
+                    else:
+                        dags.extend([dag, reverse])
                     row.update(relation="equivalence", changed=any(a != b for a, b in dag["outputs"]))
                     continue
                 names, dag, layout = read_rewrite(pair)
@@ -193,7 +251,7 @@ def run(args, directory):
                 source = proof_source(names, dag, proof, layout)
                 require(source.startswith("import GMIR\n") and source.endswith(AUDIT), "unexpected proof")
                 extra.append(source.removeprefix("import GMIR\n").removesuffix(AUDIT))
-        expected = {"253207": 42, "253220": 17, "253355": 4, "253498": 10}
+        expected = {"253207": 42, "253220": 17, "253355": 4, "253498": 15}
         require(len(rows) == expected[pr], "incomplete trace for " + pr)
     try:
         axioms = check(dags, extra)

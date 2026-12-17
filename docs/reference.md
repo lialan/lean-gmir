@@ -663,7 +663,7 @@ revision, function names, scope, MIR hashes and any witnesses.
 | [253207](https://github.com/llvm/llvm-project/pull/253207) | `546c3665ebee` | 42 RV32/RV64 mask insertions matched to the lane equality theorem with arbitrary upper bits. |
 | [253220](https://github.com/llvm/llvm-project/pull/253220) | `30bcd5e86686` | 13 RV32 zero-index equalities and 4 slide-up refinements. Ten checks cover only the low subvector. Assumes low word first, active VL=2 slides, undisturbed final tail and fewer than 2^32 lanes. |
 | [253355](https://github.com/llvm/llvm-project/pull/253355) | `4edcf04492fa` | Four counterexamples to the old stored word order. The patched combiner left all four fragments unchanged. The memory effects are outside the model. |
-| [253498](https://github.com/llvm/llvm-project/pull/253498) | `423eaefeea46` | Ten bidirectional i32 rotate checks after legalization or around register bank selection. Eight pairs changed. The upper bits of an extended count are arbitrary and defined. |
+| [253498](https://github.com/llvm/llvm-project/pull/253498) | `423eaefeea46` | 15 bidirectional checks, including 10 i32 rotate pairs and the 5 functions with changed checks in `fsh.ll` and `funnel-shift.ll`. The narrow pairs compare only the declared i8/i16 return bits. The upper bits of an extended count are arbitrary and defined. Instruction selection is outside the proof. |
 
 The Python extraction and matching, compiler paths and target behavior
 remain outside the proofs. The archives include tests from LLVM and

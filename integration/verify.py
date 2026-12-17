@@ -49,7 +49,7 @@ def mask(width, value):
     return " ||| ".join(parts)
 
 
-def theorem(dag):
+def theorem(dag, *, finish=None):
     widths = dag["inputs"][:]
     guard = dag["guard"]
     defined = guard != ["true"]
@@ -84,7 +84,7 @@ def theorem(dag):
     have mask_eq : (s.toNat ||| {n}) &&& {n-1} = (s.toNat ||| {n}) % {n} :=
       Nat.and_two_pow_sub_one_eq_mod _ {n.bit_length()-1}"""
         break
-    return f'''
+    start = f'''
 def rewrite : Rule := gmir% r#"{json.dumps(dag)}"#
 
 set_option linter.unusedSimpArgs false in
@@ -97,7 +97,10 @@ theorem verified : rewrite.Valid := by
     simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
     {cases} <;>
       simp [rotate, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
-  all_goals repeat' (splitCond <;> try simp_all [resizeVal, strict, Refines])
+'''
+    if finish is not None:
+        return start + finish
+    return start + f'''  all_goals repeat' (splitCond <;> try simp_all [resizeVal, strict, Refines])
   all_goals try simp [Refines]
   all_goals
     try (rename_i hbad; apply hbad; simp [BitVec.ofBool])
