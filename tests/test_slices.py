@@ -153,7 +153,7 @@ RET_ReallyLR implicit $w0"""
         for little, expected in [(False, "SLICE_PROVED"), (True, "SLICE_REFUTED")]:
             with self.subTest(little=little), tempfile.TemporaryDirectory() as tmp:
                 result = gisel.compare(STORE.splitlines(), STORE_PARTS.splitlines(),
-                                       Path(tmp), {}, False, little)
+                                       Path(tmp), {}, False, "e" if little else "E")
                 self.assertEqual(result["status"], expected, result)
                 for direction in ("forward", "reverse"):
                     self.assertEqual(result[direction]["replay"], "ACCEPTED")
@@ -162,6 +162,12 @@ RET_ReallyLR implicit $w0"""
             with self.assertRaises(gisel.Unsupported):
                 project(STORE.splitlines(), STORE_PARTS.replace(old, new).splitlines(),
                         False, little=False)
+
+    def test_split_index_width(self):
+        result = gisel.compare(WIDE.splitlines(), SPLIT.splitlines(), None, {}, False,
+                               "e-p:64:64:64:32")
+        self.assertEqual(result["status"], "UNSUPPORTED")
+        self.assertIn("p0", result["reason"])
 
     def test_split_boundary(self):
         with self.assertRaises(gisel.Unsupported):
@@ -205,7 +211,7 @@ RET_ReallyLR implicit $w0"""
     def test_mmo(self):
         left = BODY.splitlines()
         right = BODY.replace("load (i32)", "load (i32), align 16").splitlines()
-        result = gisel.compare(left, right, None, {}, False, True)
+        result = gisel.compare(left, right, None, {}, False, "e")
         self.assertEqual(result["status"], "MEMORY_OPERAND_CHANGE")
         self.assertEqual(result["changes"][0]["line"], 4)
 

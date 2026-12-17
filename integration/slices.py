@@ -20,6 +20,19 @@ def check(ok, reason):
         raise Unsupported(reason)
 
 
+def check_p0_layout(layout):
+    """The scalar address model requires an integral 64-bit p0 and index."""
+    check(layout, "missing DataLayout for p0")
+    # LLVM defaults to a 64-bit p0. An omitted index defaults to pointer size.
+    for part in layout.split("-"):
+        if part.startswith("ni:"):
+            check("0" not in part.split(":"), "non-integral p0")
+        if not part.startswith("p") or re.match(r"p[euzo]*[1-9]\d*(?:\(|:)", part):
+            continue
+        check(re.fullmatch(r"p0?:64:[1-9]\d*(?::[1-9]\d*(?::64)?)?", part),
+              "unsupported p0 layout " + part)
+
+
 def memory_change(left, right):
     """Report changes to MMOs without claiming any fact about their validity."""
     if len(left) != len(right):

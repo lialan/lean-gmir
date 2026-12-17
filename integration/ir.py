@@ -2,7 +2,7 @@
 import re
 
 from mir import REGISTER, Unsupported, bit_pattern
-from slices import check
+from slices import check, check_p0_layout
 
 SCALAR = r"(?:i(?:8|16|32|64)|ptr)"
 TY = rf"(?:{SCALAR}|<(?:vscale x )?[1-9][0-9]? x {SCALAR}>)"
@@ -101,6 +101,7 @@ def reference(definition, signature, target):
     check(definition, "unsupported definition or attributes")
     check(target["triple"].split("-")[0] == "aarch64" and target["layout"].startswith("e-"),
           "expected little-endian AArch64 with DataLayout")
+    check_p0_layout(target["layout"])
     alignments = dict(i8=1, i16=2, i32=4, i64=4, ptr=8)
     for part in target["layout"].split("-"):
         if part.startswith(("p:", "p0:")):

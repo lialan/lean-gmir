@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
-from slices import check_vector_indices, lower_instructions, memory_change, project
+from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
 from worker import BIN, require
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -299,7 +299,7 @@ def verify(directory, text, cache):
     return item
 
 
-def compare(left, right, directory, cache, diff_only, little, *, fixture=False, triple="", forward=False):
+def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, triple="", forward=False):
     if not left or not right:
         return dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
     if left == right:
@@ -310,11 +310,16 @@ def compare(left, right, directory, cache, diff_only, little, *, fixture=False, 
         return change
     try:
         from cfg import flatten
+        little = byte_order(layout)
         left, before = lower_instructions(left, triple)
         right, after = lower_instructions(right, triple)
         cfg = [any(line.startswith("bb.") for line in side[1:]) for side in (left, right)]
         inputs, src, dst, info = project(flatten(left) if cfg[0] else left,
                                          flatten(right) if cfg[1] else right, fixture, little=little)
+        # Split accesses can consume a G_PTR_ADD before the proof sees it.
+        if re.search(r"\bp0\b", inputs + src + dst) or any(
+                "G_PTR_ADD" in line for line in left + right):
+            check_p0_layout(layout)
         if before or after:
             info["expanded"] = dict(triple=triple, base=before, head=after)
         if any(cfg):
@@ -369,7 +374,7 @@ def compare_pass(name, before, after, a, b, directory, cache, diff_only):
     elif end < 2 and any("@llvm.aarch64.neon.st" in line for line in right):
         model = "interleave aarch64"
     elif end < 2:
-        return compare(left, right, directory, cache, False, little, fixture=True,
+        return compare(left, right, directory, cache, False, a["layout"], fixture=True,
                        triple=a["triple"], forward=True)
     else:
         return dict(status="UNSUPPORTED", reason="unmodeled register bank or selection stage")
@@ -467,7 +472,7 @@ def diff(args):
                                          directory, cache, args.diff_only)
         else:
             results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                    byte_order(a["layout"]), fixture=True, triple=a["triple"])
+                                    a["layout"], fixture=True, triple=a["triple"])
     report = dict(base=a, head=b, functions=results)
     if args.forward:
         report["forwardOnly"] = True
@@ -532,14 +537,13 @@ def review(args):
                 elif not any(sides.values()):
                     run["status"] = "NO_COMPARABLE_GMIR"
                 else:
-                    little = byte_order(run["head"]["layout"])
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
                         left, right = sides["base"].get(fn), sides["head"].get(fn)
                         if forward:
                             item = compare_pass(fn, left, right, run["base"], run["head"],
                                                 directory, cache, args.diff_only)
                         else:
-                            item = compare(left, right, directory, cache, args.diff_only, little,
+                            item = compare(left, right, directory, cache, args.diff_only, run["head"]["layout"],
                                            fixture=mir, triple=run["head"]["triple"])
                         run["functions"][fn] = item
                         counts[item["status"]] += 1

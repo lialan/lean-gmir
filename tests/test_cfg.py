@@ -40,7 +40,7 @@ class ControlFlow(unittest.TestCase):
             cache = {}
             for s, expected in [(SELECT, "CFG_PROVED"),
                                 (SELECT.replace("%2, %1","%1, %2"), "CFG_REFUTED")]:
-                result = gisel.compare(DIAMOND.splitlines(), s.splitlines(), Path(tmp), cache, False, True)
+                result = gisel.compare(DIAMOND.splitlines(), s.splitlines(), Path(tmp), cache, False, "e")
                 self.assertEqual(result["status"],expected)
                 self.assertEqual(result["forward"]["replay"],"ACCEPTED")
 

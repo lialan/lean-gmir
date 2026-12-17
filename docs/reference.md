@@ -270,7 +270,11 @@ The standalone text reader accepts scalar `p0`, `<N x p0>` and
 only for integral address space zero with those widths. It compares
 addresses and poison. It does not establish pointer provenance, aliasing,
 memory safety or equivalence of accesses. The following operations use the
-flat `p0` layout.
+flat `p0` layout. When comparing MIR dumps, `gmir diff` and `gmir review`
+require a DataLayout matching this model for projected pointer operations
+and split accesses using `G_PTR_ADD`. A missing layout or a 32-bit pointer
+or index gives `UNSUPPORTED`. LLVM defaults to 64 bits for `p0` when a
+DataLayout omits its pointer entry.
 
 - `G_PTR_ADD` adds an i64 byte displacement per lane. `nuw` checks unsigned
   addition. `nusw` checks that adding a signed displacement to the unsigned

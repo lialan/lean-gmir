@@ -70,6 +70,29 @@ class Review(unittest.TestCase):
         with self.assertRaises(gisel.Unsupported):
             gisel.computation([x.replace("COPY %0", "COPY undef %0") for x in lines])
 
+    def test_pointer_layout(self):
+        left = """bb.0:
+%0:_(i64) = COPY $x0
+%1:_(p0) = G_INTTOPTR %0(i64)
+%2:_(i64) = G_PTRTOINT %1(p0)
+$x0 = COPY %2(i64)
+RET_ReallyLR implicit $x0""".splitlines()
+        right = left[:2] + ["$x0 = COPY %0(i64)", left[-1]]
+        for layout in ("", "e-p:32:32", "e-p0:64:64:64:32", "e-pu0:64:64", "e-ni:0"):
+            with self.subTest(layout=layout):
+                cache = {}
+                result = gisel.compare(left, right, None, cache, False, layout)
+                self.assertEqual(result["status"], "UNSUPPORTED")
+                self.assertIn("p0", result["reason"])
+                self.assertFalse(cache)
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = {}
+            for layout in ("e-p270:32:32", "e-p0:64:64:64:64"):
+                result = gisel.compare(left, right, Path(tmp), cache, False, layout)
+                self.assertEqual(result["status"], "PROVED", result)
+                for direction in ("forward", "reverse"):
+                    self.assertEqual(result[direction]["replay"], "ACCEPTED")
+
     def test_run_pass(self):
         for separator in ("=", " "):
             line, = gisel.runs("# RUN: llc -run-pass" + separator +
@@ -103,7 +126,7 @@ class Review(unittest.TestCase):
         for other in (lines, fragment[:-1] + ["$w1 = COPY %1(i32)"],
                       fragment[:-1], fragment + ["UNKNOWN_TERMINATOR"],
                       fragment + ["%3:_(i32) = COPY $w1", "$w1 = COPY %3(i32)"]):
-            result = gisel.compare(fragment, other, None, {}, False, True, fixture=True)
+            result = gisel.compare(fragment, other, None, {}, False, "e", fixture=True)
             self.assertEqual(result["status"], "UNSUPPORTED")
 
     def test_stage(self):
