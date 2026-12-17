@@ -25,7 +25,7 @@ def run():
     p = commands.add_parser("verify", help="verify GMIR rewrites or bundled LLVM PR models")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
-    inputs.add_argument("--pr", nargs="+", choices=["215500", "233470"],
+    inputs.add_argument("--pr", nargs="+", choices=["215500", "233470", "253207", "253220", "253355", "253498"],
                         help="verify bundled models offline")
     p.add_argument("--llc", type=Path, help="regenerate PR 233470 dumps with a patched llc")
     p.add_argument("--output", type=Path, help="new directory for report.json and evidence")

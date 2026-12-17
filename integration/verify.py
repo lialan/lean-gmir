@@ -96,7 +96,7 @@ theorem verified : rewrite.Valid := by
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
     {cases} <;>
-      simp [extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
+      simp [rotate, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
   all_goals repeat' (splitCond <;> try simp_all [resizeVal, strict, Refines])
   all_goals try simp [Refines]
   all_goals
@@ -104,16 +104,16 @@ theorem verified : rewrite.Valid := by
     apply BitVec.eq_of_getLsbD_eq
     intro i hi
     try simp only [{facts}]
-    try simp only [{projection}BitVec.getLsbD_sshiftRight, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft,
+    try simp only [{projection}BitVec.getLsbD_rotateRight, BitVec.getLsbD_sshiftRight, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft,
       BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, BitVec.getLsbD_or,
       BitVec.getLsbD_xor, BitVec.getLsbD_not, BitVec.getLsbD_zero, BitVec.msb_eq_getLsbD_last] at *
-    grind only [BitVec.getLsbD_of_ge]
+    grind only [rotateHigh, BitVec.getLsbD_of_ge]
 '''
 
 
-def check(dags):
+def check(dags, extra=()):
     """Check all outputs together. A failed tactic leaves the batch inconclusive."""
-    require(dags, "empty batch")
+    require(dags or extra, "empty batch")
     # Split the conditions in selects and poison checks before splitting
     # pattern matches on values. Only generated indices enter Lean names.
     source = """import GMIR
@@ -123,6 +123,9 @@ elab "splitCond" : tactic => liftMetaTactic fun g => do
   let some (a, b) ← Meta.splitIfTarget? g | failure
   return [a.mvarId, b.mvarId]
 set_option maxHeartbeats 1500000
+theorem rotateHigh (a b : Nat) : (a ||| (b &&& 0xffffffff00000000)) % 32 = a % 32 := by
+  rw [show 32 = 2^5 by rfl, Nat.or_mod_two_pow, Nat.and_mod_two_pow]
+  simp
 theorem flagBits (w : Nat) {a b : BitVec w} (i : Nat) :
     BitVec.ofBool (a == b) = 1#1 ↔
     a.getLsbD i = b.getLsbD i ∧ a.getLsbD (w / 2 + i) = b.getLsbD (w / 2 + i) ∧ a = b := by
@@ -130,8 +133,8 @@ theorem flagBits (w : Nat) {a b : BitVec w} (i : Nat) :
   grind
 """
     names = []
-    for i, dag in enumerate(dags):
-        source += f"namespace Case{i}\n{theorem(dag)}\nend Case{i}\n"
+    for i, body in enumerate([theorem(dag) for dag in dags] + list(extra)):
+        source += f"namespace Case{i}\n{body}\nend Case{i}\n"
         names.append(f"``Case{i}.verified")
     source += f"""
 open Lean
@@ -242,6 +245,9 @@ def verify_files(paths, directory):
 
 
 def verify_prs(args, directory):
+    import pr_snapshots
+    if set(args.pr) & pr_snapshots.HASHES.keys():
+        return pr_snapshots.run(args, directory)
     cases, negative = {}, {}
     if "233470" in args.pr:
         raw = (EXAMPLES / "demanded-bits.zip").read_bytes()
@@ -285,6 +291,9 @@ def run_verification(args):
     directory = output_dir(args)
     report = verify_prs(args, directory) if args.pr else verify_files(args.files, directory)
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    if "snapshots" in report:
+        for data in report["snapshots"].values():
+            data.pop("cases", None)
     if "proved" in report:
         rows = report["proved"]
         report["proved"] = len(rows)

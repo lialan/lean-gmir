@@ -650,7 +650,27 @@ on each run. Inconclusive checks stay `UNKNOWN`.
 
 `--pr` selects local models at the revisions below. Use `gmir review` with
 two builds to compare compiler outputs for another revision or PR.
-The checker proves the forward refinements in one Lean batch. It separately
+
+The following snapshots extract GMIR pairs from recorded `llc` traces.
+Run these separately from the two scalar batches below. The checker
+verifies the archive hashes, rebuilds the proofs and counterexamples in
+Lean and reports `CHECKED` with the individual results in `snapshots`.
+An inconclusive Lean check yields `UNKNOWN`. The JSON report includes the
+revision, function names, scope, MIR hashes and any witnesses.
+
+| LLVM PR | Revision | Scope |
+| --- | --- | --- |
+| [253207](https://github.com/llvm/llvm-project/pull/253207) | `546c3665ebee` | 42 RV32/RV64 mask insertions matched to the lane equality theorem with arbitrary upper bits. |
+| [253220](https://github.com/llvm/llvm-project/pull/253220) | `30bcd5e86686` | 13 RV32 zero-index equalities and 4 slide-up refinements. Ten checks cover only the low subvector. Assumes low word first, active VL=2 slides, undisturbed final tail and fewer than 2^32 lanes. |
+| [253355](https://github.com/llvm/llvm-project/pull/253355) | `4edcf04492fa` | Four counterexamples to the old stored word order. The patched combiner left all four fragments unchanged. The memory effects are outside the model. |
+| [253498](https://github.com/llvm/llvm-project/pull/253498) | `423eaefeea46` | Ten bidirectional i32 rotate checks after legalization or around register bank selection. Eight pairs changed. The upper bits of an extended count are arbitrary and defined. |
+
+The Python extraction and matching, compiler paths and target behavior
+remain outside the proofs. The archives include tests from LLVM and
+corresponding traces from locally patched builds. See the
+[LLVM license](../examples/LLVM-LICENSE.txt).
+
+For the two scalar batches the checker proves the forward refinements in one Lean batch. It separately
 replays a counterexample certificate for each deliberately incorrect
 control. A successful run reports `PROVED` for the models and `REFUTED` for
 each control. A failed proof leaves the batch `UNKNOWN`.

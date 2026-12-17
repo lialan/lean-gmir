@@ -1326,6 +1326,24 @@ ret i16 0
         report = json.loads((out/"report.json").read_text())
         self.assertEqual(report["controls"]["bad-sign-fill"]["replay"], "ACCEPTED")
 
+    def test_verify_pr_snapshots(self):
+        out = self.work/"checks"
+        answer = self.cli("verify", "--pr", "253207", "253220", "253355", "253498",
+                          "--output", out)
+        self.assertEqual(answer["status"], "CHECKED")
+        rows = answer["snapshots"]
+        self.assertEqual(rows["253207"]["equivalent"], 42)
+        self.assertEqual(rows["253220"]["zeroIndexEqual"], 13)
+        self.assertEqual(rows["253220"]["slideRefinement"], 4)
+        self.assertEqual(rows["253220"]["subvectorOnly"], 10)
+        self.assertEqual(rows["253355"]["prePatchRefuted"], 4)
+        self.assertEqual(rows["253355"]["patchedUnchanged"], 4)
+        self.assertEqual(rows["253498"]["equivalent"], 10)
+        self.assertEqual(rows["253498"]["changed"], 8)
+        report = json.loads((out/"report.json").read_text())
+        for row in report["snapshots"]["253355"]["cases"].values():
+            self.assertFalse(row["before"]["observed"]["refines"])
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),
