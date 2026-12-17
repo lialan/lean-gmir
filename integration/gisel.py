@@ -26,7 +26,7 @@ amdgpu-global-isel-new-legality amdgpu-enable-lower-module-lds
 amdgpu-codegenprepare-mul24 amdgpu-load-store-vectorizer
 amdgpu-lower-module-lds-strategy disable-promote-alloca-to-vector
 disable-promote-alloca-to-lds aarch64-neon-syntax aarch64-enable-gisel-sve
-aarch64-use-featcpa-codegen aarch64-min-jump-table-entries
+lower-interleaved-accesses aarch64-use-featcpa-codegen aarch64-min-jump-table-entries
 aarch64-enable-atomic-cfg-tidy aarch64-enable-sink-fold
 """.split())
 
@@ -70,10 +70,12 @@ def inputs(sources, report):
             yield name, Path(name).read_bytes()
 
 
-def runs(text, mir=False):
+def runs(text, mir=False, *, filecheck=False):
     commands = "\n".join(re.findall(r"^[ \t]*[;#][ \t]*RUN:[ \t]*(.*)", text, re.M))
     for line in re.sub(r"\\[ \t]*\n", " ", commands).splitlines():
         pattern = r"run-pass(?==|\s)" if mir else r"global-isel(?:=(?:true|1))?(?=\s|$)"
+        if mir and filecheck:
+            pattern = r"(?:run-pass|passes)(?==|\s)"
         if re.search(r"(?<!\S)--?" + pattern, line):
             yield line.strip()
 
@@ -116,6 +118,10 @@ def options(line, mir=False):
             out.append(arg)
             continue
         if key == "pass-remarks-missed" and value == "gisel*":
+            out.append(arg)
+            continue
+        if not mir and key in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
+            require(value and value.isdecimal(), "expected integer for " + key)
             out.append(arg)
             continue
         require(key in OPTIONS, "unsupported option " + key)
@@ -216,12 +222,15 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def compile_side(binary, args, path, cut, dest, *, forward=False):
+def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False):
     stop = []
     if not cut.startswith("-run-pass=") and not any(x.startswith("-stop-") for x in args):
         after = {"ir-translator": "ir-translator", "after-legalizer": "legalizer"}
         stop = ["-stop-after=" + after[cut] if cut in after else "-stop-before=" + cut]
     argv = [str(binary), *args, *stop, "-o", "-", str(path)]
+    if isolated:
+        from compilers import invocation
+        argv = invocation(binary, path, argv[1:-1])
     info = dict(argv=argv, dump=dest.name)
     try:
         proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
@@ -291,22 +300,26 @@ def verify(directory, text, cache):
     if proc.returncode not in (0, 2, 3):
         raise RuntimeError(proc.stderr.decode()[:1024])
     answer = json.loads(proc.stdout)
+    record_answer(item, answer, key, cert)
+    cache[key] = item
+    return item
+
+
+def record_answer(item, answer, key, cert):
     status = answer["status"]
     item.update(status=status)
     if "assumptions" in answer:
         item["assumptions"] = answer["assumptions"]
     if status in ("PROVED", "REFUTED"):
-        replay = json.loads(subprocess.check_output(
-            [BIN, "replay", cert, "--rewrite", path], timeout=300))
-        require(replay["replay"] == "ACCEPTED" and replay["status"] == status,
+        require(answer["replay"] == "ACCEPTED" and answer["rewriteSHA256"] == key,
                 "certificate replay failed")
-        item.update(certificate=cert.name, replay="ACCEPTED")
-        if model := replay["proof"].get("model"):
+        item.update(certificate=cert.name, replay=answer["replay"], axioms=answer["axioms"])
+        if model := answer["proof"].get("model"):
             item["proofModel"] = model
     elif "reason" in answer:
         item.update(reason=answer["reason"])
-    cache[key] = item
-    return item
+    if status == "REFUTED":
+        item["counterexample"] = answer["proof"]
 
 
 def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, triple="", forward=False):
@@ -338,6 +351,8 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
             raise Unsupported("unknown or big-endian bitcast")
     except (Unsupported, Invalid) as exc:
         return dict(status="UNSUPPORTED", reason=str(exc))
+    if forward and info.get("unchanged") and not (before or after or any(cfg)):
+        return dict(status="NO_GMIR_CHANGE", boundary=info)
     if forward:
         result = refinement(directory, cache, inputs + src + "=>\n" + dst)
     else:
@@ -350,6 +365,9 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
 
 
 def refinement(directory, cache, rewrite):
+    # Live extraction collects all obligations before invoking Lean.
+    if cache is None:
+        return dict(status="PENDING", obligation=rewrite)
     item = verify(directory, rewrite, cache)
     return dict(status=item["status"], forward=item)
 

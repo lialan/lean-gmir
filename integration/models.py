@@ -642,7 +642,12 @@ def mips(lines):
         return
     bits = 12 if head[1] else 16
     little = head[2] == "LE"
-    const = re.fullmatch(r"%off:gprb\(s32\) = G_CONSTANT i32 (-?[0-9]{1,5})", lines[4])
+    src_regs = selection.definitions(lines[1:9])
+    dst_regs = selection.definitions(lines[10:])
+    if len(src_regs) != 4:
+        return
+    p, k, addr, v = src_regs
+    const = re.fullmatch(re.escape(k) + r":gprb\(s32\) = G_CONSTANT i32 (-?[0-9]{1,5})", lines[4])
     if not const:
         return
     off = int(const[1])
@@ -650,26 +655,33 @@ def mips(lines):
     fold = -limit <= off and off + 3 < limit
     if not fold and not 0 <= off <= 65535:
         return
-    base, delta, offset = ("%p", 0, off) if fold else ("%addr", off, 0)
-    l, r = (offset + 3, offset) if little else (offset, offset + 3)
     load = lines[2] == "liveins: $r4"
+    if len(dst_regs) != 2 + 2*load + 2*(not fold):
+        return
+    q, *rest = dst_regs
     block = ["bb.0:", "liveins: $r4" if load else "liveins: $r4, $r5"]
-    src = block + ["%p:gprb(p0) = COPY $r4", lines[4], "%addr:gprb(p0) = G_PTR_ADD %p, %off"]
-    dst = block + ["%p:gpr32 = COPY $r4"]
+    src = block + [f"{p}:gprb(p0) = COPY $r4", lines[4], f"{addr}:gprb(p0) = G_PTR_ADD {p}, {k}"]
+    dst = block + [f"{q}:gpr32 = COPY $r4"]
+    base, delta, offset = q, 0, off
     if not fold:
-        dst += [f"%off:gpr32 = ORi $r0, {off}", "%addr:gpr32 = ADDu %p, %off"]
+        imm, base, *rest = rest
+        delta, offset = off, 0
+        dst += [f"{imm}:gpr32 = ORi $r0, {off}", f"{base}:gpr32 = ADDu {q}, {imm}"]
+    l, r = (offset + 3, offset) if little else (offset, offset + 3)
     if load:
-        src += ["%v:gprb(s32) = G_LOAD %addr :: (load (s32), align 1)"]
-        dst += ["%DEF:gpr32 = IMPLICIT_DEF",
-                f"%LWL:gpr32 = LWL {base}, {l}, %DEF :: (load (s32), align 1)",
-                f"%v:gpr32 = LWR {base}, {r}, %LWL :: (load (s32), align 1)"]
-        end = ["$r2 = COPY %v", "RetRA implicit $r2"]
+        undef, partial, out = rest
+        src += [f"{v}:gprb(s32) = G_LOAD {addr} :: (load (s32), align 1)",
+                f"$r2 = COPY {v}", "RetRA implicit $r2"]
+        dst += [f"{undef}:gpr32 = IMPLICIT_DEF",
+                f"{partial}:gpr32 = LWL {base}, {l}, {undef} :: (load (s32), align 1)",
+                f"{out}:gpr32 = LWR {base}, {r}, {partial} :: (load (s32), align 1)",
+                f"$r2 = COPY {out}", "RetRA implicit $r2"]
     else:
-        src += ["%v:gprb(s32) = COPY $r5", "G_STORE %v, %addr :: (store (s32), align 1)"]
-        dst += ["%v:gpr32 = COPY $r5", f"SWL %v, {base}, {l} :: (store (s32), align 1)",
-                f"SWR %v, {base}, {r} :: (store (s32), align 1)"]
-        end = ["RetRA"]
-    if lines[1:] == src + end + ["=>"] + dst + end:
+        value, = rest
+        src += [f"{v}:gprb(s32) = COPY $r5", f"G_STORE {v}, {addr} :: (store (s32), align 1)", "RetRA"]
+        dst += [f"{value}:gpr32 = COPY $r5", f"SWL {value}, {base}, {l} :: (store (s32), align 1)",
+                f"SWR {value}, {base}, {r} :: (store (s32), align 1)", "RetRA"]
+    if lines[1:] == src + ["=>"] + dst:
         return "mipsWord", (f"Mips.word {bits} {str(little).lower()} ({off}) {delta} ({l}) ({r}) "
                             "(by decide) (by decide) (by decide)")
 

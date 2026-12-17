@@ -4,7 +4,7 @@ import Lean.Elab.Command
 
 namespace GMIR.RISCV
 
--- Model computeGREVOrGORC(x, 7, true) from llvm/llvm-project#249668.
+-- Three generalized OR-combine stages propagate bits within each byte.
 -- The helper operates on 64 bits even when the destination is 32 bits.
 def stage64 (x mask : BitVec 64) (i : Nat) :=
   x ||| ((x &&& mask) <<< i) ||| ((x >>> i) &&& mask)

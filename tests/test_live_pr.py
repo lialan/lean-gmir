@@ -1,7 +1,5 @@
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -11,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
 import live_pr
 import mir
+from tests.live_repo import verify
 
 MIR = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
 ---
@@ -154,32 +153,94 @@ RET_ReallyLR implicit $w0, implicit $w1
 
 
 class LivePR(unittest.TestCase):
+    def test_mips_word(self):
+        pair = (Path(__file__).resolve().parents[1]/"examples/mips-store.mir").read_text()
+        src, dst = pair.split("=>\n")
+        checks = ["; BOTH-LABEL: name: word", "; BIG: liveins: $r4, $r5"]
+        checks.extend("; BIG-NEXT: " + line for line in dst.splitlines()[2:])
+        text = ("# RUN: llc -mtriple=mips -mcpu=mips32r2 -run-pass=instruction-select %s "
+                "-o - | FileCheck %s --check-prefixes=BOTH,BIG\n---\nname: word\n"
+                "legalized: true\nregBankSelected: true\nbody: |\n  "
+                + "\n  ".join(src.splitlines()[1:] + checks) + "\n...\n")
+
+        def extract(case):
+            run, = live_pr.analyze(FILE, case, None, None)
+            return run["functions"]["word"]["obligation"]
+
+        self.assertEqual(extract(text), pair)
+        self.assertEqual(mir.read_rewrite(extract(text))[1]["model"], "mipsWord")
+        for bad in (text.replace("-mtriple=mips", "-mtriple=mipsel"),
+                    text.replace("-869", "-870"), text.replace("SWR %v", "SWR %p")):
+            with self.assertRaises(mir.Unsupported):
+                mir.read_rewrite(extract(bad))
+
+    def test_overlapping_prefixes(self):
+        text = (MIR.replace("-run-pass", "-passes")
+                .replace("FileCheck %s", "FileCheck %s --check-prefixes=CHECK,CHECK-B")
+                .replace("    ; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
+                         "    ; CHECK-A-NEXT: $w0 = COPY %other(i32)\n"
+                         "    ; CHECK-B-NEXT: $w0 = COPY [[COPY]](i32)"))
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [
+                {FILE["filename"]: case} for case in (
+                    text, text.replace("identity", "renamed"), text.replace("i32 0", "i32 1"))])
+            reports = json.loads((Path(data["output"])/"report.json").read_bytes())["prs"]
+            self.assertEqual([r["counts"] for r in reports],
+                             [{"PROVED": 1}, {"PROVED": 1}, {"REFUTED": 1}])
+            self.assertEqual(data["uniqueDirections"], 2)
+
+    def test_memory_options(self):
+        for option in ("amdgpu-memcpy-loop-unroll", "mem-intrinsic-expand-size"):
+            line = f"llc -global-isel %s -{option}="
+            self.assertEqual(gisel.options(line + "7")[-1], f"-{option}=7")
+            with self.assertRaises(ValueError):
+                gisel.options(line + "x")
+
     def test_unregistered_pr(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            gh = root/"gh"
-            gh.write_text(f"""#!/bin/sh
-case "$*" in
-  *pulls/987654321/files*) echo '{json.dumps([FILE])}' ;;
-  *pulls/987654321) echo '{json.dumps(PR)}' ;;
-  *contents/*?ref={'a'*40}) cat <<'EOF'
-{MIR}
-EOF
-  ;;
-  *) exit 1 ;;
-esac
-""")
-            gh.chmod(0o755)
-            env = dict(os.environ, PATH=tmp+os.pathsep+os.environ["PATH"])
-            path = root/"results"
-            data = subprocess.check_output([gisel.BIN, "verify", "--pr", "987654321",
-                                            "--output", path], env=env)
-            self.assertEqual(json.loads(data)["counts"], {"PROVED": 1})
-            report = json.loads((path/"report.json").read_bytes())
-            self.assertEqual(report["head"], "a"*40)
+            data = verify(gisel.BIN, root, [{FILE["filename"]: MIR}])
+            self.assertEqual(data["counts"], {"PROVED": 1})
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            self.assertEqual(data["countsBySource"], report["countsBySource"])
+            self.assertNotEqual(report["main"], report["mergeBase"])
+            self.assertIn("patchedTree", report)
             result = report["runs"][0]["functions"]["identity"]
             self.assertTrue(report["forwardOnly"])
             self.assertEqual(result["forward"]["replay"], "ACCEPTED")
+
+    def test_implementation_files_are_only_for_patch_application(self):
+        cpp = "llvm/lib/Transform.cpp"
+        td = "llvm/include/Rules.td"
+        old = "auto R = B.buildSub(Ty, Left, Right);\n"
+        changes = {cpp: old.replace("Left, Right", "Right, Left"),
+                   td: "def Id : GICombineRule<(defs root:$r), (match (G_XOR $r, $x, 0)), "
+                       "(apply (COPY $r, $x))>;\n"}
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [changes, {**changes, FILE["filename"]: MIR}],
+                          initial={cpp: old})
+            output = Path(data["output"])
+            only, mixed = json.loads((output/"report.json").read_bytes())["prs"]
+            for entry in (only, mixed):
+                self.assertEqual(set(entry["skipped"]), {cpp, td})
+                self.assertIn("patchedTree", entry)
+            self.assertEqual(only["runs"], [])
+            self.assertEqual(only["counts"], {"UNSUPPORTED": 1})
+            self.assertIn("no changed", only["reason"])
+            self.assertEqual(mixed["counts"], {"PROVED": 1})
+            self.assertEqual([run["file"] for run in mixed["runs"]], [FILE["filename"]])
+            self.assertEqual(data["uniqueDirections"], 1)
+
+    def test_conflicting_non_test_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [{"README": "pr", FILE["filename"]: MIR}],
+                          conflict=True)
+            self.assertEqual(data["status"], "PATCH_CONFLICT")
+            self.assertIn("README", data["conflicts"][0]["reason"])
+            self.assertEqual(data["uniqueDirections"], 0)
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            self.assertEqual(report["runs"], [])
+            self.assertNotIn("patchedTree", report)
 
     def test_changed_functions(self):
         text = MIR + MIR.replace("identity", "other")
@@ -189,7 +250,7 @@ esac
         self.assertEqual(list(live_pr.changed_functions(item, text)), ["other"])
         with self.assertRaisesRegex(ValueError, "diff disagrees"):
             live_pr.changed_functions(item, text.replace("other", "new"))
-        with self.assertRaisesRegex(ValueError, "incomplete MIR diff"):
+        with self.assertRaisesRegex(ValueError, "incomplete file diff"):
             live_pr.changed_functions(dict(item, additions=2), text)
 
     def test_incomplete_checks(self):

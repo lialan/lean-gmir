@@ -17,6 +17,7 @@ import GMIR.HalfPack
 import GMIR.FixedWide
 import GMIR.WidenRotate
 import GMIR.Transfer
+import GMIR.Orc
 import GMIR.BFloat
 import GMIR.Med3
 import GMIR.Legalizer

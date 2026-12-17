@@ -1,0 +1,137 @@
+"""Extract IR test obligations using isolated builds of the two LLVM trees."""
+import re
+import subprocess
+
+import compilers
+import gisel
+from live_slices import interleave, riscv_select
+from slices import OUTPUT, fresh_prefix
+from worker import require
+
+
+def functions(text, changed):
+    names = {}
+    for m in re.finditer(r"^define [^\n@]*@([-\w.]+)\([^\n]*\)[^{\n]*\{(.*?)^}", text, re.M | re.S):
+        start = text.count("\n", 0, m.start()) + 1
+        if changed is None or not changed.isdisjoint(range(start, start + m[0].count("\n") + 1)):
+            require(m[1] not in names, "duplicate IR function")
+            names[m[1]] = m[0]
+    require(names, "no changed single-line IR function headers")
+    return names
+
+
+def builds(report, target, directory):
+    cache = report.setdefault("compilers", {})
+    if target not in cache:
+        cache[target] = {}
+        try:
+            for side in ("main", "patchedTree"):
+                revision = report[side]
+                binary = compilers.compiler(revision, target, directory)
+                cache[target][side] = dict(revision=revision, path=str(binary), sha256=gisel.sha(binary))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            cache[target]["error"] = str(exc)
+    if "error" in cache[target]:
+        raise ValueError(cache[target]["error"])
+    return cache[target]
+
+
+def compare_function(definition, old, new, directory, target):
+    # For a plain AAPCS64 narrow integer result the upper bits of W0
+    # are unspecified. Keep the full register for extended return types.
+    narrow = re.match(r"define (i8|i16) @", definition)
+    triple = target["triple"]
+    width = None
+    if (narrow and re.fullmatch(r"aarch64-unknown-(?:unknown|none|linux)(?:-\w+)?", triple)
+            and old and new and old != new):
+        def truncate(lines):
+            out = OUTPUT.fullmatch(lines[-2]) if len(lines) >= 2 else None
+            if (not out or out[1] != "$w0" or out[3] != "i32"
+                    or lines[-1] != "RET_ReallyLR implicit $w0"):
+                return None
+            reg = fresh_prefix(lines, "%result")
+            return [*lines[:-2], f"{reg}:_({narrow[1]}) = G_TRUNC {out[2]}(i32)",
+                    f"$w0 = COPY {reg}({narrow[1]})", lines[-1]]
+
+        left, right = truncate(old), truncate(new)
+        if left and right:
+            old, new, width = left, right, narrow[1]
+    row = gisel.compare(old, new, directory, None, False, target["layout"],
+                        triple=triple, forward=True)
+    if width and "boundary" in row:
+        row["boundary"]["scope"] = f"plain AAPCS64 {width} return, low bits of $w0"
+        if row["status"] == "PENDING":
+            row["status"] = "SLICE_PENDING"
+    return row
+
+
+def compare(run, path, flags, cut, names, binaries, report):
+    sides = {}
+    def compile_dump(side, stage, label):
+        dest = path.with_name(f'{report["pr"]}-{len(report["runs"])}-{label}.mir')
+        run[label], sides[label] = gisel.compile_side(
+            binaries[side]["path"], flags, path, stage, dest, isolated=True)
+
+    for side in binaries:
+        compile_dump(side, cut, side)
+    a, b = run["main"], run["patchedTree"]
+    require("error" not in b and b["triple"] and b["layout"], "missing patched llc output or target")
+    if "error" not in a:
+        require(a["triple"] == b["triple"] and a["layout"] == b["layout"],
+                "inconsistent compiler targets")
+    run["functions"] = {}
+    for name, definition in names.items():
+        old, new = (sides[k].get(name) for k in ("main", "patchedTree"))
+        row = compare_function(definition, old, new, path.parent, b)
+        run["functions"][name] = row
+        if not new:
+            continue
+        if (run["target"] == "RISCV" and cut in ("ir-translator", "legalizer")
+                and re.search(r" = select <vscale ", definition)):
+            try:
+                rewrite, boundary = riscv_select(definition, new)
+                row.update(reference=dict(status="SLICE_PENDING", obligation=rewrite,
+                                          source="IR vs patched llc", boundary=boundary))
+            except ValueError as exc:
+                row.update(reference=dict(status="UNSUPPORTED", reason=str(exc), source="IR vs patched llc"))
+        if (run["target"] == "AArch64" and cut == "legalizer" and b["layout"].startswith("e")
+                and any("@llvm.aarch64.neon.st" in line for line in (old or []) + new)
+                and not any(f.startswith("-stop-") for f in flags)):
+            for side, body in (("main", old), ("patchedTree", new)):
+                label = side + "Translator"
+                if label not in sides:
+                    compile_dump(side, "ir-translator", label)
+                try:
+                    rewrite, boundary = interleave(sides[label].get(name), body)
+                    check = dict(status="SLICE_PENDING", obligation=rewrite, boundary=boundary)
+                except ValueError as exc:
+                    check = dict(status="UNSUPPORTED", reason=str(exc))
+                row[side + "Store"] = dict(check, source=f"{side} IRTranslator vs pre-legalizer")
+
+
+def analyze(report, file, path, text, changed):
+    commands = list(gisel.runs(text))
+    require(commands, "no explicit GlobalISel RUN")
+    names = functions(text, changed)
+    for command in commands:
+        run = dict(file=file, input=path.name, command=command, source="main vs patched llc")
+        try:
+            flags = gisel.options(command)
+            triple = next((a.split("=")[1] for a in reversed(flags) if a.startswith("-mtriple=")),
+                          gisel.target_fields(text)["triple"])
+            arch = triple.split("-")[0]
+            target = {"aarch64": "AArch64", "arm64": "AArch64", "riscv32": "RISCV",
+                      "riscv64": "RISCV", "x86_64": "X86", "arm": "ARM"}.get(arch)
+            if arch.startswith(("amdgpu", "amdgcn")):
+                target = "AMDGPU"
+            require(target, "unsupported compiler target " + triple)
+            binaries = builds(report, target, path.parent)
+            for cut in gisel.cuts(flags, text, report["passHints"]):
+                row = dict(run, cut=cut, target=target)
+                try:
+                    compare(row, path, flags, cut, names, binaries, report)
+                except ValueError as exc:
+                    row.update(status="UNSUPPORTED", reason=str(exc))
+                report["runs"].append(row)
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            report["runs"].append(dict(run, status="UNSUPPORTED", reason=str(exc)))

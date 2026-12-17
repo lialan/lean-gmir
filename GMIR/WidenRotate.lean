@@ -2,6 +2,35 @@ import GMIR.Choices
 
 namespace GMIR
 
+/-- A mask restricted to the original width discards every arbitrary fill bit. -/
+theorem maskedAnyExt {n m : Nat} (a : Value n) (fill : BitVec m) (mask : BitVec n) :
+    band (anyext a fill) (.val (mask.setWidth m)) =
+      band (resizeVal false a) (.val (mask.setWidth m)) := by
+  cases a <;> simp [band, strict, anyext, resizeVal]
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  by_cases h : i < n
+  · simp [hi, h]
+  · simp [hi, h, BitVec.getLsbD_of_ge mask i (Nat.le_of_not_lt h)]
+
+/-- A power-of-two rotate only reads the low bits of its count. -/
+theorem rotateAnyExt {k n m : Nat} (h : k ≤ n) (left : Bool) (x : Value (2^k))
+    (a : Value n) (fill : BitVec m) :
+    rotate left x (anyext a fill) = rotate left x (resizeVal (w := m) false a) := by
+  cases x <;> cases a <;> simp only [rotate, anyext, resizeVal, Value.val.injEq]
+  rename_i x a
+  have low : (a.setWidth m ||| (fill &&& ~~~((BitVec.allOnes n).setWidth m))).setWidth k =
+      (a.setWidth m).setWidth k := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi, show i < n by omega]
+  have eq := congrArg BitVec.toNat low
+  simp only [BitVec.toNat_setWidth] at eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  cases left <;> simp only [Bool.false_eq_true, ite_false, ite_true,
+    BitVec.getLsbD_rotateRight, BitVec.getLsbD_rotateLeft, BitVec.toNat_setWidth, eq]
+
 def repeatLow (w : Nat) (x : BitVec 32) :=
   (x &&& (BitVec.allOnes w).setWidth 32) ||| (x <<< w)
 

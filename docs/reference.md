@@ -7,9 +7,8 @@ the repository root.
   [fixed vectors](#fixed-integer-vectors) and [scalable vectors](#scalable-integer-and-pointer-vectors)
 - [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR dump analysis](#mir-dump-analysis),
   [MIR snapshots](#compare-two-llvm-mir-snapshots)
-  and [live LLVM PRs](#live-llvm-prs) or [bundled PR models](#bundled-llvm-prs)
+  and [live LLVM PRs](#live-llvm-prs)
 - [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
-  and [review drafts](#draft-a-globalisel-review)
 - [Lean library](#run-the-library), [checked results](#checked-results),
   [consumer checks](#reproduce-the-consumer-checks) and [compiler experiments](#reproduce-the-compiler-experiments)
 
@@ -79,7 +78,6 @@ Build and run the examples from the repository root.
 lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
 gmir verify examples/xor.mir
-gmir verify --snapshot 215500
 gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
@@ -107,8 +105,8 @@ The first evaluation reports a true guard and the pair `["11","11"]`.
 For the weaker guard, setting both inputs to one with all bits known gives
 `["00","01"]`. A single admissible counterexample refutes validity.
 The final example distributes multiplication over addition at width 13.
-Its samples pass and `gmir prove` returns `UNKNOWN`. Running
-`gmir verify examples/unknown.mir` proves it with the additional Lean tactic.
+Both `gmir prove` and `gmir verify` now prove this example using the
+shared Lean tactic.
 
 ### Standalone MIR syntax
 
@@ -598,7 +596,7 @@ is unavailable for these models and frozen choices.
 | [Volatile widening](../examples/volatile-no-widen.mir) | Proves that widening an over-aligned volatile vector load to the next power of two changes the observable event. No target split policy is required |
 | [Volatile v3i16](../examples/volatile-v3i16.mir) | The explicit AArch64 policy assumes three ordered halfword events for a non-native six-byte load at alignment 8. The proof checks the event trace and the three little-endian return lanes for arbitrary read values. The general memory comparison still preserves event boundaries |
 | [NEON mixed banks](../examples/sqadd-mixed.mir) and [GPR copies](../examples/uqadd-gpr.mir) | Compare two MIR bodies for scalar i32 or i64 SQADD, UQADD, SQSUB and UQSUB. The reader checks live-ins, register classes, copies and return registers. Lean checks the low-lane value with arbitrary upper bits. Excludes status flags and the selector implementation |
-| [MIPS word selection](../examples/mips-load.mir) | MIPS32 and pre-r6 microMIPS signed 16/12-bit offsets, [folded loads](../examples/mips-fold.mir) and [stores](../examples/mips-store.mir). Checks both endpoints, LE/BE byte merges and ORi/ADDu fallback for unsigned 16-bit constants. Assumes ordinary, non-wrapping memory and the register names in the examples. |
+| [MIPS word selection](../examples/mips-load.mir) | MIPS32 and pre-r6 microMIPS signed 16/12-bit offsets, [folded loads](../examples/mips-fold.mir) and [stores](../examples/mips-store.mir). Checks both endpoints, LE/BE byte merges and ORi/ADDu fallback for unsigned 16-bit constants. Assumes ordinary, non-wrapping memory and the physical registers in the examples. Virtual registers may be renamed independently on each side. |
 | [Temporal divergence](../examples/wave-temporal.mir) | Checks the loop and exit PHIs, COPYs, backedge and SI_LOOP mask for wave32/64. The free per-iteration break predicate permits two lanes to capture different counts. This shows possible divergence |
 | [Constant bank](../examples/phi-users.mir) | For ordinary uniform scalar constants, checks the bank against a supplied complete list of non-debug uses. Only a nonempty list of divergent PHIs selects VGPR. Floating constants use raw bits. Excludes lane-mask overrides. Assumes PHI classifications and active-edge writes |
 | [DS append and consume](../examples/ds-lds.mir) | Checks a single opaque memory transition, including returned word and state. LDS uses an aligned unsigned 16-bit immediate with optional M0 initialization. [GDS](../examples/ds-gds.mir) requires target support, a uniform aligned 16-bit address and size packed into M0 with zero instruction offset. [Constant GDS](../examples/ds-constant.mir) checks the packed immediate. Assumes valid accesses and dead M0/SCC. Excludes concurrent execution and diagnostics. |
@@ -682,7 +680,6 @@ llc -mtriple=aarch64 -mattr=+sve -O0 -global-isel=1 \
 sed -n '/^name: *vec_base_const_idx$/,/^\.\.\.$/p' "$work/gep.mir"
 gmir validate "$testdir/irtranslator-scalable-vector-gep.ll" "$work/gep.mir" \
   --output "$work/translation"
-python3 -S examples/check-scalable-gep.py "$work/gep.mir" "$work/proofs"
 ```
 
 `gmir validate` derives an independent reference from the supplied IR,
@@ -703,15 +700,6 @@ for those results and `counts` for the two-build comparison. A function
 tested at two optimization levels contributes twice. The proofs cover the
 generated register and address model. The IR parser, layout calculation,
 lane-zero simplification and ABI mapping are trusted.
-
-Run the [example checker](../examples/check-scalable-gep.py) from this
-repository after `lake build`. It matches the six test functions and
-their physical register boundaries, extracts each generic computation,
-and proves both directions against hand-written GMIR address calculations.
-Each successful direction is replayed against its rewrite.
-`$work/proofs/report.json` maps function names to the files. A successful
-run covers positive `vscale` values under the CLI's 64-bit address model.
-It does not verify LLVM IR semantics, pointer provenance, or final assembly.
 
 To compare builds, use the same test with `gmir review`. It honors the
 explicit `-stop-after=ir-translator`. If one side fails, the report records
@@ -764,21 +752,13 @@ Use the unmodified compiler and a build with one of the patches.
   --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
 ```
 
-The [extracted rewrite](../bot/rules/narrow-shl.mir) is also usable directly
-with `gmir prove`. For input `0xffffffff`, the wide shift yields
-`0x00000000ffff0000`. Keeping `nsw` on the narrow shift introduces poison.
-
 ### Verify rewrites and LLVM PRs
 
 After building, use `gmir verify` with one or more standalone GMIR rewrites
-or with [live PRs](#live-llvm-prs) or [offline snapshots](#bundled-llvm-prs).
+or with [live PRs](#live-llvm-prs).
 
 ```sh
 gmir verify examples/xor.mir examples/weak.mir
-gmir verify examples/shift-ge32/ashr-exact.mir
-gmir verify --snapshot 215500
-gmir verify --snapshot 233470 --output checks-233470
-gmir verify --snapshot 215500 233470
 ```
 
 The JSON response gives the overall status and the directory containing
@@ -786,111 +766,61 @@ The JSON response gives the overall status and the directory containing
 new directory. For files, inspect `results` for the verdict on each rewrite.
 The first example reports `PROVED` for XOR and `REFUTED` for the weaker guard.
 
-For each file the checker runs `gmir prove` and replays any certificate
-against the original bytes. If search returns `UNKNOWN`, it also tries
-a bitwise Lean proof for eligible scalar rewrites with one to four inputs
-and an optional extra input guarded by `defined`. This proof is regenerated
-on each run. Inconclusive checks stay `UNKNOWN`.
+Both commands use the same proof search, including a bitwise Lean tactic
+for eligible scalar rewrites with one to four inputs and an optional extra
+input guarded by `defined`. A fresh process checks decisive certificates
+against the original bytes. Inconclusive checks stay `UNKNOWN`.
 
 #### Live LLVM PRs
 
-Use an authenticated `gh` to fetch one or more llvm/llvm-project PRs.
-No registration is required.
+Run `gmir verify --pr <number>` with an authenticated GitHub CLI.
+The checker fetches LLVM main and pins the PR head and base. It reconstructs
+the full binary diff from the merge base to the head, checks the file list
+against GitHub and applies the patch to main in a temporary Git index.
+A conflict in any file stops verification for that PR with `PATCH_CONFLICT`
+and a nonzero exit. The report includes the revisions and the Git error.
+After a clean application the checker records `main` and `patchedTree`
+and derives changed lines from those trees. It accepts multiple numbers
+and shares certificates for identical rewrites within a run.
+No prior PR models, expected verdicts or manual replay are required.
 
-```sh
-gmir verify --pr 249668 253068
-gmir verify --pr 249668 --base-llc /path/to/base/llc --head-llc /path/to/head/llc
-```
+The CLI extracts obligations only from changed `.mir` and `.ll` files under
+`llvm/test/CodeGen/`. All other files participate in the full patch check
+and appear in `skipped`. An implementation-only patch yields `UNSUPPORTED`
+with zero proof attempts.
 
-By default the checker pins the PR head and extracts changed functions
-from CodeGen MIR tests. It reads concrete FileCheck sequences without
-executing RUN lines. It checks forward refinement from each MIR input to
-the expected result. A valid rewrite can make a poison result defined.
-The reverse direction could therefore fail even for a correct rewrite.
+- For changed MIR tests, the checker reads concrete FileCheck sequences
+  without running lit. It checks whether the expected MIR refines the
+  test input. This does not establish what LLVM emits. For MIPS32r2
+  instruction selection it can check left/right word pairs on either
+  endianness under the [word model](../GMIR/Mips.lean). This path
+  excludes microMIPS, release 6 and halfword accesses.
+- For supported CodeGen IR tests with explicit GlobalISel RUN lines,
+  the checker builds `llc` for main and patched main, then compares
+  both on the same patched IR at the recorded pass boundary. See the
+  [Linux prerequisites](install.md#live-llvm-prs). The cache under
+  `$XDG_CACHE_HOME/lean-gmir` (default `~/.cache/lean-gmir`) stores a
+  shallow bare LLVM repository and binaries keyed by revision and target.
+  The report records compiler identities and dump hashes. Cold builds
+  also produce build logs in the output directory.
+  Selected RISC-V vector selects also compare the IR expression with
+  the returned bits under explicit ABI assumptions. AArch64 interleaved
+  stores compare lane order with the IRTranslator output on each revision.
 
-Inspect `report.json` for revisions, test inputs, functions and evidence.
-With multiple PRs each report appears in `prs`. Counts include unsupported
-files or runs as well as individual functions. Repeated runs can share
-a certificate. A `SLICE_PROVED` result covers only the calculation described
-by the recorded boundary. Even unchanged computations can be proved.
-These checks do not establish what the compiler emits.
+Inspect `report.json` for the exact source, function, boundary, assumptions
+and evidence. Multiple PRs appear under `prs`. Check `countsBySource`
+to distinguish a baseline counterexample from one on patched main. Files
+outside the supported paths appear in `skipped`. Counts include runs,
+functions and additional checks. They are not a fraction of the PR proved.
+`NO_GMIR_CHANGE` and `NO_COMPARABLE_GMIR` do not establish correctness.
+`SLICE_PROVED` covers only the recorded values. A forward proof permits
+a poison result to become defined. It does not imply equivalence.
+`UNKNOWN` means proof search was inconclusive. `UNSUPPORTED` marks gaps in
+extraction or modeling. Check which revision a counterexample concerns.
 
-For example, `gmir verify --pr 253730` checks AArch64 `G_UNMERGE_VALUES`
-against the expected low-lane copy and scalar `DUPi8` or `DUPi16` operations.
-The proof allows arbitrary high bits above the 32-bit or 64-bit source,
-including when all lanes share one `INSERT_SUBREG`. It ends at the extracted
-FPR values, before vector reconstruction or floating-point arithmetic.
-
-For [LLVM PR 249668](https://github.com/llvm/llvm-project/pull/249668),
-`lake env lean integration/Orc.lean` separately checks the modeled RV32 and
-RV64 KnownBits transfer for `G_ORC_B`. It assumes sound input masks and
-checks each output byte, including truncation of the RV32 result.
-
-For actual output comparisons, supply both corresponding local builds
-and one PR number. This uses the same bidirectional comparison as
-`gmir review` and can also process supported IR tests. The caller is
-responsible for matching the binaries to the revisions.
-
-#### Bundled LLVM PRs
-
-`--snapshot` selects local models at the revisions below.
-
-The following snapshots extract GMIR pairs from recorded `llc` traces.
-Run these separately from the two scalar batches below. The checker
-verifies the archive hashes, rebuilds the proofs and counterexamples in
-Lean and reports `CHECKED` with the individual results in `snapshots`.
-An inconclusive Lean check yields `UNKNOWN`. The JSON report includes the
-revision, function names, scope, MIR hashes and any witnesses.
-
-| LLVM PR | Revision | Scope |
-| --- | --- | --- |
-| [253207](https://github.com/llvm/llvm-project/pull/253207) | `546c3665ebee` | 42 RV32/RV64 mask insertions matched to the lane equality theorem with arbitrary upper bits. |
-| [253220](https://github.com/llvm/llvm-project/pull/253220) | `30bcd5e86686` | 13 RV32 zero-index equalities and 4 slide-up refinements. Ten checks cover only the low subvector. Assumes low word first, active VL=2 slides, undisturbed final tail and fewer than 2^32 lanes. |
-| [253355](https://github.com/llvm/llvm-project/pull/253355) | `4edcf04492fa` | Four counterexamples to the old stored word order. The patched combiner left all four fragments unchanged. The memory effects are outside the model. |
-| [253498](https://github.com/llvm/llvm-project/pull/253498) | `423eaefeea46` | 15 bidirectional checks, including 10 i32 rotate pairs and the 5 functions with changed checks in `fsh.ll` and `funnel-shift.ll`. The narrow pairs compare only the declared i8/i16 return bits. The upper bits of an extended count are arbitrary and defined. Instruction selection is outside the proof. |
-
-The Python extraction and matching, compiler paths and target behavior
-remain outside the proofs. The archives include tests from LLVM and
-corresponding traces from locally patched builds. See the
-[LLVM license](../examples/LLVM-LICENSE.txt).
-
-For the two scalar batches the checker proves the forward refinements in one Lean batch. It separately
-replays a counterexample certificate for each deliberately incorrect
-control. A successful run reports `PROVED` for the models and `REFUTED` for
-each control. A failed proof leaves the batch `UNKNOWN`.
-
-For [LLVM PR 215500](https://github.com/llvm/llvm-project/pull/215500)
-at `0336e3cd4cca`, the [eight scalar models](../examples/shift-ge32) split an
-i64 shift into i32 halves. They cover all combinations of `nsw` and `nuw`
-on SHL and both settings of `exact` on LSHR and ASHR. Using `s | 32`
-covers every defined amount from 32 to 63 and includes overshifts.
-The ASHR model shares one high word across both uses. It does not model
-independent undef uses or verify LLVM's KnownBits analysis or matcher.
-The negative control puts `exact` on the ASHR sign fill as well.
-
-The AArch64 and AMDGPU examples come from
-[LLVM PR 233470](https://github.com/llvm/llvm-project/pull/233470).
-The [fixtures](../examples/demanded-bits.zip) contain the four MIR tests,
-the patched pass outputs, two negative controls and the LLVM license.
-They were captured with PR head `dc8ee2e27ca6` applied to `42897217fda3`.
-
-Add `--llc /path/to/patched/llc` to rerun
-the first MIR RUN line of each test with an assertions-enabled build and
-require byte-identical dumps. The checker compares each input against its
-post-pass outputs in the forward direction. It covers all 48 functions in
-the two new tests and three selected functions in the other two files.
-
-The batch proves 40 changed and 11 unchanged scalar output expressions
-(counted by function). Four cases model the upper bits of `G_ANYEXT`
-as an arbitrary defined input shared across corresponding extensions.
-Two assume the `G_ASSERT_ZEXT` input fits in 16 bits. The result assumes the MIR
-extraction and excludes the C++ matcher, KnownBits analysis and legality.
-
-To recheck a single extracted rewrite, use the same command with its path.
-
-```sh
-gmir verify checks-233470/AMDGPU_multi_use_xor_bypass_rhs.mir
-```
+To compare your own two builds, pass `--base-llc` and `--head-llc` with
+one PR number. This selects the bidirectional `gmir review` path. You
+are responsible for matching those binaries to the revisions.
 
 ### Target-specific scalar intrinsics
 
@@ -1112,7 +1042,6 @@ example inputs.
 
 ## Check GlobalISel TableGen rewrites
 
-[See all ten extracted rewrites and their results for LLVM PR #198394](../results/53a7743/198394.md).
 The optional frontend needs a local llvm-project repository and a compatible
 `llvm-tblgen` on PATH. Build `gmir` as above. To reproduce the check offline
 once the LLVM commit is available locally, run from the lean-gmir root.
@@ -1151,49 +1080,8 @@ the rewrite. The translation, matcher, target legality and generated
 C++ remain outside Lean's proof. Other C++ guards and actions, target
 predicates and nested groups are unsupported.
 
-For a live PR, the bot can select the group from a recognized diff or
-accept an explicit `--rule`. The PR head commit must be available in the
-local LLVM repository. This example uses the authenticated GitHub CLI.
-
-```sh
-git -C "$LLVM" fetch https://github.com/llvm/llvm-project.git refs/pull/198394/head
-python3 -S bot/review.py 198394 --llvm "$LLVM" > review.md
-```
-
 Run the frontend tests with `python3 -S -m unittest tests.test_tablegen`.
 The TableGen fixture tests require `llvm-tblgen` on PATH.
-
-## Draft a GlobalISel review
-
-After [building the checker](#verify-a-rewrite) from a clean checkout,
-use an authenticated GitHub CLI to read an LLVM pull request.
-
-```sh
-python3 -S bot/review.py 237714 > review.md
-```
-
-The bot writes a Markdown draft to stdout for human review.
-It never posts comments, checks out PR code, or calls an AI service.
-An unrecognized diff or an unknown proof produces only a skip message on
-stderr. Tool errors, failed evidence checks, or a change to the PR head or
-base during verification fail the command without a draft.
-
-The [catalog](../bot/catalog.json) maps SHA-256 fingerprints of reviewed
-implementation diffs to [local GMIR models](../bot/rules). Matching ignores
-blob IDs, hunk line numbers and changes confined to `llvm/test/` and
-`llvm/unittests/`. Paths, hunk context and edits must otherwise match.
-Each reference commit identifies the LLVM example used to build the model.
-Without `--llvm`, the correspondence between LLVM code and each model
-relies on manual review. The [TableGen frontend](#check-globalisel-tablegen-rewrites)
-uses the catalog only to select a group when no rule is specified.
-
-For a MIR model, the bot runs `gmir prove` and replays the certificate
-against the same file. For a Lean model, it rechecks the theorem and
-its reported axioms. Positive drafts describe forward refinement within
-the modeled scope. Counterexample drafts include reproduction commands.
-Check the model, matcher and linked revisions before posting.
-
-Run the offline tests with `python3 -S -m unittest discover -s tests -p test_review.py`.
 
 ## Run the library
 

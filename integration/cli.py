@@ -6,8 +6,7 @@ import subprocess
 import sys
 
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
-from proof import Rejected, assumptions, certify, kernel, replay, search, statement, splat_witness
-from worker import canonical, digest
+from proof import Rejected, assumptions, checked_results, prove_many, replay_many
 
 
 def run():
@@ -33,11 +32,9 @@ def run():
     p = commands.add_parser("verify", help="verify GMIR rewrites or extract changes from LLVM PRs")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
-    inputs.add_argument("--pr", nargs="+", metavar="NUMBER", help="extract changed LLVM tests from GitHub")
-    inputs.add_argument("--snapshot", nargs="+", metavar="NUMBER", help="replay bundled offline models")
+    inputs.add_argument("--pr", nargs="+", metavar="NUMBER", help="check the full LLVM patch and verify changed CodeGen .mir and .ll tests")
     p.add_argument("--base-llc", type=Path, help="compare actual output using a base build")
     p.add_argument("--head-llc", type=Path, help="compare actual output using a patched build")
-    p.add_argument("--llc", type=Path, help="rerun the demanded-bits snapshot")
     p.add_argument("--output", type=Path, help="new directory for report.json and evidence")
     p = commands.add_parser("validate", help="check LLVM IR against an IRTranslator dump")
     p.add_argument("ir", type=Path)
@@ -65,8 +62,6 @@ def run():
         from analysis import analyze
         return analyze(args)
     if args.command == "verify":
-        if args.llc and "233470" not in (args.snapshot or []):
-            parser.error("--llc requires --snapshot 233470")
         if args.base_llc or args.head_llc:
             if not (args.pr and len(args.pr) == 1 and args.base_llc and args.head_llc):
                 parser.error("supply both llc builds with one --pr")
@@ -92,7 +87,7 @@ def run():
         return review(args)
     data = args.file.read_bytes()
     if args.command == "replay":
-        return replay(data, args.rewrite.read_bytes() if args.rewrite else None)
+        return replay_many([(data, args.rewrite.read_bytes() if args.rewrite else None)])[0]
     text = data.decode()
     names, dag, layout = read_rewrite(text)
     metadata = dict(layout=layout) if layout else {}
@@ -103,39 +98,20 @@ def run():
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
-    premises = assumptions(names, dag)
-    proof = search(names, dag)
-    if proof is not None:
-        if layout and "scalable" in layout and "witness" in proof:
-            proof = splat_witness(layout, proof)
-        source, body = certify(text, names, dag, proof, layout)
-        speculative = "bitwise" in proof or "facts" in proof
-        # The tactic is speculative. Only emit a certificate after Lean
-        # closes every goal, including the poison conditions.
-        try:
-            body["axioms"] = kernel(source, replaying=speculative)
-        except (Rejected, subprocess.TimeoutExpired):
-            if not speculative:
-                raise
-            proof = None
-    if proof is None:
-        if args.command == "export-lean":
-            return statement(dag, layout)
-        return dict(status="UNKNOWN", **premises)
+    source, package = prove_many([(text, names, dag, layout)])[0]
     if args.command == "export-lean":
         return source
-    package = dict(body=body, sha256=digest(body))
-    if args.certificate:
-        with args.certificate.open("xb") as out:
-            out.write(canonical(package) + b"\n")
-    return dict(status=body["status"], proof=proof, **premises,
-                certificate=str(args.certificate) if args.certificate else package)
+    if package is None:
+        return dict(status="UNKNOWN", **assumptions(names, dag))
+    return checked_results([(package, args.file, args.certificate)])[0]
 
 
 if __name__ == "__main__":
     try:
         result = run()
         print(result if isinstance(result, str) else json.dumps(result))
+        if isinstance(result, dict) and result.get("status") == "PATCH_CONFLICT":
+            sys.exit(1)
         if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED"):
             sys.exit(2 if result["status"] == "INVALID_INPUT" else 3)
     except (Invalid, UnicodeError) as e:

@@ -1075,15 +1075,15 @@ ret i16 0
         load = (EX/"mips-load.mir").read_text()
         store = (EX/"mips-store.mir").read_text()
         fold = (EX/"mips-fold.mir").read_text()
-        micro = fold.replace("mips", "mips micro").replace("32764", "2044").replace("32767", "2047")
-        for text in (load, store, fold, micro, load.replace("mips", "mips micro").replace("32765", "2045"),
-                     store.replace("mips", "mips micro").replace("-32768", "-2048").replace("-32765", "-2045")):
+        micro = fold.replace("mips", "mips micro").replace("156", "2044").replace("159", "2047")
+        for text in (load, store, fold, micro, load.replace("mips", "mips micro").replace("48019", "2045"),
+                     store.replace("mips", "mips micro").replace("-872", "-2048").replace("-869", "-2045")):
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
         for text in (load.replace("3, %DEF", "3, %LWL"), load.replace("%addr, 0", "%p, 0"),
-                     load.replace("32765", "32764"), store.replace("BE", "LE"),
-                     store.replace("SWL", "SWR"), store.replace("-32768", "-32769"),
-                     fold.replace("32764", "32765").replace("32767", "32768"),
+                     load.replace("48019", "32764"), store.replace("BE", "LE"),
+                     load.replace("%LWL:", "%DEF:"), store.replace("SWL", "SWR"), store.replace("-872", "-32769"),
+                     fold.replace("156", "32765").replace("159", "32768"),
                      micro.replace("2044", "2045").replace("2047", "2048")):
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
@@ -1367,13 +1367,20 @@ ret i16 0
         out = self.work/"checks"
         original = (EX/"unknown.mir").read_text()
         self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
-        answer = self.cli("verify", EX/"shift-ge32/ashr-exact.mir", EX/"weak.mir",
+        answer = self.cli("verify", EX/"add-zero.mir", EX/"weak.mir",
                           EX/"unknown.mir", self.path, "--output", out)
         self.assertEqual(answer["status"], "REFUTED")
         rows = answer["results"]
         self.assertEqual([r["status"] for r in rows],
                          ["PROVED", "REFUTED", "PROVED", "UNKNOWN"])
-        self.assertEqual(rows[1]["replay"], "ACCEPTED")
+        for row in rows[:3]:
+            self.assertEqual(row["replay"], "ACCEPTED")
+            body = json.loads((out/row["certificate"]).read_bytes())["body"]
+            self.assertEqual(body["rewrite"].encode(), Path(row["file"]).read_bytes())
+            self.assertEqual(body["axioms"], row["axioms"])
+            self.assertEqual(body["status"], row["status"])
+        self.assertNotIn("certificate", rows[3])
+        self.assertNotIn("replay", rows[3])
         self.assertEqual(json.loads((out/"report.json").read_text())["results"], rows)
 
     def test_verify_invalid(self):
@@ -1384,43 +1391,30 @@ ret i16 0
             answer = self.cli("verify", self.path, "--output", self.work/status, code=code)
             self.assertEqual(answer["status"], status)
 
-    def test_verify_pr(self):
+    def test_shared_bitwise_proof(self):
+        case = EX/"unknown.mir"
+        cert = self.work/"proof.gmir"
+        reply = self.cli("prove", case, "--certificate", cert)
+        self.assertEqual(reply["status"], "PROVED")
+        self.assertEqual(reply["proof"], dict(bitwise=True))
+        self.assertEqual(reply["replay"], "ACCEPTED")
         out = self.work/"checks"
-        answer = self.cli("verify", "--snapshot", "215500", "--output", out)
-        self.assertEqual(answer["status"], "PROVED")
-        self.assertEqual(answer["proved"], 8)
-        self.assertEqual(answer["controls"], {"bad-sign-fill": "REFUTED"})
-        report = json.loads((out/"report.json").read_text())
-        self.assertEqual(report["controls"]["bad-sign-fill"]["replay"], "ACCEPTED")
-
-    def test_verify_pr_snapshots(self):
-        out = self.work/"checks"
-        answer = self.cli("verify", "--snapshot", "253207", "253220", "253355", "253498",
-                          "--output", out)
-        self.assertEqual(answer["status"], "CHECKED")
-        rows = answer["snapshots"]
-        self.assertEqual(rows["253207"]["equivalent"], 42)
-        self.assertEqual(rows["253220"]["zeroIndexEqual"], 13)
-        self.assertEqual(rows["253220"]["slideRefinement"], 4)
-        self.assertEqual(rows["253220"]["subvectorOnly"], 10)
-        self.assertEqual(rows["253355"]["prePatchRefuted"], 4)
-        self.assertEqual(rows["253355"]["patchedUnchanged"], 4)
-        self.assertEqual(rows["253498"]["equivalent"], 15)
-        self.assertEqual(rows["253498"]["changed"], 13)
-        report = json.loads((out/"report.json").read_text())
-        for name, width in [("rotl_i8", 8), ("rotr_i8", 8), ("rotl_i16", 16),
-                            ("rotr_i16", 16), ("fshr_i8_const_fold_overshift_2", 8)]:
-            case = report["snapshots"]["253498"]["cases"][name + "-rbs"]
-            self.assertTrue(case["changed"])
-            pair = (out / case["file"]).read_text()
-            self.assertEqual(pair.count(f"_(i{width}) = G_TRUNC"), 2)
-        for row in report["snapshots"]["253355"]["cases"].values():
-            self.assertFalse(row["before"]["observed"]["refines"])
+        row, duplicate = self.cli("verify", case, case, "--output", out)["results"]
+        self.assertEqual(row, duplicate)
+        self.assertEqual(row["status"], reply["status"])
+        self.assertEqual(row["replay"], reply["replay"])
+        self.assertEqual((out/row["certificate"]).read_bytes(), cert.read_bytes())
+        body = json.loads(cert.read_bytes())["body"]
+        body["proof"]["bitwise"] = 1
+        self.reject(body)
 
     def test_unknown(self):
+        original = (EX/"unknown.mir").read_text()
+        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
         path = self.work / "missing.gmir"
-        self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),
-                         dict(status="UNKNOWN"))
+        result = self.cli("prove", self.path, "--certificate", path)
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertNotIn("certificate", result)
         self.assertFalse(path.exists())
         self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "TOOL_ERROR")
 

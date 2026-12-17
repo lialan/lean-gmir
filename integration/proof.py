@@ -1,10 +1,13 @@
 """Portable evidence for a single rewrite. Replay never invokes search."""
 import hashlib
 import json
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
+import bitwise
 import frozen
 import models
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
@@ -17,7 +20,8 @@ def dependencies():
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
                                "integration/bitwise.py", "integration/frozen.py", "integration/models.py", "integration/selection.py", "integration/policies.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/analysis.py", "integration/opcodes.txt", "integration/verify.py", "integration/live_pr.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
+                               "integration/analysis.py", "integration/opcodes.txt", "integration/verify.py", "integration/live_pr.py",
+                               "integration/live_ir.py", "integration/live_slices.py", "integration/compilers.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -115,6 +119,8 @@ def refine_expr(nodes, src, dst):
             return f"dropCheck _ ({inner})"
     if op in (*AC_OPS, "G_SUB") and dst[0] == "n" and nodes[dst[1]][0] == op:
         left, right = nodes[dst[1]][2]
+        if op in AC_OPS and args == [right, left]:
+            return f"refineEq ({AC_OPS[op]}Comm _ _)"
         a = refine_expr(nodes, args[0], left)
         b = refine_expr(nodes, args[1], right)
         if a and b:
@@ -646,16 +652,24 @@ def search(names, dag):
         return dict(steps=["binaryBoolean"])
     # The registry predates the value predicates. Do not launch a separate
     # specialization process per lane for these new atoms.
-    if has_value_facts(dag):
-        return dict(facts=True) if fact_candidate(dag) else None
-    for i, (guard, _) in enumerate(consequences(dag["guard"])):
-        if proof := specialize(dict(dag, guard=guard)):
-            return dict(proof, premise=i)
-    if bitwise_candidate(dag):
-        return dict(bitwise=True)
-    if fact_candidate(dag):
-        return dict(facts=True)
+    if not has_value_facts(dag):
+        for i, (guard, _) in enumerate(consequences(dag["guard"])):
+            if proof := specialize(dict(dag, guard=guard)):
+                return dict(proof, premise=i)
     return None
+
+
+def candidates(names, dag, layout):
+    proof = search(names, dag)
+    if proof is not None:
+        if layout and "scalable" in layout and "witness" in proof:
+            proof = splat_witness(layout, proof)
+        yield proof
+        return
+    if bitwise_candidate(dag, layout):
+        yield dict(bitwise=True)
+    if fact_candidate(dag):
+        yield dict(facts=True)
 
 
 def has_value_facts(dag):
@@ -695,7 +709,9 @@ theorem verified : rewrite.Valid := by
 """
 
 
-def bitwise_candidate(dag):
+def bitwise_candidate(dag, layout):
+    if bitwise.scalar_candidate(dag, layout):
+        return True
     # Bound case splitting in the bitwise tactic. Each input adds a poison case.
     ops = {op for op, _, _ in dag["nodes"]}
     if "G_ORC_B" in ops:
@@ -788,9 +804,8 @@ theorem verified : claim ({term}) := {term}
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
     elif proof.keys() == {"bitwise"}:
-        demand(proof["bitwise"] is True and bitwise_candidate(dag))
-        from bitwise import BIT_TACTICS, theorem
-        source += BIT_TACTICS + theorem(dag, declare=False)
+        demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
+        source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
     elif proof.keys() == {"registry"}:
         index = proof["registry"]
         demand(type(index) is int and 0 <= index < 100000)
@@ -815,9 +830,9 @@ theorem verified : rewrite.Valid := by
     elif proof.keys() == {"steps"}:
         steps = proof["steps"]
         demand(type(steps) is list and len(steps) == len(dag["outputs"]))
-        if "commuteCongr" in steps:
-            ops = [name for key, name in AC_OPS.items()
-                   if any(op == key for op, _, _ in dag["nodes"])]
+        ops = [name for key, name in AC_OPS.items()
+               if any(op == key for op, _, _ in dag["nodes"])]
+        if "commuteCongr" in steps or ("refineExpr" in steps and ops):
             demand(ops)
             for op in ops:
                 source += f"""
@@ -964,9 +979,25 @@ run_cmd do
 
 
 def kernel(source, *, replaying=False):
+    return check_sources([source], replaying=replaying)[0]
+
+
+def check_sources(sources, *, replaying):
+    # Independent rewrites can share a Lean invocation. Keep a separate axiom
+    # report for each theorem, in the same order as the input rewrites.
+    if len(sources) == 1:
+        source = sources[0]
+    else:
+        extra = "import AMDGCN\n" if any("import AMDGCN" in s for s in sources) else ""
+        source = "import GMIR\n" + extra + "open GMIR\n" + bitwise.BIT_TACTICS
+        for i, body in enumerate(sources):
+            demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
+            body = body.removeprefix("import GMIR\n").removeprefix(extra).replace(bitwise.BIT_TACTICS, "")
+            source += f"namespace Case{i}\n{body}\nend Case{i}\n"
     modules = ["GMIR", "AMDGCN"] if "import AMDGCN" in source else ["GMIR"]
     subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, check=True,
-                   stdout=subprocess.DEVNULL, timeout=180)
+                   stdout=subprocess.DEVNULL, timeout=180,
+                   env={"LEAN_NUM_THREADS": "4", **os.environ})
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"Replay.lean"
         path.write_text(source)
@@ -976,10 +1007,12 @@ def kernel(source, *, replaying=False):
             raise Rejected("Lean rejected proof: " + run.stdout[:1200])
         if run.returncode:
             raise RuntimeError(f"Lean returned {run.returncode}: {run.stdout[:1200]}")
-        report = json.loads(run.stdout)
-        if type(report) is not dict or report.keys() != {"checked"} or type(report["checked"]) is not list:
+        reports = [json.loads(line) for line in run.stdout.splitlines()]
+        if len(reports) != len(sources) or any(
+                type(r) is not dict or r.keys() != {"checked"} or type(r["checked"]) is not list
+                for r in reports):
             raise RuntimeError("missing kernel report")
-        return sorted(report["checked"])
+        return [sorted(r["checked"]) for r in reports]
 
 
 def certify(text, names, dag, proof, layout=None):
@@ -1000,7 +1033,53 @@ def assumptions(names, dag):
                                  scope="Input facts are assumed. LLVM analysis is unchecked."))
 
 
-def replay(data, original=None):
+def prove_many(items):
+    """Check candidates together, retrying open goals individually."""
+    if not items:
+        return []
+    choices = [candidates(names, dag, layout) for _, names, dag, layout in items]
+    proofs = [next(options, None) for options in choices]
+    if len(items) > 1 and None in proofs:
+        mid = len(items) // 2
+        return prove_many(items[:mid]) + prove_many(items[mid:])
+    while all(proof is not None for proof in proofs):
+        jobs = [certify(text, names, dag, proof, layout)
+                for (text, names, dag, layout), proof in zip(items, proofs, strict=True)]
+        speculative = any("bitwise" in proof or "facts" in proof for proof in proofs)
+        try:
+            audits = check_sources([source for source, _ in jobs], replaying=speculative)
+        except Rejected:
+            if not speculative:
+                raise
+            if len(items) > 1:
+                mid = len(items) // 2
+                return prove_many(items[:mid]) + prove_many(items[mid:])
+            proofs = [next(choices[0], None)]
+            continue
+        results = []
+        for (source, body), axioms in zip(jobs, audits, strict=True):
+            body["axioms"] = axioms
+            results.append((source, dict(body=body, sha256=digest(body))))
+        return results
+    return [(statement(dag, layout), None) for _, _, dag, layout in items]
+
+
+def checked_results(jobs):
+    """Replay canonical certificates in a fresh process before publishing them."""
+    data = [canonical(package) + b"\n" for package, _, _ in jobs]
+    paths = [path for _, path, _ in jobs]
+    results = json.loads(subprocess.check_output(
+        [sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data), timeout=300))
+    for (package, _, certificate), raw, result in zip(jobs, data, results, strict=True):
+        demand(result["replay"] == "ACCEPTED" and result["status"] == package["body"]["status"])
+        if certificate:
+            with certificate.open("xb") as out:
+                out.write(raw)
+        result["certificate"] = str(certificate) if certificate else package
+    return results
+
+
+def reconstruct(data, original):
     try:
         package = parse(data.decode())
         demand(canonical(package) + b"\n" == data)
@@ -1017,10 +1096,22 @@ def replay(data, original=None):
         demand(canonical(expected) == canonical(body))
     except (KeyError, Invalid, Unsupported, UnicodeError, RecursionError) as e:
         raise Rejected("invalid evidence") from e
-    demand(kernel(source, replaying=True) == expected["axioms"])
-    return dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
+    return source, dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
                 **assumptions(names, dag),
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                 statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])
                                        if layout and "scalable" in layout else dag),
                 axioms=expected["axioms"])
+
+def replay_many(items):
+    jobs = [reconstruct(data, original) for data, original in items]
+    audits = check_sources([source for source, _ in jobs], replaying=True)
+    for (_, result), axioms in zip(jobs, audits, strict=True):
+        demand(axioms == result["axioms"])
+    return [result for _, result in jobs]
+
+
+if __name__ == "__main__":
+    # One canonical JSON line per original MIR path. Replay never calls search.
+    print(json.dumps(replay_many((data, Path(path).read_bytes())
+                                 for data, path in zip(sys.stdin.buffer, sys.argv[1:], strict=True))))

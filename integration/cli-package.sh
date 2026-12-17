@@ -17,7 +17,10 @@ if git cat-file -e "$revision:integration/verify.py" 2>/dev/null; then
   extra+=(integration/verify.py)
 fi
 if git cat-file -e "$revision:integration/live_pr.py" 2>/dev/null; then
-  extra+=(integration/live_pr.py integration/pr_snapshots.py)
+  extra+=(integration/live_pr.py)
+fi
+if git cat-file -e "$revision:integration/live_ir.py" 2>/dev/null; then
+  extra+=(integration/{live_ir,live_slices,compilers}.py)
 fi
 if git cat-file -e "$revision:integration/frozen.py" 2>/dev/null; then
   extra+=(integration/frozen.py)

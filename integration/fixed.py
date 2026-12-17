@@ -43,7 +43,7 @@ def expand_guard(g, inputs):
     return conjunction(atoms)
 
 
-def expand_side(statements, inputs, returns, pointers, objects):
+def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None):
     values = {x:(shape(t), lanes(x,shape(t)[0])) for x,t in inputs.items()}
     out = []
     bounds = {}
@@ -319,12 +319,41 @@ def expand_side(statements, inputs, returns, pointers, objects):
         expect(args, "missing operands")
         results = [shape(t) for t in ws]
         if op == "G_ANYEXT":
-            # GMIR.paddedMask permits every fill when no observer can read it.
-            users = [(kind, operands) for _,kind,_,operands in statements if x in operands]
-            if (results != [(1,64)] or len(args) != 1 or read(args[0])[0] != (1,48)
-                    or x in returns or not users or any(
-                        kind != "G_OR" or operands != [x, ["lit",64,"ffff000000000000"]]
-                        for kind,operands in users)):
+            # GMIR.paddedMask, maskedAnyExt and rotateAnyExt allow arbitrary fills
+            # only when every use ignores the high bits.
+            expect(len(args) == len(ws) == 1, "anyext shape")
+            (n, width), _ = read(args[0])
+            expect(n == results[0][0] and width < results[0][1], "anyext width")
+
+            def low_trunc(kind, sizes):
+                return (kind == "G_TRUNC" and len(sizes) == 1 and n == 1
+                        and isinstance(sizes[0], int) and sizes[0] <= width)
+
+            def ignores_fill(dest, kind, widths, operands):
+                if low_trunc(kind, widths):
+                    return True
+                if kind in ("G_OR", "G_XOR", "G_AND") and dest not in returns:
+                    uses = [(k, ws) for _, k, ws, refs in statements if dest in refs]
+                    if uses and all(low_trunc(*use) for use in uses):
+                        return True
+                if kind == "G_AND" and n == 1 and len(operands) == 2:
+                    mask = operands[1] if operands[0] == x else operands[0]
+                    return (isinstance(mask, list) and mask[:2] == ["lit", results[0][1]]
+                            and int(mask[2], 16) < 1 << width)
+                if kind in ("G_ROTL", "G_ROTR") and len(widths) == 1:
+                    lanes, bits = shape(widths[0])
+                    return (lanes == n == 1 and bits.bit_count() == 1 and
+                            bits.bit_length() - 1 <= width and len(operands) == 2 and
+                            operands[0] != x and operands[1] == x)
+                return (kind == "G_OR" and width == 48 and results == [(1,64)] and
+                        operands == [x, ["lit",64,"ffff000000000000"]])
+
+            users = [stmt for stmt in statements if x in stmt[3]]
+            if x == paired_ext and not users:
+                # Same single terminal extension on each side. For every target
+                # fill the source can choose that fill. Compare the low payloads.
+                expect(n == 1, "expected scalar extension")
+            elif x in returns or not users or not all(ignores_fill(*user) for user in users):
                 raise Unsupported("observable G_ANYEXT")
             op = "G_ZEXT"
         groups = instruction(op,results,args)
@@ -352,8 +381,22 @@ def expand(obj, pointers, ptr_out):
     if scalable and len(vectors) != 1:
         raise Unsupported("expected one scalable vector shape")
     objects = set()
-    source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]], pointers, objects)
-    target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]], pointers, objects)
+    def terminal(side, ref):
+        types = dict(inputs)
+        for x, op, ws, args in obj[side]:
+            if x == ref and op == "G_ANYEXT" and len(args) == 1 and isinstance(args[0], str):
+                return types.get(args[0])
+            if len(ws) == 1:
+                types[x] = ws[0]
+
+    left = right = None
+    if len(obj["outputs"]) == 1:
+        a, b = obj["outputs"][0]
+        width = terminal("source", a)
+        if isinstance(width, int) and width == terminal("target", b):
+            left, right = a, b
+    source, src = expand_side(obj["source"], inputs, [a for a,_ in obj["outputs"]], pointers, objects, left)
+    target, dst = expand_side(obj["target"], inputs, [b for _,b in obj["outputs"]], pointers, objects, right)
     for x in pointers:
         if x in objects:
             inputs[x+".lo"] = inputs[x+".hi"] = inputs[x]

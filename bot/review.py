@@ -1,4 +1,4 @@
-"""Check a GlobalISel TableGen rule or draft a local LLVM review."""
+"""Check a GlobalISel TableGen rule or verify a live LLVM PR."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -16,27 +16,16 @@ else:
     import tablegen
 
 ROOT = Path(__file__).resolve().parents[1]
-RULES = ROOT / "bot/rules"
 GMIR = ROOT / ".lake/build/bin/gmir"
 REPO = "https://github.com/lialan/lean-gmir"
 LLVM = "https://github.com/llvm/llvm-project"
 
 
-def fingerprint(diff):
-    """Keep paths, hunk context and edits. Ignore offsets, blob IDs and tests."""
-    lines = []
-    skip = False
-    for line in diff.splitlines():
-        if line.startswith("diff --git "):
-            skip = re.fullmatch(r"diff --git a/(llvm/(?:test|unittests)/\S+) b/\1", line)
-        if skip or line.startswith("index "):
-            continue
-        lines.append(re.sub(r"^@@ -[0-9,]+ \+[0-9,]+ @@", "@@", line))
-    return hashlib.sha256("\n".join(lines).encode()).hexdigest()
-
-
 def run(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True, timeout=180)
+    # Live IR verification may need to build LLVM twice. The verifier
+    # enforces separate time limits for each build and proof.
+    timeout = None if args[:2] == (GMIR, "verify") else 180
+    return subprocess.check_output(args, cwd=ROOT, text=True, timeout=timeout)
 
 
 def revision(endpoint):
@@ -51,77 +40,10 @@ def verify_mir(path, cert):
     result = json.loads(run(GMIR, "prove", path, "--certificate", cert))
     if result["status"] == "UNKNOWN":
         return result
-    replay = json.loads(run(GMIR, "replay", cert, "--rewrite", path))
-    if (replay["replay"] != "ACCEPTED" or replay["status"] != result["status"]
-            or replay["status"] not in ("PROVED", "REFUTED")):
+    if (result["status"] not in ("PROVED", "REFUTED") or result.get("replay") != "ACCEPTED"
+            or result.get("rewriteSHA256") != hashlib.sha256(path.read_bytes()).hexdigest()):
         raise ValueError("certificate replay mismatch")
-    return replay
-
-
-def verify(path):
-    if path.suffix == ".lean":
-        output = run("lake", "env", "lean", path)
-        if output.strip() != "'verified' depends on axioms: [propext, Classical.choice, Quot.sound]":
-            raise ValueError("unexpected proof audit output")
-        return "PROVED"
-
-    with tempfile.TemporaryDirectory() as tmp:
-        cert = Path(tmp) / "check.gmir"
-        replay = verify_mir(path, cert)
-        if replay["status"] == "REFUTED":
-            # Keep the concrete values in the draft tied to the replay.
-            proof = replay["proof"]
-            if (path.name != "narrow-shl.mir" or
-                    proof["witness"]["%in0"][0] != "ffffffff" or
-                    proof["observed"] != dict(guard=True, refines=False,
-                                              outputs=[["00000000ffff0000", "poison"]])):
-                raise ValueError("unexpected counterexample")
-        return replay["status"]
-
-
-def render(number, head, rule, status):
-    version = run("git", "rev-parse", "HEAD").strip()
-    model = (RULES / rule["file"]).relative_to(ROOT)
-    link = f"[`lean-gmir`]({REPO})"
-    source = f"[GMIR model]({REPO}/blob/{version}/{model})"
-    pr = f"[#{number} at `{head[:12]}`]({LLVM}/commit/{head})"
-    if status == "PROVED":
-        return (f"I checked {rule['scope']} in {pr} with {link} and found no correctness issues "
-                f"in this case. The replacement refines the original in the {source}, "
-                "including poison behavior. This check assumes the modeled preconditions "
-                "and does not cover matcher behavior or target legality.")
-    if status != "REFUTED":
-        raise ValueError("unexpected verdict")
-    reference = rule["reference"]
-    flags = "`MI.getFlags()`"
-    if head == reference:
-        flags = f"[{flags}]({LLVM}/blob/{head}/{rule['location']})"
-    test = "examples/narrow-shl-nsw.mir"
-    return f"""Passing {flags} to the narrower `G_SHL` in {pr} can introduce poison
-when the original shift has `nsw`.
-
-In [this MIR regression case]({REPO}/blob/{version}/{test}), zero-extending
-an `i16` to `i64` guarantees 48 leading zeros. Shifting left by 16 meets
-the KnownBits check. For `0xffff`, the original shift gives
-`0x00000000ffff0000`. The same shift with `nsw` overflows signed `i32`.
-
-Could we drop `nsw` on the narrow shift and add this regression case?
-
-I checked the {source} with {link}. After
-[building the checker]({REPO}/tree/{version}#verify-a-rewrite), run these
-commands from its root.
-
-```sh
-.lake/build/bin/gmir prove {model} --certificate narrow.gmir
-.lake/build/bin/gmir replay narrow.gmir --rewrite {model}
-```
-
-The result is `REFUTED` with `%in0 = 0xffffffff` and `replay = ACCEPTED`.
-To compare the two compiler builds, run the following with their paths.
-
-```sh
-.lake/build/bin/gmir review {test} --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
-```"""
+    return result
 
 
 def check_direction(path, text):
@@ -185,35 +107,19 @@ python3 -S bot/review.py --llvm "$LLVM" --rev {rev} --rule {selector} --out chec
 
 
 def review(number, llvm=None, selector=None, out=None):
+    if not llvm:
+        print(run(GMIR, "verify", "--pr", str(number)).strip())
+        return 0
+    if not selector:
+        raise ValueError("specify a TableGen rule or group with --rule")
     endpoint = f"repos/llvm/llvm-project/pulls/{number}"
     before = revision(endpoint)
-    diff = run("gh", "api", "--hostname", "github.com", endpoint,
-               "-H", "Accept: application/vnd.github.diff")
-    catalog = json.loads((ROOT / "bot/catalog.json").read_text())
-    rule = catalog.get(fingerprint(diff))
-    if llvm:
-        selector = selector or (rule or {}).get("group")
-        if not selector:
-            raise ValueError("specify a TableGen rule or group with --rule")
-        with tempfile.TemporaryDirectory() as tmp:
-            report, success = check_tablegen(llvm, before[0], selector, out or Path(tmp))
-        if revision(endpoint) != before:
-            raise ValueError("PR changed during verification")
-        print(report)
-        return 0 if success else 1
-    if not rule:
-        print("SKIPPED: unrecognized diff", file=sys.stderr)
-        return
-    path = RULES / rule["file"]
-    # The published model link must describe the file checked locally.
-    run("git", "diff", "--exit-code", "--quiet", "HEAD", "--", path)
-    status = verify(path)
-    if status == "UNKNOWN":
-        print("SKIPPED: no proof or counterexample", file=sys.stderr)
-        return
+    with tempfile.TemporaryDirectory() as tmp:
+        report, success = check_tablegen(llvm, before[0], selector, out or Path(tmp))
     if revision(endpoint) != before:
         raise ValueError("PR changed during verification")
-    print(render(number, before[0], rule, status))
+    print(report)
+    return 0 if success else 1
 
 
 if __name__ == "__main__":

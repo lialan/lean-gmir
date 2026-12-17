@@ -192,10 +192,9 @@ gmir verify examples/xor.mir examples/weak.mir
 Expect `PROVED` for the first file and `REFUTED` for the second in
 `results`. The overall status is `REFUTED`.
 
-For each file, `gmir verify` runs `gmir prove` to turn the two fragments into
-typed expressions and search for a proof or counterexample. It replays any
-certificate against the original file. If the result is `UNKNOWN`, it tries
-an extra bitwise proof for supported scalar rewrites.
+For each file, `gmir verify` uses the same proof search as `gmir prove`.
+It checks the certificates against the input in a fresh process before
+reporting a proof or counterexample. No manual replay is needed.
 
 Read the JSON `status` even when the command exits successfully.
 
@@ -205,20 +204,12 @@ Read the JSON `status` even when the command exits successfully.
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
 
-With an authenticated GitHub CLI, pass any LLVM PR number to
-[check changed MIR tests](docs/reference.md#live-llvm-prs). For example,
-`gmir verify --pr 249668` checks whether the expected MIR refines the input.
-It does not build LLVM or run the compiler.
-
-You can also check [bundled PR models](docs/reference.md#bundled-llvm-prs)
-offline. This command checks eight shift rewrites from a fixed snapshot.
-
-```sh
-gmir verify --snapshot 215500
-```
-
-Expect `"proved": 8`. The deliberately incorrect `bad-sign-fill` control
-should be `REFUTED`.
+With an authenticated GitHub CLI, run `gmir verify --pr <number>` to
+[analyze a live LLVM PR](docs/reference.md#live-llvm-prs). The checker
+checks the full patch and extracts obligations only from changed CodeGen
+MIR and IR tests. Implementation-only changes yield `UNSUPPORTED`.
+IR tests can trigger two isolated LLVM builds on Linux.
+Inspect the scope and gaps in `report.json` before drawing conclusions.
 
 **Research only.** A proof covers the modeled rewrite. You still need to
 check that LLVM applies it only when the assumptions hold.

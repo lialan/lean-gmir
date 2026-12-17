@@ -173,7 +173,8 @@ def trace(lines, fixture, ids):
     body.reverse()
     body.append("ret " + ", ".join(roots))
     boundary = (ret, effects, [(p, types[x]) for p,x in sorted(outputs.items())])
-    return boundary, {p: (x, types[x]) for p,x in live.items() if x in needed}, "\n".join(body)+"\n"
+    inputs = {p: (x, types[x]) for p,x in live.items() if x in needed}
+    return boundary, inputs, "\n".join(body)+"\n", [ids_by_reg[r] for r in roots]
 
 
 def byte_accesses(lines, live, body, little, store):
@@ -191,7 +192,8 @@ def byte_accesses(lines, live, body, little, store):
             pointers[m[1]] = (m[2], 0)
         elif m := re.fullmatch(rf"({REGISTER}):_\([is]64\) = G_CONSTANT i64 ([0-9]{{1,3}})", line):
             constants[m[1]] = int(m[2])
-        elif m := re.fullmatch(rf"({REGISTER}):_\(p0\) = G_PTR_ADD ({REGISTER})(?:\(p0\))?, ({REGISTER})(?:\([is]64\))?", line):
+        elif m := re.fullmatch(rf"({REGISTER}):_\(p0\) = (?:nuw inbounds )?G_PTR_ADD "
+                               rf"({REGISTER})(?:\(p0\))?, ({REGISTER})(?:\([is]64\))?", line):
             if m[2] in pointers and m[3] in constants:
                 base, delta = pointers[m[2]]
                 pointers[m[1]] = base, delta + constants[m[3]]
@@ -200,12 +202,15 @@ def byte_accesses(lines, live, body, little, store):
             op = (rf"G_STORE ({REGISTER})\({ty}\), " if store else
                   rf"({REGISTER}):_\({ty}\) = G_LOAD ")
             kind = "store" if store else "load"
+            direction = "into" if store else "from"
             access = re.fullmatch(op + rf"({REGISTER})\(p0\) :: \({kind} "
-                                  r"\(\2\3\), align (1|2|4|8|16|32|64)\)", line)
+                                  rf"\(\2\3\)(?: {direction} unknown-address \+ ([0-9]+))?"
+                                  r", align (1|2|4|8|16|32|64)\)", line)
             check(access and access[4] in pointers, "expected aligned ordinary scalar " + kind)
-            reg, kind, bits, ptr, align = access.groups()
+            reg, kind, bits, ptr, offset_hint, align = access.groups()
             serial += 1
             base, start = pointers[ptr]
+            check(offset_hint is None or offset_hint == str(start), "inconsistent memory offset")
             offsets = list(range(start, start + int(bits)//8))
             for offset in offsets:
                 check(offset not in footprint, "overlapping accesses")
@@ -255,8 +260,8 @@ def byte_accesses(lines, live, body, little, store):
 
 def project(left, right, fixture, *, little=None):
     ids = {}
-    a, x, src = trace(left, fixture, ids)
-    b, y, dst = trace(right, fixture, ids)
+    a, x, src, old = trace(left, fixture, ids)
+    b, y, dst, new = trace(right, fixture, ids)
     memory = a[1]
     if a[1] != b[1]:
         check(all(op != "volatile load" for op, *_ in a[1] + b[1]),
@@ -270,7 +275,8 @@ def project(left, right, fixture, *, little=None):
         second, dst = byte_accesses(right, y, dst, little, store)
         check(first == second, "different byte footprint or alignment")
         memory = dict(bytes=first, endian="little" if little else "big",
-                      base=a[1], head=b[1])
+                      base=a[1], head=b[1],
+                      assumption="valid byte range and defined pointer additions on both sides")
     check(a[0] == b[0] and a[2] == b[2], "different physical boundaries")
     inputs = sorted(x.keys() | y.keys())
     types = []
@@ -285,6 +291,8 @@ def project(left, right, fixture, *, little=None):
         return re.sub(REGISTER, lambda m: names.get(m[0], "%v"+m[0][1:]), text)
 
     info = dict(inputs=inputs, outputs=[p for p,_ in a[2]], memory=memory)
+    if a[1] == b[1] and old == new:
+        info["unchanged"] = True
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info
 
 

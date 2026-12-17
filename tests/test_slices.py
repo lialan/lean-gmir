@@ -163,6 +163,22 @@ RET_ReallyLR implicit $w0"""
                 project(STORE.splitlines(), STORE_PARTS.replace(old, new).splitlines(),
                         False, little=False)
 
+    def test_split_offsets(self):
+        parts = STORE_PARTS.replace("= G_PTR_ADD", "= nuw inbounds G_PTR_ADD").replace(
+            "(s8), align", "(s8) into unknown-address + 2, align")
+        def compare(text, order):
+            return gisel.compare(STORE.splitlines(), text.splitlines(), None, None, False,
+                                 order, forward=True)
+        good = compare(parts, "E")
+        self.assertEqual(good["status"], "SLICE_PENDING", good)
+        self.assertIn("defined", good["boundary"]["memory"]["assumption"])
+        self.assertEqual(compare(parts.replace("+ 2", "+ 1"), "E")["status"], "UNSUPPORTED")
+        self.assertEqual(compare(parts.replace("into", "from"), "E")["status"], "UNSUPPORTED")
+        from verify import verify_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            results = verify_batch(Path(tmp), [good["obligation"], compare(parts, "e")["obligation"]], {})
+            self.assertEqual([r["status"] for r in results], ["PROVED", "REFUTED"])
+
     def test_split_index_width(self):
         result = gisel.compare(WIDE.splitlines(), SPLIT.splitlines(), None, {}, False,
                                "e-p:64:64:64:32")

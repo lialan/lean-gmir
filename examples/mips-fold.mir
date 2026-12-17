@@ -1,18 +1,18 @@
 mips LE
 bb.0:
 liveins: $r4
-%p:gprb(p0) = COPY $r4
-%off:gprb(s32) = G_CONSTANT i32 32764
-%addr:gprb(p0) = G_PTR_ADD %p, %off
-%v:gprb(s32) = G_LOAD %addr :: (load (s32), align 1)
-$r2 = COPY %v
+%0:gprb(p0) = COPY $r4
+%1:gprb(s32) = G_CONSTANT i32 156
+%2:gprb(p0) = G_PTR_ADD %0, %1
+%3:gprb(s32) = G_LOAD %2 :: (load (s32), align 1)
+$r2 = COPY %3
 RetRA implicit $r2
 =>
 bb.0:
 liveins: $r4
 %p:gpr32 = COPY $r4
 %DEF:gpr32 = IMPLICIT_DEF
-%LWL:gpr32 = LWL %p, 32767, %DEF :: (load (s32), align 1)
-%v:gpr32 = LWR %p, 32764, %LWL :: (load (s32), align 1)
+%LWL:gpr32 = LWL %p, 159, %DEF :: (load (s32), align 1)
+%v:gpr32 = LWR %p, 156, %LWL :: (load (s32), align 1)
 $r2 = COPY %v
 RetRA implicit $r2

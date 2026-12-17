@@ -1,32 +1,44 @@
-"""Extract changed MIR tests at a pinned LLVM PR head without executing lit."""
+"""Extract local obligations from changed LLVM CodeGen tests on patched main."""
 from collections import Counter
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import re
+import os
+from pathlib import Path
 import shlex
-from urllib.parse import quote
+import subprocess
+import tempfile
+
+from compilers import REPO, git
 
 import gisel
+import live_ir
+from live_slices import aarch64_gpr, riscv_insert
 from mir import REGISTER, TYPE
-from worker import require
+from worker import digest, require
 
 
 def changed_lines(item, text):
     if item["status"] == "added":
         return None
-    require(item.get("patch"), "missing MIR diff")
+    require(item.get("patch"), "missing file diff")
     lines = text.splitlines()
     changed = set()
+    deleted = 0
     pos = 0
     for line in item["patch"].splitlines():
         if m := re.match(r"@@ -[\d,]+ \+(\d+)(?:,\d+)? @@", line):
             pos = int(m[1])
+        elif line.startswith("-"):
+            deleted += 1
         elif line.startswith((" ", "+")):
             require(0 < pos <= len(lines) and lines[pos-1] == line[1:], "diff disagrees with head")
             if line.startswith("+"):
                 changed.add(pos)
             pos += 1
-    require(len(changed) == item["additions"], "incomplete MIR diff")
+    require(len(changed) == item["additions"] and deleted == item.get("deletions", deleted), "incomplete file diff")
     return changed
 
 
@@ -57,7 +69,11 @@ def expected(lines, prefix, name):
         require(key in regs, "unknown capture")
         return regs[key]
 
-    pattern = re.compile(r";\s*" + re.escape(prefix) + r"(-[A-Z0-9-]+)?:\s*(.*)")
+    # CHECK and CHECK-POST can both be active. Ignore other prefixes such as
+    # CHECK-PRE, but keep unsupported FileCheck directives visible to the parser.
+    prefixes = "|".join(map(re.escape, sorted(prefix.split(","), key=len, reverse=True)))
+    pattern = re.compile(r";\s*(?:" + prefixes +
+                         r")(-(?:LABEL|NEXT|SAME|NOT|DAG|EMPTY|COUNT-\d+))?:\s*(.*)")
     checks = [m.groups() for line in lines if (m := pattern.fullmatch(line))]
     require(len(checks) >= 2 and checks[0] == ("-LABEL", "name: " + name),
             "missing MIR CHECK label")
@@ -97,24 +113,29 @@ def extract(name, lines, prefix):
 
 
 def pipeline(run):
-    args = gisel.options(run, mir=True)
+    # We only read the expectation here. Do not translate pipelines for llc.
+    args = gisel.options(re.sub(r"(?<!\S)--?passes(?==|\s)", "-run-pass", run), mir=True)
     tail = shlex.split(run.partition("|")[2])
     require(tail and tail[0] == "FileCheck" and tail.count("%s") == 1, "expected FileCheck")
     flags = [s for s in tail[1:] if s != "%s"]
     prefix = "CHECK"
     if flags:
-        m = re.fullmatch(r"--?check-prefix(?:es)?=([\w-]+)", flags[0])
-        require(len(flags) == 1 and m, "expected one check prefix")
-        prefix = m[1]
+        m = re.fullmatch(r"--?check-prefix(es)?=([\w-]+(?:,[\w-]+)*)", flags[0])
+        require(len(flags) == 1 and m and (m[1] or "," not in m[2]), "invalid check prefixes")
+        prefix = m[2]
     triple = next((x.split("=")[1] for x in args if x.startswith("-mtriple=")), "")
     arch = triple.partition("-")[0]
     layout = {"aarch64_be": "E", "aarch64": "e", "arm64": "e",
               "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch, "")
     banked = "-run-pass=instruction-select" in args
     if banked:
-        require(arch in ("aarch64", "arm64") and sum(x.startswith("-mtriple=") for x in args) == 1,
-                "expected little-endian AArch64")
-        require(not any("-neon" in x for x in args), "NEON disabled")
+        require(sum(x.startswith("-mtriple=") for x in args) == 1, "expected one target triple")
+        if arch in ("mips", "mipsel"):
+            require([x for x in args if x.startswith("-mcpu=")] == ["-mcpu=mips32r2"]
+                    and not any(x.startswith("-mattr=") for x in args), "expected MIPS32r2")
+        else:
+            require(arch in ("aarch64", "arm64"), "unsupported instruction selection target")
+            require(not any("-neon" in x for x in args), "NEON disabled")
     return prefix, triple, layout, banked
 
 
@@ -155,7 +176,7 @@ def fpr_slice(name, lines, prefix):
 
 
 def analyze(item, text, directory, cache):
-    commands = list(gisel.runs(text, mir=True))
+    commands = list(gisel.runs(text, mir=True, filecheck=True))
     require(commands, "no MIR pass RUN")
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
@@ -168,14 +189,32 @@ def analyze(item, text, directory, cache):
             continue
         for name, lines in functions.items():
             try:
-                if banked:
+                arch = triple.partition("-")[0]
+                sliced = banked
+                if banked and arch in ("aarch64", "arm64") and any(":fpr(" in s for s in lines or []):
                     rewrite, boundary = fpr_slice(name, lines, prefix)
                 else:
-                    left, right = extract(name, lines, prefix)
+                    if banked:
+                        require(lines, "expected banked SSA input")
+                        left = [s for s in lines if not s.startswith((";", "#"))]
+                        right = expected(lines, prefix, name)
+                    else:
+                        left, right = extract(name, lines, prefix)
+                    if banked and arch in ("mips", "mipsel"):
+                        order = "LE" if arch == "mipsel" else "BE"
+                        rewrite = "\n".join(["mips " + order, *left, "=>", *right, ""])
+                        boundary = dict(scope="MIPS32r2 word byte merge and immediate encoding",
+                                        endian=order, assumptions="ordinary non-wrapping memory")
+                    elif banked:
+                        rewrite, boundary = aarch64_gpr(left, right)
+                    elif arch in ("riscv32", "riscv64") and any(
+                            " = G_INSERT_VECTOR_ELT " in s and "vscale" in s for s in left):
+                        rewrite, boundary = riscv_insert(left, right, arch)
+                        sliced = True
             except ValueError as e:
                 row = dict(status="UNSUPPORTED", reason=str(e))
             else:
-                if banked:
+                if sliced:
                     row = gisel.refinement(directory, cache, rewrite)
                     row.update(status="SLICE_" + row["status"], boundary=boundary)
                 else:
@@ -185,42 +224,138 @@ def analyze(item, text, directory, cache):
         yield result
 
 
-def inspect(number, directory, cache):
-    report = dict(source="MIR input vs head FileCheck expectation", forwardOnly=True, runs=[])
+@contextmanager
+def fetch_lock():
+    # Shallow fetches share the shallow file, FETCH_HEAD and remote refs.
+    REPO.parent.mkdir(parents=True, exist_ok=True)
+    with (REPO.parent/"fetch.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def current_main():
+    if not REPO.exists():
+        subprocess.run(["git", "init", "--quiet", "--bare", REPO], check=True)
+        git("remote", "add", "origin", "https://github.com/llvm/llvm-project.git")
+    git("fetch", "--quiet", "--no-tags", "--depth=1", "origin",
+        "+refs/heads/main:refs/remotes/origin/main")
+    return git("rev-parse", "refs/remotes/origin/main").decode().strip()
+
+
+def apply_patch(report, files, directory):
+    main, head = report["main"], report["head"]
+    comparison = gisel.github(f'compare/{report["base"]}...{head}?per_page=1')
+    ancestor = comparison["merge_base_commit"]["sha"]
+    require(re.fullmatch("[0-9a-f]{40}", ancestor), "invalid merge base")
+    report["mergeBase"] = ancestor
+    with fetch_lock():
+        git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", ancestor, head)
+    diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary"]
+    paths = {item["filename"] for item in files}
+    paths.update(item["previous_filename"] for item in files if item["status"] == "renamed")
+    actual = git(*diff, "--name-only", "-z", ancestor, head).decode().split("\0")[:-1]
+    require(set(actual) == paths, "incomplete PR diff or mismatched file list")
+    patch = git(*diff, ancestor, head)
+    report["patch"] = f'{report["pr"]}.diff'
+    (directory/report["patch"]).write_bytes(patch)
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp)/"index"))
+        git("read-tree", main, env=env)
+        try:
+            git("apply", "--cached", "--check", env=env, input=patch, stderr=subprocess.PIPE)
+            git("apply", "--cached", env=env, input=patch, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as exc:
+            report.update(status="PATCH_CONFLICT", reason=exc.stderr.decode(errors="replace"))
+            return []
+        tree = git("write-tree", env=env).decode().strip()
+    report["patchedTree"] = tree
+    changes = []
+    for path in actual:
+        raw = git(*diff, main, tree, "--", ":(literal)" + path).decode(errors="replace")
+        require(raw, "missing change after application")
+        lines = raw.splitlines()
+        status = "added" if lines[1].startswith("new file mode") else (
+            "removed" if lines[1].startswith("deleted file mode") else "modified")
+        hunk = raw[raw.index("\n@@ ")+1:] if "\n@@ " in raw else ""
+        changes.append(dict(filename=path, status=status, patch=hunk,
+                            additions=sum(s.startswith("+") for s in hunk.splitlines()),
+                            deletions=sum(s.startswith("-") for s in hunk.splitlines())))
+    return changes
+
+
+def inspect(number, directory, cache, main):
+    report = dict(main=main, source="live LLVM PR", forwardOnly=True, runs=[])
     files = gisel.pr_files(number, report)
     report["files"] = [item["filename"] for item in files]
+    files = apply_patch(report, files, directory)
+    if "patchedTree" not in report:
+        report["counts"] = {"PATCH_CONFLICT": 1}
+        return report
+    report["skipped"] = []
     for item in files:
         path = item["filename"]
-        if not path.startswith("llvm/test/CodeGen/") or not path.endswith((".mir", ".ll")):
+        if not (path.startswith("llvm/test/CodeGen/") and path.endswith((".mir", ".ll"))):
+            report["skipped"].append(path)
             continue
         try:
-            require(item["status"] != "removed", "test removed")
-            require(path.endswith(".mir"), "IR test requires --base-llc and --head-llc")
-            raw = gisel.github(f'contents/{quote(path)}?ref={report["head"]}', raw=True)
-            saved = hashlib.sha256(raw).hexdigest() + ".input.mir"
+            require(item["status"] != "removed", "file removed")
+            raw = git("cat-file", "blob", report["patchedTree"] + ":" + path)
+            saved = hashlib.sha256(raw).hexdigest() + ".input." + path.rsplit(".", 1)[1]
             (directory/saved).write_bytes(raw)
-            rows = list(analyze(item, raw.decode(), directory, cache))
-            report["runs"].extend(dict(row, input=saved) for row in rows)
+            text = raw.decode()
+            if path.endswith(".ll"):
+                live_ir.analyze(report, path, directory/saved, text, changed_lines(item, text))
+            else:
+                rows = analyze(item, text, directory, None)
+                report["runs"].extend(dict(row, input=saved, source="MIR input vs patched FileCheck expectation")
+                                      for row in rows)
         except ValueError as e:
             report["runs"].append(dict(file=path, status="UNSUPPORTED", reason=str(e)))
-    counts = Counter()
-    for row in report["runs"]:
-        if "status" in row:
-            counts[row["status"]] += 1
-        else:
-            counts.update(r["status"] for r in row["functions"].values())
-    if not counts:
-        counts["UNSUPPORTED"] += 1
-        report["reason"] = "no changed CodeGen tests"
-    report["counts"] = counts
+    from verify import verify_batch
+    cases = []
+    for run in report["runs"]:
+        source = run.get("source", "extraction")
+        if "status" in run:
+            cases.append((source, run))
+        for fn in run.get("functions", {}).values():
+            cases.append((source, fn))
+            cases.extend((fn[key]["source"], fn[key])
+                         for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
+    pending = [fn for _, fn in cases if "obligation" in fn]
+    answers = verify_batch(directory, (fn.pop("obligation") for fn in pending), cache)
+    for fn, answer in zip(pending, answers, strict=True):
+        fn["forward"] = answer
+        fn["status"] = fn["status"].removesuffix("PENDING") + answer["status"]
+    by_source = {}
+    for source, row in cases:
+        by_source.setdefault(source, Counter())[row["status"]] += 1
+    if not cases:
+        by_source["extraction"] = Counter(UNSUPPORTED=1)
+        report["reason"] = "no changed .mir or .ll tests under llvm/test/CodeGen/"
+    report["counts"] = sum(by_source.values(), Counter())
+    report["countsBySource"] = by_source
     return report
 
 
 def run(args):
     directory = gisel.output_dir(args)
     cache = {}
-    reports = [inspect(n, directory, cache) for n in dict.fromkeys(args.pr)]
-    counts = sum((r["counts"] for r in reports), Counter())
+    from proof import dependencies
+    verifier = digest(dependencies())
+    with fetch_lock():
+        main = current_main()
+    reports = [inspect(n, directory, cache, main) for n in dict.fromkeys(args.pr)]
+    counts = sum((Counter(r["counts"]) for r in reports), Counter())
     report = reports[0] if len(reports) == 1 else dict(prs=reports, counts=counts)
+    require(verifier == digest(dependencies()), "verifier sources changed during verification")
+    report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return dict(output=str(directory), counts=counts, uniqueDirections=len(cache))
+    result = dict(output=str(directory), counts=counts, uniqueDirections=len(cache), main=main)
+    if len(reports) == 1 and "countsBySource" in report:
+        result["countsBySource"] = report["countsBySource"]
+        if "reason" in report:
+            result["reason"] = report["reason"]
+    conflicts = [{k: r[k] for k in ("pr", "head", "reason")} for r in reports if r.get("status") == "PATCH_CONFLICT"]
+    if conflicts:
+        result.update(status="PATCH_CONFLICT", conflicts=conflicts)
+    return result
