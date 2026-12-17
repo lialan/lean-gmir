@@ -105,12 +105,36 @@ Expect `PROVED`. The mask `0xcc` (`11001100`) clears all four unknown bits,
 leaving `01001000` (`0x48`) for every defined input. KnownBits still allows
 poison, so replacing the result with a constant is a one-way refinement.
 
-## Using `gmir analyze`
+## Command-line guide
+
+| Command | When to use it |
+| --- | --- |
+| [`gmir prove`](#gmir-prove) | Check one rewrite and save a certificate for independent replay. |
+| [`gmir analyze`](#gmir-analyze) | Inspect a MIR dump or add LLVM facts to a rewrite. |
+| [`gmir verify`](#gmir-verify) | Check one or more rewrites or an LLVM PR, replay certificates and collect a report. |
+
+### `gmir prove`
+
+Run `gmir prove` on a single rewrite to search for a proof or a
+counterexample. Use `--certificate` to save the evidence to a new file,
+then replay it against the original rewrite.
+
+```sh
+work=$(mktemp -d)
+gmir prove examples/xor.mir --certificate "$work/xor.gmir"
+gmir replay "$work/xor.gmir" --rewrite examples/xor.mir
+```
+
+Expect `PROVED` for `x XOR y = x` under `pre zero(%y)` and
+`"replay": "ACCEPTED"` on replay. If the result is `UNKNOWN`, there is
+no certificate to replay. See [Results and replay](docs/reference.md#results-and-replay).
+
+### `gmir analyze`
 
 Use `gmir analyze` to inspect a MIR dump or import LLVM's analysis results
 as preconditions for a rewrite. Run `gmir verify` to check the rewrite.
 
-### Inspect a register without LLVM
+#### Inspect a register without LLVM
 
 Start with the function `test` in [value-tracking.mir](examples/value-tracking.mir).
 The first command writes a JSON report. The optional `jq` query follows
@@ -126,7 +150,7 @@ Expect `G_SHL` with operands `%2` and `%4`. The instruction shifts `1` left
 by a count masked to the range 0–31. The result has exactly one set bit
 whenever it is defined, even though the position of that bit can vary.
 
-### Import LLVM facts and verify a rewrite
+#### Import LLVM facts and verify a rewrite
 
 With an AArch64 `llc` that provides both GISelValueTracking printers,
 inspect what LLVM knows about `%5`. Add `--integer-only` to both
@@ -156,7 +180,17 @@ Lean assumes the imported facts. Check that they hold where LLVM applies
 the rewrite. See [MIR dump analysis](docs/reference.md#mir-dump-analysis)
 for saved printer reports, `--pass` selection and the JSON fields.
 
-## How `gmir verify` works
+### `gmir verify`
+
+Pass one or more rewrite files to get a single report with a verdict
+for each file. The JSON field `output` points to the report directory.
+
+```sh
+gmir verify examples/xor.mir examples/weak.mir
+```
+
+Expect `PROVED` for the first file and `REFUTED` for the second in
+`results`. The overall status is `REFUTED`.
 
 For each file, `gmir verify` runs `gmir prove` to turn the two fragments into
 typed expressions and search for a proof or counterexample. It replays any
