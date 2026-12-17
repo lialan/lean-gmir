@@ -1396,8 +1396,11 @@ operations. Each observation has a Lean kernel check. The 69 operators
 without samples remain outside this result. The scalar DAG accounts for
 23,075 observations including poison on overshifts. Another 2,524 use
 the integer fold interface, which reports an absent fold for cases such
-as division by zero. The other observations comprise 2,004 conversions
-and three sets of floating-point checks.
+as division by zero. All 400 sampled `G_INSERT` cases use an inserted
+value as wide as the destination. They check only absent folds. See
+[the fold tests](../tests/test_opcheck.py) for narrower inserts. The other
+observations comprise 2,004 conversions and three sets of floating-point
+checks.
 
 Lean checks closed theorems for 92,394 strict floating-point results. Of these, 58,320 include the compiler's exception masks. The
 comparison and scaling samples expose only result bits.
@@ -1406,7 +1409,14 @@ For 16 non-strict operations, the kernel checks 25,116 result observations
 covering 25,074 distinct equalities. The sampler repeats 42 `G_FLDEXP`
 cases. `G_FMA` rounds once and `G_FMAD` rounds the product before adding.
 The min/max variants check the sign of zero and how each operation handles
-NaNs. A further 5,010 equalities cover 14 unary rounding, conversion and
+NaNs. For `G_FMINNUM` and `G_FMAXNUM`, the pinned consumer uses the
+same fold as the `_IEEE` variants. Its `evalPinnedFold` comparison
+therefore expects a quiet NaN for a signaling NaN paired with a number.
+The generic `evalFold` model returns the number in either operand order,
+as specified by [Generic Opcodes](https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/docs/GlobalISel/GenericOpcode.md#L557-L601).
+The two models differ on 66 of 588 samples for each of these two opcodes.
+
+A further 5,010 equalities cover 14 unary rounding, conversion and
 canonicalization operations. These include 1,647 cases where the compiler
 returns no constant. A concrete zero would fail those proofs.
 These proof counts overlap the sampler total and apply only to the

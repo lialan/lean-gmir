@@ -123,7 +123,8 @@ def compareStrict (signaling : Bool) (p : Nat) (x y : BitVec w) : Observation 1 
   (BitVec.ofBool (orderBit x y &&& p != 0),
    if classBit x ≤ limit ∨ classBit y ≤ limit then 1 else 0)
 
-def minmax (op : String) (x y : BitVec w) : BitVec w := Id.run do
+/-- The pinned consumer calls APFloat minnum/maxnum for both spellings. -/
+def pinnedMinmax (op : String) (x y : BitVec w) : BitVec w := Id.run do
   let maximum := ["FMAXNUM","FMAXNUM_IEEE","FMAXIMUM","FMAXIMUMNUM"].contains op
   if op == "FMINIMUM" || op == "FMAXIMUM" then
     if nan x then return quiet x
@@ -136,6 +137,13 @@ def minmax (op : String) (x y : BitVec w) : BitVec w := Id.run do
     if nan y then return x
   if zero x && zero y then return if x.msb == maximum then y else x
   return if orderBit x y == (if maximum then 4 else 2) then y else x
+
+/-- GenericOpcode.md requires the numeric input even for a single signaling
+    NaN. Keep the consumer's choice of payload and signed zero where allowed. -/
+def minmax (op : String) (x y : BitVec w) : BitVec w :=
+  if (op == "FMINNUM" || op == "FMAXNUM") && nan x != nan y then
+    if nan x then y else x
+  else pinnedMinmax op x y
 
 def resize (v : Nat) (x : BitVec w) : BitVec v :=
   if nan x then

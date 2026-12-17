@@ -58,7 +58,7 @@ def probe(name, rows):
         jobs.append([name,row.get("rm",1),row["w"],row.get("pred",row.get("imm")),
                      row.get("res",0),operands])
     for i in range(0,len(jobs),4096):
-        requests = [("evalFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
+        requests = [("evalPinnedFold",jobs[j:j+128]) for j in range(i,min(i+4096,len(jobs)),128)]
         results = (r for batch in exchange(requests) for r in batch)
         for row, got in zip(rows[i:i+4096],results,strict=True):
             w, expected = row["w"], row["out"]
@@ -239,7 +239,7 @@ def floating_jobs(name, rows):
             p = f'(GMIR.FPBits.predicates.idxOf "{pred}")'
             eq = f"(decide ({p} < 16), (compareStrict {signal} {p} {xs}).1) = (true, {value}#1)"
         elif name in MINMAX:
-            eq = f'minmax "{op}" {xs} = {value}#{out}'
+            eq = f'pinnedMinmax "{op}" {xs} = {value}#{out}'
         elif op == "FMAD":
             a,b,c = args
             eq = f'(binary "FADD" 1 (binary "FMUL" 1 {a} {b}).1 {c}).1 = {value}#{out}'

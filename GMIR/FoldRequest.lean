@@ -29,7 +29,7 @@ def unary (op : String) (out : Nat) {w : Nat} (a : BitVec w) :
   return some ((integral mode a).setWidth out)
 
 /-- Concrete compiler probes only. A response is never a proof or a refutation. -/
-def request (j : Json) : Result Json := do
+def request (j : Json) (pinned : Bool := false) : Result Json := do
   let [.str name,r,ty,attr,slot,args] := (← j.getArr?).toList | throw "fold fields"
   let out ← width ty
   let rm ← r.getNat?
@@ -64,7 +64,7 @@ def request (j : Json) : Result Json := do
   | [b] =>
     if !strictMode && ["FMINNUM","FMAXNUM","FMINNUM_IEEE","FMAXNUM_IEEE","FMINIMUM",
                       "FMAXIMUM","FMINIMUMNUM","FMAXIMUMNUM"].contains op then
-      return observed (minmax op a b,0)
+      return observed ((if pinned then pinnedMinmax op a b else minmax op a b),0)
     if !["FADD","FSUB","FMUL","FDIV","FREM"].contains op then throw "unsupported"
     return observed (binary op rm a b)
   | [b,c] =>

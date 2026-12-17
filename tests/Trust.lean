@@ -1,4 +1,5 @@
 import GMIR
+import GMIR.IntegerFold
 import Lean.Util.CollectAxioms
 import Lean.Elab.Command
 
@@ -64,6 +65,16 @@ example : FixedDivision.spec true true 0 (-128#8) (-1) = some 127 := by decide
 example : FixedDivision.spec true false 0 (-128#8) (-1) = none := by decide
 example : FixedDivision.spec false true 2 255#8 2 = some 255 := by decide
 example : FixedDivision.spec false true 1 7#8 0 = none := by decide
+
+-- MIR immediates are signed 64-bit values. These exceed the wire digit limit.
+#guard (IntegerFold.request "G_ASSERT_ALIGN" 0#64 64 0 (some (2^62)) []).toOption.isSome
+#guard (IntegerFold.request "G_ASSERT_ALIGN" 0#64 64 0 (some (2^63)) []).toOption.isNone
+
+open FloatingFold in
+example {w : Nat} (x y : BitVec w) (hx : nan x = true) (hy : nan y = false) :
+    minmax "FMINNUM" x y = y ∧ minmax "FMINNUM" y x = y ∧
+    minmax "FMAXNUM" x y = y ∧ minmax "FMAXNUM" y x = y := by
+  simp [minmax, hx, hy]
 
 -- A signaling NaN or a payload entirely in the discarded bits needs handling.
 example : BFloat.truncate 0x7f800001 ≠ BFloat.round 0x7f800001 := by decide

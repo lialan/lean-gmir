@@ -182,7 +182,7 @@ class FoldSamples(unittest.TestCase):
         nan = dict(w=16,ops=["16:7c01","16:3c00"],out="7e01")
         cases = {"G_FMA":product, "G_FMAD":dict(product,out="0"),
                  "G_FMINIMUM":zero, "G_FMAXIMUM":dict(zero,out="0"),
-                 "G_FMINNUM_IEEE":nan, "G_FMINIMUMNUM":dict(nan,out="3c00"),
+                 "G_FMINNUM":nan, "G_FMINNUM_IEEE":nan, "G_FMINIMUMNUM":dict(nan,out="3c00"),
                  "G_FDIV":dict(w=16,ops=["16:3c00","16:0"],out="7c00"),
                  "G_FLDEXP":dict(w=16,ops=["16:3c00","32:ffffffff"],out="3800")}
         def check(jobs):
@@ -256,6 +256,32 @@ class FoldSamples(unittest.TestCase):
             self.assertEqual(compare(op,[dict(w=16,ops=["16:7d00","16:3c00"],out=out)]),1)
         with self.assertRaisesRegex(ValueError,"G_FMINIMUM"):
             compare("G_FMINIMUM",[dict(w=16,ops=["16:7d00","16:3c00"],out="7e00")])
+
+    def test_minmax_single_nan(self):
+        from worker import call
+        for w, snan, qnan, one in [(16,"7d00","7f00","3c00"),
+                                   (32,"7f800001","7fc00001","3f800000"),
+                                   (64,"7ff0000000000001","7ff8000000000001","3ff0000000000000")]:
+            for op in ("G_FMINNUM","G_FMAXNUM"):
+                for x in (snan,qnan):
+                    for a,b in ((x,one),(one,x)):
+                        jobs = [[op+suffix,1,w,None,0,[[w,a],[w,b]]]
+                                for suffix in ("","_IEEE")]
+                        self.assertEqual(call("evalFold",jobs),
+                                         [[one,0],[qnan if x == snan else one,0]])
+
+    def test_integer_fold_widths(self):
+        from worker import call
+        jobs = [[op,1,8,k,0,[[8,"01"]]] for op in ("G_ASSERT_SEXT","G_ASSERT_ZEXT")
+                for k in (7,8,9)]
+        jobs.extend([["G_INSERT",1,8,0,0,[[8,"a1"],[4,"b"]]],
+                     ["G_INSERT",1,8,0,0,[[8,"01"],[8,"ab"]]]])
+        results = call("evalFold",jobs)
+        for valid, equal, wider in (results[:3],results[3:6]):
+            self.assertEqual(valid, ["01",0])
+            self.assertEqual(equal["diagnostic"], "malformed")
+            self.assertEqual(wider["diagnostic"], "malformed")
+        self.assertEqual(results[-2:], [["ab",0],[None,0]])
 
     def test_bitfield_index_types(self):
         from worker import call

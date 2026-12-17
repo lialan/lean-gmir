@@ -30,16 +30,16 @@ def request (op : String) {w : Nat} (a : BitVec w) (out slot : Nat)
   if op == "G_INSERT" then
     let [(v,y)] := rest | throw "insert"
     let some i := attr | throw "missing offset"
-    if i + v > w then return absent
+    if v ≥ w || i + v > w then return absent
     let .val b := insertBits i (.val a) (.val (BitVec.ofNat v y)) | return absent
     return response b
   if ["G_ASSERT_SEXT","G_ASSERT_ZEXT","G_ASSERT_ALIGN"].contains op then
     let some k := attr | throw "missing assertion"
     if !rest.isEmpty || k == 0 then throw "assertion"
     if op == "G_ASSERT_ALIGN" then
-      if k > 2^63 || k &&& (k-1) != 0 then throw "alignment"
+      if k ≥ 2^63 || k &&& (k-1) != 0 then throw "alignment"
       return if a.toNat % k == 0 then response a else absent
-    if k > w then throw "extension assertion"
+    if k ≥ w then throw "extension assertion"
     let low := a.setWidth k
     let ext := if op == "G_ASSERT_SEXT" then low.signExtend w else low.setWidth w
     return if ext == a then response a else absent
