@@ -161,7 +161,39 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 [folds]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/AMDGPUInstCombineIntrinsic.cpp#L1367-L1541
 [knownbits]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/SIISelLowering.cpp#L20721-L20741
 
-### What we checked
+### Generic MIR coverage
+
+The audit used [the 283 generic opcodes](integration/opcodes.txt) in LLVM
+`37a1706d0`. The table counts each opcode once. Of the 120 opcodes with
+compiler samples, 80 also have [scalar expression](integration/generic.py)
+samples.
+
+| Check | Opcodes |
+| --- | ---: |
+| Comparison with recorded LLVM folds | 120 |
+| Scalar expression tests without recorded folds | 9 |
+| Selected cases for vectors, memory, control flow or target patterns | 45 |
+| Offline fixed-point multiplication models only | 4 |
+| Rejection tests only | 105 |
+| **Total** | **283** |
+
+LLVM's [MachineVerifier][verifier] accepted one MIR example per opcode.
+We then changed one register type at a time, producing 1,669 variants
+across 274 opcodes. We tested each variant with the [rewrite reader](integration/mir.py)
+both directly and after [trace projection](integration/slices.py). Both
+paths rejected all 1,232 variants that LLVM rejected. Of the 437 that LLVM
+accepted, 106 passed both paths, 38 passed one and 293 passed neither.
+These counts measure input acceptance.
+
+For example, two `G_ANYEXT` instructions can extend the same input with
+different high bits. If those bits affect a volatile load address, the
+[slicer regression](tests/test_slices.py) expects `UNSUPPORTED`. Replacing
+both extensions with `G_ZEXT` fixes the high bits at zero and lets the
+checker prove the example.
+
+[verifier]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/CodeGen/MachineVerifier.cpp
+
+### Compiler samples and Lean checks
 
 These tests run separately from `gmir verify`. Lean checked **152,527 samples**
 against [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
@@ -183,6 +215,25 @@ The Lean kernel verified that the models of LLVM's constant folds and
 KnownBits matched the recorded results on these inputs. These checks
 do not prove a rewrite correct for all inputs.
 [Reproduce the checks](docs/reference.md#reproduce-the-compiler-experiments).
+
+### When the generic rule and the compiler disagree
+
+When one operand is a signaling NaN and the other is a number,
+[the generic rule][opcodes] for `G_FMINNUM` and `G_FMAXNUM` returns the
+number. The pinned compiler fold returns a quiet NaN. The two results
+differed on **66 of 588 samples per opcode** in the table above.
+
+[The fold checker](GMIR/FoldRequest.lean) uses `evalFold` for the generic
+rule and `evalPinnedFold` to replay compiler samples.
+A [Lean proof](tests/Trust.lean) checks that the generic model returns
+the number for either operand order when exactly one input is NaN.
+[Regression tests](tests/test_opcheck.py) cover the distinct `_IEEE`
+rules at 16, 32 and 64 bits.
+
+Separately, the audit paired all 2,046 binary16 NaN encodings with
+six values (+0, −0, 1, +∞, −∞ and the negative subnormal `0x8001`).
+Both operand orders passed for all four opcodes. These **98,208 checks**
+are outside the compiler sample total.
 
 ## Further reading
 
