@@ -135,6 +135,34 @@ check that LLVM applies it only when the assumptions hold.
 
 ## Semantic cross-checks against LLVM
 
+### Where the semantics come from
+
+The Lean model is handwritten. LLVM's [Generic Opcodes guide][opcodes]
+describes instruction behavior, and [`GenericOpcodes.td`][types] specifies
+operand and result types. The `G_ADD` example above follows the
+[LangRef rule for integer addition][add]. On unsigned overflow, the sum
+wraps without `nuw` and becomes poison with it.
+
+[Scalar.lean](GMIR/Scalar.lean) defines values, poison and refinement.
+[Region.lean](GMIR/Region.lean) defines how expressions evaluate and what
+makes a rewrite valid. Some checks model a specific compiler implementation.
+For example, [FloatingFold.lean](GMIR/FloatingFold.lean) models LLVM's
+`APFloat` results and exception flags.
+
+For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
+[AMDGCN.lean](AMDGCN.lean) models their behavior for `gfx1100` in
+`ieee-preserve` mode. The tests compare results with LLVM's
+[InstCombine folds][folds] and [KnownBits analysis][knownbits].
+
+[opcodes]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/docs/GlobalISel/GenericOpcode.md
+[types]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/include/llvm/Target/GenericOpcodes.td
+[add]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/docs/LangRef.md#L11190-L11200
+[intrinsics]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/include/llvm/IR/IntrinsicsAMDGPU.td
+[folds]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/AMDGPUInstCombineIntrinsic.cpp#L1367-L1541
+[knownbits]: https://github.com/llvm/llvm-project/blob/37a1706d0eac1774701a0a44d9fb4fa542f56fde/llvm/lib/Target/AMDGPU/SIISelLowering.cpp#L20721-L20741
+
+### What we checked
+
 Lean matched [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
 on **152,527 samples**. The [GMIR sampler](integration/opcheck.py) covered
 **120 of 189** opcodes in its inventory. A [separate check](integration/intrinsics.py)
