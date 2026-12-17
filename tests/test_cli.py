@@ -1326,6 +1326,30 @@ ret i16 0
         report = json.loads((out/"report.json").read_text())
         self.assertEqual(report["controls"]["bad-sign-fill"]["replay"], "ACCEPTED")
 
+    def test_verify_pr_snapshots(self):
+        out = self.work/"checks"
+        answer = self.cli("verify", "--pr", "253207", "253220", "253355", "253498",
+                          "--output", out)
+        self.assertEqual(answer["status"], "CHECKED")
+        rows = answer["snapshots"]
+        self.assertEqual(rows["253207"]["equivalent"], 42)
+        self.assertEqual(rows["253220"]["zeroIndexEqual"], 13)
+        self.assertEqual(rows["253220"]["slideRefinement"], 4)
+        self.assertEqual(rows["253220"]["subvectorOnly"], 10)
+        self.assertEqual(rows["253355"]["prePatchRefuted"], 4)
+        self.assertEqual(rows["253355"]["patchedUnchanged"], 4)
+        self.assertEqual(rows["253498"]["equivalent"], 15)
+        self.assertEqual(rows["253498"]["changed"], 13)
+        report = json.loads((out/"report.json").read_text())
+        for name, width in [("rotl_i8", 8), ("rotr_i8", 8), ("rotl_i16", 16),
+                            ("rotr_i16", 16), ("fshr_i8_const_fold_overshift_2", 8)]:
+            case = report["snapshots"]["253498"]["cases"][name + "-rbs"]
+            self.assertTrue(case["changed"])
+            pair = (out / case["file"]).read_text()
+            self.assertEqual(pair.count(f"_(i{width}) = G_TRUNC"), 2)
+        for row in report["snapshots"]["253355"]["cases"].values():
+            self.assertFalse(row["before"]["observed"]["refines"])
+
     def test_unknown(self):
         path = self.work / "missing.gmir"
         self.assertEqual(self.cli("prove", EX/"unknown.mir", "--certificate", path),

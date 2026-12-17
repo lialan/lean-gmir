@@ -76,6 +76,21 @@ def scalable(widths, src, dst):
         ones = ("G_SPLAT_VECTOR", (factor, 1), lit(1, 1))
         if dst == ("G_VSLIDEUP_VL", ty, 0, tmp, idx, ones, vl):
             return "slideInsert", "@Legalizer.slideRV32"
+        # llc uses VMSET at the same VL as its consumer. Only active bits
+        # matter. The nonzero path discards the temporary tail on slide-up.
+        active = ("G_VMSET_VL", (twice, 1), lit(32, 2))
+        keep = idx == lit(32, 0)
+        tail = ("G_IMPLICIT_DEF", word)
+        first = ("G_VSLIDE1DOWN_VL", word, vec if keep else tail, vec, lo, active, lit(32, 2))
+        second = ("G_VSLIDE1DOWN_VL", word, first if keep else tail, first, hi, active, lit(32, 2))
+        tmp = ("G_BITCAST", ty, second)
+        if keep and dst == tmp:
+            return "slideZero", "Legalizer.slideZero"
+        if not extra:
+            vl = lit(32, (int(idx[2], 16) + 1) % 2**32)
+        active = ("G_VMSET_VL", (factor, 1), vl)
+        if dst == ("G_VSLIDEUP_VL", ty, 0, tmp, idx, active, vl, lit(32, 2)):
+            return "slideInsert", "@Legalizer.slideRV32"
 
 
 def fixed_division(widths, src, dst):
