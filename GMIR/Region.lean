@@ -406,7 +406,36 @@ def divFits (signed : Bool) (k : Nat) : Value w → Value w → Bool
       else x.toNat == a.toNat && y.toNat == b.toNat
   | _, _ => false
 
+/-- Constraints on the payload of each non-poison lane. Unlike KnownBits,
+    these do not require a separate mask witness in the input environment. -/
+inductive ValueFact (w : Nat) where
+  | signBits (count : Nat)
+  | nonzero
+  | signBit (negative : Bool)
+  | fpClasses (mask : Nat)
+  | range (signed : Bool) (lo hi : BitVec w)
+  | intervals (pairs : List (BitVec w × BitVec w))
+  | powerOfTwo
+  | aligned (mask : BitVec w)
+
+def ValueFact.test (x : BitVec w) : ValueFact w → Bool
+  | .signBits n => (x.setWidth (w+1-n)).signExtend w == x
+  | .nonzero => x != 0
+  | .signBit negative => x.msb == negative
+  | .fpClasses mask => FPBits.classBit x &&& mask != 0
+  | .range signed lo hi =>
+    if signed then lo.sle x && x.sle hi else lo.ule x && x.ule hi
+  | .intervals pairs => pairs.any fun (lo, hi) =>
+    if lo.ult hi then lo.ule x && x.ult hi else lo.ule x || x.ult hi
+  | .powerOfTwo => x != 0 && (x &&& (x - 1)) == 0
+  | .aligned mask => (x &&& mask) == 0
+
+def ValueFact.holds (f : ValueFact w) : Value w → Bool
+  | .poison => true
+  | .val x => f.test x
+
 inductive Guard where
+  | fact (w i : Nat) (f : ValueFact w)
   | divFits (signed : Bool) (w k i j : Nat)
   | fits (s : Bool)
   | integral
@@ -439,6 +468,7 @@ inductive Guard where
   | defined (w i : Nat)
 
 def Guard.holds (e : Env) : Guard → Bool
+  | .fact w i f => f.holds (e.read w i)
   | .divFits s w k i j => GMIR.divFits s k (e.read w i) (e.read w j)
   | .fits s => Binary32.fits s (e.facts 32 0)
   | .integral => Binary32.integral (e.read 32 0)
@@ -489,6 +519,17 @@ def Guard.holds (e : Env) : Guard → Bool
   | .defined w i => e.read w i != .poison
 
 def Guard.json : Guard → Json
+  | .fact w i f =>
+    let entry := fun (op : String) (args : List Json) => toJson (toJson op :: toJson w :: toJson i :: args)
+    match f with
+    | .signBits n => entry "signbits" [toJson n]
+    | .nonzero => entry "nonzero" []
+    | .signBit b => entry "signbit" [toJson b]
+    | .fpClasses m => entry "fpclasses" [toJson m]
+    | .range s lo hi => entry (if s then "srange" else "urange") [toJson lo.toHex, toJson hi.toHex]
+    | .intervals pairs => entry "ranges" [toJson (pairs.flatMap fun (a,b) => [a.toHex,b.toHex])]
+    | .powerOfTwo => entry "powerof2" []
+    | .aligned m => entry "align" [toJson m.toHex]
   | .divFits s w k i j =>
     toJson [toJson (if s then "sdivfits" else "udivfits"), toJson w, toJson i, toJson j, toJson k]
   | .fits s => toJson [toJson "fits32",toJson s]

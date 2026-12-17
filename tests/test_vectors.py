@@ -82,8 +82,26 @@ class Vectors(unittest.TestCase):
         verify([V2,V2],src,dst,saved,defined=1)
         with self.assertRaisesRegex(ValueError,"inconclusive"):
             feedback([V2,V2],src,dst,xs,defined=1)
-        with self.assertRaisesRegex(ValueError,"guard atom budget"):
-            lower([V4,V4],BUILD,MIX,defined=0)
+
+    def test_four_lane_guard(self):
+        dag, _ = lower([V4,V4],BUILD,MIX,defined=0)
+        samples = [[sample(8,1)] * 8 for _ in range(9)]
+        for i in range(8):
+            samples[i][i] = ["poison","00","00"]
+        result, = call("evalBatch", [dict(dag=dag, samples=samples)])
+        self.assertEqual([row["guard"] for row in result["rows"]], [False]*4 + [True]*5)
+
+    def test_four_lane_synthesis(self):
+        mix = ("G_SHUFFLE_VECTOR:0.5.6.7",V4,X,Y)
+        src, dst = ("G_XOR",V4,mix,mix), ("G_XOR",V4,Y,Y)
+        xs = [sample(8,1)] * 8
+        xs[4] = ["poison","00","00"]
+        valid, stats, rejected = synthesize([V4,V4],src,dst,[(0,0,True)]*2,[xs])
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual(stats["unknown"], 0)
+        (pred, saved), = valid
+        self.assertEqual(pred, (("def",1),))
+        verify([V4,V4],src,dst,saved,defined=1)
 
     def test_inconclusive_search(self):
         # Identical samples alone cannot prove that two registers agree.

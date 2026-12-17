@@ -291,6 +291,8 @@ def verify(directory, text, cache):
     answer = json.loads(proc.stdout)
     status = answer["status"]
     item.update(status=status)
+    if "assumptions" in answer:
+        item["assumptions"] = answer["assumptions"]
     if status in ("PROVED", "REFUTED"):
         replay = json.loads(subprocess.check_output(
             [BIN, "replay", cert, "--rewrite", path], timeout=300))

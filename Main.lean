@@ -156,7 +156,8 @@ def parse (b : ByteArray) : Result Json := do
       if c == ']' || c == '}' then depth := depth - 1
       if digits > 0 && c == 'e' then throw "exponent"
       digits := if c.isDigit then digits + 1 else 0
-      if depth > 24 || digits > 6 || c == '.' || c == 'E' || c == '-' then throw "bounds"
+      -- A right-associated conjunction can contain 256 atoms, inside a batch.
+      if depth > 264 || digits > 6 || c == '.' || c == 'E' || c == '-' then throw "bounds"
   let j ← Json.parse s
   if j.compress != s then throw "noncanonical"
   return j

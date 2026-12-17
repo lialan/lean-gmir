@@ -304,9 +304,40 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     let k ← i.getNat?
     if ws[k]? != some n then throw "guard operand"
     match op with
+    | "nonzero" => return .fact n k .nonzero
+    | "powerof2" => return .fact n k .powerOfTwo
     | "defined" => return .defined n k
     | "ones" => return .ones n k
     | "zero" => return .zero n k
+    | _ => throw "guard"
+  | [.str op,w,i,a] =>
+    let n ← width w
+    let k ← i.getNat?
+    if ws[k]? != some n then throw "guard operand"
+    match op with
+    | "signbits" =>
+      let count ← width a
+      if count > n then throw "sign bit count"
+      return .fact n k (.signBits count)
+    | "signbit" => return .fact n k (.signBit (← a.getBool?))
+    | "fpclasses" =>
+      let mask ← a.getNat?
+      if !FPBits.supported n || mask > 1023 then throw "FP classes"
+      return .fact n k (.fpClasses mask)
+    | "ranges" =>
+      let bounds ← a.getArr?
+      if bounds.isEmpty || bounds.size % 2 != 0 then throw "range pairs"
+      let mut pairs := []
+      for i in [0:bounds.size:2] do
+        let lo ← hex n (← bounds[i]!.getStr?)
+        let hi ← hex n (← bounds[i+1]!.getStr?)
+        pairs := (lo,hi) :: pairs
+      return .fact n k (.intervals pairs.reverse)
+    | "align" =>
+      let m ← hex n (← a.getStr?)
+      if m &&& (m+1) != 0 then throw "alignment mask"
+      return .fact n k (.aligned m)
+    | "required" => return .required n k (← hex n (← a.getStr?))
     | _ => throw "guard"
   | [.str op,w,i,j,.num k] =>
     if op != "sdivfits" && op != "udivfits" then throw "guard"
@@ -324,11 +355,16 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
     let o ← hex n one
     if z &&& o != 0 then throw "conflicting known bits"
     return .knownBits n k z o
-  | [.str "required",w,i,.str mask] =>
+  | [.str op,w,i,.str lo,.str hi] =>
     let n ← width w
     let k ← i.getNat?
     if ws[k]? != some n then throw "guard operand"
-    return .required n k (← hex n mask)
+    let a ← hex n lo
+    let b ← hex n hi
+    let signed := op == "srange"
+    if !signed && op != "urange" then throw "range"
+    if (if signed then b.slt a else b.ult a) then throw "empty range"
+    return .fact n k (.range signed a b)
   | [.str "masks",w,i,j,.bool o] =>
     let n ← width w
     let k ← i.getNat?
@@ -338,7 +374,7 @@ def decodeAtom (ws : Array Nat) (g : Json) : Result Guard := do
   | _ => throw "guard shape"
 
 /-- Vector guards expand to one scalar atom per lane, in input order. -/
-def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 16) : Result Guard := do
+def decodeGuard (ws : Array Nat) (g : Json) (limit : Nat := 256) : Result Guard := do
   match limit, (← g.getArr?).toList with
   | fuel+1, [.str "and",l,r] =>
     return .conj (← decodeAtom ws l) (← decodeGuard ws r fuel)

@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
-from proof import Rejected, certify, kernel, replay, search, statement, splat_witness
+from proof import Rejected, assumptions, certify, kernel, replay, search, statement, splat_witness
 from worker import canonical, digest
 
 
@@ -22,6 +22,14 @@ def run():
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
+    p = commands.add_parser("analyze", help="read ValueTracking reports and MIR dumps")
+    p.add_argument("dumps", type=Path, nargs="+")
+    p.add_argument("--llc", type=Path, help="run both ValueTracking printers on YAML MIR")
+    p.add_argument("--integer-only", action="store_true", help="skip the llc FP class printer")
+    p.add_argument("--mtriple", help="target triple for llc")
+    p.add_argument("--function", help="select one machine function")
+    p.add_argument("--pass", dest="pass_name", help="select a machine pass by its printed ID")
+    p.add_argument("--rewrite", type=Path, help="print a rewrite with matching live-in facts")
     p = commands.add_parser("verify", help="verify GMIR rewrites or extract changes from LLVM PRs")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
@@ -53,6 +61,9 @@ def run():
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
     args = parser.parse_args()
+    if args.command == "analyze":
+        from analysis import analyze
+        return analyze(args)
     if args.command == "verify":
         if args.llc and "233470" not in (args.snapshot or []):
             parser.error("--llc requires --snapshot 233470")
@@ -92,30 +103,32 @@ def run():
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
+    premises = assumptions(names, dag)
     proof = search(names, dag)
     if proof is not None:
         if layout and "scalable" in layout and "witness" in proof:
             proof = splat_witness(layout, proof)
         source, body = certify(text, names, dag, proof, layout)
-        # The bitwise tactic is speculative. Only emit a certificate after Lean
+        speculative = "bitwise" in proof or "facts" in proof
+        # The tactic is speculative. Only emit a certificate after Lean
         # closes every goal, including the poison conditions.
         try:
-            body["axioms"] = kernel(source, replaying="bitwise" in proof)
+            body["axioms"] = kernel(source, replaying=speculative)
         except (Rejected, subprocess.TimeoutExpired):
-            if "bitwise" not in proof:
+            if not speculative:
                 raise
             proof = None
     if proof is None:
         if args.command == "export-lean":
             return statement(dag, layout)
-        return dict(status="UNKNOWN")
+        return dict(status="UNKNOWN", **premises)
     if args.command == "export-lean":
         return source
     package = dict(body=body, sha256=digest(body))
     if args.certificate:
         with args.certificate.open("xb") as out:
             out.write(canonical(package) + b"\n")
-    return dict(status=body["status"], proof=proof,
+    return dict(status=body["status"], proof=proof, **premises,
                 certificate=str(args.certificate) if args.certificate else package)
 
 

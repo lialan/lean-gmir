@@ -5,7 +5,8 @@ the repository root.
 
 - [Rewrite syntax](#standalone-mir-syntax), [scalar operations](#scalar-operations-and-limits),
   [fixed vectors](#fixed-integer-vectors) and [scalable vectors](#scalable-integer-and-pointer-vectors)
-- [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR snapshots](#compare-two-llvm-mir-snapshots)
+- [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR dump analysis](#mir-dump-analysis),
+  [MIR snapshots](#compare-two-llvm-mir-snapshots)
   and [live LLVM PRs](#live-llvm-prs) or [bundled PR models](#bundled-llvm-prs)
 - [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
   and [review drafts](#draft-a-globalisel-review)
@@ -157,21 +158,29 @@ or control flow.
   environment. Swapping only the target returns in the example above
   yields a counterexample.
 - Put optional `pre` lines before the source and after any `inputs`.
-  Each line adds a requirement. Use up to three predicates in total,
-  including inline annotations. Blank lines and text following `;` are ignored.
+  Each line adds a requirement. The limit is 256 scalar predicates after
+  expanding inline fields and vector lanes. Blank lines and text following `;` are ignored.
 
 | Predicate after `pre` | Requirement |
 | --- | --- |
 | Omit all predicates and inline annotations | Unconditional |
 | `%x defined` or `defined(%x)` | x is defined |
 | `%x(i8) KnownBits:01??10??` | Bits 7 and 2 are zero, bits 6 and 3 are one |
+| `%x(i32) SignBits:25` or `signbits(%x, 25)` | At least 25 high bits equal the sign bit |
+| `%x IsKnownNeverZero:1` or `nonzero(%x)` | Any defined value is nonzero |
+| `%x SignBitKnown:0` | The sign bit is clear |
+| `%x(f32) FPClasses:(nan pinf pzero psub pnorm)` | NaN or a nonnegative IEEE value |
+| `srange(%x, -8, 7)`, `urange(%x, 4, 20)` | Inclusive signed or unsigned bounds, respectively |
+| `ranges(%x, 252, 9, 32, 40)` | Union of modular half-open intervals [252, 9) and [32, 40). Equal endpoints cover the full domain |
+| `isPowerOf2(%x)` or `powerof2(%x)` | Exactly one set bit |
+| `align(%x, 8)` | Low three bits are zero. The alignment must be a power of two |
 | `%x zero`, `%x ones`, `zero(%x)`, `ones(%x)` | Known-zero or known-one mask covers every bit |
 | `required(%x, 0xfe)` | Known-zero mask contains the requested bits |
 | `masks(%x, %y, true)` | x's known-zero and y's known-one masks jointly cover all bits. Use false for y's known-zero mask |
 | `ult(%x, %y)` | Unsigned maximum of x is below the minimum of y according to their masks |
 | `udivfits(%x, %y, 32)` | Both inputs are defined, fit unsigned i32 and y is nonzero |
 | `sdivfits(%x, %y, 32)` | Both inputs are defined and fit signed i32. Division must be safe at both widths |
-| `defined(%x) && zero(%y)` | All predicates hold. Combine up to three with `&&` |
+| `defined(%x) && zero(%y)` | Both predicates hold |
 
 The CLI still accepts [the original five-field JSON format](https://github.com/lialan/lean-gmir/blob/eb78fb5/README.md#standalone-mir-syntax)
 for generated rewrites. Both formats use the same DAG checks and proof
@@ -241,6 +250,125 @@ The input `{"%0":["5b","01??10??"]}` satisfies the guard. Both sides
 return `48`. Relaxing bit 6 allows `08` as an input, yielding `08` on
 the source and `48` on the target. Lean checks that counterexample.
 
+### MIR dump analysis
+
+`gmir analyze` reads LLVM YAML MIR, human machine-function dumps, or the
+integer and floating-point GISelValueTracking printer reports. Analysis
+alone needs no LLVM installation. Use `--llc` to run the printers on one
+YAML file. Use `--integer-only` with `--llc` for builds or types that the
+FP printer cannot handle. For example, some LLVM builds fail in that
+printer when a scalable vector size is converted to a fixed width.
+The CLI reports the failure and never silently drops FP facts.
+
+```sh
+work=$(mktemp -d)
+gmir analyze examples/value-tracking.mir
+gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
+  --function test --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
+gmir verify "$work/guarded.mir" --output "$work/proof"
+gmir verify examples/ctlz-nonzero.mir --output "$work/control"
+```
+
+In [the input](../examples/value-tracking.mir), shifting 1 by a masked
+count produces a nonzero i32. The integer printer leaves every individual
+bit unknown. The generated precondition combines both printers' fields.
+
+```text
+pre %5 KnownBits:???????????????????????????????? SignBits:1 IsKnownNeverZero:1 FPClasses:(all) SignBitKnown:?
+```
+
+The first check proves refinement. In the control, `%5 = 0` gives 32 for
+`G_CTLZ` and poison for `G_CTLZ_ZERO_POISON`. Each certificate binds the
+exact rewrite including its preconditions. The report records the input
+order and guard under `assumptions`. Lean assumes the supplied facts.
+It does not validate LLVM's analysis, identify the rewrite in the dump,
+or establish that the assumptions are satisfiable. The general proof
+attempt for new predicates splits poison cases for up to four scalar
+inputs after lane expansion. If no proof or counterexample is found,
+the result remains `UNKNOWN`.
+
+The five fields also work on a `pre` line or after a source live-in.
+`IsKnownNeverZero:0`, `SignBitKnown:?` and `FPClasses:(all)` add no
+constraint. FP classes use binary16, binary32 or binary64 encodings.
+Use `snan qnan ninf nnorm nsub nzero pzero psub pnorm pinf` or the
+groups `nan inf norm sub zero`. The empty class set `(none)` permits
+only poison. All new value predicates allow poison and apply to each
+lane. Add `defined(%x)` when definedness is a separate requirement.
+
+To save the reports, keep the canonical MIR from the same invocation.
+LLVM may renumber registers while reading MIR.
+
+```sh
+llc -mtriple=aarch64 -passes='print<gisel-value-tracking>,print<gisel-value-tracking-fpclass>' \
+  examples/value-tracking.mir -o "$work/canonical.mir" 2> "$work/facts.txt"
+gmir analyze "$work/canonical.mir" "$work/facts.txt" --function test
+```
+
+Saved reports match by function and register spelling. Their numbering
+and provenance are the caller's responsibility. With `--llc`, the tool
+checks definition order, opcodes and types against the canonical MIR,
+recording renamed IDs in `printedRegister`. `--rewrite` selects one
+function and matches its definitions to the supplied rewrite inputs.
+Assertions on those definitions and resolved, same-type `G_LOAD` range
+metadata can also supply input facts. Memory access alignment alone
+says nothing about the loaded value's low bits.
+
+For a log with repeated dumps, use `gmir analyze trace.log` for the
+ordered `snapshots` per function or `gmir analyze trace.log --pass
+ir-translator --function f` for a single pass. Ambiguous snapshots
+cannot supply rewrite facts. With new pass manager logs, select the
+printed pass name, such as `--pass GISelValueTrackingPrinterPass`.
+The analyzer associates each interleaved report with its own pass
+and function. For an unnamed function the adjacent report supplies
+its module slot. A quoted numeric symbol such as `@"2"` is distinct
+from slot `@2`.
+
+The JSON includes function properties,
+block labels and printed edges, instruction flags, register definitions
+and uses, operand modifiers, memory accesses and metadata. Body indices
+start at zero and include block headers. The index retains instruction
+text and unrecognized YAML property values. It does not infer all
+fallthroughs, resolve aliases or prove target instructions, control flow,
+memory ordering, debug information or unmodeled flags.
+
+To find the instruction that defines `%5`, follow the register's first
+definition into the function body. The example returns `G_SHL` with
+operands `%2` and `%4`.
+
+```sh
+gmir analyze examples/value-tracking.mir |
+  jq '.functions.test | .body[.registers["%5"].definitions[0]] | {opcode, uses}'
+```
+
+| Question | JSON fields within one function |
+| --- | --- |
+| Where is a virtual register declared? | Use `registers[reg].declaration` as a zero-based row in `properties.registers`. A declaration does not count as a definition. |
+| Which physical inputs have virtual copies or debug entry values? | Check `liveInCopies` and follow `registers[reg].entryValues` into `properties.entry_values`. |
+| Which instructions read a register? | Follow `registers[reg].uses` into `body`. Repeated indices indicate multiple uses in one instruction. |
+| Which edges and values reach a block? | Inspect `blocks[].predecessors`, `successors`, `weights` and the PHI instruction's `incoming` pairs. For omitted edges, `successorSource` distinguishes `llc` from locally `inferred` or `partial` lists. A partial list may omit a fallthrough. |
+| What does an instruction access? | Inspect its `memory` entries for address, offset, type, ordering and metadata. See below for size and alignment. |
+| Where is a referenced object defined? | Look up operand IDs in `frameObjects`, `jumpTables` and `constantPool`. Stack object `debug` fields can reference `metadataNodes`. |
+| Where did an instruction originate? | YAML provides `debug-location` and its resolved `debugLocation` fields when available. Human dumps can include source coordinates and an inline chain in `sourceLocations`. |
+| What does a metadata ID reference? | Follow `metadataNodes[id].references` within the same function. Machine-local nodes take precedence over module nodes. References can form cycles. |
+| Which extra annotations were printed? | Check `operands`, `registerMasks`, `targetFlags`, `debug-location`, `callSite` and the original `text`. |
+
+A memory operand's `sizeBytes` is the access size in bytes. Scalable
+vectors use `minSizeBytes`. The `effectiveAlign` field accounts for the
+default base alignment and the byte offset. Explicit `align` and
+`basealign` fields retain their printed values. For example, a
+four-byte access at offset 2 from a base aligned to 16 has effective
+alignment 2. Pointer sizes require a data layout in the input or the
+canonical MIR from `--llc`. Missing sizes remain unknown.
+
+The analyzer also records printed types outside the scalar proof profile.
+For example, it can index an `i1024` register and its 1,024 known bits.
+The standalone rewrite parser still enforces its own type limits.
+
+In a standalone rewrite, `G_ASSERT_ZEXT %x, 8`, `G_ASSERT_SEXT %x, 8`
+and `G_ASSERT_ALIGN %p, 8` check zero extension, sign extension and
+alignment respectively. A failing check poisons the local result in
+the model. It cannot exclude the offending input from the rewrite.
+
 ### Poison flags
 
 Use MIR printer order, with the flags before the opcode. For example,
@@ -258,6 +386,7 @@ rewrite may give a counterexample. Duplicate or misplaced flags are invalid.
 | `disjoint` | `G_OR` | No common set bits |
 | `nneg` | `G_ZEXT G_UITOFP` | Sign bit clear |
 | `samesign` | `G_ICMP` | Matching sign bits |
+| `nnan`, `ninf` | `G_FNEG G_FABS G_FPEXT G_FPTRUNC` | Exclude NaNs or infinities, respectively, on the operand and result |
 
 The same operand restrictions apply as for unflagged instructions.
 The trusted reader lowers flags into ordinary scalar operations and
@@ -359,7 +488,7 @@ of the rewrite.
 
 - Use `<N x iW>` or `<N x sW>` for 2–64 lanes. The scalar limits below
   apply after expansion, including 16 input lanes across all variables,
-  16 guard atoms and 64 output lanes. Discarded operations are also checked
+  256 guard atoms and 64 output lanes. Discarded operations are also checked
   before projecting the result. Floating vectors are unsupported.
 - Integer arithmetic, casts, comparisons and multi-result operations
   work lane by lane. `G_SELECT` accepts a single i1 or one i1 per lane.
@@ -1320,7 +1449,7 @@ shuffle entries are rejected.
 
 For one fixed schedule, `vectors.synthesize` calls the consumer's precondition
 search with the unconditional case and single-register definedness guards.
-The guard must cover every lane, up to the decoder limit of three atoms.
+The guard covers each lane of that register within the 16-input scalar budget.
 A witness must use the same known-bit masks across the lanes of a register.
 Lean replays the failing output before the consumer can prune a guard.
 Passing samples without a proof leave the query undecided.

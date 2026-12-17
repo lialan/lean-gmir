@@ -17,7 +17,7 @@ def dependencies():
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
                                "integration/bitwise.py", "integration/frozen.py", "integration/models.py", "integration/selection.py", "integration/policies.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/verify.py", "integration/live_pr.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
+                               "integration/analysis.py", "integration/opcodes.txt", "integration/verify.py", "integration/live_pr.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -228,6 +228,33 @@ def trials(widths, guard):
             for _, w, i, z, o in known:
                 row[i] = binding(w, ~int(z,16) if high else int(o,16))
             yield row
+
+    # Probe guard boundaries, including values absent from the generic rows.
+    candidates = [set() for _ in widths]
+    for a, _ in atoms(guard):
+        op = a[0]
+        if op in ("srange", "urange"):
+            candidates[a[2]].update(int(v,16) for v in a[3:])
+        elif op == "ranges":
+            candidates[a[2]].update(int(v,16) - i%2 for i,v in enumerate(a[3]))
+        elif op == "signbits":
+            candidates[a[2]].update([-(1 << (a[1]-a[3])), (1 << (a[1]-a[3]))-1])
+        elif op == "align":
+            candidates[a[2]].add(int(a[3],16)+1)
+        elif op == "fpclasses":
+            w = a[1]
+            f = {16:10,32:23,64:52}[w]
+            sign = 1 << (w-1)
+            inf = sign - (1 << f)
+            examples = (inf+1, inf+(1 << (f-1)), sign+inf, sign+(1 << f), sign+1,
+                        sign, 0, 1, 1 << f, inf)
+            candidates[a[2]].update(v for i,v in enumerate(examples) if a[3] & (1 << i))
+        elif op == "powerof2":
+            candidates[a[2]].add(2)
+    if any(candidates):
+        ordered = [sorted(c) or [0] for c in candidates]
+        for i in range(max(map(len, ordered))):
+            yield [binding(w, ns[i % len(ns)]) for w, ns in zip(widths, ordered, strict=True)]
 
     # Ask Lean for a value allowed by the mask that need not be zero.
     # This only proposes a row. Evaluation still checks the entire guard.
@@ -604,7 +631,9 @@ def search(names, dag):
         rows = [[x, y] for x in values for y in values]
     else:
         rows = list(trials(dag["inputs"], dag["guard"])) if names else [[]]
-    for row, result in zip(rows, evaluate(dag, rows), strict=True):
+    results = (result for start in range(0, len(rows), 64)
+               for result in evaluate(dag, rows[start:start+64]))
+    for row, result in zip(rows, results, strict=True):
         if result["guard"] and not result["refines"]:
             i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
             return dict(witness=group_inputs(names, row), observed=result, output=i)
@@ -615,12 +644,55 @@ def search(names, dag):
                                for s, _ in result["outputs"]])
     if boolean:
         return dict(steps=["binaryBoolean"])
+    # The registry predates the value predicates. Do not launch a separate
+    # specialization process per lane for these new atoms.
+    if has_value_facts(dag):
+        return dict(facts=True) if fact_candidate(dag) else None
     for i, (guard, _) in enumerate(consequences(dag["guard"])):
         if proof := specialize(dict(dag, guard=guard)):
             return dict(proof, premise=i)
     if bitwise_candidate(dag):
         return dict(bitwise=True)
+    if fact_candidate(dag):
+        return dict(facts=True)
     return None
+
+
+def has_value_facts(dag):
+    return any(a[0] in {"signbits", "nonzero", "fpclasses", "signbit", "powerof2",
+                        "align", "urange", "srange", "ranges"} for a, _ in atoms(dag["guard"]))
+
+
+def fact_candidate(dag):
+    return (1 <= len(dag["inputs"]) <= 4 and
+            (has_value_facts(dag) or any(op == "require" for op, _, _ in dag["nodes"])))
+
+
+def fact_theorem(dag):
+    cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i,w in enumerate(dag["inputs"]))
+    sound = "\n    ".join(f"have hs{i} := he {w} {i}" for i,w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.unusedSimpArgs false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    {sound}
+    simp only [rewrite, Guard.holds, Bool.and_eq_true, Expr.eval, Op.eval] at hg ⊢
+    {cases} <;>
+      simp [*, Facts.Contains, ValueFact.holds, ValueFact.test, resizeVal,
+        band, bor, bxor, add, sub, strict, choose, shift, compareVal, requireBit,
+        FPBits.signOp, FPBits.classify, Count.eval, Refines] at *
+  all_goals repeat' (split <;> try simp [Refines, strict, compareVal, choose])
+  all_goals try simp [BitVec.ofBool, BitVec.ult, BitVec.ule, BitVec.sle, BitVec.slt] at *
+  all_goals try grind
+  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp only [BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_intMin, BitVec.msb_eq_getLsbD_last] at *
+    grind
+"""
 
 
 def bitwise_candidate(dag):
@@ -712,7 +784,10 @@ theorem verified : claim ({term}) := {term}
     if scalable and "witness" in proof:
         proof = lane_witness(layout, proof)
     source = statement(dag, layout)
-    if proof.keys() == {"bitwise"}:
+    if proof.keys() == {"facts"}:
+        demand(proof["facts"] is True and fact_candidate(dag))
+        source += fact_theorem(dag)
+    elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag))
         from bitwise import BIT_TACTICS, theorem
         source += BIT_TACTICS + theorem(dag, declare=False)
@@ -917,6 +992,14 @@ def certify(text, names, dag, proof, layout=None):
     return source, body
 
 
+def assumptions(names, dag):
+    guard = dag.get("guard", ["true"])
+    if guard == ["true"]:
+        return {}
+    return dict(assumptions=dict(inputs=names, guard=guard,
+                                 scope="Input facts are assumed. LLVM analysis is unchecked."))
+
+
 def replay(data, original=None):
     try:
         package = parse(data.decode())
@@ -936,6 +1019,7 @@ def replay(data, original=None):
         raise Rejected("invalid evidence") from e
     demand(kernel(source, replaying=True) == expected["axioms"])
     return dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
+                **assumptions(names, dag),
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                 statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])
                                        if layout and "scalable" in layout else dag),

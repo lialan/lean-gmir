@@ -103,7 +103,63 @@ def literal(text):
 
 
 USE = rf"({REGISTER})(?:\({TYPE}\))?"
-KNOWN = r"KnownBits:\s*([01?]+)"
+FIELD = re.compile(r"(KnownBits|SignBits|IsKnownNeverZero|FPClasses|SignBitKnown):\s*(\([^()]*\)|\S+)(?:\s+|$)")
+FP_CLASSES = dict(snan=1, qnan=2, ninf=4, nnorm=8, nsub=16, nzero=32,
+                  pzero=64, psub=128, pnorm=256, pinf=512, nan=3, inf=516,
+                  zero=96, sub=144, norm=264, all=1023, none=0)
+GUARD_ARITY = dict(defined=1, zero=1, ones=1, nonzero=1, powerof2=1,
+                   ranges=2, signbits=2, signbit=2, fpclasses=2, align=2, required=2,
+                   knownbits=2, ult=2, masks=3, srange=3, urange=3, udivfits=3, sdivfits=3)
+MAX_GUARDS = 256
+
+
+def printer_fields(text):
+    fields = {}
+    while text:
+        match = FIELD.match(text)
+        expect(match, "invalid value tracking field")
+        key, value = match.groups()
+        expect(key not in fields, "duplicate " + key)
+        fields[key] = value
+        text = text[match.end():]
+    return fields
+
+
+def printer_guards(x, text):
+    for key, value in printer_fields(text).items():
+        if key == "KnownBits":
+            expect(re.fullmatch("[01?]+", value), "invalid KnownBits")
+            yield ["knownbits", x, value]
+        elif key == "SignBits":
+            expect(re.fullmatch("[1-9][0-9]*", value), "invalid SignBits")
+            yield ["signbits", x, value]
+        elif key == "IsKnownNeverZero":
+            expect(value in ("0","1"), "invalid IsKnownNeverZero")
+            if value == "1":
+                yield ["nonzero", x]
+        elif key == "SignBitKnown":
+            expect(value in ("0","1","?"), "invalid SignBitKnown")
+            if value != "?":
+                yield ["signbit", x, value]
+        else:
+            expect(value.startswith("(") and value.endswith(")"), "expected FPClasses list")
+            names = value[1:-1].split()
+            expect(names and ("none" not in names or names == ["none"]), "invalid FPClasses")
+            mask = 0
+            for name in names:
+                expect(name in FP_CLASSES and not mask & FP_CLASSES[name], "invalid FPClass " + name)
+                mask |= FP_CLASSES[name]
+            if mask != 1023:
+                yield ["fpclasses", x, str(mask)]
+
+
+def conjunction(atoms):
+    if len(atoms) > MAX_GUARDS:
+        raise Unsupported(f"more than {MAX_GUARDS} scalar guards")
+    result = atoms.pop() if atoms else ["true"]
+    for atom in reversed(atoms):
+        result = ["and", atom, result]
+    return result
 
 
 def known_masks(w, pattern):
@@ -115,23 +171,63 @@ def known_masks(w, pattern):
 
 
 def precondition(terms, types):
-    predicates = []
-    known = {}
+    terms_parsed = []
     for term in terms:
-        if match := re.fullmatch(rf"{USE}\s+(.+)", term):
+        if match := re.fullmatch(rf"({REGISTER})(?::[\w.]+)?(?:\({TYPE}\))?\s+(.+)", term):
             x, annotation, predicate = match.groups()
             expect(x in types, "unknown guard input")
             expect(not annotation or annotation.split() == types[x].split(), "guard type mismatch")
-            if kb := re.fullmatch(rf"(?:KnownBits:\s*|knownbits\s+)([01?]+)", predicate):
-                op, args = "knownbits", [x, kb[1]]
+            if ":" in predicate:
+                terms_parsed.extend(printer_guards(x, predicate))
+                continue
+            if kb := re.fullmatch(r"knownbits\s+([01?]+)", predicate):
+                terms_parsed.append(["knownbits", x, kb[1]])
             else:
-                expect(predicate in ("defined","zero","ones"), "expected guard predicate")
-                op, args = predicate, [x]
+                expect(predicate in ("defined","zero","ones","nonzero","powerof2"), "expected guard predicate")
+                terms_parsed.append([predicate, x])
         else:
-            match = re.fullmatch(r"([a-z]+)\(([^()]*)\)", term)
+            match = re.fullmatch(r"(isPowerOf2|[a-z][a-z0-9]*)\(([^()]*)\)", term)
             expect(match, "expected guard predicate")
-            op = match[1]
-            args = [a.strip() for a in match[2].split(",")]
+            terms_parsed.append([match[1], *(a.strip() for a in match[2].split(","))])
+    predicates = []
+    known = {}
+    for op, *args in terms_parsed:
+        if op == "isPowerOf2":
+            op = "powerof2"
+        if op == "ranges":
+            expect(len(args) >= 3 and len(args) % 2 == 1, "expected range pairs")
+            args = [args[0], args[1:]]
+        if op == "fpclasses" and args[0] in types and "bf16" in types[args[0]]:
+            raise Unsupported("bfloat class guard")
+        if op in GUARD_ARITY:
+            array(args, GUARD_ARITY[op])
+        if op in ("signbits", "signbit", "fpclasses"):
+            expect(re.fullmatch("[0-9]{1,4}", args[1]), "expected number")
+            args[1] = int(args[1])
+            if op == "signbit":
+                expect(args[1] <= 1, "expected sign bit")
+                args[1] = bool(args[1])
+        if op in ("align", "urange", "srange", "ranges"):
+            x = args[0]
+            expect(x in types, "unknown guard input")
+            w = shape(types[x])
+            w = w[1] if isinstance(w, tuple) else w
+            if w == "bf16":
+                raise Unsupported("bf16 guard")
+            if op == "ranges":
+                args[1] = [bit_pattern(w, a) for a in args[1]]
+            elif op == "align":
+                expect(re.fullmatch("0x[0-9a-fA-F]{1,65}|[1-9][0-9]{0,77}", args[1]), "invalid alignment")
+                n = int(args[1], 0)
+                expect(0 < n <= 1 << w and n & (n-1) == 0, "expected power-of-two alignment")
+                args[1] = bit_pattern(w, str(n-1))
+            else:
+                lo, hi = [bit_pattern(w, a) for a in args[1:]]
+                if op == "urange":
+                    expect(not any(a.startswith("-") for a in args[1:]), "unsigned bound")
+                else:
+                    expect(all(a.startswith("0x") or int(a) < 1 << (w-1) for a in args[1:]), "signed bound")
+                args[1:] = lo, hi
         if op == "knownbits":
             x, pattern = array(args, 2)
             if x in known:
@@ -154,12 +250,7 @@ def precondition(terms, types):
             expect(polarity in ("true", "false"), "mask polarity")
             args[2] = polarity == "true"
         predicates.append([op, *args])
-    if len(predicates) > 3:
-        raise Unsupported("more than three guards")
-    result = predicates.pop() if predicates else ["true"]
-    for atom in reversed(predicates):
-        result = ["and", atom, result]
-    return result
+    return conjunction(predicates)
 
 
 AARCH64 = "aarch64-unknown-linux-gnu generic ieee-preserve"
@@ -168,7 +259,8 @@ INTRINSIC = "G_INTRINSIC:" + GFX1100.replace(" ", ":") + ":llvm.amdgcn."
 
 
 FLAGS = {
-    "nnan": {"G_FMINNUM"},
+    "nnan": {"G_FMINNUM", "G_FABS", "G_FNEG", "G_FPEXT", "G_FPTRUNC"},
+    "ninf": {"G_FABS", "G_FNEG", "G_FPEXT", "G_FPTRUNC"},
     "nuw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC", "G_PTR_ADD"},
     "nsw": {"G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_TRUNC"},
     "nusw": {"G_PTR_ADD"},
@@ -180,6 +272,7 @@ FLAGS = {
 }
 
 
+ASSERTIONS = {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"}
 POINTER_OPS = {"G_PTR_ADD", "G_PTRMASK", "G_INTTOPTR", "G_PTRTOINT"}
 COPIES = {"COPY", "G_CONSTANT_FOLD_BARRIER", "G_BITCAST"}
 
@@ -222,6 +315,18 @@ def check_vector_index(triple, ty):
         raise Unsupported(f"expected {width}-bit vector index for {arch}")
 
 
+def assertion_size(op, ty, text):
+    expect(re.fullmatch("[1-9][0-9]{0,18}", text), "invalid assertion immediate")
+    n = int(text)
+    w = ty[1] if isinstance(ty, tuple) else ty
+    expect(isinstance(w, int), "unsupported assertion type")
+    if op == "G_ASSERT_ALIGN":
+        expect(n & (n-1) == 0 and n <= 1 << w and n < 1 << 63, "invalid alignment")
+    else:
+        expect(n < w, "invalid extension size")
+    return n, w
+
+
 def check_types(op, defs, args, types):
     op = op.partition(":")[0]
     dst = defs[0][1]
@@ -246,7 +351,7 @@ def check_types(op, defs, args, types):
     elif op in ("G_INTTOPTR","G_PTRTOINT","G_PTRMASK","G_ANYEXT"):
         expect(not any(t.startswith(("f","bf")) for t in results + args),
                "expected integer type for " + op)
-    elif op == "COPY" or op in SAME_TYPE:
+    elif op == "COPY" or op in SAME_TYPE or op in ASSERTIONS:
         same(results + args)
     elif op in SAME_FIRST:
         same(results + args[:1])
@@ -302,6 +407,8 @@ def check_pointers(op, defs, types):
         valid = dst and ps == [True,False] and shape(types[1]) == shape(defs[0][1])
     elif op in ("G_INTTOPTR", "G_PTRTOINT"):
         valid = dst == (op == "G_INTTOPTR") and ps == [not dst]
+    elif op.startswith("G_ASSERT_ALIGN:"):
+        valid = dst and ps == [True]
     elif op.startswith("G_ICMP:"):
         valid = not dst and ps == [True,True]
     elif op == "G_SELECT":
@@ -328,7 +435,7 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     def operand(text):
         if not text.startswith("%"):
             return literal(text), text.split()[0]
-        match = re.fullmatch(rf"{USE}(?:\s+{KNOWN})?", text)
+        match = re.fullmatch(rf"{USE}(?:\s+(.+))?", text)
         expect(match, f"invalid register {text}")
         x, annotation, pattern = match.groups()
         if infer and x not in registers:
@@ -337,8 +444,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             registers[x] = (x, annotation)
         expect(x in registers, f"unknown register {text}")
         if pattern:
-            expect(guards is not None and x in inputs, "KnownBits requires a source live-in")
-            guards.append(f"{x} KnownBits:{pattern}")
+            expect(guards is not None and x in inputs, "analysis requires a source live-in")
+            guards.append(f"{x} {pattern}")
         ref, t = registers[x]
         expect(not annotation or annotation.split() == t.split(), f"inconsistent type for {text}")
         unused.discard(ref.partition(".")[0] if isinstance(ref, str) else x)
@@ -386,6 +493,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             expect(op not in flags, f"duplicate flag {op}")
             flags.add(op)
             op, arguments = array(arguments.split(None, 1), 2)
+        if op in ("nsz", "arcp", "contract", "afn", "reassoc", "nofpexcept"):
+            raise Unsupported("unmodeled floating-point flag " + op)
         for flag in flags:
             expect(op in FLAGS[flag], f"invalid flag {flag} on {op}")
         if "inbounds" in flags:
@@ -431,6 +540,12 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 pred = re.fullmatch(rf"{kind}\(([a-z]+)\)", args.pop(0))
                 expect(pred, f"expected {kind} predicate")
                 op += ":" + pred[1]
+            elif op in ASSERTIONS:
+                expect(len(args) == 2 and len(defs) == 1 and args[0].startswith("%"), "invalid assertion")
+                n, _ = assertion_size(op, widths[0], args.pop())
+                op += ":" + str(n)
+            elif op.partition(":")[0] in ASSERTIONS:
+                raise Invalid("expected a separate assertion immediate")
             elif op in ("G_INSERT", "G_EXTRACT", "G_SEXT_INREG", "G_IS_FPCLASS"):
                 op += ":" + args.pop()
             elif op in ("G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"):
@@ -459,7 +574,7 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     raise Invalid("missing ret")
 
 
-def parse_text(text):
+def parse_text(text, *, input_types=None):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
     lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
     profile = None
@@ -476,6 +591,8 @@ def parse_text(text):
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
     source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards)
+    if input_types is not None:
+        input_types.update(types)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
@@ -513,7 +630,7 @@ def bits(w, s):
     return s
 
 
-def guard(g, inputs, limit=3, expanded=False):
+def guard(g, inputs, limit=MAX_GUARDS, expanded=False):
     expect(array(g) and type(g[0]) is str, "expected guard")
     op, *args = g
     if op == "true":
@@ -528,16 +645,39 @@ def guard(g, inputs, limit=3, expanded=False):
         _, i, w = inputs[x]
         expect(inputs[y][2] == w and width(k) <= w, "division guard width")
         return [op, w, i, inputs[y][1], k]
-    if op not in ("zero", "ones", "defined", "required", "knownbits", "masks", "ult"):
+    if op not in GUARD_ARITY:
         raise Unsupported("guard " + op)
-    array(args, {"required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
+    array(args, GUARD_ARITY[op])
     expect(name(args[0], expanded) in inputs, "unknown guard input")
     _, i, w = inputs[args[0]]
     result = [op, w, i]
     if op == "knownbits":
         result.extend(known_masks(w, args[1]))
-    if op == "required":
+    if op in ("required", "align"):
         result.append(bits(w, args[1]))
+        if op == "align":
+            mask = int(args[1], 16)
+            expect(mask & (mask+1) == 0, "invalid alignment mask")
+    if op == "signbits":
+        expect(type(args[1]) is int and 1 <= args[1] <= w, "sign bit count")
+        result.append(args[1])
+    if op == "signbit":
+        expect(type(args[1]) is bool, "sign bit")
+        result.append(args[1])
+    if op == "fpclasses":
+        expect(type(args[1]) is int and 0 <= args[1] < 1024, "FP classes")
+        if w not in (16, 32, 64):
+            raise Unsupported("FP classes require binary16, binary32 or binary64")
+        result.append(args[1])
+    if op == "ranges":
+        bounds = array(args[1])
+        expect(bounds and len(bounds) % 2 == 0, "expected range pairs")
+        result.append([bits(w, v) for v in bounds])
+    if op in ("urange", "srange"):
+        lo, hi = [bits(w, v) for v in args[1:]]
+        sign = 1 << (w-1) if op == "srange" else 0
+        expect(int(lo,16) ^ sign <= int(hi,16) ^ sign, "empty range")
+        result.extend([lo,hi])
     if op in ("masks", "ult"):
         expect(name(args[1], expanded) in inputs, "unknown guard input")
         result.append(inputs[args[1]][1])
@@ -659,7 +799,7 @@ def read_rewrite(text):
         if not frozen and any((t[1] if isinstance(t, tuple) else t) > 256 for t in types):
             raise Unsupported("width above 256")
         if frozen or pointers or ptr_out or any(isinstance(w, tuple) for w in types) or any(
-                " " in op or op in MINMAX3 or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
+                " " in op or op.partition(":")[0] in ASSERTIONS or op in MINMAX3 or op in POINTER_OPS | COPIES | {"G_UMULL","G_SMULL","G_ANYEXT"}
                 for key in ("source","target") for _,op,_,_ in obj[key]):
             from fixed import expand
             obj, layout = expand(obj, pointers, ptr_out)
@@ -738,7 +878,7 @@ def read_rewrite(text):
 
     src, dst = side("source"), side("target")
     outputs = [[src[0](s), dst[0](t)] for s,t in (array(o, 2) for o in obj["outputs"])]
-    condition = guard(obj["guard"], inputs, 16 if layout else 3, bool(layout))
+    condition = guard(obj["guard"], inputs, expanded=bool(layout))
     dag = dict(inputs=[a[2] for a in inputs.values()], guard=condition, nodes=nodes, outputs=outputs)
     # Validate even lanes hidden by a shuffle or extract. Keep only observable
     # nodes in the final proposition after checking every discarded operation.

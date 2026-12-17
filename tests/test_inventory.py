@@ -383,7 +383,9 @@ class Inventory(unittest.TestCase):
         guards = r["candidate"]["required_guards"]
         guards["defined"].extend(guards["distinct"])
         guards["distinct"] = []
-        self.assertIsNone(joint(r, widths))
+        self.assertEqual(joint(r, widths)["guard"],
+                         ["and", ["defined",1,0], ["and", ["defined",1,1],
+                          ["and", ["defined",1,2], ["defined",1,3]]]])
 
     def test_source_flags(self):
         from archive import snapshot

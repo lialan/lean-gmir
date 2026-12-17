@@ -832,14 +832,16 @@ ret i8 0, %x
                     body["proof"]["premise"] = -1
                     self.reject(body)
 
-    def test_three_guards(self):
+    def test_combined_guards(self):
         case = dict(inputs=[["%x",8],["%y",8]], source=[["%r","G_XOR",[8],["%x","%y"]]],
                     target=[], outputs=[["%r","%x"]])
         x, y = ["defined","%x"], ["defined","%y"]
-        for guard in (["and",["and",x,y],x], ["and",x,["and",y,["and",x,y]]]):
-            case["guard"] = guard
-            self.path.write_text(json.dumps(case))
-            self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+        case["guard"] = ["and",["and",x,y],x]
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
+        case["guard"] = ["and",x,["and",y,["and",x,y]]]
+        self.path.write_text(json.dumps(case))
+        self.assertEqual(self.cli("check", self.path)["status"], "CHECKED")
         for mask, expected in [("ff","PROVED"), ("fb","REFUTED")]:
             case["guard"] = ["and",x,["and",y,["required","%y",mask]]]
             self.path.write_text(json.dumps(case))

@@ -105,6 +105,25 @@ Expect `PROVED`. The mask `0xcc` (`11001100`) clears all four unknown bits,
 leaving `01001000` (`0x48`) for every defined input. KnownBits still allows
 poison, so replacing the result with a constant is a one-way refinement.
 
+## Using LLVM analysis results
+
+With an AArch64 `llc` that provides both GISelValueTracking printers, try
+the [MIR input](examples/value-tracking.mir) and [count-leading-zeros
+rewrite](examples/ctlz-nonzero.mir).
+
+```sh
+work=$(mktemp -d)
+gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
+  --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
+gmir verify "$work/guarded.mir"
+gmir verify examples/ctlz-nonzero.mir
+```
+
+LLVM reports that `%5` is nonzero whenever defined. Under this assumption
+Lean proves the replacement with `G_CTLZ_ZERO_POISON`. Without it, zero
+gives 32 on the source and poison on the target. See [MIR dump analysis](docs/reference.md#mir-dump-analysis)
+for saved printer output, pass snapshots and the scope of the assumptions.
+
 ## How `gmir verify` works
 
 For each file, `gmir verify` runs `gmir prove` to turn the two fragments into

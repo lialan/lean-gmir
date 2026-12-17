@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=$(git rev-parse --verify "${1:-HEAD}^{commit}")
 extra=()
+if git cat-file -e "$revision:integration/analysis.py" 2>/dev/null; then
+  extra+=(integration/analysis.py integration/opcodes.txt)
+fi
 if git cat-file -e "$revision:integration/models.py" 2>/dev/null; then
   extra+=(integration/models.py integration/bitwise.py)
 fi

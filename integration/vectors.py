@@ -259,7 +259,6 @@ def lower_pairs(widths, outputs, *, defined=None):
     if defined is not None:
         require(type(defined) is int and 0 <= defined < len(widths), "guard register")
         group = lanes.var_lanes[defined]
-        require(len(group) <= 3, "guard atom budget")
         atoms = [["defined",lanes.svw[i],i] for i in group]
         guard = atoms.pop()
         for atom in reversed(atoms):
@@ -318,7 +317,7 @@ def synthesize(widths, source, target, facts, samples):
         pred, = dnf
         if pred:
             atom, = pred
-            if atom[0] != "def" or ops.lanes(widths[atom[1]]) > 3:
+            if atom[0] != "def":
                 return "unknown", None
             defined = atom[1]
         else:

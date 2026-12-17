@@ -1,5 +1,5 @@
 """Expand vectors, integral pointers and poison flags to scalar SSA."""
-from mir import COPIES, MINMAX3, Unsupported, array, expect
+from mir import ASSERTIONS, COPIES, GUARD_ARITY, MINMAX3, Unsupported, array, conjunction, expect
 
 
 REDUCTIONS = {"G_VECREDUCE_"+op: "G_"+op for op in
@@ -27,9 +27,9 @@ def expand_guard(g, inputs):
     while True:
         term = g[1] if g[0] == "and" else g
         op, *args = term
-        if op not in ("zero","ones","defined","required","knownbits","masks","ult","udivfits","sdivfits"):
+        if op not in GUARD_ARITY:
             raise Unsupported("guard " + op)
-        array(args, {"udivfits":3, "sdivfits":3, "required":2, "knownbits":2, "masks":3, "ult":2}.get(op, 1))
+        array(args, GUARD_ARITY[op])
         count = 2 if op in ("masks","ult","udivfits","sdivfits") else 1
         names = args[:count]
         expect(all(x in inputs for x in names), "unknown guard input")
@@ -40,12 +40,7 @@ def expand_guard(g, inputs):
         if g[0] != "and":
             break
         g = g[2]
-    if len(atoms) > 16:
-        raise Unsupported("more than 16 scalar guards")
-    result = atoms.pop()
-    for atom in reversed(atoms):
-        result = ["and",atom,result]
-    return result
+    return conjunction(atoms)
 
 
 def expand_side(statements, inputs, returns, pointers, objects):
@@ -94,7 +89,7 @@ def expand_side(statements, inputs, returns, pointers, objects):
         return [[result]]
 
     def flagged(op, flags, w, iw, args):
-        unary = op in ("G_TRUNC", "G_ZEXT", "G_UITOFP")
+        unary = op in ("G_TRUNC", "G_ZEXT", "G_UITOFP", "G_FNEG", "G_FABS", "G_FPEXT", "G_FPTRUNC")
         expect(len(args) == (1 if unary else 2), "flagged operand count")
         a, b = args[0], args[-1]
         zero = ["lit", iw, "0" * ((iw+3)//4)]
@@ -108,7 +103,14 @@ def expand_side(statements, inputs, returns, pointers, objects):
             value = scalar(op, w, *args)
         result = value
         for flag in flags:
-            if flag == "inbounds":
+            if flag in ("nnan", "ninf"):
+                # Check both sides of a conversion. A finite operand can overflow.
+                allowed = 1023 ^ (3 if flag == "nnan" else 516)
+                valid = f"G_IS_FPCLASS:{allowed}"
+                ok = scalar(valid, 1, a)
+                if op in ("G_FPEXT", "G_FPTRUNC"):
+                    ok = scalar("G_AND", 1, ok, scalar(valid, 1, value))
+            elif flag == "inbounds":
                 if not isinstance(a, str) or a not in origins:
                     raise Unsupported("inbounds needs a tracked pointer live-in")
                 base, _, lane = origins[a].partition("[")
@@ -174,6 +176,25 @@ def expand_side(statements, inputs, returns, pointers, objects):
                               "G_INSERT", "G_EXTRACT", "G_CONCAT_VECTORS", "G_VECTOR_COMPRESS",
                               "G_UNMERGE_VALUES", "G_MERGE_VALUES", "G_STEP_VECTOR")):
                 raise Unsupported("non-pointwise scalable operation " + op)
+        kind, _, imm = op.partition(":")
+        if kind in ASSERTIONS:
+            expect(types == ((n,w),) and len(results) == 1, "assertion type mismatch")
+            # Keep the condition local to the result, even for intermediate
+            # definitions and target-side assertions. Never strengthen pre.
+            k = int(imm)
+            values = []
+            for a in groups[0]:
+                if kind == "G_ASSERT_SEXT":
+                    back, = emit(f"G_SEXT_INREG:{k}", [w], [a])
+                else:
+                    mask = (1 << k)-1 if kind == "G_ASSERT_ZEXT" else (1 << w)-k
+                    back, = emit("G_AND", [w], [a, ["lit", w, f"{mask:0{(w+3)//4}x}"]])
+                ok, = emit("G_ICMP:eq", [1], [a, back])
+                result, = emit("require", [w], [ok, a])
+                if isinstance(a, str) and a in origins:
+                    origins[result] = origins[a]
+                values.append(result)
+            return [values]
         if op in MINMAX3:
             expect(not flags and len(results) == 1 and types == ((n,w),)*3, "min/max3 signature")
             binary = MINMAX3[op]

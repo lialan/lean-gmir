@@ -807,7 +807,11 @@ def proveCandidate (r : Rule) (id : Nat) : TermElabM Unit := do
   for (w,i) in r.inputs.zipIdx do
     if r.guard matches .defined .. | .conj .. then
       casesStx := casesStx.push (← `(tactic| all_goals
-        cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> try simp_all [hc]))
+        -- Split only lanes read by this output. Unused lanes otherwise
+        -- double the number of goals before the relevant guard is reached.
+        try
+          conv => pattern GMIR.Env.read $env $(quote w) $(quote i)
+          cases hc : GMIR.Env.read $env $(quote w) $(quote i) <;> try simp_all [hc]))
     else if w == 1 then
       casesStx := casesStx.push (← `(tactic| all_goals
         rcases oneCases (GMIR.Env.read $env 1 $(quote i)) with h | h | h <;> try rw [h]))

@@ -1,0 +1,5 @@
+%r:_(i32) = G_CTLZ %5(i32)
+ret %r
+=>
+%r:_(i32) = G_CTLZ_ZERO_POISON %5
+ret %r
