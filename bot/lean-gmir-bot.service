@@ -1,0 +1,11 @@
+[Unit]
+Description=Preview lean-gmir PR command responses
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/workspace/lean-gmir
+StateDirectory=lean-gmir-bot
+EnvironmentFile=%h/.config/lean-gmir-bot.env
+ExecStart=/usr/bin/python3 -E -S -m bot.service --repo ${BOT_REPO} --allow ${BOT_ALLOW_ID} --db ${STATE_DIRECTORY}/preview.sqlite
+NoNewPrivileges=yes
+UMask=0077
