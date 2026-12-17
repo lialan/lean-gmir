@@ -18,19 +18,33 @@ export PATH="$PWD/.lake/build/bin:$PATH"
 gmir verify examples/xor.mir
 ```
 
-Expect `"status": "PROVED"`. The JSON field `output` points to a directory
-with `report.json`, the input and any proof certificates.
+Expect `PROVED`. [xor.mir](examples/xor.mir) replaces `x XOR y` with `x`
+under the assumption `pre zero(%y)`. The JSON field `output` points to a
+directory with `report.json`, the inputs and any proof certificates.
 
-## Check your own rewrite
+Try `gmir verify examples/weak.mir`. It leaves the lowest bit of `y`
+unconstrained. Lean refutes the rewrite with `x = y = 1`. The original
+returns `0` and the replacement returns `1`.
 
-[examples/xor.mir](examples/xor.mir) asks whether we can replace `x XOR y`
-with `x` when every bit of `y` is known to be zero.
+## Equivalence and refinement
+
+Each file describes one rewrite. Write the original code above `=>` and
+the replacement below. Both sides share the same `inputs` and optional
+`pre` conditions. Each `ret` lists the results to compare, in order.
+
+**Refinement** means every defined result keeps exactly the same bits.
+Where the original produces poison, the replacement may return poison
+or a defined value. **Equivalence** means refinement holds in both
+directions under the same assumptions.
+
+### Equivalence — adding zero
+
+[add-zero.mir](examples/add-zero.mir) replaces `x + 0` with `x`.
 
 ```text
-inputs %x:_(i8), %y:_(i8)
-pre zero(%y)
+inputs %x:_(i8)
 
-%r:_(i8) = G_XOR %x, %y
+%r:_(i8) = G_ADD %x, i8 0
 ret %r
 
 =>
@@ -38,30 +52,71 @@ ret %r
 ret %x
 ```
 
-Both sides share the 8-bit `inputs`. The optional `pre` line states the
-assumption. Write the original code above `=>` and its replacement below.
-Each `ret` lists the values to compare, in order. Save one rewrite per file
-and pass its path to `gmir verify`.
-
-Now try [examples/weak.mir](examples/weak.mir). It changes only the assumption
-to `pre required(%y, 0xfe)`, leaving the lowest bit of `y` unconstrained.
+The [reverse file](examples/add-zero-reverse.mir) swaps the two sides.
+Pass both files to `gmir verify` and read the per-file verdicts in `results`.
 
 ```sh
-gmir verify examples/weak.mir
+gmir verify examples/add-zero.mir examples/add-zero-reverse.mir
 ```
 
-Expect `REFUTED`. When `x = y = 1`, the original returns `0` and the
-replacement returns `1`.
+Both directions are `PROVED`. Adding zero preserves every 8-bit value
+and propagates poison when `x` is poison.
 
-## How it works
+### One-way refinement — dropping `nuw`
 
-The checker turns both fragments into typed expressions and tries to prove
-**refinement**. For every input that meets the assumptions, the replacement
-must preserve the bits of each defined result. Where the original produces
-poison, the replacement may produce poison or a defined value.
+[drop-nuw.mir](examples/drop-nuw.mir) removes the no-unsigned-wrap flag.
 
-Lean checks the proof or a concrete counterexample. Passing sample inputs
-alone cannot establish correctness.
+```text
+inputs %x:_(i8)
+
+%r:_(i8) = nuw G_ADD %x, i8 1
+ret %r
+
+=>
+
+%r:_(i8) = G_ADD %x, i8 1
+ret %r
+```
+
+```sh
+gmir verify examples/drop-nuw.mir examples/add-nuw.mir
+```
+
+The overall status is `REFUTED` because the reverse direction fails.
+At `x = 255`, the plain addition wraps to zero and `nuw` produces poison.
+
+| Direction | Original at 255 | Replacement at 255 | Verdict |
+| --- | --- | --- | --- |
+| Drop `nuw` | poison | `0` | `PROVED` |
+| [Add `nuw`](examples/add-nuw.mir) | `0` | poison | `REFUTED` |
+
+## Using KnownBits
+
+[knownbits.mir](examples/knownbits.mir) specifies input bits directly on
+the first use of `%0`. Read the pattern from high bit to low bit.
+Each `?` stands for an unknown bit.
+
+```text
+%1:_(i8) = G_AND %0(i8) KnownBits:01??10??, i8 0xcc
+ret %1
+=>
+ret i8 0x48
+```
+
+```sh
+gmir verify examples/knownbits.mir
+```
+
+Expect `PROVED`. The mask `0xcc` (`11001100`) clears all four unknown bits,
+leaving `01001000` (`0x48`) for every defined input. KnownBits still allows
+poison, so replacing the result with a constant is a one-way refinement.
+
+## How `gmir verify` works
+
+For each file, `gmir verify` runs `gmir prove` to turn the two fragments into
+typed expressions and search for a proof or counterexample. It replays any
+certificate against the original file. If the result is `UNKNOWN`, it tries
+an extra bitwise proof for supported scalar rewrites.
 
 Read the JSON `status` even when the command exits successfully.
 
@@ -70,6 +125,16 @@ Read the JSON `status` even when the command exits successfully.
 | `PROVED` | Lean checked a proof for all allowed inputs. |
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
+
+You can also check [bundled PR models](docs/reference.md#bundled-llvm-prs)
+offline. This command checks eight shift rewrites from a fixed snapshot.
+
+```sh
+gmir verify --pr 215500
+```
+
+Expect `"proved": 8`. The deliberately incorrect `bad-sign-fill` control
+should be `REFUTED`.
 
 **Research only.** A proof covers the modeled rewrite. You still need to
 check that LLVM applies it only when the assumptions hold.

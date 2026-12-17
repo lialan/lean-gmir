@@ -1,0 +1,8 @@
+inputs %x:_(i8)
+
+ret %x
+
+=>
+
+%r:_(i8) = G_ADD %x, i8 0
+ret %r
