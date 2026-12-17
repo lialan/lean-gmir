@@ -21,10 +21,15 @@ private def masks {w : Nat} (m n : BitVec w) : Bool :=
                             .bin .and (.input 0) (.lit (m &&& n))⟩]⟩
 
 example : masks 0#1 1 ∧ masks 1#1 1 := by decide
-example : masks 0x55#8 0xaa ∧ masks 0x1555#13 0x1333 := by decide
-example : masks 0xaf#32 0x55 ∧ masks 0xff00#64 0xff := by decide
+
+private def maskCases (w : Nat) : Bool :=
+  masks (BitVec.allOnes w) 0x55 && masks (0x55 : BitVec w) 0xaa &&
+    masks (0x55 : BitVec w) 0x33
+
 set_option maxRecDepth 4096 in
-example : masks (BitVec.allOnes 256) (2^255 + 3) := by decide
+example : [8, 13, 32, 64, 256].all maskCases = true := by decide
+set_option maxRecDepth 4096 in
+example : masks (2^255 + 5 : BitVec 256) (2^255 + 3) := by decide
 
 private def agrees (a b : Expr 8) := check ⟨[8,8], .always, [⟨8, a, b⟩]⟩
 private def x : Expr 8 := .input 0

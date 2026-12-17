@@ -910,6 +910,31 @@ The byte-offset check ignores event boundaries and faults. The models
 do not establish memory equivalence, loop behavior, target instruction
 semantics or the correctness of the LLVM matchers.
 
+### Symbolic scalar equality
+
+Run `gmir prove examples/wordsym-pair.mir` or include the file in a
+`gmir verify` batch. The two results share `D = (x & 15) xor y`. The second
+returns `D * z + (u - v)`. Removing `+ 0` and `* 1` and combining the masks
+`255 & 15` makes both pairs of expressions identical in order. Changing
+only the target subtraction to `v - u` gives a counterexample at output
+index 1.
+
+After the existing search misses, [WordSym](../GMIR/WordSym.lean) tries
+unconditional scalar rewrites over same-width `G_ADD`, `G_SUB`, `G_MUL`,
+`G_AND`, `G_OR` and `G_XOR` nodes. It folds literal pairs, removes neutral
+operands and combines adjacent right-hand AND masks. It preserves operand
+order, input identity and poison, including in `x & 0`. Guards, vector
+layouts, freeze and specialized models use their existing paths.
+
+The proof field `{"wordSym":"eq-v1"}` selects a fixed theorem application.
+Lean checks the original ordered outputs with
+[`WordSym.check_sound`](../GMIR/WordSymSound.lean) during proof and replay.
+A normalization miss leaves the bitwise and fact candidates available.
+If no proof or counterexample succeeds, the result is `UNKNOWN` with no
+certificate. A template or axiom audit failure after a positive WordSym
+check is a tool error. Replay requires matching dependencies. Regenerate
+certificates after changing builds.
+
 ### Results and replay
 
 `check` returns `CHECKED` with the canonical DAG. `eval` returns `EVALUATED`

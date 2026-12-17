@@ -985,6 +985,124 @@ ret i32 255
         case.write_text((EX/"min3-known.mir").read_text().replace("%x, %y, %z", "%x, %y"))
         self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
 
+    def test_wordsym_batch(self):
+        pair = EX/"wordsym-pair.mir"
+        text = pair.read_text()
+        m, n = 85, 51
+        outer = (text.replace("i13 255", f"i13 {m}").replace("%b, i13 15", f"%b, i13 {n}")
+                 .replace("%x, i13 15", f"%x, i13 {m & n}")
+                 .replace("G_MUL %e, %z", "G_OR %e, %u").replace("G_MUL %r, %z", "G_OR %r, %u")
+                 .replace("G_SUB %u, %v", "G_XOR %z, %v")
+                 .replace("G_ADD %f", "G_SUB %f").replace("G_ADD %s", "G_SUB %s"))
+        triple = outer.replace("i13", "i64")
+        for outputs, value in [("%d, %h", "%e"), ("%r, %q", "%r")]:
+            triple = triple.replace(f"ret {outputs}", "%i:_(i64) = G_AND %u, %v\n"
+                                     f"%j:_(i64) = G_ADD {value}, %i\nret {outputs}, %j")
+
+        def case(name, source):
+            path = self.work/name
+            path.write_text(source)
+            return path
+
+        legacy = EX/"unknown.mir"
+        paths = [pair, case("outer", outer), case("triple", triple), legacy,
+                 case("mask", text.replace("%x, i13 15", "%x, i13 14")),
+                 case("sub", text.replace("%t:_(i13) = G_SUB %u, %v", "%t:_(i13) = G_SUB %v, %u")),
+                 case("order", text.replace("ret %r, %q", "ret %q, %r")),
+                 case("guard", legacy.read_text().replace("\n", "\npre %x defined\n", 1)), pair]
+        out = self.work/"batch"
+        rows = self.cli("verify", *paths, "--output", out)["results"]
+        self.assertEqual([r["status"] for r in rows],
+                         ["PROVED"] * 4 + ["REFUTED"] * 3 + ["UNKNOWN", "PROVED"])
+        for i, (path, row) in enumerate(zip(paths, rows, strict=True)):
+            self.assertEqual(row["file"], str(path))
+            if row["status"] == "UNKNOWN":
+                self.assertNotIn("certificate", row)
+                continue
+            self.assertEqual(row["replay"], "ACCEPTED")
+            body = json.loads((out/row["certificate"]).read_bytes())["body"]
+            self.assertEqual(body["rewrite"], path.read_text())
+            if path == legacy:
+                self.assertEqual(body["proof"], {"bitwise": True})
+            elif row["status"] == "PROVED":
+                self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
+            else:
+                self.assertIn("witness", body["proof"])
+                if i == 5:
+                    self.assertEqual(body["proof"]["output"], 1)
+        self.assertEqual(rows[0], rows[-1])
+
+    def test_wordsym_poison(self):
+        pair = EX/"wordsym-pair.mir"
+        inputs = dict(zip(("%x", "%y", "%z", "%u", "%v"), ("0001","0000","0001","0001","0000")))
+        for name in inputs:
+            self.path.write_text(json.dumps({**inputs, name: "poison"}))
+            result = self.cli("eval", pair, "--inputs", self.path)
+            first = "poison" if name in ("%x", "%y") else "0001"
+            self.assertEqual(result["outputs"], [[first]*2, ["poison"]*2])
+
+    def test_wordsym_certificate(self):
+        import copy
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+        pair = EX/"wordsym-pair.mir"
+        body = self.cli("prove", pair)["certificate"]["body"]
+        self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
+        self.package(body)
+        with patch("proof.search", side_effect=AssertionError), \
+             patch("proof.candidates", side_effect=AssertionError):
+            result, = proof.replay_many([(self.path.read_bytes(), pair.read_bytes())])
+            self.assertEqual(result["replay"], "ACCEPTED")
+        for tag in [{"wordSym": "eq-v2"}, {"wordSym": True}, {**body["proof"], "extra": 0}]:
+            self.reject(dict(body, proof=tag))
+        self.reject(dict(body, axioms=[]))
+        self.package(dict(body, rewrite=body["rewrite"] + " "))
+        error = self.cli("replay", self.path, "--rewrite", pair, code=1)
+        self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+        self.reject(dict(body, rewrite=body["rewrite"].replace("ret %r, %q", "ret %q, %r")))
+        altered = copy.deepcopy(body)
+        altered["dag"]["outputs"][1][1] = altered["dag"]["outputs"][0][1]
+        self.reject(altered)
+        altered = copy.deepcopy(body)
+        altered["dependencies"]["files"]["GMIR/WordSymSound.lean"] = "0"*64
+        self.reject(altered)
+
+        guarded = pair.read_text().replace("\n", "\npre %x defined\n", 1)
+        names, dag, layout = proof.read_rewrite(guarded)
+        with self.assertRaises(proof.Rejected):
+            proof.proof_source(names, dag, body["proof"], layout)
+
+        # Rebuild even the source digest for a false claim. Only Lean can reject it.
+        bad = pair.read_text().replace("%x, i13 15", "%x, i13 14")
+        names, dag, layout = proof.read_rewrite(bad)
+        _, forged = proof.certify(bad, names, dag, body["proof"], layout)
+        self.package(dict(forged, axioms=body["axioms"]))
+        with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
+            proof.replay_many([(self.path.read_bytes(), bad.encode())])
+
+    def test_wordsym_diagnostics(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+        text = (EX/"wordsym-pair.mir").read_text()
+        item = (text, *proof.read_rewrite(text))
+        with patch("proof.call", wraps=proof.call) as call:
+            args = proof.read_rewrite((EX/"unknown.mir").read_text())
+            self.assertEqual(next(proof.candidates(*args)), {"bitwise": True})
+            call.assert_any_call("wordSym", [args[1]])
+        with patch("proof.search", return_value=None), \
+             patch("proof.statement", return_value="import GMIR\nopen GMIR\n"):
+            with self.assertRaisesRegex(RuntimeError, "Lean returned 1"):
+                proof.prove_many([item])
+        with patch("proof.AUDIT", proof.AUDIT.replace("``propext, ", "")):
+            with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
+                proof.prove_many([item])
+
     def test_inconclusive_bitwise(self):
         # The trial inputs miss x = 8. An open goal must never produce a certificate.
         self.path.write_text("""inputs %x:_(i8)
