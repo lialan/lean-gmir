@@ -26,6 +26,7 @@ import GMIR.BitFieldBounds
 import GMIR.PtrMask
 import GMIR.Division
 import GMIR.Quote
+import GMIR.WordSymSound
 import GMIR.Lanes
 import GMIR.Choices
 import GMIR.Logic

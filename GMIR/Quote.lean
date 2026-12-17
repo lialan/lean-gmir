@@ -119,41 +119,39 @@ theorem knownZero (e : Env) (w i : Nat)
     (e.facts w i).zero = BitVec.allOnes w := by
   simpa [Guard.holds] using hg
 
+abbrev Op.rightUnit {w : Nat} (op : Op) (c : BitVec w) : Bool :=
+  match op with
+  | .add | .sub | .or | .xor => c == 0
+  | .and => c == BitVec.allOnes w
+  | .mul => c == 1
+  | _ => false
+
+abbrev Op.leftUnit {w : Nat} (op : Op) (c : BitVec w) : Bool :=
+  match op with
+  | .add | .or | .xor => c == 0
+  | .and => c == BitVec.allOnes w
+  | .mul => c == 1
+  | _ => false
+
 /-- One local proof step for scalar expressions at arbitrary widths. -/
 theorem neutralRight (op : Op) (x : Value w) (c : BitVec w)
-    (h : (match op with
-          | .add | .sub | .or | .xor => c == 0
-          | .and => c == BitVec.allOnes w
-          | .mul => c == 1
-          | _ => false) = true) : Refines (op.eval x (.val c)) x := by
-  cases op <;> simp at h <;> subst c <;> cases x <;>
+    (h : op.rightUnit c = true) : Refines (op.eval x (.val c)) x := by
+  cases op <;> simp [Op.rightUnit] at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, sub, strict]
 
 theorem neutralLeft (op : Op) (c : BitVec w) (x : Value w)
-    (h : (match op with
-          | .add | .or | .xor => c == 0
-          | .and => c == BitVec.allOnes w
-          | .mul => c == 1
-          | _ => false) = true) : Refines (op.eval (.val c) x) x := by
-  cases op <;> simp at h <;> subst c <;> cases x <;>
+    (h : op.leftUnit c = true) : Refines (op.eval (.val c) x) x := by
+  cases op <;> simp [Op.leftUnit] at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, strict]
 
 theorem introduceNeutralRight (op : Op) (x : Value w) (c : BitVec w)
-    (h : (match op with
-          | .add | .sub | .or | .xor => c == 0
-          | .and => c == BitVec.allOnes w
-          | .mul => c == 1
-          | _ => false) = true) : Refines x (op.eval x (.val c)) := by
-  cases op <;> simp at h <;> subst c <;> cases x <;>
+    (h : op.rightUnit c = true) : Refines x (op.eval x (.val c)) := by
+  cases op <;> simp [Op.rightUnit] at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, sub, strict]
 
 theorem introduceNeutralLeft (op : Op) (c : BitVec w) (x : Value w)
-    (h : (match op with
-          | .add | .or | .xor => c == 0
-          | .and => c == BitVec.allOnes w
-          | .mul => c == 1
-          | _ => false) = true) : Refines x (op.eval (.val c) x) := by
-  cases op <;> simp at h <;> subst c <;> cases x <;>
+    (h : op.leftUnit c = true) : Refines x (op.eval (.val c) x) := by
+  cases op <;> simp [Op.leftUnit] at h <;> subst c <;> cases x <;>
     simp [Refines, Op.eval, band, bor, bxor, add, strict]
 
 theorem refineEq {x y : Value w} (h : x = y) : Refines x y :=

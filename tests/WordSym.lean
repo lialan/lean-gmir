@@ -1,0 +1,51 @@
+import GMIR
+
+open GMIR WordSym
+
+private def pair (mask : BitVec 13) (u v : Nat) : Rule :=
+  let a : Expr 13 := .bin .add (.input 0) (.lit 0)
+  let b := Expr.bin .and a (.lit 255)
+  let d := Expr.bin .xor (.bin .and b (.lit 15)) (.input 1)
+  let r := Expr.bin .xor (.bin .and (.input 0) (.lit mask)) (.input 1)
+  let outer := fun (x : Expr 13) i j =>
+    Expr.bin .add (.bin .mul x (.input 2)) (.bin .sub (.input i) (.input j))
+  ⟨[13,13,13,13,13], .always,
+    [⟨13, d, r⟩, ⟨13, outer (.bin .mul d (.lit 1)) 3 4, outer r u v⟩]⟩
+
+example : (pair 15 3 4).Valid := check_sound _ (by decide)
+example : check (pair 14 3 4) = false := by decide
+example : check (pair 15 4 3) = false := by decide
+
+private def masks {w : Nat} (m n : BitVec w) : Bool :=
+  check ⟨[w], .always, [⟨w, .bin .and (.bin .and (.input 0) (.lit m)) (.lit n),
+                            .bin .and (.input 0) (.lit (m &&& n))⟩]⟩
+
+example : masks 0#1 1 ∧ masks 1#1 1 := by decide
+example : masks 0x55#8 0xaa ∧ masks 0x1555#13 0x1333 := by decide
+example : masks 0xaf#32 0x55 ∧ masks 0xff00#64 0xff := by decide
+set_option maxRecDepth 4096 in
+example : masks (BitVec.allOnes 256) (2^255 + 3) := by decide
+
+private def agrees (a b : Expr 8) := check ⟨[8,8], .always, [⟨8, a, b⟩]⟩
+private def x : Expr 8 := .input 0
+private def y : Expr 8 := .input 1
+
+example : agrees (.bin .add x x) (.bin .add x x) := by decide
+example : agrees (.bin .add x x) (.bin .add x y) = false := by decide
+example : agrees (.abs x) (.abs x) = false := by decide
+example : agrees x (.bin .smax x y) = false := by decide
+example : agrees (.bin .add (.abs x) (.lit 0)) x = false := by decide
+example : agrees (.bin .sub (.lit 0) x) x = false := by decide
+example : agrees (.bin .add (.lit 255) (.lit 2)) (.lit 1) := by decide
+example : [(.add, 0), (.or, 0), (.xor, 0), (.mul, 1), (.and, 255)].all
+    (fun (op, c) => agrees (.bin op x (.lit c)) x && agrees (.bin op (.lit c) x) x)
+    = true := by decide
+example : agrees (.bin .sub x (.lit 0)) x := by decide
+
+-- Dropping a poison operand can only be a one-way refinement.
+example : agrees (.bin .and x (.lit 0)) (.lit 0) = false := by decide
+example : agrees (.bin .mul x (.lit 0)) (.lit 0) = false := by decide
+example : agrees (.bin .xor x x) (.lit 0) = false := by decide
+example : agrees (.lit 0) (.bin .xor x x) = false := by decide
+example : ¬(Rule.mk [8] .always [⟨8, .lit 0, .bin .xor x x⟩]).Valid :=
+  Assignment.empty.refute _ 0 (by decide) (by decide) (by decide)
