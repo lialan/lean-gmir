@@ -6,15 +6,9 @@ assumptions. It tries to prove the rewrite correct or find a counterexample.
 
 ## Quick start
 
-Install [elan](https://github.com/leanprover/elan) for the
-[pinned Lean toolchain](lean-toolchain) and make sure `python3` runs Python
-3.13. The standalone examples need no LLVM installation.
-
-From the repository root, run these commands in the same shell.
+[Install lean-gmir](docs/install.md), then run this example in the same shell.
 
 ```sh
-lake build
-export PATH="$PWD/.lake/build/bin:$PATH"
 gmir verify examples/xor.mir
 ```
 
