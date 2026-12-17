@@ -105,24 +105,56 @@ Expect `PROVED`. The mask `0xcc` (`11001100`) clears all four unknown bits,
 leaving `01001000` (`0x48`) for every defined input. KnownBits still allows
 poison, so replacing the result with a constant is a one-way refinement.
 
-## Using LLVM analysis results
+## Using `gmir analyze`
 
-With an AArch64 `llc` that provides both GISelValueTracking printers, try
-the [MIR input](examples/value-tracking.mir) and [count-leading-zeros
-rewrite](examples/ctlz-nonzero.mir).
+Use `gmir analyze` to inspect a MIR dump or import LLVM's analysis results
+as preconditions for a rewrite. Run `gmir verify` to check the rewrite.
+
+### Inspect a register without LLVM
+
+Start with the function `test` in [value-tracking.mir](examples/value-tracking.mir).
+The first command writes a JSON report. The optional `jq` query follows
+the first definition of `%5` to its instruction in the function body.
 
 ```sh
 work=$(mktemp -d)
-gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
-  --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
-gmir verify "$work/guarded.mir"
-gmir verify examples/ctlz-nonzero.mir
+gmir analyze examples/value-tracking.mir --function test > "$work/dump.json"
+jq '.functions.test | .body[.registers["%5"].definitions[0]] | {opcode, uses}' "$work/dump.json"
 ```
 
-LLVM reports that `%5` is nonzero whenever defined. Under this assumption
-Lean proves the replacement with `G_CTLZ_ZERO_POISON`. Without it, zero
-gives 32 on the source and poison on the target. See [MIR dump analysis](docs/reference.md#mir-dump-analysis)
-for saved printer output, pass snapshots and the scope of the assumptions.
+Expect `G_SHL` with operands `%2` and `%4`. The instruction shifts `1` left
+by a count masked to the range 0–31. The result has exactly one set bit
+whenever it is defined, even though the position of that bit can vary.
+
+### Import LLVM facts and verify a rewrite
+
+With an AArch64 `llc` that provides both GISelValueTracking printers,
+inspect what LLVM knows about `%5`. Add `--integer-only` to both
+`analyze` commands below if your build lacks the floating-point printer.
+
+```sh
+gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 --function test |
+  jq '.functions.test.registers["%5"] | {KnownBits, IsKnownNeverZero}'
+```
+
+`KnownBits` shows 32 question marks, but `IsKnownNeverZero` is `"1"`.
+Use `--rewrite` to add the facts for matching input registers to the
+[count-leading-zeros rewrite](examples/ctlz-nonzero.mir). This writes
+MIR with a `pre` line to standard output. In the same shell, run
+
+```sh
+gmir analyze examples/value-tracking.mir --llc llc --mtriple aarch64 \
+  --function test --rewrite examples/ctlz-nonzero.mir > "$work/guarded.mir"
+head -n 1 "$work/guarded.mir"
+gmir verify "$work/guarded.mir" --output "$work/proof"
+gmir verify examples/ctlz-nonzero.mir --output "$work/control"
+```
+
+Expect `PROVED` with the imported facts and `REFUTED` without them.
+At `%5 = 0`, `G_CTLZ` returns 32 while `G_CTLZ_ZERO_POISON` produces poison.
+Lean assumes the imported facts. Check that they hold where LLVM applies
+the rewrite. See [MIR dump analysis](docs/reference.md#mir-dump-analysis)
+for saved printer reports, `--pass` selection and the JSON fields.
 
 ## How `gmir verify` works
 
