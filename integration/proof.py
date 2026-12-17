@@ -659,6 +659,14 @@ def search(names, dag):
     return None
 
 
+def wordsym_scope(dag, layout):
+    # read_rewrite has already checked operand widths with the typed decoder.
+    return (layout is None and "model" not in dag and "freeze" not in dag
+            and dag["guard"] == ["true"]
+            and all(op in (*AC_OPS, "G_SUB") and len(ws) == 1 and len(args) == 2
+                    for op, ws, args in dag["nodes"]))
+
+
 def candidates(names, dag, layout):
     proof = search(names, dag)
     if proof is not None:
@@ -666,6 +674,12 @@ def candidates(names, dag, layout):
             proof = splat_witness(layout, proof)
         yield proof
         return
+    if wordsym_scope(dag, layout):
+        hit, = call("wordSym", [dag])
+        if type(hit) is not bool:
+            raise RuntimeError("invalid WordSym response")
+        if hit:
+            yield dict(wordSym="eq-v1")
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     if fact_candidate(dag):
@@ -800,7 +814,14 @@ theorem verified : claim ({term}) := {term}
     if scalable and "witness" in proof:
         proof = lane_witness(layout, proof)
     source = statement(dag, layout)
-    if proof.keys() == {"facts"}:
+    if proof.keys() == {"wordSym"}:
+        demand(type(proof["wordSym"]) is str and proof["wordSym"] == "eq-v1"
+               and wordsym_scope(dag, layout))
+        source += """
+theorem verified : rewrite.Valid :=
+  WordSym.check_sound rewrite (by decide)
+"""
+    elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
     elif proof.keys() == {"bitwise"}:
@@ -1045,7 +1066,10 @@ def prove_many(items):
     while all(proof is not None for proof in proofs):
         jobs = [certify(text, names, dag, proof, layout)
                 for (text, names, dag, layout), proof in zip(items, proofs, strict=True)]
-        speculative = any("bitwise" in proof or "facts" in proof for proof in proofs)
+        # Split mixed batches on failure. A standalone WordSym miss has already
+        # been filtered out, so a failed template or audit is a tool error.
+        speculative = any("bitwise" in proof or "facts" in proof or
+                          (len(items) > 1 and "wordSym" in proof) for proof in proofs)
         try:
             audits = check_sources([source for source, _ in jobs], replaying=speculative)
         except Rejected:
