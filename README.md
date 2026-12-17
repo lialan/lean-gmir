@@ -163,6 +163,9 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 
 ### Generic MIR coverage
 
+[Independent semantic audit](docs/audits/generic-mir-2026-12.md) ·
+[Per-opcode conformance matrix](docs/audits/generic-mir-2026-12.tsv)
+
 The audit used [the 283 generic opcodes](integration/opcodes.txt) in LLVM
 `37a1706d0`. The table counts each opcode once. Of the 120 opcodes with
 compiler samples, 80 also have [scalar expression](integration/generic.py)
