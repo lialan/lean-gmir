@@ -39,20 +39,26 @@ def github(endpoint, raw=False):
     return data if raw else json.loads(data)
 
 
+def pr_files(number, report):
+    endpoint = "pulls/" + number
+    pr = github(endpoint)
+    head, base = pr["head"]["sha"], pr["base"]["sha"]
+    require(all(re.fullmatch("[a-f0-9]{40}", s) for s in (head, base)), "invalid SHA")
+    report.update(pr=int(number), head=head, base=base)
+    files = []
+    for page in range(1, 1 + (pr["changed_files"] + 99)//100):
+        files.extend(github(f"{endpoint}/files?per_page=100&page={page}"))
+    again = github(endpoint)
+    require(len(files) == pr["changed_files"] and head == again["head"]["sha"]
+            and base == again["base"]["sha"], "incomplete or changing PR file list")
+    report["passHints"] = pass_hints(item["filename"] for item in files)
+    return files
+
+
 def inputs(sources, report):
     if len(sources) == 1 and re.fullmatch("[1-9][0-9]*", sources[0]):
-        endpoint = "pulls/" + sources[0]
-        pr = github(endpoint)
-        head, base = pr["head"]["sha"], pr["base"]["sha"]
-        require(all(re.fullmatch("[a-f0-9]{40}", s) for s in (head, base)), "invalid SHA")
-        report.update(pr=int(sources[0]), head=head, base=base)
-        files = []
-        for page in range(1, 1 + (pr["changed_files"] + 99)//100):
-            files.extend(github(f"{endpoint}/files?per_page=100&page={page}"))
-        again = github(endpoint)
-        require(len(files) == pr["changed_files"] and head == again["head"]["sha"]
-                and base == again["base"]["sha"], "incomplete or changing PR file list")
-        report["passHints"] = pass_hints(item["filename"] for item in files)
+        files = pr_files(sources[0], report)
+        head = report["head"]
         for item in files:
             name = item["filename"]
             if (item["status"] != "removed" and name.startswith("llvm/test/CodeGen/")
@@ -494,6 +500,8 @@ def review(args):
     hashes = {path: sha(path) for path in set(builds.values())}
     report = dict(output=str(directory), compilers={k: dict(path=str(p), sha256=hashes[p])
                   for k,p in builds.items()}, tests=[], runs=[])
+    if args.command == "verify":
+        report["source"] = "base llc vs head llc"
     cache, counts = {}, Counter()
     for i,(name,data) in enumerate(inputs(args.sources, report)):
         mir = name.endswith(".mir")

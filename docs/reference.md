@@ -6,7 +6,7 @@ the repository root.
 - [Rewrite syntax](#standalone-mir-syntax), [scalar operations](#scalar-operations-and-limits),
   [fixed vectors](#fixed-integer-vectors) and [scalable vectors](#scalable-integer-and-pointer-vectors)
 - [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR snapshots](#compare-two-llvm-mir-snapshots)
-  and [bundled PR models](#bundled-llvm-prs)
+  and [live LLVM PRs](#live-llvm-prs) or [bundled PR models](#bundled-llvm-prs)
 - [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
   and [review drafts](#draft-a-globalisel-review)
 - [Lean library](#run-the-library), [checked results](#checked-results),
@@ -78,7 +78,7 @@ Build and run the examples from the repository root.
 lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
 gmir verify examples/xor.mir
-gmir verify --pr 215500
+gmir verify --snapshot 215500
 gmir check examples/xor.mir
 gmir eval examples/xor.mir --inputs examples/inputs.json
 gmir prove examples/carry.mir
@@ -639,17 +639,17 @@ The [extracted rewrite](../bot/rules/narrow-shl.mir) is also usable directly
 with `gmir prove`. For input `0xffffffff`, the wide shift yields
 `0x00000000ffff0000`. Keeping `nsw` on the narrow shift introduces poison.
 
-### Verify rewrites and bundled LLVM PR models
+### Verify rewrites and LLVM PRs
 
 After building, use `gmir verify` with one or more standalone GMIR rewrites
-or with the numbers of [bundled LLVM PRs](#bundled-llvm-prs).
+or with [live PRs](#live-llvm-prs) or [offline snapshots](#bundled-llvm-prs).
 
 ```sh
 gmir verify examples/xor.mir examples/weak.mir
 gmir verify examples/shift-ge32/ashr-exact.mir
-gmir verify --pr 215500
-gmir verify --pr 233470 --output checks-233470
-gmir verify --pr 215500 233470
+gmir verify --snapshot 215500
+gmir verify --snapshot 233470 --output checks-233470
+gmir verify --snapshot 215500 233470
 ```
 
 The JSON response gives the overall status and the directory containing
@@ -663,10 +663,42 @@ a bitwise Lean proof for eligible scalar rewrites with one to four inputs
 and an optional extra input guarded by `defined`. This proof is regenerated
 on each run. Inconclusive checks stay `UNKNOWN`.
 
+#### Live LLVM PRs
+
+Use an authenticated `gh` to fetch one or more llvm/llvm-project PRs.
+No registration is required.
+
+```sh
+gmir verify --pr 249668 253068
+gmir verify --pr 249668 --base-llc /path/to/base/llc --head-llc /path/to/head/llc
+```
+
+By default the checker pins the PR head and extracts changed functions
+from CodeGen MIR tests. It reads concrete FileCheck sequences without
+executing RUN lines. It checks forward refinement from each MIR input to
+the expected result. A valid rewrite can make a poison result defined.
+The reverse direction could therefore fail even for a correct rewrite.
+
+Inspect `report.json` for revisions, test inputs, functions and evidence.
+With multiple PRs each report appears in `prs`. Counts include unsupported
+files or runs as well as individual functions. Repeated runs can share
+a certificate. A `SLICE_PROVED` result covers the extracted value
+calculation under the recorded memory boundary. Even unchanged computations
+can be proved. These checks do not establish what the compiler emits.
+
+For [LLVM PR 249668](https://github.com/llvm/llvm-project/pull/249668),
+`lake env lean integration/Orc.lean` separately checks the modeled RV32 and
+RV64 KnownBits transfer for `G_ORC_B`. It assumes sound input masks and
+checks each output byte, including truncation of the RV32 result.
+
+For actual output comparisons, supply both corresponding local builds
+and one PR number. This uses the same bidirectional comparison as
+`gmir review` and can also process supported IR tests. The caller is
+responsible for matching the binaries to the revisions.
+
 #### Bundled LLVM PRs
 
-`--pr` selects local models at the revisions below. Use `gmir review` with
-two builds to compare compiler outputs for another revision or PR.
+`--snapshot` selects local models at the revisions below.
 
 The following snapshots extract GMIR pairs from recorded `llc` traces.
 Run these separately from the two scalar batches below. The checker

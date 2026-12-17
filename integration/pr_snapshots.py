@@ -205,9 +205,9 @@ def run(args, directory):
     from proof import AUDIT, Rejected, proof_source, search
     from verify import EXAMPLES, check, theorem
 
-    require(set(args.pr) <= HASHES.keys(), "run 215500 and 233470 separately from trace snapshots")
+    require(set(args.snapshot) <= HASHES.keys(), "run 215500 and 233470 separately from trace snapshots")
     snapshots, dags, extra = {}, [], []
-    for pr in dict.fromkeys(args.pr):
+    for pr in dict.fromkeys(args.snapshot):
         raw = (EXAMPLES / ("pr-" + pr + ".zip")).read_bytes()
         require(hashlib.sha256(raw).hexdigest() == HASHES[pr], "fixture hash mismatch")
         rows = {}
@@ -256,7 +256,7 @@ def run(args, directory):
     try:
         axioms = check(dags, extra)
     except Rejected:
-        return dict(status="UNKNOWN", pr=args.pr)
+        return dict(status="UNKNOWN", pr=args.snapshot)
     for pr, info in snapshots.items():
         rows = info["cases"]
         if pr == "253355":

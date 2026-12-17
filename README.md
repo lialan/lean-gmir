@@ -120,11 +120,16 @@ Read the JSON `status` even when the command exits successfully.
 | `REFUTED` | Lean checked a counterexample that satisfies the assumptions. |
 | `UNKNOWN` | The checker found neither a proof nor a counterexample. |
 
+With an authenticated GitHub CLI, pass any LLVM PR number to
+[check changed MIR tests](docs/reference.md#live-llvm-prs). For example,
+`gmir verify --pr 249668` checks whether the expected MIR refines the input.
+It does not build LLVM or run the compiler.
+
 You can also check [bundled PR models](docs/reference.md#bundled-llvm-prs)
 offline. This command checks eight shift rewrites from a fixed snapshot.
 
 ```sh
-gmir verify --pr 215500
+gmir verify --snapshot 215500
 ```
 
 Expect `"proved": 8`. The deliberately incorrect `bad-sign-fill` control

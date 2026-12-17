@@ -247,12 +247,13 @@ def verify_files(paths, directory):
     return dict(status=status, results=results)
 
 
-def verify_prs(args, directory):
+def verify_snapshots(args, directory):
     import pr_snapshots
-    if set(args.pr) & pr_snapshots.HASHES.keys():
+    if set(args.snapshot) & pr_snapshots.HASHES.keys():
         return pr_snapshots.run(args, directory)
+    require(set(args.snapshot) <= {"215500", "233470"}, "unknown offline snapshot")
     cases, negative = {}, {}
-    if "233470" in args.pr:
+    if "233470" in args.snapshot:
         raw = (EXAMPLES / "demanded-bits.zip").read_bytes()
         require(hashlib.sha256(raw).hexdigest() == DEMANDED_BITS_SHA256, "fixture hash mismatch")
         with ZipFile(io.BytesIO(raw)) as data:
@@ -260,7 +261,7 @@ def verify_prs(args, directory):
             for name in ("bad-shared", "bad-unmasked"):
                 negative[name] = data.read("controls/" + name + ".mir").decode()
         require(len(cases) == 51, "unexpected demanded-bits coverage")
-    if "215500" in args.pr:
+    if "215500" in args.snapshot:
         shifts = EXAMPLES / "shift-ge32"
         for name in ("shl", "shl-nsw", "shl-nuw", "shl-nsw-nuw",
                      "lshr", "lshr-exact", "ashr", "ashr-exact"):
@@ -279,20 +280,20 @@ def verify_prs(args, directory):
     try:
         axioms = check(dags)
     except Rejected:
-        return dict(status="UNKNOWN", pr=args.pr, count=len(rows))
+        return dict(status="UNKNOWN", pr=args.snapshot, count=len(rows))
 
     controls = {}
     for name, pair in negative.items():
         result = verify(directory, pair, {})
         require(result["status"] == "REFUTED", name)
         controls[name] = result
-    return dict(status="PROVED", pr=args.pr, regenerated=bool(args.llc), axioms=axioms,
+    return dict(status="PROVED", pr=args.snapshot, regenerated=bool(args.llc), axioms=axioms,
                 proved=rows, controls=controls)
 
 
 def run_verification(args):
     directory = output_dir(args)
-    report = verify_prs(args, directory) if args.pr else verify_files(args.files, directory)
+    report = verify_snapshots(args, directory) if args.snapshot else verify_files(args.files, directory)
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     if "snapshots" in report:
         for data in report["snapshots"].values():

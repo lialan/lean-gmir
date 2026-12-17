@@ -22,12 +22,14 @@ def run():
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
-    p = commands.add_parser("verify", help="verify GMIR rewrites or bundled LLVM PR models")
+    p = commands.add_parser("verify", help="verify GMIR rewrites or extract changes from LLVM PRs")
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
-    inputs.add_argument("--pr", nargs="+", choices=["215500", "233470", "253207", "253220", "253355", "253498"],
-                        help="verify bundled models offline")
-    p.add_argument("--llc", type=Path, help="regenerate PR 233470 dumps with a patched llc")
+    inputs.add_argument("--pr", nargs="+", metavar="NUMBER", help="extract changed LLVM tests from GitHub")
+    inputs.add_argument("--snapshot", nargs="+", metavar="NUMBER", help="replay bundled offline models")
+    p.add_argument("--base-llc", type=Path, help="compare actual output using a base build")
+    p.add_argument("--head-llc", type=Path, help="compare actual output using a patched build")
+    p.add_argument("--llc", type=Path, help="rerun the demanded-bits snapshot")
     p.add_argument("--output", type=Path, help="new directory for report.json and evidence")
     p = commands.add_parser("validate", help="check LLVM IR against an IRTranslator dump")
     p.add_argument("ir", type=Path)
@@ -52,8 +54,20 @@ def run():
     p.add_argument("--diff-only", action="store_true")
     args = parser.parse_args()
     if args.command == "verify":
-        if args.llc and "233470" not in (args.pr or []):
-            parser.error("--llc requires --pr 233470")
+        if args.llc and "233470" not in (args.snapshot or []):
+            parser.error("--llc requires --snapshot 233470")
+        if args.base_llc or args.head_llc:
+            if not (args.pr and len(args.pr) == 1 and args.base_llc and args.head_llc):
+                parser.error("supply both llc builds with one --pr")
+        if args.pr:
+            if any(not n.isascii() or not n.isdecimal() or n.startswith("0") for n in args.pr):
+                parser.error("expected positive PR numbers")
+            if args.base_llc:
+                from gisel import review
+                args.sources, args.diff_only = args.pr, False
+                return review(args)
+            from live_pr import run
+            return run(args)
         from verify import run_verification
         return run_verification(args)
     if args.command == "validate":

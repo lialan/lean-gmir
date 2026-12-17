@@ -55,6 +55,18 @@ def theorem(dag, *, declare=True):
     have mask_eq : (s.toNat ||| {n}) &&& {n-1} = (s.toNat ||| {n}) % {n} :=
       Nat.and_two_pow_sub_one_eq_mod _ {n.bit_length()-1}"""
         break
+    # Split on the byte containing the requested bit. The existing ORC.B
+    # theorem reduces each case to a test on that byte of the operand.
+    byte_cases = ""
+    if any(op == "G_ORC_B" for op, _, _ in dag["nodes"]):
+        count = widths[0] // 8
+        byte_cases = f"""
+    simp only [BitVec.getLsbD_and, Transfer.orcBit _ i hi, BitVec.extractLsb'_or, BitVec.extractLsb'_and]
+    have pos : {" ∨ ".join(f"i / 8 = {j}" for j in range(count))} := by omega
+    rcases pos with {" | ".join(["pos"] * count)}
+  all_goals
+    simp [pos, BitVec.or_eq_zero_iff]
+  all_goals"""
     decl = f'def rewrite : Rule := gmir% r#"{json.dumps(dag)}"#' if declare else ''
     return f'''
 {decl}
@@ -68,13 +80,13 @@ theorem verified : rewrite.Valid := by
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
     {cases} <;>
-      simp [extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
+      simp [orcVal, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
   all_goals repeat' (splitCond <;> try simp_all [resizeVal, strict, Refines])
   all_goals try simp [Refines]
   all_goals
     try (rename_i hbad; apply hbad; simp [BitVec.ofBool])
     apply BitVec.eq_of_getLsbD_eq
-    intro i hi
+    intro i hi{byte_cases}
     try simp only [{facts}]
     try simp only [{projection}BitVec.getLsbD_sshiftRight, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft,
       BitVec.getLsbD_signExtend, BitVec.getLsbD_and, BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, BitVec.getLsbD_or,

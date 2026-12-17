@@ -17,7 +17,7 @@ def dependencies():
                                "lakefile.toml", "lake-manifest.json", "integration/worker.py",
                                "integration/bitwise.py", "integration/frozen.py", "integration/models.py", "integration/selection.py", "integration/policies.py",
                                "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/verify.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
+                               "integration/verify.py", "integration/live_pr.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
     return dict(header=HEADER, lean=toolchain(), files={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
 
@@ -626,6 +626,9 @@ def search(names, dag):
 def bitwise_candidate(dag):
     # Bound case splitting in the bitwise tactic. Each input adds a poison case.
     ops = {op for op, _, _ in dag["nodes"]}
+    if "G_ORC_B" in ops:
+        return (dag["guard"] == ["true"] and dag["inputs"] in ([32], [64])
+                and ops <= {"G_ORC_B", "G_AND", "G_OR", "G_XOR"})
     return (dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
             and ({"G_SHL", "G_ZEXT"} <= ops or {"G_LSHR", "G_TRUNC"} <= ops
                  or {"G_MERGE_VALUES", "G_TRUNC"} <= ops)

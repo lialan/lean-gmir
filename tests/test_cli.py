@@ -957,6 +957,21 @@ ret %dst
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path)["replay"], "ACCEPTED")
 
+    def test_orc_byte_mask(self):
+        self.path.write_text("""inputs %x:_(i32)
+%a:_(i32) = G_OR %x, i32 1
+%b:_(i32) = G_ORC_B %a
+%c:_(i32) = G_AND %b, i32 255
+ret %c
+=>
+ret i32 255
+""")
+        cert = self.work / "orc.gmir"
+        self.assertEqual(self.cli("prove", self.path, "--certificate", cert)["status"], "PROVED")
+        self.assertEqual(self.cli("replay", cert, "--rewrite", self.path)["replay"], "ACCEPTED")
+        self.path.write_text(self.path.read_text().replace("G_OR %x, i32 1", "G_OR %x, i32 256"))
+        self.assertEqual(self.cli("prove", self.path)["status"], "REFUTED")
+
     def test_target_bits(self):
         self.path.write_text(json.dumps({"%x": "0000000100008000"}))
         case = self.work / "orc.mir"
@@ -1369,7 +1384,7 @@ ret i16 0
 
     def test_verify_pr(self):
         out = self.work/"checks"
-        answer = self.cli("verify", "--pr", "215500", "--output", out)
+        answer = self.cli("verify", "--snapshot", "215500", "--output", out)
         self.assertEqual(answer["status"], "PROVED")
         self.assertEqual(answer["proved"], 8)
         self.assertEqual(answer["controls"], {"bad-sign-fill": "REFUTED"})
@@ -1378,7 +1393,7 @@ ret i16 0
 
     def test_verify_pr_snapshots(self):
         out = self.work/"checks"
-        answer = self.cli("verify", "--pr", "253207", "253220", "253355", "253498",
+        answer = self.cli("verify", "--snapshot", "253207", "253220", "253355", "253498",
                           "--output", out)
         self.assertEqual(answer["status"], "CHECKED")
         rows = answer["snapshots"]
