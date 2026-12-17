@@ -52,6 +52,20 @@ class Translation(unittest.TestCase):
                 for key in ("forward", "reverse"):
                     self.assertEqual(item[key]["replay"], "ACCEPTED")
 
+    def test_vector_index_width(self):
+        source = "define i32 @lane(i32 %x) {\n  ret i32 %x\n}\n"
+        target = dict(triple="aarch64", layout="e-i64:64")
+        body = """bb.0:
+%0:_(i32) = COPY $w0
+%1:_(<2 x i32>) = G_BUILD_VECTOR %0, %0
+%2:_(i32) = G_CONSTANT i32 0
+%3:_(i32) = G_EXTRACT_VECTOR_ELT %1, %2(i32)
+$w0 = COPY %3(i32)
+RET_ReallyLR implicit $w0"""
+        result = gisel.validate_functions(source, target, {"lane": body.splitlines()}, None, {})
+        self.assertEqual(result["lane"]["status"], "UNSUPPORTED")
+        self.assertIn("vector index", result["lane"]["reason"])
+
     def test_aggregate(self):
         signature, _, _ = gisel.computation(gisel.functions(DUMP, "ir-translator")["addresses"])
         target = dict(triple="aarch64", layout="e-i64:64")

@@ -1,7 +1,8 @@
 """Project matched machine traces to typed, pure SSA obligations."""
 import re
 
-from mir import CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER, TYPE, Unsupported, bindings
+from mir import (CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER,
+                 TYPE, Unsupported, bindings, check_vector_index)
 
 PURE = OPS | DIVFIX | set(MINMAX3) | COPIES | POINTER_OPS | CONVERSIONS | set("""
 G_CONSTANT G_ICMP G_FCMP G_BUILD_VECTOR G_BUILD_VECTOR_TRUNC G_CONCAT_VECTORS
@@ -100,6 +101,7 @@ def trace(lines, fixture, ids):
             load = re.fullmatch(rf"G_LOAD ({REGISTER})\((p\d+)\)", rhs)
             store = re.fullmatch(rf"G_STORE ({REGISTER})\({TYPE}\), ({REGISTER})\((p\d+)\)", stmt)
             check(load or store, "unmodeled memory instruction " + line)
+            check(not re.search(r"\)\s*,\s*\(", mmo), "expected one memory operand")
             check(not re.search(r"\b(atomic|unordered|monotonic|acquire|release|seq_cst)\b", mmo),
                   "ordered memory access")
             if load:
@@ -136,6 +138,9 @@ def trace(lines, fixture, ids):
         defs = bindings(lhs)
         uses = [m[1] for m in USE.finditer(rhs)]
         key = USE.sub(lambda m: "#" + str(value(*m.groups())), rhs)
+        # Equal inputs do not force separate ANYEXTs to choose the same address bits.
+        if op[1] == "G_ANYEXT":
+            key = object()
         for slot, (reg, ty) in enumerate(defs):
             define(reg, ty, (key, slot, tuple(t for _, t in defs)))
         code.append(([x for x, _ in defs], uses, line))
@@ -270,8 +275,22 @@ def project(left, right, fixture, *, little=None):
     return ("inputs "+decl+"\n" if decl else ""), rename(x, src), rename(y, dst), info
 
 
+def check_vector_indices(lines, triple):
+    # Check original types before projection can discard the index or its definition.
+    if not triple or not any("_VECTOR_ELT" in line for line in lines):
+        return
+    types = dict(re.findall(rf"({REGISTER}):_\({TYPE}\)", "\n".join(lines)))
+    for line in lines:
+        if re.search(r"\bG_(?:INSERT|EXTRACT)_VECTOR_ELT\s", line):
+            index = line.rpartition(",")[2].strip()
+            reg = USE.fullmatch(index)
+            ty = types.get(reg[1], "") if reg else index.partition(" ")[0]
+            check_vector_index(triple, ty)
+
+
 def lower_instructions(lines, triple):
     """Expand target instructions only when the dump identifies the target."""
+    check_vector_indices(lines, triple)
     prefix = fresh_prefix(lines, "%lower")
     code, expanded = [], []
     arch = triple.partition("-")[0]

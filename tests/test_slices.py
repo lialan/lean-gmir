@@ -111,6 +111,29 @@ class Slices(unittest.TestCase):
             with self.subTest(other=other), self.assertRaisesRegex(gisel.Unsupported, "volatile events"):
                 project(vector.splitlines(), other.splitlines(), False, little=True)
 
+    def test_anyext_address(self):
+        shared = """bb.0:
+liveins: $x0
+%p:_(p0) = COPY $x0
+%u:_(i32) = G_CONSTANT i32 0
+%a:_(i64) = G_ANYEXT %u(i32)
+%k:_(i64) = G_CONSTANT i64 63
+%x:_(i64) = G_LSHR %a, %k(i64)
+%q:_(p0) = G_PTR_ADD %p, %x(i64)
+%v:_(i8) = G_LOAD %q(p0) :: (volatile load (i8))
+%w:_(i8) = G_LOAD %q(p0) :: (volatile load (i8))
+%z:_(i32) = G_ZEXT %w(i8)
+$w0 = COPY %z(i32)
+RET_ReallyLR implicit $w0"""
+        split = shared.replace("%w:_(i8) = G_LOAD %q", """%b:_(i64) = G_ANYEXT %u(i32)
+%y:_(i64) = G_LSHR %b, %k(i64)
+%r:_(p0) = G_PTR_ADD %p, %y(i64)
+%w:_(i8) = G_LOAD %r""")
+        with self.assertRaisesRegex(gisel.Unsupported, "volatile events"):
+            project(shared.splitlines(), split.splitlines(), False)
+        project(shared.replace("G_ANYEXT", "G_ZEXT").splitlines(),
+                split.replace("G_ANYEXT", "G_ZEXT").splitlines(), False)
+
     def test_split_load(self):
         for order, expected in [("E", "SLICE_PROVED"), ("e", "SLICE_REFUTED")]:
             with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
@@ -165,6 +188,20 @@ class Slices(unittest.TestCase):
                 with self.assertRaises(gisel.Unsupported):
                     project(plain.splitlines(), bad.splitlines(), False)
 
+    def test_multiple_memory_operands(self):
+        for op in ("G_LOAD", "G_SEXTLOAD", "G_ZEXTLOAD", "G_STORE"):
+            kind = "store" if op == "G_STORE" else "load"
+            ty = "i16" if "EXT" in op else "i32"
+            mmo = f"({kind} ({ty}), align 4)"
+
+            def duplicate(body):
+                if kind == "load":
+                    body = body.replace("G_LOAD", op)
+                return body.replace(f"({kind} (i32))", f"{mmo}, {mmo}").splitlines()
+
+            with self.subTest(op=op), self.assertRaisesRegex(gisel.Unsupported, "one memory operand"):
+                project(duplicate(BODY), duplicate(HEAD), False)
+
     def test_mmo(self):
         left = BODY.splitlines()
         right = BODY.replace("load (i32)", "load (i32), align 16").splitlines()
@@ -181,6 +218,31 @@ class Slices(unittest.TestCase):
                                           f"%a:_(i32) = {a}\nret %a\n",
                                           f"%b:_(i32) = {b}\nret %b\n")
                 self.assertEqual(result["status"], "PROVED")
+
+    def test_vector_index_width(self):
+        from mir import GFX1100, read_rewrite
+        for op, ty, args in [("G_EXTRACT_VECTOR_ELT", "i32", "%v"),
+                             ("G_INSERT_VECTOR_ELT", "<2 x i32>", "%v, i32 7")]:
+            def lines(width):
+                return ["bb.0:", "%v:_(<2 x i32>) = COPY $d0",
+                        f"%i:_(i{width}) = G_CONSTANT i{width} 1",
+                        f"%r:_({ty}) = {op} {args}, %i", f"$d0 = COPY %r({ty})"]
+
+            for triple, width, other in [("aarch64-linux-gnu", 64, 32), ("amdgcn-amd-amdhsa", 32, 64)]:
+                good, bad = lines(width), lines(other)
+                gisel.lower_instructions(good, triple)
+                for a, b in [(good, bad), (bad, good)]:
+                    result = gisel.compare(a, b, None, {}, False, "e", fixture=True, triple=triple)
+                    self.assertEqual(result["status"], "UNSUPPORTED")
+                    self.assertIn("vector index", result["reason"])
+            for width in (32, 64):
+                side = "\n".join([*lines(width)[2:4], "ret %r", ""])
+                text = f"target {GFX1100}\ninputs %v:_(<2 x i32>)\n" + side + "=>\n" + side
+                if width == 32:
+                    read_rewrite(text)
+                else:
+                    with self.assertRaisesRegex(gisel.Unsupported, "vector index"):
+                        read_rewrite(text)
 
     def test_target_expansion(self):
         from mir import read_rewrite

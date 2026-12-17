@@ -808,7 +808,7 @@ def match(obj):
         first = INTRINSIC + "readfirstlane"
         convergent = first.replace("G_INTRINSIC:", "G_INTRINSIC_CONVERGENT:")
         if (widths == [32] and obj["guard"] == ["uniform", obj["inputs"][0][0]]
-                and src in ((first, 32, 0), (convergent, 32, 0))
+                and src == (convergent, 32, 0)
                 and dst == ("G_AMDGPU_READANYLANE", 32, 0)):
             return "readFirstUniform", "Legalizer.readFirstUniform"
         return

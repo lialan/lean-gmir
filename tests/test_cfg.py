@@ -44,8 +44,18 @@ class ControlFlow(unittest.TestCase):
                 self.assertEqual(result["status"],expected)
                 self.assertEqual(result["forward"]["replay"],"ACCEPTED")
 
+    def test_return_copy_order(self):
+        define = "%4:_(i32) = COPY %3(i32)"
+        use = "$w0 = COPY %4(i32)"
+        copy = "$w0 = COPY %3(i32)"
+        flatten(DIAMOND.replace(copy, define + "\n" + use).splitlines())
+        with self.assertRaises(gisel.Unsupported):
+            flatten(DIAMOND.replace(copy, use + "\n" + define).splitlines())
+
     def test_reject(self):
         for m in [("G_BR %bb.3","G_BR %bb.0"), ("%bb.1(0x","%bb.3(0x"),
+                  ("bb.3:", "bb.3:\n%4:_(i32) = G_CONSTANT i32 0"),
+                  ("bb.3:", "bb.3:\n$w1 = COPY %1(i32)"),
                   ("%2(i32), %bb.2","%2(i32), %bb.1"), ("G_BR %bb.3","G_BR %bb.4"),
                   ("bb.2:", "bb.2:\nG_STORE %1, %2"), ("%2(i32), %bb.2","%3(i32), %bb.2")]:
             with self.subTest(m=m), self.assertRaises(gisel.Unsupported):

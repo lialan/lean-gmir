@@ -35,20 +35,9 @@ def flatten(lines):
         if body and body[0].startswith("liveins:"):
             check(i == 0, "non-entry physical live-in")
             body.pop(0)
+        outputs = {}
         if body and re.fullmatch(RETURN, body[-1]):
-            ret = body.pop()
-            outputs = {}
-            remaining = []
-            for line in body:
-                if out := OUTPUT.fullmatch(line):
-                    check(out[1] not in outputs, "duplicate return copy")
-                    outputs[out[1]] = out[2], out[3]
-                else:
-                    check(not outputs or "$" not in line, "physical use after return copy")
-                    remaining.append(line)
-            body = remaining
-            check(outputs, "missing CFG return value")
-            returns[key] = ret, outputs
+            returns[key] = body.pop(), outputs
             destinations = []
         else:
             target = keys[i+1] if i+1 < len(keys) else None
@@ -67,13 +56,27 @@ def flatten(lines):
             check(dest in blocks, "unknown CFG destination")
             preds[dest].add(key)
         code[key] = []
+        seen_non_phi = False
+        copied = set()
         for line in body:
+            if PHI.fullmatch(line):
+                check(not seen_non_phi, "PHI after non-PHI")
+            else:
+                seen_non_phi = True
+            if key in returns and (out := OUTPUT.fullmatch(line)):
+                check(out[1] not in outputs, "duplicate return copy")
+                outputs[out[1]] = out[2], out[3]
+                copied.add(out[2])
+                continue
+            check(not outputs or "$" not in line, "physical use after return copy")
             lhs, eq, rhs = line.partition(" = ")
             check(eq and not re.search(r"::|\bG_[SU](?:DIV|REM)|\bG_BR", line),
                   "CFG needs pure, non-trapping instructions")
             defs = bindings(lhs)
             for name, _ in defs:
                 check(name not in defined, "multiple SSA definitions")
+                # Moving a return copy to the exit must not hide a forward use.
+                check(name not in copied, "return copy before definition")
                 defined.add(name)
             code[key].append((line, defs, rhs))
 
@@ -115,6 +118,7 @@ def flatten(lines):
             result.append(", ".join(lhs)+" = "+rhs)
         if key in returns:
             ret, outputs = returns[key]
+            check(outputs, "missing CFG return value")
             return ret, {p:(read(reg,env),ty) for p,(reg,ty) in outputs.items()}
         cond, dest = edges[key]
         then_ret, yes = walk(dest[0], path+[key], env)

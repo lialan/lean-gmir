@@ -10,7 +10,7 @@ import tempfile
 from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
-from slices import lower_instructions, memory_change, project
+from slices import check_vector_indices, lower_instructions, memory_change, project
 from worker import BIN, require
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -428,6 +428,7 @@ def validate_functions(ir, target, bodies, directory, cache):
             results[name] = dict(status="NO_COMPARABLE_GMIR")
             continue
         try:
+            check_vector_indices(bodies[name], target["triple"])
             signature, inputs, actual = computation(fold_insert_extract(bodies[name]))
             expected = reference(source[name], signature, target)
         except (Invalid, Unsupported) as exc:

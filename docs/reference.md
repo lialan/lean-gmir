@@ -363,7 +363,10 @@ of the rewrite.
   over two four-lane vectors. Index 5 selects lane 1 of the second input.
   Repeated indices are allowed.
 - `G_EXTRACT_VECTOR_ELT` and `G_INSERT_VECTOR_ELT` take a scalar index
-  as their last operand. Use an in-range constant, a sufficiently narrow
+  as their last operand. For AArch64 dumps the index must be 64 bits,
+  even under ILP32. AMDGPU dumps and AMDGPU target profiles require
+  32 bits. Target-independent rewrites have no target width constraint.
+  Use an in-range constant, a sufficiently narrow
   index, its zero extension, an AND with a literal below the lane count
   or an unsigned remainder by a positive literal up to the lane count.
   For instance, `%k:_(i32) = G_AND %i, i32 3` bounds the index of a
@@ -453,7 +456,7 @@ is unavailable for these models and frozen choices.
 | [Packed FP8 or BF8](../examples/packed-fp8.mir) | An arbitrary shared pair of converted bytes and a preserved half-word. Conversion accuracy is outside this model |
 | [Wave exit](../examples/wave-exit.mir) | A single wave32 or wave64 if.break mask recurrence over any finite sequence of predicates. Block numbers, PHI incoming order, successor order and copies of the loop mask may vary |
 | [Wave exit with a counter](../examples/wave-counter.mir) | The mask records which active lanes left. An independent wrapping i32 counter is captured per lane and can differ at the exit |
-| [First and arbitrary active lanes](../examples/readanylane.mir) | The first lane is computed from EXEC. The replacement may pick any active lane. Requires nonempty EXEC and uniform active i32 values at a single program point |
+| [First and arbitrary active lanes](../examples/readanylane.mir) | `llvm.amdgcn.readfirstlane` requires `G_INTRINSIC_CONVERGENT`. The first lane is computed from EXEC. The replacement may pick any active lane. Requires nonempty EXEC and uniform active i32 values at a single program point |
 | [Volatile widening](../examples/volatile-no-widen.mir) | Proves that widening an over-aligned volatile vector load to the next power of two changes the observable event. No target split policy is required |
 | [Volatile v3i16](../examples/volatile-v3i16.mir) | The explicit AArch64 policy assumes three ordered halfword events for a non-native six-byte load at alignment 8. The proof checks the event trace and the three little-endian return lanes for arbitrary read values. The general memory comparison still preserves event boundaries |
 | [NEON mixed banks](../examples/sqadd-mixed.mir) and [GPR copies](../examples/uqadd-gpr.mir) | Compare two MIR bodies for scalar i32 or i64 SQADD, UQADD, SQSUB and UQSUB. The reader checks live-ins, register classes, copies and return registers. Lean checks the low-lane value with arbitrary upper bits. Excludes status flags and the selector implementation |
@@ -485,7 +488,8 @@ ABI conventions and the bindings in the report remain trusted.
 
 The slicer traces returns and store values back to physical inputs and loads.
 It compares ordinary full-width accesses in order, including exact memory
-operands and structurally identical SSA addresses. Matched loads become
+operands and structurally identical SSA addresses. Each generic load or
+store must carry exactly one memory operand. Matched loads become
 independent shared inputs. The result has a `SLICE_` prefix because an
 abstract counterexample might be unreachable in actual memory. Changes
 confined to memory operands have status `MEMORY_OPERAND_CHANGE`. Inspect
@@ -496,7 +500,9 @@ parts with the same base, contiguous bytes and per-byte alignment. This
 comparison assumes ordinary accessible memory and ignores faults and
 concurrent observations. Volatile loads must preserve the complete event
 sequence including width, address and memory operands. Changed volatile
-events, volatile stores and atomics are unsupported.
+events, volatile stores and atomics are unsupported. The slicer cannot
+match addresses that depend on `G_ANYEXT` across traces. Separate
+extensions may choose different high bits even for identical inputs.
 
 The dump importer expands AArch64 fixed-vector immediate `G_VASHR` and
 `G_VLSHR` and AMDGPU `G_AMDGPU_CVT_F32_UBYTE0` through `UBYTE3` only
@@ -507,6 +513,8 @@ expansions are trusted assumptions about the target instructions.
 For acyclic, pure machine functions the importer follows explicit jumps
 and fallthroughs, checks listed successors and PHI predecessors, and
 merges each return register with a `G_SELECT` on the branch condition.
+PHIs must precede other instructions in their block. Each return COPY
+must read a value already defined on every path reaching the COPY.
 `CFG_PROVED` and `CFG_REFUTED` describe these guarded values, including
 poison on a branch predicate. This is a value model. It does not model
 branch UB, divergence, EXEC masks or speculative effects. Loops,

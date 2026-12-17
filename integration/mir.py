@@ -182,6 +182,19 @@ POINTER_OPS = {"G_PTR_ADD", "G_PTRMASK", "G_INTTOPTR", "G_PTRTOINT"}
 COPIES = {"COPY", "G_CONSTANT_FOLD_BARRIER", "G_BITCAST"}
 
 
+def check_vector_index(triple, ty):
+    # MachineVerifier checks the target's getVectorIdxWidth before legalization.
+    arch = triple.partition("-")[0]
+    if arch in ("aarch64", "aarch64_be", "aarch64_32", "arm64", "arm64_32", "arm64e"):
+        width = 64
+    elif re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?|r600", arch):
+        width = 32
+    else:
+        return
+    if not re.fullmatch(rf"[isf]{width}", ty):
+        raise Unsupported(f"expected {width}-bit vector index for {arch}")
+
+
 def check_pointers(op, defs, types):
     dst = pointer(defs[0][1])
     ps = [pointer(t) for t in types]
@@ -318,6 +331,8 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 match = re.fullmatch(r"intrinsic\(@(llvm\.[a-z0-9_.]+)\)", args.pop(0))
                 expect(match, "expected intrinsic(@llvm.name)")
                 expect(profile, "missing target declaration")
+                if match[1] == "llvm.amdgcn.readfirstlane" and op != "G_INTRINSIC_CONVERGENT":
+                    raise Unsupported("llvm.amdgcn.readfirstlane requires G_INTRINSIC_CONVERGENT")
                 if op == "G_INTRINSIC_CONVERGENT" and (
                         profile != GFX1100 or match[1] != "llvm.amdgcn.readfirstlane"):
                     raise Unsupported("unmodeled convergent intrinsic")
@@ -346,7 +361,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             if op in ("G_UMULL", "G_SMULL", "G_ANYEXT"):
                 expect(not any(re.search(r"\bf\d+", t) for _,t in defs + operands),
                        "expected integer type for " + op)
-            check_pointers(op, defs, [t for _,t in operands])
+            types = [t for _,t in operands]
+            if profile and op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"):
+                check_vector_index(profile.split()[0], types[-1])
+            check_pointers(op, defs, types)
             op = " ".join([*(f for f in FLAGS if f in flags), op])
             if bank:
                 op = bank + " " + op

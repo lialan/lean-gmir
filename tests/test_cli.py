@@ -1159,6 +1159,15 @@ ret i16 0
         self.path.write_text(text.replace("i32 32767", "i32 32768"))
         self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    def test_readfirstlane_convergence(self):
+        text = (EX/"readanylane.mir").read_text()
+        self.path.write_text(text.replace("G_INTRINSIC_CONVERGENT", "G_INTRINSIC"))
+        cert = self.work / "wrong.gmir"
+        result = self.cli("prove", self.path, "--certificate", cert, code=3)
+        self.assertEqual(result["status"], "UNSUPPORTED")
+        self.assertIn("G_INTRINSIC_CONVERGENT", result["reason"])
+        self.assertFalse(cert.exists())
+
     def test_legalizer_limits(self):
         for name, old, new in [
                 ("udivfix-zero", "%y, 0", "%y, 1"),
