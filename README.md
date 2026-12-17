@@ -163,10 +163,10 @@ For AMDGPU, [`IntrinsicsAMDGPU.td`][intrinsics] declares the signatures.
 
 ### What we checked
 
-Lean matched [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
-on **152,527 samples**. The [GMIR sampler](integration/opcheck.py) covered
-**120 of 189** opcodes in its inventory. A [separate check](integration/intrinsics.py)
-covered **10 AMDGPU intrinsics** on `gfx1100`.
+These tests run separately from `gmir verify`. Lean checked **152,527 samples**
+against [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
+across [120 generic opcodes](integration/opcheck.py) and
+[10 AMDGPU intrinsics](integration/intrinsics.py).
 
 | Check | Operations | Samples | Examples |
 | --- | ---: | ---: | --- |
@@ -179,9 +179,10 @@ covered **10 AMDGPU intrinsics** on `gfx1100`.
 | **Generic GMIR subtotal** | **120** | **150,123** | [Per-opcode counts](results/b155276/ledger.json) |
 | AMDGPU intrinsics | 10 | 2,404 | 24-bit multiplication, bit extraction, `frexp` |
 
-The Lean kernel checks each sampled result against LLVM's constant folds
-or KnownBits. Agreement on these samples does not prove equivalence for
-all inputs. [Reproduce the checks](docs/reference.md#reproduce-the-compiler-experiments).
+The Lean kernel verified that the models of LLVM's constant folds and
+KnownBits matched the recorded results on these inputs. These checks
+do not prove a rewrite correct for all inputs.
+[Reproduce the checks](docs/reference.md#reproduce-the-compiler-experiments).
 
 ## Further reading
 
