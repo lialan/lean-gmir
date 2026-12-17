@@ -133,6 +133,30 @@ should be `REFUTED`.
 **Research only.** A proof covers the modeled rewrite. You still need to
 check that LLVM applies it only when the assumptions hold.
 
+## Semantic cross-checks against LLVM
+
+Lean matched [LLVM `37a1706d0`](https://github.com/llvm/llvm-project/tree/37a1706d0eac1774701a0a44d9fb4fa542f56fde)
+on **152,527 samples**. The [GMIR sampler](integration/opcheck.py) covered
+**120 of 189** opcodes in its inventory. A [separate check](integration/intrinsics.py)
+covered **10 AMDGPU intrinsics** on `gfx1100`.
+
+| Check | Operations | Samples | Examples |
+| --- | ---: | ---: | --- |
+| Scalar expressions | 52 | 23,075 | Arithmetic, shifts, poison on overshifts |
+| Integer folds | 25 | 2,524 | Bit counts, division by zero with no fold |
+| Conversions | 4 | 2,004 | Float extension and truncation, saturating casts |
+| Strict floating point | 9 | 92,394 | Rounding modes, 58,320 exception masks |
+| Non-strict floating point | 16 | 25,116 | Fused multiply-add, min/max with NaNs |
+| Unary floating point | 14 | 5,010 | Rounding, conversion to integers |
+| **Generic GMIR subtotal** | **120** | **150,123** | [Per-opcode counts](results/b155276/ledger.json) |
+| AMDGPU intrinsics | 10 | 2,404 | 24-bit multiplication, bit extraction, `frexp` |
+
+The Lean kernel checks each sampled result against LLVM's constant folds
+or KnownBits. Agreement on these samples does not prove equivalence for
+all inputs. [Reproduce the checks](docs/reference.md#reproduce-the-compiler-experiments).
+
+## Further reading
+
 See the [examples](examples/), [MIR syntax](docs/reference.md#standalone-mir-syntax),
 [certificate replay](docs/reference.md#results-and-replay) and
 [full reference](docs/reference.md) for more.
