@@ -27,6 +27,21 @@ theorem merge (w n r s : Nat) (h : 2*n ≤ w ∧ 0 < n ∧ r = w-n ∧ s+1 = n)
     simp [bfm, off, mask, show ¬i-n < n by omega]
     grind
 
+/-- A low subregister copy and scalar DUP extract lanes without observing
+    the padding of the Q register. Allow both shared and separate inserts. -/
+theorem unmergeLanes (width lane count : Nat) (indices : List Nat)
+    (h : count * lane = width ∧ width ≤ 128 ∧ indices = List.range count)
+    (x : BitVec width) (pad : Nat → BitVec (128-width)) :
+    ∀ i ∈ indices, ((pad i ++ x).extractLsb' (i*lane) lane) =
+      (x.extractLsb' (i*lane) lane) := by
+  intro i hi
+  rw [h.2.2, List.mem_range] at hi
+  have bound := Nat.mul_le_mul_right lane hi
+  rw [Nat.succ_mul, h.1] at bound
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  simp [BitVec.getLsbD_append, hj, show i*lane+j < width by omega]
+
 /-- UMOV zero-extends a lane, including lane zero. The padding inserted
     to make a Q register is unconstrained and may differ between copies. -/
 theorem unmerge (width lane count : Nat) (indices : List Nat)
@@ -35,13 +50,7 @@ theorem unmerge (width lane count : Nat) (indices : List Nat)
     ∀ i ∈ indices, ((pad i ++ x).extractLsb' (i*lane) lane).setWidth (max 32 lane) =
       (x.extractLsb' (i*lane) lane).setWidth (max 32 lane) := by
   intro i hi
-  rw [h.2.2, List.mem_range] at hi
-  have bound := Nat.mul_le_mul_right lane hi
-  rw [Nat.succ_mul, h.1] at bound
-  congr 1
-  apply BitVec.eq_of_getLsbD_eq
-  intro j hj
-  simp [BitVec.getLsbD_append, hj, show i*lane+j < width by omega]
+  rw [unmergeLanes width lane count indices h x pad i hi]
 
 /-- Lane identifiers denote input bytes or constants. None denotes an
     unconstrained lane. The source may leave more lanes undefined. -/

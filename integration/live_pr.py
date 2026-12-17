@@ -30,9 +30,9 @@ def changed_lines(item, text):
     return changed
 
 
-def changed_functions(item, text):
+def changed_functions(item, text, *, banked=False):
     changed = changed_lines(item, text)
-    functions = gisel.functions(text, "dump")
+    functions = gisel.functions(text, "dump", banked=banked)
     if changed is None:
         return functions
     selected = {}
@@ -110,29 +110,77 @@ def pipeline(run):
     arch = triple.partition("-")[0]
     layout = {"aarch64_be": "E", "aarch64": "e", "arm64": "e",
               "riscv64": "e", "riscv32": "e-p:32:32"}.get(arch, "")
-    return prefix, triple, layout
+    banked = "-run-pass=instruction-select" in args
+    if banked:
+        require(arch in ("aarch64", "arm64") and sum(x.startswith("-mtriple=") for x in args) == 1,
+                "expected little-endian AArch64")
+        require(not any("-neon" in x for x in args), "NEON disabled")
+    return prefix, triple, layout, banked
+
+
+def fpr_slice(name, lines, prefix):
+    """Stop before the lane consumers, including any FP operations."""
+    from models import neon_operands
+    from selection import definitions, fpr_unmerge
+
+    require(lines, "expected legalized, banked SSA input")
+    before = [s for s in lines if not s.startswith((";", "#"))]
+    require(before and re.fullmatch(r"bb\.\d+:", before[0]) and
+            not any(s.startswith("bb.") for s in before[1:]), "expected one basic block")
+    src = neon_operands(before[1:])
+    dst = expected(lines, prefix, name)[1:]
+    require(len(src) >= 3 and " = G_UNMERGE_VALUES " in src[2], "expected FPR unmerge")
+    names = [r.partition(":")[0] for r in src[2].partition(" = ")[0].split(", ")]
+    first = next((i for i, s in enumerate(dst) if re.search(r":fpr(?:8|16) = COPY ", s)), None)
+    require(first is not None, "missing low lane copy")
+    end = first + len(names)
+    require(fpr_unmerge(src[:3], dst[:end]), "unmatched FPR lane extraction")
+    outputs = definitions(dst[:end])[-len(names):]
+
+    # Bind output order to uses even when FileCheck renames every virtual register.
+    def uses(tail, regs):
+        return [r for line in tail for r in re.findall(REGISTER, line) if r in regs]
+
+    require(uses(src[3:], names) == names and uses(dst[end:], outputs) == outputs,
+            "ambiguous or reordered lane uses")
+    if src[3].startswith("$"):
+        # The return may name a wider register, so stop at the scalar copies.
+        low = "b" if ":fpr8 " in dst[first] else "h"
+        for tail, regs in ((src[3:], names), (dst[end:], outputs)):
+            copies = [f"${low}{i} = COPY {r}" for i, r in enumerate(regs)]
+            require(tail[:-1] == copies and tail[-1] == src[-1] and
+                    tail[-1].startswith("RET_ReallyLR "), "mismatched lane copies")
+    rewrite = "\n".join(["banks aarch64", "bb.0:", *src[:3], "=>", "bb.0:", *dst[:end], ""])
+    return rewrite, dict(scope="FPR lane extraction only", source=names, target=outputs)
 
 
 def analyze(item, text, directory, cache):
-    functions = changed_functions(item, text)
-    require(functions, "no changed MIR functions")
     commands = list(gisel.runs(text, mir=True))
     require(commands, "no MIR pass RUN")
     for command in commands:
         result = dict(file=item["filename"], command=command, functions={})
         try:
-            prefix, triple, layout = pipeline(command)
+            prefix, triple, layout, banked = pipeline(command)
+            functions = changed_functions(item, text, banked=banked)
+            require(functions, "no changed MIR functions")
         except ValueError as e:
             yield dict(result, status="UNSUPPORTED", reason=str(e))
             continue
         for name, lines in functions.items():
             try:
-                left, right = extract(name, lines, prefix)
+                if banked:
+                    rewrite, boundary = fpr_slice(name, lines, prefix)
+                else:
+                    left, right = extract(name, lines, prefix)
             except ValueError as e:
                 row = dict(status="UNSUPPORTED", reason=str(e))
             else:
-                row = gisel.compare(left, right, directory, cache, False, layout,
-                                    fixture=True, triple=triple, forward=True)
+                if banked:
+                    row = gisel.refinement(directory, cache, rewrite)
+                    row.update(status="SLICE_" + row["status"], boundary=boundary)
+                else:
+                    row = gisel.compare(left, right, directory, cache, False, layout,
+                                        fixture=True, triple=triple, forward=True)
             result["functions"][name] = row
         yield result
 

@@ -24,6 +24,66 @@ def merge(src, dst):
         return "merge", "Selection.merge 32 16 16 15 (by decide)"
 
 
+def widen(expected, regs, value, width, count):
+    """Match one shared Q register or one fresh register per extraction."""
+    if len(regs) not in (2, 2*count):
+        return
+    sub = "ssub" if width == 32 else "dsub"
+    for pad, wide in zip(regs[::2], regs[1::2]):
+        expected.extend([f"{pad}:fpr128 = IMPLICIT_DEF",
+                         f"{wide}:fpr128 = INSERT_SUBREG {pad}, {value}, %subreg.{sub}"])
+    return [regs[1]] * count if len(regs) == 2 else regs[1::2]
+
+
+def fpr_unmerge(src, dst):
+    """Check the ordered scalar FPR outputs of one G_UNMERGE_VALUES."""
+    if len(src) < 3 or not (regs := definitions(dst)):
+        return
+    shape = re.fullmatch(rf"({REGISTER}):fpr\((?:<([248]) x (i8|i16|i32|f16)>|i(32|64))\) = COPY (\$[sd]0)",
+                         src[1])
+    if not shape:
+        return
+    v, phys = shape[1], shape[5]
+    width = int(shape[4]) if shape[4] else int(shape[2]) * int(shape[3][1:])
+    if width not in (32, 64) or phys != {32: "$s0", 64: "$d0"}[width]:
+        return
+    # A Q live-in also provides its low D or S subregister.
+    if src[0] not in ("liveins: " + phys, "liveins: $q0"):
+        return
+    lhs, _, rhs = src[2].partition(" = ")
+    lane = re.match(rf"{REGISTER}:fpr\((i8|i16|f16)\)", lhs)
+    if not lane or rhs != f"G_UNMERGE_VALUES {v}":
+        return
+    ty = lane[1]
+    if (ty == "f16") != (shape[3] == "f16"):
+        return
+    n = int(ty[1:])
+    count = width // n
+    names = [arg.partition(":")[0] for arg in lhs.split(", ")]
+    if (len(names) != count or len(set([v, *names])) != count+1 or
+            not all(re.fullmatch(REGISTER, r) for r in names) or
+            lhs != ", ".join(f"{r}:fpr({ty})" for r in names)):
+        return
+    copy, outputs = regs[0], regs[-count:]
+    expected = [src[0], f"{copy}:fpr{width} = COPY {phys}"]
+    operands = widen(expected, regs[1:-count], copy, width, count-1)
+    if not operands:
+        return
+    low = "b" if n == 8 else "h"
+    expected.append(f"{outputs[0]}:fpr{n} = COPY {operands[0]}.{low}sub")
+    for i, operand in enumerate(operands, 1):
+        expected.append(f"{outputs[i]}:fpr{n} = DUPi{n} {operand}, {i}")
+    if len(src) > 3:
+        physregs = [f"${low}{i}" for i in range(count)]
+        ret = "RET_ReallyLR " + ", ".join("implicit " + p for p in physregs)
+        if src[3:] != [f"{p} = COPY {r}" for p, r in zip(physregs, names)] + [ret]:
+            return
+        expected.extend(f"{p} = COPY {r}" for p, r in zip(physregs, outputs))
+        expected.append(ret)
+    if dst == expected:
+        return "fprUnmerge", f"Selection.unmergeLanes {width} {n} {count} {list(range(count))} (by decide)"
+
+
 def unmerge(src, dst):
     """Match all returned lanes, including ANYEXT users and subregister padding."""
     if len(src) < 6 or not (regs := definitions(dst)):
@@ -59,14 +119,10 @@ def unmerge(src, dst):
         return
     operands = [v] * count
     if width < 128:
-        sub = "ssub" if width == 32 else "dsub"
-        if len(regs) < start + count*2:
+        results = count * (2 if n < 32 else 1)
+        operands = widen(expected, regs[start:-results], v, width, count)
+        if not operands:
             return
-        for i in range(count):
-            pad, tmp = regs[start+2*i:start+2*i+2]
-            expected.extend([f"{pad}:fpr128 = IMPLICIT_DEF",
-                             f"{tmp}:fpr128 = INSERT_SUBREG {pad}, {v}, %subreg.{sub}"])
-            operands[i] = tmp
     expected.extend(f"{r}:gpr{out} = UMOVvi{n} {operands[i]}, {i}" for i, r in enumerate(names))
     tail = []
     if n < 32:
@@ -212,7 +268,7 @@ def selected(lines, normalize):
     if mid < 4 or lines[mid+1:mid+2] != ["bb.0:"]:
         return
     src, dst = normalize(lines[2:mid]), lines[mid+2:]
-    return merge(src, dst) or unmerge(src, dst) or transfer(src, dst)
+    return merge(src, dst) or unmerge(src, dst) or fpr_unmerge(src, dst) or transfer(src, dst)
 
 
 def optional(values):

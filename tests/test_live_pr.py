@@ -10,6 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
 import live_pr
+import mir
 
 MIR = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
 ---
@@ -31,6 +32,125 @@ body: |
 """
 PR = dict(head=dict(sha="a"*40), base=dict(sha="b"*40), changed_files=1)
 FILE = dict(filename="llvm/test/CodeGen/AArch64/identity.mir", status="added")
+
+
+FPR = """# RUN: llc -mtriple=aarch64 -run-pass=instruction-select %s -o - | FileCheck %s
+---
+name: lanes
+legalized: true
+regBankSelected: true
+body: |
+  bb.1:
+    liveins: $d0
+    ; CHECK-LABEL: name: lanes
+    ; CHECK: liveins: $d0
+    ; CHECK-NEXT: [[V:%[0-9]+]]:fpr64 = COPY $d0
+    ; CHECK-NEXT: [[P:%[0-9]+]]:fpr128 = IMPLICIT_DEF
+    ; CHECK-NEXT: [[Q:%[0-9]+]]:fpr128 = INSERT_SUBREG [[P]], [[V]], %subreg.dsub
+    ; CHECK-NEXT: [[A:%[0-9]+]]:fpr16 = COPY [[Q]].hsub
+    ; CHECK-NEXT: [[B:%[0-9]+]]:fpr16 = DUPi16 [[Q]], 1
+    ; CHECK-NEXT: [[C:%[0-9]+]]:fpr16 = DUPi16 [[Q]], 2
+    ; CHECK-NEXT: [[D:%[0-9]+]]:fpr16 = DUPi16 [[Q]], 3
+    ; CHECK-NEXT: $h0 = COPY [[A]]
+    ; CHECK-NEXT: $h1 = COPY [[B]]
+    ; CHECK-NEXT: $h2 = COPY [[C]]
+    ; CHECK-NEXT: $h3 = COPY [[D]]
+    ; CHECK-NEXT: RET_ReallyLR implicit $h0, implicit $h1, implicit $h2, implicit $h3
+    %0:fpr(<8 x i8>) = COPY $d0
+    %1:fpr(i16), %2:fpr(i16), %3:fpr(i16), %4:fpr(i16) = G_UNMERGE_VALUES %0(<8 x i8>)
+    $h0 = COPY %1(i16)
+    $h1 = COPY %2(i16)
+    $h2 = COPY %3(i16)
+    $h3 = COPY %4(i16)
+    RET_ReallyLR implicit $h0, implicit $h1, implicit $h2, implicit $h3
+...
+"""
+FPR8 = (FPR.replace("<8 x i8>", "i32").replace("$d0", "$s0").replace("fpr64", "fpr32")
+        .replace("dsub", "ssub").replace("16", "8").replace("hsub", "bsub").replace("$h", "$b"))
+
+
+class FPRSelection(unittest.TestCase):
+    def analyze(self, text, directory=None):
+        run, = live_pr.analyze(FILE, text, directory, {})
+        return run.get("functions", {}).get("lanes", run)
+
+    def test_shared_insert(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = self.analyze(FPR, Path(tmp))
+            self.assertEqual(row["status"], "SLICE_PROVED")
+            self.assertEqual(row["forward"]["proofModel"], "fprUnmerge")
+            self.assertEqual(row["forward"]["replay"], "ACCEPTED")
+            self.assertEqual(len(row["boundary"]["source"]), 4)
+
+    def test_byte_lanes(self):
+        with patch.object(gisel, "refinement", return_value={"status": "PROVED"}) as prove:
+            self.assertEqual(self.analyze(FPR8)["status"], "SLICE_PROVED")
+            rewrite = prove.call_args.args[-1]
+        self.assertEqual(mir.read_rewrite(rewrite)[1]["model"], "fprUnmerge")
+        for old, new in [("ssub", "dsub"), ("bsub", "hsub"), ("DUPi8", "DUPi16"),
+                         ("Q, 3", "Q, 4"), ("Q, 2", "P, 2"), ("%checkC:", "%checkB:")]:
+            with self.subTest(old=old), self.assertRaises(mir.Unsupported):
+                mir.read_rewrite(rewrite.replace(old, new))
+
+    def test_wider_return(self):
+        text = FPR8.replace("RET_ReallyLR implicit $b0, implicit $b1, implicit $b2, implicit $b3",
+                            "RET_ReallyLR implicit $d0")
+        lines = gisel.functions(text, "dump", banked=True)["lanes"]
+        rewrite, boundary = live_pr.fpr_slice("lanes", lines, "CHECK")
+        self.assertNotIn("RET_ReallyLR", rewrite)
+        self.assertEqual(boundary["scope"], "FPR lane extraction only")
+
+    def test_separate_inserts(self):
+        lines = gisel.functions(FPR, "dump", banked=True)["lanes"]
+        rewrite, _ = live_pr.fpr_slice("lanes", lines, "CHECK")
+        pad = rewrite[rewrite.index("%checkP:"):rewrite.index("%checkA:")]
+        copies = [pad.replace("%checkP", f"%p{i}").replace("%checkQ", f"%q{i}") for i in (2, 3)]
+        rewrite = rewrite.replace(pad, pad + "".join(copies))
+        for i in (2, 3):
+            rewrite = rewrite.replace(f"%checkQ, {i}", f"%q{i}, {i}")
+        self.assertEqual(mir.read_rewrite(rewrite)[1]["model"], "fprUnmerge")
+        with self.assertRaises(mir.Unsupported):
+            mir.read_rewrite(rewrite.replace("%q2, 2", "%p2, 2"))
+
+    def test_umov_inserts(self):
+        rewrite = """banks aarch64
+bb.0:
+liveins: $d0
+%v:fpr(<2 x i32>) = COPY $d0
+%a:gpr(i32), %b:gpr(i32) = G_UNMERGE_VALUES %v
+$w0 = COPY %a
+$w1 = COPY %b
+RET_ReallyLR implicit $w0, implicit $w1
+=>
+bb.0:
+liveins: $d0
+%v:fpr64 = COPY $d0
+%p:fpr128 = IMPLICIT_DEF
+%q:fpr128 = INSERT_SUBREG %p, %v, %subreg.dsub
+%a:gpr32 = UMOVvi32 %q, 0
+%b:gpr32 = UMOVvi32 %q, 1
+$w0 = COPY %a
+$w1 = COPY %b
+RET_ReallyLR implicit $w0, implicit $w1
+"""
+        self.assertEqual(mir.read_rewrite(rewrite)[1]["model"], "unmerge")
+        pad = rewrite[rewrite.index("%p:"):rewrite.index("%a:gpr32")]
+        split = rewrite.replace(pad, pad + pad.replace("%p", "%p1").replace("%q", "%q1"))
+        self.assertEqual(mir.read_rewrite(split.replace("%q, 1", "%q1, 1"))[1]["model"], "unmerge")
+        with self.assertRaises(mir.Unsupported):
+            mir.read_rewrite(split)
+
+    def test_bad_selection(self):
+        for old, new in [("aarch64", "aarch64_be"), ("aarch64", "aarch64 -mattr=-neon"),
+                         ("legalized: true", "legalized: false"), ("regBankSelected: true", "isSSA: false"),
+                         ("dsub", "ssub"), ("[[Q]], 1", "[[Q]], 2"), ("[[Q]], 3", "[[P]], 3"),
+                         ("$h1 = COPY [[B]]", "$h1 = COPY [[C]]"), ("[[V]],", "[[P]],"),
+                         ("G_UNMERGE_VALUES %0", "G_UNMERGE_VALUES %9"),
+                         ("$h2", "$h1"), ("regBankSelected: true", "regBankSelected: false"),
+                         ("regBankSelected: true", "regBankSelected: true\nselected: true"),
+                         ("DUPi16", "DUPi8"), ("i16), %2", "i8), %2")]:
+            with self.subTest(old=old):
+                self.assertEqual(self.analyze(FPR.replace(old, new))["status"], "UNSUPPORTED")
 
 
 class LivePR(unittest.TestCase):

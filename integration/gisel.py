@@ -174,7 +174,7 @@ STAGES = [("false", "false", "false"), ("true", "false", "false"),
           ("true", "true", "false"), ("true", "true", "true")]
 
 
-def functions(text, cut, *, forward=False):
+def functions(text, cut, *, forward=False, banked=False):
     result = {}
     for doc in re.split(r"^--- *\n", text, flags=re.M)[1:]:
         name = re.search(r"^name: +(.+?) *$", doc, re.M)
@@ -203,6 +203,8 @@ def functions(text, cut, *, forward=False):
                 expected.pop("legalized")
                 if "legalizer" in cut.partition("=")[2].split(","):
                     expected["legalized"] = "true"
+            if banked:
+                expected.update(legalized="true", regBankSelected="true")
             valid = all(flags.get(k, "false" if cut == "dump" else None) == v
                         for k, v in expected.items()) and flags.get("isSSA") != "false"
             result[name[1]] = lines if valid and lines else None

@@ -7,7 +7,8 @@ open Lean GMIR
 
 run_cmd do
   let proofs := [``testField, ``AMDGPU.packedMask, ``AMDGPU.stackCapture, ``AMDGPU.staleRead,
-                 ``Selection.merge, ``Selection.unmerge, ``Selection.buildBytes, ``Selection.bankTransfer,
+                 ``Selection.merge, ``Selection.unmerge, ``Selection.unmergeLanes,
+                 ``Selection.buildBytes, ``Selection.bankTransfer,
                  ``Selection.insertBits, ``Selection.shuffle, ``Selection.shuffleMismatch, ``Policies.splat, ``Policies.stack, ``Policies.salvage,
                  ``Policies.mipsBank, ``Policies.maskPhi, ``Policies.splitLoad,
                  ``AMDGPU.med3Nnan, ``signedMatcher, ``unsignedMatcher, ``unsignedHalves,

@@ -811,9 +811,15 @@ The reverse direction could therefore fail even for a correct rewrite.
 Inspect `report.json` for revisions, test inputs, functions and evidence.
 With multiple PRs each report appears in `prs`. Counts include unsupported
 files or runs as well as individual functions. Repeated runs can share
-a certificate. A `SLICE_PROVED` result covers the extracted value
-calculation under the recorded memory boundary. Even unchanged computations
-can be proved. These checks do not establish what the compiler emits.
+a certificate. A `SLICE_PROVED` result covers only the calculation described
+by the recorded boundary. Even unchanged computations can be proved.
+These checks do not establish what the compiler emits.
+
+For example, `gmir verify --pr 253730` checks AArch64 `G_UNMERGE_VALUES`
+against the expected low-lane copy and scalar `DUPi8` or `DUPi16` operations.
+The proof allows arbitrary high bits above the 32-bit or 64-bit source,
+including when all lanes share one `INSERT_SUBREG`. It ends at the extracted
+FPR values, before vector reconstruction or floating-point arithmetic.
 
 For [LLVM PR 249668](https://github.com/llvm/llvm-project/pull/249668),
 `lake env lean integration/Orc.lean` separately checks the modeled RV32 and
