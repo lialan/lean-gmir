@@ -205,7 +205,7 @@ def expand_side(statements, inputs, returns, pointers, objects):
             start = int(index)
             size, elem = types[-1] if insert else (n,w)
             total = n if insert else types[0][0]
-            expect(elem == w == types[0][1] and 1 < size < total and start + size <= total
+            expect(elem == w == types[0][1] and 1 < size and start + size <= total
                    and start % size == 0 and (not insert or types[0] == (n,w)), "subvector range")
             if not insert:
                 return [groups[0][start:start+size]]

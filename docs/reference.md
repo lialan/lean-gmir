@@ -142,7 +142,12 @@ or control flow.
   Each side has its own definitions, which must precede their uses.
   Each instruction must contribute to a returned value.
 - Widths range from 1 to 256. The scalar checker reads `i32`, `s32` and
-  `f32` as 32 bits. The opcode determines how to interpret them.
+  `f32` as 32 bits. Before lowering, the text reader checks register
+  kinds for repeated operand types. For example, `G_ADD` with an `i32`
+  result accepts `s32` but rejects `f32` operands. `G_BITCAST` must
+  change the type. `COPY` and corresponding register live-outs must
+  preserve compatible types. Scalar IEEE types are `f16`, `f32`, `f64`
+  and `f128`. Individual opcodes may support fewer formats.
   Optional use annotations such as `%0(i32)` must match the original type.
 - Write a literal inline as `i8 -3`, `i8 253` or `i8 0xfd`. All three
   encode the same bits. You can also copy `%k:_(i8) = G_CONSTANT i8 -3`

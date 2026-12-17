@@ -555,6 +555,47 @@ ret %r
             self.path.write_text(text.replace(old, new))
             self.cli("check", self.path, code=code)
 
+    def test_generic_types_before_lowering(self):
+        for stmt in ("%r:_(i32) = G_BITCAST %x(i32)",
+                     "%r:_(<2  x i8>) = G_BITCAST %x(<2 x i8>)",
+                     "%r:_(i32) = G_ADD %x(i32), %y(f32)",
+                     "%r:_(p0) = G_PTRMASK %p(p0), %m(f64)",
+                     "%r:_(f64) = G_PTRTOINT %p(p0)",
+                     "%r:_(<2 x p0>) = G_INTTOPTR %x(<2 x f64>)",
+                     "%r:_(i32) = G_UMULL i16 2, %x(f16)",
+                     "%r:_(i32) = G_SMULL i16 2, %x(f16)",
+                     "%r:_(s16) = G_SMULL %x(i8), %x",
+                     "%r:_(<2 x i16>) = G_UMULL %x(<2 x s8>), %x",
+                     "%c:_(i32) = G_CONSTANT i32 1\n%r:_(f32) = G_FABS %c",
+                     "%r:_(i48) = G_FABS %x(<3 x bf16>)",
+                     "%r:_(<2 x f32>) = G_BUILD_VECTOR %x(i32), %y(f32)",
+                     "%r:_(<2 x i32>) = G_SHUFFLE_VECTOR %x(<2 x f32>), %x, shufflemask(0, 1)",
+                     "%r:_(i32) = G_MERGE_VALUES %x(i16), %y(f16)",
+                     "%r:_(i1) = G_ICMP intpred(eq), %x(i32), %y(f32)"):
+            with self.subTest(stmt=stmt):
+                self.path.write_text(f"{stmt}\nret %r\n=>\n{stmt}\nret %r\n")
+                self.assertEqual(self.cli("check",self.path,code=2)["status"], "INVALID_INPUT")
+        for stmt in ("%r:_(f32) = G_BITCAST %x(i32)",
+                     "%r:_(<2 x i16>) = G_BITCAST %x(<2 x f16>)",
+                     "%r:_(s32) = G_ADD %x(i32), %y(s32)",
+                     "%r:_(i16) = G_SMULL %x(i8), %y(s8)",
+                     "%r:_(i32) = G_UMULL i16 2, %x(i16)",
+                     "%r:_(i32) = G_SMULL i16 2, %x(s16)",
+                     "%r:_(p0) = G_INTTOPTR %x(s64)",
+                     "%r:_(f32) = G_FCOPYSIGN %x(f32), %y(f16)"):
+            self.path.write_text(f"{stmt}\nret %r\n=>\n{stmt}\nret %r\n")
+            self.cli("check",self.path)
+
+    def test_vector_bitfields(self):
+        for op in ("G_UBFX","G_SBFX"):
+            side = f"""%a:_(<2 x i8>) = G_SPLAT_VECTOR i8 0
+%b:_(<2 x i8>) = G_SPLAT_VECTOR i8 2
+%r:_(<2 x i8>) = {op} %x(<2 x i8>), %a, %b
+ret %r
+"""
+            self.path.write_text(side + "=>\n" + side)
+            self.assertEqual(self.cli("check",self.path,code=2)["status"], "INVALID_INPUT")
+
     def test_vector_types(self):
         text = (EX/"vector.mir").read_text()
         for old, new, code in [("%x(<4 x i32>)", "%x(<2 x i64>)", 2),
@@ -1123,7 +1164,7 @@ ret i16 0
         for name, old, new in [
                 ("pack-bf16", "i32 65535", "i32 65534"),
                 ("pack-f16", "%vMV1(i64), %vDEF(i64)", "%vDEF(i64), %vMV1(i64)"),
-                ("bitcast-bf16", "G_BITCAST %x", "G_FABS %x")]:
+                ("bitcast-bf16", "G_BITCAST %a0", "G_FPTOSI %a0")]:
             text = (EX/(name+".mir")).read_text()
             self.assertIn(old, text)
             self.path.write_text(text.replace(old, new))

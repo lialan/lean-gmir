@@ -56,6 +56,8 @@ def shape(text):
         if text != "p0":
             raise Unsupported("only integral 64-bit p0 pointers")
         return 64
+    if text.startswith("f") and text not in ("f16", "f32", "f64", "f128"):
+        raise Unsupported("unsupported floating-point type " + text)
     if not text.startswith("<"):
         return width(int(text[1:]))
     m = re.fullmatch(r"<(vscale\s+x\s+)?([1-9][0-9]{0,2})\s+x\s+(bf16|s1024|[isf][1-9][0-9]{0,2}|p[0-9]+)>", text)
@@ -182,6 +184,31 @@ POINTER_OPS = {"G_PTR_ADD", "G_PTRMASK", "G_INTTOPTR", "G_PTRTOINT"}
 COPIES = {"COPY", "G_CONSTANT_FOLD_BARRIER", "G_BITCAST"}
 
 
+# Repeated type indices in GenericOpcodes.td. Widths and lane counts are
+# checked by the lowerer, but it erases the distinction between iN and fN.
+SAME_TYPE = {"G_" + op for op in """
+ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM AND OR XOR ABS
+SMAX SMIN UMAX UMIN UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL ABDS ABDU
+CLMUL CLMULH CLMULR UMULH SMULH UADDSAT SADDSAT USUBSAT SSUBSAT
+BSWAP BITREVERSE SEXT_INREG FREEZE CONSTANT_FOLD_BARRIER FNEG FABS
+FADD FSUB FMUL FDIV FMINNUM FMAXNUM
+""".split()}
+SAME_FIRST = {"G_" + op for op in """
+SHL LSHR ASHR ROTL ROTR USHLSAT SSHLSAT FCOPYSIGN INSERT INSERT_VECTOR_ELT
+FLDEXP
+""".split()}
+
+
+def element(t):
+    return t.rstrip(">").split()[-1]
+
+
+def compatible(a, b):
+    # LLT any-scalar is compatible with either kind. Shape and width are
+    # checked separately, including for live-outs.
+    return a == b or a.startswith("s") or b.startswith("s")
+
+
 def check_vector_index(triple, ty):
     # MachineVerifier checks the target's getVectorIdxWidth before legalization.
     arch = triple.partition("-")[0]
@@ -193,6 +220,60 @@ def check_vector_index(triple, ty):
         return
     if not re.fullmatch(rf"[isf]{width}", ty):
         raise Unsupported(f"expected {width}-bit vector index for {arch}")
+
+
+def check_types(op, defs, args, types):
+    op = op.partition(":")[0]
+    dst = defs[0][1]
+    if op == "G_BITCAST":
+        expect(len(defs) == len(types) == 1 and dst.split() != types[0].split(),
+               "bitcast must change the type")
+        return
+
+    # Inline literals carry raw bits. Like sN, they have no specific kind.
+    def same(ts):
+        if ts:
+            expect(all(compatible(ts[0], t) for t in ts), "type mismatch in " + op)
+
+    results = [element(t) for _,t in defs]
+    args = [element(t) if arg.startswith("%") else "s" for arg,t in zip(args, types, strict=True)]
+    if op in ("G_UMULL","G_SMULL"):
+        # MachineVerifier requires explicit integer kinds on dst and src1.
+        expect(len(types) == 2 and results[0].startswith("i") and
+               element(types[0]).startswith("i"), "expected integer type for " + op)
+        # A literal in src1 supplies the required integer kind too.
+        same([element(t) for t in types])
+    elif op in ("G_INTTOPTR","G_PTRTOINT","G_PTRMASK","G_ANYEXT"):
+        expect(not any(t.startswith(("f","bf")) for t in results + args),
+               "expected integer type for " + op)
+    elif op == "COPY" or op in SAME_TYPE:
+        same(results + args)
+    elif op in SAME_FIRST:
+        same(results + args[:1])
+    elif op in ("G_FSHL","G_FSHR") or op in DIVFIX:
+        same(results + args[:2])
+    elif op == "G_FFREXP":
+        same(results[:1] + args)
+    elif op in ("G_UBFX","G_SBFX"):
+        expect(not dst.startswith("<"), "vector bitfield extraction")
+        same(results + args[:1])
+        same(args[1:])
+    elif op == "G_SELECT":
+        same(results + args[1:])
+    elif op in ("G_UADDO","G_SADDO","G_USUBO","G_SSUBO","G_UMULO","G_SMULO",
+                "G_UADDE","G_SADDE","G_USUBE","G_SSUBE"):
+        same(results[:1] + args[:2])
+        same(results[1:] + args[2:])
+    elif op in ("G_ICMP","G_FCMP","G_UCMP","G_SCMP","G_MERGE_VALUES",
+                "G_BUILD_VECTOR_TRUNC","G_CONCAT_VECTORS"):
+        same(args)
+    elif op in ("G_BUILD_VECTOR","G_SHUFFLE_VECTOR"):
+        same(args)
+        same(results + args[:1])
+    elif op == "G_UNMERGE_VALUES":
+        same(results + (args if dst.startswith("<") else []))
+    elif op in ("G_EXTRACT_SUBVECTOR","G_INSERT_SUBVECTOR"):
+        same(results + args)
 
 
 def check_pointers(op, defs, types):
@@ -266,12 +347,15 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     while lines:
         number, line = lines.popleft()
         if line.startswith("ret "):
-            outputs = [operand(item.strip()) for item in line[4:].split(",")]
+            items = [item.strip() for item in line[4:].split(",")]
+            outputs = [operand(item) for item in items]
             expect(not unused, "dead definition")
             ptrs = {t for _,t in registers.values() if pointer(t)}
             if any(profile == AARCH64 or (t == "p8") != bool(profile) for t in ptrs):
                 raise Unsupported("pointer layout for target profile")
-            return statements, [r for r,_ in outputs], [pointer(t) for _,t in outputs], "p8" in ptrs
+            kinds = [element(t) if item.startswith("%") else "s"
+                     for item, (_, t) in zip(items, outputs, strict=True)]
+            return statements, [r for r,_ in outputs], kinds, "p8" in ptrs
         count += 1
         if count > 64:
             raise Unsupported("too many instructions")
@@ -358,12 +442,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             elif op in ("G_VASHR", "G_VLSHR"):
                 raise Unsupported("AArch64-specific " + op)
             operands = [operand(a) for a in args]
-            if op in ("G_UMULL", "G_SMULL", "G_ANYEXT"):
-                expect(not any(re.search(r"\bf\d+", t) for _,t in defs + operands),
-                       "expected integer type for " + op)
             types = [t for _,t in operands]
             if profile and op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"):
                 check_vector_index(profile.split()[0], types[-1])
+            check_types(op, defs, args, types)
             check_pointers(op, defs, types)
             op = " ".join([*(f for f in FLAGS if f in flags), op])
             if bank:
@@ -393,17 +475,18 @@ def parse_text(text):
     guards = []
     while lines and lines[0][1].startswith("pre "):
         guards.extend(t.strip() for t in lines.popleft()[1][4:].split("&&"))
-    source, src, src_ptrs, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards)
+    source, src, src_types, src_p8 = parse_side(lines, types, profile, infer=not explicit, guards=guards)
     inputs = [[x, shape(t)] for x, t in types.items()]
     condition = precondition(guards, types)
     expect(lines and lines.popleft()[1] == "=>", "expected => after source ret")
-    target, dst, dst_ptrs, dst_p8 = parse_side(lines, types, profile)
+    target, dst, dst_types, dst_p8 = parse_side(lines, types, profile)
     expect(not lines, "unexpected text after target ret")
     expect(len(src) == len(dst), "different numbers of live-outs")
-    expect(src_ptrs == dst_ptrs, "live-out pointer mismatch")
+    for a, b in zip(src_types, dst_types, strict=True):
+        expect(pointer(a) == pointer(b) and compatible(a, b), "live-out type mismatch")
     pointers = [x for x,t in types.items() if pointer(t)]
     obj = dict(inputs=inputs, guard=condition, source=source, target=target,
-                p8=src_p8 or dst_p8, pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_ptrs) if p],
+                p8=src_p8 or dst_p8, pointers=pointers, pointer_outputs=[i for i,p in enumerate(src_types) if pointer(p)],
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
     if profile == AARCH64:
         obj["profile"] = profile

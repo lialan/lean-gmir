@@ -35,6 +35,41 @@ ret %r"""
         with self.assertRaises(Invalid):
             read_rewrite(text.replace("%a, 2", "%a, 3"))
 
+    def test_full_subvector(self):
+        text = """%a:_(<2 x i8>) = G_INSERT_SUBVECTOR %x(<2 x i8>), %y(<2 x i8>), 0
+%r:_(<2 x i8>) = G_EXTRACT_SUBVECTOR %a, 0
+ret %r
+=>
+ret %y"""
+        row = self.row(text, {"%x":["poison","22"], "%y":["11","poison"]})
+        self.assertEqual(row["outputs"], [["11"]*2, ["poison"]*2])
+        for line in ("%y(<2 x i8>), 0", "%a, 0"):
+            with self.assertRaises(Invalid):
+                read_rewrite(text.replace(line, line[:-1] + "2"))
+
+    def test_copy_kinds(self):
+        text = """%r:_(f32) = COPY %x(i32)
+ret %r
+=>
+%r:_(f32) = G_BITCAST %x
+ret %r"""
+        with self.assertRaises(Invalid):
+            read_rewrite(text)
+        read_rewrite(text.replace("i32", "s32"))
+        with self.assertRaises(Unsupported):
+            read_rewrite(text.replace("i32", "s8").replace("f32", "f8"))
+
+    def test_live_out_kinds(self):
+        text = """%r:_(f32) = G_BITCAST %x(i32)
+ret %r
+=>
+ret %x"""
+        for ty in ("i32", "<2 x i32>"):
+            with self.assertRaisesRegex(Invalid, "live-out type mismatch"):
+                read_rewrite(text.replace("i32", ty).replace("f32", ty.replace("i", "f")))
+        read_rewrite(text.replace("i32", "s32"))
+        read_rewrite(text.replace("ret %x", "ret i32 0"))
+
     def test_mull(self):
         text = """%r:_(<2 x i16>) = G_UMULL %x(<2 x i8>), %x
 ret %r
