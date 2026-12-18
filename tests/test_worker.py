@@ -252,9 +252,11 @@ class Protocol(unittest.TestCase):
     def test_revision(self):
         from unittest.mock import patch
         from worker import toolchain
-        with patch("worker.subprocess.check_output", return_value="Lean (version 4.37.0-rc1)"):
-            with self.assertRaisesRegex(ValueError, "Lean revision"):
-                toolchain()
+        version = toolchain()
+        for wrong in (version.replace("4.37.0,", "4.37.0-rc1,"), version.replace("commit ", "commit 0")):
+            with patch("worker.subprocess.check_output", return_value=wrong):
+                with self.assertRaisesRegex(ValueError, "Lean revision"):
+                    toolchain()
 
     def test_evaluation_response(self):
         from unittest.mock import patch

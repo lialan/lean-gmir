@@ -2,6 +2,16 @@
 # The research workflow uses Lean, Git, Python's standard library and the built plugin.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -S - <<'PYTHON'
+import json
+from pathlib import Path
+from integration.worker import require, toolchain
+
+toolchain()
+require(Path("lean-toolchain").read_text().strip() == "leanprover/lean4:v4.37.0", "Lean pin")
+manifest = json.loads(Path("lake-manifest.json").read_text())
+require(manifest["name"].strip("«»") == "lean-gmir" and manifest["packages"] == [], "Lake manifest")
+PYTHON
 mkdir -p .build
 rm -f .build/results.json .build/ledger.json
 bash integration/setup.sh --check

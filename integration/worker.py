@@ -109,7 +109,8 @@ def call(method, items):
 
 def toolchain():
     version = subprocess.check_output(["lean", "--version"], cwd=ROOT, text=True).strip()
-    require("commit 0b77e12952ad39077d80d8bd6b66d601f225c321," in version, "Lean revision")
+    require(version.startswith("Lean (version 4.37.0, ") and
+            ", commit 8ace68f13a4e75a6379035dc8cb6366221ca8c1d," in version, "Lean revision")
     return version
 
 

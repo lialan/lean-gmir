@@ -10,10 +10,12 @@ if [[ ! -d $v/.git ]]; then
 fi
 [[ $(git -C "$v" rev-parse HEAD) == "$rev" ]]
 [[ -z $(git -C "$v" status --porcelain) ]]
-[[ $(lean --githash) == 0b77e12952ad39077d80d8bd6b66d601f225c321 ]]
-cmp lean-toolchain "$v/lean-toolchain"
+[[ $(lean --githash) == 8ace68f13a4e75a6379035dc8cb6366221ca8c1d ]]
+# The pinned VeIR tree predates the release. Run Lake from the GMIR root
+# so both sides of the bridge use GMIR's compiler, leaving VeIR untouched.
+[[ $(lake -d "$v" env lean --githash) == "$(lean --githash)" ]]
 lake build GMIR.Scalar
-(cd "$v" && lake build Veir.Data.LLVM.Int.Bitblast)
+lake -d "$v" build Veir.Data.LLVM.Int.Bitblast
 coinductive="$v/.lake/packages/Coinductive"
 [[ $(git -C "$coinductive" rev-parse HEAD) == a63e4d1905b50da0523e131842fae3fa12027e58 ]]
 [[ -z $(git -C "$coinductive" status --porcelain) ]]
