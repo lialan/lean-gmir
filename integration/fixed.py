@@ -1,5 +1,5 @@
 """Expand vectors, integral pointers and poison flags to scalar SSA."""
-from mir import ASSERTIONS, COPIES, GUARD_ARITY, MINMAX3, Unsupported, array, conjunction, expect
+from mir import ASSERTIONS, COPIES, DIVFIX, GUARD_ARITY, MINMAX3, Unsupported, array, conjunction, expect
 
 
 REDUCTIONS = {"G_VECREDUCE_"+op: "G_"+op for op in
@@ -295,7 +295,8 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
             raise Unsupported("vector " + op)
         expect(all(m == n for m,_ in results), "result lane mismatch")
         for i,(m,_) in enumerate(types):
-            expect(m == n or (op == "G_SELECT" and i == 0 and m == 1), "operand lane mismatch")
+            scalar = (op == "G_SELECT" and i == 0) or (op in DIVFIX and i == 2)
+            expect(m == n or (scalar and m == 1), "operand lane mismatch")
         if op == "G_PTRMASK" and types[1][1] < w:
             # Preserve descriptor bits outside the address space's index.
             pad = (1 << w) - (1 << types[1][1])
@@ -330,6 +331,8 @@ def expand_side(statements, inputs, returns, pointers, objects, paired_ext=None)
                         and isinstance(sizes[0], int) and sizes[0] <= width)
 
             def ignores_fill(dest, kind, widths, operands):
+                if kind == "G_SEXT_INREG:1" and widths == ws and operands == [x]:
+                    return True
                 if low_trunc(kind, widths):
                     return True
                 if kind in ("G_OR", "G_XOR", "G_AND") and dest not in returns:

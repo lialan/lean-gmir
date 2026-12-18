@@ -6,19 +6,33 @@ variable {wide : Nat}
 
 /-- The signed correction uses the sign of the XOR, after a truncating
     division and remainder. The decrement is performed at the widened width. -/
-def floorDiv (expanded : Bool) (a b : BitVec wide) :=
+def floorDiv (expanded : Bool) (a b : BitVec wide) (dividend : Bool := false) :=
   let q := a.sdiv b
   let r := if expanded then a - q * b else a.srem b
-  if r ≠ 0 ∧ (r ^^^ b).toInt < 0 then q - 1 else q
+  if r ≠ 0 ∧ ((if dividend then a else r) ^^^ b).toInt < 0 then q - 1 else q
+
+/-- A nonzero truncating remainder has the dividend's sign. -/
+private theorem correction (a b : BitVec wide) (dividend : Bool) :
+    (a.srem b ≠ 0 ∧ ((if dividend then a else a.srem b) ^^^ b).toInt < 0) ↔
+    (a.srem b ≠ 0 ∧ (a.srem b ^^^ b).toInt < 0) := by
+  cases dividend
+  · rfl
+  simp only [ite_true, xorSign, Ne, ← BitVec.toInt_inj, BitVec.toInt_srem]
+  by_cases ha : 0 ≤ a.toInt
+  · have := Int.tmod_nonneg b.toInt ha
+    grind
+  · have := Int.tmod_nonneg b.toInt (show 0 ≤ -a.toInt by omega)
+    rw [Int.neg_tmod] at this
+    grind
 
 private theorem halfWidth (hw : 1 < wide) :
     (↑(2^wide : Nat) : Int) = 2^(wide-1) * 2 := by
   rw [Int.natCast_pow, show (↑(2 : Nat) : Int) = 2 by rfl, ← Int.pow_succ,
       show (wide - 1).succ = wide by omega]
 
-private theorem floorDiv_eq (expanded : Bool) (a b : BitVec wide) (hw : 1 < wide)
+private theorem floorDiv_eq (expanded dividend : Bool) (a b : BitVec wide) (hw : 1 < wide)
     (lo : -2^(wide-1) < a.toInt) (hi : a.toInt < 2^(wide-1)) (nz : b.toInt ≠ 0) :
-    (floorDiv expanded a b).toInt = a.toInt.fdiv b.toInt := by
+    (floorDiv expanded a b dividend).toInt = a.toInt.fdiv b.toInt := by
   have hn : a ≠ BitVec.intMin wide := by
     intro h
     rw [h, BitVec.toInt_intMin, Nat.mod_eq_of_lt (Nat.pow_lt_pow_right
@@ -42,7 +56,8 @@ private theorem floorDiv_eq (expanded : Bool) (a b : BitVec wide) (hw : 1 < wide
     exact habs
   rw [← floorAdjust _ _ nz]
   dsimp only [floorDiv, adjust]
-  simp only [rem, ite_self, hr, xorSign, BitVec.toInt_srem]
+  simp only [rem, ite_self, correction a b dividend]
+  simp only [hr, xorSign, BitVec.toInt_srem]
   split
   · rw [BitVec.toInt_sub, hq, show (1 : BitVec wide).toInt = 1 from BitVec.toInt_one hw]
     have := halfWidth hw
@@ -51,12 +66,12 @@ private theorem floorDiv_eq (expanded : Bool) (a b : BitVec wide) (hw : 1 < wide
 
 /-- One spare bit beyond the scaled input rules out signed division
     overflow and leaves room for the rounding correction. -/
-theorem widen (w wide scale : Nat) (s saturate expanded : Bool)
+theorem widen (w wide scale : Nat) (s saturate expanded : Bool) (dividend : Bool := false)
     (room : 0 < w ∧ w + scale + (if s then 1 else 0) ≤ wide) (x y : BitVec w) :
     spec s saturate scale x y =
       if integer s y = 0 then none else
         finish w s saturate (if s then
-          (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide)).toInt
+          (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide) dividend).toInt
         else (((x.setWidth wide <<< scale) / y.setWidth wide).toNat : Int)) := by
   have hw : w ≤ wide := by omega
   cases s
@@ -90,16 +105,16 @@ theorem widen (w wide scale : Nat) (s saturate expanded : Bool)
         have := halfWidth (wide := wide) (by omega)
         exact Int.bmod_eq_of_le (by omega) (by omega)
       have hb := BitVec.toInt_signExtend_of_le (x := y) hw
-      rw [floorDiv_eq expanded _ _ (by omega) (by omega) (by omega) (by omega), ha, hb]
+      rw [floorDiv_eq expanded dividend _ _ (by omega) (by omega) (by omega) (by omega), ha, hb]
 
 /-- Only defined source executions constrain the widened result. -/
-theorem lowerWide (w wide scale : Nat) (s saturate expanded : Bool)
+theorem lowerWide (w wide scale : Nat) (s saturate expanded : Bool) (dividend : Bool := false)
     (room : 0 < w ∧ w + scale + (if s then 1 else 0) ≤ wide) (x y z : BitVec w)
     (defined : spec s saturate scale x y = some z) :
-    let q := if s then (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide)).toInt
+    let q := if s then (floorDiv expanded (x.signExtend wide <<< scale) (y.signExtend wide) dividend).toInt
              else (((x.setWidth wide <<< scale) / y.setWidth wide).toNat : Int)
     (if saturate then sat w s q else BitVec.ofInt w q) = z := by
-  rw [widen w wide scale s saturate expanded room] at defined
+  rw [widen w wide scale s saturate expanded dividend room] at defined
   unfold finish at defined
   dsimp only
   split at defined
@@ -119,7 +134,7 @@ theorem splitScale (a b : Int) (l r : Nat) (exactDiv : (2:Int)^r ∣ b) :
 theorem unsignedZero (w : Nat) (hw : 0 < w) (saturate : Bool) (x y z : BitVec w)
     (defined : spec false saturate 0 x y = some z) :
     y ≠ 0 ∧ x / y = z := by
-  rw [widen w w 0 false saturate false (by simp [hw])] at defined
+  rw [widen w w 0 false saturate false false (by simp [hw])] at defined
   simp only [integer, Bool.false_eq_true, ite_false, BitVec.setWidth_eq,
     BitVec.shiftLeft_zero, finish] at defined
   split at defined
@@ -139,9 +154,9 @@ theorem unsignedZero (w : Nat) (hw : 0 < w) (saturate : Bool) (x y z : BitVec w)
       Int.min_eq_left upper, Int.max_eq_right (Int.natCast_nonneg _), eq, Option.some.injEq] at defined <;> exact defined
 
 /-- In the signed, non-saturating case a defined result excludes min / -1. -/
-theorem signedZero (w : Nat) (hw : 1 < w) (expanded : Bool) (x y z : BitVec w)
+theorem signedZero (w : Nat) (hw : 1 < w) (expanded : Bool) (dividend : Bool := false) (x y z : BitVec w)
     (defined : spec true false 0 x y = some z) :
-    y ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded x y = z := by
+    y ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded x y dividend = z := by
   simp only [spec, finish, integer, ite_true, Bool.false_eq_true, ite_false,
     Int.pow_zero, Int.mul_one] at defined
   split at defined
@@ -173,17 +188,18 @@ theorem signedZero (w : Nat) (hw : 1 < w) (expanded : Bool) (x y z : BitVec w)
       rw [← BitVec.toInt_srem, Ne, Ne, ← BitVec.toInt_inj]
       simp
     rw [Option.some.inj defined |>.symm, ← floorAdjust _ _ nz]
-    simp only [floorDiv, rem, ite_self, hr, xorSign, BitVec.toInt_srem, adjust]
+    simp only [floorDiv, rem, ite_self, correction x y dividend]
+    simp only [hr, xorSign, BitVec.toInt_srem, adjust]
     rw [qeq]
     split <;> simp [Int.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg]
   · contradiction
 
 /-- A sign-extended dividend leaves enough room for a same-width shift. -/
-theorem signedExtend (w narrow scale : Nat) (expanded : Bool)
+theorem signedExtend (w narrow scale : Nat) (expanded : Bool) (dividend : Bool := false)
     (room : 1 < w ∧ 1 < narrow ∧ narrow + scale ≤ w) (x y z : BitVec w)
     (defined : spec true false scale ((x.setWidth narrow).signExtend w) y = some z) :
     let a := (x.setWidth narrow).signExtend w <<< scale
-    y ≠ 0 ∧ (a ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded a y = z := by
+    y ≠ 0 ∧ (a ≠ BitVec.intMin w ∨ y ≠ BitVec.allOnes w) ∧ floorDiv expanded a y dividend = z := by
   let v := x.setWidth narrow
   have hw : narrow ≤ w := by omega
   have shift : (v.signExtend w <<< scale).toInt = v.toInt * 2^scale := by
@@ -200,22 +216,70 @@ theorem signedExtend (w narrow scale : Nat) (expanded : Bool)
         ite_eq_right (by omega)]
     have := halfWidth (wide := w) room.1
     exact Int.bmod_eq_of_le (by omega) (by omega)
-  apply signedZero w room.1 expanded
+  apply signedZero w room.1 expanded dividend
   unfold v at shift
   simpa only [spec, integer, ite_true, shift, BitVec.toInt_signExtend_of_le hw,
     Int.pow_zero, Int.mul_one] using defined
 
 /-- A constant denominator divisible by the scale can be reduced exactly. -/
-theorem signedConstant (w scale : Nat) (expanded : Bool) (b d : BitVec w)
+theorem signedConstant (w scale : Nat) (expanded : Bool) (dividend : Bool := false) (b d : BitVec w)
     (h : 1 < w ∧ b.toInt = d.toInt * 2^scale) (x z : BitVec w)
     (defined : spec true false scale x b = some z) :
-    d ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ d ≠ BitVec.allOnes w) ∧ floorDiv expanded x d = z := by
-  apply signedZero w h.1 expanded
+    d ≠ 0 ∧ (x ≠ BitVec.intMin w ∨ d ≠ BitVec.allOnes w) ∧ floorDiv expanded x d dividend = z := by
+  apply signedZero w h.1 expanded dividend
   have hp : (0:Int) < 2^scale := Int.pow_pos (by decide)
   simpa only [spec, integer, ite_true, h.2, Int.mul_fdiv_mul_of_pos_left _ _ hp,
     Int.mul_eq_zero, Int.ne_of_gt hp, or_false, Int.pow_zero, Int.mul_one] using defined
 
 theorem truncationWrong :
     floorDiv false (-256 : BitVec 64) 3 ≠ (-256 : BitVec 64).sdiv 3 := by decide
+
+/-- Only bit zero of a widened predicate reaches the lane select. -/
+theorem maskSelect (w : Nat) (p x y : BitVec w) :
+    let m := (p.setWidth 1).signExtend w
+    ((x &&& m) ||| (y &&& (m ^^^ BitVec.allOnes w))) =
+      if p.getLsbD 0 then x else y := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have bit : ((p.setWidth 1).signExtend w).getLsbD i = p.getLsbD 0 := by
+    rw [BitVec.getLsbD_signExtend, BitVec.msb_eq_getLsbD_last]
+    by_cases h : i < 1
+    · have : i = 0 := by omega
+      subst i
+      simp [hi]
+    · simp [hi, h]
+  simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_xor,
+    BitVec.getLsbD_allOnes, bit]
+  cases hp : p.getLsbD 0 <;> simp [hi]
+
+/-- Small fixed-point values promoted into a register. The comparison
+    operands and the remainder retain the intermediate double width. -/
+def promoted (w wide scale : Nat) (s saturate : Bool) (x y : BitVec w) : BitVec wide :=
+  let a := (if s then x.signExtend wide else x.setWidth wide) <<< scale
+  let b := if s then y.signExtend wide else y.setWidth wide
+  if s then
+    let q := a.sdiv b
+    let r := (a - q * b).setWidth (2*w)
+    let v := if r ≠ 0 ∧ ((a.toInt < 0) ↔ 0 ≤ b.toInt) then q - 1 else q
+    let hi := BitVec.ofInt wide (2^(w-1) - 1)
+    let lo := BitVec.ofInt wide (-2^(w-1))
+    let t := if (v.setWidth (2*w)).toInt < hi.toInt then v else hi
+    if saturate then (if (t.setWidth (2*w)).toInt > lo.toInt then t else lo) else v
+  else
+    let q := a / b
+    let hi := BitVec.ofNat wide (2^w - 1)
+    if saturate && decide (q ≥ hi) then hi else q
+
+def agrees (w wide scale : Nat) (s saturate : Bool) (x y : BitVec w) : Bool :=
+  match spec s saturate scale x y with
+  | none => true
+  | some z => (promoted w wide scale s saturate x y).setWidth w == z
+
+theorem promote (w wide scale : Nat) (s saturate : Bool)
+    (ok : ∀ i j : Fin (2^w), agrees w wide scale s saturate ⟨i⟩ ⟨j⟩)
+    (x y z : BitVec w) (defined : spec s saturate scale x y = some z) :
+    (promoted w wide scale s saturate x y).setWidth w = z := by
+  have h : agrees w wide scale s saturate x y := ok x.toFin y.toFin
+  simpa [agrees, defined] using h
 
 end GMIR.FixedDivision

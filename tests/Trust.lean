@@ -40,6 +40,7 @@ run_cmd do
                  ``BFloat.roundToOdd32, ``BFloat.roundToOdd64, ``BFloat.arithmeticBits,
                  ``Legalizer.waveExit, ``Legalizer.exitMask, ``Legalizer.exitRead, ``Legalizer.temporalDivergence,
                  ``Legalizer.volatileEvents, ``FixedDivision.unsignedZero, ``FixedDivision.signedZero, ``Freeze.project,
+                 ``FixedDivision.maskSelect, ``FixedDivision.promote,
                  ``FixedDivision.signedExtend, ``FixedDivision.signedConstant,
                  ``FixedDivision.widen, ``FixedDivision.lowerWide, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,
                  ``FixedDivision.lower, ``FixedDivision.xorSign, ``Legalizer.insertMask, ``Legalizer.slideZero,

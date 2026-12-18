@@ -86,6 +86,18 @@ def compare(run, path, flags, cut, names, binaries, report):
         run["functions"][name] = row
         if not new:
             continue
+        # A new legalization can leave main without a post-pass dump.
+        # Compare the patched compiler with its own input independently.
+        if (cut == "after-legalizer" and not old
+                and not any(f.startswith("-stop-") for f in flags)):
+            if "preLegalizer" not in sides:
+                compile_dump("patchedTree", "legalizer", "preLegalizer")
+            before = sides["preLegalizer"].get(name)
+            if (before and run["preLegalizer"].get("triple") == b["triple"]
+                    and run["preLegalizer"].get("layout") == b["layout"]
+                    and any(re.search(r" = G_[SU]DIVFIX(?:SAT)? ", line) for line in before)):
+                check = compare_function(definition, before, new, path.parent, b)
+                row["reference"] = dict(check, source="patched llc before vs after legalizer")
         if (run["target"] == "RISCV" and cut in ("ir-translator", "legalizer")
                 and re.search(r" = select <vscale ", definition)):
             try:

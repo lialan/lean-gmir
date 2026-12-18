@@ -121,7 +121,7 @@ theorem verified : rewrite.Valid := by
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
     {cases} <;>
-      simp [rotate, orcVal, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
+      simp [bitField, rotate, orcVal, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
 '''
     # Narrow rotations truncate both sides after masking an extended count.
     if len(widths) == 2 and widths[0] == widths[1] and len(dag["outputs"]) == 1:
@@ -162,6 +162,38 @@ theorem verified : rewrite.Valid := by
     simp [BitVec.ofBool, BitVec.getLsbD_setWidth]
     rw [testLowBit]
     simp
+    done
+'''
+    ops = {op for op, _, _ in dag["nodes"]}
+    if {"G_ASHR", "G_TRUNC"} <= ops:
+        start += "  all_goals try simp (disch := decide) only [truncAshr]\n"
+    if "G_UBFX" in ops:
+        # Compare the extracted fields underneath a common consumer.
+        start += '''
+  all_goals try
+    congr 1
+    all_goals apply BitVec.eq_of_getLsbD_eq
+    all_goals intro i hi
+    all_goals simp [BitVec.getLsbD_sshiftRight, BitVec.getLsbD_setWidth,
+      BitVec.getLsbD_signExtend, BitVec.msb_eq_getLsbD_last]
+    all_goals grind
+    done
+'''
+    # Reduce a masked XOR before splitting on a variable shift's range.
+    if {"G_XOR", "G_TRUNC", "G_AND"} <= ops:
+        for n in sorted(sizes):
+            if n.bit_count() != 1 or n - 1 not in literals:
+                continue
+            mods = [f"Nat.mod_mod_of_dvd _ (show {n} ∣ {1<<w} by decide)"
+                    for w in sorted(sizes) if n <= 1 << w]
+            start += f'''
+  all_goals try
+    have lo (x y : Nat) : (x ^^^ y) &&& {n-1} = (x % {n} ^^^ y % {n}) := by
+      rw [show {n-1} = 2^{n.bit_length()-1} - 1 by rfl, Nat.and_two_pow_sub_one_eq_mod,
+          Nat.xor_mod_two_pow]
+    simp only [lo, {", ".join(mods)}]
+    try simp
+    try exact refinesSelf _
     done
 '''
     # Project asserted bit-vector equalities at the bit read by a right shift.
@@ -210,6 +242,14 @@ theorem testLowBit (a : BitVec 8) :
 theorem rotateHigh (a b : Nat) : (a ||| (b &&& 0xffffffff00000000)) % 32 = a % 32 := by
   rw [show 32 = 2^5 by rfl, Nat.or_mod_two_pow, Nat.and_mod_two_pow]
   simp
+theorem truncAshr {w n : Nat} (x : BitVec w) (s : Nat) (h : s + n ≤ w) :
+    BitVec.setWidth n (x.sshiftRight s) = BitVec.setWidth n (x >>> s) := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp [BitVec.getLsbD_sshiftRight, hi, show s + i < w by omega]
+  omega
+theorem refinesSelf {w : Nat} (v : Value w) : Refines v v := by
+  cases v <;> simp [Refines]
 theorem flagBits (w shift : Nat) {a b : BitVec w} (i : Nat) :
     BitVec.ofBool (a == b) = 1#1 ↔
     a.getLsbD i = b.getLsbD i ∧ a.getLsbD (shift + i) = b.getLsbD (shift + i) ∧ a = b := by

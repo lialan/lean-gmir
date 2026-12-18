@@ -93,6 +93,82 @@ def scalable(widths, src, dst):
             return "slideInsert", "@Legalizer.slideRV32"
 
 
+def vector_division(obj, ty):
+    # Expand unmerges and rebuilds before matching. Require the very same
+    # scalar theorem on every lane, with no cross-lane dependencies.
+    from fixed import expand
+    n, w = ty
+    if not isinstance(n, int) or n < 2:
+        return
+    flat, _ = expand(obj, [], [])
+    if len(flat["outputs"]) != n:
+        return
+    proof = None
+    for i, (a, b) in enumerate(flat["outputs"]):
+        inputs = flat["inputs"]
+        pair = [inputs[i], inputs[n + i]]
+        lane = dict(flat, inputs=pair + [x for x in inputs if x not in pair])
+        hit = fixed_division([w, w], graph(lane, "source", a), graph(lane, "target", b))
+        if not hit or (proof and hit != proof):
+            return
+        proof = hit
+    return proof
+
+
+def promoted_division(widths, src, dst):
+    # The terminal ANYEXT may choose the target's high bits. Check the
+    # payload for every pair of small inputs using kernel reduction.
+    if len(widths) != 2 or widths[0] != widths[1] or not isinstance(widths[0], int):
+        return
+    wide = widths[0]
+    if not isinstance(src, tuple) or src[:2] != ("G_ANYEXT", wide):
+        return
+    node = src[2]
+    if (not isinstance(node, tuple) or node[0] not in DIVFIX or len(node) != 5
+            or not isinstance(node[1], int) or not isinstance(node[4], tuple)
+            or node[4][:2] != ("lit", 32)):
+        return
+    w, scale = node[1], int(node[4][2], 16)
+    signed, sat = node[0].startswith("G_S"), node[0].endswith("SAT")
+    if not (1 < w <= 4 and 2*w <= wide <= 64 and 0 < scale <= w - signed):
+        return
+    if node[2:4] != (("G_TRUNC", w, 0), ("G_TRUNC", w, 1)):
+        return
+
+    def extend(i):
+        if signed:
+            return (f"G_SEXT_INREG:{w}", wide, i)
+        return ("G_AND", wide, i, lit(wide, (1 << w) - 1))
+
+    def cmp(pred, x, y):
+        return ("G_ICMP:" + pred, 32, x, y)
+
+    def clamp(v, pred, k):
+        test = (f"G_SEXT_INREG:{2*w}", wide, v) if signed else v
+        return ("G_SELECT", wide, cmp(pred, test, k), v, ("COPY", wide, k))
+
+    a, b = ("G_SHL", wide, extend(0), lit(64, scale)), extend(1)
+    if signed:
+        d = ("COPY", wide, b)
+        q = ("G_SDIV", wide, a, d)
+        r = ("G_SUB", wide, a, ("G_MUL", wide, q, b))
+        nz = cmp("ne", ("G_AND", wide, r, lit(wide, (1 << (2*w)) - 1)), lit(wide, 0))
+        zero = ("COPY", wide, lit(wide, 0))
+        signs = ("G_XOR", 32, cmp("slt", a, zero), cmp("slt", d, zero))
+        v = ("G_SELECT", wide, ("G_AND", 32, nz, signs), ("G_SUB", wide, q, lit(wide, 1)), q)
+        if sat:
+            v = clamp(v, "slt", lit(wide, (1 << (w-1)) - 1))
+            v = clamp(v, "sgt", lit(wide, -(1 << (w-1))))
+    else:
+        v = ("G_UDIV", wide, a, b)
+        if sat:
+            k = ("COPY", wide, lit(wide, (1 << w) - 1))
+            v = ("G_SELECT", wide, cmp("ult", v, k), v, k)
+    if dst == v:
+        flags = f"{signed} {sat}".lower()
+        return "promotedDivision", f"FixedDivision.promote {w} {wide} {scale} {flags} (by decide +kernel)"
+
+
 def fixed_division(widths, src, dst):
     if (not isinstance(src, tuple) or len(src) != 5 or src[0] not in DIVFIX
             or not isinstance(src[1], int) or not isinstance(src[4], tuple)
@@ -104,6 +180,13 @@ def fixed_division(widths, src, dst):
     scale = int(src[4][2], 16)
     if scale + signed > w or w > 256:
         return
+
+    def result(kind, term):
+        # A bitwise select also needs the low-bit mask identity.
+        if isinstance(dst, tuple) and dst[0] == "G_OR":
+            term = f"And.intro ({term}) FixedDivision.maskSelect"
+        return kind, term
+
     # The sign extension or exact reduction of a literal denominator
     # discharges the two same-width shift conditions without a guard.
     if signed and not sat and w > 1 and scale:
@@ -114,20 +197,35 @@ def fixed_division(widths, src, dst):
                 for sw in {w, 64}:
                     a = ("G_SHL", w, lhs, lit(sw, scale))
                     if (expanded := floor_pattern(w, a, rhs, dst)) is not None:
-                        return "signedExtend", f"FixedDivision.signedExtend {w} {n} {scale} {expanded} (by decide)"
+                        return result("signedExtend", f"FixedDivision.signedExtend {w} {n} {scale} {expanded} (by decide)")
         if widths == [w] and lhs == 0 and isinstance(rhs, tuple) and rhs[:2] == ("lit", w):
             b = int(rhs[2], 16)
             signed_b = b - (1 << w) if b >> (w - 1) else b
             d, rem = divmod(signed_b, 1 << scale)
             if d and not rem and (expanded := floor_pattern(w, lhs, lit(w, d), dst)) is not None:
-                return "signedConstant", (f"FixedDivision.signedConstant {w} {scale} {expanded} "
-                                          f"{b} {d % (1 << w)} (by decide)")
-    if widths != [w, w] or (lhs, rhs) != (0, 1):
+                return result("signedConstant", f"FixedDivision.signedConstant {w} {scale} {expanded} "
+                                                f"{b} {d % (1 << w)} (by decide)")
+    # An identical masked dividend on both sides instantiates the same
+    # universally quantified input to the widening theorem.
+    masked = (isinstance(lhs, tuple) and lhs[:3] == ("G_AND", w, 0) and len(lhs) == 4
+              and isinstance(lhs[3], tuple) and lhs[3][:2] == ("lit", w))
+    if widths != [w, w] or rhs != 1 or (lhs != 0 and not masked):
         return
     same = scale == 0 and (not signed or (not sat and w > 1))
-    if same and not signed and dst == ("G_UDIV", w, 0, 1):
+    if same and not signed and dst == ("G_UDIV", w, lhs, rhs):
         return "unsignedZero", f"FixedDivision.unsignedZero {w} (by decide) {str(sat).lower()}"
     trunc = ("G_TRUNC_SSAT_S" if signed else "G_TRUNC_USAT_U") if sat else "G_TRUNC"
+    if sat and isinstance(dst, tuple) and dst[:2] == ("G_TRUNC", w) and len(dst) == 3:
+        value = dst[2]
+        if not isinstance(value, tuple) or not isinstance(value[1], int) or not w < value[1] <= 256:
+            return
+        wide = value[1]
+        if signed:
+            value = unclamp(value, wide, "sgt", -(1 << (w - 1)))
+        value = unclamp(value, wide, "slt" if signed else "ult", (1 << (w - signed)) - 1)
+        if value is None:
+            return
+        dst = (trunc, w, value)
     if (isinstance(dst, tuple) and len(dst) == 3 and dst[:2] == (trunc, w)
             and isinstance(dst[2], tuple)):
         wide = dst[2][1]
@@ -135,11 +233,11 @@ def fixed_division(widths, src, dst):
             return
         dst = dst[2]
         ext = "G_SEXT" if signed else "G_ZEXT"
-        a, b = (ext, wide, 0), (ext, wide, 1)
+        a, b = (ext, wide, lhs), (ext, wide, rhs)
         if scale:
             a = ("G_SHL", wide, a, lit(wide, scale))
     elif same and signed:
-        wide, a, b = w, 0, 1
+        wide, a, b = w, lhs, rhs
     else:
         return
     if signed:
@@ -147,26 +245,54 @@ def fixed_division(widths, src, dst):
         if expanded is None:
             return
         if wide == w:
-            return "signedZero", f"FixedDivision.signedZero {w} (by decide) {expanded}"
+            return result("signedZero", f"FixedDivision.signedZero {w} (by decide) {expanded}")
     elif dst == ("G_UDIV", wide, a, b):
-        expanded = "false"
+        expanded = "false false"
     else:
         return
     flags = f"{str(signed).lower()} {str(sat).lower()} {expanded}"
-    return "fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)"
+    return result("fixedDivision", f"FixedDivision.lowerWide {w} {wide} {scale} {flags} (by decide)")
+
+
+def unclamp(node, w, pred, bound):
+    if isinstance(node, tuple) and len(node) == 5 and node[:2] == ("G_SELECT", w):
+        cond, x, k = node[2:]
+        if k == lit(w, bound) and any(cond == ("G_ICMP:" + pred, cw, x, k) for cw in (1, 32)):
+            return x
 
 
 def floor_pattern(w, a, b, dst):
     q = ("G_SDIV", w, a, b)
     for expanded in (False, True):
         rem = ("G_SUB", w, a, ("G_MUL", w, q, b)) if expanded else ("G_SREM", w, a, b)
+        if isinstance(dst, tuple) and dst[:2] == ("G_OR", w):
+            ones = lit(w, -1)
+            for cw in (8, 16, 32):
+                if cw >= w:
+                    continue
+                def low(v):
+                    return ("G_TRUNC", cw, v)
+                nz = low(("G_XOR", w, ("G_ICMP:eq", w, rem, lit(w, 0)), ones))
+                signs = ("G_XOR", cw, low(("G_ICMP:slt", w, a, lit(w, 0))),
+                         low(("G_ICMP:slt", w, b, lit(w, 0))))
+                mask = ("G_SEXT_INREG:1", w, ("G_ZEXT", w, ("G_AND", cw, nz, signs)))
+                dec = ("G_SUB", w, q, lit(w, 1))
+                if dst == ("G_OR", w, ("G_AND", w, dec, mask),
+                           ("G_AND", w, q, ("G_XOR", w, mask, ones))):
+                    return f"{expanded} true".lower()
         for cw in (1, 32):
             inexact = ("G_ICMP:ne", cw, rem, lit(w, 0))
             negative = ("G_ICMP:slt", cw, ("G_XOR", w, rem, b), lit(w, 0))
-            result = ("G_SELECT", w, ("G_AND", cw, inexact, negative),
-                      ("G_SUB", w, q, lit(w, 1)), q)
-            if dst == result:
-                return str(expanded).lower()
+            left = ("G_ICMP:slt", cw, a, lit(w, 0))
+            right = ("G_ICMP:slt", cw, b, lit(w, 0))
+            signs = [negative, ("G_XOR", cw, left, right)]
+            if isinstance(b, tuple) and b[:2] == ("lit", w) and int(b[2], 16) < 1 << (w - 1):
+                signs.append(("G_XOR", cw, left, ("COPY", cw, lit(cw, 0))))
+            for sign in signs:
+                result = ("G_SELECT", w, ("G_AND", cw, inexact, sign),
+                          ("G_SUB", w, q, lit(w, 1)), q)
+                if dst == result:
+                    return f"{expanded} {sign != negative}".lower()
 
 
 def normalize64(signed):
@@ -847,7 +973,9 @@ def match(obj):
                 and dst == ("G_AMDGPU_FMED3", 32, 0, lo, hi)):
             return "med3Nnan", "AMDGPU.med3Nnan"
     if ops & DIVFIX:
-        return fixed_division(widths, src, dst)
+        if len(widths) == 2 and widths[0] == widths[1] and isinstance(widths[0], tuple):
+            return vector_division(obj, widths[0])
+        return fixed_division(widths, src, dst) or promoted_division(widths, src, dst)
     if widths == [32, 32]:
         return rotate(src, dst)
     if (2 <= len(widths) <= 3 and isinstance(widths[0], tuple)

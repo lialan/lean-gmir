@@ -584,6 +584,8 @@ is unavailable for these models and frozen choices.
 | [Widen rotate](../examples/widen-rotr.mir) | i8 or i16 repeated to i32, with arbitrary high bits of the shift amount and a matching source choice |
 | [Mask insert](../examples/mask-insert.mir) and [RV32 insert](../examples/slide-insert.mir) | Defined index, low-bit extraction or two low-word-first slides. RV32 requires fewer than 2³² lanes, an all-ones mask and an undisturbed tail |
 | [Fixed-point division](../examples/sdivfix.mir) | Scalar width `w` widened to at most 256 bits. Unsigned scale ≤ `w`, signed scale < `w`. The intermediate needs `w + scale` bits plus one signed correction bit. [Example at scale 15](../examples/sdivfix16.mir). Optional saturation, defined source executions only |
+| Fixed-vector division | Each output lane must match the same scalar division theorem on the corresponding pair of input lanes. Cross-lane permutations are rejected |
+| Promoted fixed-point division | For 2–4 bit inputs truncated from a wider register, kernel reduction checks all input pairs at the selected scale. Only the low result bits are constrained by a terminal `G_ANYEXT` |
 | Same-width fixed-point division | Zero scale for unsigned and non-saturating signed division. Non-saturating signed division also supports [sign extension with room to shift](../examples/sdivfix-sext.mir) and [exact constant reduction](../examples/sdivfix-constant.mir). Both require a floor correction |
 | [Integer to bf16](../examples/itobf16.mir) and [bf16 arithmetic](../examples/bf16-add.mir) | i32 and [signed](../examples/si64-bf16.mir) or [unsigned](../examples/ui64-bf16.mir) i64 round-to-odd paths, or rounding an f32 result. `quietpayload` assumes a preferred quiet NaN or a quieted payload from an extended operand. For [AArch64](../examples/bf16-aarch64.mir), the value proof derives the condition for scalar FADD, FSUB, FMUL and FDIV in the concrete binary fold. It excludes exception flags and other target NaN choices |
 | [bf16 bitcast](../examples/bitcast-bf16.mir), [three](../examples/pack-bf16.mir) and [five](../examples/pack-f16.mir) halfwords | Little-endian raw payloads. The i48 and i80 legalizations prove the source ANYEXT with zero high bits and arbitrary discarded padding. No floating-point arithmetic |
@@ -803,6 +805,10 @@ with zero proof attempts.
   shallow bare LLVM repository and binaries keyed by revision and target.
   The report records compiler identities and dump hashes. Cold builds
   also produce build logs in the output directory.
+  If main has no post-legalizer output for a function, a separate
+  `reference` check can compare fixed-point division before and after
+  legalization in the patched compiler. The comparison against main
+  remains `NO_COMPARABLE_GMIR`.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
   stores compare lane order with the IRTranslator output on each revision.
