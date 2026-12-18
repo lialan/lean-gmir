@@ -659,6 +659,9 @@ def search(names, dag):
     return None
 
 
+WORDSYM_THEOREMS = {"eq-v1": "check_sound", "refine-v1": "checkRefine_sound"}
+
+
 def wordsym_scope(dag, layout):
     # read_rewrite has already checked operand widths with the typed decoder.
     return (layout is None and "model" not in dag and "freeze" not in dag
@@ -674,11 +677,11 @@ def candidates(names, dag, layout):
         yield proof
         return
     if wordsym_scope(dag, layout):
-        hit, = call("wordSym", [dag])
-        if type(hit) is not bool:
-            raise RuntimeError("invalid WordSym response")
-        if hit:
-            yield dict(wordSym="eq-v1")
+        kind, = call("wordSymKind", [dag])
+        if kind is not None:
+            if type(kind) is not str or kind not in WORDSYM_THEOREMS:
+                raise RuntimeError("invalid WordSym response")
+            yield dict(wordSym=kind)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     if fact_candidate(dag):
@@ -814,11 +817,11 @@ theorem verified : claim ({term}) := {term}
         proof = lane_witness(layout, proof)
     source = statement(dag, layout)
     if proof.keys() == {"wordSym"}:
-        demand(type(proof["wordSym"]) is str and proof["wordSym"] == "eq-v1"
-               and wordsym_scope(dag, layout))
-        source += """
+        kind = proof["wordSym"]
+        demand(type(kind) is str and kind in WORDSYM_THEOREMS and wordsym_scope(dag, layout))
+        source += f"""
 theorem verified : rewrite.Valid :=
-  WordSym.check_sound rewrite (by decide)
+  WordSym.{WORDSYM_THEOREMS[kind]} rewrite (by decide)
 """
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))

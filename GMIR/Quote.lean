@@ -59,6 +59,10 @@ theorem Assignment.refute (a : Assignment) (r : Rule) (i : Nat)
 
 theorem sameValue (x : Value w) : Refines x x := by cases x <;> simp [Refines]
 
+theorem Refines.trans {a b c : Value w} (ab : Refines a b) (bc : Refines b c) :
+    Refines a c := by
+  cases a <;> cases b <;> cases c <;> simp_all [Refines]
+
 theorem dropCheck {a b : Value w} (c : Value 1) (h : Refines a b) :
     Refines (requireBit c a) b := by
   cases c with

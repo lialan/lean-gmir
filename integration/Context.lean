@@ -4,10 +4,6 @@ namespace GMIR
 
 variable {w : Nat} {s t : Env}
 
-theorem Refines.trans {a b c : Value w} (ab : Refines a b) (bc : Refines b c) :
-    Refines a c := by
-  cases a <;> cases b <;> cases c <;> simp_all [Refines]
-
 /-- Each live-in has a single binding shared by every read in the context. -/
 def Env.Refines (s t : Env) := ∀ w i, GMIR.Refines (s.read w i) (t.read w i)
 
@@ -31,14 +27,63 @@ private theorem truncatePoison {v : Nat} (signed : Bool) :
     · rfl
   · rfl
 
-/-- Substituting refined bindings preserves every pure scalar observation.
+-- For unequal addresses a poison bound gives a defined false result.
+-- Refining that bound can change the result to true.
+example : within (.val 1 : Value 8) (.val 2) .poison (.val 3) = .val 0 ∧
+          within (.val 1 : Value 8) (.val 2) (.val 1) (.val 3) = .val 1 := by decide
+
+mutual
+def Expr.noWithin : {w : Nat} → Expr w → Bool
+  | _, .input _ => true
+  | _, .lit _ => true
+  | _, .requireBit a b => Expr.noWithin a && Expr.noWithin b
+  | _, .within .. => false
+  | _, .mulLow _ _ _ a b | _, .classMask _ a b => Expr.noWithin a && Expr.noWithin b
+  | _, .maskedField _ _ a b c => Expr.noWithin a && Expr.noWithin b && Expr.noWithin c
+  | _, .orc a | _, .fraction _ a | _, .exponent _ a | _, .scaledNibble _ a
+  | _, .fpSign _ a | _, .fpClass _ a | _, .fpResize a
+  | _, .fromFPSat _ a | _, .fromFP _ a | _, .toFP _ a | _, .sextInReg _ a
+  | _, .resize _ a | _, .abs a | _, .truncSat _ a | _, .extract _ a
+  | _, .bfx _ a _ _ | _, .part a _ | _, .count _ a | _, .reverse _ a => Expr.noWithin a
+  | _, .division _ _ _ a b | _, .bin _ a b | _, .rotateBy _ a b | _, .shlSat _ a b | _, .cmp3 _ a b
+  | _, .shl a b | _, .lshr a b | _, .ashr a b | _, .copySign a b
+  | _, .fcmp _ a b | _, .cmp _ a b | _, .insert _ a b | _, .wrapped _ a b
+  | _, .overflow _ a b => Expr.noWithin a && Expr.noWithin b
+  | _, .select a b c | _, .funnelShift _ a b c | _, .carryLow _ a b c
+  | _, .carryOut _ a b c => Expr.noWithin a && Expr.noWithin b && Expr.noWithin c
+  | _, .merge xs => Pieces.noWithin xs
+
+def Pieces.noWithin : {w : Nat} → Pieces w → Bool
+  | _, .last a => Expr.noWithin a
+  | _, .more a rest => Expr.noWithin a && Pieces.noWithin rest
+end
+
+/-- Substituting refined bindings preserves scalar observations without within.
     The unselected arm of SELECT need not be defined. -/
-theorem Expr.evalRefines (h : s.Refines t) (x : Expr w) :
+theorem Expr.evalRefines (h : s.Refines t) (x : Expr w) (hx : x.noWithin) :
     Refines (x.eval s) (x.eval t) := by
-  induction x using Expr.rec (motive_2 := fun _ xs => ∀ v,
-      Refines (xs.eval (w := v) s) (xs.eval t))
+  induction x using Expr.rec (motive_2 := fun _ xs => xs.noWithin → ∀ v,
+      Refines (xs.eval (w := v) s) (xs.eval t)) <;>
+    simp only [noWithin, Pieces.noWithin, Bool.and_eq_true] at *
+  all_goals
+    try first | obtain ⟨⟨h1,h2⟩,h3⟩ := hx | obtain ⟨h1,h2⟩ := hx
+  all_goals
+    try simp_all only [forall_const]
   case input => exact h _ _
   case lit => exact sameValue _
+  case' mulLow _ _ high _ _ _ _ => cases high
+  case' maskedField _ _ _ _ _ ha _ _ =>
+    rcases splitValue ha with hp | ⟨x, hs, ht⟩ <;> simp only [Expr.eval, *]
+  case requireBit c a hc ha =>
+    simp only [Expr.eval, GMIR.requireBit]
+    rcases splitValue hc with hp | ⟨v, hs, ht⟩
+    · rw [hp]
+      trivial
+    · rw [hs, ht]
+      simp only [choose]
+      split
+      · exact ha
+      · exact sameValue _
   case select c a b hc ha hb =>
     simp only [Expr.eval]
     rcases splitValue hc with hp | ⟨v, hs, ht⟩
@@ -48,7 +93,7 @@ theorem Expr.evalRefines (h : s.Refines t) (x : Expr w) :
       simp only [choose]
       split <;> assumption
   case merge xs ih => exact ih _
-  case' more ih v => specialize ih v
+  case' more v _ ih hx => clear hx; specialize ih v
   case' last v => skip
   case' bin op _ _ _ _ => cases op
   case' funnelShift _ _ _ _ ha _ _ | carryLow _ _ _ _ ha _ _ | carryOut _ _ _ _ ha _ _ =>
@@ -69,6 +114,7 @@ structure Definition where
   id : Nat
   rhs : Expr width
   violation : Env → Bool
+  safe : rhs.noWithin
 
 def Definition.bind (d : Definition) (flags : Bool) (e : Env) : Env where
   read v i :=
@@ -88,7 +134,7 @@ theorem Definition.dropFlags (d : Definition) (h : s.Refines t) :
     · subst v
       split
       · trivial
-      · exact d.rhs.evalRefines h
+      · exact d.rhs.evalRefines h d.safe
     · exact h _ _
   · exact h _ _
 
@@ -106,13 +152,13 @@ theorem dropSourceFlags (ds : List Definition) (e : Env) :
   | cons d ds ih => exact fun _ _ h => ih _ _ (d.dropFlags h)
 
 theorem flaggedSource {ds : List Definition} {e : Env} {target : Value w}
-    (ctx : Expr w) (p : Refines (ctx.eval (runDefs ds false e)) target) :
+    (ctx : Expr w) (safe : ctx.noWithin) (p : Refines (ctx.eval (runDefs ds false e)) target) :
     Refines (ctx.eval (runDefs ds true e)) target :=
-  (ctx.evalRefines (dropSourceFlags ds e)).trans p
+  (ctx.evalRefines (dropSourceFlags ds e) safe).trans p
 
 /-- Adding the flag to the target can turn a defined result into poison. -/
 example (e : Env) :
-    let d : Definition := ⟨8, 0, .lit 0, fun _ => true⟩
+    let d : Definition := ⟨8, 0, .lit 0, fun _ => true, rfl⟩
     ¬ (d.bind false e).Refines (d.bind true e) := by
   intro d h
   exact h 8 0
@@ -149,10 +195,10 @@ theorem Rule.Valid.bindRefines {r : Rule} (p : r.Valid) {e : Env}
       exact sameValue _
 
 theorem Rule.Valid.substitute {r : Rule} (p : r.Valid) {e : Env}
-    (sound : e.Sound) (guard : r.guard.holds e) (frame : Env) (ctx : Expr w) :
+    (sound : e.Sound) (guard : r.guard.holds e) (frame : Env) (ctx : Expr w) (safe : ctx.noWithin) :
     Refines (ctx.eval (r.bindOutputs e frame false))
             (ctx.eval (r.bindOutputs e frame true)) :=
-  ctx.evalRefines (p.bindRefines sound guard frame)
+  ctx.evalRefines (p.bindRefines sound guard frame) safe
 
 #print axioms flaggedSource
 #print axioms Env.Refines.refl

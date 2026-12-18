@@ -74,3 +74,30 @@ example : ¬(disjointSum .always).Valid := by
 example : (single [8] .always (.bin .xor x x) (.lit 0)).Valid := by
   unfold x
   wordRule 8 1
+
+private def refineCase (w : Nat) (first : Expr w) (op : Op) : Rule :=
+  let b := Expr.bin .add first (.input 1)
+  let outer := fun (a : Expr w) => Expr.bin op a (.input 2)
+  let last := fun (a : Expr w) => Expr.bin .add (outer a) (.bin .sub (.input 3) (.input 4))
+  ⟨[w,w,w,w,w], .always,
+    [⟨w, b, .input 1⟩, ⟨w, last b, last (.input 1)⟩, ⟨w, outer b, outer (.input 1)⟩]⟩
+
+example : (refineCase 13 (.bin .xor (.input 0) (.input 0)) .mul).Valid :=
+  checkRefine_sound _ (by decide)
+
+example : [13,32,64].all (fun w =>
+    let a : Expr w := .input 0
+    [Expr.bin .xor a a, .bin .and a (.lit 0), .bin .and (.lit 0) a,
+     .bin .mul a (.lit 0), .bin .mul (.lit 0) a].all fun first =>
+      checkRefine (refineCase w first .or)) := by decide
+
+private def xx := Expr.bin .xor x x
+private def yy := Expr.bin .xor y y
+example : checkRefine ⟨[8,8], .always, [⟨8, xx, xx⟩, ⟨8, yy, .lit 0⟩]⟩ := by decide
+example : checkRefine (single [8] .always (.lit 0) xx) = false := by decide
+example : checkRefine (single [8] .always (.abs x) x) = false := by decide
+example : checkRefine (single [8] .always x (.abs x)) = false := by decide
+example : checkRefine (single [8,8] .always xx yy) = false := by decide
+example : ¬(single [8,8] .always xx yy).Valid := by
+  let one : Binding 8 := ⟨.val 1, ⟨0,0⟩, by simp [Facts.Contains]⟩
+  exact (Assignment.empty.bind 8 0 one).refute _ 0 (by decide) (by decide) (by decide +revert)

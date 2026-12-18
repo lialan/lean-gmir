@@ -8,6 +8,8 @@ open Lean GMIR
 run_cmd do
   let proofs := [``testField, ``AMDGPU.packedMask, ``AMDGPU.stackCapture, ``AMDGPU.staleRead,
                  ``WordSym.norm_sound, ``WordSym.same_sound, ``WordSym.check_sound,
+                 ``Refines.trans, ``WordSym.reduceBin_sound, ``WordSym.reduceSrc_sound,
+                 ``WordSym.refinesOutput_sound, ``WordSym.checkRefine_sound,
                  ``WordSym.bitEq, ``WordSym.subXor, ``andOrSum, ``subsetSub,
                  ``disjoint, ``contained, ``disjointXor, ``covered,
                  ``Selection.merge, ``Selection.unmerge, ``Selection.unmergeLanes,

@@ -86,6 +86,11 @@ def resultOf (method : String) (j : Json) : Result Json := do
   if method == "feasible" || method == "implies" then return ← query method j
   -- Candidate selection only. Certificates reduce the check again in the kernel.
   if method == "wordSym" then return toJson (WordSym.check (← GMIR.decode j))
+  if method == "wordSymKind" then
+    let r ← GMIR.decode j
+    if WordSym.check r then return .str "eq-v1"
+    if WordSym.checkRefine r then return .str "refine-v1"
+    return .null
   let dag ← j.getObjVal? "dag"
   let r ← AMDGCN.decode dag
   let rows ← (← j.getObjVal? "samples").getArr?
@@ -129,7 +134,7 @@ def request (j : Json) : Result Json := do
       ("maxNodes",toJson 64), ("queries",toJson ["defined-mask-cube"]),("flags",toJson ([] : List String)),("effects",.str "pure"),
       ("gfx1100IEEE",toJson AMDGCN.names),
       ("checked",toJson (checkedRules.map fun c => c.rule.json))]
-  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","evalBatch","wordSym","replay","implies","feasible"].contains method then throw "unsupported"
+  if !["evalFold","evalPinnedFold","evalIntrinsic","verifyBatch","evalBatch","wordSym","wordSymKind","replay","implies","feasible"].contains method then throw "unsupported"
   if items.isEmpty then throw "empty"
   return .arr (items.map fun i => match resultOf method i with
     | .ok j => j

@@ -1095,6 +1095,71 @@ ret i32 255
         with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
             proof.replay_many([(self.path.read_bytes(), bad.encode())])
 
+    def wordsym_cases(self, names, tag):
+        from bench_wordsym import cases
+        texts = dict(cases())
+        paths = []
+        for name in names:
+            path = self.work/(name + ".mir")
+            path.write_text(texts[name])
+            paths.append(path)
+        out = self.work/"batch"
+        rows = self.cli("verify", *paths, "--output", out)["results"]
+        for path, row in zip(paths, rows, strict=True):
+            self.assertEqual(row["file"], str(path))
+            self.assertEqual(row["replay"], "ACCEPTED")
+            body = json.loads((out/row["certificate"]).read_bytes())["body"]
+            self.assertEqual(body["rewrite"], path.read_text())
+            self.assertEqual(body["proof"], {"wordSym": tag})
+        return texts
+
+    def wordsym_rejections(self, text, tag, module, invalid):
+        import copy
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+        self.path.write_text(text)
+        body = self.cli("prove", self.path)["certificate"]["body"]
+        self.assertEqual(body["proof"], {"wordSym": tag})
+        self.package(body)
+        with patch("proof.search", side_effect=AssertionError), \
+             patch("proof.candidates", side_effect=AssertionError):
+            result, = proof.replay_many([(self.path.read_bytes(), text.encode())])
+            self.assertEqual(result["replay"], "ACCEPTED")
+        for bad in [{"wordSym": tag + "0"}, {"wordSym": [tag]}, {"wordSym": tag, "extra": 0}]:
+            self.reject(dict(body, proof=bad))
+        self.reject(dict(body, axioms=[]))
+        altered = copy.deepcopy(body)
+        altered["dependencies"]["files"][module] = "0"*64
+        self.reject(altered)
+        self.reject(dict(body, rewrite=text.replace("\n", "\npre %u defined\n", 1)))
+        for bad, kind in invalid:
+            names, dag, layout = proof.read_rewrite(bad)
+            _, forged = proof.certify(bad, names, dag, {"wordSym": kind}, layout)
+            self.package(dict(forged, axioms=body["axioms"]))
+            with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
+                proof.replay_many([(self.path.read_bytes(), bad.encode())])
+
+    def test_wordsym_refine(self):
+        tag = "refine-v1"
+        texts = self.wordsym_cases(["wordsym-refine", "zero-and-left", "zero-and-right",
+                                    "zero-mul-left", "zero-mul-right", "triple-32", "triple-64"], tag)
+        for name, values, expected in [
+            ("reverse", ["poison", "0001", "0001", "0000", "0000"], [["0001", "poison"]]*2),
+            ("wrong-output", ["0001"]*4 + ["0000"], [["0001", "0001"], ["0002", "0000"]]),
+            ("different-poison", ["0001", "poison"], [["0000", "poison"]]),
+        ]:
+            case = self.work/name
+            case.write_text(texts[name])
+            self.path.write_text(json.dumps(dict(zip(["%x","%y","%z","%u","%v"], values))))
+            result = self.cli("eval", case, "--inputs", self.path)
+            self.assertEqual(result["outputs"], expected)
+            self.assertFalse(result["refines"])
+        self.wordsym_rejections(texts["wordsym-refine"], tag, "GMIR/WordSymRefineSound.lean",
+                                [(texts[k], tag) for k in ("wrong-output", "swapped", "reverse")])
+
     def test_wordsym_diagnostics(self):
         import sys
         from unittest.mock import patch
@@ -1106,7 +1171,7 @@ ret i32 255
         with patch("proof.call", wraps=proof.call) as call:
             args = proof.read_rewrite((EX/"unknown.mir").read_text())
             self.assertEqual(next(proof.candidates(*args)), {"bitwise": True})
-            call.assert_any_call("wordSym", [args[1]])
+            call.assert_any_call("wordSymKind", [args[1]])
         with patch("proof.search", return_value=None), \
              patch("proof.statement", return_value="import GMIR\nopen GMIR\n"):
             with self.assertRaisesRegex(RuntimeError, "Lean returned 1"):
