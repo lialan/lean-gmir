@@ -662,7 +662,6 @@ def search(names, dag):
 def wordsym_scope(dag, layout):
     # read_rewrite has already checked operand widths with the typed decoder.
     return (layout is None and "model" not in dag and "freeze" not in dag
-            and dag["guard"] == ["true"]
             and all(op in (*AC_OPS, "G_SUB") and len(ws) == 1 and len(args) == 2
                     for op, ws, args in dag["nodes"]))
 

@@ -1049,7 +1049,8 @@ ret i32 255
         self.addCleanup(sys.path.pop, 0)
         import proof
         pair = EX/"wordsym-pair.mir"
-        body = self.cli("prove", pair)["certificate"]["body"]
+        original = self.cli("prove", pair)
+        body = original["certificate"]["body"]
         self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
         self.package(body)
         with patch("proof.search", side_effect=AssertionError), \
@@ -1070,10 +1071,21 @@ ret i32 255
         altered["dependencies"]["files"]["GMIR/WordSymSound.lean"] = "0"*64
         self.reject(altered)
 
-        guarded = pair.read_text().replace("\n", "\npre %x defined\n", 1)
-        names, dag, layout = proof.read_rewrite(guarded)
-        with self.assertRaises(proof.Rejected):
-            proof.proof_source(names, dag, body["proof"], layout)
+        guarded = EX/"wordsym-defined.mir"
+        result = self.cli("prove", guarded)
+        defined = result["certificate"]["body"]
+        self.assertEqual(defined["proof"], body["proof"])
+        self.assertEqual(defined["dag"]["guard"], ["defined", 13, 0])
+        self.assertEqual(result["assumptions"]["guard"], defined["dag"]["guard"])
+        self.assertEqual(defined["inputs"], body["inputs"])
+        self.assertEqual(defined["dag"]["outputs"], body["dag"]["outputs"])
+        for key in ("rewriteSHA256", "statementSHA256"):
+            self.assertNotEqual(original[key], result[key])
+        for package, other in ((body, guarded), (defined, pair)):
+            self.package(package)
+            error = self.cli("replay", self.path, "--rewrite", other, code=1)
+            self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
+        self.reject(dict(defined, rewrite=pair.read_text()))
 
         # Rebuild even the source digest for a false claim. Only Lean can reject it.
         bad = pair.read_text().replace("%x, i13 15", "%x, i13 14")
