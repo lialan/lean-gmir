@@ -1,0 +1,13 @@
+revision,name,search_count,search_s,specialize_count,specialize_s,call_count,call_s,check_sources_count,check_sources_s
+base,wordsym-defined,1,1.580506,2,1.491436,3,0.129178,0,
+base,wordsym-guard,1,1.369894,2,1.281063,3,0.122787,0,
+base,wordsym-pair,1,0.724568,1,0.645639,4,0.148746,1,15.400775
+base,wordsym-refine,1,0.759287,1,0.675943,4,0.151106,0,
+m2,wordsym-defined,1,1.419013,2,1.33634,4,0.160731,1,15.738983
+m2,wordsym-guard,1,1.555337,2,1.442882,4,0.192,0,
+m2,wordsym-pair,1,0.783646,1,0.687945,4,0.162855,1,15.339649
+m2,wordsym-refine,1,0.769959,1,0.682014,4,0.158264,1,17.419995
+m3,wordsym-defined,1,1.640144,2,1.533423,4,0.177508,1,17.117355
+m3,wordsym-guard,1,1.500607,2,1.417406,4,0.151109,1,17.269752
+m3,wordsym-pair,1,0.878158,1,0.784558,4,0.167993,1,17.464683
+m3,wordsym-refine,1,0.864837,1,0.778051,4,0.1569,1,17.091102

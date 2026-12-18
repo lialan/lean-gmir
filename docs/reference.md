@@ -910,30 +910,51 @@ The byte-offset check ignores event boundaries and faults. The models
 do not establish memory equivalence, loop behavior, target instruction
 semantics or the correctness of the LLVM matchers.
 
-### Symbolic scalar equality
+### Symbolic scalar rewrites
 
-Run `gmir prove examples/wordsym-pair.mir` or include the file in a
-`gmir verify` batch. The two results share `D = (x & 15) xor y`. The second
-returns `D * z + (u - v)`. Removing `+ 0` and `* 1` and combining the masks
-`255 & 15` makes both pairs of expressions identical in order. Changing
-only the target subtraction to `v - u` gives a counterexample at output
-index 1.
+Run `gmir prove examples/wordsym-refine.mir` or pass several rewrites to
+`gmir verify`. After the existing search (including counterexamples and
+specialization) misses, [WordSym](../GMIR/WordSym.lean) checks same-width
+scalar `G_ADD`, `G_SUB`, `G_MUL`, `G_AND`, `G_OR` and `G_XOR` nodes.
+It preserves input identity, operand order and every ordered output.
+Vector layouts, freeze and specialized models use their existing paths.
 
-After the existing search misses, [WordSym](../GMIR/WordSym.lean) tries
-unconditional scalar rewrites over same-width `G_ADD`, `G_SUB`, `G_MUL`,
-`G_AND`, `G_OR` and `G_XOR` nodes. It folds literal pairs, removes neutral
-operands and combines adjacent right-hand AND masks. It preserves operand
-order, input identity and poison, including in `x & 0`. Guards, vector
-layouts, freeze and specialized models use their existing paths.
+One worker request tries the following checks in order. The `wordSym`
+string in `body.proof` selects the same fixed theorem for proof, Lean
+export and independent replay.
 
-The proof field `{"wordSym":"eq-v1"}` selects a fixed theorem application.
-Lean checks the original ordered outputs with
-[`WordSym.check_sound`](../GMIR/WordSymSound.lean) during proof and replay.
-A normalization miss leaves the bitwise and fact candidates available.
-If no proof or counterexample succeeds, the result is `UNKNOWN` with no
-certificate. A template or axiom audit failure after a positive WordSym
-check is a tool error. Replay requires matching dependencies. Regenerate
-certificates after changing builds.
+| Version | Check | Example |
+| --- | --- | --- |
+| `eq-v1` | [`check_sound`](../GMIR/WordSymSound.lean) folds literal pairs, removes neutral operands and combines adjacent right-hand AND masks on both sides. | [Pair](../examples/wordsym-pair.mir) and [pair with a guard](../examples/wordsym-defined.mir) |
+| `refine-v1` | [`checkRefine_sound`](../GMIR/WordSymRefineSound.lean) keeps equal pairs and further reduces only the source of each remaining pair. | [Dropping a poison dependency](../examples/wordsym-refine.mir) |
+| `guard-v1` | [`checkGuard_sound`](../GMIR/WordSymGuardSound.lean) normalizes both sides using facts from the original guard under a sound environment. | [Disjoint addition](../examples/wordsym-guard.mir) |
+
+The first two checks work under any decoded scalar guard without using
+its facts. Equality preserves poison even in `x & 0`. Refinement can
+replace `a xor a`, `a & 0` and `a * 0` with zero, including a zero on
+the left of AND or MUL. This can expose further identities such as
+`0 + y = y`. In the refinement example, a poison `x` can become irrelevant
+to both outputs. Reversing the rewrite can introduce poison into a
+defined output. Reducing both sides this way would also incorrectly
+accept `x xor x` to `y xor y` when only `y` is poison.
+
+With `pre masks(%x, %y, false)`, the inputs' known zero bits together
+cover every bit. WordSym can rewrite their sum to OR, including under
+other operations. Both propagate poison. With `pre %x defined`, it can
+also replace `x xor x` with zero and fold AND with a literal mask when
+one KnownBits fact determines all selected bits. KnownBits alone admits
+poison. These checks use matching widths and direct input indices and
+can select facts from conjunctions. The certificate binds the original
+rewrite, guard and DAG even when a fact goes unused. LLVM's inference
+of these facts remains outside the proof.
+
+A miss leaves the bitwise and fact candidates available. If no proof
+or counterexample succeeds, the result is `UNKNOWN` with no certificate.
+A template or axiom audit failure after a positive WordSym check is a
+tool error. Replay reconstructs only the recorded proof and requires
+matching dependencies. Regenerate certificates after changing builds.
+See the [WordSym comparison](../results/4246dc6/README.md) for inputs,
+timings and reproduction commands.
 
 ### Results and replay
 
@@ -1146,18 +1167,21 @@ statements are reconstructed in fresh Lean processes by
 decoder, translation from the consumer and the correspondence with LLVM
 remain part of the trust or review boundary.
 
-[Context.lean](../integration/Context.lean) proves substitution for every
-pure scalar expression in the decoder. Under a valid rule's guard and
-sound input facts, the proof binds all outputs by index and width in
-one environment on each side. Repeated reads share the same binding.
-Other reads use a common frame. The new environment discards analysis
-facts, so another rewrite must establish its guard afresh. The result
+[Context.lean](../integration/Context.lean) proves substitution for pure
+scalar contexts satisfying `Expr.noWithin`. For unequal addresses,
+`within` can return false for a poison bound and true after refining
+that bound, so the check excludes this operation at any depth. Under a
+valid rule's guard and sound input facts, the proof binds all outputs by
+index and width in one environment on each side. Repeated reads share the
+same binding. Other reads use a common frame. The new environment discards
+analysis facts, so another rewrite must establish its guard afresh. The result
 does not cover per-use choices or establish that a compiler edit
 preserved the frame. Run `lake env lean integration/Context.lean` after
 building to check the proof and its axiom report.
 
 The same file proves `flaggedSource` for an ordered sequence of scalar
-definitions. A violated flag can replace its result with poison and has
+definitions whose right-hand sides and final context also satisfy
+`Expr.noWithin`. A violated flag can replace its result with poison and has
 no other effect. The proof allows any violation test at each definition,
 including tests that observe earlier flagged results. A refinement from
 the unflagged source therefore still holds for the flagged source with
@@ -1787,9 +1811,10 @@ can refute the rewrite. The archive has no deployment authority.
 The importer can drop known poison flags from dying source instructions
 when neither the flagged value nor its users survive in the target.
 [Context.lean](../integration/Context.lean) proves this direction for pure
-definitions whose flag can only change the result to poison. The importer
-checks the saved actions and follows actual data dependencies. The
-classification of each LLVM flag remains an adapter assumption.
+definitions without `within` whose flag can only change the result to
+poison. The importer checks the saved actions and follows actual data
+dependencies. The classification of each LLVM flag remains an adapter
+assumption.
 
 ```sh
 python3 -S integration/archive_replay.py
