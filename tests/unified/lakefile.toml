@@ -1,0 +1,17 @@
+name = "unified-proof-environment"
+version = "0.0.1"
+defaultTargets = ["UnifiedSmoke"]
+[[require]]
+name = "lean-gmir"
+git = "https://github.com/lialan/lean-gmir.git"
+rev = "fdb8be6bfe7648bb596035e0a0340ae35fc68323"
+[[require]]
+name = "lean-rj-llvm-tv"
+git = "https://github.com/lialan/lean-rj-llvm-tv.git"
+rev = "b91e999754e451f099248ce30b701cbf20b59cf1"
+[[lean_lib]]
+name = "UnifiedSmoke"
+
+[[lean_exe]]
+name = "nativeSmoke"
+root = "NativeSmoke"
