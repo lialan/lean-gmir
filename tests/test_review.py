@@ -29,7 +29,7 @@ class Review(unittest.TestCase):
             self.assertNotRegex(code, r"pr_snapshots|catalog\.json|fingerprint\(|examples/")
 
     def test_bad_evidence(self):
-        for result in (dict(status="PROVED", replay="REJECTED"),
+        for result in (dict(status="PROVED"), dict(status="PROVED", replay="REJECTED"),
                        dict(status="REFUTED", replay="ACCEPTED", rewriteSHA256="wrong")):
             with patch.object(review, "run", return_value=json.dumps(result)):
                 with self.assertRaisesRegex(ValueError, "replay mismatch"):

@@ -7,7 +7,7 @@ the repository root.
   [fixed vectors](#fixed-integer-vectors) and [scalable vectors](#scalable-integer-and-pointer-vectors)
 - [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR dump analysis](#mir-dump-analysis),
   [MIR snapshots](#compare-two-llvm-mir-snapshots)
-  and [live LLVM PRs](#live-llvm-prs)
+  and [live LLVM PRs](#live-llvm-prs) with a [PR reply template](#pr-reply-template)
 - [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
 - [Lean library](#run-the-library), [checked results](#checked-results),
   [consumer checks](#reproduce-the-consumer-checks) and [compiler experiments](#reproduce-the-compiler-experiments)
@@ -827,6 +827,64 @@ extraction or modeling. Check which revision a counterexample concerns.
 To compare your own two builds, pass `--base-llc` and `--head-llc` with
 one PR number. This selects the bidirectional `gmir review` path. You
 are responsible for matching those binaries to the revisions.
+
+Use the [PR reply template](#pr-reply-template) to summarize the results.
+
+#### PR reply template
+
+For a [live LLVM PR](#live-llvm-prs), replace the placeholders below with
+the results from `report.json` and any separate checks. See the
+[published reply on LLVM #249668](https://github.com/llvm/llvm-project/pull/249668#issuecomment-7812833473)
+for an example covering both `.mir` and `.ll` tests.
+
+````markdown
+[lean-gmir](https://github.com/lialan/lean-gmir/tree/main) proved that the
+`G_*` MIR transformations observed in <tests and targets> preserve results
+<under the proved conditions>.
+
+**Equivalence : proved <conditions>** (<count and breakdown by test type>).
+
+[Install lean-gmir](https://github.com/lialan/lean-gmir/blob/main/docs/install.md)
+
+```sh
+gmir verify --pr <number> --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"
+```
+
+<details>
+<summary>Build setup, test coverage, poison and proof limits</summary>
+
+Set `BASE_LLC` and `HEAD_LLC` to the unpatched and patched `llc` binaries.
+I used lean-gmir <revision> and LLVM <baseline> with the patch from <PR head>.
+
+| Test input | Changed functions | Target and pass boundary |
+| --- | --- | --- |
+| <file> | <functions> | <target, optimization level and stage> |
+
+<Report unchanged and unsupported cases separately.>
+<Give the forward and reverse results, any poison witnesses and replay counts.>
+<Identify any additional proofs and their assumptions.>
+
+The proofs cover only the extracted `G_*` MIR computations. The C++
+implementation, IR lowering and final assembly are outside the proofs.
+Extraction or modeling errors could hide bugs.
+
+</details>
+````
+
+Use the equivalence verdict only when both directions hold under the stated
+conditions. For forward refinement alone, write “lean-gmir proved that the
+new MIR refines the original MIR” and use **Forward refinement proved**.
+
+Plain `gmir verify --pr <number>` checks the forward direction only, so use
+the forward wording. Show that command and replace the build setup with
+“I used lean-gmir <revision>, LLVM main <main> and the patched tree
+<patchedTree> from PR head <head>” and the compiler identities from
+`report.json`. Omit the build setup only if no IR test was compiled.
+
+Keep `UNKNOWN` inconclusive and identify the direction of any `REFUTED`
+result. Report `NO_GMIR_CHANGE`, `NO_COMPARABLE_GMIR`, `SLICE_PROVED`,
+`UNSUPPORTED` and `PATCH_CONFLICT` separately. They do not establish
+correctness.
 
 ### Target-specific scalar intrinsics
 
