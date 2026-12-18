@@ -1,0 +1,13 @@
+inputs %x:_(i13), %y:_(i13), %z:_(i13), %u:_(i13), %v:_(i13)
+pre masks(%x, %y, false)
+%a:_(i13) = G_ADD %x, %y
+%b:_(i13) = G_MUL %a, %z
+%c:_(i13) = G_SUB %u, %v
+%d:_(i13) = G_ADD %b, %c
+ret %a, %d
+=>
+%r:_(i13) = G_OR %x, %y
+%s:_(i13) = G_MUL %r, %z
+%t:_(i13) = G_SUB %u, %v
+%q:_(i13) = G_ADD %s, %t
+ret %r, %q

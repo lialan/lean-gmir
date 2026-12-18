@@ -1,0 +1,21 @@
+inputs %x:_(i13), %y:_(i13), %z:_(i13), %u:_(i13), %v:_(i13)
+pre %x defined
+
+%a:_(i13) = G_ADD %x, i13 0
+%b:_(i13) = G_AND %a, i13 255
+%c:_(i13) = G_AND %b, i13 15
+%d:_(i13) = G_XOR %c, %y
+%e:_(i13) = G_MUL %d, i13 1
+%f:_(i13) = G_MUL %e, %z
+%g:_(i13) = G_SUB %u, %v
+%h:_(i13) = G_ADD %f, %g
+ret %d, %h
+
+=>
+
+%k:_(i13) = G_AND %x, i13 15
+%r:_(i13) = G_XOR %k, %y
+%s:_(i13) = G_MUL %r, %z
+%t:_(i13) = G_SUB %u, %v
+%q:_(i13) = G_ADD %s, %t
+ret %r, %q
