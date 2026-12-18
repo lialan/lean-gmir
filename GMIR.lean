@@ -27,6 +27,7 @@ import GMIR.PtrMask
 import GMIR.Division
 import GMIR.Quote
 import GMIR.WordSymRefineSound
+import GMIR.WordSymGuardSound
 import GMIR.Lanes
 import GMIR.Choices
 import GMIR.Logic

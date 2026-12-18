@@ -90,6 +90,7 @@ def resultOf (method : String) (j : Json) : Result Json := do
     let r ← GMIR.decode j
     if WordSym.check r then return .str "eq-v1"
     if WordSym.checkRefine r then return .str "refine-v1"
+    if WordSym.checkGuard r then return .str "guard-v1"
     return .null
   let dag ← j.getObjVal? "dag"
   let r ← AMDGCN.decode dag

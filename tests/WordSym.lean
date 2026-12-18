@@ -101,3 +101,31 @@ example : checkRefine (single [8,8] .always xx yy) = false := by decide
 example : ¬(single [8,8] .always xx yy).Valid := by
   let one : Binding 8 := ⟨.val 1, ⟨0,0⟩, by simp [Facts.Contains]⟩
   exact (Assignment.empty.bind 8 0 one).refute _ 0 (by decide) (by decide) (by decide +revert)
+
+private def guardedSum (w : Nat) (g : Guard) : Rule :=
+  let a := Expr.bin (n := w) .add (.input 0) (.input 1)
+  let b := Expr.bin (n := w) .or (.input 0) (.input 1)
+  let outer := fun (s : Expr w) =>
+    Expr.bin .add (.bin .mul s (.input 2)) (.bin .sub (.input 3) (.input 4))
+  ⟨[w,w,w,w,w], g, [⟨w,a,b⟩, ⟨w,outer a,outer b⟩]⟩
+
+example : (guardedSum 13 (.masks 13 0 1 false)).Valid :=
+  checkGuard_sound _ (by decide)
+example : [8,13,32,64].all (fun w =>
+    let r := guardedSum w (.masks w 0 1 false)
+    !check r && !checkRefine r && checkGuard r) := by decide
+example : [Guard.always, .masks 13 0 2 false, .masks 13 0 1 true, .masks 8 0 1 false].all
+    (fun g => !checkGuard (guardedSum 13 g)) := by decide
+example : checkGuard (guardedSum 13 (.conj (.defined 13 2) (.masks 13 0 1 false))) := by decide
+example : checkGuard (single [8,8] (.masks 8 0 1 false)
+    (.bin .add (.bin .xor x y) y) (.bin .or (.bin .xor x y) y)) = false := by decide
+
+private def bits := Guard.knownBits 8 0 0xf0 0x08
+private def liveBits := Guard.conj bits (.defined 8 0)
+example : checkGuard (single [8] (.defined 8 0) (.lit 0) xx) := by decide
+example : checkGuard (single [8] bits (.lit 0) xx) = false := by decide
+example : checkGuard (single [8] bits (.bin .and x (.lit 0x18)) (.lit 8)) = false := by decide
+example : checkGuard (single [8] liveBits (.bin .and x (.lit 0x18)) (.lit 8)) := by decide
+example : checkGuard (single [8] liveBits (.bin .and (.lit 0x18) x) (.lit 8)) := by decide
+example : checkGuard (single [8] liveBits (.bin .and x (.lit 0x19)) (.lit 8)) = false := by decide
+example : checkGuard (single [8] liveBits (.abs x) (.abs x)) = false := by decide

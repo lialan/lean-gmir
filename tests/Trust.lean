@@ -10,6 +10,8 @@ run_cmd do
                  ``WordSym.norm_sound, ``WordSym.same_sound, ``WordSym.check_sound,
                  ``Refines.trans, ``WordSym.reduceBin_sound, ``WordSym.reduceSrc_sound,
                  ``WordSym.refinesOutput_sound, ``WordSym.checkRefine_sound,
+                 ``WordSym.findFact_sound, ``WordSym.guardedBin_sound, ``WordSym.guardNorm_sound,
+                 ``WordSym.guardOutput_sound, ``WordSym.checkGuard_sound,
                  ``WordSym.bitEq, ``WordSym.subXor, ``andOrSum, ``subsetSub,
                  ``disjoint, ``contained, ``disjointXor, ``covered,
                  ``Selection.merge, ``Selection.unmerge, ``Selection.unmergeLanes,

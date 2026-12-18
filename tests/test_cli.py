@@ -1160,6 +1160,46 @@ ret i32 255
         self.wordsym_rejections(texts["wordsym-refine"], tag, "GMIR/WordSymRefineSound.lean",
                                 [(texts[k], tag) for k in ("wrong-output", "swapped", "reverse")])
 
+    def test_wordsym_guard(self):
+        tag = "guard-v1"
+        texts = self.wordsym_cases(["wordsym-guard", "guard-8", "guard-32", "guard-64",
+                                    "conjunction", "two-guards", "guard-defined", "guard-known"], tag)
+        g = texts["wordsym-guard"]
+        self.wordsym_rejections(g, tag, "GMIR/WordSymGuardSound.lean", [
+            (g.replace("%t:_(i13) = G_SUB %u, %v", "%t:_(i13) = G_SUB %v, %u"), tag),
+            (g.replace("ret %r, %q", "ret %q, %r"), tag),
+            (texts["polarity"], tag), (texts["missing"], tag), (g, "eq-v1")])
+
+    def test_wordsym_guard_witnesses(self):
+        from bench_wordsym import cases
+        texts = dict(cases())
+        paths = []
+        for name in ("missing", "polarity", "wrong-input", "missing-second", "missing-known"):
+            path = self.work/name
+            path.write_text(texts[name])
+            paths.append(path)
+        out = self.work/"negative"
+        rows = self.cli("verify", *paths, "--output", out)["results"]
+        for path, row in zip(paths, rows, strict=True):
+            self.assertEqual(row["status"], "REFUTED")
+            self.assertEqual(row["replay"], "ACCEPTED")
+            counter = row["counterexample"]
+            self.path.write_text(json.dumps(counter["witness"]))
+            result = self.cli("eval", path, "--inputs", self.path)
+            self.assertTrue(result["guard"])
+            self.assertFalse(result["refines"])
+            self.assertEqual(result["outputs"], counter["observed"]["outputs"])
+            self.assertEqual(counter["output"], int(path.name == "missing-second"))
+        values = {"%x":"0001", "%y":"0001", "%z":"0001", "%u":"0000", "%v":"0000"}
+        self.path.write_text(json.dumps(values))
+        result = self.cli("eval", paths[0], "--inputs", self.path)
+        self.assertEqual(result["outputs"], [["0002","0001"]]*2)
+        for name in ("%x", "%y"):
+            self.path.write_text(json.dumps({**values, name:["poison","1fff","0000"]}))
+            result = self.cli("eval", EX/"wordsym-guard.mir", "--inputs", self.path)
+            self.assertTrue(result["guard"])
+            self.assertEqual(result["outputs"], [["poison","poison"]]*2)
+
     def test_wordsym_diagnostics(self):
         import sys
         from unittest.mock import patch

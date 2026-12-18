@@ -235,6 +235,18 @@ def trials(widths, guard):
                 row[i] = binding(w, ~int(z,16) if high else int(o,16))
             yield row
 
+        # Known bits constrain a defined value but still admit poison.
+        for _, w, i, z, o in known:
+            row = [binding(v, 0) for v in widths]
+            row[i] = ["poison", z, o]
+            yield row
+
+    # Satisfy a disjointness guard while allowing other pairs to overlap.
+    for atom, _ in atoms(guard):
+        if atom[0] == "masks" and not atom[4]:
+            for i in atom[2:4]:
+                yield [binding(w, 0 if j == i else 1) for j,w in enumerate(widths)]
+
     # Probe guard boundaries, including values absent from the generic rows.
     candidates = [set() for _ in widths]
     for a, _ in atoms(guard):
@@ -659,7 +671,11 @@ def search(names, dag):
     return None
 
 
-WORDSYM_THEOREMS = {"eq-v1": "check_sound", "refine-v1": "checkRefine_sound"}
+WORDSYM_THEOREMS = {
+    "eq-v1": "check_sound",
+    "refine-v1": "checkRefine_sound",
+    "guard-v1": "checkGuard_sound",
+}
 
 
 def wordsym_scope(dag, layout):
