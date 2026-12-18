@@ -97,50 +97,14 @@ theorem subsetSub {w : Nat} (a b c : BitVec w) (fa fb fc : Facts w)
     (hx : fa.one ||| fc.zero = BitVec.allOnes w)
     (hy : fb.zero ||| fc.one = BitVec.allOnes w) :
     (a - b) ||| (b ^^^ c) = a ^^^ b := by
-  have hbits (i : Nat) (hi : i < w) :
-      (b.getLsbD i → c.getLsbD i) ∧ (c.getLsbD i → a.getLsbD i) := by
-    have h1 := congrArg (·.getLsbD i) hx
-    have h2 := congrArg (·.getLsbD i) hy
-    have h3 := congrArg (fun z : BitVec w => z.getLsbD i) ha.2.2
-    have h4 := congrArg (fun z : BitVec w => z.getLsbD i) hb.2.1
-    have h5 := congrArg (fun z : BitVec w => z.getLsbD i) hc.2.1
-    have h6 := congrArg (fun z : BitVec w => z.getLsbD i) hc.2.2
-    simp [hi] at *
-    grind
-  have h := subtractMask a b
-  have hab : b &&& a = b := by
-    apply BitVec.eq_of_getLsbD_eq
-    intro i hi
-    specialize hbits i hi
-    simp
-    grind
-  rw [hab] at h
-  rw [h]
-  apply BitVec.eq_of_getLsbD_eq
-  intro i hi
-  specialize hbits i hi
-  simp
-  grind
+  wordEq
 
 def maskSub (w : Nat) : Checked :=
   let a : Expr w := input 0
   let b : Expr w := input 1
   let c : Expr w := input 2
   ⟨single [w,w,w] (.subset w) (bin .or (bin .sub a b) (bin .xor b c)) (bin .xor a b),
-    "subsetSub", by
-      apply singleProof
-      intro e he hg
-      have ha := he w 0
-      have hb := he w 1
-      have hc := he w 2
-      simp only [Guard.holds,Bool.and_eq_true,beq_iff_eq] at hg
-      simp only [a,b,c,Expr.eval]
-      cases xa : e.read w 0 <;> cases xb : e.read w 1 <;> cases xc : e.read w 2 <;>
-        simp [Op.eval,sub,bor,bxor,strict,Refines]
-      rw [xa] at ha
-      rw [xb] at hb
-      rw [xc] at hc
-      exact subsetSub _ _ _ _ _ _ ha hb hc hg.1 hg.2⟩
+    "subsetSub", by wordRule w 3⟩
 
 def integers : List Checked :=
   [truncRule 32 16 8 (by decide),truncRule 64 16 8 (by decide),

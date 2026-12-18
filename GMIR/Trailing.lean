@@ -40,6 +40,27 @@ theorem tinyShift {x y : BitVec w} {f g : Facts w} (hw : 1 < w)
   · exact .inl (BitVec.eq_of_toNat_eq (by simpa))
   · exact .inr (BitVec.eq_of_toNat_eq (by change y.toNat = (1#w).toNat; rw [BitVec.toNat_one (by omega)]; omega))
 
+private theorem lowAdd {q r : BitVec w} {f g : Facts w} (p : BitVec w)
+    (hf : f.Contains (.val q)) (hr : g.Contains (.val r))
+    (hg : bottom f.zero g.max) : (p + q) &&& r = p &&& r := by
+  have h := upper hr
+  have hz : q.setWidth r.toNat = 0 := by
+    apply BitVec.eq_of_getLsbD_eq
+    intro i hi
+    simp [hi,bitZero hf (lowBit hg (Nat.lt_of_lt_of_le hi h))]
+  have hl : r.toNat ≤ w := Nat.le_trans h (of_decide_eq_true (Bool.and_eq_true_iff.mp hg).1)
+  have heq := BitVec.setWidth_add p q hl
+  simp [hz] at heq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i _
+  by_cases l : i < r.toNat
+  · have hk := congrArg (·.getLsbD i) heq
+    simp [l] at hk
+    simp [hk]
+  · have lt := Nat.lt_two_pow_self (n := i)
+    have hk : r.getLsbD i = false := Nat.testBit_lt_two_pow (by omega)
+    simp [hk]
+
 def trailingFolds (w : Nat) (hw : 1 < w) : List Checked :=
   let a : Expr w := input 0
   let b : Expr w := input 1
@@ -48,33 +69,9 @@ def trailingFolds (w : Nat) (hw : 1 < w) : List Checked :=
   let x := lshr a b
   [⟨single [w,w,w] (.trailing w 1 w 2 false) (bin .and (bin .add a b) c)
       (bin .and a c), "addTrailing", by
-      apply singleProof
-      intro e he hg
-      simp only [a,b,c,Expr.eval]
-      cases e.read w 0 <;> cases hb : e.read w 1 <;> cases hc : e.read w 2 <;> try trivial
-      rename_i p q r
-      have hf := he w 1
-      have hr := he w 2
-      rw [hb] at hf
-      rw [hc] at hr
-      have h := upper hr
-      have hz : q.setWidth r.toNat = 0 := by
-        apply BitVec.eq_of_getLsbD_eq
-        intro i hi
-        simp [hi,bitZero hf (lowBit hg (Nat.lt_of_lt_of_le hi h))]
-      have hl : r.toNat ≤ w := Nat.le_trans h (of_decide_eq_true (Bool.and_eq_true_iff.mp hg).1)
-      have heq := BitVec.setWidth_add p q hl
-      simp [hz] at heq
-      simp only [Op.eval,add,band,strict,Refines]
-      apply BitVec.eq_of_getLsbD_eq
-      intro i _
-      by_cases l : i < r.toNat
-      · have hk := congrArg (·.getLsbD i) heq
-        simp [l] at hk
-        simp [hk]
-      · have lt := Nat.lt_two_pow_self (n := i)
-        have hk : r.getLsbD i = false := Nat.testBit_lt_two_pow (by omega)
-        simp [hk]⟩,
+      wordInputs w 3
+      simp only [*] at *
+      apply lowAdd <;> assumption⟩,
    ⟨single [w,w,w,w] (.trailComplement w 3 1) (bin .and x (bin .or c d))
       (bin .and x c), "maskTrailing", by
       apply singleProof

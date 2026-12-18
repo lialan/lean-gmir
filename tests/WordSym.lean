@@ -54,3 +54,23 @@ example : agrees (.bin .xor x x) (.lit 0) = false := by decide
 example : agrees (.lit 0) (.bin .xor x x) = false := by decide
 example : ¬(Rule.mk [8] .always [⟨8, .lit 0, .bin .xor x x⟩]).Valid :=
   Assignment.empty.refute _ 0 (by decide) (by decide) (by decide)
+
+-- Both outputs share the same inputs. Only the second uses disjointness.
+private def disjointSum (g : Guard) : Rule :=
+  let a : Expr 13 := .input 0
+  let b : Expr 13 := .input 1
+  ⟨[13,13], g, [⟨13, a, a⟩, ⟨13, .bin .add a b, .bin .xor a b⟩]⟩
+
+example : (disjointSum (.masks 13 0 1 false)).Valid := by
+  unfold disjointSum
+  wordRule 13 2
+
+-- Without the guard, 1 + 1 differs from 1 xor 1.
+example : ¬(disjointSum .always).Valid := by
+  let one : Binding 13 := ⟨.val 1, ⟨0,0⟩, by simp [Facts.Contains]⟩
+  let a := (Assignment.empty.bind 13 0 one).bind 13 1 one
+  exact a.refute _ 1 (by decide) (by decide) (by decide +revert)
+
+example : (single [8] .always (.bin .xor x x) (.lit 0)).Valid := by
+  unfold x
+  wordRule 8 1

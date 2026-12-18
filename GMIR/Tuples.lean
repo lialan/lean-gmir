@@ -32,14 +32,7 @@ def products (w : Nat) (hw : 1 < w) : List Checked :=
         simp [Op.eval,add,sub,strict,Refines,shift,BitVec.toNat_one (by omega : 0 < w),hw,shiftOne] <;>
         grind⟩,
    ⟨⟨[w,w], .both w, [⟨w,aa,aa⟩, ⟨w,q,bin .sub aa (bin .mul b b)⟩]⟩,
-     "differenceOfSquares", by
-      intro e _ _ o ho
-      simp only [List.mem_cons,List.not_mem_nil,or_false] at ho
-      rcases ho with rfl | rfl
-      · apply selfRefines
-      simp only [a,b,q,aa,Expr.eval]
-      cases e.read w 0 <;> cases e.read w 1 <;>
-        simp [Op.eval,add,sub,strict,Refines] <;> grind⟩]
+     "differenceOfSquares", by wordRule w 2⟩]
 
 def booleanRules (w : Nat) (hw : 1 < w) : List Checked :=
   let a : Expr w := input 0
@@ -92,11 +85,7 @@ def booleanRules (w : Nat) (hw : 1 < w) : List Checked :=
         apply BitVec.eq_of_toNat_eq
         rw [BitVec.toNat_setWidth_of_le (by omega),BitVec.toNat_one (by omega),BitVec.toNat_one (by decide)]⟩,
    ⟨single [w,w] .always (bin .sub (bin .add a ones) b) (bin .add a (bin .sub ones b)),
-      "associateSub", by
-      apply singleProof
-      intro e _ _
-      simp only [a,b,ones,Expr.eval]
-      cases e.read w 0 <;> cases e.read w 1 <;> simp [Op.eval,add,sub,strict,Refines] <;> grind⟩,
+      "associateSub", by wordRule w 2⟩,
    ⟨single [w,w,1] .always (bin .and c (cmp .ult a b)) (bin .and c (cmp .ugt b a)),
       "reverseUlt", by
       apply singleProof
