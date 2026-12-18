@@ -4,7 +4,7 @@ import subprocess
 
 import compilers
 import gisel
-from live_slices import interleave, riscv_select
+from live_slices import interleave, lane_arguments, riscv_select
 from slices import OUTPUT, fresh_prefix
 from worker import require
 
@@ -41,7 +41,19 @@ def compare_function(definition, old, new, directory, target):
     # are unspecified. Keep the full register for extended return types.
     narrow = re.match(r"define (i8|i16) @", definition)
     triple = target["triple"]
-    width = None
+    scope = None
+    defined = set()
+    if (old and new and old != new
+            and re.fullmatch(r"amdgcn|amdgpu(?:[0-9]+(?:\.[0-9]+)?)?", triple.partition("-")[0])
+            and any("@llvm.amdgcn.readfirstlane" in line for line in old + new)):
+        try:
+            require(old[-1] == new[-1], "different readfirstlane returns")
+            old, left = lane_arguments(old)
+            new, right = lane_arguments(new)
+        except ValueError as exc:
+            return dict(status="UNSUPPORTED", reason=str(exc))
+        defined = left | right
+        scope = "per-lane i32 arguments to terminal llvm.amdgcn.readfirstlane calls"
     if (narrow and re.fullmatch(r"aarch64-unknown-(?:unknown|none|linux)(?:-\w+)?", triple)
             and old and new and old != new):
         def truncate(lines):
@@ -55,11 +67,22 @@ def compare_function(definition, old, new, directory, target):
 
         left, right = truncate(old), truncate(new)
         if left and right:
-            old, new, width = left, right, narrow[1]
+            old, new = left, right
+            scope = f"plain AAPCS64 {narrow[1]} return, low bits of $w0"
     row = gisel.compare(old, new, directory, None, False, target["layout"],
                         triple=triple, forward=True)
-    if width and "boundary" in row:
-        row["boundary"]["scope"] = f"plain AAPCS64 {width} return, low bits of $w0"
+    if defined and row["status"] == "NO_GMIR_CHANGE":
+        return dict(status="UNSUPPORTED", reason="freeze needs a guarded slice")
+    if scope and "boundary" in row:
+        if defined:
+            inputs = row["boundary"]["inputs"]
+            if not defined.issubset(inputs):
+                return dict(status="UNSUPPORTED", reason="missing freeze input")
+            decl, body = row["obligation"].split("\n", 1)
+            guards = [f"pre %in{i} defined" for i, name in enumerate(inputs) if name in defined]
+            row["obligation"] = "\n".join([decl, *guards, body])
+            scope += " with defined " + ", ".join(sorted(defined))
+        row["boundary"]["scope"] = scope
         if row["status"] == "PENDING":
             row["status"] = "SLICE_PENDING"
     return row

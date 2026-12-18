@@ -2,8 +2,40 @@
 import re
 
 from mir import REGISTER, TYPE, literal
-from slices import USE, fresh_prefix, project
+from slices import OUTPUT, USE, fresh_prefix, project
 from worker import require
+
+
+def lane_arguments(lines):
+    """Project a complete sequence of terminal readfirstlane calls in return order."""
+    require(re.fullmatch(r"SI_RETURN_TO_EPILOG implicit \$\w+(, implicit \$\w+)*", lines[-1]),
+            "expected readfirstlane return")
+    registers = re.findall(r"\$\w+", lines[-1])
+    first = len(lines) - 1 - 2 * len(registers)
+    require(first > 0, "missing readfirstlane calls")
+    prefix = lines[:first]
+    outputs = []
+    for i, reg in enumerate(registers):
+        pos = first + 2 * i
+        lane = re.fullmatch(rf"({REGISTER}):_\(i32\) = G_INTRINSIC_CONVERGENT "
+                            rf"intrinsic\(@llvm\.amdgcn\.readfirstlane\), ({REGISTER})\(i32\)", lines[pos])
+        require(lane and lines[pos+1] == f"{reg} = COPY {lane[1]}(i32)",
+                "expected one readfirstlane call per return register in order")
+        outputs.append(f"{reg} = COPY {lane[2]}(i32)")
+
+    # A freeze is an identity only under the explicit live-in guard.
+    live, defined = {}, set()
+    for i, line in enumerate(prefix):
+        require(not (OUTPUT.fullmatch(line) or line.startswith("G_STORE ")
+                     or "@llvm.amdgcn.readfirstlane" in line or (i and line.startswith("bb."))),
+                "expected a single block with only readfirstlane outputs")
+        if src := re.fullmatch(rf"({REGISTER}):_\(i32\) = COPY (\$\w+)", line):
+            live[src[1]] = src[2]
+        if freeze := re.fullmatch(rf"({REGISTER}):_\(i32\) = G_FREEZE ({REGISTER})", line):
+            require(freeze[2] in live, "expected freeze of an i32 live-in")
+            defined.add(live[freeze[2]])
+            prefix[i] = f"{freeze[1]}:_(i32) = COPY {freeze[2]}(i32)"
+    return [*prefix, *outputs, lines[-1]], defined
 
 
 def aarch64_gpr(left, right):

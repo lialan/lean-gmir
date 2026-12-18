@@ -291,3 +291,74 @@ ret %r
             answers = verify_batch(Path(tmp), [row["obligation"] for row in rows], {})
             self.assertEqual([a["status"] for a in answers],
                              ["PROVED", "REFUTED", "REFUTED", "REFUTED"])
+
+
+class ReadFirstLane(unittest.TestCase):
+    target = dict(triple="amdgcn-amd-amdpal", layout="e")
+
+    def body(self, op="COPY %a(i32)", value=3):
+        return ["bb.0:", "liveins: $sgpr2", "%a:_(i32) = COPY $sgpr2",
+                f"%b:_(i32) = {op}", f"%c:_(i32) = G_CONSTANT i32 {value}",
+                "%d:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %b(i32)",
+                "$sgpr0 = COPY %d(i32)",
+                "%e:_(i32) = G_INTRINSIC_CONVERGENT intrinsic(@llvm.amdgcn.readfirstlane), %c(i32)",
+                "$sgpr1 = COPY %e(i32)",
+                "SI_RETURN_TO_EPILOG implicit $sgpr0, implicit $sgpr1"]
+
+    def compare(self, old, new, name="f"):
+        return live_ir.compare_function(f"define void @{name}() {{", old, new, None, self.target)
+
+    def test_boundary(self):
+        old = self.body()
+        # Bypassing the first call leaves the same copies after naive projection.
+        mixed = old[:-5] + ["$sgpr0 = COPY %b(i32)"] + old[-3:]
+        reordered = old[:-5] + old[-3:-1] + old[-5:-3] + old[-1:]
+        for label, left, right in [
+            ("removed", old, mixed),
+            ("added", mixed, old),
+            ("mixed", mixed, [s.replace("i32 3", "i32 4") for s in mixed]),
+            ("reordered", old, reordered),
+            ("reordered returns", old, reordered[:-1] + [
+                "SI_RETURN_TO_EPILOG implicit $sgpr1, implicit $sgpr0"]),
+            ("extra call", old, old[:5] + [old[5].replace("%d:", "%x:")] + old[5:]),
+            ("store", old, old[:5] + ["%ptr:_(p0) = COPY $sgpr4_sgpr5",
+                                      "G_STORE %a(i32), %ptr(p0) :: (store (i32))"] + old[5:]),
+            ("freeze only", old, self.body("G_FREEZE %a")),
+            ("wrong copy", old, old[:-2] + ["$sgpr1 = COPY %d(i32)", old[-1]]),
+            ("other intrinsic", old, [s.replace("readfirstlane", "other") for s in old]),
+            ("computed freeze", old, old[:5] + ["%x:_(i32) = G_FREEZE %b"] + old[5:]),
+        ]:
+            with self.subTest(label):
+                row = self.compare(left, right)
+                self.assertEqual(row["status"], "UNSUPPORTED")
+                self.assertNotIn("obligation", row)
+
+    def test_load(self):
+        def loaded(value):
+            return ["bb.0:", "%ptr:_(p0) = COPY $sgpr4_sgpr5",
+                    "%a:_(i32) = G_LOAD %ptr(p0) :: (load (i32))", *self.body(value=value)[3:]]
+
+        row = self.compare(loaded(3), loaded(4))
+        self.assertEqual(row["status"], "SLICE_PENDING")
+        self.assertEqual(row["boundary"]["memory"][0][0], "load")
+        self.assertIn("readfirstlane", row["boundary"]["scope"])
+
+    def test_arguments(self):
+        old = self.body()
+        new = self.body("G_OR %a, %a")
+        good = self.compare(old, new)
+        self.assertEqual(good, self.compare(old, new, "renamed"))
+        self.assertEqual(good["status"], "SLICE_PENDING")
+        self.assertEqual(good["boundary"]["outputs"], ["$sgpr0", "$sgpr1"])
+        self.assertIn("readfirstlane", good["boundary"]["scope"])
+        self.assertNotIn("pre ", good["obligation"])
+        frozen = self.body("G_FREEZE %a")
+        bad = self.compare(frozen, self.body("G_OR %a, %a", 4))
+        for row in (bad, self.compare(new, frozen)):
+            self.assertIn("defined $sgpr2", row["boundary"]["scope"])
+            self.assertIn("pre %in0 defined", row["obligation"])
+        swapped = self.compare(old, [s.replace(", %b(i32)", ", %c(i32)") if "%d:" in s
+                                     else s.replace(", %c(i32)", ", %b(i32)") for s in old])
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = verify_batch(Path(tmp), [r["obligation"] for r in (good, bad, swapped)], {})
+            self.assertEqual([r["status"] for r in rows], ["PROVED", "REFUTED", "REFUTED"])
