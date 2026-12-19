@@ -116,6 +116,30 @@ ret %r
             else:
                 self.assertNotIn("reference", row)
 
+    def test_new_legalization_uses_the_pass_input_for_any_pure_rewrite(self):
+        target = dict(triple="riscv64-unknown-linux-gnu", layout="e")
+        ty, mask = "<vscale x 8 x f32>", "<vscale x 8 x i1>"
+        before = ["bb.0:", f"%a:_({ty}) = COPY $v8", f"%b:_({ty}) = COPY $v9",
+                  f"%v:_({mask}) = G_FCMP floatpred(une), %a({ty}), %b",
+                  f"$v0 = COPY %v({mask})", "PseudoRET implicit $v0"]
+        after = before.copy()
+        after[3] = f"%v:_({mask}) = G_FCMP floatpred(une), %b({ty}), %a"
+        binaries = dict(main=dict(path="base"), patchedTree=dict(path="patched"))
+        run = dict(target="RISCV")
+        dumps = [(dict(error="failed"), {}), (target, {"g": after, "same": before}),
+                 (target, {"g": before, "same": before})]
+        with patch.object(live_ir.gisel, "compile_side", side_effect=dumps) as compile_side:
+            live_ir.compare(run, Path("input.ll"), [], "after-legalizer",
+                            {"g": "", "same": ""}, binaries, dict(pr=2, runs=[]))
+            self.assertEqual(compile_side.call_count, 3)
+        row = run["functions"]["g"]
+        self.assertEqual(row["status"], "NO_COMPARABLE_GMIR")
+        ref = row["reference"]
+        self.assertEqual(ref["status"], "PENDING")
+        self.assertEqual(ref["source"], "patched llc before vs after legalizer")
+        self.assertEqual(mir.read_rewrite(ref["obligation"])[2]["scalable"], 8)
+        self.assertEqual(run["functions"]["same"]["reference"]["status"], "NO_GMIR_CHANGE")
+
     def test_vector_select(self):
         ty, mask = "<vscale x 2 x i16>", "<vscale x 2 x i1>"
         ir = (f"define {ty} @f({mask} %test, {ty} %p, {ty} %q) {{\n"

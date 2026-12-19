@@ -117,8 +117,7 @@ def compare(run, path, flags, cut, names, binaries, report):
                 compile_dump("patchedTree", "legalizer", "preLegalizer")
             before = sides["preLegalizer"].get(name)
             if (before and run["preLegalizer"].get("triple") == b["triple"]
-                    and run["preLegalizer"].get("layout") == b["layout"]
-                    and any(re.search(r" = G_[SU]DIVFIX(?:SAT)? ", line) for line in before)):
+                    and run["preLegalizer"].get("layout") == b["layout"]):
                 check = compare_function(definition, before, new, path.parent, b)
                 row["reference"] = dict(check, source="patched llc before vs after legalizer")
         if (run["target"] == "RISCV" and cut in ("ir-translator", "legalizer")
