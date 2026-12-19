@@ -78,6 +78,12 @@ Run of 2026-12-19 on the code of this commit. Other Lean jobs ran on the machine
 Suite results of the same run: `region_discovery` 18 tests (3 skipped: shapes that GMIR does not model), `region_lean_binding` 4, `region_compose` 13 (the scale test runs with `GMIR_LONG=1`), `regions` 12, `region_replay` 16, `region_alignment` 12, `region_baseline` 5, `region_capture` 17, `region_mutants` 2, `region_repairs` 12, `region_hardening` 17, `region-core/tests` 98.
 Seven Lean test files compile with standard axioms only.
 
+Later run, commit `ecd6d47` (2026-12-19):
+
+- `GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v`: 130 tests, OK, 3 skipped (shapes that GMIR does not model), 2,007 s. Log: `~/gmir/p2-logs/suites-ecd6d47.log`.
+- `bash integration/check.sh --core`: exit 0. Log: `~/gmir/p2-logs/check-core-ecd6d47.log`. It needs the `.consumer` checkout of `integration/setup.sh`.
+- `lake env leanchecker GMIR`, `lake env leanchecker RegionCore`: exit 0. The eight `tests/Region*.lean` files and `tests/Trust.lean`: exit 0. `region-core/tests`: 98 tests, OK. Log: `~/gmir/p2-logs/quick-0d5192d.log` (`tests/RegionComposition.lean` failed there on one stale example and passes from `f42043a`).
+
 ## Open items
 
 2. S15: `Main.lean` of the repository still decodes each DAG with `AMDGCN.decode`. The stripped build proves `count_mask` only with the generic decoder patch of `no_hardware_build.py`.
