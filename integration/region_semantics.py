@@ -4,7 +4,10 @@ Tests compare each operation with the Lean evaluator on random samples.
 Poison propagates through every operand except the arm that a select skips.
 """
 from functools import cache
+import re
 
+from mir import Invalid
+from region_graph import check_operands
 from region_core.exec import POISON, Unsupported
 
 
@@ -130,9 +133,13 @@ def unary(op, w, out):
 @cache
 def function(op, flags, ins, outs):
     """Compile one operation to a Python function that returns a tuple."""
-    widths = [int(t[1:]) for t in ins]
-    if len(outs) != 1:
+    if len(outs) != 1 or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
         raise Unsupported(op)
+    try:
+        check_operands(op, outs, ins)
+    except Invalid as exc:
+        raise Unsupported(str(exc)) from exc
+    widths = [int(t[1:]) for t in ins]
     out = int(outs[0][1:])
     m = (1 << out) - 1
     name, _, extra = op.partition(":")

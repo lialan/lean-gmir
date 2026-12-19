@@ -3,9 +3,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
-from pathlib import Path
 import re
 import resource
+import sys
 import time
 
 import proof
@@ -13,7 +13,7 @@ import region_capture
 import region_compose
 import region_program
 from dependencies import search_digest
-from mir import Unsupported
+from mir import Invalid, Unsupported
 from region_graph import Syntax, opcode_table
 from region_replay import identity, project, raw_record, semantic_profile, statement_failure
 from region_semantics import Semantics
@@ -26,6 +26,7 @@ from region_core.exec import check_statement, differential
 from region_core.graph.model import content_digest
 from region_core.keys import locate_changes
 from region_core.planner import Planner
+from region_core.relations import duties_of
 from region_core.store import ProofCache
 
 DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
@@ -73,12 +74,17 @@ class Clock:
             library_check_count=proof.STATS["library_check_count"], lean_processes=proof.STATS["lean_processes"],
             lean_import_ms=None, lean_elab_ms=proof.STATS["lean_elab_ms"] if ran else None,
             cpu_user_ms=round(1000 * (own.ru_utime + child.ru_utime)),
-            cpu_sys_ms=round(1000 * (own.ru_stime + child.ru_stime)), child_max_rss_kb=child.ru_maxrss,
-            peak_rss_bytes=own.ru_maxrss * 1024, retry_count=self.retries,
+            cpu_sys_ms=round(1000 * (own.ru_stime + child.ru_stime)), child_max_rss_kb=rss_bytes(child) // 1024,
+            peak_rss_bytes=rss_bytes(own), retry_count=self.retries,
             retry_wall_ms=round(self.retry_seconds * 1000),
             verify_wall_ms=round(1000 * (time.monotonic() - self.start)), load_avg=[f"{x:.2f}" for x in os.getloadavg()],
             cpu_count=os.cpu_count(), lean_num_threads=int(os.environ.get("LEAN_NUM_THREADS", "4")))
         return schema.stamp("Timing/v1", command=command, **fields)
+
+
+def rss_bytes(usage):
+    """Peak memory of one rusage record. Only Darwin counts it in bytes."""
+    return usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
 
 
 def line_seeds(before, after, trusted):
@@ -100,7 +106,7 @@ class Case:
     def __init__(self, texts, name, capture, comparison, used_budget, clock, *, providers=None):
         self.texts, self.name, self.capture, self.comparison = texts, name, capture, comparison
         self.budget, self.clock, self.providers = used_budget, clock, providers
-        self.reason = None
+        self.reason, self.problem = None, "UNSUPPORTED"
         self.files, self.local = {"capture.json": capture}, {}
         self.identity = identity(comparison, capture["pairing"])
         self.planner = self.witness = self.relations = self.function = self.composed = None
@@ -109,8 +115,11 @@ class Case:
         self.unchanged = False
         try:
             self.prepare()
+        except Invalid as exc:
+            # One malformed function ends its own row and no other.
+            self.planner, self.reason, self.problem = None, str(exc), "INVALID_INPUT"
         except (Unsupported, RegionError) as exc:
-            self.reason = str(exc)
+            self.planner, self.reason = None, str(exc)
 
     def prepare(self):
         clock = self.clock
@@ -155,11 +164,10 @@ class Case:
         self.files["alignment.json"], self.files["coverage.json"] = p.plan.doc, p.closed.coverage
         with clock("vc_ms"):
             self.texts_of, self.skipped = {}, {}
+            coverage_hash, duties = digest(p.closed.coverage), duties_of(self.relations)
             for r in self.regions:
-                r["coverageRef"] = digest(p.closed.coverage)
-                r["obligationIds"] = [x["id"] for b in self.relations["boundaries"] for x in b["requires"]
-                                      if x["regionId"] == r["id"]] + [
-                                          x["id"] for x in self.relations["obligations"] if r["id"] in x["regions"]]
+                r["coverageRef"] = coverage_hash
+                r["obligationIds"] = duties.get(r["id"], [])
                 if r["id"] in p.closed.failures:
                     continue
                 dag = self.statements[r["id"]]["dag"]
@@ -296,7 +304,7 @@ class Case:
         if self.composed:
             return "PROVED", None
         if not self.planner:
-            return "UNSUPPORTED", self.reason
+            return self.problem, self.reason
         if self.unchanged:
             return "NO_GMIR_CHANGE", None
         states = [r["status"] for r in self.rows]
@@ -345,6 +353,7 @@ class Case:
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
             legacy=legacy and dict(status=legacy["status"], reason=legacy.get("reason") or
                                    legacy.get("forward", {}).get("reason")), regions=self.rows,
+            target=self.contract["target"] if self.planner else None,
             scope="Function" if uniform else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
             witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],

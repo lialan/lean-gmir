@@ -28,6 +28,10 @@ VREG = re.compile(rf"(?:(?:killed|dead|renamable) )*(%[\w]+)(?::([\w]+))?(?:\(({
 PREG = re.compile(r"(?:(?:killed|dead|renamable) )*(\$\w+)")
 TRAPS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM"}
 CHOICES = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT", "IMPLICIT_DEF"}
+# Architectures whose triple this reader recognizes. Being on this list gives
+# no operation a machine meaning. Every modeled operation is generic.
+ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64", "i386", "i686", "mips", "powerpc", "ppc",
+                 "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
 
 
@@ -65,6 +69,49 @@ class Syntax:
         return " ".join([*flags, name, ", ".join(args)])
 
 
+UNARY = {"COPY", "G_ABS", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
+         "G_CTTZ_ZERO_POISON", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U",
+         "G_TRUNC_USAT_U", "G_ZEXT"}
+TERNARY = {"G_FSHL", "G_FSHR", "G_SBFX", "G_SELECT", "G_UBFX"}
+COUNTS = {"G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON"}
+# The last operands of these operations are amounts of any width.
+AMOUNTS = {"G_SHL": 1, "G_LSHR": 1, "G_ASHR": 1, "G_USHLSAT": 1, "G_SSHLSAT": 1, "G_ROTL": 1, "G_ROTR": 1,
+           "G_FSHL": 1, "G_FSHR": 1, "G_UBFX": 2, "G_SBFX": 2}
+
+
+def check_operands(key, defs, reads):
+    """Reject a modeled integer operation with a wrong operand list.
+
+    `defs` and `reads` hold integer types. Every later step, the interpreter
+    and the proof statement rely on this shape.
+    """
+    op, _, extra = key.partition(":")
+    want = 1 if op in UNARY else 3 if op in TERNARY else 2
+    if len(reads) < want or len(reads) > want and op != "G_MERGE_VALUES":
+        raise Invalid(f"{op} needs {want} operands, found {len(reads)}")
+    out, ins = int(defs[0][1:]), [int(t[1:]) for t in reads]
+    if op in ("G_SEXT", "G_ZEXT"):
+        good = ins[0] < out
+    elif op.startswith("G_TRUNC"):
+        good = ins[0] > out
+    elif op in COUNTS:
+        good = True
+    elif op == "G_SEXT_INREG":
+        good = ins[0] == out and extra.isdecimal() and 0 < int(extra) < out
+    elif op in ("G_ICMP", "G_UCMP", "G_SCMP"):
+        good = ins[0] == ins[1]
+    elif op == "G_SELECT":
+        good = ins[1] == ins[2] == out
+    elif op == "G_MERGE_VALUES":
+        good = len(set(ins)) == 1 and sum(ins) == out
+    elif op == "G_BSWAP":
+        good = ins[0] == out and out % 16 == 0
+    else:
+        good = all(w == out for w in ins[:len(ins) - AMOUNTS.get(op, 0)])
+    if not good:
+        raise Invalid(f"{key} operand types {', '.join([*defs, *reads])}")
+
+
 def hexbits(value, ty):
     w = int(ty[1:])
     if not -(1 << (w - 1)) <= value < 1 << w:
@@ -72,24 +119,30 @@ def hexbits(value, ty):
     return f"{value % (1 << w):0{(w + 3) // 4}x}"
 
 
-def units(reg):
-    """Split a physical register name into storage units, or return None."""
+def units(reg, fp=True):
+    """Split a physical register name into storage units, or return None.
+
+    `fp` says that one number names one FP register, as on AArch64. On Arm,
+    $d0 holds $s0 and $s1 instead.
+    """
     name = reg[1:].removesuffix("_lo16").removesuffix("_hi16")
     if re.fullmatch(r"([vsat]gpr|ttmp)\d+(_\1\d+)*", name):
         return frozenset(name.split("_"))
     if m := re.fullmatch(r"[wx](\d+)", name):
         return frozenset(["x" + m[1]])
     if m := re.fullmatch(r"[bhsdqz](\d+)", name):
-        return frozenset(["z" + m[1]])
+        return frozenset(["z" + m[1]]) if fp else None
     if re.fullmatch(r"(scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
         return frozenset(["m0"] if name == "m0" else [name.partition("_")[0]])
     return None
 
 
-def overlapping(locations):
+def overlapping(locations, arch=None):
     """Two names may alias unless both families are known and disjoint."""
     names = sorted(locations)
-    table = {x: units(x) for x in names}
+    sizes = {x[1] for x in names if re.fullmatch(r"\$[bhsdqz]\d+", x)}
+    fp = len(sizes) < 2 or (arch or "").startswith("aarch64")
+    table = {x: units(x, fp) for x in names}
     owner = {}
     for x in names:
         if table[x] is None:
@@ -101,8 +154,8 @@ def overlapping(locations):
 
 
 class Builder:
-    def __init__(self, function, side, raw_digest, profile_ref):
-        self.f, self.side = function, side
+    def __init__(self, function, side, raw_digest, profile_ref, arch=None):
+        self.f, self.side, self.arch = function, side, arch
         self.raw, self.profile = raw_digest, profile_ref
         self.unknowns, self.regs, self.types = [], {}, {}
         self.locations = {}
@@ -171,7 +224,7 @@ class Builder:
         for k, here in enumerate(rows):
             self.control(k, here, ids, blocks, edges, exits)
         self.transfers(rows, ids, edges)
-        bad = overlapping(self.locations)
+        bad = overlapping(self.locations, self.arch)
         if bad and self.written:
             self.unknown("register-alias", None, bad)
         for x in exits:
@@ -311,8 +364,13 @@ class Builder:
             record["effects"] = effects(unknowns=["unmodeled-flag"])
         elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]):
             record["effects"] = effects(unknowns=["unmodeled-type"])
-        elif op in TRAPS:
-            record["effects"] = dict(effects(), mayTrap=True)
+        else:
+            try:
+                check_operands(key, record["defs"], [r["type"] for r in reads])
+            except Invalid as exc:
+                raise Invalid(f"{exc} at {ident}") from exc
+            if op in TRAPS:
+                record["effects"] = dict(effects(), mayTrap=True)
         if record["effects"] and not record["effects"].get("mayTrap"):
             record["valueIdentity"] = "unique"
             key = " ".join([key, *extra, *(["::", memory] if memory else [])])
@@ -337,7 +395,8 @@ class Builder:
             listed.append(ids[m[1]])
         if len(set(listed)) != len(listed):
             raise Unsupported("duplicate successor of " + name)
-        if block.get("successorSource") == "partial":
+        if block.get("successorSource") == "partial" and not (tail and tail[-1][4] in RETURNS):
+            # Nothing falls through a return. Only other blocks stay open.
             self.unknown("unknown-control", name, "successors")
         if tail and tail[-1][4] in RETURNS:
             row, args = tail[-1], tail[-1][5]
@@ -359,7 +418,7 @@ class Builder:
                 observes.append(dict(slot=len(observes), read=r, type=r["type"]))
             exits.append(dict(id=f"exit{len(exits)}", block=name, instr=row[0], kind=row[4], observes=observes))
             return
-        targets = {}
+        outcomes = []
         conds = [t for t in tail if t[4] == "G_BRCOND"]
         jumps = [t for t in tail if t[4] == "G_BR"]
         if len(conds) > 1 or len(jumps) > 1 or (jumps and tail[-1][4] != "G_BR"):
@@ -373,7 +432,7 @@ class Builder:
                 self.unknown("branch-condition-type", name, condition["type"])
             if not m or m[1] not in ids:
                 raise Unsupported("unknown conditional destination")
-            targets[ids[m[1]]] = True
+            outcomes.append((ids[m[1]], True))
         last = None
         if jumps:
             m = re.fullmatch(analysis.BLOCK_REF, jumps[0][5][0])
@@ -382,17 +441,17 @@ class Builder:
             last = ids[m[1]]
         elif listed and k + 1 < len(blocks) and (conds or len(listed) == 1):
             last = k + 1
-        if last is not None and conds:
-            targets.setdefault(last, False)
-        elif last is not None:
-            targets[last] = None
-        if listed and set(targets) != set(listed):
+        if last is not None:
+            outcomes.append((last, False if conds else None))
+        # The successor list names each block once. The edges follow the
+        # outcomes of the branch, and two of them can reach one block.
+        if listed and ({t for t, _ in outcomes} != set(listed) or conds and last is None):
             opaque = here and here[-1][4]
             self.unknown("indirect-branch-guard" if opaque in ("G_BRJT", "G_BRINDIRECT") else "unknown-control",
                          name, str(opaque))
-            targets = {t: None for t in listed}
-        for slot, t in enumerate(listed):
-            when = targets[t]
+            outcomes = [(t, None) for t in listed]
+        outcomes.sort(key=lambda x: listed.index(x[0]) if listed else 0)
+        for slot, (t, when) in enumerate(outcomes if listed else ()):
             edges.append(dict({"from": name}, id=f"{name}@{slot}", slot=slot, to=f"bb.{t}",
                               condition=None if when is None else dict(read=condition, when=when), transfer=[]))
         if listed:
@@ -412,7 +471,7 @@ class Builder:
     def transfers(self, rows, ids, edges):
         into = {}
         for e in edges:
-            into.setdefault(int(e["to"][3:]), {})[int(e["from"][3:])] = e
+            into.setdefault(int(e["to"][3:]), {}).setdefault(int(e["from"][3:]), []).append(e)
         for k, here in enumerate(rows):
             for ident, n, left, flags, op, args, memory in here:
                 if op not in ("G_PHI", "PHI"):
@@ -426,7 +485,9 @@ class Builder:
                     if p is None or p in seen or p not in into.get(k, {}):
                         raise Unsupported("phi with a repeated or foreign predecessor")
                     seen.add(p)
-                    into[k][p]["transfer"].append(dict({"def": ident + "#0"}, value=self.read(value, ident)))
+                    # A phi names each predecessor once, for all of its edges.
+                    for e in into[k][p]:
+                        e["transfer"].append(dict({"def": ident + "#0"}, value=self.read(value, ident)))
                 if seen != set(into.get(k, {})):
                     raise Unsupported("phi without a value for each incoming edge")
 
@@ -491,7 +552,7 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
-def build_graph(function, side, raw_digest=None, profile_ref=None):
+def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None):
     stage = flags_of(function)
     for k in ("isSSA", "failedISel"):
         if stage[k] is None:
@@ -500,7 +561,7 @@ def build_graph(function, side, raw_digest=None, profile_ref=None):
         raise Unsupported("expected SSA machine code")
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
-    return Builder(function, side, raw_digest, profile_ref).build()
+    return Builder(function, side, raw_digest, profile_ref, arch).build()
 
 
 @lru_cache(maxsize=8)
@@ -522,7 +583,15 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
         if not ok:
             raise Unsupported("missing field " + k)
     features = sorted(x for x in attributes.get("target-features", "").split(",") if x)
-    wave = 32 if "+wavefrontsize32" in features else 64 if "+wavefrontsize64" in features else "unspecified"
+    waves = [n for n in (16, 32, 64) if f"+wavefrontsize{n}" in features]
+    wave = waves[0] if len(waves) == 1 else "contradictory" if waves else "unspecified"
+    both = sorted({x[1:] for x in features if x[0] == "+"} & {x[1:] for x in features if x[0] == "-"})
+    problems = ["contradictory " + x for x in (*both, *(["wavefrontsize"] if len(waves) > 1 else []))]
+    arch = target["triple"].partition("-")[0]
+    if not arch.startswith(ARCHITECTURES):
+        problems.append("unknown architecture " + arch)
+    elif arch.startswith(("amdgcn", "amdgpu")) and not waves:
+        problems.append("wavefrontsize not set")
     na = "not_applicable"
     return schema.check(dict(
         schema="TargetProfile/v1", revision=schema.load("TargetProfile/v1")[0],
@@ -531,7 +600,7 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
         entry="physical copies at entry", observations="observationRule",
         semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],
-        gaps=[k + " not set" for k in ("target-cpu", "target-features") if k not in attributes],
+        gaps=[k + " not set" for k in ("target-cpu", "target-features") if k not in attributes] + problems,
         provenance=dict(layout=target["layout"], opcodeTable=hashlib.sha256(TABLE.read_bytes()).hexdigest()),
         observationRule=dict(version=1, inputs="entry physical copies",
                              outputs="reaching definitions of the registers used by a return, or trailing output copies",
@@ -546,4 +615,5 @@ def graph_of(text, name, side, profile=None):
     if name not in functions:
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
-                             None if profile is None else digest(profile)))
+                             None if profile is None else digest(profile),
+                             (embedded_target(text)[0]["triple"] or "").partition("-")[0]))

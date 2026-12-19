@@ -9,7 +9,7 @@ import tempfile
 
 import proof
 from mir import Unsupported
-from region_graph import Syntax, build_graph, build_profile, flags_of, opcode_table, read_functions
+from region_graph import Syntax, build_graph, build_profile, embedded_target, flags_of, opcode_table, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -46,7 +46,9 @@ def project(text, name, side, compiler=None):
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
-    return function, profile, Graph(build_graph(function, side, sha256(text.encode()), digest(profile)))
+    return function, profile, Graph(
+        build_graph(function, side, sha256(text.encode()), digest(profile),
+                    (embedded_target(text)[0]["triple"] or "").partition("-")[0]))
 
 
 def semantic_profile(old, new):
