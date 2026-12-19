@@ -84,6 +84,15 @@ Later run, commit `ecd6d47` (2026-12-19):
 - `bash integration/check.sh --core`: exit 0. Log: `~/gmir/p2-logs/check-core-ecd6d47.log`. It needs the `.consumer` checkout of `integration/setup.sh`.
 - `lake env leanchecker GMIR`, `lake env leanchecker RegionCore`: exit 0. The eight `tests/Region*.lean` files and `tests/Trust.lean`: exit 0. `region-core/tests`: 98 tests, OK. Log: `~/gmir/p2-logs/quick-0d5192d.log` (`tests/RegionComposition.lean` failed there on one stale example and passes from `f42043a`).
 
+Full command list of plan section 8, commit `d900a6c` (2026-12-19). Each command gave exit code 0. Summary: `~/gmir/p2-logs/ci-d900a6c/summary.txt`; one log for each command in that directory.
+
+- `lake build`, `lake env leanchecker GMIR`, `lake env leanchecker RegionCore`.
+- `lake env lean` on `tests/Trust.lean`, `tests/WordSym.lean` and the eight `tests/Region*.lean` files.
+- `python3 -B -S -m unittest discover -s region-core/tests -p 'test_*.py'`.
+- `GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v`: 139 tests, OK, 3 skipped, 2,284 s.
+- `python3 -B -S -m unittest discover -s tests -p 'test_live*.py' -v`: 28 tests, OK.
+- `bash integration/check.sh --core`.
+
 ## Open items
 
 4. S05, RD03, RD04, RD05 in the GMIR pipeline: 2-to-1 alignment, lane masks and memory are proved for abstract machines only. The plan asks for the abstract form here (section 6.4: the fused shape is an abstract unit test, RD04 uses the frozen alignment of `region-core/tests/test_phases.py`; RD03: an abstract lane model; section 3.6: a writable slot model). A 2-to-1 pair of real GMIR functions stays below `PROVED`.
