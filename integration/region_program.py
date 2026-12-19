@@ -1,0 +1,450 @@
+"""Complete programs and the composition proof of Phase 2. Trusted part.
+
+`Program` projects one `FlowGraph/v1` document to the program that
+GMIR/Program.lean defines. `render` writes the Lean source of a function-level
+proof from a `Composition/v1` document, the two bound graphs and the local
+certificates. The search proposes the document. It writes no Lean text.
+
+Lean checks every relation, every step and the final theorem in the kernel.
+Lean also prints both programs back, and `check` compares them with the
+projection. Two facts stay outside Lean: the reader that made the graphs, and
+the rule that a function does not depend on the numbers of its registers.
+The new side uses the register numbers that the document gives; `Program`
+only requires that they are distinct.
+"""
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import proof
+from region_core.canon import RegionError, canonical, digest, require
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCATIONS = 1 << 40
+CONCLUSION = "source_returns_implies_target_returns"
+CHUNK = 1000
+
+BINARY = {
+    "G_AND": "«and»", "G_OR": "«or»", "G_XOR": "xor", "G_ADD": "add", "G_SUB": "sub", "G_MUL": "mul",
+    "G_SMAX": "smax", "G_SMIN": "smin", "G_UMAX": "umax", "G_UMIN": "umin", "G_UADDSAT": "uaddsat",
+    "G_SADDSAT": "saddsat", "G_USUBSAT": "usubsat", "G_SSUBSAT": "ssubsat", "G_UMULH": "umulh",
+    "G_SMULH": "smulh", "G_UAVGFLOOR": "uavgfloor", "G_UAVGCEIL": "uavgceil", "G_SAVGFLOOR": "savgfloor",
+    "G_SAVGCEIL": "savgceil", "G_ABDS": "abds", "G_ABDU": "abdu", "G_CLMUL": "clmul", "G_CLMULH": "clmulh",
+    "G_CLMULR": "clmulr"}
+COUNT = {"G_CTLZ": "leading", "G_CTTZ": "trailing", "G_CTLZ_ZERO_POISON": "leadingNZ",
+         "G_CTTZ_ZERO_POISON": "trailingNZ", "G_CTLS": "sign", "G_CTPOP": "population"}
+SATURATE = {"G_TRUNC_SSAT_S": "signed", "G_TRUNC_SSAT_U": "signedToUnsigned", "G_TRUNC_USAT_U": "unsigned"}
+SHAPES = {
+    "G_SHL": (2, ".shl {0} {1}"), "G_LSHR": (2, ".lshr {0} {1}"), "G_ASHR": (2, ".ashr {0} {1}"),
+    "G_ROTL": (2, ".rotateBy true {0} {1}"), "G_ROTR": (2, ".rotateBy false {0} {1}"),
+    "G_SSHLSAT": (2, ".shlSat true {0} {1}"), "G_USHLSAT": (2, ".shlSat false {0} {1}"),
+    "G_SCMP": (2, ".cmp3 true {0} {1}"), "G_UCMP": (2, ".cmp3 false {0} {1}"),
+    "G_SELECT": (3, ".select {0} {1} {2}"), "G_ABS": (1, ".abs {0}"), "G_ORC_B": (1, ".orc {0}"),
+    "G_ZEXT": (1, ".resize false {0}"), "G_SEXT": (1, ".resize true {0}"), "G_TRUNC": (1, ".resize false {0}"),
+    "G_BSWAP": (1, ".reverse true {0}"), "G_BITREVERSE": (1, ".reverse false {0}"),
+    "G_FSHL": (3, ".funnelShift true {0} {1} {2}"), "G_FSHR": (3, ".funnelShift false {0} {1} {2}"),
+    "G_SDIV": (2, ".division true false false {0} {1}"), "G_UDIV": (2, ".division false false false {0} {1}"),
+    "G_SREM": (2, ".division true false true {0} {1}"), "G_UREM": (2, ".division false false true {0} {1}"),
+    **{k: (2, f".bin .{v} {{0}} {{1}}") for k, v in BINARY.items()},
+    **{k: (1, f".count .{v} {{0}}") for k, v in COUNT.items()},
+    **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}}
+PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
+CONTROL = ("phi", "br", "brcond")
+
+
+class Unsupported(Exception):
+    """The function is outside the Lean program model. The message names the gap."""
+
+
+def width(kind):
+    match = re.fullmatch(r"i([1-9][0-9]{0,3})", kind)
+    if not match:
+        raise Unsupported("unmodeled-type")
+    return int(match[1])
+
+
+def location(name):
+    return LOCATIONS + int.from_bytes(name.encode(), "big")
+
+
+def lean_atom(atom):
+    if atom[0] == "in":
+        return f"(.input {atom[1]} : Expr {atom[2]})"
+    return f"(.lit 0x{atom[2]}#{atom[1]} : Expr {atom[1]})"
+
+
+def lean_expr(expr):
+    if expr[0] != "op":
+        return lean_atom(expr)
+    _, key, _, args = expr
+    texts = [lean_atom(a) for a in args]
+    if key.startswith("G_ICMP:"):
+        return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
+    if key.startswith("G_SEXT_INREG:"):
+        return f".sextInReg {int(key[13:])} {texts[0]}"
+    if key == "G_MERGE_VALUES":
+        pieces = f".last {texts[-1]}"
+        for text in reversed(texts[:-1]):
+            pieces = f".more {text} ({pieces})"
+        return f".merge ({pieces})"
+    return SHAPES[key][1].format(*texts)
+
+
+def lean_inst(inst):
+    return f"⟨{inst[0]}, {inst[1]}, {lean_expr(inst[2])}⟩"
+
+
+def echo_inst(inst):
+    """The value that `Inst.json` prints."""
+    w, dst, expr = inst
+    if expr[0] != "op":
+        return [w, dst, list(expr), []]
+    return [w, dst, ["n", 0, 0], [[expr[1], [w], [list(a) for a in expr[3]]]]]
+
+
+def lean_list(items):
+    return "[" + ", ".join(items) + "]"
+
+
+def lean_term(term):
+    if term[0] == "br":
+        return f".br {term[1]} {lean_list(map(lean_inst, term[2]))}"
+    if term[0] == "brcond":
+        return (f".brcond {term[1]} {term[2]} {lean_list(map(lean_inst, term[3]))} "
+                f"{term[4]} {lean_list(map(lean_inst, term[5]))}")
+    return f".ret {json.dumps(term[1])} {lean_list(f'({w}, {r})' for w, r in term[2])}"
+
+
+def echo_term(term):
+    if term[0] == "br":
+        return ["br", term[1], [echo_inst(i) for i in term[2]]]
+    if term[0] == "brcond":
+        return ["brcond", term[1], term[2], [echo_inst(i) for i in term[3]], term[4],
+                [echo_inst(i) for i in term[5]]]
+    return ["ret", term[1], [list(o) for o in term[2]]]
+
+
+class Program:
+    """One side as Lean sees it. `names` gives the number of each definition."""
+
+    def __init__(self, graph, names=None):
+        instrs = graph["instrs"]
+        self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
+        self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
+        defined = {f"{ins['id']}#0": ins["defs"][0] for ins in instrs if ins["defs"]}
+        if any(len(ins["defs"]) > 1 for ins in instrs):
+            raise Unsupported("unmodeled-multi-result")
+        if names is None:
+            names = {f"{ins['id']}#0": k for k, ins in enumerate(instrs) if ins["defs"]}
+        require(type(names) is dict and names.keys() == defined.keys(), "composition.names definitions")
+        numbers = list(names.values())
+        require(all(type(n) is int and 0 <= n < LOCATIONS for n in numbers) and
+                len(set(numbers)) == len(numbers), "composition.names must be distinct")
+        self.names, self.types = names, {k: width(v) for k, v in defined.items()}
+        if graph["unknowns"]:
+            raise Unsupported("unknown-instruction")
+        blocks = {b["id"]: k for k, b in enumerate(graph["blocks"])}
+        if graph["blocks"][0]["id"] != graph["entry"]:
+            raise Unsupported("entry-block-order")
+        exits = {x["block"]: x for x in graph["exits"]}
+        final = {x["instr"] for x in graph["exits"]}
+        edges = {}
+        for edge in graph["edges"]:
+            edges.setdefault(edge["from"], []).append(edge)
+        self.blocks, self.where = [], {}
+        for b, block in enumerate(graph["blocks"]):
+            insts = []
+            for name in block["instrs"]:
+                ins = instrs[self.index[name]]
+                if ins["opKey"] in CONTROL or name in final:
+                    continue
+                self.where[self.index[name]] = (b, len(insts))
+                insts.append(self.instruction(ins))
+            self.blocks.append((insts, self.terminator(block["id"], edges.get(block["id"], []), exits, blocks)))
+
+    def atom(self, operand, expect=None):
+        w = width(operand["type"])
+        if expect is not None and w != expect:
+            raise Unsupported("operand-type")
+        if "def" in operand:
+            if self.types.get(operand["def"]) != w:
+                raise Unsupported("operand-type")
+            return ("in", self.names[operand["def"]], w)
+        if "loc" in operand:
+            return ("in", location(operand["loc"]), w)
+        value = int(operand["imm"], 16)
+        if value >> w:
+            raise Unsupported("operand-type")
+        return ("lit", w, format(value, f"0{(w + 3) // 4}x"))
+
+    def instruction(self, ins):
+        effects = ins["effects"] or {}
+        if ins["flags"]:
+            raise Unsupported("instruction-flags")
+        if any(v for k, v in effects.items() if k != "mayTrap"):
+            raise Unsupported("unmodeled-effect")
+        if ins["writes"]:
+            write, = ins["writes"] if len(ins["writes"]) == 1 else (None,)
+            if ins["defs"] or write is None or ins["opKey"] != "COPY" or \
+                    any(write[k] is not None for k in ("bitRange", "laneSet", "guard")):
+                raise Unsupported("unmodeled-write")
+            value = self.atom(write["value"])
+            return (value[2] if value[0] == "in" else value[1], location(write["location"]), value)
+        if len(ins["defs"]) != 1 or ins["valueIdentity"] != "structural":
+            raise Unsupported("nondeterministic-value" if ins["defs"] else "unmodeled-instruction")
+        w, dst, key = width(ins["defs"][0]), self.names[ins["id"] + "#0"], ins["opKey"]
+        reads = ins["reads"]
+        if key in ("COPY", "const"):
+            if len(reads) != 1 or (key == "const") != ("imm" in reads[0]):
+                raise Unsupported("unmodeled-opcode")
+            return (w, dst, self.atom(reads[0], w))
+        args = [self.atom(r) for r in reads]
+        widths = [a[2] if a[0] == "in" else a[1] for a in args]
+        if key.startswith("G_ICMP:"):
+            ok = key[7:] in PREDICATES and w == 1 and len(args) == 2 and widths[0] == widths[1]
+        elif key.startswith("G_SEXT_INREG:"):
+            ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
+        elif key == "G_MERGE_VALUES":
+            ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
+        elif key in SHAPES:
+            ok = len(args) == SHAPES[key][0]
+            if key in BINARY or key in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_ABS", "G_ORC_B", "G_BSWAP",
+                                        "G_BITREVERSE"):
+                ok = ok and all(x == w for x in widths)
+            elif key in ("G_ZEXT", "G_SEXT"):
+                ok = ok and widths[0] < w
+            elif key == "G_TRUNC" or key in SATURATE:
+                ok = ok and widths[0] > w
+            elif key == "G_SELECT":
+                ok = ok and widths == [1, w, w]
+            elif key in ("G_FSHL", "G_FSHR"):
+                ok = ok and widths[:2] == [w, w]
+            elif key in ("G_SCMP", "G_UCMP"):
+                ok = ok and widths[0] == widths[1] and w >= 2
+            elif key not in COUNT:
+                ok = ok and widths[0] == w
+        else:
+            ok = False
+        if not ok:
+            raise Unsupported("unmodeled-opcode")
+        return (w, dst, ("op", key, w, args))
+
+    def transfer(self, edge):
+        return [(self.types[t["def"]], self.names[t["def"]], self.atom(t["value"], self.types[t["def"]]))
+                for t in edge["transfer"]]
+
+    def terminator(self, block, edges, exits, blocks):
+        if block in exits:
+            leave = exits[block]
+            if edges:
+                raise Unsupported("unmodeled-control")
+            tag = leave["kind"] if leave["instr"] is None else self._keys[leave["instr"]]
+            seen = []
+            for obs in sorted(leave["observes"], key=lambda o: o["slot"]):
+                atom = self.atom(obs["read"], width(obs["type"]))
+                if atom[0] != "in":
+                    raise Unsupported("unmodeled-observation")
+                seen.append((atom[2], atom[1]))
+            return ("ret", tag, seen)
+        edges = sorted(edges, key=lambda e: e["slot"])
+        if len(edges) == 1 and edges[0]["condition"] is None:
+            return ("br", blocks[edges[0]["to"]], self.transfer(edges[0]))
+        if len(edges) == 2 and all(e["condition"] for e in edges):
+            first, second = sorted(edges, key=lambda e: not e["condition"]["when"])
+            reads = [self.atom(e["condition"]["read"], 1) for e in (first, second)]
+            if first["condition"]["when"] and not second["condition"]["when"] and reads[0] == reads[1] \
+                    and reads[0][0] == "in":
+                return ("brcond", reads[0][1], blocks[first["to"]], self.transfer(first),
+                        blocks[second["to"]], self.transfer(second))
+        raise Unsupported("unmodeled-control")
+
+    def echo(self):
+        return dict(schema="LeanProgram/v1", blocks=[
+            dict(insts=[echo_inst(i) for i in insts], term=echo_term(term)) for insts, term in self.blocks])
+
+
+program = Program
+
+
+STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent")
+
+
+def triples(rows, size, name):
+    require(type(rows) is list and all(
+        type(r) is list and len(r) == size and all(type(x) is int and x >= 0 for x in r) for r in rows), name)
+    return lean_list("(" + ", ".join(map(str, r)) + ")" for r in rows)
+
+
+def certificate_source(data, rewrite):
+    """The Lean source of one local certificate, rebuilt by the proof checker."""
+    source, result = proof.reconstruct(data, rewrite)
+    require(result["status"] == "PROVED" and "assumptions" not in result, "composition local certificate")
+    require("import AMDGCN" not in source, "composition local certificate target")
+    return source
+
+
+def render(doc, graphs, certificates):
+    """Lean source for one composition. `certificates` maps a name to (data, rewrite)."""
+    require(doc["conclusion"] == CONCLUSION, "composition.conclusion")
+    require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
+    sides = dict(old=program(graphs["old"]), new=program(graphs["new"], doc["names"]["new"]))
+    count = len(sides["old"].blocks)
+    require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
+            "composition block count")
+    relations = doc["relations"]
+    out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
+           "set_option maxRecDepth 100000", "set_option maxHeartbeats 0"]
+    used = sorted({s["certificate"] for b in doc["blocks"] for s in b["steps"] if s["kind"] == "region"})
+    cases = {}
+    for k, name in enumerate(used):
+        require(name in certificates, "composition certificate " + str(name))
+        cases[name] = k
+        body = proof.namespaced(k, certificate_source(*certificates[name]), "")
+        out.append(body.replace(proof.AUDIT, ""))
+    out.append("namespace Composition")
+    out.append(f"def K : List (Nat × Nat) := {triples(doc['kill'], 2, 'composition.kill')}")
+    for k, rel in enumerate(relations):
+        require(type(rel) is dict and rel.keys() == {"pairs", "oldConst", "newConst"}, "composition.relations")
+        out.append(f"def R{k} : Rel := ⟨K, {triples(rel['pairs'], 3, 'pairs')}, "
+                   f"{triples(rel['oldConst'], 3, 'oldConst')}, {triples(rel['newConst'], 3, 'newConst')}⟩")
+
+    def rel(i):
+        require(type(i) is int and 0 <= i < len(relations), "composition relation index")
+        return f"R{i}"
+    arms = " ".join(f"| {b} => {rel(i)}" for b, i in enumerate(doc["gamma"]))
+    out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
+    bodies, proofs = dict(old=[], new=[]), []
+    for b, block in enumerate(doc["blocks"]):
+        at, current = dict(old=0, new=0), doc["gamma"][b]
+        parts, chain = dict(old=[], new=[]), []
+        for k, step in enumerate(block["steps"]):
+            kind = step["kind"]
+            require(kind in STEPS, "composition step kind")
+            take = dict(old=step["old"], new=step["new"])
+            require(all(type(n) is int and n >= 0 for n in take.values()), "composition step size")
+            lists = {}
+            for side in ("old", "new"):
+                insts = sides[side].blocks[b][0][at[side]:at[side] + take[side]]
+                require(len(insts) == take[side], "composition step range")
+                at[side] += take[side]
+                lists[side] = insts
+            shared = kind in ("same", "step")
+            if shared:
+                require(lists["old"] == lists["new"] and take["old"] >= 1, "composition shared step")
+                require(kind == "same" or take["old"] == 1, "composition step size")
+                require(take["old"] <= CHUNK, "composition chunk size")
+            names = {}
+            for side in ("old", "new"):
+                if not lists[side]:
+                    names[side] = "[]"
+                    continue
+                names[side] = f"c_{b}_{k}" if shared else f"{side[0]}_{b}_{k}"
+                if side == "old" or not shared:
+                    out.append(f"def {names[side]} : List Inst := {lean_list(map(lean_inst, lists[side]))}")
+                parts[side].append(names[side])
+            target = rel(step["to"])
+            head = f"theorem s_{b}_{k} : InstsSim {rel(current)} {names['old']} {names['new']} {target} :="
+            if kind == "same":
+                require(step["to"] == current, "composition same step relation")
+                out.append(f"{head} .same (by decide +kernel)")
+            elif kind == "step":
+                out.append(f"{head} .step (by decide +kernel)")
+            elif kind == "oldOnly":
+                require(take == dict(old=1, new=0), "composition oldOnly size")
+                out.append(f"{head} .oldOnly (by decide +kernel)")
+            elif kind == "newOnly":
+                require(take == dict(old=0, new=1), "composition newOnly size")
+                out.append(f"{head} .newOnly (by decide +kernel)")
+            else:
+                ins, outs = triples(step["ins"], 3, "ins"), triples(step["outs"], 3, "outs")
+                ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
+                rule = f"regionRule {names['old']} {names['new']} {ins} {ca} {cb} {outs}"
+                if kind == "region":
+                    case = f"Case{cases[step['certificate']]}"
+                    out.append(f"theorem b_{b}_{k} : {rule} = {case}.rewrite := rfl")
+                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := b_{b}_{k} ▸ {case}.verified")
+                else:
+                    require(len(step["outs"]) == 1, "composition congruent outputs")
+                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
+                out.append(f"{head} .region v_{b}_{k} (by decide +kernel)")
+            chain.append(f"s_{b}_{k}")
+            current = step["to"]
+        for side in ("old", "new"):
+            require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
+            body = "[]"
+            for name in reversed(parts[side]):
+                body = f"({name} ++ {body})"
+            bodies[side].append(f"⟨{body}, {lean_term(sides[side].blocks[b][1])}⟩")
+        term = "(.nil _)"
+        for name in reversed(chain):
+            term = f"({name}.append {term})"
+        proofs.append(f"theorem blk_{b} : BlockSim G {rel(doc['gamma'][b])} {bodies['old'][-1]} "
+                      f"{bodies['new'][-1]} := .mk {term} (by decide +kernel)")
+    for side in ("old", "new"):
+        out.append(f"def {side} : Program := ⟨{lean_list(bodies[side])}⟩")
+    out.extend(proofs)
+    spine = "(.nil _)"
+    for b in reversed(range(count)):
+        spine = f"(.cons blk_{b} {spine})"
+    out.append(f"theorem top : old.Refines new := Program.refines_of_blocks G (by decide +kernel) {spine}")
+    out.append("end Composition")
+    out.append(TRAILER)
+    return "\n".join(out) + "\n", sides
+
+
+TRAILER = '''
+theorem composed : _root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top
+open Lean in
+#eval IO.println (Json.mkObj [("old", Composition.old.json), ("new", Composition.new.json)]).compress
+open Lean in
+run_cmd do
+  let axs ← collectAxioms ``composed
+  for ax in axs do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "unexpected axiom {ax}"
+  IO.println (Json.mkObj [("composed", toJson (axs.map Name.toString))]).compress
+'''
+THEOREM = "GMIR.Program.Refines Composition.old Composition.new"
+AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
+
+
+class Rejected(Exception):
+    """Lean or the echo comparison rejected the composition."""
+
+
+def run_lean(source, timeout):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "Composition.lean"
+        path.write_text(source)
+        start = time.monotonic()
+        try:
+            run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, text=True, timeout=timeout,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 env={"LEAN_NUM_THREADS": "4", **os.environ})
+        except subprocess.TimeoutExpired as exc:
+            raise Rejected("verifier-limit: Lean exceeded the time limit") from exc
+        return run, round(1000 * (time.monotonic() - start))
+
+
+def check(doc, graphs, certificates, *, timeout=600):
+    """Render, run Lean and compare the echo. Return the checked facts."""
+    source, sides = render(doc, graphs, certificates)
+    run, elapsed = run_lean(source, timeout)
+    if run.returncode:
+        raise Rejected("Lean rejected the composition: " + run.stdout[:1600])
+    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    echo = [x for x in lines if x.keys() == {"old", "new"}]
+    audit = [x for x in lines if x.keys() == {"composed"}]
+    if len(echo) != 1 or len(audit) != 1:
+        raise Rejected("missing kernel report")
+    for side in ("old", "new"):
+        if canonical(echo[0][side]) != canonical(sides[side].echo()):
+            raise Rejected(f"Lean read a different {side} program")
+    if not set(audit[0]["composed"]) <= set(AXIOMS):
+        raise Rejected("unexpected axiom")
+    return dict(theorem=THEOREM, axioms=sorted(audit[0]["composed"]), lean=digest(source), leanMs=elapsed,
+                programs={s: digest(sides[s].echo()) for s in ("old", "new")})

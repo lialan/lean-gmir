@@ -492,6 +492,18 @@ theorem InstsSim.region {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (N
     (List.mem_map.2 ⟨(w, a, b), m, rfl⟩)
   exact step1.trans step2
 
+/-- A context instruction whose operands have different names on the two
+    sides: both sides compute the same expression of the inputs. -/
+theorem regionRule_refl {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
+    (h : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1 =
+         symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2) :
+    (regionRule A B ins ca cb [o]).Valid := by
+  intro e _ _ x hx
+  simp only [regionRule, List.map_cons, List.map_nil, List.mem_singleton] at hx
+  subst hx
+  simp only [h]
+  exact .refl _
+
 /-! Edges, terminators and blocks -/
 
 /-- The value that a PHI takes on one edge: a register or a literal. -/
