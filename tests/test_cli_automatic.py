@@ -229,6 +229,16 @@ ret %v, %v
             with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
                 proof.prove_many([item])
 
+        # Run Lean with a real, deliberately tiny budget for the speculative tactic.
+        tiny = proof.semantic_theorem(item[2]).replace("maxHeartbeats 400000", "maxHeartbeats 1")
+        simple = (EX/"add-zero.mir").read_text()
+        traces = [[], []]
+        with patch("proof.semantic_theorem", return_value=tiny):
+            gap, ok = proof.prove_many([item, (simple, *proof.read_rewrite(simple))], traces)
+        self.assertIsNone(gap[1])
+        self.assertEqual(traces[0][-1]["outcome"], "budget")
+        self.assertEqual(ok[1]["body"]["status"], "PROVED")
+
     def test_export(self):
         path = self.write("swap", SWAP)
         source = subprocess.check_output([BIN, "export-lean", path], cwd=self.work, text=True)

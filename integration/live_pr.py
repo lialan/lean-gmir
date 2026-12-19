@@ -337,8 +337,12 @@ def inspect(number, directory, cache, main, *, explain=False):
                 fn[direction] = row
             fn["equivalence"] = answer["status"]
             if answer["forward"]["status"] == "PROVED":
-                fn["classification"] = ("EQUIVALENCE" if answer["status"] == "PROVED"
-                                        else "FORWARD_REFINEMENT")
+                fn["classification"] = {
+                    "PROVED": "EQUIVALENCE",
+                    "REFUTED": "FORWARD_REFINEMENT",
+                    "UNKNOWN": "FORWARD_PROVED_REVERSE_UNKNOWN",
+                    "UNSUPPORTED": "FORWARD_PROVED_REVERSE_UNSUPPORTED",
+                }[answer["reverse"]["status"]]
         else:
             fn["forward"] = answer
         # Counts and slice prefixes still describe the optimization direction.

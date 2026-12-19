@@ -1307,7 +1307,8 @@ def prove_batch(items, traces=None):
             elif not proof.keys() & {"bitwise", "facts", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
-                                              "Tactic `", "simp made no progress", "No goals to be solved")):
+                                              "Tactic `", "made no progress", "could not prove",
+                                              "No goals to be solved")):
                 event(traces[i], strategy(proof), "open", "Lean left an open goal")
             else:
                 raise RuntimeError("Lean rejected generated source: " + error[:1200])

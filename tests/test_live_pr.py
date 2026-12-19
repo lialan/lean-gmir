@@ -69,6 +69,18 @@ FPR8 = (FPR.replace("<8 x i8>", "i32").replace("$d0", "$s0").replace("fpr64", "f
 
 
 class FPRSelection(unittest.TestCase):
+    def test_live_slice_direction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: FPR}])
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            row = report["runs"][0]["functions"]["lanes"]
+            self.assertEqual(data["checkedDirections"], {"PROVED": 1})
+            self.assertEqual(row["classification"], "FORWARD_PROVED_REVERSE_UNSUPPORTED")
+            self.assertEqual(row["status"], "SLICE_PROVED")
+            self.assertEqual(row["forward"]["replay"], "ACCEPTED")
+            self.assertEqual(row["reverse"]["status"], "UNSUPPORTED")
+            self.assertNotIn("replay", row["reverse"])
+
     def analyze(self, text, directory=None):
         run, = live_pr.analyze(FILE, text, directory, {})
         return run.get("functions", {}).get("lanes", run)
@@ -277,7 +289,7 @@ body: |
             self.assertEqual(unchanged["status"], "NO_GMIR_CHANGE")
             self.assertNotIn("forward", unchanged)
             self.assertEqual(data["checkedDirections"], {"PROVED": 1})
-            self.assertEqual(changed["classification"], "FORWARD_REFINEMENT")
+            self.assertEqual(changed["classification"], "FORWARD_PROVED_REVERSE_UNKNOWN")
             self.assertEqual(changed["forward"]["replay"], "ACCEPTED")
             self.assertEqual(changed["reverse"]["status"], "UNKNOWN")
             self.assertNotIn("certificate", changed["reverse"])

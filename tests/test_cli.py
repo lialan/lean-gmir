@@ -1261,6 +1261,18 @@ ret i16 0
         self.assertIn("open", result["reason"])
         self.assertFalse(cert.exists())
 
+        # The nonzero fact triggers a real `simp` no-progress diagnostic.
+        self.path.write_text(self.path.read_text().replace("\n", "\npre %x nonzero\n", 1))
+        gap, ok = self.cli("verify", self.path, EX/"add-zero.mir", "--equiv", "--explain",
+                           "--output", self.work/"batch")["results"]
+        self.assertEqual(gap["forward"]["status"], "UNKNOWN")
+        self.assertNotIn("proof", gap["forward"])
+        self.assertTrue(any(e["candidate"] == "facts" and e["outcome"] == "open"
+                            for e in gap["forward"]["explain"]))
+        for direction in ("forward", "reverse"):
+            self.assertEqual(ok[direction]["status"], "PROVED")
+            self.assertEqual(ok[direction]["replay"], "ACCEPTED")
+
     def test_legalizer_proofs(self):
         for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr",
                      "normal-bits", "f16-to-i8", "f16-to-u8",

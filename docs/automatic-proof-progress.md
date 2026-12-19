@@ -14,7 +14,7 @@ python3 -m unittest tests.test_cli_automatic tests.test_live_pr tests.test_lanes
 
 Forward refinement remains the default for standalone inputs. Read the JSON status even on exit 0. With `--equiv`, a checked refutation in either direction disproves equivalence. Otherwise unsupported takes precedence over unknown, and both proofs are needed for equivalence. A forward proof remains valid when the reverse fails.
 
-The bare `gmir verify --pr NUMBER` applies the live patch and uses the existing changed-test extraction. In the report, function status, slice prefixes and source counts describe the forward question. Inspect `classification`, `equivalence`, `forward` and `reverse` for a comparable rewrite. The two directions refer to the same envelope. The legacy unique count counts distinct input rewrites. `checkedDirections` counts checked directions after deduplication. Missing and unchanged comparisons contribute no checked directions.
+The bare `gmir verify --pr NUMBER` applies the live patch and uses the existing changed-test extraction. In the report, function status, slice prefixes and source counts describe the forward question. A forward proof is classified as `EQUIVALENCE` for a proved reverse, `FORWARD_REFINEMENT` for a refuted reverse, or `FORWARD_PROVED_REVERSE_UNKNOWN` or `FORWARD_PROVED_REVERSE_UNSUPPORTED` for inconclusive reverse checks. Inspect `classification`, `equivalence`, `forward` and `reverse` for a comparable rewrite. The two directions refer to the same envelope. The legacy unique count counts distinct input rewrites. `checkedDirections` counts checked directions after deduplication. Missing and unchanged comparisons contribute no checked directions.
 
 ## Extending the model
 
@@ -38,6 +38,8 @@ Each count below is local to its row. Repeated queries exercise different interf
 | Guards and poison | Comparing two i13 products by zero gave two semantics proofs under both definedness guards. Removing the guards gave two checked refutations with poison on opposite inputs. |
 | Freeze | Two independent choices to one shared choice gave a proof forward and a checked split-choice counterexample in reverse. |
 | Budget isolation | A five-input comparison was unknown in both directions alongside add zero. An XOR followed by dropping nuw retained one proof and an open reverse. |
+| Speculative goal isolation | With a nonzero input, a bitwise rewrite triggered a Lean simp failure. It now returns UNKNOWN while the two add-zero directions in the same batch replay. A one-heartbeat semantics tactic also exhausted its budget without hiding the adjacent proof. |
+| Selection scope | A local live-path FPR extraction reported one checked forward slice and an unsupported reverse with no replay claim. |
 | Fixed candidate timeout | Injecting a process timeout on the batch and its first fixed candidate left the first goal open and the other proved. The axiom audit still rejected an unexpected axiom. |
 | Renamed f32 uge/ule | Two accepted proofs with a renamed operand. |
 | f32 ogt/ole | Two accepted refutations. Equal inputs produce 0 and 1 on output 0 in the forward direction. |
@@ -50,4 +52,4 @@ Each count below is local to its row. Repeated queries exercise different interf
 
 ## Limits
 
-P1 and P2 remain future work. Phase 3 gates remain unverified. On a separate run against three live patches, the baseline did not compare functions that only the patched legalizer could handle outside fixed-point division. The extractor now compares the patched legalizer input and output when the triple and layout match. Three distinct rewrites had checked proofs in both directions. Six separate selection slices had checked forward proofs only. An unmodeled floating-point addition remained unsupported. These are checks of the extracted observations. The external inputs and evidence stay outside the repository.
+The input limit counts declared inputs. Replay is fail-closed and a replay process timeout still aborts the group. P1 and P2 remain future work. Phase 3 gates remain unverified. On a separate run against three live patches, the baseline did not compare functions that only the patched legalizer could handle outside fixed-point division. The extractor now compares the patched legalizer input and output when the triple and layout match. Three distinct rewrites had checked proofs in both directions. Six separate selection slices had checked forward proofs only. An unmodeled floating-point addition remained unsupported. These are checks of the extracted observations. The external inputs and evidence stay outside the repository.
