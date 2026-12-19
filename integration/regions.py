@@ -343,8 +343,13 @@ class Case:
             programs=checked["programs"], composition=digest(doc), graphs={s: digest(graphs[s]) for s in graphs},
             contractHash=digest(self.contract), conclusion=self.contract["conclusion"]), "FunctionProof/v1")
         # The theorem resolves the loop duties and each node of the proof plan.
-        for duty in self.relations["obligations"]:
-            duty["status"] = "checked"
+        from region_core.graph.loopdoc import loop_records, obligations
+        from region_core.graph.relate import pairs_of
+        plan, covered = self.planner.plan.doc, self.files["coverage.json"]
+        # Each duty names the part of the checked composition that resolves it.
+        self.relations["obligations"] = obligations(
+            loop_records(self.old, self.new, plan, pairs_of(covered["contextBlocks"], self.old, self.new)),
+            plan, self.old, self.new, self.regions, self.contract["conclusion"], composition=doc)
         self.files["relations.json"] = self.relations
         self.files["proof-plan.json"] = proofplan.build(
             self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations,

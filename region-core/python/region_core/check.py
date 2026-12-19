@@ -107,7 +107,7 @@ def prepare(directory, adapter):
     # Only a function theorem, replayed below, resolves a loop duty or a node of the proof plan.
     proved = files.get("function.json")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
-                         regions, contract["conclusion"], resolved=proved is not None)
+                         regions, contract["conclusion"], composition=files.get("composition.json") if proved else None)
     demand(duties == relations["obligations"], "relations.obligations")
     check_loops((old, new), regions, relations["obligations"])
     cuts = port_cuts(plan)

@@ -49,6 +49,28 @@
       "old": "str"
      }
     },
+    "closedGaps": {
+     "list": "str"
+    },
+    "evidence": {
+     "nullable": {
+      "object": {
+       "blocks": {
+        "list": "int"
+       },
+       "digest": "str",
+       "source": {
+        "enum": [
+         "composition.gamma",
+         "composition.blocks",
+         "composition.kill",
+         "composition.termination",
+         "composition.synchronous-steps"
+        ]
+       }
+      }
+     }
+    },
     "gaps": {
      "list": "str"
     },
@@ -157,6 +179,6 @@
    }
   }
  },
- "revision": 4,
+ "revision": 5,
  "schema": "RelationSet/v1"
 }

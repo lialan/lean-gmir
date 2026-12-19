@@ -1,7 +1,7 @@
 """Describe aligned natural loops. The result is structure, not a proof."""
 from collections import Counter
 
-from ..canon import local_id
+from ..canon import digest, local_id
 from .relate import Correspondence, Steps
 
 KINDS = ("init", "guard", "body", "backedge", "progress", "exit", "frame")
@@ -188,11 +188,49 @@ def progress_check(plan, old, new):
     return "pass"
 
 
-def obligations(records, plan, old, new, regions, conclusion, resolved=False):
+def discharge(kind, x, composition, old):
+    """Name the part of the checked composition that resolves one duty.
+
+    The composition is the input of the kernel-checked function theorem. Each
+    duty points to the part that the theorem used: the relation at the loop
+    header, the steps of the loop blocks, the kill set, or the rank.
+    """
+    index = {name: k for k, name in enumerate(old.blocks)}
+    header = index[x["header"]["old"]]
+    inner = sorted(index[b] for b in x["blocks"]["old"])
+    relations, gamma, blocks = composition["relations"], composition["gamma"], composition["blocks"]
+    invariant = relations[gamma[header]]
+
+    def proof(source, where, *parts):
+        return dict(source=source, blocks=where, digest=digest(list(parts)))
+    if kind == "init":
+        return proof("composition.gamma", sorted(index[b] for b in x["entries"]["old"]), "entry", invariant)
+    if kind == "backedge":
+        return proof("composition.gamma", sorted(index[b] for b in x["latches"]["old"]), "backedge", invariant)
+    if kind == "guard":
+        return proof("composition.blocks", [header], invariant, blocks[header])
+    if kind == "body":
+        return proof("composition.blocks", inner, invariant, [blocks[k] for k in inner])
+    if kind == "exit":
+        after = sorted({index[e["to"]["old"]] for e in x["exitMap"]})
+        return proof("composition.gamma", after, invariant, [relations[gamma[k]] for k in after])
+    if kind == "frame":
+        return proof("composition.kill", inner, invariant, composition["kill"])
+    if composition["conclusion"] == "total_on_admissible_inputs":
+        # The rank certificate of the old side. The kernel checked it inside the total theorem.
+        return proof("composition.termination", inner, composition["termination"])
+    # The default conclusion needs no rank: each step of the old side has its step of the new side.
+    return proof("composition.synchronous-steps", inner, [blocks[k] for k in inner])
+
+
+def obligations(records, plan, old, new, regions, conclusion, composition=None):
     """Export the seven kinds for each loop. Without a function theorem none of them is resolved.
 
-    `resolved` says that the kernel checked the theorem about the whole
-    function. The id of a duty does not depend on its status.
+    `composition` is the input of the theorem about the whole function, given
+    only after the kernel checked that theorem. Each duty then names the part
+    of it that resolves the duty. A gap that the search met and the theorem
+    closed moves from `gaps` to `closedGaps`. The id of a duty does not
+    depend on its status.
 
     Each duty lists the regions that its transfer, guard or body relies on.
     """
@@ -226,7 +264,9 @@ def obligations(records, plan, old, new, regions, conclusion, resolved=False):
                 if conclusion == "total_on_admissible_inputs" and x["rankCandidate"] is None:
                     row["gaps"] = ["missing-rank"]
             row["id"] = local_id(row)
-            if resolved:
-                row["status"] = "checked"
+            row.update(evidence=None, closedGaps=[])
+            if composition is not None:
+                row.update(status="checked", evidence=discharge(kind, x, composition, old),
+                           closedGaps=row["gaps"], gaps=[])
             result.append(row)
     return result

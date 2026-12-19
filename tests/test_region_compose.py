@@ -382,6 +382,55 @@ pair),
         self.assertFalse((path / "function.json").exists())
         self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
 
+    def test_each_loop_duty_names_the_evidence_that_resolves_it(self):
+        """Review 2.3: a checked duty points to the part of the composition that the theorem used."""
+        down = [spin(new, True) for new in (False, True)]
+        sources = dict(init="composition.gamma", guard="composition.blocks", body="composition.blocks",
+                       backedge="composition.gamma", exit="composition.gamma", frame="composition.kill")
+        paths = {}
+        for flags, progress, closed in (((), "composition.synchronous-steps", []),
+                                        (("--total",), "composition.termination", ["missing-rank"])):
+            row, path = self.diff("down", down, *flags)
+            self.assertEqual(row["status"], "PROVED")
+            paths[flags] = self.clone(path)
+            duties = {d["kind"]: d for d in loads((path / "relations.json").read_bytes())["obligations"]}
+            self.assertEqual({k: d["evidence"]["source"] for k, d in duties.items()}, dict(sources, progress=progress))
+            # No final gap is left. A gap of the search stays visible as a closed gap.
+            self.assertEqual(({k for k, d in duties.items() if d["gaps"]}, duties["progress"]["closedGaps"]),
+                             (set(), closed))
+            composition = loads((path / "composition.json").read_bytes())
+            if flags:
+                self.assertEqual(duties["progress"]["evidence"]["digest"], digest([composition["termination"]]))
+            self.assertEqual(region_replay.strict(paths[flags])["manifests"][0]["function"]["status"], "PROVED")
+        other = loads((paths[()] / "relations.json").read_bytes())["obligations"]
+
+        def duty(kind, change):
+            return lambda d: [change(x) for x in d["obligations"] if x["kind"] == kind]
+        faults = dict(
+            digest=duty("progress", lambda x: x["evidence"].update(digest="0" * 64)),
+            source=duty("progress", lambda x: x["evidence"].update(source="composition.synchronous-steps")),
+            blocks=duty("body", lambda x: x["evidence"].update(blocks=[0])),
+            dropped=duty("frame", lambda x: x.update(evidence=None)),
+            reopened=duty("progress", lambda x: x.update(gaps=["missing-rank"], closedGaps=[])),
+            hidden=duty("progress", lambda x: x.update(closedGaps=[])),
+            # The duties of the default conclusion do not resolve the duties of the total one.
+            moved=lambda d: d.update(obligations=other))
+        for name, change in faults.items():
+            with self.subTest(name):
+                forged = self.clone(paths[("--total",)])
+                edit(forged, "relations.json", change)
+                reseal(forged)
+                # The ids of the duties differ between the conclusions, so the regions refuse them first.
+                self.rejected(forged, "regions[].obligationIds" if name == "moved" else "relations.obligations")
+
+        # Without the theorem no duty has evidence.
+        forever = [spin(new, False) for new in (False, True)]
+        row, path = self.diff("spin", forever, "--total")
+        self.assertNotEqual(row["status"], "PROVED")
+        duties = loads((path / "relations.json").read_bytes())["obligations"]
+        self.assertEqual(({d["status"] for d in duties}, {d["evidence"] for d in duties}), ({"unresolved"}, {None}))
+        self.assertEqual([d["gaps"] for d in duties if d["kind"] == "progress"], [["missing-rank"]])
+
     def test_the_total_conclusion_needs_old_side_termination(self):
         """S22: `--total` is another theorem. It needs a rank for the old function, and Lean decides the rank."""
         down = [spin(new, True) for new in (False, True)]
