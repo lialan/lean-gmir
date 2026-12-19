@@ -82,8 +82,10 @@ Hand-authored phased loop plans keep actual visits, guards, transfers and
 events under phaseSteps. A stationary side has no visits. A phase-relation
 gap records the open composition obligation. The two-to-one test checks
 remainder paths and six small inputs. It does not establish induction.
-The online PR entry and automatic discovery of phased alignments remain
-separate work. No Phase 1 path claims whole-function refinement from the DAG.
+The online PR entry remains separate work. For abstract programs
+`discovery/autoalign.py` searches the alignment without hints (1:1, then a
+stop rule, then phased cuts) and Lean checks the result. For real GMIR an
+unrolled loop stays unsupported. No Phase 1 path claims whole-function refinement from the DAG.
 
 Run these commands at the repository root with the pinned Lean toolchain,
 Python 3.13 and an AMDGPU-enabled llc on PATH.

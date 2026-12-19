@@ -1916,13 +1916,10 @@ def run_lean(text, root, timeout=300, path=None):
     except subprocess.TimeoutExpired:
         return False, time.monotonic() - t0, "timeout"
     finally:
-        pass
+        # The file goes away after a time limit too.
+        path.unlink(missing_ok=True)
     dt = time.monotonic() - t0
     out = p.stdout + p.stderr
-    try:
-        path.unlink()
-    except OSError:
-        pass
     ok = p.returncode == 0 and "error" not in out and "sorry" not in out
     return ok, dt, out
 

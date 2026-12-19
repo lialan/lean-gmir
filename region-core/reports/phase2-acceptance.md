@@ -57,11 +57,11 @@ Two halves are reported apart, as section 3.9 asks.
 | Row | Given | Found, abstract | Found, GMIR pipeline |
 |---|---|---|---|
 | RD01 | met | met | met: one consumer, two consumers in order and reordered are `PROVED`; low bits for both consumers is `REFUTED` by the kernel |
-| RD02 | met | met | met: `count_mask` default and `--total`; renamed registers, `G_ADD -1` against `G_SUB 1`, block order changed on both sides. Block order changed on one side only: `try-other-cut`, not proved |
+| RD02 | met | met | met: `count_mask` default and `--total`; renamed registers, `G_ADD -1` against `G_SUB 1`, block order changed on both sides. Block order changed on one side only: proved with a block map that the kernel checks (`GMIR/Relabel.lean`, `test_RD02_one_sided_block_order_is_proved_with_a_checked_block_map`) |
 | RD03 | met | met | not modeled: GMIR has no per-lane masked write (test is skipped with that reason) |
-| RD04 | met (the phased form has no event log) | met, both forms; numbers in `~/gmir/p2-work/rd04.json` | not modeled: a 2-to-1 pair is not proved end to end |
+| RD04 | met (the phased form has no event log) | met, both forms; numbers in `~/gmir/p2-work/rd04.json`. Without hints: `region_core/discovery/autoalign.py` goes from 1:1 to 2:1 and Lean checks the result (`region-core/tests/test_autoalign.py`) | not modeled: a 2-to-1 pair is not proved end to end |
 | RD05 | met | hinted only, counted apart | not modeled: no memory |
-| RD06 | no Lean content | met | met: four failure kinds, each from its own cause |
+| RD06 | no Lean content | met | met: four failure kinds, each from its own cause. A failed composition goes back to the planner (`tests/test_region_realign.py`); no natural input was found for which a later round gives the theorem |
 | RD07 | met | met | met: ten forged bundles, nine rejected by Lean, one by the binding check |
 | RD08 | no Lean content | met | met: strict replay with the search modules blocked; a dropped step or relation fails |
 
@@ -93,10 +93,17 @@ Full command list of plan section 8, commit `d900a6c` (2026-12-19). Each command
 - `python3 -B -S -m unittest discover -s tests -p 'test_live*.py' -v`: 28 tests, OK.
 - `bash integration/check.sh --core`.
 
+## Review of 2026-12-19
+
+A review of commit `9acc2c1` found four priority items and gaps in the negative
+tests and the package record. The changes, tests and open points are in
+`phase2-review-response.md`. Rows S02, S04, S05, RD04 and RD06 above are to be
+read together with that report.
+
 ## Open items
 
 4. S05, RD03, RD04, RD05 in the GMIR pipeline: 2-to-1 alignment, lane masks and memory are proved for abstract machines only. The plan asks for the abstract form here (section 6.4: the fused shape is an abstract unit test, RD04 uses the frozen alignment of `region-core/tests/test_phases.py`; RD03: an abstract lane model; section 3.6: a writable slot model). A 2-to-1 pair of real GMIR functions stays below `PROVED`.
-7. Model limits of the function theorem: instruction flags on an opcode that is not a shift, a division that reads the output of a changed region, a function observed through a virtual register with different names on the two sides, one-sided block order changes.
+7. Model limits of the function theorem: instruction flags on an opcode that is not a shift, a division that reads the output of a changed region, a function observed through a virtual register with different names on the two sides, a region whose members are interleaved with shared code in a different order on the two sides (`tests/test_region_realign.py`).
 
 ## Commands
 

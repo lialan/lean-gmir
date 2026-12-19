@@ -46,8 +46,8 @@ before Lean runs. It is not rejected by Lean.
 ## Shared theorem
 
 Both adapters use `RegionCore.returns_of_lockstep`:
-- GMIR: `Program.refines_of_blocks` (`GMIR/Simulation.lean:778`).
-- The two-slot machine without PHI nodes: `slot_lockstep` (`tests/RegionMutableSlots.lean:135`).
+- GMIR: `Program.refines_of_blocks` (`GMIR/Simulation.lean:774`).
+- The two-slot machine without PHI nodes: `slot_lockstep` (`tests/RegionMutableSlots.lean:132`).
 
 ## Limits
 
