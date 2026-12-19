@@ -49,26 +49,33 @@ def commuted(lines, k):
     return out
 
 
-class Chunks(unittest.TestCase):
+class ChunkRun(unittest.TestCase):
+    """Helpers for runs of `gmir diff` in the chunk mode. This class has no tests."""
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
         cls.env = {**os.environ, "GMIR_CACHE": str(cls.root / "proofs"), "GMIR_CHUNK_BYTES": SIZE}
-        cls.pair = [diamonds(4, new) for new in (False, True)]
 
-    def diff(self, pair, cache, *flags, name="diamonds"):
-        """Run `gmir diff` on one function pair. Return its row and its evidence directory."""
+    def diff(self, pair, cache, *flags, name="diamonds", proofs=None, report=None):
+        """Run `gmir diff` on one function pair. Return its row and its evidence directory.
+        `proofs` replaces the region proof cache of the class. `report` receives all of report.json."""
         work = Path(tempfile.mkdtemp(dir=self.root))
         for k, which in enumerate(("before", "after")):
             (work / (which + ".mir")).write_text(fx.module({name: pair[k]}))
-        env = dict(self.env, **({"GMIR_CHUNK_CACHE": str(cache)} if cache else {}))
+        env = dict(self.env, **({"GMIR_CHUNK_CACHE": str(cache)} if cache else {}),
+                   **({"GMIR_CACHE": str(proofs)} if proofs else {}))
         run = gmir("diff", work / "before.mir", work / "after.mir", "--forward", *flags, "--output", work / "out",
                    env=env)
         self.assertEqual(run.returncode, 0, run.stderr)
         evidence, = (work / "out").glob("evidence/*")
-        return json.loads((work / "out/report.json").read_bytes())["functions"][name], evidence
+        doc = json.loads((work / "out/report.json").read_bytes())
+        if report is not None:
+            report.clear()
+            report.update(doc)
+        return doc["functions"][name], evidence
 
     def cache(self):
         return Path(tempfile.mkdtemp(dir=self.root)) / "chunks"
@@ -112,6 +119,13 @@ class Chunks(unittest.TestCase):
         self.assertEqual(transport["scheme"], "olean-chunks")
         self.assertEqual(transport["built"], len(transport["invalidated"]))
         self.assertEqual(transport["built"] + transport["reused"], transport["modules"])
+
+
+class Chunks(ChunkRun):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.pair = [diamonds(4, new) for new in (False, True)]
 
     def test_a_second_run_rebuilds_only_the_top(self):
         cache = self.cache()
