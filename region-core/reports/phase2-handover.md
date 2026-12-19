@@ -51,7 +51,14 @@ Both adapters use `RegionCore.returns_of_lockstep`:
 
 ## Limits
 
-- Replay needs the repository at the same commit. The checker digest binds the evidence to the checker files.
+- What a consumer needs:
+  - Lean package `RegionCore`: builds alone. `lake build`, `leanchecker` and the five
+    `tests/Region*.lean` files that import only `RegionCore` pass in an empty directory with no other
+    repository file and no Lake dependency. Record: `phase2-isolated-core.md`.
+  - Python search and binding modules (`region-core/python/region_core/`, for example `alignment/`,
+    `discovery/`, `binding/`): still need the repository. They were not run outside it.
+  - Strict replay of an evidence bundle: still needs the repository at the same commit. The checker
+    digest binds the evidence to the checker files.
 - The `gmir` executable imports `AMDGCN` (`Main.lean`). The `gmir-core` executable (`MainCore.lean`) and the
   `GMIR` and `RegionCore` libraries do not. `phase2-no-hardware.md` shows the main flow in a tree without the
   hardware libraries (S15, last part). This package was built before that change.

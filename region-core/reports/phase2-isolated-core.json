@@ -1,0 +1,797 @@
+{
+  "schema": "IsolatedCore.v1",
+  "commit": "8f92a9c136c4ef21a4d8127b5599437b413d271b",
+  "dirty": false,
+  "toolchain": "leanprover/lean4:v4.37.0",
+  "work": "/home/nod/.claude/jobs/56f8acc6/tmp/iso/record",
+  "files": [
+    {
+      "path": "RegionCore/Alignment.lean",
+      "sha256": "09242566470009bde64e315b284c0a8144a31f12b1198ec4171470258f5b5d83",
+      "bytes": 6156,
+      "generated": false
+    },
+    {
+      "path": "RegionCore/Coverage.lean",
+      "sha256": "0db517eb238ab86fafd43b40cba3d01dce2b942d313126c3e921817e206a7da2",
+      "bytes": 1233,
+      "generated": false
+    },
+    {
+      "path": "RegionCore/Loop.lean",
+      "sha256": "f5551450fd5849d5456b07418c37b6728e3a3d783433ad7dd20c40e192695653",
+      "bytes": 8755,
+      "generated": false
+    },
+    {
+      "path": "RegionCore/Relation.lean",
+      "sha256": "484a6f18a989b7d805be71eaebec470aaef849bba99781642aa3536a246b4a7a",
+      "bytes": 7643,
+      "generated": false
+    },
+    {
+      "path": "RegionCore/Simulation.lean",
+      "sha256": "d17855575fe4f90c33b121c52cab073e75e426293f4a2307adbeee477c5e054e",
+      "bytes": 12709,
+      "generated": false
+    },
+    {
+      "path": "RegionCore.lean",
+      "sha256": "12fed279d7623c1d3dd73f80e969a6941735c65692e420c3e512c6c9af0e5608",
+      "bytes": 134,
+      "generated": false
+    },
+    {
+      "path": "lakefile.toml",
+      "sha256": "15749d7caf6318d6c577a279dec5354b8f1c2fb99b908b5c6233d7fdceaf65df",
+      "bytes": 105,
+      "generated": true
+    },
+    {
+      "path": "lean-toolchain",
+      "sha256": "32041a819f6cae66777e74d0192fe085aca70cf6933c88130ce8a5a15166341e",
+      "bytes": 25,
+      "generated": false
+    },
+    {
+      "path": "tests/RegionDiscovery.lean",
+      "sha256": "d2d43ba7c2f839a152c2ba13443678b8688e6e76dfdbfe56ebd96c021c5af3a4",
+      "bytes": 52202,
+      "generated": false
+    },
+    {
+      "path": "tests/RegionDiscoveryGiven.lean",
+      "sha256": "9e219687588a2055ec74b6ce4888f4e57e38ff228c78d642664162a1de4ec2db",
+      "bytes": 49342,
+      "generated": false
+    },
+    {
+      "path": "tests/RegionGaps.lean",
+      "sha256": "c48f2c5cea0cc3af2b09505cc380773688eed555ec6392fbbf4635cfa6de4193",
+      "bytes": 15132,
+      "generated": false
+    },
+    {
+      "path": "tests/RegionLoop.lean",
+      "sha256": "42fab673a44e409b5b28ee1e42be098ddbc48c4462929d07b8737865a6f87de5",
+      "bytes": 25475,
+      "generated": false
+    },
+    {
+      "path": "tests/RegionRelation.lean",
+      "sha256": "61e99dbd6404b66d9bfbaeed455de59c19a14358f33e61d8ab8775a3d65d6aa9",
+      "bytes": 18450,
+      "generated": false
+    }
+  ],
+  "externalDependencies": [],
+  "injectedImport": null,
+  "importScan": {
+    "ok": true,
+    "allowedRoots": [
+      "RegionCore",
+      "Init",
+      "Std",
+      "Lean"
+    ],
+    "outside": []
+  },
+  "sourceScan": {
+    "ok": true,
+    "tokens": [
+      "sorry",
+      "native_decide",
+      "implemented_by",
+      "unsafe",
+      "axiom"
+    ],
+    "hits": []
+  },
+  "build": {
+    "command": "lake build",
+    "exit": 0,
+    "seconds": 0.94,
+    "tail": [
+      "Build completed successfully (15 jobs).",
+      "info: region-core: no previous manifest, creating one from scratch",
+      "info: toolchain not updated; already up-to-date"
+    ]
+  },
+  "leanchecker": {
+    "command": "LEAN_NUM_THREADS=4 lake env leanchecker RegionCore",
+    "exit": 0,
+    "seconds": 1.19,
+    "output": []
+  },
+  "tests": [
+    {
+      "file": "tests/RegionDiscovery.lean",
+      "exit": 0,
+      "seconds": 2.11,
+      "printAxioms": 11,
+      "results": 11,
+      "disallowedAxioms": [],
+      "axioms": [
+        {
+          "name": "RegionDiscovery.RD01_LowBits.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD02_CountMask.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD02_CountMask.total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD02_Counter.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD02_Counter.total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD03_Lanes.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD04_Half.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD04_Half.total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD04_StopHit.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD04_StopHit.total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscovery.RD05_SlotHinted.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        }
+      ],
+      "ok": true
+    },
+    {
+      "file": "tests/RegionDiscoveryGiven.lean",
+      "exit": 0,
+      "seconds": 0.91,
+      "printAxioms": 31,
+      "results": 31,
+      "disallowedAxioms": [],
+      "axioms": [
+        {
+          "name": "RegionDiscoveryTest.RD01.low_consumer_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD01.full_not_established",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD01.low_insufficient_B",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD01.consumerB_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD01.joint_demand_fails",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD02.loop_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD02.loop_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD02.all_changes_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD02.addOne_breaks_rel",
+          "axioms": []
+        },
+        {
+          "name": "RegionDiscoveryTest.RD03.lanes_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD03.nc_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD03.nc_lane_map",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD03.wrong_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD03.noKeep_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD04.events_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD04.merged_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD04.skip_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD04.noTail_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD04.stutter_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD05.noFallback_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD05.cache_edge_not_total",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD05.fallback_edge_not_total",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.readPoint_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.width8_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.guard_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.entrySrc_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.measure_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.false_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.contradictory_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.oneWay_refines",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionDiscoveryTest.RD07.oneWay_not_equal",
+          "axioms": [
+            "propext"
+          ]
+        }
+      ],
+      "ok": true
+    },
+    {
+      "file": "tests/RegionGaps.lean",
+      "exit": 0,
+      "seconds": 0.31,
+      "printAxioms": 10,
+      "results": 10,
+      "disallowedAxioms": [],
+      "axioms": [
+        {
+          "name": "RegionGapsTest.Gap.gap_local_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Gap.gap_arc_uncovered",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Gap.gap_premise_false",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Gap.gap_no_cutObligation",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Gap.gap_wrong_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Extra.extra_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Extra.nd_refines_without_branch",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Extra.nd_wrong_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Extra.nd_no_cutObligation",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionGapsTest.Extra.extra_wrong_rejected",
+          "axioms": [
+            "propext"
+          ]
+        }
+      ],
+      "ok": true
+    },
+    {
+      "file": "tests/RegionLoop.lean",
+      "exit": 0,
+      "seconds": 0.61,
+      "printAxioms": 21,
+      "results": 21,
+      "disallowedAxioms": [],
+      "axioms": [
+        {
+          "name": "RegionLoopTest.countMask_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.countMask_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.fused_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.fused_refines_stopHit",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.fused_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.lex_half_sync",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.phase1_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.progressC",
+          "axioms": []
+        },
+        {
+          "name": "RegionLoopTest.mask14_fails",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.init1_fails",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.noTail_fails",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.stuck_no_measure",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.spin_refines_vacuous",
+          "axioms": []
+        },
+        {
+          "name": "RegionLoopTest.spin_not_total",
+          "axioms": []
+        },
+        {
+          "name": "RegionLoopTest.stuck_self_not_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionLoopTest.double_stay_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionCore.LoopProof.refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionCore.LoopProof.functionTotal",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionCore.no_old_wait_cycle",
+          "axioms": [
+            "propext",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionCore.no_new_wait_cycle",
+          "axioms": [
+            "propext",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionCore.cutObligation_of_arcs",
+          "axioms": [
+            "propext",
+            "Quot.sound"
+          ]
+        }
+      ],
+      "ok": true
+    },
+    {
+      "file": "tests/RegionRelation.lean",
+      "exit": 0,
+      "seconds": 0.52,
+      "printAxioms": 7,
+      "results": 7,
+      "disallowedAxioms": [],
+      "axioms": [
+        {
+          "name": "RegionRelationTest.Counter.counter_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Counter.counter_total",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Counter.wrong_rejected",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Slot.slot_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Slot.no_fallback_rejected",
+          "axioms": [
+            "propext"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Lanes.lanes_refines",
+          "axioms": [
+            "propext",
+            "Classical.choice",
+            "Quot.sound"
+          ]
+        },
+        {
+          "name": "RegionRelationTest.Lanes.wrong_rejected",
+          "axioms": [
+            "propext"
+          ]
+        }
+      ],
+      "ok": true
+    }
+  ],
+  "skippedTests": [
+    {
+      "file": "tests/RegionComposition.lean",
+      "outside": [
+        "GMIR"
+      ]
+    },
+    {
+      "file": "tests/RegionMutableSlots.lean",
+      "outside": [
+        "GMIR.Program"
+      ]
+    },
+    {
+      "file": "tests/RegionTotal.lean",
+      "outside": [
+        "GMIR",
+        "GMIR.Total"
+      ]
+    }
+  ],
+  "failedStep": null,
+  "verdict": "pass",
+  "toolVersions": {
+    "lake": "Lake version 5.0.0-src+8ace68f (Lean version 4.37.0)",
+    "lean": "Lean (version 4.37.0, x86_64-unknown-linux-gnu, commit 8ace68f13a4e75a6379035dc8cb6366221ca8c1d, Release)"
+  }
+}
