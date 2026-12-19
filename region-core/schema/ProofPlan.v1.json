@@ -3,7 +3,11 @@
   "object": {
    "alignmentHash": "str",
    "contractHash": "str",
-   "users": {"map": {"list": "str"}},
+   "users": {
+    "map": {
+     "list": "str"
+    }
+   },
    "nodes": {
     "list": {
      "object": {
@@ -46,10 +50,13 @@
       }
      }
     }
+   },
+   "theorem": {
+    "nullable": "str"
    }
   }
  },
  "defs": {},
- "revision": 3,
+ "revision": 4,
  "schema": "ProofPlan/v1"
 }

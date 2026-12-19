@@ -12,6 +12,7 @@ import proof
 import region_capture
 import region_compose
 import region_program
+import region_rank
 from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax, opcode_table
@@ -34,6 +35,22 @@ STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "cl
           "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms")
 # Measured design choice of task 1.0. See region-core/README.md.
 TRANSPORT = "kernel-chunks"
+
+
+def transport():
+    """`kernel-chunks` unless the command asked for the compiled development mode."""
+    name = os.environ.get("GMIR_TRANSPORT", TRANSPORT)
+    if name not in ("kernel-chunks", "compiled-checker"):
+        raise RuntimeError("unknown GMIR_TRANSPORT " + name)
+    return name
+def conclusion():
+    """The default conclusion unless the command asked for `total_on_admissible_inputs`."""
+    name = os.environ.get("GMIR_CONCLUSION", contract.RETURNS)
+    if name not in (contract.RETURNS, contract.TOTAL):
+        raise RuntimeError("unknown GMIR_CONCLUSION " + name)
+    return name
+
+
 COMPOSERS = int(os.environ.get("GMIR_COMPOSERS", "4"))
 
 
@@ -109,7 +126,7 @@ class Case:
         self.reason, self.problem = None, "UNSUPPORTED"
         self.files, self.local = {"capture.json": capture}, {}
         self.identity = identity(comparison, capture["pairing"])
-        self.planner = self.witness = self.relations = self.function = self.composed = None
+        self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
         self.sampled = 0
         self.attempts = []
         self.unchanged = False
@@ -134,7 +151,8 @@ class Case:
         self.old, self.new = old, new = graphs
         with clock("graph_ms"):
             self.unchanged = content_digest(dict(old.doc, side="")) == content_digest(dict(new.doc, side=""))
-            self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new))
+            self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new),
+                                           conclusion=conclusion())
             self.files["contract.json"] = self.contract
         with clock("seeds_ms"):
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
@@ -268,24 +286,41 @@ class Case:
         A failure changes nothing: the row stays at its region-level status
         and carries the reason.
         """
-        self.function = self.composed = None
+        self.function = self.composed = self.refuted = None
+        if self.planner and self.witness and not self.unchanged:
+            self.refute()
+            return
         if not self.planner or self.summary()[0] != "REGIONS_PROVED":
             return
         records = self.files["instances.json"]["instances"]
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
-        if TRANSPORT != "kernel-chunks":
-            self.function = dict(status="REGIONS_PROVED", reason="compiled-transport")
-            return
+        compiled = transport() != "kernel-chunks"
         try:
             if not all(x["status"] == "PROVED" for x in records) or len(records) != len(self.regions):
                 raise region_compose.Failure("a region has no certificate")
-            doc = schema.check(region_compose.compose(graphs, self.files["coverage.json"], records), "Composition/v1")
+            doc = region_compose.compose(graphs, self.files["coverage.json"], records)
+            if self.contract["conclusion"] == contract.TOTAL:
+                # The total conclusion also needs old-side termination. Without a rank the row stays as it is.
+                doc["conclusion"] = contract.TOTAL
+                doc["termination"] = region_rank.certificate(
+                    region_program.program(graphs["old"]), region_program.admissible(self.contract))
+            doc = schema.check(doc, "Composition/v1")
             jobs = {x["certificate"]: ((batch / x["certificate"]).read_bytes(), (batch / x["rewrite"]).read_bytes())
                     for x in records}
-            checked = region_program.check(doc, graphs, jobs)
-        except (region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
+            if compiled:
+                # Screening only. Compiled code is in its trusted base, so the row is never PROVED.
+                seen = region_program.check_compiled(doc, graphs, jobs, contract=self.contract)
+                self.function = dict(status="REGIONS_PROVED", reason="compiled-transport", compiledCheck="pass",
+                                     leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
+                self.planner.log("compose", detail="compiled-transport")
+                return
+            checked = region_program.check(doc, graphs, jobs, contract=self.contract)
+        except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
             limit = str(exc).startswith("verifier-limit")
-            self.function = dict(status="REGIONS_PROVED", reason="composition: " + str(exc)[:400])
+            # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
+            self.function = dict(status="UNKNOWN" if limit and not compiled else "REGIONS_PROVED",
+                                 reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
+                                 + str(exc)[:400])
             self.planner.log("compose", failure="verifier-limit" if limit else "need-stronger-fact",
                              source="structure", detail=str(exc)[:400])
             return
@@ -299,14 +334,47 @@ class Case:
             "FunctionProof/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
             programs=checked["programs"], composition=digest(doc), graphs={s: digest(graphs[s]) for s in graphs},
             contractHash=digest(self.contract), conclusion=self.contract["conclusion"]), "FunctionProof/v1")
+        # The theorem resolves the loop duties and each node of the proof plan.
+        for duty in self.relations["obligations"]:
+            duty["status"] = "checked"
+        self.files["relations.json"] = self.relations
+        self.files["proof-plan.json"] = proofplan.build(
+            self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations,
+            self.records, theorem=checked["theorem"])
         self.composed = dict(status="PROVED", theorem=checked["theorem"], axioms=checked["axioms"],
                              leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]])
         self.function = self.composed
+
+    def refute(self):
+        """Let the kernel confirm the sampled difference. Sampling alone decides nothing."""
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
+            return
+        try:
+            checked = region_program.check_refutation(graphs, self.witness["inputs"])
+        except Exception as exc:  # Not confirmed: the row stays UNKNOWN with `unconfirmed-witness`.
+            self.function = dict(status="UNKNOWN", reason=f"refutation: {exc}"[:400])
+            self.planner.log("refute", source="data", failure="need-stronger-fact", detail=str(exc)[:400])
+            return
+        self.planner.log("refute", source="data", detail=checked["theorem"])
+        self.files["refutation.json"] = schema.check(schema.stamp(
+            "FunctionRefutation/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
+            programs=checked["programs"], inputs=self.witness["inputs"], fuel=region_program.FUEL,
+            graphs={s: digest(graphs[s]) for s in graphs}, contractHash=digest(self.contract),
+            conclusion=self.contract["conclusion"]), "FunctionRefutation/v1")
+        self.refuted = dict(status="REFUTED", theorem=checked["theorem"], axioms=checked["axioms"],
+                            leanMs=checked["leanMs"], inputs=self.witness["inputs"])
+        self.function = self.refuted
 
     def summary(self):
         """Status of the whole function, with its first reason."""
         if self.composed:
             return "PROVED", None
+        if self.refuted:
+            return "REFUTED", None
+        if self.function and self.function["status"] == "UNKNOWN" and self.function["reason"].startswith(
+                "verifier-limit"):
+            return "UNKNOWN", "verifier-limit"
         if not self.planner:
             return self.problem, self.reason
         if self.unchanged:
@@ -350,10 +418,11 @@ class Case:
                 item["reason"] = reason
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
-        uniform = (own and not legacy["status"].startswith("SLICE_")) or bool(self.composed)
+        uniform = (own and not legacy["status"].startswith("SLICE_")) or bool(self.composed or self.refuted)
         item["function"] = self.function
         item.update(
-            comparison=self.comparison, direction=contract.DIRECTION, conclusion=contract.RETURNS,
+            comparison=self.comparison, direction=contract.DIRECTION,
+            conclusion=self.contract["conclusion"] if self.planner else conclusion(),
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
             legacy=legacy and dict(status=legacy["status"], reason=legacy.get("reason") or
                                    legacy.get("forward", {}).get("reason")), regions=self.rows,
@@ -403,7 +472,7 @@ class Case:
         record = evidence.manifest(
             bound, regions, certificates, search_deps=search_digest(), checker_deps=proof.checker_digest(),
             used_budget=self.budget, identity=self.identity,
-            trust=dict(transport=TRANSPORT, binding="lean-checked" if "function.json" in bound else "python-checked",
+            trust=dict(transport=transport(), binding="lean-checked" if {"function.json", "refutation.json"} & set(bound) else "python-checked",
                        capture=self.capture["trust"]["capture"]))
         for name, doc in {**bound, **{k: v for k, v in self.files.items() if k == "seeds.json"}}.items():
             evidence.write(directory, name, doc)

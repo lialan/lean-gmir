@@ -26,6 +26,7 @@ from region_core.canon import RegionError, canonical, digest, require
 ROOT = Path(__file__).resolve().parents[1]
 LOCATIONS = 1 << 40
 CONCLUSION = "source_returns_implies_target_returns"
+TOTAL = "total_on_admissible_inputs"
 CHUNK = 1000
 
 BINARY = {
@@ -287,9 +288,43 @@ def certificate_source(data, rewrite):
     return source
 
 
-def render(doc, graphs, certificates):
-    """Lean source for one composition. `certificates` maps a name to (data, rewrite)."""
-    require(doc["conclusion"] == CONCLUSION, "composition.conclusion")
+def admissible(contract):
+    """The (width, id) pairs that `total_on_admissible_inputs` assumes to be defined."""
+    require(type(contract) is dict and contract.get("conclusion") == TOTAL, "composition.conclusion")
+    rule, inputs = contract["admissible"], contract["entry"]["inputs"]
+    require(type(rule) is dict and rule.keys() == {"and"} and type(rule["and"]) is list, "contract.admissible")
+    slots = []
+    for item in rule["and"]:
+        require(type(item) is dict and item.keys() == {"defined"} and type(item["defined"]) is int
+                and 0 <= item["defined"] < len(inputs), "contract.admissible")
+        slots.append(item["defined"])
+    require(slots == sorted(set(slots)), "contract.admissible order")
+    return sorted((width(inputs[k]["type"]), location(inputs[k]["location"])) for k in slots)
+
+
+def lean_facts(row):
+    require(type(row) is dict and row.keys() == {"defs", "consts", "nz", "stage", "pos", "ctr"},
+            "composition.termination.facts")
+    require(all(type(row[k]) is int and row[k] >= 0 for k in ("stage", "pos")), "composition.termination rank")
+    ctr = row["ctr"]
+    require(ctr is None or type(ctr) is list and len(ctr) == 2 and all(type(x) is int and x >= 0 for x in ctr),
+            "composition.termination.ctr")
+    return ("{ " + f"defs := {triples(row['defs'], 2, 'termination.defs')}, "
+            f"consts := {triples(row['consts'], 3, 'termination.consts')}, "
+            f"nz := {triples(row['nz'], 2, 'termination.nz')}, stage := {row['stage']}, pos := {row['pos']}, "
+            f"ctr := {'none' if ctr is None else f'some ({ctr[0]}, {ctr[1]})'}" + " }")
+
+
+def render(doc, graphs, certificates, compiled=False, contract=None):
+    """Lean source for one composition. `certificates` maps a name to (data, rewrite).
+
+    `compiled` is the development mode: each side condition runs as compiled code
+    (`native_decide`). That adds an axiom for each use, so its result is never a proof.
+    `contract` gives the admissible inputs of `total_on_admissible_inputs`.
+    """
+    require(doc["conclusion"] in (CONCLUSION, TOTAL), "composition.conclusion")
+    total = doc["conclusion"] == TOTAL
+    require(total == ("termination" in doc), "composition.termination")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
     sides = dict(old=program(graphs["old"]), new=program(graphs["new"], doc["names"]["new"]))
     count = len(sides["old"].blocks)
@@ -400,9 +435,29 @@ def render(doc, graphs, certificates):
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
     out.append(f"theorem top : old.Refines new := Program.refines_of_blocks G (by decide +kernel) {spine}")
+    statement, proved = "Program.Refines Composition.old Composition.new", "top"
+    if total:
+        # The old side returns on each admissible input. The kernel decides the rank certificate.
+        ins = admissible(contract)
+        term = doc["termination"]
+        require(type(term) is dict and term.keys() == {"inputs", "facts"} and type(term["facts"]) is list
+                and len(term["facts"]) == count, "composition.termination")
+        require(term["inputs"] == [list(x) for x in ins], "composition.termination.inputs")
+        given = lean_list(f"({w}, {i})" for w, i in ins)
+        arms = " ".join(f"| {b} => {lean_facts(row)}" for b, row in enumerate(term["facts"]))
+        out.append(f"def T : Nat → TermFacts := fun pc => match pc with {arms} | _ => {{}}")
+        out.append(f"theorem total : old.Total new (DefinedOn {given}) := "
+                   "Program.total_of_certificate (Γ := T) top (by decide +kernel) (by decide +kernel)")
+        statement, proved = f"Program.Total Composition.old Composition.new (GMIR.DefinedOn {given})", "total"
     out.append("end Composition")
-    out.append(TRAILER)
-    return "\n".join(out) + "\n", sides
+    out.append((COMPILED_TRAILER if compiled else TRAILER).replace(
+        "_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
+        f"_root_.GMIR.{statement.replace('(GMIR.', '(_root_.GMIR.')} := Composition.{proved}"))
+    text = "\n".join(out) + "\n"
+    if compiled:
+        at = text.index("namespace Composition\n")
+        text = text[:at] + text[at:].replace("(by decide +kernel)", "(by native_decide)")
+    return text, sides, "GMIR." + statement
 
 
 TRAILER = '''
@@ -417,8 +472,57 @@ run_cmd do
       throwError "unexpected axiom {ax}"
   IO.println (Json.mkObj [("composed", toJson (axs.map Name.toString))]).compress
 '''
+COMPILED_TRAILER = '''
+theorem composed : _root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top
+open Lean in
+#eval IO.println (Json.mkObj [("old", Composition.old.json), ("new", Composition.new.json)]).compress
+open Lean in
+run_cmd do
+  let axs ← collectAxioms ``composed
+  IO.println (Json.mkObj [("compiled", toJson (axs.map Name.toString))]).compress
+'''
 THEOREM = "GMIR.Program.Refines Composition.old Composition.new"
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
+
+
+REFUTATION = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
+FUEL = 100000
+
+
+def render_refutation(graphs, inputs, fuel=FUEL):
+    """Lean text that runs both programs from one entry state. `inputs` maps a location to a number."""
+    sides = {s: Program(graphs[s]) for s in ("old", "new")}
+    widths = {}
+    for graph in graphs.values():
+        for ins in graph["instrs"]:
+            for operand in ins["reads"]:
+                if "loc" in operand:
+                    widths.setdefault(operand["loc"], set()).add(width(operand["type"]))
+    require(type(inputs) is dict and type(fuel) is int and 0 < fuel <= FUEL, "refutation inputs")
+    entry = []
+    for name, value in sorted(inputs.items()):
+        require(type(name) is str and type(value) is int and len(widths.get(name, ())) == 1, "refutation input " + str(name))
+        w, = widths[name]
+        require(0 <= value < 1 << w, "refutation input value")
+        entry.append(f"({w}, {location(name)}, {value})")
+    out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0",
+           "namespace Refutation"]
+    for side in ("old", "new"):
+        blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
+        out.append(f"def {side} : Program := ⟨{lean_list(blocks)}⟩")
+    out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
+               f"{lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel)")
+    out.append("end Refutation")
+    out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
+                               "¬ _root_.GMIR.Program.Refines Refutation.old Refutation.new := Refutation.top")
+               .replace("Composition.", "Refutation."))
+    return "\n".join(out) + "\n", sides
+
+
+def check_refutation(graphs, inputs, *, fuel=FUEL, timeout=300):
+    """Let the kernel confirm that one entry state separates the two functions."""
+    source, sides = render_refutation(graphs, inputs, fuel)
+    return audited(source, sides, timeout, REFUTATION, "Lean did not confirm the counterexample: ")
 
 
 class Rejected(Exception):
@@ -426,6 +530,8 @@ class Rejected(Exception):
 
 
 def run_lean(source, timeout):
+    # GMIR_LEAN_SECONDS lowers the budget. It never raises it.
+    timeout = min(timeout, int(os.environ.get("GMIR_LEAN_SECONDS", timeout)))
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "Composition.lean"
         path.write_text(source)
@@ -439,12 +545,31 @@ def run_lean(source, timeout):
         return run, round(1000 * (time.monotonic() - start))
 
 
-def check(doc, graphs, certificates, *, timeout=600):
+def check(doc, graphs, certificates, *, timeout=600, contract=None):
     """Render, run Lean and compare the echo. Return the checked facts."""
-    source, sides = render(doc, graphs, certificates)
+    source, sides, theorem = render(doc, graphs, certificates, contract=contract)
+    return audited(source, sides, timeout, theorem, "Lean rejected the composition: ")
+
+
+def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
+    """Development mode. The answer is a screening result with compiled code in its trusted base."""
+    source, sides, _ = render(doc, graphs, certificates, compiled=True, contract=contract)
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
-        raise Rejected("Lean rejected the composition: " + run.stdout[:1600])
+        raise Rejected("the compiled checker rejected the composition: " + run.stdout[:1600])
+    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    echo = [x for x in lines if x.keys() == {"old", "new"}]
+    axioms = [x for x in lines if x.keys() == {"compiled"}]
+    if len(echo) != 1 or len(axioms) != 1 or any(
+            canonical(echo[0][s]) != canonical(sides[s].echo()) for s in ("old", "new")):
+        raise Rejected("missing or different program report")
+    return dict(leanMs=elapsed, nativeAxioms=sum(a not in AXIOMS for a in axioms[0]["compiled"]))
+
+
+def audited(source, sides, timeout, theorem, message):
+    run, elapsed = run_lean(source, timeout)
+    if run.returncode:
+        raise Rejected(message + run.stdout[:1600])
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     audit = [x for x in lines if x.keys() == {"composed"}]
@@ -455,5 +580,5 @@ def check(doc, graphs, certificates, *, timeout=600):
             raise Rejected(f"Lean read a different {side} program")
     if not set(audit[0]["composed"]) <= set(AXIOMS):
         raise Rejected("unexpected axiom")
-    return dict(theorem=THEOREM, axioms=sorted(audit[0]["composed"]), lean=digest(source), leanMs=elapsed,
+    return dict(theorem=theorem, axioms=sorted(audit[0]["composed"]), lean=digest(source), leanMs=elapsed,
                 programs={s: digest(sides[s].echo()) for s in ("old", "new")})

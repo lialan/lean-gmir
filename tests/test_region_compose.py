@@ -200,6 +200,130 @@ pair),
         self.assertFalse((evidence / "function.json").exists())
         self.assertEqual(loads((evidence / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
 
+    def diff(self, name, pair, *flags, env=None):
+        """Run `gmir diff` on one function pair. Return its row and its evidence directory."""
+        for k, which in enumerate(("before", "after")):
+            (self.root / (which + ".mir")).write_text(fx.module({name: pair[k]}))
+        out = Path(tempfile.mkdtemp(dir=self.root)) / "out"
+        run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", *flags, "--output", out,
+                   env=env and {**os.environ, **env})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        evidence, = out.glob("evidence/*")
+        return json.loads((out / "report.json").read_bytes())["functions"][name], evidence
+
+    def test_the_kernel_confirms_a_function_counterexample(self):
+        """A sampled difference decides nothing. The kernel runs both functions on that entry state."""
+        import test_regions
+        row, path = self.diff("count_mask_bad_backedge", test_regions.cases()["count_mask_bad_backedge"])
+        self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"))
+        self.assertEqual((row["function"]["inputs"], row["function"]["axioms"]), ({"$sgpr0": 1}, AXIOMS))
+        self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "lean-checked")
+        answer, = region_replay.strict(path)["manifests"]
+        self.assertEqual((answer["function"]["status"], answer["function"]["inputs"]), ("REFUTED", {"$sgpr0": 1}))
+        self.assertIn("refutation", answer["rechecked"])
+
+        # The loop runs zero times on input 0, so both sides agree there: no counterexample.
+        forged = Path(tempfile.mkdtemp(dir=self.root)) / "run"
+        shutil.copytree(path, forged)
+        edit(forged, "refutation.json", lambda d: d["inputs"].update({"$sgpr0": 0}))
+        reseal(forged)
+        self.rejected(forged, "refutation.json")
+        for field, value in dict(theorem="True", fuel=1, contractHash="0" * 64).items():
+            with self.subTest(field):
+                shutil.rmtree(forged)
+                shutil.copytree(path, forged)
+                edit(forged, "refutation.json", lambda d: d.update({field: value}))
+                reseal(forged)
+                self.rejected(forged, "refutation")
+        shutil.rmtree(forged)
+        shutil.copytree(path, forged)
+        (forged / "refutation.json").unlink()
+        reseal(forged)
+        self.rejected(forged, "manifest.trust.binding")
+
+    def test_only_the_theorem_resolves_the_plan(self):
+        """S18: the root, the loop duties and the trust note follow the kernel-checked theorem."""
+        path = self.copy("count-mask")
+        plan = loads((path / "proof-plan.json").read_bytes())
+        self.assertEqual(plan["theorem"], loads((path / "function.json").read_bytes())["theorem"])
+        self.assertEqual({x["status"] for x in plan["nodes"]}, {"checked"})
+        duties = loads((path / "relations.json").read_bytes())["obligations"]
+        self.assertEqual(({x["status"] for x in duties}, len(duties)), ({"checked"}, 7))
+
+        # A function without the theorem: a refuted region. Its root may not be promoted.
+        old = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
+        new = "%b = G_AND %x, #14\n%r = G_XOR %b, %y"
+        row, open_path = self.diff("f", [fx.block(text, "%r") for text in (old, new)])
+        self.assertNotEqual(row["status"], "PROVED")
+        plan = loads((open_path / "proof-plan.json").read_bytes())
+        self.assertIsNone(plan["theorem"])
+        self.assertEqual([x["status"] for x in plan["nodes"] if x["kind"] == "root"], ["unresolved"])
+        faults = dict(
+            root=lambda d: [x.update(status="checked") for x in d["nodes"] if x["kind"] == "root"],
+            theorem=lambda d: d.update(theorem="GMIR.Program.Refines Composition.old Composition.new"),
+            every_node=lambda d: (d.update(theorem="T"), [x.update(status="checked") for x in d["nodes"]]))
+        for name, change in faults.items():
+            with self.subTest(name):
+                forged = Path(tempfile.mkdtemp(dir=self.root)) / "run"
+                shutil.copytree(open_path, forged)
+                edit(forged, "proof-plan.json", change)
+                reseal(forged)
+                self.rejected(forged, "proof-plan")
+
+        # With the theorem: a duty or a node may not go back, and the plan may not name another theorem.
+        for name, file, change in (
+                ("duty", "relations.json", lambda d: d["obligations"][0].update(status="unresolved")),
+                ("node", "proof-plan.json", lambda d: d["nodes"][-1].update(status="unresolved")),
+                ("name", "proof-plan.json", lambda d: d.update(theorem="True"))):
+            with self.subTest(name):
+                forged = self.copy("count-mask")
+                edit(forged, file, change)
+                reseal(forged)
+                self.rejected(forged, "relations.obligations" if name == "duty" else "proof-plan")
+
+    def test_compiled_mode_never_proves(self):
+        """S21: the development mode screens with compiled code. Its row stays below PROVED."""
+        pair = [diamonds(3, new) for new in (False, True)]
+        row, path = self.diff("diamonds", pair, "--compiled")
+        self.assertEqual((row["status"], row["function"]["reason"], row["function"]["compiledCheck"]),
+                         ("REGIONS_PROVED", "compiled-transport", "pass"))
+        self.assertGreater(row["function"]["nativeAxioms"], 0)
+        manifest = loads((path / "manifest.json").read_bytes())
+        self.assertEqual((manifest["trust"]["transport"], manifest["trust"]["binding"]),
+                         ("compiled-checker", "python-checked"))
+        self.assertFalse((path / "function.json").exists())
+        answer, = region_replay.strict(path)["manifests"]
+        self.assertIsNone(answer["function"])
+
+        # The default needs no switch and is the kernel alone.
+        proved, kernel = self.diff("diamonds", pair)
+        self.assertEqual((proved["status"], proved["function"]["axioms"]), ("PROVED", AXIOMS))
+        self.assertEqual(loads((kernel / "manifest.json").read_bytes())["trust"]["transport"], "kernel-chunks")
+        self.assertEqual(self.diff("diamonds", pair, "--kernel-only")[0]["status"], "PROVED")
+
+        # A proof of the kernel mode moved under a compiled manifest is not accepted.
+        for name in ("function.json", "composition.json", "proof-plan.json", "relations.json"):
+            shutil.copy(kernel / name, path / name)
+        reseal(path, trust=dict(manifest["trust"], binding="lean-checked"))
+        self.rejected(path, "manifest.trust.transport")
+
+        # `native_decide` in a formal theorem: the axiom audit rejects it.
+        graphs, coverage, records, jobs = self.load(kernel)
+        doc = region_compose.compose(graphs, coverage, records)
+        source, sides, _ = region_program.render(doc, graphs, jobs, compiled=True)
+        source = source.replace(region_program.COMPILED_TRAILER, region_program.TRAILER)
+        with self.assertRaises(region_program.Rejected) as caught:
+            region_program.audited(source, sides, 300, region_program.THEOREM, "")
+        self.assertIn("unexpected axiom", str(caught.exception))
+
+    def test_past_the_budget_the_kernel_mode_reports_unknown(self):
+        pair = [diamonds(40, new) for new in (False, True)]
+        row, path = self.diff("diamonds", pair, env=dict(GMIR_LEAN_SECONDS="1"))
+        self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-limit"))
+        self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
+        self.assertFalse((path / "function.json").exists())
+        self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
+
     @unittest.skipUnless(os.environ.get("GMIR_LONG"), "set GMIR_LONG=1 for the scale test")
     def test_a_hundred_diamonds_scale_linearly(self):
         """The proof has one step per instruction and one relation per join. No path is listed."""

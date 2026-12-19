@@ -1,4 +1,5 @@
 """Command line for the standalone GMIR checker."""
+import os
 import argparse
 import json
 from pathlib import Path
@@ -66,7 +67,20 @@ def run():
     p.add_argument("--head-llc", type=Path, required=True)
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
+    for name in ("diff", "pass", "offline"):
+        mode = commands.choices[name].add_mutually_exclusive_group()
+        mode.add_argument("--kernel-only", action="store_true",
+                          help="function theorems are checked by the kernel alone (default)")
+        mode.add_argument("--compiled", action="store_true",
+                          help="development mode: screen with compiled code; no row becomes PROVED")
+        commands.choices[name].add_argument(
+            "--total", action="store_true",
+            help="prove total_on_admissible_inputs: the old function returns on each defined input")
     args = parser.parse_args()
+    if getattr(args, "compiled", False):
+        os.environ["GMIR_TRANSPORT"] = "compiled-checker"
+    if getattr(args, "total", False):
+        os.environ["GMIR_CONCLUSION"] = "total_on_admissible_inputs"
     if args.command == "analyze":
         from analysis import analyze
         return analyze(args)

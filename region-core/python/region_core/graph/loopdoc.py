@@ -188,8 +188,11 @@ def progress_check(plan, old, new):
     return "pass"
 
 
-def obligations(records, plan, old, new, regions, conclusion):
-    """Export the seven kinds for each loop. P1 resolves none of them.
+def obligations(records, plan, old, new, regions, conclusion, resolved=False):
+    """Export the seven kinds for each loop. Without a function theorem none of them is resolved.
+
+    `resolved` says that the kernel checked the theorem about the whole
+    function. The id of a duty does not depend on its status.
 
     Each duty lists the regions that its transfer, guard or body relies on.
     """
@@ -223,5 +226,7 @@ def obligations(records, plan, old, new, regions, conclusion):
                 if conclusion == "total_on_admissible_inputs" and x["rankCandidate"] is None:
                     row["gaps"] = ["missing-rank"]
             row["id"] = local_id(row)
+            if resolved:
+                row["status"] = "checked"
             result.append(row)
     return result

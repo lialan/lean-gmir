@@ -54,8 +54,11 @@ def build(old, new, profiles, semantic_profile, *, conclusion=RETURNS):
         observations += [dict(exit=k, slot=o["slot"], type=o["type"], old=o["read"], new=p["read"])
                          for o, p in zip(x["observes"], y["observes"])]
     require(observations, "no observable output")
+    require(conclusion in (RETURNS, TOTAL), "contract.conclusion")
+    # The total conclusion holds on the entry states where each input is defined.
+    admissible = "all" if conclusion == RETURNS else {"and": [dict(defined=x["slot"]) for x in inputs]}
     return schema.stamp("ComparisonContract/v1", direction=DIRECTION, conclusion=conclusion,
-                        semanticProfile=semantic_profile, admissible="all", entry=dict(inputs=inputs),
+                        semanticProfile=semantic_profile, admissible=admissible, entry=dict(inputs=inputs),
                         observations=observations, events=[],
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
                         target=target(profiles), graphs=dict(old=old.digest, new=new.digest))

@@ -31,6 +31,18 @@
    "relations": {
     "list": "any"
    }
+  },
+  "optional": {
+   "termination": {
+    "object": {
+     "facts": {
+      "list": "any"
+     },
+     "inputs": {
+      "list": "any"
+     }
+    }
+   }
   }
  },
  "defs": {},

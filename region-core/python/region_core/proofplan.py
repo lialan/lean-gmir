@@ -13,7 +13,9 @@ def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=
     return row
 
 
-def build(plan, contract, coverage, regions, relations, instances):
+def build(plan, contract, coverage, regions, relations, instances, theorem=None):
+    """`theorem` names the kernel-checked theorem about the whole function. With it every node is
+    checked: the theorem covers each application, context, boundary and loop. Ids ignore the status."""
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
@@ -83,8 +85,11 @@ def build(plan, contract, coverage, regions, relations, instances):
     for x in nodes:
         for dep in x["dependencies"]:
             users[dep].append(x["id"])
+    if theorem is not None:
+        for x in nodes:
+            x["status"] = "checked"
     return schema.stamp("ProofPlan/v1", alignmentHash=digest(plan), contractHash=digest(contract),
-                        nodes=nodes, users=users)
+                        nodes=nodes, users=users, theorem=theorem)
 
 
 def validate(doc, regions, coverage, instances, relations=None):
@@ -104,7 +109,8 @@ def validate(doc, regions, coverage, instances, relations=None):
         key, kind, at = row["id"], row["kind"], row["coveredIds"]
         deps = set(row["dependencies"])
         require(key not in seen and deps <= seen.keys(), "proof-plan.nodes duplicate, cycle or dangling dependency")
-        require(kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
+        require(row["status"] == "checked" if doc["theorem"] is not None else
+                kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
         if kind == "local":
             require(row["statementKey"] not in templates, "proof-plan.nodes duplicate template")
             templates[row["statementKey"]] = key

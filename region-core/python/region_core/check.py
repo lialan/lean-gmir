@@ -20,7 +20,8 @@ KINDS = {
     "alignment.json": "AlignmentPlan/v1", "regions.json": "RegionSet/v1", "coverage.json": "Coverage/v1",
     "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
 # Present only when Lean checked the theorem about the whole function.
-FUNCTION = {"composition.json": "Composition/v1", "function.json": "FunctionProof/v1"}
+FUNCTION = {"composition.json": "Composition/v1", "function.json": "FunctionProof/v1",
+            "refutation.json": "FunctionRefutation/v1"}
 
 
 def load(directory):
@@ -78,7 +79,10 @@ def prepare(directory, adapter):
         raw.append(describe)
         profiles.append(profile)
     old, new = graphs
-    again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new), conclusion=contracts.RETURNS)
+    # Lean decides which conclusion holds: each one has its own theorem statement.
+    demand(contract["conclusion"] in (contracts.RETURNS, contracts.TOTAL), "contract.conclusion")
+    again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new),
+                            conclusion=contract["conclusion"])
     for k in again:
         demand(again[k] == contract[k], "contract." + k)
     demand(plan["contractHash"] == digest(contract), "alignment.contractHash")
@@ -100,8 +104,10 @@ def prepare(directory, adapter):
                 g.digest, manifest["profileHashes"][p], g.doc["rawDigest"]), f"regions[].{side}")
     demand(relations["alignmentHash"] == plan_hash and relations["regionIds"] == [r["id"] for r in regions],
            "relations.alignmentHash")
+    # Only a function theorem, replayed below, resolves a loop duty or a node of the proof plan.
+    proved = files.get("function.json")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
-                         regions, contract["conclusion"])
+                         regions, contract["conclusion"], resolved=proved is not None)
     demand(duties == relations["obligations"], "relations.obligations")
     check_loops((old, new), regions, relations["obligations"])
     cuts = port_cuts(plan)
@@ -152,12 +158,21 @@ def prepare(directory, adapter):
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
     proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations)
-    again = proofplan.build(plan, contract, coverage, regions, relations, records)
+    again = proofplan.build(plan, contract, coverage, regions, relations, records,
+                            theorem=proved["theorem"] if proved else None)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
     # The function-level theorem. Its files and the trust note go together.
     function, composition = (files.get(name) for name in ("function.json", "composition.json"))
     demand((function is None) == (composition is None), "function.json", "needs composition.json")
-    demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None), "manifest.trust.binding")
+    refutation = files.get("refutation.json")
+    demand(function is None or refutation is None, "refutation.json", "a function is not proved and refuted")
+    demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None or refutation is not None),
+           "manifest.trust.binding")
+    if refutation:
+        demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
+        for k, v in dict(graphs=manifest["graphs"], contractHash=digest(contract),
+                         conclusion=contract["conclusion"]).items():
+            demand(refutation[k] == v, "refutation." + k)
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
         demand(records and all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
@@ -176,11 +191,17 @@ def prepare(directory, adapter):
                 demand(results[x["certificate"]]["status"] == x["status"], "instances[].status")
         if function:
             # Lean checks the composition again, from the rebuilt graphs and the bound certificates.
-            checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs)
+            checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == function[k], "function." + k)
+        if refutation:
+            # The kernel runs both rebuilt functions on the recorded entry state again.
+            checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
+                                               refutation["fuel"])
+            for k in ("theorem", "axioms", "lean", "programs"):
+                demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
-                      function)
+                      function, refutation)
     return list(jobs.values()), finish
 
 
@@ -190,19 +211,22 @@ def check(directory, adapter):
     return finish(adapter.replay(jobs) if jobs else [])
 
 
-def report(regions, records, jobs, gaps, results, stale, function=None):
-    axioms = {a for r in results.values() for a in r["axioms"]} | set(function["axioms"] if function else ())
+def report(regions, records, jobs, gaps, results, stale, function=None, refutation=None):
+    axioms = {a for r in results.values() for a in r["axioms"]} | set((function or refutation or {}).get("axioms", ()))
     return dict(
         status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
-                                         conclusion=function["conclusion"]) if function else None,
+                                         conclusion=function["conclusion"]) if function else dict(
+            status="REFUTED", theorem=refutation["theorem"], scope="Function", inputs=refutation["inputs"],
+            conclusion=refutation["conclusion"]) if refutation else None,
         regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
         gaps=gaps, searchDepsChanged=stale,
         skipped=[dict(regionId=x["regionId"], **x["failure"]) for x in records if x["failure"]],
         rechecked=["snapshots", "profiles", "graphs", "contract", "alignment", "coverage", "regions", "relations",
-                   "instances", "proof-plan", "certificates", "library", *(["composition"] if function else [])],
+                   "instances", "proof-plan", "certificates", "library", *(["composition"] if function else []),
+                   *(["refutation"] if refutation else [])],
         trusted=["MIR text parser", "operation table", "Python binding check", "capture by the compiler",
-                 *(["GMIR program renderer"] if function else []), "kernel and axioms " + ", ".join(sorted(axioms))])
+                 *(["GMIR program renderer"] if function or refutation else []), "kernel and axioms " + ", ".join(sorted(axioms))])
 
 
 __all__ = ["BindingError", "check", "prepare"]

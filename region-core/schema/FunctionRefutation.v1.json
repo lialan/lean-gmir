@@ -1,0 +1,32 @@
+{
+ "body": {
+  "object": {
+   "axioms": {
+    "list": "str"
+   },
+   "conclusion": "str",
+   "contractHash": "str",
+   "fuel": "int",
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "inputs": {
+    "map": "int"
+   },
+   "lean": "str",
+   "programs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "theorem": "str"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "FunctionRefutation/v1"
+}

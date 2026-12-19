@@ -288,8 +288,7 @@ class Compiler(unittest.TestCase):
                 if row["status"] == "PROVED":
                     self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
                 else:
-                    self.assertEqual(row["status"], "REGIONS_PROVED")
-                    self.assertIn("verifier-limit", row["function"]["reason"])
+                    self.assertEqual((row["status"], row["reason"]), ("UNKNOWN", "verifier-limit"))
                 if n <= 5000:
                     self.assertEqual(row["status"], "PROVED")
                 self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
