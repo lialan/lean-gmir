@@ -685,6 +685,13 @@ Otherwise `status` describes the regions.
 | `REGIONS_REFUTED` | At least one region is refuted. This is not a counterexample of the function. |
 | `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |
 | `CAPTURE_LIMIT` | The compiler reached a resource limit. |
+| `INVALID_INPUT` | The MIR of this function is malformed, such as an operation with a missing operand. Other functions of the run continue. |
+
+`target` compares the machines of both snapshots. A local rewrite is pure
+integer arithmetic and holds on every target. `different` means that CPU, wave
+size, features or tables differ, so no result applies to one machine. `open`
+means that a profile is incomplete or contradicts itself. `gaps` names each
+reason, such as `unknown architecture`. The tool never assumes a GPU model.
 
 `legacy` is `SKIPPED` when a straight integer function is too long for the
 whole-function path. A region that is never sent to Lean keeps its reason in

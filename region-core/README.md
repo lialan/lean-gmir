@@ -13,6 +13,13 @@ adapter for GMIR.
 | `lean` | Equality of complete programs. Phase 1 certificates do not use it. |
 | `scripts/transport.py` | The measurement below. |
 
+`graph/gate.py` decides whether an alignment plan is valid. Closure, the
+checker and strict replay all call it. `binding/audit.py` then lists every
+place in both programs where a value, an edge or an effect matters, and
+demands unchanged context, a region port, a justified deletion or a named gap
+for each. Neither file imports the search. [The Phase 01.1
+audit](../docs/phase01-hardening.md) explains what stays trusted.
+
 `alignment`, `discovery` and `planner` do not import each other. The caller passes
 the first two to the planner. `binding`, `graph`,
 `statement` and `effects` belong to the checker. The other modules only
@@ -46,8 +53,16 @@ owner must confirm it before Phase 2.
 
 ## Phase 1 evidence and development checks
 
-Regenerate evidence after updating the checker. Coverage, InstanceRecords,
-ProofPlan and Timing use revision 2. Strict replay rejects older revisions.
+Regenerate evidence after updating the checker. Strict replay rejects older
+schema revisions. Phase 01.1 raised the revision of AlignmentPlan,
+ComparisonContract, Coverage, ProofPlan, RegionPair, RegionSet, RelationSet
+and TargetProfile.
+A plan lists in guardRefs each branch that both sides take in one step, and
+in excludedPairs each pair of outcomes that cannot occur together. A phased
+arc leaves guardRefs empty, because its phaseSteps hold the guards.
+Two outcomes of one branch can reach the same block. Each keeps its own edge.
+A write is paired only with a write of the same place, bits, lanes, policy
+for unselected lanes and presence of a guard.
 A checked local node represents a shared statement. Each application carries
 its instance and its own input and output ports. Context interfaces are
 recovered after closure. The users map is the reverse index of the proof DAG.
@@ -80,6 +95,8 @@ python3 -B -S -m unittest discover -s region-core/tests -p 'test_*.py'
 GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v
 python3 -B -S region-core/scripts/bench_phase1.py gmir > gmir-bench.jsonl
 python3 -B -S region-core/scripts/bench_phase1.py synthetic > transport-bench.jsonl
+python3 -B -S tests/bench_regions.py > region-count-bench.jsonl
+REGION_FUZZ=20000 python3 -B -S -m unittest discover -s region-core/tests -p test_fuzz.py
 ```
 
 Both benchmark modes take optional sizes 29, 209, 10009 and 100009. Use
