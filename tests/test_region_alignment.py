@@ -294,5 +294,72 @@ class Compiler(unittest.TestCase):
                 self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
 
 
+SUPERVISOR = """import json, resource, subprocess, sys, time
+start = time.monotonic()
+r = subprocess.run(sys.argv[1:], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+print(json.dumps([r.returncode, time.monotonic() - start, usage.ru_utime + usage.ru_stime, usage.ru_maxrss, r.stderr[-2000:]]))
+"""
+
+
+@unittest.skipUnless(LLC and os.environ.get("GMIR_FIXED_MACHINE") == "1", "set GMIR_FIXED_MACHINE=1 and put llc on PATH")
+class FixedMachine(unittest.TestCase):
+    """The four chain lengths of S02 (29, 209, 10,009 and 100,009 instructions) must give PROVED.
+
+    Only on a machine that the owner fixed for this run: test_long_inputs allows UNKNOWN/verifier-limit
+    for the longest chain, this test does not. Each length runs once in the single-file mode (the default)
+    and once in the chunk mode (GMIR_CHUNK_CACHE). Each run starts with an empty region proof cache
+    (GMIR_CACHE) and, in the chunk mode, an empty chunk cache. A fresh Python process runs each `gmir diff`
+    and reads RUSAGE_CHILDREN: `wallSeconds`, `cpuSeconds` (all descendants) and `peakRssBytes` (ru_maxrss
+    of the largest descendant). `leanMs` is `function.leanMs` of report.json. If GMIR_BENCH_OUT names a
+    file, the test writes the rows to it as JSON.
+    """
+
+    SIZES = (29, 209, 10009, 100009)
+
+    def run_gmir(self, argv, env):
+        child = subprocess.run([sys.executable, "-S", "-c", SUPERVISOR, *map(str, argv)], env=env,
+                               capture_output=True, text=True, check=True)
+        status, wall, cpu, rss, err = json.loads(child.stdout)
+        self.assertEqual(status, 0, err)
+        return dict(wallSeconds=round(wall, 2), cpuSeconds=round(cpu, 2), peakRssBytes=rss * 1024)
+
+    def test_every_length_is_proved_in_both_modes(self):
+        identity = json.loads((fx.FROZEN / "identity.json").read_text())
+        base = {k: v for k, v in os.environ.items() if k not in ("GMIR_CHUNK_CACHE", "GMIR_CACHE")}
+        rows = []
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            for size in self.SIZES:
+                folder = tmp / str(size)
+                folder.mkdir()
+                text = subprocess.run([sys.executable, str(fx.ROOT / "tests/gmir/gen_chain.py"), str((size - 9) // 2)],
+                                      capture_output=True, text=True, check=True).stdout
+                (folder / "input.mir").write_text(text)
+                flags = [LLC, *identity["flags"], "input.mir", "-o"]
+                subprocess.run([*flags, "before.mir", "-run-pass=none"], cwd=folder, check=True)
+                subprocess.run([*flags, "after.mir", "-run-pass=" + fx.PASS], cwd=folder, check=True)
+                for mode in ("single", "chunks"):
+                    env = dict(base, GMIR_CACHE=str(folder / mode / "proofs"))
+                    if mode == "chunks":
+                        env["GMIR_CHUNK_CACHE"] = str(folder / mode / "chunks")
+                    out = folder / mode / "out"
+                    usage = self.run_gmir([fx.ROOT / ".lake/build/bin/gmir", "diff", folder / "before.mir",
+                                           folder / "after.mir", "--forward", "--output", out], env)
+                    row = json.loads((out / "report.json").read_text())["functions"]["long_chain"]
+                    function = row["function"] or {}
+                    rows.append(dict(instructions=row["beforeInstructions"], mode=mode, status=row["status"],
+                                     reason=row.get("reason"), leanMs=function.get("leanMs"),
+                                     transport=function.get("transport"), **usage))
+                    with self.subTest(size=size, mode=mode):
+                        self.assertEqual(row["beforeInstructions"], size)
+                        self.assertEqual((row["status"], row["scope"], function.get("status")),
+                                         ("PROVED", "Function", "PROVED"), row.get("reason"))
+                        self.assertEqual("transport" in function, mode == "chunks")
+                    if os.environ.get("GMIR_BENCH_OUT"):
+                        Path(os.environ["GMIR_BENCH_OUT"]).write_text(json.dumps(rows, indent=1))
+                    shutil.rmtree(folder / mode)
+
+
 if __name__ == "__main__":
     unittest.main()
