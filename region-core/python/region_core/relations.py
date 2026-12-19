@@ -10,9 +10,10 @@ def refines(old, new):
 
 
 def row(region, where, port, ty, relation, source, evidence):
-    """One relation. Phase 1 leaves each of them open."""
-    result = dict(regionId=region, boundaryId=where, portId=port, type=ty, relation=relation, source=source,
-                  status="unresolved", evidence=evidence)
+    """One relation. `relation` is `refines(old, new)`: the only form of the closed syntax so far.
+    The domain `cut` says that it holds for each pair of states that stop at the boundary."""
+    result = dict(regionId=region, boundaryId=where, portId=port, type=ty, relation=relation, domain="cut",
+                  source=source, status="unresolved", evidence=evidence)
     result["id"] = local_id(result)
     return result
 

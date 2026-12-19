@@ -103,13 +103,18 @@
   "rel": {
    "object": {
     "boundaryId": "str",
+    "domain": {
+     "enum": [
+      "cut"
+     ]
+    },
     "evidence": {
      "list": "any"
     },
     "id": "str",
     "portId": "str",
     "regionId": "str",
-    "relation": "any",
+    "relation": "relation",
     "source": {
      "enum": [
       "structure",
@@ -126,12 +131,28 @@
      ]
     },
     "type": "str"
-   },
-   "optional": {
-    "domain": "str"
+   }
+  },
+  "relation": {
+   "object": {
+    "new": {
+     "object": {
+      "read": "str"
+     }
+    },
+    "old": {
+     "object": {
+      "read": "str"
+     }
+    },
+    "op": {
+     "enum": [
+      "refines"
+     ]
+    }
    }
   }
  },
- "revision": 3,
+ "revision": 4,
  "schema": "RelationSet/v1"
 }
