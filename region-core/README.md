@@ -179,6 +179,12 @@ Measured on the frozen fixtures and on generated code (x86_64, 4 Lean threads):
 | 256 regions in one block | 256 | 11.8 s |
 | chain of 50,000 operations on each side | 1 | 158 s |
 
+On the AMDGPU combiner `.mir` tests of LLVM (`llc` 24.0.0git, 81 files, 771
+functions) the pipeline tries the function theorem for 80 functions whose
+regions are all proved. Lean proves 68. The other 12 keep their earlier
+status: 9 use `G_UBFX` or `G_SBFX` and 3 carry the `exact` flag.
+`tests/gmir/corpus_functions.py` repeats this run.
+
 Known limits of this phase:
 
 * Both functions need the same number of blocks in the same order.
