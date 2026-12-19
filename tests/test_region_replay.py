@@ -75,7 +75,16 @@ def rebuild(directory, profile=None, conclusion=None):
     rows[:] = [instances.record(table[names[x["regionId"]]], x["dag"], made, checker_deps=old["checkerDeps"],
                                 search_deps=old["searchDeps"], raw=x["raw"], rewrite=x["rewrite"], status=x["status"],
                                 certificate=x["certificate"], certificate_sha=x["certificateSha256"]) for x in rows]
-    files["proof-plan.json"] = proofplan.build(plan, made, coverage, regions, files["relations.json"], rows)
+    # The function theorem, if the directory has one, resolves the duties and the plan.
+    proved = directory / "function.json"
+    function = loads(proved.read_bytes()) if proved.exists() else None
+    if function:
+        for duty in files["relations.json"]["obligations"]:
+            duty["status"] = "checked"
+        function.update(contractHash=digest(made))
+        proved.write_bytes(canonical(function) + b"\n")
+    files["proof-plan.json"] = proofplan.build(plan, made, coverage, regions, files["relations.json"], rows,
+                                               theorem=function and function["theorem"])
     for n, doc in files.items():
         (directory / n).write_bytes(canonical(doc) + b"\n")
     reseal(directory)
@@ -230,8 +239,10 @@ class Replay(unittest.TestCase):
             self.rejected(path, "capture.pairCheck" if log else "graph.new.json")
 
     def test_contract_and_coverage(self):
+        # The total conclusion has its own admissible inputs. The label alone does not pass.
         self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs"),
-                   "contract.conclusion")
+                   "contract.admissible")
+        self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="always"), "conclusion: unexpected value")
 
         def swap_pair(doc):
             a, b = doc["contextBlocks"][:2]
@@ -248,7 +259,7 @@ class Replay(unittest.TestCase):
                 dict(status="PROVED", axioms=[]) for _ in jobs]):
             region_replay.strict(path)
         rebuild(path, conclusion="total_on_admissible_inputs")
-        self.rejected(path, "contract.conclusion")
+        self.rejected(path, "contract.admissible")
         path = self.copy("count-mask")
         rebuild(path, profile="gmir-pure-int-v1")
         self.rejected(path, "contract.semanticProfile")
@@ -282,7 +293,7 @@ class Replay(unittest.TestCase):
                     del x["exitMap"][0]
         self.fault("count-mask", "regions.json", drop, "control.loops[0].exitMap")
         self.fault("count-mask", "relations.json", lambda d: d["obligations"].pop(), "relations.obligations")
-        self.fault("count-mask", "relations.json", lambda d: d["obligations"][0].update(status="checked"), "relations.obligations")
+        self.fault("count-mask", "relations.json", lambda d: d["obligations"][0].update(status="unresolved"), "relations.obligations")
 
     def test_every_bound_file(self):
         """Change one leaf of each file in turn."""

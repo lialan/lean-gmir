@@ -106,7 +106,8 @@ class Batch(unittest.TestCase):
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
         self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])
         self.assertLessEqual(row["visitedNodes"], 4 * row["rawInstructions"])
-        bad = self.expect("chain_n100_mask14", "REGIONS_REFUTED", 1, "REGION_REFUTED")
+        # Phase 2: the kernel runs both functions on the sampled input and confirms the difference.
+        bad = self.expect("chain_n100_mask14", "REFUTED", 1, "REGION_REFUTED")
         example = self.region("chain_n100_mask14")["counterexample"]
         self.assertEqual(example["observed"]["outputs"], [["00000001", "00000000"]])
         self.assertEqual(example["output"], 0)
@@ -188,13 +189,13 @@ class Batch(unittest.TestCase):
         relations = self.document("count_mask", "relations.json")
         self.assertEqual([x["kind"] for x in relations["obligations"]],
                          ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
-        self.assertEqual({x["status"] for x in relations["obligations"]}, {"unresolved"})
+        self.assertEqual({x["status"] for x in relations["obligations"]}, {"checked"})
         bad = self.rows["count_mask_bad_backedge"]
-        self.assertEqual((bad["status"], bad["reason"]), ("UNKNOWN", "unconfirmed-witness"))
+        self.assertEqual((bad["status"], bad["scope"], bad["function"]["inputs"]), ("REFUTED", "Function", {"$sgpr0": 1}))
         self.assertEqual((bad["witnesses"][0]["inputs"], bad["witnesses"][0]["old"], bad["witnesses"][0]["new"]),
                          ({"$sgpr0": 1}, 1, 0))
         self.expect("diamond", "PROVED", 1)
-        self.expect("diamond_swapped", "REGIONS_REFUTED", 2, "REGION_REFUTED")
+        self.expect("diamond_swapped", "REFUTED", 2, "REGION_REFUTED")
 
     def test_observation(self):
         # E35
