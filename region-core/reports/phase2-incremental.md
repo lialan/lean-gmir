@@ -127,6 +127,176 @@ What the numbers show (measured):
 - f. `--compiled` with `GMIR_CHUNK_CACHE` set: `REGIONS_PROVED`, no
   `transport`, and the cache directory is not created.
 
+`tests/test_region_incremental.py` (2 tests, both pass, 339 s with
+`LEAN_NUM_THREADS=2`). The docstring of each test names the `report.json`
+field of each number.
+
+- g. 32 independent fragments with 32 distinct statements in one block. Fragment
+  k is `((x & 255) & c_k) + 0` on the old side and `x & c_k` on the new side,
+  with `c_k = 2k + 1`, then an unchanged XOR with `%y` that goes to `$vgpr<k>`.
+  The test first checks the evidence: 32 regions, 32 distinct `statementKey`
+  values, and no region reaches the output of another region through the
+  operands in `graph.old.json` and `graph.new.json` (regions.json gives the
+  entry inputs and exit outputs). Measured counts:
+
+  | Run | `cache` hits / misses | `rewrites.local.submitted` | `transport` modules / built / reused |
+  |---|---|---|---|
+  | cold, empty caches | 0 / 32 | 32 | 57 / 57 / 0 |
+  | the same input again | 32 / 0 | 0 | 57 / 1 (`FnTop`) / 56 |
+  | `c_16` = 99 on both sides | 31 / 1 | 1 | 57 / 3 / 54 |
+
+  57 modules: `FnBase`, 32 `FnCase`, `FnKill`, 22 chunks, `FnTop`
+  (`GMIR_CHUNK_BYTES=1500`). After the edit the built modules are exactly
+  `FnTop`, the new `FnCase` of fragment 16 and the one chunk that imports it.
+  Each other module has the same text as before and is reused. Strict replay
+  with both caches at mode 000 gives `ACCEPTED`, the function `PROVED`, and
+  `regions`, `proved`, `bindingChecks` and `uniqueCertificates` all 32.
+- h. One upstream fragment U, three consumers and two fragments that do not
+  read U. U is `((x & 255) & 15) + 0` against `x & 15`. An unchanged XOR
+  `%m = U ^ %y` feeds the three consumers (`((m & 255) & c) + 0` against
+  `m & c`, c = 1, 3, 29). The test checks from the evidence: 6 regions, 6
+  distinct statements, each consumer reaches only the output of U, and U and
+  the two others reach no other region.
+  - (a) U masks with 7 on both sides: `PROVED`. `cache` 5 hits, 1 miss;
+    `rewrites.local.submitted` 1; `transport` 14 modules, 3 built (`FnTop`, the
+    new `FnCase` of U, the chunk of U), 11 reused. U has a chunk of its own, so
+    no module of a consumer is built. The consumers are not checked again:
+    a local statement has no assumption about its inputs (`constraints` is
+    empty in each region), so the new value range of U does not change the
+    statement or the proof of a consumer. Only `FnTop` checks the composition
+    again. The review expected the three consumers to be invalidated. That
+    does not happen, and the test asserts the measured behavior.
+  - (b) U masks with 31 on the new side only, so bit 4 reaches consumer 2
+    (c = 29): `REFUTED`. The region of U is `REGION_REFUTED` with
+    `failingOutputs` [0] and a counterexample. The consumers and the others are
+    `REGION_PROVED` (5 cache hits). The report names U, not consumer 2: the
+    local statement of U is false on its own.
+
+  Constructions that did not give four separate regions (measured with
+  `GMIR_CHUNK_CACHE`, not in the tests):
+  - Consumers that read U directly (no XOR between): the first `AND m, 255`
+    of each consumer joins the region of U (one region with 6 old
+    instructions and 3 outputs). The row is `REGIONS_PROVED` with
+    `composition: try-other-cut: region ... is interleaved with other code`
+    (`integration/region_compose.py:365`).
+  - Consumer masks 1, 3, 5 and U with 31 on the new side: no consumer sees
+    bit 4. The pipeline puts U and the three consumers into one region (13 old
+    and 5 new instructions), which is `REGION_PROVED`. The row is
+    `REGIONS_PROVED` with `try-other-cut: region ... is interleaved with
+    changed code` (`integration/region_compose.py:384`).
+
+## Stage times of the warm rerun
+
+Input: the 100,009-instruction chain, case (2) above: the chunk mode, the same
+input again with full caches. One `first` run fills both caches, then 3 warm
+runs. All values are measured, in ms, the median of the 3 runs (each column
+on its own, so a sum of medians is not the median of the sums). "Wall" is the
+whole `gmir diff` command from the supervisor of `bench_phase1.measure`.
+"Remainder" is wall minus the sum of the stages of the same run.
+
+| Field | before the change (commit 638d634) | after the change (commit c821eb3) |
+|---|---|---|
+| `parse_ms` | 13,792 | 14,523 |
+| `graph_ms` | 933 | 934 |
+| `seeds_ms` | 549 | 568 |
+| `differential_ms` | 3,095 | 3,063 |
+| `align_ms` | 2,542 | 2,553 |
+| `closure_ms` | 732 | 757 |
+| `discover_ms` | 28 | 30 |
+| `vc_ms` | 0 | 0 |
+| `cache_ms` | 0 | 0 |
+| `prove_ms` | 14,611 | 14,292 |
+| `binding_ms` | 2,528 | 2,463 |
+| `capture_ms` | null (never set) | 470 |
+| `compose_ms` | 17,276 | 16,534 |
+| `records_ms` (new) | – | 1 |
+| `evidence_ms` (new) | – | 1,408 |
+| sum of the stages | 56,063 | 58,310 |
+| `verify_wall_ms` | 58,216 | 58,599 |
+| wall | 62,771 | 62,985 |
+| remainder (wall − sum) | 6,708 | 4,630 |
+| wall − `verify_wall_ms` | 4,555 | 4,347 |
+| `function.leanMs` | 3,258 | 2,957 |
+
+Other measured fields of the same runs (after the change): `library_check_ms`
+13,439 to 13,791 with `library_check_count` 1 (part of `prove_ms`; no local
+statement was submitted), `lean_processes` 2. `compose_ms` minus
+`function.leanMs` is 13.6 s: that part of `compose_ms` is not the Lean function
+check. Which steps of `compose` use it was not measured.
+
+The remainder was more than 5 s, so the change adds three stage times and
+nothing else:
+
+- `capture_ms` (in `STAGES` before, never set): `gisel.forward_row` stores
+  both texts and builds the capture document.
+- `records_ms`: the end of `Case.settle` (regions.json, instances.json,
+  proof-plan.json in memory).
+- `evidence_ms`: `Case.write` of each function and `run.json`.
+
+`Timing.v1.json` has the two new names. With them, 0.3 s of the run inside
+`verify_wall_ms` has no stage. The rest of the remainder (4.3 s) is outside
+the clock, which starts when the batch is made and stops when `timing.jsonl`
+is written. A separate measurement ran `integration/cli.py` in the same
+Python process behind a wrapper that prints the time when `main` returns
+(3 runs, warm, without the `gmir` executable): `main` ended 0.82 to 0.87 s
+after `verify_wall_ms`, and the process ended 3.75 to 3.98 s after `main`
+returned. What the process does in those 3.8 s was not measured.
+
+Load average at the start of the runs: 3.9 to 4.1 (before), 2.6 to 5.6
+(after). The changed test suite `region-core/tests` passes (98 tests).
+
+Commands (from the repository root):
+
+```
+. ~/gmir/bin/env.sh; unset PYTHONPATH PYTHONHOME LEAN_NUM_THREADS GMIR_CHUNK_BYTES
+export PYTHONDONTWRITEBYTECODE=1
+python3 -S region-core/scripts/bench_chunks.py --n 50000 --stages 3 \
+    --work <dir> --output <dir>/stages.json
+```
+
+## Four chain lengths with forced success
+
+`tests/test_region_alignment.py::FixedMachine` runs only with
+`GMIR_FIXED_MACHINE=1` (and `llc` on `PATH`). Each of the four S02 lengths runs
+once in the single-file mode and once in the chunk mode, each with an empty
+`GMIR_CACHE` and an empty chunk cache. Each row must be `PROVED` with scope
+`Function`. The rows go to the JSON file `GMIR_BENCH_OUT`.
+
+Measured on 2026-12-19, 08:22 to 08:32 local time (run 2). Wall and CPU are
+seconds for the whole `gmir diff` command and its child processes; RSS is the
+peak of the largest single process, in MB (10^6 bytes); "Lean" is
+`function.leanMs` in seconds; "Modules" is `function.transport.modules`. Both
+caches were empty in each run, so each row is a cold first proof.
+
+| Instructions | Mode | Status | Wall | CPU | RSS | Lean | Modules |
+|---|---|---|---|---|---|---|---|
+| 29 | single | PROVED | 30.9 | 92.4 | 4,457 | 0.8 | – |
+| 29 | chunks | PROVED | 31.0 | 90.9 | 4,596 | 2.2 | 5 |
+| 209 | single | PROVED | 30.4 | 91.4 | 4,537 | 0.9 | – |
+| 209 | chunks | PROVED | 37.1 | 102.7 | 4,661 | 3.1 | 5 |
+| 10,009 | single | PROVED | 57.4 | 130.2 | 4,577 | 18.3 | – |
+| 10,009 | chunks | PROVED | 47.3 | 128.2 | 4,587 | 10.2 | 6 |
+| 100,009 | single | PROVED | 219.4 | 347.5 | 8,129 | 145.1 | – |
+| 100,009 | chunks | PROVED | 123.3 | 368.2 | 4,555 | 48.0 | 19 |
+
+The test took 578 s. The load average was 4.4 at the start, up to 10 during
+the run (other sessions) and 5.7 at the end. An earlier run of the same test
+(run 1, 07:46 to 07:57, 627 s, while this task ran its other tests on the
+machine) also gave `PROVED` in all eight rows; its 100,009-instruction rows
+were 258.9 s (single, 8,080 MB) and 130.8 s (chunks, 4,749 MB). The wall times
+depend on the load: the single mode took 182.8 s for the same input in the
+table of "Results", 219.4 s here and 258.9 s in run 1. One run per row is not
+enough to give a range.
+
+Command (from the repository root; `<dir>` is outside the checkout):
+
+```
+. ~/gmir/bin/env.sh; unset PYTHONPATH PYTHONHOME LEAN_NUM_THREADS GMIR_CHUNK_BYTES
+export PYTHONDONTWRITEBYTECODE=1 TMPDIR=<dir>/tmp
+GMIR_FIXED_MACHINE=1 GMIR_LONG=1 GMIR_BENCH_OUT=<dir>/p4-bench.json \
+    python3 -S -m unittest discover -v -s tests -p test_region_alignment.py -k FixedMachine
+```
+
 ## Exact commands
 
 ```
@@ -158,8 +328,9 @@ machine at the same time.
 
 ## Limits
 
-- Only the 100,009-instruction chain was measured. The four P1 chain sizes of
-  S02 were not measured in this mode.
+- The warm and edit cases were measured only for the 100,009-instruction
+  chain. The four chain lengths of S02 were measured once each, cold (see
+  "Four chain lengths with forced success").
 - The time limit of S02 is for the owner to set (plan 4.2 item 5).
 - The `.olean` cache is trusted like any build output. Lean does not check an
   imported `.olean` again. The text and hash checks find a wrong or damaged
@@ -174,8 +345,9 @@ machine at the same time.
   adds or removes a step renames the later steps of its block. For a
   one-block chain, all later chunks then change.
 - `report.json` records the counts and the reasons, not the time of each
-  module. `timing.jsonl` is unchanged (its schema is closed), so the
-  transport object is only in `report.json` (`function.transport`).
+  module. The transport object is only in `report.json`
+  (`function.transport`). `timing.jsonl` got three stage times only (see
+  "Stage times of the warm rerun").
 - The first proof in the chunk mode compiles up to 4 modules at once, each
   with 4 Lean threads. The single mode uses one process with 4 threads.
   Compare CPU for cost and wall for latency.
