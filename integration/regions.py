@@ -33,7 +33,7 @@ from region_core.store import ProofCache
 
 DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
-          "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms")
+          "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms", "records_ms", "evidence_ms")
 # Measured design choice of task 1.0. See region-core/README.md.
 TRANSPORT = "kernel-chunks"
 
@@ -279,11 +279,12 @@ class Case:
                     binding.check_binding(self.old, self.new, self.contract, relation, r, x, Syntax)
                 except binding.BindingError as exc:
                     row.update(status="UNKNOWN", reason="binding: " + str(exc))
-        self.files["relations.json"] = self.relations
-        self.files["regions.json"] = schema.stamp("RegionSet/v1", regions=self.regions)
-        self.files["instances.json"] = instances.document(records)
-        self.files["proof-plan.json"] = proofplan.build(
-            self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations, records)
+        with self.clock("records_ms"):
+            self.files["relations.json"] = self.relations
+            self.files["regions.json"] = schema.stamp("RegionSet/v1", regions=self.regions)
+            self.files["instances.json"] = instances.document(records)
+            self.files["proof-plan.json"] = proofplan.build(
+                self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations, records)
         self.attempts = self.planner.attempts
         self.records = records
 
@@ -715,7 +716,8 @@ class Batch:
                 row.update(status="UNKNOWN", reason=limit, basis=None)
             put(row)
             path = f"evidence/{k:04d}-{case.name[:80]}"
-            sha = case.write(self.directory / path, self.directory)
+            with self.clock("evidence_ms"):
+                sha = case.write(self.directory / path, self.directory)
             pairing = case.capture["pairing"]
             index.append(dict(path=path, comparison=case.comparison, input=str(pairing["input"]),
                               **{"pass": pairing["pass"]}, occurrence=pairing["occurrence"] or 0, function=case.name,
@@ -724,8 +726,9 @@ class Batch:
                               legacy=dict(status=legacy["forward"]["status"], rewrite=legacy["forward"]["rewrite"],
                                           certificate=legacy["forward"]["certificate"])
                               if row.get("basis") == "legacy-rewrite" else None))
-        run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
-        evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
+        with self.clock("evidence_ms"):
+            run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
+            evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
         with (self.directory / "timing.jsonl").open("ab") as out:
             out.write(canonical(schema.check(self.clock.row(self.command), "Timing/v1")) + b"\n")
         if problems:

@@ -528,11 +528,12 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
         else:
             legacy = compare_pass(name, left, right, a, b, batch.directory, None, False)
     if capture is None:
-        hashes = [store(batch.directory, t.encode()) for t in texts]
-        capture = document(
-            pairing=pairing(name, source=source), source="supplied",
-            snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
-            pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
+        with batch.clock("capture_ms"):
+            hashes = [store(batch.directory, t.encode()) for t in texts]
+            capture = document(
+                pairing=pairing(name, source=source), source="supplied",
+                snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
+                pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
     batch.add(texts, name, capture, comparison, lambda row: results.update({name: row}), legacy, limit)
 
 

@@ -36,6 +36,9 @@
    "differential_ms": {
     "nullable": "int"
    },
+   "evidence_ms": {
+    "nullable": "int"
+   },
    "discover_ms": {
     "nullable": "int"
    },
@@ -70,6 +73,9 @@
     "nullable": "int"
    },
    "prove_ms": {
+    "nullable": "int"
+   },
+   "records_ms": {
     "nullable": "int"
    },
    "replay_ms": {
