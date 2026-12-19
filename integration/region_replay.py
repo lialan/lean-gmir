@@ -1,6 +1,7 @@
 """Strict replay of region evidence. It runs no alignment, search or compiler."""
 import hashlib
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import tempfile
 
 import proof
 from mir import Unsupported
-from region_graph import Syntax, build_graph, build_profile, flags_of, read_functions
+from region_graph import Syntax, build_graph, build_profile, flags_of, opcode_table, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import digest, expand, sha256
@@ -54,9 +55,25 @@ def semantic_profile(old, new):
     return "gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1"
 
 
+def statement_failure(dag, text, capture, budget):
+    """Reproducible pre-solver decisions for the projected GMIR statement."""
+    if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
+        stable = set(opcode_table()["stable"])
+        for op, *_ in dag["nodes"]:
+            if re.fullmatch(r"G_SEXT_INREG:[1-9][0-9]{0,2}", op) and "G_SEXT_INREG" in stable:
+                continue
+            if op not in stable:
+                return dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=op)
+    size, limit = len(text.encode()), budget["limits"]["bytes"]
+    if size > limit:
+        return dict(status="UNKNOWN", reason="verifier-limit", detail="bytes", actual=size, limit=limit)
+    return None
+
+
 class Adapter:
     """What the strict checker needs to know about GMIR."""
     syntax = Syntax
+    statement_failure = staticmethod(statement_failure)
     checker_digest = staticmethod(proof.checker_digest)
     semantic_profile = staticmethod(semantic_profile)
 
@@ -76,8 +93,8 @@ class Adapter:
             demand(log is not None, "capture.pairing.log")
             passes = capture["pairing"]["pass"].split(",")
             before, after = (self.text(directory, capture, ident, s) for s in ("old", "new"))
-            again = pair_check(before, after, self.fetch(directory, log), ident["function"], first=passes[0],
-                               last=passes[-1], occurrence=ident["occurrence"])
+            again = pair_check(before, after, self.fetch(directory, log), ident["function"],
+                               passes=passes, occurrence=ident["occurrence"])
             demand(again == capture["pairCheck"], "capture.pairCheck")
 
     def fetch(self, directory, sha):

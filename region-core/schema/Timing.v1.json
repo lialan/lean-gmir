@@ -1,6 +1,7 @@
 {
  "body": {
   "object": {
+   "stage_cpu_ms": {"map": {"nullable": "int"}},
    "align_ms": {
     "nullable": "int"
    },
@@ -92,6 +93,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "Timing/v1"
 }

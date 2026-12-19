@@ -198,11 +198,10 @@ def finish(old, new, contract_hash, pairs, cuts, arcs, gaps, extra):
     entry = next((c for c in cuts if c["role"] == "entry"), None)
     if entry:
         steps.pair(old.entry, new.entry)
-    for c in cuts:
-        steps.pair(steps.block(c, "old"), steps.block(c, "new"))
+
     ports = list_ports(old, new, pairs, steps)
     docs = [p for _, _, p in ports]
-    gaps = list(gaps)
+    gaps = list(gaps) + steps.gaps
     for p in docs:
         if p["view"] == "not":
             gaps.append(dict(name="guard-inverted", old=p["evidence"][0]["old"], new=p["evidence"][0]["new"],

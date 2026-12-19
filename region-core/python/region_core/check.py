@@ -51,6 +51,8 @@ def prepare(directory, adapter):
     records = files["instances.json"]["instances"]
     demand(manifest["checkerDeps"] == adapter.checker_digest(), "manifest.checkerDeps", "checker sources changed")
     schema.check(manifest["budget"], "Budget/v1")
+    demand(all(0 <= value <= evidence.LIMITS[k] for k, value in manifest["budget"]["limits"].items()),
+           "manifest.budget.limits")
     certificates = {}
     for x in records:
         if x["certificate"] is not None:
@@ -110,13 +112,21 @@ def prepare(directory, adapter):
         r = table.get(x["regionId"])
         demand(r is not None and x["regionId"] not in seen, "instances[].regionId")
         seen.add(x["regionId"])
-        text = check_binding(old, new, contract, relation, r, x, adapter.syntax)
+        text = check_binding(old, new, contract, relation, r, x, adapter.syntax, limits=manifest["budget"]["limits"])
+        demand(x["status"] in ("PROVED", "REFUTED", "UNSUPPORTED", "INVALID_INPUT", "UNKNOWN"),
+               "instances[].status")
+        failure = adapter.statement_failure(x["dag"], text, capture, manifest["budget"])
+        demand(x["failure"] == failure, "instances[].failure")
+        if failure:
+            demand(x["status"] == failure["status"] and x["certificate"] is None
+                   and x["certificateSha256"] is None, "instances[].failure.status")
         certificate_sha = x["certificateSha256"]
         want = instances.record(r, x["dag"], contract, checker_deps=manifest["checkerDeps"],
                                 search_deps=manifest["searchDeps"],
                                 raw={s: f(r[k]["coveredIds"]) for s, f, k in zip(("old", "new"), raw,
                                                                                 ("source", "target"))},
-                                rewrite=sha256(text.encode()) + ".mir", status=x["status"],
+                                rewrite=None if failure else sha256(text.encode()) + ".mir",
+                                failure=failure, status=x["status"],
                                 certificate=x["certificate"], certificate_sha=certificate_sha)
         for k in want:
             demand(want[k] == x[k], "instances[]." + k)
@@ -127,6 +137,9 @@ def prepare(directory, adapter):
             demand(not r["gaps"], "instances[].status", "a region with a gap has a certificate")
     for r in regions:
         demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
+        if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
+            check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
+    proofplan.validate(files["proof-plan.json"], regions, coverage, records)
     again = proofplan.build(plan, contract, coverage, regions, relations, records)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
 
@@ -150,6 +163,7 @@ def report(regions, records, jobs, gaps, results, stale):
         status="ACCEPTED", regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
         gaps=gaps, searchDepsChanged=stale,
+        skipped=[dict(regionId=x["regionId"], **x["failure"]) for x in records if x["failure"]],
         rechecked=["snapshots", "profiles", "graphs", "contract", "alignment", "coverage", "regions", "relations",
                    "instances", "proof-plan", "certificates", "library"],
         trusted=["MIR text parser", "operation table", "Python binding check", "capture by the compiler",

@@ -101,7 +101,7 @@ class Batch(unittest.TestCase):
         # E01
         self.expect("chain_n10", "PROVED", 1)
         row = self.expect("chain_n100", "REGIONS_PROVED", 1)
-        self.assertEqual(row["legacy"], dict(status="UNSUPPORTED", reason="too many instructions"))
+        self.assertEqual(row["legacy"], dict(status="SKIPPED", reason="oversized pure GMIR"))
         self.assertEqual((self.region("chain_n100")["oldOps"], self.region("chain_n100")["newOps"]), (3, 1))
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
         self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])

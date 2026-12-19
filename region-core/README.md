@@ -43,3 +43,57 @@ The host was x86_64 with a load average of 5 to 7. `LEAN_NUM_THREADS` was 4.
 Phase 1 records `trust.transport` as `kernel-chunks` because this choice adds
 nothing to the trusted code. No Phase 1 result depends on the choice. The
 owner must confirm it before Phase 2.
+
+## Phase 1 evidence and development checks
+
+Regenerate evidence after updating the checker. Coverage, InstanceRecords,
+ProofPlan and Timing use revision 2. Strict replay rejects older revisions.
+A checked local node represents a shared statement. Each application carries
+its instance and its own input and output ports. Context interfaces are
+recovered after closure. The users map is the reverse index of the proof DAG.
+A source with a one-sided, merge or unresolved origin and any cyclic-context
+gap remain open. The root stays unresolved, including when all local proofs pass.
+
+An unsupported revision or an oversized rendered statement has an instance
+with a failure record and no certificate or rewrite file. Strict replay
+rebuilds the decision from the snapshots, compiler identity and recorded budget.
+A successful replay can contain such instances. Inspect skipped and gaps in
+each manifest. Offline captureSource distinguishes supplied snapshots from
+paired-replay separately for each comparison. Pipeline captures now need an
+ordered Before and After pair for every requested pass. A repeated pipeline
+uses a zero-based occurrence number for the whole sequence.
+
+Hand-authored phased loop plans keep actual visits, guards, transfers and
+events under phaseSteps. A stationary side has no visits. A phase-relation
+gap records the open composition obligation. The two-to-one test checks
+remainder paths and six small inputs. It does not establish induction.
+The online PR entry and automatic discovery of phased alignments remain
+separate work. No Phase 1 path claims whole-function refinement from the DAG.
+
+Run these commands at the repository root with the pinned Lean toolchain,
+Python 3.13 and an AMDGPU-enabled llc on PATH.
+
+```sh
+lake build
+lake env leanchecker RegionCore
+python3 -B -S -m unittest discover -s region-core/tests -p 'test_*.py'
+GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region*.py' -v
+python3 -B -S region-core/scripts/bench_phase1.py gmir > gmir-bench.jsonl
+python3 -B -S region-core/scripts/bench_phase1.py synthetic > transport-bench.jsonl
+```
+
+Both benchmark modes take optional sizes 29, 209, 10009 and 100009. Use
+`--warm 0` for a smoke run. The default runs one cold trial and five warm
+trials. Cold means a fresh application cache or chunk directory. OS caches
+are left alone. Real runs time compilation of the two snapshots once and
+measure diff and strict replay separately. Stage CPU includes completed child
+processes. Retry time is part of closure time. The local and legacy rows
+count requests including duplicates, while submitted counts distinct fresh
+requests given to proof search. The distinct row counts their union.
+
+Synthetic runs measure kernel chunks, imported chunk lemmas and a compiled
+comparator. The latter reports a mismatch for a one-sided edit or reorder.
+Shared builds use the current ordered list of identical chunks on both sides
+and re-elaborate the composition on every run. Their cache is temporary.
+They measure reuse cost and do not validate original GMIR or certify the
+compiled comparator. None of these benchmark modules participate in replay.

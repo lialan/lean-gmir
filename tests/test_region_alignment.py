@@ -283,7 +283,7 @@ class Compiler(unittest.TestCase):
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
                 self.assertEqual(run.returncode, 0, run.stderr)
                 row = json.loads((tmp / "out/report.json").read_text())["functions"]["long_chain"]
-                self.assertEqual((row["status"], row["legacy"]["status"]), ("REGIONS_PROVED", "INVALID_INPUT"))
+                self.assertEqual((row["status"], row["legacy"]["status"]), ("REGIONS_PROVED", "SKIPPED"))
                 self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
 
 

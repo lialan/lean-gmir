@@ -3,6 +3,7 @@
   "object": {
    "alignmentHash": "str",
    "contractHash": "str",
+   "users": {"map": {"list": "str"}},
    "nodes": {
     "list": {
      "object": {
@@ -21,6 +22,9 @@
       "kind": {
        "enum": [
         "local",
+        "apply",
+        "source",
+        "gap",
         "context",
         "boundary",
         "loop",
@@ -46,6 +50,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "ProofPlan/v1"
 }

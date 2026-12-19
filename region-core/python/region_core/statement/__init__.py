@@ -111,6 +111,15 @@ def postorder(dag, side):
     return order
 
 
+def limit_gap(limits, dag):
+    """Name the first per-proof limit that the statement exceeds."""
+    sizes = [("inputs", len(dag["inputs"])), ("outputs", len(dag["outputs"])),
+             ("instructionsPerSide", max(len(postorder(dag, s)) for s in (0, 1))),
+             ("nodes", len(dag["nodes"]))]
+    return next((dict(name="verifier-limit", limit=k, value=n, allowed=limits[k])
+                 for k, n in sizes if n > limits[k]), None)
+
+
 def render(dag, syntax):
     """Write the statement in the standalone rewrite syntax of the checker."""
     lines = ["inputs " + ", ".join(f"%x{i}:_({t})" for i, t in enumerate(dag["inputs"])), ""] if dag["inputs"] else []

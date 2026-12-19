@@ -165,6 +165,8 @@ class Directory(unittest.TestCase):
         report = self.check(dict(base=good, patched=bad))
         rows = [r["functions"]["long_chain"] for r in report["runs"]]
         self.assertEqual([r["status"] for r in rows], ["PROVED", "REFUTED"])
+        self.assertEqual([(r["captureSource"], r["pairCheck"]) for r in rows],
+                         [("paired-replay", "pass"), ("supplied", "not-run")])
         self.assertEqual([r["comparison"] for r in report["runs"]],
                          ["base.after_refines_base.before", "patched.after_refines_patched.before"])
         self.assertEqual([r["regions"][0]["status"] for r in rows], ["REGION_PROVED", "REGION_REFUTED"])

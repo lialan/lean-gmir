@@ -11,14 +11,15 @@ def instance_key(record):
     return digest({k: v for k, v in record.items() if k not in UNBOUND})
 
 
-def record(region, dag, contract, *, checker_deps, search_deps, raw, rewrite, status, certificate, certificate_sha):
+def record(region, dag, contract, *, checker_deps, search_deps, raw, rewrite, status, certificate, certificate_sha,
+           failure=None):
     row = dict(
         statementKey=statement.statement_key(dag, contract["direction"], contract["conclusion"], checker_deps),
         contractHash=region["contractHash"], graphs=region["control"]["graphs"], regionId=region["id"],
         regionHash=region_hash(region), dag=dag, inputs=region["entry"]["inputs"],
         outputs=region["exits"][0]["outputs"], frame=region["frame"],
         coveredIds=dict(old=region["source"]["coveredIds"], new=region["target"]["coveredIds"]), raw=raw,
-        certificateSha256=certificate_sha, certificate=certificate, rewrite=rewrite, status=status,
+        certificateSha256=certificate_sha, certificate=certificate, rewrite=rewrite, status=status, failure=failure,
         searchDeps=search_deps, trust=dict(binding="python-checked"))
     row["instanceKey"] = instance_key(row)
     return row

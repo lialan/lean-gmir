@@ -1,6 +1,8 @@
 {
  "body": {
   "object": {
+   "phaseSteps": {"list": "any"},
+   "sources": {"list": "any"},
    "contextBlocks": {
     "list": {
      "object": {
@@ -131,6 +133,6 @@
    }
   }
  },
- "revision": 1,
+ "revision": 2,
  "schema": "Coverage/v1"
 }

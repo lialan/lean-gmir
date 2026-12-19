@@ -9,7 +9,7 @@ from mir import Invalid, Unsupported, read_rewrite
 from proof import assumptions, checked_results, prove_batch, prove_many
 
 
-def verify_batch(directory, texts, cache, *, single=False, known=None):
+def verify_batch(directory, texts, cache, *, single=False, known=None, submitted=None):
     """Prove and replay each distinct rewrite.
 
     With `single`, the whole batch shares one library check per process and a
@@ -34,7 +34,10 @@ def verify_batch(directory, texts, cache, *, single=False, known=None):
                         reason=str(exc))
 
     def check_group(group, prove=prove_many):
-        proofs = prove([pending[key] for key in group if key not in reused])
+        fresh = [pending[key] for key in group if key not in reused]
+        if submitted is not None:
+            submitted.update(row[0] for row in fresh)
+        proofs = prove(fresh)
         packages = dict(zip((key for key in group if key not in reused), (p for _, p in proofs), strict=True))
         jobs = []
         for key in group:

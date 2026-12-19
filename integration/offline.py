@@ -73,17 +73,19 @@ def one_side(batch, source, capture, side, entries, comparison, log_entry, row, 
     passes = (pairing.get("pass") or "").split(",")
     hashes = [region_capture.store(batch.directory, t.encode()) for t in texts]
     trust = "pr-modified-format-or-opcodes" if paths else capture["trust"]["capture"]
+    source_kind = "paired-replay" if log is not None else "supplied"
+    row["captureSource"] = source_kind
     for name in sorted(left.keys() | right.keys()):
         pair = dict(status="not-run", checks=dict(reason="no pass log"))
         if log is not None:
-            pair = region_capture.pair_check(*texts, log, name, first=passes[0], last=passes[-1],
+            pair = region_capture.pair_check(*texts, log, name, passes=passes,
                                              occurrence=pairing.get("occurrence") or 0)
         if pair["status"] == "fail" and left.get(name) and right.get(name):
             row["functions"][name] = dict(status="PAIR_UNVERIFIED", reason=pair["checks"]["reason"])
             continue
         own = region_capture.document(
             pairing=dict(pairing, function=name, log=log and region_capture.store(batch.directory, log.encode())),
-            source=capture["source"], argv=capture["argv"], compiler=capture["captureCompiler"],
+            source=source_kind, argv=capture["argv"], compiler=capture["captureCompiler"],
             manager=capture["passManager"], pair=pair, trust=trust, paths=paths,
             snapshots={f"{side}.{k}": dict(sha256=h) for k, h in zip(("before", "after"), hashes)},
             structural=region_capture.structural_checks(*texts, name))

@@ -507,14 +507,18 @@ def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_
                 comparison="base.after_refines_base.before", limit=None):
     """Queue one function for both paths, or settle it without a proof."""
     from region_capture import document, store, structural_checks
-    from regions import only_regions, pairing
+    from regions import only_regions, oversized_pure, pairing
     results[name] = None
     if diff_only or not left or not right:
         results[name] = compare_pass(name, left, right, a, b, batch.directory, None, diff_only)
         return
     legacy = None
     if not (only_regions(left[0]) or only_regions(right[0])):
-        legacy = compare_pass(name, left, right, a, b, batch.directory, None, False)
+        if (left[0] != right[0] and left[1] <= right[1] < 2 and
+                oversized_pure(left[0], right[0])):
+            legacy = dict(status="SKIPPED", reason="oversized pure GMIR")
+        else:
+            legacy = compare_pass(name, left, right, a, b, batch.directory, None, False)
     if capture is None:
         hashes = [store(batch.directory, t.encode()) for t in texts]
         capture = document(
@@ -543,7 +547,8 @@ def save(directory, report, cache):
 def printed(flags):
     """Print the machine code around a pass list in the run that changes it."""
     passes = next(a for a in flags if a.startswith("-run-pass=")).partition("=")[2].split(",")
-    return passes, [*flags, "-print-before=" + passes[0], "-print-after=" + passes[-1]]
+    names = ",".join(dict.fromkeys(passes))
+    return passes, [*flags, "-print-before=" + names, "-print-after=" + names]
 
 
 def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
@@ -563,7 +568,7 @@ def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
     good = 0
     for fn in names:
         left, right = sides["base"].get(fn), sides["head"].get(fn)
-        check = region_capture.pair_check(*texts, text, fn, first=passes[0], last=passes[-1])
+        check = region_capture.pair_check(*texts, text, fn, passes=passes)
         if code:
             check = dict(status="fail", checks=dict(reason="printing run failed"))
         if left and right and check["status"] == "fail":

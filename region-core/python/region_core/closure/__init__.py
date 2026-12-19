@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from .. import schema, statement
 from ..canon import digest, intervals, local_id
 from ..effects import function_gaps, region_effects
+from ..graph.ports import interfaces
 from ..graph.loopdoc import loop_records, meets
 from ..graph.partition import partition
 from ..graph.relate import Steps, inert, pairs_of, trap_gaps
@@ -150,15 +151,6 @@ def definition_path(graphs, names, r, others, budget=16):
     return None
 
 
-def limit_gap(limits, dag):
-    """Name the first per-proof limit that the statement exceeds."""
-    sizes = [("inputs", len(dag["inputs"])), ("outputs", len(dag["outputs"])),
-             ("instructionsPerSide", max(len(statement.postorder(dag, s)) for s in (0, 1))),
-             ("nodes", len(dag["nodes"]))]
-    return next((dict(name="verifier-limit", limit=k, value=n, allowed=limits[k])
-                 for k, n in sizes if n > limits[k]), None)
-
-
 def side_record(g, profile_digest, covered, copies):
     return dict(graph=g.digest, profile=profile_digest, raw=g.doc["rawDigest"],
                 coveredIds=intervals(covered), readOnlyIds=intervals(copies))
@@ -204,7 +196,7 @@ def close(plan, old, new, contract, limits):
         gaps, constraints = region_effects(graphs, [covered[k] | copies[k] for k in (0, 1)], outputs,
                                            {p["view"] for p in rows})
         built = statement.build(tables[0], tables[1], roots, types)
-        over = limit_gap(limits, built["dag"])
+        over = statement.limit_gap(limits, built["dag"])
         inputs = []
         for k, key in enumerate(built["inputs"]):
             bound = [names.partner[s].get(key) for s in (0, 1)]
@@ -249,6 +241,16 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
     paired = {a for a, _ in pairs}, {b for _, b in pairs}
     deletions, gaps = {}, [dict(g) for g in plan.doc["gaps"]]
     for s, g in enumerate(graphs):
+        # Ports are not the only live roots. A value can also be used by
+        # an unpaired guard, an edge transfer or an observation.
+        discard = {i for i in dead[s] if not g.instrs[i]["effects"] and not g.instrs[i]["writes"]
+                   and g.instrs[i]["valueIdentity"] == "structural"}
+        pending = [i for i in discard if any(u not in discard for v in g.results[i] for u, _ in g.uses[v])]
+        while pending:
+            i = pending.pop()
+            if i in discard:
+                discard.remove(i)
+                pending.extend(g.producer(v) for v in g.operands[i])
         for i, ins in enumerate(g.instrs):
             if i in paired[s] or owned[s][i]:
                 continue
@@ -258,7 +260,7 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
                 kind = "constant"
             elif inert(ins):
                 kind = "control"
-            elif i in dead[s] and not ins["effects"] and ins["valueIdentity"] == "structural":
+            elif i in discard:
                 kind = "dead"
             else:
                 name = "may-trap" if (ins["effects"] or {}).get("mayTrap") else "unowned-node"
@@ -268,7 +270,7 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
             deletions.setdefault((kind, s), []).append(i)
     steps = Steps(plan.doc, old, new)
     for c in plan.doc["cuts"]:
-        if c["kind"] == "control":
+        if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
     gaps += function_gaps(graphs) + trap_gaps(graphs, pairs, steps)
     result.gaps = [g for k, g in enumerate(gaps) if g not in gaps[:k]]
@@ -278,8 +280,10 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
         edges["old" if s == 0 else "new"] = dict(
             context=sorted(e["id"] for e in g.edges if e["id"] in used),
             gap=sorted(e["id"] for e in g.edges if e["id"] not in used and g.block_index[e["from"]] in g.reachable))
+    context, sources = interfaces(graphs, plan.context, result.regions, steps)
     result.coverage = schema.stamp(
-        "Coverage/v1", graphs=dict(old=old.digest, new=new.digest), contextBlocks=plan.context,
+        "Coverage/v1", graphs=dict(old=old.digest, new=new.digest), contextBlocks=context, sources=sources,
+        phaseSteps=steps.phase_steps,
         regions=[dict(id=r["id"], old=r["source"]["coveredIds"], new=r["target"]["coveredIds"])
                  for r in result.regions],
         deletions=[dict(kind=k, side="new" if s else "old", nodes=intervals(v))

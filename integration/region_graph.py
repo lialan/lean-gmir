@@ -191,12 +191,24 @@ class Builder:
         record = dict(id=ident, origin=dict(line=n, types=re.findall(rf"\(({TYPE})\)", item["text"])),
                       opKey=op, flags=sorted(flags), valueIdentity="structural", defs=[], reads=[], writes=[],
                       effects=None)
+        # Special cases bypass operation(). Consume the entire operand list
+        # before projecting any of them to a pure value or a control edge.
+        if op in ("G_PHI", "PHI", "G_CONSTANT", "G_BR", "G_BRCOND", "COPY", *RETURNS):
+            if any("implicit-def" in a.split() or a.startswith("def ") for a in args):
+                raise Unsupported(f"unknown-implicit-write at {ident} ({op})")
+            arity = {"G_CONSTANT": (1, 1), "G_BR": (0, 1), "G_BRCOND": (0, 2), "COPY": (1, 1)}
+            if flags or memory or (op in arity and arity[op] != (len(left), len(args))):
+                raise Unsupported(f"unmodeled {op} form at {ident}")
+            if op in RETURNS:
+                explicit = [a for a in args if not a.startswith("implicit ")]
+                if left or len(explicit) > 1 or (op == "S_ENDPGM" and len(explicit) != 1):
+                    raise Unsupported(f"unmodeled return at {ident}")
         if op in ("G_PHI", "PHI"):
-            record.update(opKey="phi", valueIdentity="unique", defs=[self.types.get(left[0].split(":")[0])])
-            if flags or len(left) != 1:
+            if len(left) != 1 or not args or not (m := VREG.fullmatch(left[0])) or m[1] not in self.types:
                 raise Unsupported("unmodeled phi form")
+            record.update(opKey="phi", valueIdentity="unique", defs=[self.types[m[1]]])
             return record
-        if op in ("G_BR", "G_BRCOND", *RETURNS) and not left and not memory and not flags:
+        if op in ("G_BR", "G_BRCOND", *RETURNS):
             if op == "G_BR":
                 record["opKey"] = "br"
             elif op == "G_BRCOND":
@@ -204,12 +216,13 @@ class Builder:
             else:
                 record["opKey"] = ":".join([op, *(a for a in args if not a.startswith("implicit "))])
             return record
-        if op == "COPY" and len(left) == len(args) == 1 and not flags and not memory:
+        if op == "COPY":
             if done := self.copy(record, left[0], args[0], ident):
                 return done
-        if op == "G_CONSTANT" and len(left) == 1 and not flags and (
+        if op == "G_CONSTANT" and (
                 m := re.fullmatch(r"([is][1-9][0-9]*) (-?\d+|true|false)", args[0])):
-            ty = self.types[left[0].split(":")[0]]
+            dest = VREG.fullmatch(left[0])
+            ty = self.types.get(dest[1]) if dest else None
             if integer(ty) and scalar(m[1]) == ty:
                 value = dict(true=1, false=0).get(m[2])
                 bits = hexbits(int(m[2]) if value is None else value, ty)
@@ -219,7 +232,7 @@ class Builder:
 
     def copy(self, record, left, arg, ident):
         a, b = self.use(left, ident), self.use(arg, ident)
-        if not a or not b:
+        if not a or not b or a[0] == "v" and a[1] not in self.types:
             return None
         if a[0] == b[0] == "v":
             r = self.read(arg, ident)
@@ -358,11 +371,15 @@ class Builder:
             condition = self.read(conds[0][5][0], conds[0][0])
             if condition["type"] != "i1":
                 self.unknown("branch-condition-type", name, condition["type"])
-            targets[ids.get(m[1]) if m else None] = True
+            if not m or m[1] not in ids:
+                raise Unsupported("unknown conditional destination")
+            targets[ids[m[1]]] = True
         last = None
         if jumps:
             m = re.fullmatch(analysis.BLOCK_REF, jumps[0][5][0])
-            last = ids.get(m[1]) if m else None
+            if not m or m[1] not in ids:
+                raise Unsupported("unknown branch destination")
+            last = ids[m[1]]
         elif listed and k + 1 < len(blocks) and (conds or len(listed) == 1):
             last = k + 1
         if last is not None and conds:

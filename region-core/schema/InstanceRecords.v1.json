@@ -50,7 +50,14 @@
       },
       "regionHash": "str",
       "regionId": "str",
-      "rewrite": "str",
+      "rewrite": {
+       "nullable": "str"
+      },
+      "failure": {
+       "nullable": {
+        "map": "any"
+       }
+      },
       "searchDeps": "str",
       "statementKey": "str",
       "status": "str",
@@ -69,6 +76,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "InstanceRecords/v1"
 }

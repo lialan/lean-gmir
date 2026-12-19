@@ -3,6 +3,8 @@
 The planner never edits a contract, an observation or a module's result. It
 asks the aligner for a plan with a new id and closes that plan again.
 """
+import time
+
 from .. import alignment, schema
 from ..canon import local_id
 from ..closure import close
@@ -27,6 +29,7 @@ class Planner:
         self.closed = self.local = None
         self.failed = {}
         self.exhausted = False
+        self.retries, self.retry_seconds = 0, 0.0
 
     def log(self, strategy, *, failure=None, at=None, source="structure", witness=None, truncated=False, scope=None,
             detail=None):
@@ -49,7 +52,7 @@ class Planner:
             self.log("close", failure="verifier-limit", at=region, detail=self.closed.failures[region][2])
             self.plan = self.others.pop(0)
             self.log("realign", failure="try-other-cut", at=region)
-            self.measure()
+            self.retry()
         if region := self.over_limit():
             self.log("close", failure="verifier-limit", at=region, detail=self.closed.failures[region][2])
             self.log("realign", failure="try-other-cut", at=region, detail="no other plan")
@@ -64,7 +67,7 @@ class Planner:
         kept = self.plan, self.closed, self.local
         while self.others:
             self.plan = self.others.pop(0)
-            self.measure()
+            self.retry()
             if not self.local:
                 region = self.over_limit()
                 self.log("realign", failure="verifier-limit" if region else "try-other-cut", at=region,
@@ -72,6 +75,15 @@ class Planner:
                 self.failed = {}
                 return
         self.plan, self.closed, self.local = kept
+
+    def retry(self, release=None, previous=None):
+        """Subset of closure time spent replanning and evaluating another candidate."""
+        start = time.monotonic()
+        if release is not None:
+            self.plan = alignment.replan(previous, self.old, self.new, release)
+        self.measure()
+        self.retries += 1
+        self.retry_seconds += time.monotonic() - start
 
     def measure(self):
         self.closed = close(self.plan, self.old, self.new, self.contract, self.budget["limits"])
@@ -133,8 +145,7 @@ class Planner:
             release = release & context
             if not release or release in [t[1] for t in tried]:
                 continue
-            self.plan = alignment.replan(before[0], self.old, self.new, release)
-            self.measure()
+            self.retry(release, before[0])
             owner = self.holder(region)
             good = owner is not None and owner not in self.local and owner not in self.closed.failures
             tried.append((failure, release, self.plan, self.closed, self.local, good))

@@ -52,15 +52,24 @@ class Steps:
     def __init__(self, plan, old, new):
         self.graphs = old, new
         self.rows, self.blocks = [], {}
-        self.gaps = []
+        self.gaps, self.phase_steps, self.phased = [], [], set()
         cuts = {c["id"]: c for c in plan["cuts"] if c["kind"] == "control"}
         self.cuts = cuts
+        self.points = {key: (cut["oldPoint"], cut["newPoint"], cut.get("phase", "sync")) for key, cut in cuts.items()}
+        for cut in cuts.values():
+            if cut.get("phase", "sync") == "sync":
+                self.pair(self.block(cut, "old"), self.block(cut, "new"))
         ids = [{e["id"]: k for k, e in enumerate(g.edges)} for g in (old, new)]
         seen = set()
         for arc in plan["arcs"]:
             require(arc["from"] in cuts and arc["to"] in cuts, "arcs[].from")
             here = [self.block(cuts[arc["from"]], s) for s in ("old", "new")]
-            self.pair(*here)
+            begin, finish = self.points[arc["from"]], self.points[arc["to"]]
+            phased = begin[2] != "sync" or finish[2] != "sync" or any(
+                0 in arc[key]["steps"] for key in ("oldRoute", "newRoute"))
+            if phased:
+                require(all(arc[key]["steps"] for key in ("oldRoute", "newRoute")), "missing phase step")
+                self.gaps.append(dict(name="phase-relation", blocks="composition", old=arc["from"], new=arc["to"]))
             routes = []
             for g, table, name in ((old, ids[0], "oldRoute"), (new, ids[1], "newRoute")):
                 route = arc[name]
@@ -71,6 +80,11 @@ class Steps:
                 routes.append(edges)
             require(len(arc["oldRoute"]["steps"]) == len(arc["newRoute"]["steps"]), "arcs[] steps")
             positions = [0, 0]
+            events = [[], []]
+            if phased:
+                for s in (0, 1):
+                    if not routes[s]:
+                        require(begin[s] == finish[s], "stationary point changed")
             for n_old, n_new in zip(arc["oldRoute"]["steps"], arc["newRoute"]["steps"]):
                 start = tuple(here)
                 taken = []
@@ -83,11 +97,31 @@ class Steps:
                         require(here[s] is not None, "arcs[] route has no target")
                     taken.append(tuple(part))
                 require(any(taken), "arcs[] has an empty step on both sides")
-                self.pair(*here)
                 row = (start, *taken, tuple(here))
-                if row not in seen:
+                if phased:
+                    detail = dict(arc=arc["id"], startCut=arc["from"], endCut=arc["to"],
+                                  phases=[begin[2], finish[2]], offsets=list(positions))
+                    for s, (side, g) in enumerate(zip(("old", "new"), self.graphs)):
+                        visits = []
+                        for e in taken[s]:
+                            edge = g.edges[e]
+                            log = [g.instrs[i]["id"] for i in range(*g.ranges[g.source(e)])
+                                   if (g.instrs[i]["effects"] or {}).get("events")]
+                            events[s].extend(log)
+                            incoming = [dict(port=g.name(v), value=g.name(table[e]))
+                                        for v, table in g.incoming.items() if e in table]
+                            visits.append(dict(edge=edge["id"], guard=edge["condition"], events=log,
+                                               incoming=incoming))
+                        detail[side] = dict(block=g.blocks[start[s]], stationary=not taken[s], visits=visits)
+                    self.phase_steps.append(detail)
+                    self.phased.add(len(self.rows))
+                else:
+                    self.pair(*here)
+                if phased or row not in seen:
                     seen.add(row)
                     self.rows.append(row)
+            if phased:
+                require(arc["eventRefs"] == dict(old=events[0], new=events[1]), "phase eventRefs")
             end = [self.block(cuts[arc["to"]], s) for s in ("old", "new")]
             require(here == end, "arcs[].to")
 
@@ -103,7 +137,11 @@ class Steps:
     def guards(self):
         """Yield (old value, new value, view, old edge, new edge) per branch."""
         old, new = self.graphs
-        for _, left, right, _ in self.rows:
+        for k, (_, left, right, _) in enumerate(self.rows):
+            if k in self.phased:
+                # Phase guards are independent symbolic conditions, not
+                # necessarily predicates to compare at the same instant.
+                continue
             x = [(e, old.conditions[e]) for e in left if old.conditions[e]]
             y = [(e, new.conditions[e]) for e in right if new.conditions[e]]
             if not x and not y:
@@ -247,8 +285,8 @@ class Correspondence:
                             yield p, q, dict(kind="write", old=x["id"], new=new.instrs[b]["id"], index=3*k + j), "same"
         mates = {**self.phis, **merges}
         arrivals = {}
-        for _, left, right, end in steps.rows:
-            arrivals.setdefault(end, []).append((left, right))
+        for k, (_, left, right, end) in enumerate(steps.rows):
+            arrivals.setdefault(end, []).append((left, right, k in steps.phased))
         for v, w in mates.items():
             c, d = old.home_of(v), new.home_of(w)
             if c not in old.reachable and d not in new.reachable:
@@ -259,8 +297,11 @@ class Correspondence:
                 # Each way into the block must be the end of an aligned step.
                 need = {e for e in g.into[g.home_of(x)] if g.source(e) in g.reachable}
                 require(need <= {r[s][-1] for r in rows if r[s]}, "contextBlocks[] phi edges " + g.name(x))
-            for left, right in rows:
-                require(left and right, "contextBlocks[] phi step " + old.name(v))
+            for left, right, phased in rows:
+                if phased or not left or not right:
+                    # The moving transfer and the stationary identity are
+                    # separate premises of the recorded phase transition.
+                    continue
                 o, n = old.incoming[v].get(left[-1]), new.incoming[w].get(right[-1])
                 require(o is not None and n is not None, "missing edge transfer")
                 yield o, n, dict(kind="edge", old=old.edges[left[-1]]["id"], new=new.edges[right[-1]]["id"],

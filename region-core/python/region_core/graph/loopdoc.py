@@ -45,8 +45,8 @@ def loop_records(old, new, plan, pairs):
         mates = {v: w for v, w in [*relation.phis.items(), *merges.items()]
                  if old.home_of(v) == a and new.home_of(w) == b}
         transfers = []
-        for start, left, right, end in steps.rows:
-            if end != (a, b) or not left or not right:
+        for step, (start, left, right, end) in enumerate(steps.rows):
+            if step in steps.phased or end != (a, b) or not left or not right:
                 continue
             kind = "backedge" if old.source(left[-1]) in x["blocks"] else "entry"
             transfers.append(dict(
@@ -124,6 +124,9 @@ def obligations(records, plan, old, new, regions, conclusion):
         for kind in KINDS:
             row = dict(kind=kind, loop=k, status="unresolved", at=x["header"], regions=[], ports=[],
                        structuralCheck=None, gaps=[])
+            if kind in ("guard", "body", "backedge", "exit") and any(
+                    gap["name"] == "phase-relation" for gap in plan["gaps"]):
+                row["gaps"].append("phase-relation")
             if kind == "body":
                 row["regions"] = body
             if kind in ("init", "backedge"):

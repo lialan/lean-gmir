@@ -51,7 +51,7 @@ def frames(text):
         if not start and not end:
             continue
         complete = len(start) == len(end) == 1 and start == end and m[6] in (None, *start)
-        result.append(dict(position=m[1] or m[4], name=m[2] or m[5], id=m[3] or m[5], function=start[0] if start else "",
+        result.append(dict(index=k, position=m[1] or m[4], name=m[2] or m[5], id=m[3] or m[5], function=start[0] if start else "",
                            manager="legacy" if m[1] else "new", text=body, complete=complete))
     return result
 
@@ -65,12 +65,14 @@ def instances(rows):
         a, b = rows[k], rows[k+1] if k + 1 < len(rows) else None
         if not a["complete"] or not b or not b["complete"]:
             raise Invalid("incomplete dump frame")
+        if a["manager"] != b["manager"] or b["index"] != a["index"] + 1:
+            raise Invalid("non-adjacent or incompatible dump frames")
         if (a["position"], b["position"]) != ("Before", "After") or (a["id"], a["name"], a["function"]) != (
                 b["id"], b["name"], b["function"]):
             raise Invalid("Before frame without its After frame")
         key = a["id"], a["function"]
         result.append(dict(id=a["id"], name=a["name"], function=a["function"], manager=a["manager"],
-                           occurrence=count[key], before=a["text"], after=b["text"]))
+                           indices=[a["index"], b["index"]], occurrence=count[key], before=a["text"], after=b["text"]))
         count[key] += 1
     return result
 
@@ -93,29 +95,49 @@ def same_function(yaml_text, frame_text, name):
     return left is not None and right is not None and program(left) == program(right)
 
 
-def pair_check(before, after, log, name, *, first=None, last=None, occurrence=0):
-    """Compare YAML snapshots with the frames of a run that printed the pass.
-
-    `first` and `last` name the ends of a pass list. They select one pass when
-    equal. Any other number of frames or any difference is a failed check.
-    """
+def pair_check(before, after, log, name, *, first=None, last=None, passes=None, occurrence=0):
+    """Select a complete instance of a pipeline, or a legacy endpoint range."""
     checks = {}
     try:
-        rows = [r for r in frames(log) if r["function"] == name]
-        if first == last:
-            pairs = [p for p in instances(rows) if first in (None, p["id"])]
+        if type(occurrence) is not int or occurrence < 0:
+            raise Invalid("invalid occurrence")
+        rows = frames(log)
+        if any(not r["complete"] for r in rows):
+            raise Invalid("incomplete dump frame")
+        pipeline = list(passes) if passes is not None else ([first] if first == last else [first, last])
+        if not pipeline or (passes is not None and not all(pipeline)):
+            raise Invalid("empty pass list")
+        if len(pipeline) == 1:
+            pairs = [p for p in instances(rows) if p["function"] == name and pipeline[0] in (None, p["id"])]
             checks["frames"] = len(pairs)
             chosen = [p for p in pairs if p["occurrence"] == occurrence]
             if len(chosen) != 1:
                 raise Invalid(f"occurrence {occurrence} of {len(pairs)}")
+            if passes is not None:
+                checks.update(indices=chosen[0]["indices"], passes=pipeline, occurrence=occurrence, scope="pass")
             a, b = chosen[0]["before"], chosen[0]["after"]
         else:
-            left = [r for r in rows if (r["position"], r["id"]) == ("Before", first) and r["complete"]]
-            right = [r for r in rows if (r["position"], r["id"]) == ("After", last) and r["complete"]]
-            checks["frames"] = len(left) + len(right)
-            if len(left) != 1 or len(right) != 1:
-                raise Invalid("expected one frame at each end of the pass list")
-            a, b = left[0]["text"], right[0]["text"]
+            # Endpoint-only logs can identify a range, never intermediate
+            # passes. Explicit pipelines require both frames of every pass.
+            pattern = [(p, pos) for p in pipeline for pos in ("Before", "After")]
+            if passes is None:
+                pattern = [pattern[0], pattern[-1]]
+            selected = [r for r in rows if r["function"] == name]
+            width = len(pattern)
+            if len(selected) % width:
+                raise Invalid("incomplete pipeline")
+            runs = [selected[k:k + width] for k in range(0, len(selected), width)]
+            for run in runs:
+                if [(r["id"], r["position"]) for r in run] != pattern or len({r["manager"] for r in run}) != 1:
+                    raise Invalid("unexpected pass order or manager")
+                if any(r["index"] != run[0]["index"] + i for i, r in enumerate(run)):
+                    raise Invalid("interleaved pipeline")
+            if occurrence >= len(runs):
+                raise Invalid(f"occurrence {occurrence} of {len(runs)}")
+            run = runs[occurrence]
+            checks.update(frames=len(selected), indices=[r["index"] for r in run], passes=pipeline,
+                          occurrence=occurrence, scope="pipeline" if passes is not None else "range")
+            a, b = run[0]["text"], run[-1]["text"]
         checks["before"] = same_function(before, a, name)
         checks["after"] = same_function(after, b, name)
         if not checks["before"] or not checks["after"]:

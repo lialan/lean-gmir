@@ -1,10 +1,8 @@
-"""Turn regions, context and obligations into one acyclic set of claims.
+"""Share local statements while keeping every application and premise explicit."""
+from graphlib import CycleError, TopologicalSorter
 
-The plan is a function of the other evidence files, so a checker rebuilds it
-and compares. Phase 1 resolves only local claims.
-"""
 from . import schema
-from .canon import digest, local_id
+from .canon import digest, local_id, require
 
 
 def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=(), effects=None, covered=None,
@@ -17,33 +15,116 @@ def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=
 
 def build(plan, contract, coverage, regions, relations, instances):
     by_region = {x["regionId"]: x for x in instances}
-    nodes, local, where = [], {}, {}
+    nodes, templates, specs, where = [], {}, {}, {}
+    for x in instances:
+        key = x["statementKey"]
+        templates[key] = templates.get(key, False) or x["status"] == "PROVED"
+    for key, proved in sorted(templates.items()):
+        row = node("local", statement=key, status="checked" if proved else "unresolved")
+        nodes.append(row)
+        templates[key] = row["id"]
+
+    def add(label, kind, requires, ensures, **kw):
+        require(label not in specs, "proof-plan duplicate claim")
+        specs[label] = dict(kind=kind, requires=requires, ensures=ensures, **kw)
+        for p in ensures:
+            require(p not in where, "proof-plan conflicting producers")
+            where[p] = label
+
     for r in regions:
         x = by_region.get(r["id"])
-        row = node("local", statement=x and x["statementKey"], instance=x and x["instanceKey"],
-                   requires=[p["id"] for p in r["entry"]["inputs"]],
-                   ensures=[p["id"] for p in r["exits"][0]["outputs"]], effects=r["effects"],
-                   covered=dict(old=r["source"]["coveredIds"], new=r["target"]["coveredIds"]),
-                   status="checked" if x and x["status"] == "PROVED" else "unresolved")
-        local[r["id"]] = row["id"]
-        where.update((p, row["id"]) for p in row["ensures"])
+        add(("apply", r["id"]), "apply", [p["id"] for p in r["entry"]["inputs"]],
+            [o["id"] for o in r["exits"][0]["outputs"]], statement=x and x["statementKey"],
+            instance=x and x["instanceKey"], effects=r["effects"], covered=dict(region=r["id"],
+                old=r["source"]["coveredIds"], new=r["target"]["coveredIds"]))
+    for b in coverage["contextBlocks"]:
+        add(("context", b["id"]), "context", b["inPorts"], b["outPorts"], covered=b["id"])
+    for s in coverage["sources"]:
+        add(("source", s["id"]), "source", [s["via"]] if s["via"] else [], [s["id"]], covered=s)
+
+    # A compressed run can span both sides of a change after scheduling.
+    # Break such cycles with an explicit unresolved premise, never a self-proof.
+    edges = {k: {where[p] for p in spec["requires"]} for k, spec in specs.items()}
+    blocked = {}
+    while True:
+        try:
+            order = tuple(TopologicalSorter({k: sorted(v) for k, v in edges.items()}).static_order())
+            break
+        except CycleError as exc:
+            path = exc.args[1]
+            a, b = path[0], path[1]
+            edges[b].remove(a)
+            ports = sorted(p for p in specs[b]["requires"] if where[p] == a)
+            gap = node("gap", covered=dict(reason="cyclic-context", ports=ports,
+                                           consumer=list(b), producer=list(a)))
+            nodes.append(gap)
+            blocked.setdefault(b, []).append(gap["id"])
+    ids = {}
+    for k in order:
+        spec = specs[k]
+        needs = {ids[d] for d in edges[k]} | set(blocked.get(k, ()))
+        if spec.get("statement"):
+            needs.add(templates[spec["statement"]])
+        row = node(**spec, needs=needs)
         nodes.append(row)
-    context = [node("context", requires=b["inPorts"], ensures=b["outPorts"], covered=b["id"])
-               for b in coverage["contextBlocks"]]
-    nodes += context
-    joints = []
+        ids[k] = row["id"]
     for cut in plan["cuts"]:
-        needs = {where[p["id"]] for p in cut["ports"] if p["id"] in where}
-        joints.append(node("boundary", needs=needs, requires=[p["id"] for p in cut["ports"]], covered=cut["id"]))
-    nodes += joints
+        ports = [p["id"] for p in cut["ports"]]
+        nodes.append(node("boundary", needs={ids[where[p]] for p in ports}, requires=ports, covered=cut["id"]))
     loops = {}
     for x in relations["obligations"]:
         loops.setdefault(x["loop"], []).append(x)
-    inductions = [node("loop", needs={local[r] for x in rows for r in x["regions"]}, requires=[x["id"] for x in rows])
-                  for _, rows in sorted(loops.items())]
-    nodes += inductions
+    for loop, rows in sorted(loops.items()):
+        nodes.append(node("loop", needs={ids["apply", r] for x in rows for r in x["regions"]},
+                          requires=[x["id"] for x in rows], covered=loop))
     nodes.append(node("root", needs={x["id"] for x in nodes}, ensures=[
         local_id(o) for o in contract["observations"]], covered=coverage["status"]))
-    table = {x["id"]: x for x in nodes}
+    users = {x["id"]: [] for x in nodes}
+    for x in nodes:
+        for dep in x["dependencies"]:
+            users[dep].append(x["id"])
     return schema.stamp("ProofPlan/v1", alignmentHash=digest(plan), contractHash=digest(contract),
-                        nodes=list(table.values()))
+                        nodes=nodes, users=users)
+
+
+def validate(doc, regions, coverage, instances):
+    """Check the saved DAG independently of reconstruction from the plan."""
+    seen, owner, templates, applied, uses, context = {}, {}, {}, set(), {}, set()
+    by_region = {x["regionId"]: x for x in instances}
+    expected = {r["id"]: r for r in regions}
+    blocks = {b["id"]: b for b in coverage["contextBlocks"]}
+    for row in doc["nodes"]:
+        key, kind, at = row["id"], row["kind"], row["coveredIds"]
+        deps = set(row["dependencies"])
+        require(key not in seen and deps <= seen.keys(), "proof-plan.nodes duplicate, cycle or dangling dependency")
+        require(kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
+        if kind == "local":
+            require(row["statementKey"] not in templates, "proof-plan.nodes duplicate template")
+            templates[row["statementKey"]] = key
+        if kind == "apply":
+            rid = at["region"]
+            require(rid in expected and rid not in applied, "proof-plan.nodes application")
+            applied.add(rid)
+            r = expected[rid]
+            require(row["requires"] == [p["id"] for p in r["entry"]["inputs"]] and
+                    row["ensures"] == [p["id"] for p in r["exits"][0]["outputs"]], "proof-plan.nodes ports")
+            if rid in by_region:
+                x = by_region[rid]
+                require(row["instanceKey"] == x["instanceKey"] and templates[x["statementKey"]] in deps,
+                        "proof-plan.nodes instance")
+        if kind == "context":
+            require(at in blocks and at not in context and row["requires"] == blocks[at]["inPorts"]
+                    and row["ensures"] == blocks[at]["outPorts"], "proof-plan.nodes context")
+            context.add(at)
+        if kind in ("context", "apply", "source", "boundary"):
+            for p in row["requires"]:
+                require(owner.get(p) in deps or any(seen[d]["kind"] == "gap" and p in
+                        seen[d]["coveredIds"]["ports"] for d in deps), "proof-plan.nodes missing source")
+            for p in row["ensures"]:
+                require(p not in owner, "proof-plan.nodes duplicate source")
+                owner[p] = key
+        seen[key], uses[key] = row, []
+        for d in deps:
+            uses[d].append(key)
+    require(applied == expected.keys() and context == blocks.keys() and uses == doc["users"],
+            "proof-plan.nodes coverage")

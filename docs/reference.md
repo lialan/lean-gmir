@@ -686,6 +686,11 @@ Otherwise `status` describes the regions.
 | `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |
 | `CAPTURE_LIMIT` | The compiler reached a resource limit. |
 
+`legacy` is `SKIPPED` when a straight integer function is too long for the
+whole-function path. A region that is never sent to Lean keeps its reason in
+`instances.json`, and strict replay lists it in `skipped`. `ACCEPTED` means
+that the evidence is consistent. It does not mean that every region is proved.
+
 Read `coverage` and `gaps` before you rely on a result. A loop stays
 `partial`, and `relations.json` lists its seven open obligations. Memory
 accesses, unknown implicit writes, irreducible loops and nondeterministic

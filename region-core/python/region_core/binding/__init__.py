@@ -6,6 +6,7 @@ closure or extraction code. Every failure names the field it rejects.
 from .. import statement
 from ..canon import RegionError, canonical, expand
 from ..effects import function_gaps, region_effects
+from ..graph.ports import interfaces
 from ..graph.loopdoc import loop_records, meets
 from ..graph.partition import Groups
 from ..graph.relate import Correspondence, Steps, inert, pairs_of, trap_gaps
@@ -52,9 +53,11 @@ def check_function(old, new, contract, plan, coverage, regions):
     relation.check_nodes()
     steps = Steps(plan, old, new)
     for c in plan["cuts"]:
-        if c["kind"] == "control":
+        if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
     demand(not steps.blocks or steps.blocks.get(old.entry) == new.entry, "cuts[] entry")
+    demand(coverage["phaseSteps"] == steps.phase_steps, "coverage.phaseSteps")
+    demand(all(g in plan["gaps"] for g in steps.gaps), "phase relation gap")
     missing = {(side, block) for side, block in steps.complete()}
     named = {("old", g["old"]) for g in plan["gaps"]} | {("new", g["new"]) for g in plan["gaps"]}
     demand(missing <= named, "arcs[] coverage", str(sorted(missing - named)))
@@ -92,6 +95,8 @@ def check_function(old, new, contract, plan, coverage, regions):
         demand(r["constraints"] == constraints, "regions[].constraints")
         demand([g for g in r["gaps"] if g["name"] != "verifier-limit"] == gaps, "regions[].gaps")
     ownership(graphs, context, coverage, regions)
+    blocks, sources = interfaces(graphs, coverage["contextBlocks"], regions, steps)
+    demand(blocks == coverage["contextBlocks"] and sources == coverage["sources"], "contextBlocks[] interfaces")
     records = loop_records(old, new, plan, context)
     for r in regions:
         touched = r["control"]["loops"]
@@ -158,14 +163,15 @@ def same_input(relation, old, new, o, n):
 
 
 @guarded
-def check_binding(old, new, contract, relation, region, instance, syntax):
+def check_binding(old, new, contract, relation, region, instance, syntax, *, limits=None):
     """Project the region again and compare it with the recorded statement."""
     graphs = old, new
     demand(region["direction"] == contract["direction"] == "new_refines_old", "direction")
     records = region["source"], region["target"]
     ports = region["entry"]["inputs"]
     for key, want in (("inputs", ports), ("outputs", region["exits"][0]["outputs"]), ("frame", region["frame"])):
-        demand(instance[key] == want, "instances[]." + key)
+        if instance is not None:
+            demand(instance[key] == want, "instances[]." + key)
     keys = ({}, {})
     types = {}
     for k, p in enumerate(ports):
@@ -240,10 +246,16 @@ def check_binding(old, new, contract, relation, region, instance, syntax):
                 first = min(values, default=None)
                 demand(all(relation.congruent(s, first, v) for v in values), "entry.inputs[] source", str(k))
     built = statement.build(tables[0], tables[1], roots, types)
-    demand(canonical(built["dag"]) == canonical(instance["dag"]), "instances[].dag")
+    if instance is not None:
+        demand(canonical(built["dag"]) == canonical(instance["dag"]), "instances[].dag")
+    if limits is not None:
+        over = statement.limit_gap(limits, built["dag"])
+        expected = [dict(over, old=None, new=None, blocks="statement")] if over else []
+        demand([g for g in region["gaps"] if g["name"] == "verifier-limit"] == expected, "regions[].limits")
+        demand(bool(over) == (instance is None), "instances[] coverage")
     demand(built["inputs"] == list(range(len(ports))), "entry.inputs[] order")
     demand(built["outputs"] == [o["slot"] for o in outs], "exits[].outputs[].slot")
-    text = statement.render(built["dag"], syntax)
+    text = statement.render(built["dag"], syntax) if instance is not None else None
     demand(region["frame"] == frame_of(graphs, [o["uses"] for o in outs], covered), "frame")
     for p in region["frame"]:
         for s, name in ((0, "old"), (1, "new")):
@@ -280,7 +292,7 @@ def relate(old, new, plan, coverage):
     relation = Correspondence(old, new, pairs_of(coverage["contextBlocks"], old, new))
     steps = Steps(plan, old, new)
     for c in plan["cuts"]:
-        if c["kind"] == "control":
+        if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
     relation.mates = relation.merges(steps)
     left, right = {}, {}

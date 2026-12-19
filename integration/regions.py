@@ -12,7 +12,7 @@ import region_capture
 from dependencies import search_digest
 from mir import Unsupported
 from region_graph import Syntax, opcode_table
-from region_replay import identity, project, raw_record, semantic_profile
+from region_replay import identity, project, raw_record, semantic_profile, statement_failure
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
@@ -24,7 +24,6 @@ from region_core.graph.model import content_digest
 from region_core.keys import locate_changes
 from region_core.planner import Planner
 from region_core.store import ProofCache
-from worker import HEADER
 
 DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
@@ -39,17 +38,25 @@ class Clock:
     def __init__(self):
         self.start = time.monotonic()
         self.stages = dict.fromkeys(STAGES)
+        self.cpu_ms = dict.fromkeys(STAGES)
         self.current = []
+        self.retries, self.retry_seconds = 0, 0.0
+
+    @staticmethod
+    def cpu():
+        own, child = (resource.getrusage(k) for k in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+        return own.ru_utime + own.ru_stime + child.ru_utime + child.ru_stime
 
     def __call__(self, name):
-        self.current.append((name, time.monotonic()))
+        self.current.append((name, time.monotonic(), self.cpu()))
         return self
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
-        name, start = self.current.pop()
+        name, start, cpu = self.current.pop()
+        self.cpu_ms[name] = (self.cpu_ms[name] or 0) + 1000 * (self.cpu() - cpu)
         self.stages[name] = (self.stages[name] or 0) + 1000 * (time.monotonic() - start)
 
     def row(self, command):
@@ -57,12 +64,14 @@ class Clock:
         fields = {k: None if v is None else round(v) for k, v in self.stages.items()}
         ran = proof.STATS["lean_processes"] > 0
         fields.update(
+            stage_cpu_ms={k: None if v is None else round(v) for k, v in self.cpu_ms.items()},
             compose_ms=None, replay_ms=None, library_check_ms=proof.STATS["library_check_ms"] if ran else None,
             library_check_count=proof.STATS["library_check_count"], lean_processes=proof.STATS["lean_processes"],
             lean_import_ms=None, lean_elab_ms=proof.STATS["lean_elab_ms"] if ran else None,
             cpu_user_ms=round(1000 * (own.ru_utime + child.ru_utime)),
             cpu_sys_ms=round(1000 * (own.ru_stime + child.ru_stime)), child_max_rss_kb=child.ru_maxrss,
-            peak_rss_bytes=own.ru_maxrss * 1024, retry_count=0, retry_wall_ms=0,
+            peak_rss_bytes=own.ru_maxrss * 1024, retry_count=self.retries,
+            retry_wall_ms=round(self.retry_seconds * 1000),
             verify_wall_ms=round(1000 * (time.monotonic() - self.start)), load_avg=[f"{x:.2f}" for x in os.getloadavg()],
             cpu_count=os.cpu_count(), lean_num_threads=int(os.environ.get("LEAN_NUM_THREADS", "4")))
         return schema.stamp("Timing/v1", command=command, **fields)
@@ -132,6 +141,8 @@ class Case:
                     k: str(v) for k, v in self.witness["inputs"].items()}, old=str(self.witness["old"]),
                     new=str(self.witness["new"])), detail="entryWitness")
             p.prepare()
+            clock.retries += p.retries
+            clock.retry_seconds += p.retry_seconds
         self.regions, self.statements = p.closed.regions, p.closed.statements
         with clock("discover_ms"):
             self.relations, notes = discover(p.plan, self.regions, old, new, self.contract, self.budget, banks)
@@ -139,7 +150,7 @@ class Case:
                 p.log("discover", failure=x["failure"], at=x["at"], source="data", witness=x["witness"])
         self.files["alignment.json"], self.files["coverage.json"] = p.plan.doc, p.closed.coverage
         with clock("vc_ms"):
-            self.texts_of = {}
+            self.texts_of, self.skipped = {}, {}
             for r in self.regions:
                 r["coverageRef"] = digest(p.closed.coverage)
                 r["obligationIds"] = [x["id"] for b in self.relations["boundaries"] for x in b["requires"]
@@ -148,12 +159,10 @@ class Case:
                 if r["id"] in p.closed.failures:
                     continue
                 dag = self.statements[r["id"]]["dag"]
-                if unstable := self.unstable(dag):
-                    p.closed.failures[r["id"]] = ("UNSUPPORTED", "opcode-not-revision-stable", unstable)
-                    continue
                 text = statement.render(dag, Syntax)
-                if len(text.encode()) > self.budget["limits"]["bytes"]:
-                    p.closed.failures[r["id"]] = ("UNKNOWN", "verifier-limit", "bytes")
+                if failure := statement_failure(dag, text, self.capture, self.budget):
+                    p.closed.failures[r["id"]] = failure["status"], failure["reason"], failure["detail"]
+                    self.skipped[r["id"]] = failure
                     continue
                 self.texts_of[r["id"]] = text
 
@@ -165,14 +174,6 @@ class Case:
             return []
         self.witness, self.sampled = found["witness"], found["completed"]
         return found["banks"]
-
-    def unstable(self, dag):
-        """Name an opcode whose meaning can differ from the pinned revision."""
-        compiler = self.capture["captureCompiler"] or {}
-        if compiler.get("commit") == HEADER["llvm"]:
-            return None
-        stable = set(opcode_table()["stable"])
-        return next((op for op, *_ in dag["nodes"] if op.partition(":")[0] not in stable), None)
 
     def goals(self):
         return list(self.texts_of.items()) if self.planner else []
@@ -209,22 +210,26 @@ class Case:
                 row = dict(id=r["id"], scope="ValueSlice", statementKey=self.key(r["id"]), instanceKey=None, oldOps=ops[0],
                            newOps=ops[1], reason=None)
                 self.rows.append(row)
+                skip = self.skipped.get(r["id"])
                 if r["id"] in failures:
                     row["status"], row["reason"], limit = failures[r["id"]]
                     if limit:
                         row["limit"] = limit
-                    continue
-                text = self.texts_of[r["id"]]
-                answer = answers[text]
+                    if not skip:
+                        continue
+                    answer = dict(status=skip["status"], rewrite=None)
+                else:
+                    answer = answers[self.texts_of[r["id"]]]
                 certificate = answer.get("certificate")
                 x = instances.record(
                     r, dag, self.contract, checker_deps=proof.checker_digest(), search_deps=search_digest(),
                     raw=dict(old=describe[0](r["source"]["coveredIds"]), new=describe[1](r["target"]["coveredIds"])),
                     rewrite=answer["rewrite"], status=answer["status"], certificate=certificate,
-                    certificate_sha=answer.get("certificateSHA256"))
+                    certificate_sha=answer.get("certificateSHA256"), failure=skip)
                 records.append(x)
                 row["instanceKey"] = x["instanceKey"]
-                row["status"], row["reason"] = self.planner.settle(r, answer["status"])
+                if not skip:
+                    row["status"], row["reason"] = self.planner.settle(r, answer["status"])
                 if answer["status"] == "REFUTED":
                     row["counterexample"] = answer["counterexample"]
                     slot = answer["counterexample"]["output"]
@@ -293,6 +298,7 @@ class Case:
         uniform = own and not legacy["status"].startswith("SLICE_")
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION, conclusion=contract.RETURNS,
+            captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
             legacy=legacy and dict(status=legacy["status"], reason=legacy.get("reason") or
                                    legacy.get("forward", {}).get("reason")), regions=self.rows,
             scope="Function" if uniform else "ValueSlice" if self.rows else None,
@@ -370,9 +376,10 @@ class Batch:
 
     def prove(self):
         from verify import verify_batch
-        owners = {}
+        owners, local = {}, []
         for case, *_ in self.cases:
             for rid, text in case.goals():
+                local.append(text)
                 owners.setdefault(text, (case, rid))
         known = {}
         with self.clock("cache_ms"):
@@ -386,7 +393,11 @@ class Batch:
         try:
             with self.clock("prove_ms"):
                 texts = list(dict.fromkeys([*owners, *old]))
-                rows = verify_batch(self.directory, texts, {}, single=True, known=known) if texts else []
+                submitted = set()
+                rows = verify_batch(self.directory, texts, {}, single=True, known=known,
+                                    submitted=submitted) if texts else []
+            self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
+                             (("local", local), ("legacy", old), ("distinct", texts))}
             self.answers = dict(zip(texts, rows, strict=True))
             for text, answer in self.answers.items():
                 if answer.get("certificate"):
@@ -440,9 +451,45 @@ class Batch:
         return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
                     regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
                     bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
-                    supportedShare=good / len(changed) if changed else None,
+                    rewrites=self.rewrites, supportedShare=good / len(changed) if changed else None,
                     cache=dict(hits=self.store.hits, misses=self.store.misses, waits=self.store.waits),
                     libraryChecks=proof.STATS["library_check_count"], leanProcesses=proof.STATS["lean_processes"])
+
+
+def rewrite_stats(texts, submitted):
+    sizes = [len(t.encode()) for t in texts]
+    return dict(requests=len(texts), distinct=len(set(texts)), bytes=sum(sizes), maxBytes=max(sizes, default=0),
+                submitted=len(submitted.intersection(texts)))
+
+
+def oversized_pure(*sides):
+    """Skip full rewrite construction only for straight-line scalar integer chains."""
+    limit = evidence.LIMITS["instructionsPerSide"]
+    if all(len(lines) <= limit for lines in sides):
+        return False
+    pure = {k.split(":")[0] for k in opcode_table()["operations"]} | {"G_CONSTANT"}
+    large = False
+    for lines in sides:
+        count = blocks = 0
+        for line in lines:
+            if line.startswith("bb."):
+                blocks += 1
+                continue
+            if line.startswith(("liveins:", ";", "#")):
+                continue
+            dest, sep, expr = line.partition(" = ")
+            if not sep or " :: " in expr or "implicit" in expr or "<" in line:
+                return False
+            op = expr.partition(" ")[0]
+            if op not in pure or not (re.fullmatch(r"%\w+:_\([is]\d+\)", dest)
+                                      or op == "COPY" and re.fullmatch(r"\$\w+", dest)):
+                return False
+            if op not in ("G_CONSTANT", "COPY"):
+                count += 1
+        if blocks != 1:
+            return False
+        large |= count > limit
+    return large
 
 
 def only_regions(lines):
