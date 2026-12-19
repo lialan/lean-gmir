@@ -12,7 +12,7 @@ from mir import Unsupported
 from region_graph import Syntax, build_graph, build_profile, flags_of, opcode_table, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
-from region_core.canon import digest, expand, sha256
+from region_core.canon import RegionError, digest, expand, sha256
 from region_core.graph.model import Graph
 from worker import HEADER
 

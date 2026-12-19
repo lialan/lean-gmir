@@ -93,7 +93,7 @@ theorem rule_valid : rule.Valid := by
     congr 1
 
 /-- The relation after the fragment: r3 and r4 exist on the old side only. -/
-def D1 : Rel := { kill := [(32, 3), (32, 4)] }
+def D1 : Rel := { kill := killSet [3, 4] }
 def Γ : Nat → Rel := fun _ => {}
 
 theorem prefix_sim : InstsSim {} P P {} := .same (by decide)
@@ -199,7 +199,7 @@ theorem rule_valid : rule.Valid := by
 
 /-- The relation at the join: r3 exists on the old side only. Each path
     establishes its own relation; both imply this one at the join. -/
-def DJ : Rel := { kill := [(32, 3)] }
+def DJ : Rel := { kill := killSet [3] }
 def Γ : Nat → Rel := fun pc => if pc = 3 then DJ else {}
 
 theorem entry_sim : BlockSim Γ (Γ 0) entry entry := .mk (.same (by decide)) (by decide)
@@ -362,7 +362,7 @@ theorem noCond_new_undef : newNoCond.machine.run 3
 theorem noCond_refuted : ¬ Diamond.old.Refines newNoCond :=
   not_refines_of_undef Diamond.swap_old_run noCond_new_undef
 /-- The condition is an old-only instruction, so it must be killed ... -/
-def DK : Rel := { kill := [(1, 1)] }
+def DK : Rel := { kill := killSet [1] }
 theorem noCond_oldOnly : oldOnlyOK {} ⟨1, 1, .cmp .eq (r 102) (k 0)⟩ DK = true := by decide
 /-- ... and then `termOK` rejects the branch. -/
 theorem noCond_term_rejected : termOK Diamond.Γ DK Diamond.entry.term (.brcond 1 1 [] 2 []) = false := by
@@ -466,16 +466,16 @@ def CM : List Inst := [i32 6 (.bin .xor (r 5) (r 3))]
 
 /-- Positive: with both outputs listed, the region frame and the suffix chunk pass. -/
 theorem multi_both_ok : regionOK {} F GM [(32, 1, 1)] [] [] [(32, 3, 3), (32, 5, 5)]
-    { kill := [(32, 4)] } = true := by decide
-theorem multi_both_suffix_ok : chunkOK { kill := [(32, 4)] } CM = true := by decide
+    { kill := killSet [4] } = true := by decide
+theorem multi_both_suffix_ok : chunkOK { kill := killSet [4] } CM = true := by decide
 
 /-- Output r3 omitted: the frame check forces r3 into `kill` ... -/
 theorem multi_omit_claim_rejected : regionOK {} F GM [(32, 1, 1)] [] [] [(32, 5, 5)]
-    { kill := [(32, 4)] } = false := by decide
+    { kill := killSet [4] } = false := by decide
 theorem multi_omit_kill_ok : regionOK {} F GM [(32, 1, 1)] [] [] [(32, 5, 5)]
-    { kill := [(32, 3), (32, 4)] } = true := by decide
+    { kill := killSet [3, 4] } = true := by decide
 /-- ... and then the suffix that reads r3 is rejected. -/
-theorem multi_omit_suffix_rejected : chunkOK { kill := [(32, 3), (32, 4)] } CM = false := by decide
+theorem multi_omit_suffix_rejected : chunkOK { kill := killSet [3, 4] } CM = false := by decide
 
 /-! Swapped input identity: old x (r1) paired with new y (r2). -/
 
@@ -487,7 +487,7 @@ theorem correct_input_ok : regionOK {} F G [(32, 1, 1)] [] [] [(32, 5, 5)] D1 = 
 /-! A live-through register (y = r2) clobbered on the new side only. -/
 
 def clobber : Inst := i32 2 (k 0)
-def D1k : Rel := { kill := [(32, 3), (32, 4), (32, 2)] }
+def D1k : Rel := { kill := killSet [3, 4, 2] }
 
 /-- Keeping the claim on r2 is rejected by the frame check. -/
 theorem clobber_keep_rejected : newOnlyOK D1 clobber D1 = false := by decide

@@ -153,6 +153,12 @@ class Composer:
                     value = self.constant(side, w, r)
                     if value is not None and (w, r) not in own and (w, r, value) not in found:
                         found.append((w, r, value))
+            # An output that a constant outside the region defines is a literal in the certificate.
+            for w, o, n in outs:
+                r = o if side == "old" else n
+                value = self.constant(side, w, r)
+                if value is not None and (w, r) not in own and (w, r, value) not in found:
+                    found.append((w, r, value))
             consts[side] = found
         return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, ca=consts["old"],
                     cb=consts["new"], certificate=row["certificate"],
@@ -207,10 +213,19 @@ class Composer:
                 limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
                 want = {s: [x for x in expand(row["coveredIds"][s], limit[s])
                             if x in (self.old if s == "old" else self.new).where] for s in ("old", "new")}
-                if olds[i:i + len(want["old"])] != want["old"] or news[j:j + len(want["new"])] != want["new"]:
-                    fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
-                units.append(self.region_unit(k, want["old"], want["new"]))
-                i, j = i + len(want["old"]), j + len(want["new"])
+                span = {}
+                for side, order, at in (("old", olds, i), ("new", news, j)):
+                    # The region takes every instruction up to its last member. A one-sided constant
+                    # between two members joins the region: it reads nothing, so the rule is the same.
+                    last = max((order.index(x) for x in want[side] if x in order), default=at - 1)
+                    span[side] = order[at:last + 1]
+                    extra = [x for x in span[side] if x not in want[side]]
+                    if not set(want[side]) <= set(span[side]) or any(
+                            self.kinds[side].get(x, ("",))[0] != "delete" or literal(self.inst(side, x)) is None
+                            for x in extra):
+                        fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
+                units.append(self.region_unit(k, span["old"], span["new"]))
+                i, j = i + len(span["old"]), j + len(span["new"])
             else:
                 fail("try-other-cut", f"block {b} cannot be aligned in program order")
         return units

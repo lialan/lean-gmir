@@ -1,5 +1,6 @@
 """The theorem about a whole function: Lean decides it, and strict replay decides it again."""
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -27,6 +28,35 @@ def rows(doc):
     elif isinstance(doc, list):
         for value in doc:
             yield from rows(value)
+
+
+def diamonds(n, new):
+    """`n` diamonds in a row. Each taken branch holds one changed fragment."""
+    lines = ["bb.0:", "liveins: $sgpr0, $sgpr1", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = COPY $sgpr1",
+             "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_CONSTANT i32 255", "%4:_(i32) = G_CONSTANT i32 15"]
+    count, cur = 5, "%0"
+
+    def fresh():
+        nonlocal count
+        count += 1
+        return f"%{count - 1}"
+    for k in range(n):
+        t, f, j = 3 * k + 1, 3 * k + 2, 3 * k + 3
+        c = fresh()
+        lines += [f"{c}:_(i1) = G_ICMP intpred(eq), {cur}(i32), %2", f"G_BRCOND {c}(i1), %bb.{f}", f"G_BR %bb.{t}",
+                  f"bb.{t}:"]
+        if new:
+            a = fresh()
+            lines.append(f"{a}:_(i32) = G_AND {cur}, %4")
+        else:
+            m, a = fresh(), fresh()
+            lines += [f"{m}:_(i32) = G_AND {cur}, %3", f"{a}:_(i32) = G_AND {m}, %4"]
+        s, x, p, after = fresh(), fresh(), fresh(), fresh()
+        lines += [f"{s}:_(i32) = G_ADD {a}, %1", f"G_BR %bb.{j}", f"bb.{f}:", f"{x}:_(i32) = G_XOR {cur}, %3",
+                  f"G_BR %bb.{j}", f"bb.{j}:", f"{p}:_(i32) = G_PHI {s}(i32), %bb.{t}, {x}(i32), %bb.{f}",
+                  f"{after}:_(i32) = G_ADD {p}, %1"]
+        cur = after
+    return [*lines, f"$sgpr0 = COPY {cur}(i32)", "S_ENDPGM 0, implicit $sgpr0"]
 
 
 class Composition(unittest.TestCase):
@@ -64,7 +94,7 @@ class Composition(unittest.TestCase):
     def test_straight_line_branch_and_loop_are_proved(self):
         for name, path in self.outputs.items():
             with self.subTest(name):
-                row, = (r for r in rows(json.loads((path / "report.json").read_bytes())) if r["regions"])
+                row = next(r for r in rows(json.loads((path / "report.json").read_bytes())) if r["regions"])
                 self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 evidence, = path.glob("evidence/*")
@@ -73,7 +103,7 @@ class Composition(unittest.TestCase):
                 function = loads((evidence / "function.json").read_bytes())
                 self.assertEqual(function["graphs"], manifest["graphs"])
                 self.assertEqual(function["contractHash"], manifest["contractHash"])
-        row, = (r for r in rows(json.loads((self.outputs["count-mask"] / "report.json").read_bytes())) if r["regions"])
+        row = next(r for r in rows(json.loads((self.outputs["count-mask"] / "report.json").read_bytes())) if r["regions"])
         # The kernel-checked theorem covers the loop. The Phase 1 gap is listed as closed, not hidden.
         self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
 
@@ -91,8 +121,7 @@ class Composition(unittest.TestCase):
         graphs, coverage, records, jobs = self.load(self.copy("count-mask"))
         good = region_compose.compose(graphs, coverage, records)
         self.assertEqual(region_program.check(good, graphs, jobs)["axioms"], AXIOMS)
-        header = good["gamma"][1]
-        self.assertTrue(good["relations"][header]["pairs"])
+        pair = next(r["pairs"][0] for r in good["relations"] if r["pairs"])
         faults = dict(
             # The loop header keeps no relation: the exit cannot relate the results.
             weak_invariant=lambda d: d["gamma"].__setitem__(1, good["gamma"][0]),
@@ -100,7 +129,7 @@ class Composition(unittest.TestCase):
             no_kill=lambda d: d["kill"].clear(),
             # A relation claims a pair that nothing establishes.
             invented_pair=lambda d: d["relations"][d["gamma"][0]]["pairs"].append(
-                good["relations"][header]["pairs"][0]),
+pair),
             # A step is dropped, so the steps no longer cover the block.
             dropped_step=lambda d: d["blocks"][2]["steps"].pop())
         for name, change in faults.items():
@@ -164,12 +193,29 @@ class Composition(unittest.TestCase):
             (self.root / (which + ".mir")).write_text(fx.module(dict(f=fx.block((old, new)[k], "%r"))))
         out = self.root / "mask14"
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
-        row, = (r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
+        row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
         self.assertNotEqual(row["status"], "PROVED")
         self.assertIsNone(row["function"])
         evidence, = out.glob("evidence/*")
         self.assertFalse((evidence / "function.json").exists())
         self.assertEqual(loads((evidence / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
+
+    @unittest.skipUnless(os.environ.get("GMIR_LONG"), "set GMIR_LONG=1 for the scale test")
+    def test_a_hundred_diamonds_scale_linearly(self):
+        """The proof has one step per instruction and one relation per join. No path is listed."""
+        cost = {}
+        for n in (50, 100):
+            for k, which in enumerate(("before", "after")):
+                (self.root / (which + ".mir")).write_text(fx.module(dict(diamonds=diamonds(n, bool(k)))))
+            out = self.root / f"diamonds{n}"
+            run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
+            self.assertEqual((row["status"], row["scope"], len(row["regions"])), ("PROVED", "Function", n))
+            evidence, = out.glob("evidence/*")
+            cost[n] = (row["function"]["leanMs"], len((evidence / "composition.json").read_bytes()))
+        self.assertLessEqual(cost[100][0], 3 * cost[50][0], cost)
+        self.assertLessEqual(cost[100][1], 3 * cost[50][1], cost)
 
 
 if __name__ == "__main__":

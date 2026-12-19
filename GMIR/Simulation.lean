@@ -22,20 +22,24 @@ namespace GMIR
 open RegionCore
 
 /-- The relation between both register files at one program point.
-    * `kill`: registers `(w, id)` without a claim. Every other register of the
+    * `kill`: a bit set of register ids without a claim, as a number: the kernel
+      tests a bit in constant time, so a check does not grow with the function. Every other register of the
       old side is refined by the register of the same name on the new side.
     * `pairs`: `(w, old, new)`, the old register is refined by the new one.
     * `oldConst`, `newConst`: `(w, id, n)`, the register holds the defined value `n`. -/
 structure Rel where
-  kill : List (Nat × Nat) := []
+  kill : Nat := 0
   pairs : List (Nat × Nat × Nat) := []
   oldConst : List (Nat × Nat × Nat) := []
   newConst : List (Nat × Nat × Nat) := []
 
+/-- The kill set that holds the listed register ids. -/
+def killSet (ids : List Nat) : Nat := ids.foldl (fun m i => m ||| 1 <<< i) 0
+
 def constVal (w n : Nat) : Value w := .val (BitVec.ofNat w n)
 
 structure Rel.Holds (D : Rel) (so sn : Regs) : Prop where
-  free : ∀ w i, (w, i) ∉ D.kill → Refines (so w i) (sn w i)
+  free : ∀ w i, D.kill.testBit i = false → Refines (so w i) (sn w i)
   pairs : ∀ w a b, (w, a, b) ∈ D.pairs → Refines (so w a) (sn w b)
   oldConst : ∀ w i n, (w, i, n) ∈ D.oldConst → so w i = constVal w n
   newConst : ∀ w i n, (w, i, n) ∈ D.newConst → sn w i = constVal w n
@@ -43,12 +47,12 @@ structure Rel.Holds (D : Rel) (so sn : Regs) : Prop where
 /-- The old register `a` is refined by the new register `b`: a listed pair, or
     one name that is not killed. -/
 def Rel.related (D : Rel) (w a b : Nat) : Bool :=
-  decide ((w, a, b) ∈ D.pairs) || (a == b && !decide ((w, a) ∈ D.kill))
+  decide ((w, a, b) ∈ D.pairs) || (a == b && !D.kill.testBit a)
 
 theorem Rel.Holds.related {D : Rel} {so sn : Regs} (h : D.Holds so sn) {w a b : Nat}
     (r : D.related w a b = true) : Refines (so w a) (sn w b) := by
   simp only [Rel.related, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, beq_iff_eq,
-    Bool.not_eq_true', decide_eq_false_iff_not] at r
+    Bool.not_eq_true'] at r
   rcases r with p | ⟨rfl, k⟩
   · exact h.pairs w a b p
   · exact h.free w a k
@@ -59,7 +63,8 @@ theorem Rel.Holds.related {D : Rel} {so sn : Regs} (h : D.Holds so sn) {w a b : 
     and must not mention a written register. -/
 def frameOK (D : Rel) (wo wn : List (Nat × Nat)) (outs : List (Nat × Nat × Nat))
     (co cn : List (Nat × Nat × Nat)) (D' : Rel) : Bool :=
-  (D.kill ++ wo ++ wn).all (fun k => decide (k ∈ D'.kill) || decide ((k.1, k.2, k.2) ∈ outs)) &&
+  (D.kill &&& D'.kill == D.kill) &&
+  (wo ++ wn).all (fun k => D'.kill.testBit k.2 || decide ((k.1, k.2, k.2) ∈ outs)) &&
   D'.pairs.all (fun p => decide (p ∈ outs) ||
     (D.related p.1 p.2.1 p.2.2 && !decide ((p.1, p.2.1) ∈ wo) && !decide ((p.1, p.2.2) ∈ wn))) &&
   D'.oldConst.all (fun c => decide (c ∈ co) ||
@@ -77,14 +82,17 @@ theorem Rel.Holds.frame {D D' : Rel} {so sn to tn : Regs} {wo wn : List (Nat × 
     (hcn : ∀ w i n, (w, i, n) ∈ cn → tn w i = constVal w n) : D'.Holds to tn := by
   simp only [frameOK, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq,
     Bool.not_eq_true', decide_eq_false_iff_not, List.mem_append] at ok
-  obtain ⟨⟨⟨hk, hp⟩, ho⟩, hn⟩ := ok
+  obtain ⟨⟨⟨⟨hs, hk⟩, hp⟩, ho⟩, hn⟩ := ok
   refine ⟨?_, ?_, ?_, ?_⟩
   · intro w i nk
     by_cases o : (w, i, i) ∈ outs
     · exact hout w i i o
-    · have a : (w, i) ∉ D.kill := fun m => (hk (w, i) (.inl (.inl m))).elim nk o
-      have b : (w, i) ∉ wo := fun m => (hk (w, i) (.inl (.inr m))).elim nk o
-      have c : (w, i) ∉ wn := fun m => (hk (w, i) (.inr m)).elim nk o
+    · have a : D.kill.testBit i = false := by
+        have t := Nat.testBit_and D.kill D'.kill i
+        rw [beq_iff_eq.mp hs, nk, Bool.and_false] at t
+        exact t
+      have b : (w, i) ∉ wo := fun m => (hk (w, i) (.inl m)).elim (by simp [nk]) o
+      have c : (w, i) ∉ wn := fun m => (hk (w, i) (.inr m)).elim (by simp [nk]) o
       rw [keepO w i b, keepN w i c]
       exact h.free w i a
   · intro w a b m
