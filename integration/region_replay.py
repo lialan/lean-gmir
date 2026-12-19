@@ -218,9 +218,32 @@ def check_index(directory):
     return claims
 
 
-def check_claims(directory, claims, rows, adapter):
-    """Compare each claim of the run index with the replayed result of its function."""
+def legacy_jobs(directory, claims, rows, adapter):
+    """The certificate of the older path for each row that it decides, with the rewrite built again."""
+    from gisel import legacy_obligation
     jobs = {}
+    for row in rows:
+        x = claims.get(row["evidence"])
+        if x is None or x["basis"] != "legacy-rewrite":
+            continue
+        item, path = x["legacy"], Path(row["evidence"])
+        text = (directory / item["rewrite"]).read_bytes()
+        # The recorded rewrite must be the one that the snapshots of this function give.
+        capture = json.loads((path / "capture.json").read_bytes())
+        ident = json.loads((path / "manifest.json").read_bytes())["identity"]
+        try:
+            again = legacy_obligation(*(adapter.text(path, capture, ident, side) for side in ("old", "new")),
+                                      ident["function"])
+        except Exception as exc:  # A snapshot that the older path cannot read gives no rewrite.
+            raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite: {exc}") from exc
+        if again is None or again.encode() != text:
+            raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite is not the rewrite of this function")
+        jobs[row["evidence"]] = (item, ((directory / item["certificate"]).read_bytes(), text))
+    return jobs
+
+
+def check_claims(claims, rows, legacy, answers):
+    """Compare each claim of the run index with the replayed result of its function."""
     for row in rows:
         x = claims.get(row["evidence"])
         if x is None:
@@ -231,26 +254,9 @@ def check_claims(directory, claims, rows, adapter):
             if x["basis"] == name and DECISIVE.fullmatch(x["status"]) and not (
                     function and function["status"] == status and function["conclusion"] == x["conclusion"]):
                 raise proof.Rejected(f"{row['evidence']}: run.json status is not the replayed function result")
-        if x["basis"] == "legacy-rewrite":
-            item = x["legacy"]
-            text = (directory / item["rewrite"]).read_bytes()
-            # The recorded rewrite must be the one that the snapshots of this function give.
-            from gisel import legacy_obligation
-            path = Path(row["evidence"])
-            capture = json.loads((path / "capture.json").read_bytes())
-            ident = json.loads((path / "manifest.json").read_bytes())["identity"]
-            try:
-                again = legacy_obligation(*(adapter.text(path, capture, ident, side) for side in ("old", "new")),
-                                          ident["function"])
-            except Exception as exc:  # A snapshot that the older path cannot read gives no rewrite.
-                raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite: {exc}") from exc
-            if again is None or again.encode() != text:
-                raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite is not the rewrite of this function")
-            jobs[row["evidence"]] = (row, item, ((directory / item["certificate"]).read_bytes(), text))
-    if jobs:
-        # The certificate of the older path is replayed with its recorded rewrite.
-        answers = adapter.replay([job for *_, job in jobs.values()])
-        for (row, item, _), answer in zip(jobs.values(), answers, strict=True):
+        if row["evidence"] in legacy:
+            item, job = legacy[row["evidence"]]
+            answer = answers[job]
             if answer["status"] != item["status"]:
                 raise proof.Rejected(f"{row['evidence']}: run.json legacy.status")
             row["legacy"] = dict(status=item["status"], conclusion=RETURNS, replayed=True, axioms=answer["axioms"])
@@ -280,12 +286,13 @@ def strict(directory):
     if not work:
         raise proof.Rejected("no region evidence below " + str(directory))
     # All certificates of the directory share one library check.
-    jobs = list(dict.fromkeys(job for _, part, _ in work for job in part))
+    legacy = legacy_jobs(Path(directory), claims, rows, adapter)
+    jobs = list(dict.fromkeys([*(job for _, part, _ in work for job in part), *(job for _, job in legacy.values())]))
     try:
         answers = dict(zip(jobs, adapter.replay(jobs) if jobs else [], strict=True))
         for row, part, last in work:
             row.update(last([answers[job] for job in part]))
-        check_claims(Path(directory), claims, rows, adapter)
+        check_claims(claims, rows, legacy, answers)
     except BindingError as exc:
         raise proof.Rejected(str(exc)) from exc
     return dict(status="ACCEPTED", manifests=rows, checkerDeps=proof.checker_digest(),

@@ -108,7 +108,13 @@ def prepare(directory, adapter):
     proved = files.get("function.json")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
                          regions, contract["conclusion"], composition=files.get("composition.json") if proved else None)
-    demand(duties == relations["obligations"], "relations.obligations")
+    # The evidence of a duty is a digest of the composition. It is compared after Lean checked
+    # the composition, so that a changed composition is refused by Lean and not by a digest.
+    def bare(rows):
+        return [{k: v for k, v in row.items() if k != "evidence"} for row in rows]
+    demand(bare(duties) == bare(relations["obligations"]), "relations.obligations")
+    demand(all((row["evidence"] is None) == (proved is None) for row in relations["obligations"]),
+           "relations.obligations")
     check_loops((old, new), regions, relations["obligations"])
     cuts = port_cuts(plan)
     for key, rows in (("requires", [x for r in regions for x in required(cuts, r)]),
@@ -194,6 +200,7 @@ def prepare(directory, adapter):
             checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == function[k], "function." + k)
+            demand(duties == relations["obligations"], "relations.obligations")
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
             checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
