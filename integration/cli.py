@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
-from proof import Rejected, assumptions, checked_results, prove_many, replay_many
+from proof import Rejected, assumptions, checked_results, equivalences, prove_many, replay_many, unknown
 
 
 def run():
@@ -24,6 +24,8 @@ def run():
             p.add_argument("--strict", action="store_true", help="rebuild every binding of the evidence")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
+            p.add_argument("--equiv", action="store_true", help="check refinement in both directions")
+            p.add_argument("--explain", action="store_true", help="include proof search diagnostics")
     p = commands.add_parser("analyze", help="read ValueTracking reports and MIR dumps")
     p.add_argument("dumps", type=Path, nargs="+")
     p.add_argument("--llc", type=Path, help="run both ValueTracking printers on YAML MIR")
@@ -36,6 +38,8 @@ def run():
     inputs = p.add_mutually_exclusive_group(required=True)
     inputs.add_argument("files", nargs="*", type=Path, help="standalone GMIR rewrite files")
     inputs.add_argument("--pr", nargs="+", metavar="NUMBER", help="check the full LLVM patch and verify changed CodeGen .mir and .ll tests")
+    p.add_argument("--equiv", action="store_true", help="check both directions for standalone files")
+    p.add_argument("--explain", action="store_true", help="include proof search diagnostics")
     p.add_argument("--base-llc", type=Path, help="compare actual output using a base build")
     p.add_argument("--head-llc", type=Path, help="compare actual output using a patched build")
     p.add_argument("--output", type=Path, help="new directory for report.json and evidence")
@@ -122,7 +126,13 @@ def run():
     if args.command == "replay":
         return replay_many([(data, args.rewrite.read_bytes() if args.rewrite else None)])[0]
     text = data.decode()
-    names, dag, layout = read_rewrite(text)
+    try:
+        names, dag, layout = read_rewrite(text)
+    except Unsupported as exc:
+        if not getattr(args, "explain", False):
+            raise
+        return dict(status="UNSUPPORTED", reason=str(exc), explain=[
+            dict(stage="decode", candidate="encoding", outcome="unavailable", reason=str(exc))])
     metadata = dict(layout=layout) if layout else {}
     if args.command == "check":
         return dict(status="CHECKED", dag=dag, **metadata)
@@ -131,12 +141,20 @@ def run():
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
-    source, package = prove_many([(text, names, dag, layout)])[0]
+    item = text, names, dag, layout
+    if args.command == "prove" and args.equiv:
+        return equivalences([(item, args.file, args.certificate)], explain=args.explain)[0]
+    trace = []
+    source, package = prove_many([item], [trace])[0]
     if args.command == "export-lean":
         return source
     if package is None:
-        return dict(status="UNKNOWN", **assumptions(names, dag))
-    return checked_results([(package, args.file, args.certificate)])[0]
+        result = dict(unknown(trace), **assumptions(names, dag))
+    else:
+        result = checked_results([(package, args.file, args.certificate)])[0]
+    if args.explain:
+        result["explain"] = trace
+    return result
 
 
 if __name__ == "__main__":

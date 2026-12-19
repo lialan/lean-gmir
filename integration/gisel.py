@@ -320,6 +320,8 @@ def verify(directory, text, cache):
 def record_answer(item, answer, key, cert):
     status = answer["status"]
     item.update(status=status)
+    if "strategy" in answer:
+        item["strategy"] = answer["strategy"]
     if "assumptions" in answer:
         item["assumptions"] = answer["assumptions"]
     if status in ("PROVED", "REFUTED"):

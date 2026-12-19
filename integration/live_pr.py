@@ -283,8 +283,8 @@ def apply_patch(report, files, directory):
     return changes
 
 
-def inspect(number, directory, cache, main):
-    report = dict(main=main, source="live LLVM PR", forwardOnly=True, runs=[])
+def inspect(number, directory, cache, main, *, explain=False):
+    report = dict(main=main, source="live LLVM PR", forwardOnly=False, runs=[])
     files = gisel.pr_files(number, report)
     report["files"] = [item["filename"] for item in files]
     files = apply_patch(report, files, directory)
@@ -322,10 +322,26 @@ def inspect(number, directory, cache, main):
             cases.extend((fn[key]["source"], fn[key])
                          for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
     pending = [fn for _, fn in cases if "obligation" in fn]
-    answers = verify_batch(directory, (fn.pop("obligation") for fn in pending), cache)
+    answers = verify_batch(directory, (fn.pop("obligation") for fn in pending), cache,
+                           equiv=True, explain=explain)
     for fn, answer in zip(pending, answers, strict=True):
-        fn["forward"] = answer
-        fn["status"] = fn["status"].removesuffix("PENDING") + answer["status"]
+        if "forward" in answer:
+            cert = directory / answer.get("certificate", "")
+            for direction in ("forward", "reverse"):
+                result = answer[direction]
+                row = dict(rewrite=answer["rewrite"], direction=direction)
+                gisel.record_answer(row, result, cert.stem, cert)
+                if explain:
+                    row["explain"] = result["explain"]
+                fn[direction] = row
+            fn["equivalence"] = answer["status"]
+            if answer["forward"]["status"] == "PROVED":
+                fn["classification"] = ("EQUIVALENCE" if answer["status"] == "PROVED"
+                                        else "FORWARD_REFINEMENT")
+        else:
+            fn["forward"] = answer
+        # Counts and slice prefixes still describe the optimization direction.
+        fn["status"] = fn["status"].removesuffix("PENDING") + fn["forward"]["status"]
     by_source = {}
     for source, row in cases:
         by_source.setdefault(source, Counter())[row["status"]] += 1
@@ -348,13 +364,16 @@ def run(args):
     verifier = sources()
     with fetch_lock():
         main = current_main()
-    reports = [inspect(n, directory, cache, main) for n in dict.fromkeys(args.pr)]
+    reports = [inspect(n, directory, cache, main, explain=args.explain) for n in dict.fromkeys(args.pr)]
     counts = sum((Counter(r["counts"]) for r in reports), Counter())
     report = reports[0] if len(reports) == 1 else dict(prs=reports, counts=counts)
     require(verifier == sources(), "verifier sources changed during verification")
     report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     result = dict(output=str(directory), counts=counts, uniqueDirections=len(cache), main=main)
+    result["checkedDirections"] = dict(Counter(
+        row[d]["status"] for row in cache.values() for d in ("forward", "reverse")
+        if row.get(d, {}).get("replay") == "ACCEPTED"))
     if len(reports) == 1 and "countsBySource" in report:
         result["countsBySource"] = report["countsBySource"]
         if "reason" in report:

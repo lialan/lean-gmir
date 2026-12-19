@@ -206,8 +206,27 @@ class LivePR(unittest.TestCase):
             self.assertNotEqual(report["main"], report["mergeBase"])
             self.assertIn("patchedTree", report)
             result = report["runs"][0]["functions"]["identity"]
-            self.assertTrue(report["forwardOnly"])
+            self.assertFalse(report["forwardOnly"])
+            self.assertEqual(result["classification"], "EQUIVALENCE")
+            self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
             self.assertEqual(result["forward"]["replay"], "ACCEPTED")
+
+    def test_reverse_refutation_preserves_forward_counts(self):
+        text = (MIR.replace("G_ADD %x, i32 0", "nuw G_ADD %x, i32 1")
+                .replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
+                         "; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[COPY]], i32 1\n"
+                         "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)"))
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}])
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            result = report["runs"][0]["functions"]["identity"]
+            self.assertEqual(data["counts"], {"PROVED": 1})
+            self.assertEqual(data["checkedDirections"], {"PROVED": 1, "REFUTED": 1})
+            self.assertEqual(result["classification"], "FORWARD_REFINEMENT")
+            self.assertEqual(result["status"], "PROVED")
+            self.assertEqual(result["reverse"]["status"], "REFUTED")
+            self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
+            self.assertEqual(result["boundary"]["outputs"], ["$w0"])
 
     def test_implementation_files_are_only_for_patch_application(self):
         cpp = "llvm/lib/Transform.cpp"

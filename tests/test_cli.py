@@ -926,7 +926,7 @@ ret i8 0, %x
                     target=[["%q","G_MUL",[13],["%y",zero]]],
                     outputs=[["%p","%q"]])
         self.path.write_text(json.dumps(case))
-        self.assertEqual(self.cli("prove", self.path)["status"], "UNKNOWN")
+        self.assertEqual(self.cli("prove", self.path)["strategy"], "semantics")
 
     def test_boolean_compare(self):
         rewrite = """inputs %lhs:_(i1), %rhs:_(i1)
@@ -1013,17 +1013,16 @@ ret i32 255
         out = self.work/"batch"
         rows = self.cli("verify", *paths, "--output", out)["results"]
         self.assertEqual([r["status"] for r in rows],
-                         ["PROVED"] * 4 + ["REFUTED"] * 3 + ["UNKNOWN", "PROVED"])
+                         ["PROVED"] * 4 + ["REFUTED"] * 3 + ["PROVED", "PROVED"])
         for i, (path, row) in enumerate(zip(paths, rows, strict=True)):
             self.assertEqual(row["file"], str(path))
-            if row["status"] == "UNKNOWN":
-                self.assertNotIn("certificate", row)
-                continue
             self.assertEqual(row["replay"], "ACCEPTED")
             body = json.loads((out/row["certificate"]).read_bytes())["body"]
             self.assertEqual(body["rewrite"], path.read_text())
             if path == legacy:
                 self.assertEqual(body["proof"], {"bitwise": True})
+            elif i == 7:
+                self.assertEqual(body["proof"], {"semantics": True})
             elif row["status"] == "PROVED":
                 self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
             else:
@@ -1234,7 +1233,10 @@ ret %f
 ret i16 0
 """)
         cert = self.work / "missing.gmir"
-        self.assertEqual(self.cli("prove", self.path, "--certificate", cert), dict(status="UNKNOWN"))
+        result = self.cli("prove", self.path, "--certificate", cert, "--explain")
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["explain"][-1]["outcome"], "open")
+        self.assertIn("open", result["reason"])
         self.assertFalse(cert.exists())
 
     def test_legalizer_proofs(self):
@@ -1601,7 +1603,7 @@ ret i16 0
     def test_verify_files(self):
         out = self.work/"checks"
         original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
+        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
         answer = self.cli("verify", EX/"add-zero.mir", EX/"weak.mir",
                           EX/"unknown.mir", self.path, "--output", out)
         self.assertEqual(answer["status"], "REFUTED")
@@ -1645,7 +1647,7 @@ ret i16 0
 
     def test_unknown(self):
         original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
+        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
         path = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", path)
         self.assertEqual(result["status"], "UNKNOWN")
