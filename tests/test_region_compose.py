@@ -59,6 +59,21 @@ def diamonds(n, new):
     return [*lines, f"$sgpr0 = COPY {cur}(i32)", "S_ENDPGM 0, implicit $sgpr0"]
 
 
+def spin(new, down):
+    """A loop that leaves when its counter is zero. Without `down` the counter never changes."""
+    body = ["%9:_(i32) = G_AND %5, %3"] if new else ["%8:_(i32) = G_AND %5, %2", "%9:_(i32) = G_AND %8, %3"]
+    step, latch = (["%10:_(i32) = G_SUB %5, %4"], "%10") if down else ([], "%5")
+    return ["bb.0:", "liveins: $sgpr0", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = G_CONSTANT i32 0",
+            "%2:_(i32) = G_CONSTANT i32 255", "%3:_(i32) = G_CONSTANT i32 15", "%4:_(i32) = G_CONSTANT i32 1",
+            "G_BR %bb.1", "bb.1:", f"%5:_(i32) = G_PHI %0(i32), %bb.0, {latch}(i32), %bb.2",
+            "%6:_(i32) = G_PHI %1(i32), %bb.0, %9(i32), %bb.2", "%7:_(i1) = G_ICMP intpred(eq), %5(i32), %1",
+            "G_BRCOND %7(i1), %bb.3", "G_BR %bb.2", "bb.2:", *body, *step, "G_BR %bb.1",
+            "bb.3:", "$sgpr0 = COPY %6(i32)", "S_ENDPGM 0, implicit $sgpr0"]
+
+
+TOTAL = "total_on_admissible_inputs"
+
+
 class Composition(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -78,6 +93,12 @@ class Composition(unittest.TestCase):
         shutil.copytree(self.outputs[name], target)
         path, = target.glob("evidence/*")
         return path
+
+    def clone(self, path):
+        """Copy one evidence directory with the raw snapshots next to it."""
+        target = Path(tempfile.mkdtemp(dir=self.root)) / "run"
+        shutil.copytree(path.parents[1], target)
+        return target / "evidence" / path.name
 
     def load(self, path):
         graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
@@ -161,6 +182,9 @@ pair),
             with self.subTest(field):
                 path = self.copy("chain-n10")
                 edit(path, "function.json", lambda d: d.update({field: value}))
+                if field == "theorem":
+                    # The plan names the theorem too. A full forgery changes both.
+                    edit(path, "proof-plan.json", lambda d: d.update(theorem=value))
                 reseal(path)
                 self.rejected(path, "function." + field)
 
@@ -175,7 +199,8 @@ pair),
             (path / name).unlink()
         self.rejected(path, "manifest.")
         reseal(path)
-        self.rejected(path, "manifest.trust.binding")
+        # The plan still names the theorem that no file holds.
+        self.rejected(path, "proof-plan.nodes")
 
         path = self.copy("chain-n10")
         (path / "composition.json").unlink()
@@ -194,11 +219,12 @@ pair),
         out = self.root / "mask14"
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", out)
         row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
-        self.assertNotEqual(row["status"], "PROVED")
-        self.assertIsNone(row["function"])
+        # The kernel confirms the difference on one entry state. That is a refutation, never a proof.
+        self.assertEqual((row["status"], row["function"]["status"]), ("REFUTED", "REFUTED"))
+        self.assertTrue(row["function"]["theorem"].startswith("¬ "))
         evidence, = out.glob("evidence/*")
         self.assertFalse((evidence / "function.json").exists())
-        self.assertEqual(loads((evidence / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
+        self.assertTrue((evidence / "refutation.json").exists())
 
     def diff(self, name, pair, *flags, env=None):
         """Run `gmir diff` on one function pair. Return its row and its evidence directory."""
@@ -223,20 +249,17 @@ pair),
         self.assertIn("refutation", answer["rechecked"])
 
         # The loop runs zero times on input 0, so both sides agree there: no counterexample.
-        forged = Path(tempfile.mkdtemp(dir=self.root)) / "run"
-        shutil.copytree(path, forged)
+        forged = self.clone(path)
         edit(forged, "refutation.json", lambda d: d["inputs"].update({"$sgpr0": 0}))
         reseal(forged)
         self.rejected(forged, "refutation.json")
         for field, value in dict(theorem="True", fuel=1, contractHash="0" * 64).items():
             with self.subTest(field):
-                shutil.rmtree(forged)
-                shutil.copytree(path, forged)
+                forged = self.clone(path)
                 edit(forged, "refutation.json", lambda d: d.update({field: value}))
                 reseal(forged)
                 self.rejected(forged, "refutation")
-        shutil.rmtree(forged)
-        shutil.copytree(path, forged)
+        forged = self.clone(path)
         (forged / "refutation.json").unlink()
         reseal(forged)
         self.rejected(forged, "manifest.trust.binding")
@@ -264,8 +287,7 @@ pair),
             every_node=lambda d: (d.update(theorem="T"), [x.update(status="checked") for x in d["nodes"]]))
         for name, change in faults.items():
             with self.subTest(name):
-                forged = Path(tempfile.mkdtemp(dir=self.root)) / "run"
-                shutil.copytree(open_path, forged)
+                forged = self.clone(open_path)
                 edit(forged, "proof-plan.json", change)
                 reseal(forged)
                 self.rejected(forged, "proof-plan")
@@ -323,6 +345,73 @@ pair),
         self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
         self.assertFalse((path / "function.json").exists())
         self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
+
+    def test_the_total_conclusion_needs_old_side_termination(self):
+        """S22: `--total` is another theorem. It needs a rank for the old function, and Lean decides the rank."""
+        down = [spin(new, True) for new in (False, True)]
+        row, path = self.diff("down", down, "--total")
+        self.assertEqual((row["status"], row["conclusion"], row["function"]["axioms"]), ("PROVED", TOTAL, AXIOMS))
+        self.assertTrue(row["function"]["theorem"].startswith(
+            "GMIR.Program.Total Composition.old Composition.new (GMIR.DefinedOn [(32, "))
+        term = loads((path / "composition.json").read_bytes())["termination"]
+        self.assertEqual(([f["stage"] for f in term["facts"]], term["facts"][1]["ctr"] is not None), ([2, 1, 1, 0], True))
+        answer, = region_replay.strict(path)["manifests"]
+        self.assertEqual((answer["function"]["status"], answer["function"]["conclusion"]), ("PROVED", TOTAL))
+
+        # Forged evidence, sealed again in full. (Later runs replace the input files of `path`.)
+        def facts(change):
+            return lambda d: change(d["termination"]["facts"])
+        faults = dict(
+            counter=("composition.json", facts(lambda f: f[1].update(ctr=None)), "function.json"),
+            nonzero=("composition.json", facts(lambda f: f[2].update(nz=[])), "function.json"),
+            stage=("composition.json", facts(lambda f: f[3].update(stage=5)), "function.json"),
+            inputs=("composition.json", lambda d: d["termination"].update(inputs=[]), "termination.inputs"),
+            dropped=("composition.json", lambda d: d.pop("termination"), "termination"),
+            weaker=("function.json", lambda d: d.update(theorem=region_program.THEOREM), "function"),
+            domain=("contract.json", lambda d: d.update(admissible="all"), "contract.admissible"))
+        for name, (file, change, field) in faults.items():
+            with self.subTest(name):
+                forged = self.clone(path)
+                edit(forged, file, change)
+                if name == "weaker":
+                    edit(forged, "proof-plan.json", lambda d: d.update(theorem=region_program.THEOREM))
+                if file == "composition.json":
+                    edit(forged, "function.json",
+                         lambda d: d.update(composition=digest(loads((forged / "composition.json").read_bytes()))))
+                reseal(forged)
+                self.rejected(forged, field)
+
+        # 1. Both sides can run forever. The default conclusion holds and says what it is. The total one has no rank.
+        forever = [spin(new, False) for new in (False, True)]
+        plain, _ = self.diff("spin", forever)
+        self.assertEqual((plain["status"], plain["conclusion"], plain["function"]["theorem"]),
+                         ("PROVED", region_program.CONCLUSION, region_program.THEOREM))
+        open_row, open_path = self.diff("spin", forever, "--total")
+        self.assertEqual((open_row["status"], open_row["conclusion"]), ("REGIONS_PROVED", TOTAL))
+        self.assertIn("missing-rank", open_row["function"]["reason"])
+        self.assertFalse((open_path / "function.json").exists())
+
+        # 2. Equal code on both sides is not a total result either: no theorem is stated for it.
+        for pair in ([forever[0]] * 2, [down[0]] * 2):
+            same, _ = self.diff("same", pair, "--total")
+            self.assertEqual((same["status"], same["function"]), ("NO_GMIR_CHANGE", None))
+
+        # 3. A rank that does not decrease, for the loop that runs forever: the kernel rejects it.
+        graphs, coverage, records, jobs = self.load(open_path)
+        contract = loads((open_path / "contract.json").read_bytes())
+        doc = region_compose.compose(graphs, coverage, records)
+        doc.update(conclusion=TOTAL, termination=dict(term, facts=[dict(f) for f in term["facts"]]))
+        with self.assertRaises(region_program.Rejected) as caught:
+            region_program.check(doc, graphs, jobs, contract=contract)
+        self.assertIn("Lean rejected", str(caught.exception))
+
+        # F8: evidence of the default conclusion relabelled as total.
+        forged = self.copy("count-mask")
+        edit(forged, "contract.json", lambda d: d.update(conclusion=TOTAL, admissible={"and": [dict(defined=0)]}))
+        for name in ("function.json", "composition.json"):
+            edit(forged, name, lambda d: d.update(conclusion=TOTAL))
+        reseal(forged)
+        self.rejected(forged, "")
 
     @unittest.skipUnless(os.environ.get("GMIR_LONG"), "set GMIR_LONG=1 for the scale test")
     def test_a_hundred_diamonds_scale_linearly(self):

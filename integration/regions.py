@@ -321,7 +321,10 @@ class Case:
             self.function = dict(status="UNKNOWN" if limit and not compiled else "REGIONS_PROVED",
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
                                  + str(exc)[:400])
-            self.planner.log("compose", failure="verifier-limit" if limit else "need-stronger-fact",
+            # The composer names the kind of its failure. Anything else asks for a stronger fact.
+            named = exc.args[0] if isinstance(exc, region_compose.Failure) and exc.args and exc.args[0] in (
+                "need-weaker-interface", "need-stronger-fact", "try-other-cut") else "need-stronger-fact"
+            self.planner.log("compose", failure="verifier-limit" if limit else named,
                              source="structure", detail=str(exc)[:400])
             return
         except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.

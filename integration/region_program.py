@@ -406,11 +406,18 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             else:
                 ins, outs = triples(step["ins"], 3, "ins"), triples(step["outs"], 3, "outs")
                 ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
-                rule = f"regionRule {names['old']} {names['new']} {ins} {ca} {cb} {outs}"
+                head_rule = f"regionRule {names['old']} {names['new']} {ins} {ca} {cb}"
+                rule = f"{head_rule} {outs}"
                 if kind == "region":
+                    # The first `keep` outputs come from shared producers that joined the region.
+                    keep = step.get("keep", 0)
+                    require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
                     case = f"Case{cases[step['certificate']]}"
-                    out.append(f"theorem b_{b}_{k} : {rule} = {case}.rewrite := rfl")
-                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := b_{b}_{k} ▸ {case}.verified")
+                    local = f"{head_rule} {triples(step['outs'][keep:], 3, 'outs')}"
+                    out.append(f"theorem b_{b}_{k} : {local} = {case}.rewrite := rfl")
+                    out.append(f"theorem w_{b}_{k} : ({local}).Valid := b_{b}_{k} ▸ {case}.verified")
+                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := "
+                               + "regionRule_keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
                 else:
                     require(len(step["outs"]) == 1, "composition congruent outputs")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
@@ -556,7 +563,7 @@ def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
     source, sides, _ = render(doc, graphs, certificates, compiled=True, contract=contract)
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
-        raise Rejected("the compiled checker rejected the composition: " + run.stdout[:1600])
+        raise Rejected("the compiled checker rejected the composition: " + brief(run.stdout))
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     axioms = [x for x in lines if x.keys() == {"compiled"}]
@@ -566,10 +573,16 @@ def check_compiled(doc, graphs, certificates, *, timeout=600, contract=None):
     return dict(leanMs=elapsed, nativeAxioms=sum(a not in AXIOMS for a in axioms[0]["compiled"]))
 
 
+def brief(output):
+    """The error lines of a Lean run first, then the start of its output."""
+    errors = [x for x in output.splitlines() if "error" in x and not x.startswith("{")]
+    return "\n".join(errors)[:800] + "\n" + output[:800]
+
+
 def audited(source, sides, timeout, theorem, message):
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
-        raise Rejected(message + run.stdout[:1600])
+        raise Rejected(message + brief(run.stdout))
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     audit = [x for x in lines if x.keys() == {"composed"}]

@@ -24,6 +24,9 @@ from region_program import CHUNK, CONCLUSION, Unsupported, program
 class Failure(Exception):
     """No composition was found. `args[0]` is a planner failure name, `args[1]` the detail."""
 
+    def __str__(self):
+        return ": ".join(map(str, self.args))
+
 
 def fail(name, detail):
     raise Failure(name, detail)
@@ -92,7 +95,24 @@ class Composer:
             for index, (b, _) in sorted(prog.where.items(), key=lambda item: item[1]):
                 rows[b].append(index)
             self.order[side] = rows
-        self.units = [self.block_units(b) for b in range(len(old.blocks))]
+        # A constant that the alignment pairs across two blocks is loaded once on each side,
+        # each in its own block. Its readers take it as a known literal.
+        self.split, self.literals = dict(old=set(), new=set()), set()
+        for j, i in self.partner.items():
+            if i in old.where and j in new.where and old.where[i][0] != new.where[j][0]:
+                a, c = self.inst("old", i), self.inst("new", j)
+                if literal(a) is not None and a == c:
+                    self.split["old"].add(i)
+                    self.split["new"].add(j)
+                    self.literals.add((a[0], a[1]))
+        self.mate = {i: j for j, i in self.partner.items() if i is not None}
+        # A pass can find one more constant that the two sides load in a different order.
+        # Then its readers change too, so the pass runs again.
+        for _ in range(len(self.partner) + 2):
+            self.dirty = False
+            self.units = [self.block_units(b) for b in range(len(old.blocks))]
+            if not self.dirty:
+                break
         self.kill = set()
         for units in self.units:
             for unit in units:
@@ -195,13 +215,26 @@ class Composer:
             old = new = only
         return (region_program.width(p["type"]), self.number("old", old), self.number("new", new))
 
-    def region_unit(self, k, olds, news):
+    def folded(self, k, olds):
+        """Registers that the old region reads and that are no input, no constant and not its own."""
+        row = self.instances[k]
+        known = {(w, o) for w, o, _ in (self.port(p) for p in row["inputs"])}
+        missing = []
+        for index in olds:
+            inst = self.inst("old", index)
+            for key in reads(inst):
+                if key not in known and self.constant("old", *key) is None and key not in missing:
+                    missing.append(key)
+            known.add((inst[0], inst[1]))
+        return missing
+
+    def region_unit(self, k, olds, news, keep=()):
         row = self.instances[k]
         if row["status"] != "PROVED" or not row["certificate"]:
             fail("need-stronger-fact", f"region {row['regionId']} has no local proof")
         lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
         ins = [self.port(p) for p in sorted(row["inputs"], key=lambda p: p["slot"])]
-        outs = [self.port(p) for p in sorted(row["outputs"], key=lambda p: p["slot"])]
+        outs = [*keep, *(self.port(p) for p in sorted(row["outputs"], key=lambda p: p["slot"]))]
         consts = {}
         for side in ("old", "new"):
             own = {(i[0], i[1]) for i in lists[side]}
@@ -222,6 +255,7 @@ class Composer:
         lits = {side: [(i[0], i[1], literal(i)) for i in lists[side] if literal(i) is not None]
                 for side in ("old", "new")}
         return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, ca=consts["old"],
+                    keep=len(keep),
                     lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
@@ -233,14 +267,18 @@ class Composer:
             fail("try-other-cut", "paired context instructions have different operations")
         left = a[2][3] if a[2][0] == "op" else [a[2]]
         right = b[2][3] if b[2][0] == "op" else [b[2]]
-        ins = []
+        ins, consts = [], []
         for x, y in zip(left, right, strict=True):
             if x[0] == "in" and y[0] == "in" and x[2] == y[2]:
-                if (x[2], x[1], y[1]) not in ins:
+                if x[1] == y[1] and (x[2], x[1]) in self.literals:
+                    fact = (x[2], x[1], self.constant("old", x[2], x[1]))
+                    if fact not in consts:
+                        consts.append(fact)
+                elif (x[2], x[1], y[1]) not in ins:
                     ins.append((x[2], x[1], y[1]))
             elif x != y:
                 fail("missing-source", "paired context instructions read different literals")
-        return dict(kind="congruent", old=1, new=1, ins=ins, outs=[(a[0], a[1], b[1])], ca=[], cb=[],
+        return dict(kind="congruent", old=1, new=1, ins=ins, outs=[(a[0], a[1], b[1])], ca=consts, cb=list(consts),
                     wo=[(a[0], a[1])], wn=[(b[0], b[1])], trap=False, certificate=None)
 
     def block_units(self, b):
@@ -252,9 +290,17 @@ class Composer:
             kn = self.kinds["new"].get(news[j]) if j < len(news) else None
             if i < len(olds) and ko is None or j < len(news) and kn is None:
                 fail("needs-expansion", f"block {b} has an instruction without coverage")
-            if ko and kn and ko[0] == kn[0] == "context" and self.partner.get(news[j]) == olds[i]:
+            if i < len(olds) and olds[i] in self.split["old"]:
+                a = self.inst("old", olds[i])
+                units.append(dict(kind="oldOnly", old=1, new=0, inst=a, wo=[(a[0], a[1])], wn=[]))
+                i += 1
+            elif j < len(news) and news[j] in self.split["new"]:
+                a = self.inst("new", news[j])
+                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])]))
+                j += 1
+            elif ko and kn and ko[0] == kn[0] == "context" and self.partner.get(news[j]) == olds[i]:
                 a, c = self.inst("old", olds[i]), self.inst("new", news[j])
-                if a == c:
+                if a == c and not any(key in self.literals for key in reads(a)):
                     units.append(dict(kind="shared", old=1, new=1, inst=a))
                 else:
                     units.append(self.congruent_unit(a, c))
@@ -269,6 +315,25 @@ class Composer:
                     fail("need-stronger-fact", "the new side adds an instruction that can trap")
                 units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])]))
                 j += 1
+            elif ko and ko[0] == "context" and literal(self.inst("old", olds[i])) is not None:
+                # The other side loads this constant at another place: each side loads it alone.
+                a = self.inst("old", olds[i])
+                self.split["old"].add(olds[i])
+                if olds[i] in self.mate:
+                    self.split["new"].add(self.mate[olds[i]])
+                self.literals.add((a[0], a[1]))
+                self.dirty = True
+                units.append(dict(kind="oldOnly", old=1, new=0, inst=a, wo=[(a[0], a[1])], wn=[]))
+                i += 1
+            elif kn and kn[0] == "context" and literal(self.inst("new", news[j])) is not None:
+                a = self.inst("new", news[j])
+                self.split["new"].add(news[j])
+                if self.partner.get(news[j]) is not None:
+                    self.split["old"].add(self.partner[news[j]])
+                self.literals.add((a[0], a[1]))
+                self.dirty = True
+                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])]))
+                j += 1
             elif (ko and ko[0] == "region") or (kn and kn[0] == "region"):
                 k = ko[1] if ko and ko[0] == "region" else kn[1]
                 row = self.instances[k]
@@ -281,12 +346,57 @@ class Composer:
                     # two members joins the region: it reads nothing, so the rule is the same.
                     last = max((order.index(x) for x in want[side] if x in order), default=at - 1)
                     span[side] = order[at:last + 1]
-                    extra = [x for x in span[side] if x not in want[side]]
-                    if not set(want[side]) <= set(span[side]) or any(
-                            self.kinds[side].get(x, ("",))[0] not in ("delete", "context") or literal(self.inst(side, x)) is None
-                            for x in extra):
+                    if not set(want[side]) <= set(span[side]):
                         fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
-                units.append(self.region_unit(k, span["old"], span["new"]))
+                # A shared instruction between the members, or in another place on the other side,
+                # joins the region on both sides. Its output stays related.
+                mate = dict(old=self.mate, new=self.partner)
+                moved, changed = [], True
+                while changed:
+                    changed = False
+                    for side, other, order, at in (("old", "new", news, j), ("new", "old", olds, i)):
+                        for x in span[side]:
+                            role = self.kinds[side].get(x, ("",))[0]
+                            if x in want[side] or (role in ("delete", "context")
+                                                   and literal(self.inst(side, x)) is not None):
+                                continue
+                            y = mate[side].get(x) if role == "context" else None
+                            if y is None:
+                                fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
+                            if y not in span[other]:
+                                # The partner comes after the span. Only constants may stand between.
+                                after, more = at + len(span[other]), []
+                                while after + len(more) < len(order) and order[after + len(more)] != y and \
+                                        self.kinds[other].get(order[after + len(more)], ("",))[0] in ("delete", "context") \
+                                        and literal(self.inst(other, order[after + len(more)])) is not None:
+                                    more.append(order[after + len(more)])
+                                if after + len(more) >= len(order) or order[after + len(more)] != y:
+                                    fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
+                                span[other] = span[other] + more + [y]
+                                changed = True
+                            pair = (x, y) if side == "old" else (y, x)
+                            if pair not in moved:
+                                moved.append(pair)
+                shared = []
+                for x, y in moved:
+                    a, c = self.inst("old", x), self.inst("new", y)
+                    if a != c:
+                        fail("try-other-cut", f"region {row['regionId']} is interleaved with changed code")
+                    shared.append((a[0], a[1], c[1]))
+                # The local statement can hold a producer that other code also uses. That producer
+                # is a shared instruction just before the region. It joins the region on both sides
+                # and its output stays related.
+                keep, back = shared, 0
+                while self.folded(k, olds[i - back:i] + span["old"]):
+                    last = units[-1] if units else None
+                    if last is None or last["kind"] != "shared":
+                        fail("try-other-cut", f"region {row['regionId']} reads a producer that is not next to it")
+                    units.pop()
+                    back += 1
+                    keep.insert(0, (last["inst"][0], last["inst"][1], last["inst"][1]))
+                    if back > 64:
+                        fail("try-other-cut", f"region {row['regionId']} folds too many producers")
+                units.append(self.region_unit(k, olds[i - back:i] + span["old"], news[j - back:j] + span["new"], keep))
                 i, j = i + len(span["old"]), j + len(span["new"])
             else:
                 fail("try-other-cut", f"block {b} cannot be aligned in program order")
@@ -447,7 +557,7 @@ class Composer:
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after),
                         ins=[list(x) for x in unit["ins"]], outs=[list(x) for x in unit["outs"]],
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
-                        certificate=unit["certificate"]))
+                        certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {})))
                 facts = after
             for phis in self.edges(b):
                 self.edge(phis, facts, True)

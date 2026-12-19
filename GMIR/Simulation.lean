@@ -539,6 +539,21 @@ theorem regionRule_refl {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
   simp only [h]
   exact .refl _
 
+/-- One more output that both sides compute by the same expression. The local
+    certificate of a region stays valid when a shared producer joins the region. -/
+theorem regionRule_keep {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
+    {os : List (Nat × Nat × Nat)}
+    (h : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1 =
+         symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2)
+    (v : (regionRule A B ins ca cb os).Valid) : (regionRule A B ins ca cb (o :: os)).Valid := by
+  intro e s g x hx
+  simp only [regionRule, List.map_cons, List.mem_cons] at hx
+  rcases hx with hx | hx
+  · subst hx
+    simp only [h]
+    exact .refl _
+  · exact v e s g x hx
+
 /-! Edges, terminators and blocks -/
 
 /-- The value that a PHI takes on one edge: a register or a literal. -/
