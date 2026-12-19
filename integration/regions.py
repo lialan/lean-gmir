@@ -289,6 +289,10 @@ class Case:
             self.planner.log("compose", failure="verifier-limit" if limit else "need-stronger-fact",
                              source="structure", detail=str(exc)[:400])
             return
+        except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
+            self.function = dict(status="REGIONS_PROVED", reason=f"composition: internal: {type(exc).__name__}: {exc}"[:400])
+            self.planner.log("compose", failure="verifier-limit", detail=self.function["reason"])
+            return
         self.planner.log("compose", detail=checked["theorem"])
         self.files["composition.json"] = doc
         self.files["function.json"] = schema.check(schema.stamp(

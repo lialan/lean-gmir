@@ -100,7 +100,7 @@ class Batch(unittest.TestCase):
     def test_chains(self):
         # E01
         self.expect("chain_n10", "PROVED", 1)
-        row = self.expect("chain_n100", "REGIONS_PROVED", 1)
+        row = self.expect("chain_n100", "PROVED", 1)
         self.assertEqual(row["legacy"], dict(status="SKIPPED", reason="oversized pure GMIR"))
         self.assertEqual((self.region("chain_n100")["oldOps"], self.region("chain_n100")["newOps"]), (3, 1))
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
@@ -142,7 +142,7 @@ class Batch(unittest.TestCase):
         self.assertIn(1, self.region("two_consumers_wrong")["failingOutputs"])
         for name in ("two_consumers_ok", "drop_nuw", "swapped_outputs_same", "chain_i16"):
             self.expect(name, "PROVED", 1)
-        self.assertEqual(self.expect("dup_input", "REGIONS_PROVED", 1)["legacy"]["status"], "UNKNOWN")
+        self.assertEqual(self.expect("dup_input", "PROVED", 1)["legacy"]["status"], "UNKNOWN")
         for name in ("add_nuw", "swapped_outputs_crossed", "same_name_different_source"):
             self.expect(name, "REFUTED", 1, "REGION_REFUTED")
         regions = self.document("swapped_outputs_same", "regions.json")["regions"]
@@ -181,8 +181,10 @@ class Batch(unittest.TestCase):
 
     def test_control_flow(self):
         # E10 and the join part of E30
-        row = self.expect("count_mask", "REGIONS_PROVED", 3)
-        self.assertEqual((row["coverage"], row["legacy"], row["scope"]), ("partial", None, "ValueSlice"))
+        # Phase 2: Lean checks the theorem about the whole loop. The Phase 1 gap stays listed.
+        row = self.expect("count_mask", "PROVED", 3)
+        self.assertEqual((row["coverage"], row["legacy"], row["scope"]), ("partial", None, "Function"))
+        self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
         relations = self.document("count_mask", "relations.json")
         self.assertEqual([x["kind"] for x in relations["obligations"]],
                          ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
@@ -191,21 +193,24 @@ class Batch(unittest.TestCase):
         self.assertEqual((bad["status"], bad["reason"]), ("UNKNOWN", "unconfirmed-witness"))
         self.assertEqual((bad["witnesses"][0]["inputs"], bad["witnesses"][0]["old"], bad["witnesses"][0]["new"]),
                          ({"$sgpr0": 1}, 1, 0))
-        self.expect("diamond", "REGIONS_PROVED", 1)
+        self.expect("diamond", "PROVED", 1)
         self.expect("diamond_swapped", "REGIONS_REFUTED", 2, "REGION_REFUTED")
 
     def test_observation(self):
         # E35
         row = self.rows["no_observation"]
         self.assertEqual((row["status"], row["reason"], row["regions"]), ("UNSUPPORTED", "no observable output", []))
-        self.expect("virtual_output", "REGIONS_PROVED", 1)
+        # The observed value is a virtual register with a different name on each side. The program
+        # model observes locations, so the function theorem is not stated and the row stays here.
+        row = self.expect("virtual_output", "REGIONS_PROVED", 1)
+        self.assertIn("composition", row["function"]["reason"])
 
     def test_counts(self):
         # E09 and E24
-        row = self.expect("same_256", "REGIONS_PROVED", 256)
+        row = self.expect("same_256", "PROVED", 256)
         self.assertEqual((row["uniqueGoals"], row["localRewrite"]["uniqueProofs"], row["bindingChecks"]), (1, 1, 256))
         self.assertEqual(len({r["instanceKey"] for r in row["regions"]}), 256)
-        self.assertEqual(self.expect("distinct_32", "REGIONS_PROVED", 32)["uniqueGoals"], 32)
+        self.assertEqual(self.expect("distinct_32", "PROVED", 32)["uniqueGoals"], 32)
         self.assertLessEqual(self.report["libraryChecks"], 2)
         self.assertLessEqual(self.report["leanProcesses"], 8)
 
@@ -229,7 +234,7 @@ class Batch(unittest.TestCase):
         self.assertEqual(len(run["manifests"]), len(self.rows))
         states = {m["function"]: m["status"] for m in run["manifests"]}
         self.assertEqual([states[n] for n in ("chain_n100", "unchanged", "no_observation")],
-                         ["REGIONS_PROVED", "NO_GMIR_CHANGE", "UNSUPPORTED"])
+                         ["PROVED", "NO_GMIR_CHANGE", "UNSUPPORTED"])
         self.assertEqual(len(list((self.out / "snapshots").iterdir())), 2)
 
     def test_strict_replay(self):

@@ -114,3 +114,85 @@ Shared builds use the current ordered list of identical chunks on both sides
 and re-elaborate the composition on every run. Their cache is temporary.
 They measure reuse cost and do not validate original GMIR or certify the
 compiled comparator. None of these benchmark modules participate in replay.
+
+## Phase 2: the theorem about a whole function
+
+Phase 1 proves each changed region. Phase 2 composes those proofs into one
+Lean theorem about both complete functions:
+
+```lean
+theorem composed : GMIR.Program.Refines Composition.old Composition.new
+```
+
+`Program.Refines` says: from each shared entry state, if the old function
+returns, the new function returns and each observed value of the new function
+refines the old one. An old run that branches on poison or traps is undefined,
+and the theorem says nothing about that input. A run that does not end is not
+a return. This is the conclusion `source_returns_implies_target_returns`.
+The theorem is about the captured GMIR. It says nothing about later passes.
+
+The Lean side has three layers.
+
+| File | Content |
+|---|---|
+| `region-core/lean/RegionCore/Simulation.lean` | Deterministic machines with different state types, `returns_of_cuts` and `returns_of_lockstep`, `FunctionRefines`, `FunctionTotal` |
+| `RegionCore/Loop.lean`, `Alignment.lean`, `Relation.lean` | The loop rule with its seven obligations, progress on a phased arc graph, a typed relation language. None imports GMIR |
+| `GMIR/Program.lean`, `GMIR/Mono.lean`, `GMIR/Simulation.lean` | Program semantics, monotonicity of each supported operation, and the block lemmas that the generated proof uses |
+
+The pipeline has an untrusted and a trusted half.
+
+1. `integration/region_compose.py` proposes `composition.json`: one relation
+   for each program point and one lemma for each step. A forward data-flow
+   pass finds the relations. Its fixed point at a loop header is the loop
+   invariant, so a loop needs no separate search. This file is in `SEARCH`.
+2. `integration/region_program.py` renders both graphs, the Phase 1
+   certificates and the proposal as Lean. Lean prints both programs back and
+   the renderer compares them with the graphs. The kernel checks the proof.
+   The axiom audit allows only `propext`, `Classical.choice` and `Quot.sound`.
+   This file is in `CHECKER`.
+
+A relation has a kill set, pairs `old ⊑ new` and constants. The kill set is a
+bit set held in one number, so a check does not grow with the function. Each
+side condition is a Boolean that the kernel evaluates. No path is listed: the
+proof has one step for each instruction and one relation for each block.
+
+On success the function row has `status` `PROVED`, `scope` `Function` and a
+`function` field with the theorem and its axioms. The evidence directory gains
+`composition.json` and `function.json`. Both are in the manifest hash chain,
+and `trust.binding` is `lean-checked`. Strict replay renders the theorem again
+from the rebuilt graphs and the bound certificates and runs Lean again. It
+rejects a manifest whose trust note and files disagree. On failure the row
+keeps its region-level status and `function.reason` names the cause. A loop
+keeps its Phase 1 gap `loop-induction` in `coverage.json`; `function.closes`
+lists the gaps that the theorem covers.
+
+Measured on the frozen fixtures and on generated code (x86_64, 4 Lean threads):
+
+| Input | Regions | Lean time of the composed theorem |
+|---|---|---|
+| `count-mask`, one natural loop | 3 | 1.0 s |
+| 20 diamonds in a row | 20 | 2.3 s |
+| 50 diamonds | 50 | 5.5 s |
+| 100 diamonds | 100 | 11.6 s |
+
+Known limits of this phase:
+
+* Both functions need the same number of blocks in the same order.
+* `G_UBFX`, `G_SBFX` and instruction flags such as `exact` have local proofs
+  but no program rendering yet. Such a function keeps its region-level status
+  with the reason `unmodeled-opcode` or `instruction-flags`.
+* A region whose new side can trap is rejected, and so is a new-only division.
+* The pipeline proves the default conclusion only. `FunctionTotal` and the
+  phased alignments are proved in the Lean tests on abstract machines.
+* A function-level difference found by sampling is still `unconfirmed-witness`.
+
+Commands, in addition to the Phase 1 list:
+
+```sh
+lake env lean tests/RegionComposition.lean
+lake env lean tests/RegionLoop.lean
+lake env lean tests/RegionRelation.lean
+lake env lean tests/RegionMutableSlots.lean
+GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region_compose.py' -v
+python3 -B -S tests/gmir/corpus_functions.py LLVM_SOURCE LLC OUTPUT_DIR
+```

@@ -112,6 +112,53 @@ class Composer:
                     if x[2][0] == "lit" and y[2][0] == "in":
                         self.needed["new"].add((y[2][2], y[2][1]))
 
+        # A relation keeps a claim only while a later instruction reads its register.
+        self.entry = {side: self.liveness(side) for side in ("old", "new")}
+        for b, units in enumerate(self.units):
+            at = dict(old=0, new=0)
+            for unit in units:
+                for side in ("old", "new"):
+                    at[side] += unit[side]
+                unit["live"] = {side: self.after[side][b][at[side]] for side in ("old", "new")}
+
+    def liveness(self, side):
+        """Backward data flow. Return the live set at each block entry and keep it after each instruction."""
+        prog = self.old if side == "old" else self.new
+        count = len(prog.blocks)
+        ends = []
+        for insts, term in prog.blocks:
+            if term[0] == "ret":
+                used, phis = set(map(tuple, term[2])), []
+            elif term[0] == "brcond":
+                used, phis = {(1, term[1])}, [*term[3], *term[5]]
+            else:
+                used, phis = set(), term[2]
+            ends.append(used | {r for inst in phis for r in reads(inst)})
+        entry = [set() for _ in range(count)]
+        self.after = getattr(self, "after", {})
+        changed = True
+        while changed:
+            changed = False
+            rows = []
+            for b in reversed(range(count)):
+                insts, term = prog.blocks[b]
+                targets = [term[1]] if term[0] == "br" else [term[2], term[4]] if term[0] == "brcond" else []
+                live = set(ends[b]).union(*(entry[t] for t in targets if 0 <= t < count))
+                row = [live]
+                for inst in reversed(insts):
+                    live = (live - {(inst[0], inst[1])}) | set(reads(inst))
+                    row.append(live)
+                rows.append(row[::-1])
+                if live != entry[b]:
+                    entry[b], changed = live, True
+            self.after[side] = rows[::-1]
+        return entry
+
+    def prune(self, facts, old, new):
+        pairs, co, cn = facts
+        return (frozenset(p for p in pairs if (p[0], p[1]) in old and (p[0], p[2]) in new),
+                frozenset(c for c in co if c[:2] in old), frozenset(c for c in cn if c[:2] in new))
+
     def inst(self, side, index):
         prog = self.old if side == "old" else self.new
         b, k = prog.where[index]
@@ -160,7 +207,11 @@ class Composer:
                 if value is not None and (w, r) not in own and (w, r, value) not in found:
                     found.append((w, r, value))
             consts[side] = found
+        # A literal that the region itself loads is a constant fact after the region.
+        lits = {side: [(i[0], i[1], literal(i)) for i in lists[side] if literal(i) is not None]
+                for side in ("old", "new")}
         return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, ca=consts["old"],
+                    lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
                     trap=any(i[2][0] == "op" and i[2][1] in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
@@ -215,13 +266,13 @@ class Composer:
                             if x in (self.old if s == "old" else self.new).where] for s in ("old", "new")}
                 span = {}
                 for side, order, at in (("old", olds, i), ("new", news, j)):
-                    # The region takes every instruction up to its last member. A one-sided constant
-                    # between two members joins the region: it reads nothing, so the rule is the same.
+                    # The region takes every instruction up to its last member. A constant between
+                    # two members joins the region: it reads nothing, so the rule is the same.
                     last = max((order.index(x) for x in want[side] if x in order), default=at - 1)
                     span[side] = order[at:last + 1]
                     extra = [x for x in span[side] if x not in want[side]]
                     if not set(want[side]) <= set(span[side]) or any(
-                            self.kinds[side].get(x, ("",))[0] != "delete" or literal(self.inst(side, x)) is None
+                            self.kinds[side].get(x, ("",))[0] not in ("delete", "context") or literal(self.inst(side, x)) is None
                             for x in extra):
                         fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
                 units.append(self.region_unit(k, span["old"], span["new"]))
@@ -292,11 +343,11 @@ class Composer:
             wo, wn = set(unit["wo"]), set(unit["wn"])
             pairs = {p for p in pairs if (p[0], p[1]) not in wo and (p[0], p[2]) not in wn}
             pairs.update(o for o in unit["outs"] if self.keep(*o))
-            co = {c for c in co if c[:2] not in wo}
-            cn = {c for c in cn if c[:2] not in wn}
-        return (frozenset(pairs), frozenset(co), frozenset(cn))
+            co = {c for c in co if c[:2] not in wo} | {c for c in unit.get("lo", ()) if c[:2] in self.needed["old"]}
+            cn = {c for c in cn if c[:2] not in wn} | {c for c in unit.get("ln", ()) if c[:2] in self.needed["new"]}
+        return self.prune((pairs, co, cn), unit["live"]["old"], unit["live"]["new"])
 
-    def edge(self, phis, facts, strict):
+    def edge(self, phis, facts, strict, target=None):
         xs, ys = phis
         pairs, co, cn = facts
         if strict:
@@ -317,8 +368,13 @@ class Composer:
         dsts = {x[:2] for x in xs} | {y[:2] for y in ys}
         pairs = {p for p in pairs if (p[0], p[1]) not in dsts and (p[0], p[2]) not in dsts}
         pairs.update((w, d, d) for w, d in dsts if (w, d) in self.kill)
-        return (frozenset(pairs), frozenset(c for c in co if c[:2] not in dsts),
-                frozenset(c for c in cn if c[:2] not in dsts))
+        after = (frozenset(pairs), frozenset(c for c in co if c[:2] not in dsts),
+                 frozenset(c for c in cn if c[:2] not in dsts))
+        if target is None:
+            return after
+        # A PHI result is live at the block entry: the edge defines it.
+        keep = {side: self.entry[side][target] | {i[:2] for i in part} for side, part in (("old", xs), ("new", ys))}
+        return self.prune(after, keep["old"], keep["new"])
 
     def leave(self, b, facts, strict):
         for unit in self.units[b]:
@@ -337,7 +393,7 @@ class Composer:
             for phis, target in zip(self.edges(b), self.targets(b)):
                 if not 0 <= target < count:
                     fail("try-other-cut", "an edge leaves the function")
-                after = self.edge(phis, out, False)
+                after = self.edge(phis, out, False, target)
                 if target == 0:
                     after = empty
                 merged = after if gamma[target] is None else tuple(a & c for a, c in zip(gamma[target], after))

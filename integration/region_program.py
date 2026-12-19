@@ -310,7 +310,7 @@ def render(doc, graphs, certificates):
     if any(i >= 1 << 20 for _, i in doc["kill"]):
         raise Unsupported("kill-set-id")
     # A bit set of register ids. The kernel tests a bit of a number in constant time.
-    out.append(f"def K : Nat := {sum(1 << i for i in {i for _, i in doc['kill']})}")
+    out.append(f"def K : Nat := {hex(sum(1 << i for i in {i for _, i in doc['kill']}))}")
     for k, rel in enumerate(relations):
         require(type(rel) is dict and rel.keys() == {"pairs", "oldConst", "newConst"}, "composition.relations")
         out.append(f"def R{k} : Rel := ⟨K, {triples(rel['pairs'], 3, 'pairs')}, "

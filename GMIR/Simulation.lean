@@ -324,6 +324,33 @@ theorem pureExec_keep (A : List Inst) (s : Regs) (w r : Nat) (h : (w, r) ∉ A.m
     intro ⟨a, b⟩
     exact h.1 (by simp [Inst.def, a, b])
 
+theorem Inst.lit_def (i : Inst) {w r n : Nat} (m : (w, r, n) ∈ i.lit) : (w, r) = i.def := by
+  obtain ⟨iw, dst, x⟩ := i
+  cases x <;> simp only [Inst.lit, List.mem_singleton, List.not_mem_nil, Prod.mk.injEq] at m
+  simp [Inst.def, m.1, m.2.1]
+
+/-- The constant facts that a list of instructions establishes: each literal
+    load whose register no later instruction of the list writes. -/
+def litsOf : List Inst → List (Nat × Nat × Nat)
+  | [] => []
+  | i :: rest => (if decide (i.def ∈ rest.map Inst.def) then [] else i.lit) ++ litsOf rest
+
+theorem pureExec_lits (A : List Inst) (s : Regs) :
+    ∀ w r n, (w, r, n) ∈ litsOf A → pureExec A s w r = constVal w n := by
+  induction A generalizing s with
+  | nil => intro w r n m; cases m
+  | cons i A ih =>
+    intro w r n m
+    simp only [litsOf, List.mem_append] at m
+    rcases m with m | m
+    · by_cases c : i.def ∈ A.map Inst.def
+      · simp [c] at m
+      · simp only [c, decide_false, Bool.false_eq_true, ite_false] at m
+        have d := i.lit_def m
+        rw [pureExec, pureExec_keep A _ w r (d ▸ c)]
+        exact i.lit_spec s s.env w r n m
+    · exact ih _ w r n m
+
 /-- The environment whose facts carry no information. -/
 def plainEnv (read : (w i : Nat) → Value w) : Env := ⟨read, fun _ _ => ⟨0, 0⟩⟩
 
@@ -456,7 +483,7 @@ def regionOK (D : Rel) (A B : List Inst) (ins ca cb outs : List (Nat × Nat × N
   B.all (fun i => !i.e.canTrap) &&
   outs.all (fun o =>
     (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).monoOn (inputOK ins)) &&
-  frameOK D (A.map Inst.def) (B.map Inst.def) outs [] [] D'
+  frameOK D (A.map Inst.def) (B.map Inst.def) outs (litsOf A) (litsOf B) D'
 
 /-- A changed region. The local theorem is used at the new environment:
     `src(old) ⊑ src(new) ⊑ dst(new)`. The first step is monotonicity of the old
@@ -470,7 +497,7 @@ theorem InstsSim.region {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (N
   have eo := execInsts_pure e
   subst eo
   refine ⟨pureExec B sn, execInsts_of_noTrap sn (by simpa [List.all_eq_true] using hB), ?_⟩
-  refine hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_ (by simp) (by simp)
+  refine hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_ (pureExec_lits A so) (pureExec_lits B sn)
   intro w a b m
   let ro := ins.map fun x => (x.1, x.2.1)
   let rn := ins.map fun x => (x.1, x.2.2)

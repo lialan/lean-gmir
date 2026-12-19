@@ -283,7 +283,15 @@ class Compiler(unittest.TestCase):
                 run = gmir("diff", tmp / "before.mir", tmp / "after.mir", "--forward", "--output", tmp / "out")
                 self.assertEqual(run.returncode, 0, run.stderr)
                 row = json.loads((tmp / "out/report.json").read_text())["functions"]["long_chain"]
-                self.assertEqual((row["status"], row["legacy"]["status"]), ("REGIONS_PROVED", "SKIPPED"))
+                # Phase 2 composes the chain. Past the time limit the row stays at the region level.
+                self.assertEqual(row["legacy"]["status"], "SKIPPED")
+                if row["status"] == "PROVED":
+                    self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
+                else:
+                    self.assertEqual(row["status"], "REGIONS_PROVED")
+                    self.assertIn("verifier-limit", row["function"]["reason"])
+                if n <= 5000:
+                    self.assertEqual(row["status"], "PROVED")
                 self.assertEqual([(r["oldOps"], r["newOps"], r["statementKey"]) for r in row["regions"]], [(3, 1, small)])
 
 
