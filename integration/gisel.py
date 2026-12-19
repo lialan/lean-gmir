@@ -334,6 +334,8 @@ def record_answer(item, answer, key, cert):
         item.update(reason=answer["reason"])
     if status == "REFUTED":
         item["counterexample"] = answer["proof"]
+        if "counterexample" in answer:
+            item["counterexample"] = dict(answer["proof"], observed=answer["counterexample"])
 
 
 def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, triple="", forward=False):

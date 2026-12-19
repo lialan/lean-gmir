@@ -228,6 +228,26 @@ class LivePR(unittest.TestCase):
             self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
             self.assertEqual(result["boundary"]["outputs"], ["$w0"])
 
+    def test_partial_and_unchanged(self):
+        same = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0\n", "").replace("COPY %y", "COPY %x")
+        partial = MIR.replace("    %y:_(i32) = G_ADD %x, i32 0",
+                              "    %a:_(i32) = G_XOR %x, i32 42\n    %y:_(i32) = nuw G_ADD %a, i32 1")
+        partial = partial.replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",
+                                  "; CHECK-NEXT: [[A:%[0-9]+]]:_(i32) = G_XOR [[COPY]], i32 42\n"
+                                  "    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i32) = G_ADD [[A]], i32 1\n"
+                                  "    ; CHECK-NEXT: $w0 = COPY [[V]](i32)")
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text} for text in (same, partial)])
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            unchanged, changed = [pr["runs"][0]["functions"]["identity"] for pr in report["prs"]]
+            self.assertEqual(unchanged["status"], "NO_GMIR_CHANGE")
+            self.assertNotIn("forward", unchanged)
+            self.assertEqual(data["checkedDirections"], {"PROVED": 1})
+            self.assertEqual(changed["classification"], "FORWARD_REFINEMENT")
+            self.assertEqual(changed["forward"]["replay"], "ACCEPTED")
+            self.assertEqual(changed["reverse"]["status"], "UNKNOWN")
+            self.assertNotIn("certificate", changed["reverse"])
+
     def test_implementation_files_are_only_for_patch_application(self):
         cpp = "llvm/lib/Transform.cpp"
         td = "llvm/include/Rules.td"

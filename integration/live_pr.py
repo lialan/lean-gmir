@@ -326,11 +326,12 @@ def inspect(number, directory, cache, main, *, explain=False):
                            equiv=True, explain=explain)
     for fn, answer in zip(pending, answers, strict=True):
         if "forward" in answer:
-            cert = directory / answer.get("certificate", "")
+            key = Path(answer["rewrite"]).stem
+            cert = directory / (key + ".gmir")
             for direction in ("forward", "reverse"):
                 result = answer[direction]
-                row = dict(rewrite=answer["rewrite"], direction=direction)
-                gisel.record_answer(row, result, cert.stem, cert)
+                row = dict(rewrite=answer["rewrite"], direction=direction, scope=result["scope"])
+                gisel.record_answer(row, result, key, cert)
                 if explain:
                     row["explain"] = result["explain"]
                 fn[direction] = row

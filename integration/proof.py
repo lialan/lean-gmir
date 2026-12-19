@@ -1275,7 +1275,7 @@ def prove_batch(items, traces=None):
     results = [None] * len(items)
     if traces is None:
         traces = [[] for _ in items]
-    hits = search(items, traces) or {}
+    hits = search(items, traces)
     choices = {i: candidates(names, dag, layout, resolved=hits, index=i, trace=traces[i])
                for i, (_, names, dag, layout) in enumerate(items)}
     checked = False
@@ -1393,15 +1393,35 @@ def direction_record(direction, obligation, evidence):
     return record
 
 
+def freeze_observations(names, dag, proof):
+    """Display the environments from Freeze.wrongInput and Freeze.splitChoice."""
+    if "freeze" not in dag or "witness" not in proof:
+        return {}
+    indices = proof["witness"]
+    source = dag["outputs"][indices[0]][0]
+    if len(indices) == 1:
+        values = {name: int(i == source[0]) for i, name in enumerate(names)}
+        outputs = [[1, 0]]
+    else:
+        values = dict.fromkeys(names, "poison")
+        # No single source choice can equal both target values.
+        outputs = [[dict(choice=source[1]), bit] for bit in (0, 1)]
+    return dict(counterexample=dict(guard=True, inputs=values, indices=indices, outputs=outputs))
+
+
 def describe(item, record):
     text, names, dag, layout = item
+    model = "freeze" if "freeze" in dag else "Rule.Valid"
+    if layout and "scalable" in layout:
+        model = "Rule.ScalableValid"
+    rule = dag.get("mir", dag)
     result = dict(record, rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
-                  assumptions=dict(inputs=names, guard=dag.get("guard", ["true"])),
-                  scope=dict(outputs=dag.get("outputs"), layout=layout, model=dag.get("model", "freeze" if
-                             "freeze" in dag else "pointwise" if layout and "scalable" in layout else "Rule.Valid")))
-    result.update(assumptions(names, dag))
+                  scope=dict(outputs=rule.get("outputs"), layout=layout, model=dag.get("model", model)),
+                  **assumptions(names, rule))
+    result.setdefault("assumptions", dict(inputs=names, guard=["true"]))
     if "proof" in record:
-        result.update(replay="ACCEPTED", strategy=strategy(record["proof"]))
+        result.update(replay="ACCEPTED", strategy=strategy(record["proof"]),
+                      **freeze_observations(names, dag, record["proof"]))
     return result
 
 
@@ -1470,7 +1490,11 @@ def reconstruct_pair(item, body):
             result["reason"] = "no checked evidence for this direction"
         results[direction] = result
     demand(audits and canonical(envelope(item, records)["body"]) == canonical(body))
-    return audits, dict(goal="equivalence", status=verdict(**results), replay="ACCEPTED", **results)
+    status = verdict(**results)
+    result = dict(goal="equivalence", status=status, replay="ACCEPTED", **results)
+    if status in ("UNKNOWN", "UNSUPPORTED"):
+        result["reason"] = next(r["reason"] for r in results.values() if r["status"] == status)
+    return audits, result
 
 
 def decode_certificate(data, original, *, allow_pair=False):
@@ -1494,6 +1518,7 @@ def decode_certificate(data, original, *, allow_pair=False):
         raise Rejected("invalid evidence") from e
     return [(source, expected["axioms"])], dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
                 strategy=strategy(body["proof"]),
+                **freeze_observations(names, dag, body["proof"]),
                 **assumptions(names, dag),
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                 statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])

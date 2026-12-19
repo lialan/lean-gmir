@@ -124,8 +124,14 @@ class Automatic(unittest.TestCase):
         partial = self.write("partial", text)
         large = self.write("large", SWAP.replace("\n", ", %a:_(i8), %b:_(i8), %c:_(i8)\n", 1))
         out = self.work/"out"
-        gap, ok, one = self.cli("verify", large, EX/"add-zero.mir", partial,
+        changed = text.replace("ret %r", "%s:_(i8) = G_ADD %x, i8 1\nret %r, %s")
+        refuted = self.write("refuted", changed.replace(
+            "%s:_(i8) = G_ADD", "%s:_(i8) = nuw G_ADD").replace(
+            "%s:_(i8) = nuw G_ADD", "%s:_(i8) = G_ADD", 1))
+        gap, ok, one, no = self.cli("verify", large, EX/"add-zero.mir", partial, refuted,
                                  "--equiv", "--explain", "--output", out)["results"]
+        self.checked(no, "REFUTED", "UNKNOWN")
+        self.assertEqual(no["status"], "REFUTED")
         self.assertEqual(gap["status"], "UNKNOWN")
         self.assertNotIn("certificate", gap)
         self.assertEqual(gap["forward"]["explain"][-1]["outcome"], "budget")
@@ -159,3 +165,32 @@ class Automatic(unittest.TestCase):
                                   code=2)["status"], "INVALID_INPUT")
         row = self.cli("prove", EX/"policy-wave.mir", "--equiv", code=3)
         self.checked(row, "PROVED", "UNSUPPORTED")
+
+    def test_directional_choices(self):
+        # Two independent source choices can both match one target value. The
+        # reverse would need one source choice to match two different values.
+        path = self.write("choices", """inputs %x:_(i8)
+%a:_(i8) = G_FREEZE %x
+%b:_(i8) = G_FREEZE %x
+ret %a, %b
+=>
+%v:_(i8) = G_FREEZE %x
+ret %v, %v
+""")
+        cert = self.work/"choices.gmir"
+        row = self.cli("prove", path, "--equiv", "--certificate", cert)
+        self.checked(row, "PROVED", "REFUTED")
+        self.assertEqual(row["forward"]["proof"]["choices"], [0, 1])
+        self.assertEqual(row["reverse"]["proof"]["witness"], [0, 1])
+        witness = row["reverse"]["counterexample"]
+        self.assertEqual(witness["inputs"], {"%x": "poison"})
+        self.assertEqual(witness["outputs"], [[{"choice": 0}, 0], [{"choice": 0}, 1]])
+        self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
+
+    def test_export(self):
+        path = self.write("swap", SWAP)
+        source = subprocess.check_output([BIN, "export-lean", path], cwd=self.work, text=True)
+        self.assertIn("FPBits.compare", source)
+        lean = self.write("Export.lean", source + "\nexample : proposition := verified\n")
+        checked = subprocess.check_output(["lake", "env", "lean", lean], cwd=ROOT, text=True)
+        self.assertLessEqual(set(json.loads(checked)["checked"]), {"Classical.choice", "Quot.sound", "propext"})

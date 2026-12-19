@@ -1211,7 +1211,7 @@ ret i32 255
             args = proof.read_rewrite((EX/"unknown.mir").read_text())
             self.assertEqual(next(proof.candidates(*args)), {"bitwise": True})
             call.assert_any_call("wordSymKind", [args[1]])
-        with patch("proof.search", return_value=None), \
+        with patch("proof.search", return_value={}), \
              patch("proof.statement", return_value="import GMIR\nopen GMIR\n"):
             with self.assertRaisesRegex(RuntimeError, "Lean returned 1"):
                 proof.prove_many([item])
