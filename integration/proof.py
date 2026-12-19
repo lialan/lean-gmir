@@ -1302,10 +1302,10 @@ def prove_batch(items, traces=None):
                 event(traces[i], strategy(proof), "selected", "kernel checked")
                 results[i] = (source, dict(body=body, sha256=digest(body)))
                 del choices[i]
-            elif not proof.keys() & {"bitwise", "facts", "semantics"}:
-                raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
+            elif not proof.keys() & {"bitwise", "facts", "semantics"}:
+                raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "simp made no progress", "No goals to be solved")):
                 event(traces[i], strategy(proof), "open", "Lean left an open goal")

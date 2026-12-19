@@ -1199,6 +1199,28 @@ ret i32 255
             self.assertTrue(result["guard"])
             self.assertEqual(result["outputs"], [["poison","poison"]]*2)
 
+    def test_fixed_proof_timeout_is_local(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+        items = [(text, *proof.read_rewrite(text)) for text in
+                 ((EX/name).read_text() for name in ("add-zero.mir", "drop-nuw.mir"))]
+        run = proof.run_cases
+
+        def limited(sources):
+            if len(sources) > 1 or "neutralRight" in sources[0]:
+                raise subprocess.TimeoutExpired("lean", 90)
+            return run(sources)
+
+        traces = [[], []]
+        with patch("proof.run_cases", limited):
+            first, second = proof.prove_batch(items, traces)
+        self.assertIsNone(first[1])
+        self.assertEqual(traces[0][-1]["outcome"], "budget")
+        self.assertEqual(second[1]["body"]["status"], "PROVED")
+
     def test_wordsym_diagnostics(self):
         import sys
         from unittest.mock import patch
