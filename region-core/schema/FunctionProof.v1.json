@@ -1,0 +1,29 @@
+{
+ "body": {
+  "object": {
+   "axioms": {
+    "list": "str"
+   },
+   "composition": "str",
+   "conclusion": "str",
+   "contractHash": "str",
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "lean": "str",
+   "programs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "theorem": "str"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "FunctionProof/v1"
+}

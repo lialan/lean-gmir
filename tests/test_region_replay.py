@@ -15,7 +15,7 @@ import proof
 import region_replay
 from region_core import evidence, instances, proofplan
 from region_core.canon import canonical, digest, loads, local_id
-from region_core.check import KINDS
+from region_core.check import FUNCTION, KINDS
 from region_core.discovery import discover
 from region_core.graph.model import Graph
 from test_regions import gmir
@@ -41,12 +41,12 @@ def reseal(directory, **changes):
                                    files["regions.json"]["regions"], files["relations.json"],
                                    files["instances.json"]["instances"])
             (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
-    files = {n: loads((directory / n).read_bytes()) for n in KINDS}
+    files = {n: loads((directory / n).read_bytes()) for n in (*KINDS, *FUNCTION) if (directory / n).is_file()}
     certificates = {x["certificateSha256"] for x in files["instances.json"]["instances"] if x["certificateSha256"]}
     identity = dict(old["identity"], **changes.get("identity", {}))
     new = evidence.manifest(files, files["regions.json"]["regions"], certificates, search_deps=old["searchDeps"],
                             checker_deps=changes.get("checker", old["checkerDeps"]), used_budget=old["budget"],
-                            trust=old["trust"], identity=identity)
+                            trust=changes.get("trust", old["trust"]), identity=identity)
     (directory / "manifest.json").write_bytes(canonical(new) + b"\n")
 
 

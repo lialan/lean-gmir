@@ -117,6 +117,14 @@ class Adapter:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
         return profile, graph, raw_record(function, graph)
 
+    def function_check(self, composition, graphs, jobs):
+        """Render the function-level theorem again and let Lean check it."""
+        import region_program
+        try:
+            return region_program.check(composition, graphs, jobs)
+        except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
+            raise BindingError("function.json: " + str(exc)[:600]) from exc
+
     def replay(self, jobs):
         """Replay every certificate in one fresh process."""
         with tempfile.TemporaryDirectory() as tmp:

@@ -59,7 +59,8 @@
     "object": {
      "binding": {
       "enum": [
-       "python-checked"
+       "python-checked",
+       "lean-checked"
       ]
      },
      "capture": "str",
@@ -70,10 +71,16 @@
       ]
      }
     }
+   },
+   "compositionHash": {
+    "nullable": "str"
+   },
+   "functionHash": {
+    "nullable": "str"
    }
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "EvidenceManifest/v1"
 }

@@ -1,0 +1,39 @@
+{
+ "body": {
+  "object": {
+   "blocks": {
+    "list": {
+     "object": {
+      "steps": {
+       "list": "any"
+      }
+     }
+    }
+   },
+   "conclusion": "str",
+   "gamma": {
+    "list": "any"
+   },
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "kill": {
+    "list": "any"
+   },
+   "names": {
+    "object": {
+     "new": "any"
+    }
+   },
+   "relations": {
+    "list": "any"
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "Composition/v1"
+}

@@ -30,7 +30,8 @@ bash integration/reflection.sh
 lake env lean integration/Context.lean
 lake env lean integration/VectorIndex.lean
 lake env lean integration/Intrinsic.lean
-for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay region_repairs regions; do
+lake env lean tests/RegionComposition.lean
+for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay region_repairs region_compose regions; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 lake env leanchecker RegionCore

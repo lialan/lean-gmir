@@ -18,6 +18,8 @@ KINDS = {
     "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1", "contract.json": "ComparisonContract/v1",
     "alignment.json": "AlignmentPlan/v1", "regions.json": "RegionSet/v1", "coverage.json": "Coverage/v1",
     "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
+# Present only when Lean checked the theorem about the whole function.
+FUNCTION = {"composition.json": "Composition/v1", "function.json": "FunctionProof/v1"}
 
 
 def load(directory):
@@ -28,6 +30,9 @@ def load(directory):
     for name, kind in KINDS.items():
         demand((directory / name).is_file(), name, "missing file")
         files[name] = evidence.read(directory, name, kind)
+    for name, kind in FUNCTION.items():
+        if (directory / name).is_file():
+            files[name] = evidence.read(directory, name, kind)
     return files, manifest
 
 
@@ -142,13 +147,33 @@ def prepare(directory, adapter):
     proofplan.validate(files["proof-plan.json"], regions, coverage, records)
     again = proofplan.build(plan, contract, coverage, regions, relations, records)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
+    # The function-level theorem. Its files and the trust note go together.
+    function, composition = (files.get(name) for name in ("function.json", "composition.json"))
+    demand((function is None) == (composition is None), "function.json", "needs composition.json")
+    demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None), "manifest.trust.binding")
+    if function:
+        demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
+        demand(records and all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
+               "function.json", "a region is not proved")
+        want = dict(composition=digest(composition), graphs=manifest["graphs"], contractHash=digest(contract),
+                    conclusion=contract["conclusion"])
+        for k, v in want.items():
+            demand(function[k] == v, "function." + k)
+        demand(composition["graphs"] == manifest["graphs"] and composition["conclusion"] == contract["conclusion"],
+               "composition.graphs")
 
     def finish(answers):
         results = dict(zip(jobs, answers, strict=True))
         for x in records:
             if x["certificate"]:
                 demand(results[x["certificate"]]["status"] == x["status"], "instances[].status")
-        return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest())
+        if function:
+            # Lean checks the composition again, from the rebuilt graphs and the bound certificates.
+            checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs)
+            for k in ("theorem", "axioms", "lean", "programs"):
+                demand(checked[k] == function[k], "function." + k)
+        return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
+                      function)
     return list(jobs.values()), finish
 
 
@@ -158,16 +183,19 @@ def check(directory, adapter):
     return finish(adapter.replay(jobs) if jobs else [])
 
 
-def report(regions, records, jobs, gaps, results, stale):
+def report(regions, records, jobs, gaps, results, stale, function=None):
+    axioms = {a for r in results.values() for a in r["axioms"]} | set(function["axioms"] if function else ())
     return dict(
-        status="ACCEPTED", regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
+        status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
+                                         conclusion=function["conclusion"]) if function else None,
+        regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
         gaps=gaps, searchDepsChanged=stale,
         skipped=[dict(regionId=x["regionId"], **x["failure"]) for x in records if x["failure"]],
         rechecked=["snapshots", "profiles", "graphs", "contract", "alignment", "coverage", "regions", "relations",
-                   "instances", "proof-plan", "certificates", "library"],
+                   "instances", "proof-plan", "certificates", "library", *(["composition"] if function else [])],
         trusted=["MIR text parser", "operation table", "Python binding check", "capture by the compiler",
-                 "kernel and axioms " + ", ".join(sorted({a for r in results.values() for a in r["axioms"]}))])
+                 *(["GMIR program renderer"] if function else []), "kernel and axioms " + ", ".join(sorted(axioms))])
 
 
 __all__ = ["BindingError", "check", "prepare"]

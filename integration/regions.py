@@ -1,5 +1,6 @@
 """Region path of `gmir diff --forward`, `gmir pass` and `gmir offline`."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import time
 
 import proof
 import region_capture
+import region_compose
+import region_program
 from dependencies import search_digest
 from mir import Unsupported
 from region_graph import Syntax, opcode_table
@@ -27,9 +30,10 @@ from region_core.store import ProofCache
 
 DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
-          "cache_ms", "prove_ms", "binding_ms", "capture_ms")
+          "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms")
 # Measured design choice of task 1.0. See region-core/README.md.
 TRANSPORT = "kernel-chunks"
+COMPOSERS = int(os.environ.get("GMIR_COMPOSERS", "4"))
 
 
 class Clock:
@@ -65,7 +69,7 @@ class Clock:
         ran = proof.STATS["lean_processes"] > 0
         fields.update(
             stage_cpu_ms={k: None if v is None else round(v) for k, v in self.cpu_ms.items()},
-            compose_ms=None, replay_ms=None, library_check_ms=proof.STATS["library_check_ms"] if ran else None,
+            replay_ms=None, library_check_ms=proof.STATS["library_check_ms"] if ran else None,
             library_check_count=proof.STATS["library_check_count"], lean_processes=proof.STATS["lean_processes"],
             lean_import_ms=None, lean_elab_ms=proof.STATS["lean_elab_ms"] if ran else None,
             cpu_user_ms=round(1000 * (own.ru_utime + child.ru_utime)),
@@ -99,7 +103,7 @@ class Case:
         self.reason = None
         self.files, self.local = {"capture.json": capture}, {}
         self.identity = identity(comparison, capture["pairing"])
-        self.planner = self.witness = self.relations = None
+        self.planner = self.witness = self.relations = self.function = self.composed = None
         self.sampled = 0
         self.attempts = []
         self.unchanged = False
@@ -250,8 +254,47 @@ class Case:
         self.attempts = self.planner.attempts
         self.records = records
 
+    def compose(self, batch):
+        """Try the theorem about the whole function. Lean decides it.
+
+        A failure changes nothing: the row stays at its region-level status
+        and carries the reason.
+        """
+        self.function = self.composed = None
+        if not self.planner or self.summary()[0] != "REGIONS_PROVED":
+            return
+        records = self.files["instances.json"]["instances"]
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        if TRANSPORT != "kernel-chunks":
+            self.function = dict(status="REGIONS_PROVED", reason="compiled-transport")
+            return
+        try:
+            if not all(x["status"] == "PROVED" for x in records) or len(records) != len(self.regions):
+                raise region_compose.Failure("a region has no certificate")
+            doc = schema.check(region_compose.compose(graphs, self.files["coverage.json"], records), "Composition/v1")
+            jobs = {x["certificate"]: ((batch / x["certificate"]).read_bytes(), (batch / x["rewrite"]).read_bytes())
+                    for x in records}
+            checked = region_program.check(doc, graphs, jobs)
+        except (region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
+            limit = str(exc).startswith("verifier-limit")
+            self.function = dict(status="REGIONS_PROVED", reason="composition: " + str(exc)[:400])
+            self.planner.log("compose", failure="verifier-limit" if limit else "need-stronger-fact",
+                             source="structure", detail=str(exc)[:400])
+            return
+        self.planner.log("compose", detail=checked["theorem"])
+        self.files["composition.json"] = doc
+        self.files["function.json"] = schema.check(schema.stamp(
+            "FunctionProof/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
+            programs=checked["programs"], composition=digest(doc), graphs={s: digest(graphs[s]) for s in graphs},
+            contractHash=digest(self.contract), conclusion=self.contract["conclusion"]), "FunctionProof/v1")
+        self.composed = dict(status="PROVED", theorem=checked["theorem"], axioms=checked["axioms"],
+                             leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]])
+        self.function = self.composed
+
     def summary(self):
-        """Region-level status of the whole function, with its first reason."""
+        """Status of the whole function, with its first reason."""
+        if self.composed:
+            return "PROVED", None
         if not self.planner:
             return "UNSUPPORTED", self.reason
         if self.unchanged:
@@ -295,7 +338,8 @@ class Case:
                 item["reason"] = reason
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
-        uniform = own and not legacy["status"].startswith("SLICE_")
+        uniform = (own and not legacy["status"].startswith("SLICE_")) or bool(self.composed)
+        item["function"] = self.function
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION, conclusion=contract.RETURNS,
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
@@ -346,7 +390,8 @@ class Case:
         record = evidence.manifest(
             bound, regions, certificates, search_deps=search_digest(), checker_deps=proof.checker_digest(),
             used_budget=self.budget, identity=self.identity,
-            trust=dict(transport=TRANSPORT, binding="python-checked", capture=self.capture["trust"]["capture"]))
+            trust=dict(transport=TRANSPORT, binding="lean-checked" if "function.json" in bound else "python-checked",
+                       capture=self.capture["trust"]["capture"]))
         for name, doc in {**bound, **{k: v for k, v in self.files.items() if k == "seeds.json"}}.items():
             evidence.write(directory, name, doc)
         evidence.write(directory, "manifest.json", record)
@@ -413,13 +458,17 @@ class Batch:
         """Fill every report row. Return the manifest index."""
         self.prove()
         index, problems = [], []
-        for k, (case, legacy, put, limit) in enumerate(self.cases):
+        for case, legacy, *_ in self.cases:
             if legacy and "obligation" in legacy:
                 answer = {a: b for a, b in self.answers[legacy.pop("obligation")].items() if a != "certificateSHA256"}
                 legacy["status"] = legacy["status"].removesuffix("PENDING") + answer["status"]
                 legacy["forward"] = answer
             case.answers = self.answers
             case.settle(self.answers)
+        with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+            # Each function has its own Lean process. The processes share nothing.
+            list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
+        for k, (case, legacy, put, limit) in enumerate(self.cases):
             try:
                 row = case.merge(legacy)
             except RuntimeError as exc:
