@@ -113,8 +113,49 @@ seven duties.
 
 ## 2.4 Incremental acceptance matrix
 
-See `phase2-incremental.md` for the measured tables. Tests are in
-`tests/test_region_chunks.py` and `tests/test_region_incremental.py`.
+**Change** (`d2e07e6`, `12cdb0c`, `b43b9a0`, `1ba87a9`). Measured tables are in
+`phase2-incremental.md`.
+
+- *32 independent regions, 32 distinct statements*
+  (`tests/test_region_incremental.py`). The test first checks the dependency
+  structure from the evidence. Measured:
+
+  | Run | Proof cache hits / misses | Local searches | Lean modules built / reused |
+  |---|---|---|---|
+  | Cold | 0 / 32 | 32 | 57 / 0 |
+  | Unchanged | 32 / 0 | 0 | 1 / 56 |
+  | One fragment replaced | 31 / 1 | 1 | 3 / 54 |
+
+  The three built modules after the edit are the top module, the new local
+  case and the one chunk that imports it. Strict replay accepts each output
+  with both caches unreadable.
+- *One upstream region with three consumers.* When the upstream mask changes on
+  both sides, the row is `PROVED` with 1 new search and 3 of 14 modules built.
+  The three consumers are **not** checked again. Their local statements have no
+  input assumption, so the new value range of the upstream region does not
+  change them. Only the top module checks the composition again. The review
+  expected the consumers to be invalidated. The measured reuse is sound for
+  this statement form, and the test asserts it. When the upstream region is
+  wrong on the new side, the row is `REFUTED` and the report names the upstream
+  region.
+- *Stage times of the warm rerun* (100,009 instructions, chunk mode, median of
+  3). Wall 63.0 s, of which parse 13.8 s, local proving 14.6 s (13.4 s to 13.8 s
+  is the one library check, with 0 searches) and composition 17.3 s (3.3 s in
+  the Lean function check). New stages `capture_ms`, `records_ms` and
+  `evidence_ms` (1.4 s). 4.6 s has no stage: about 0.8 s inside `main` and
+  about 3.8 s between the return of `main` and the end of the process. That
+  last part was not measured further.
+- *Forced success for the four chain lengths.* `test_region_alignment.py`
+  class `FixedMachine` runs with `GMIR_FIXED_MACHINE=1` and requires `PROVED`
+  for 29, 209, 10,009 and 100,009 instructions in both modes. One run under a
+  load average of 4 to 10: all 8 rows `PROVED`. The longest chain needed
+  219.4 s and 8,129 MB in single-file mode, and 123.3 s and 4,555 MB in chunk
+  mode.
+
+**Open.** No time or memory limit is asserted: the user sets the limit
+(plan 4.2 item 5), and the times depend on the load of the machine. The
+invalidation range when the chain length changes, the longest dependency path
+and the time of each node are not measured.
 
 ## Section 3: six wrong versions of the real loop
 
