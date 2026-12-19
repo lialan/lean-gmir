@@ -52,9 +52,10 @@ Both adapters use `RegionCore.returns_of_lockstep`:
 ## Limits
 
 - Replay needs the repository at the same commit. The checker digest binds the evidence to the checker files.
-- The `gmir` executable imports `AMDGCN` (`Main.lean:2`). The `GMIR` and `RegionCore` libraries do not import
-  it. This package does not show that the main flow builds without the hardware libraries (S15, last part).
-  To show that, a build is necessary.
-- B07 has no Lean record. B02, B04 and B06 have partial Lean records only. B08 has no wrong variant in Lean.
+- The `gmir` executable imports `AMDGCN` (`Main.lean`). The `gmir-core` executable (`MainCore.lean`) and the
+  `GMIR` and `RegionCore` libraries do not. `phase2-no-hardware.md` shows the main flow in a tree without the
+  hardware libraries (S15, last part). This package was built before that change.
+- B01–B08 each have a positive and a negative Lean record now: see the table at the top of `tests/RegionGaps.lean`.
+  This package was built before that file.
   See `B01-B08.md` in the package.
 - The alignment and discovery modules are named in the README with pointers. They are not copied.

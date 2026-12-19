@@ -8,8 +8,9 @@ a work directory and changes only the copy:
 2. It computes the GMIR modules that the main flow needs: the import closure of the seeds below.
    It removes every other import from GMIR.lean and deletes the files of the removed modules, so
    that a hidden dependency fails the build or a Lean check.
-3. It patches Main.lean so that the three AMDGCN uses give a "not built" error (see VARIANTS).
-4. It runs `lake build`, then `gmir diff` on fixtures, each followed by `gmir replay --strict`.
+3. It deletes Main.lean (the executable with the AMDGPU hooks). `gmir-core` (MainCore.lean) stays.
+   No source line of the worker changes.
+4. It runs `lake build`, then `gmir-core diff` on fixtures, each followed by `gmir-core replay --strict`.
 
 Seeds of the closure:
 * the modules that Main.lean imports directly (not the GMIR umbrella, not AMDGCN);
@@ -24,8 +25,7 @@ Python call chain. They are removed: a certificate that uses such a template fai
 
 A text index of the GMIR sources maps a name to its module. The build and the flow are the test.
 
-Two variants are built (VARIANTS). Exit code 0 only if the 'generic' variant builds and every flow
-step has its expected result, and the 'error' variant builds.
+Exit code 0 only if the copy builds and every flow step has its expected result.
 """
 import argparse
 import ast
@@ -329,8 +329,10 @@ def compute_closure(root):
             seeds.setdefault(m, f"rendered `import {m}` in {', '.join(sorted(where))}")
 
     # (b) Main.lean: direct imports and the declarations it names through the umbrella.
-    main = (root / "Main.lean").read_text()
-    for m in imports(root / "Main.lean"):
+    # The worker is GMIR/Worker.lean. MainCore.lean gives it no hardware hook.
+    main = (root / "GMIR/Worker.lean").read_text()
+    seeds.setdefault("GMIR.Worker", "MainCore.lean imports it")
+    for m in imports(root / "GMIR/Worker.lean"):
         if m not in ("GMIR", "AMDGCN"):
             seeds.setdefault(m, "Main.lean imports it")
     main_code = strip_comments(re.sub(r'"(?:[^"\\]|\\.)*"', '""', main))
@@ -384,7 +386,7 @@ def strip(work, info, decode):
     patches = {}
     # 1. AMDGCN library.
     lake = work / "lakefile.toml"
-    old = lake.read_text()
+    old = patches_old = lake.read_text()
     new = re.sub(r'\[\[lean_lib\]\]\nname = "AMDGCN"\n(?:[^\[\n][^\n]*\n)*\n?', "", old)
     if new == old:
         sys.exit("lakefile.toml: no AMDGCN lean_lib entry found")
@@ -394,32 +396,17 @@ def strip(work, info, decode):
     if not amdgcn_in_closure:
         (work / "AMDGCN.lean").unlink()
 
-    # 2. Main.lean: the three uses of AMDGCN give a clear error.
-    main = work / "Main.lean"
-    old = main.read_text()
-    msg = "AMDGCN not built: hardware libraries are removed in this build"
-    if decode == "error":
-        decoded = f'(throw "{msg} (decode)" : Result Rule)'
-    else:
-        # Target-neutral decoder. AMDGCN.decode is `decodeWith AMDGCN.instruction`, and
-        # AMDGCN.instruction gives every opcode without the gfx1100 intrinsic prefix to
-        # GMIR.instruction. GMIR.decode is `decodeWith GMIR.instruction`. So the two agree on
-        # every DAG without an AMDGCN intrinsic. A DAG with one gets the "not built" error.
-        decoded = (f'if (dag.compress.splitOn "{AMDGCN_PREFIX}").length > 1 then '
-                   f'(throw "{msg} (decode)" : Result Rule) else GMIR.decode dag')
-    swaps = [("import AMDGCN\n", ""),
-             ("return ← AMDGCN.request j", f'throw "{msg} (evalIntrinsic)"'),
-             ("let r ← AMDGCN.decode dag", f"let r ← {decoded}"),
-             # capabilities must answer, or no worker client can start. The list of gfx1100
-             # operators is empty: no intrinsic is built.
-             ("toJson AMDGCN.names", f"toJson ([] : List String) /- {msg} -/")]
-    new = old
-    for a, b in swaps:
-        if new.count(a) != 1:
-            sys.exit(f"Main.lean: expected one `{a.strip()}`")
-        new = new.replace(a, b)
-    main.write_text(new)
-    patches["Main.lean"] = unified(old, new, "Main.lean")
+    # 2. The executable with the AMDGPU hooks goes. `gmir-core` (MainCore.lean) stays as it is:
+    # no source line of the worker is changed.
+    old = lake.read_text()
+    new = re.sub(r'\[\[lean_exe\]\]\nname = "gmir"\nroot = "Main"\n\n?', "", old).replace(', "gmir", "gmir-core"]', ', "gmir-core"]')
+    if new == old or '"gmir"' in new or 'name = "gmir-core"' not in new:
+        sys.exit("lakefile.toml: expected the executables gmir and gmir-core")
+    lake.write_text(new)
+    patches["lakefile.toml"] = unified(patches_old, new, "lakefile.toml")
+    (work / "Main.lean").unlink()
+    if "AMDGCN" in (work / "MainCore.lean").read_text() + (work / "GMIR/Worker.lean").read_text().split("-/", 1)[1]:
+        sys.exit("the core executable names AMDGCN")
 
     # 3. GMIR.lean: keep only the imports inside the closure; import a seed directly if needed.
     umb = work / "GMIR.lean"
@@ -428,7 +415,8 @@ def strip(work, info, decode):
     reach = closure(info["graph"], keep_imports)
     # A seed that Main.lean imports directly does not need the umbrella.
     extra = sorted(m for m, why in info["seeds"].items()
-                   if m.startswith("GMIR.") and m not in reach and why != "Main.lean imports it")
+                   if m.startswith("GMIR.") and m not in reach and m != "GMIR.Worker"
+                   and why != "Main.lean imports it")
     lines = [l for l in old.splitlines(True) if not (l.startswith("import ") and l.split()[1] not in keep_imports)]
     head = len([l for l in lines if l.startswith("import ")])
     lines[head:head] = [f"import {m}\n" for m in extra]
@@ -474,7 +462,7 @@ def flows(root):
 
 
 def flow(work, env, scratch, logfile, plan):
-    gmir = work / ".lake/build/bin/gmir"
+    gmir = work / ".lake/build/bin/gmir-core"
     mirs = scratch / "mir"
     p, _ = run([sys.executable, "-I", "-c", FIXTURES, work, mirs, *sorted({f[1] for f in plan})], work, env, logfile)
     if p.returncode:
@@ -557,10 +545,8 @@ def amdgcn_chain(root):
 # ---------------------------------------------------------------- main
 
 VARIANTS = {
-    # All three AMDGCN uses give the "not built" error. This shows whether the flow needs AMDGCN.
-    "error": "AMDGCN.request, AMDGCN.decode and AMDGCN.names give the 'not built' error or an empty list",
-    # As "error", but the worker decodes a DAG without an AMDGCN intrinsic with GMIR.decode.
-    "generic": "as 'error', but a DAG without an AMDGCN intrinsic is decoded with GMIR.decode",
+    # AMDGCN.lean, Main.lean and the modules outside the closure are deleted. No source line changes.
+    "core": "the gmir-core executable (MainCore.lean): generic GMIR, no hardware library",
 }
 
 
@@ -576,6 +562,7 @@ def variant(name, repo, work, info, plan):
         log(f"[{name}] patch {file}\n{diff}")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     env["TMPDIR"] = str(tmp)
+    env["GMIR_WORKER"] = "gmir-core"
     p, secs = run(["lake", "build"], tree, env, scratch / "build.log", timeout=7200)
     build = dict(command="lake build", exitCode=p.returncode, seconds=secs, log=str(scratch / "build.log"))
     if p.returncode:
@@ -635,15 +622,10 @@ def main():
     fresh_work(work)
     plan = flows(repo)
     summary["variants"] = {name: variant(name, repo, work, info, plan) for name in VARIANTS}
-    err = summary["variants"]["error"]
-    if any("AMDGCN not built" in k for r in err["flows"] for k in (r.get("regions") or {})):
-        summary["stillRequired"].append(dict(amdgcn_chain(repo), measured=(
-            "variant 'error': the local region checks fail with 'AMDGCN not built (decode)'")))
-    gen = summary["variants"]["generic"]
+    gen = summary["variants"]["core"]
     summary["buildSeconds"] = {n: v["build"]["seconds"] for n, v in summary["variants"].items()}
     # The S15 clause holds if the copy without hardware libraries builds and every flow step passes.
-    # The 'error' variant is a probe: it shows what the flow still needs from AMDGCN.
-    summary["ok"] = gen["ok"] and err["build"]["exitCode"] == 0
+    summary["ok"] = gen["ok"]
     text = json.dumps(summary, indent=2, ensure_ascii=False)
     print(text)
     args.out.parent.mkdir(parents=True, exist_ok=True)

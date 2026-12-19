@@ -1,6 +1,6 @@
 name = "lean-gmir"
 version = "0.1.0"
-defaultTargets = ["GMIR", "RegionCore", "gmir"]
+defaultTargets = ["GMIR", "RegionCore", "gmir", "gmir-core"]
 
 [[lean_lib]]
 name = "GMIR"
@@ -8,6 +8,10 @@ name = "GMIR"
 [[lean_exe]]
 name = "gmir"
 root = "Main"
+
+[[lean_exe]]
+name = "gmir-core"
+root = "MainCore"
 
 [[lean_lib]]
 name = "AMDGCN"

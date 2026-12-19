@@ -8,7 +8,11 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / ".lake/build/bin/gmir"
+# GMIR_WORKER names the executable. `gmir-core` is built without a hardware library.
+WORKER = os.environ.get("GMIR_WORKER", "gmir")
+if WORKER not in ("gmir", "gmir-core"):
+    raise ValueError("GMIR_WORKER")
+BIN = ROOT / ".lake/build/bin" / WORKER
 FEEDBACK = ROOT / "integration/Feedback.lean"
 HEADER = dict(protocol=1, llvm="37a1706d0eac1774701a0a44d9fb4fa542f56fde",
               profile="pure-stable-scalar-v1")
