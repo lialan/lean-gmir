@@ -1,0 +1,150 @@
+"""Review 2.2, RD06: a failed composition goes back to the planner.
+
+After the composer refuses a plan, the batch asks the planner for the next
+attempt: a wider region when the composer names context pairs, else the next
+plan of the aligner. The contract never changes. Each round is in the report
+row (`alignmentRounds`) and in `attempts.jsonl`. When no round gives the
+function theorem, the first plan and its local evidence come back.
+"""
+from argparse import Namespace
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import region_fixtures as fx
+import gisel
+import region_compose
+import region_replay
+from region_core.canon import digest, expand, loads
+from worker import BIN
+
+RET = "S_ENDPGM 0, implicit $vgpr0"
+# A shared instruction `s` stands between the two members of the changed fragment on the old side only.
+OLD = "%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
+NEW = "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %x, %y"
+# The same change with the shared instruction in the same place on both sides.
+PLAIN = ("%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y\n%s = G_ADD %r, %x",
+         "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %r, %x")
+
+
+def ended(text, outputs):
+    return [*fx.block(text, outputs), RET]
+
+
+def run(root, name, pair):
+    """`gmir diff --forward` in this process. Return the row, the evidence directory and the output directory."""
+    for k, which in enumerate(("before", "after")):
+        (root / (which + ".mir")).write_text(fx.module({name: pair[k]}))
+    out = Path(tempfile.mkdtemp(dir=root)) / "out"
+    args = Namespace(before=root / "before.mir", after=root / "after.mir", forward=True, diff_only=False,
+                     output=out, command="diff", no_cache=True)
+    gisel.diff(args)
+    evidence, = out.glob("evidence/*")
+    return json.loads((out / "report.json").read_bytes())["functions"][name], evidence, out
+
+
+def attempts(path):
+    return [json.loads(x) for x in (path / "attempts.jsonl").read_text().splitlines()]
+
+
+@unittest.skipUnless(BIN.is_file(), "requires a built GMIR worker and Lean")
+class Realign(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
+        row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
+        rounds = row["alignmentRounds"]
+        # SHORTFALL: no later round gives the theorem. The composer needs the two sides in one order.
+        self.assertEqual((row["status"], row["basis"], row["function"]["status"]),
+                         ("REGIONS_PROVED", "regions", "REGIONS_PROVED"))
+        self.assertGreaterEqual(len(rounds), 2)
+        self.assertLessEqual(len(rounds), 4)
+        self.assertEqual([x["round"] for x in rounds], list(range(len(rounds))))
+        self.assertTrue(all("try-other-cut" in x["reason"] for x in rounds))
+        # Only the plan changes between the rounds.
+        self.assertEqual(len({x["contract"] for x in rounds}), 1)
+        self.assertEqual(rounds[0]["contract"], digest(loads((path / "contract.json").read_bytes())))
+        self.assertEqual(len({x["alignment"] for x in rounds}), len(rounds))
+        # The local statement of the first round has its answer. The later round proves nothing again.
+        self.assertEqual((rounds[0]["reusedLocalProofs"], rounds[1]["reusedLocalProofs"], rounds[1]["newLocalProofs"]),
+                         (None, 1, 0))
+        # The evidence is the one of the first plan, with its local proof.
+        self.assertEqual(loads((path / "alignment.json").read_bytes())["id"], rounds[0]["alignment"])
+        self.assertEqual([x["status"] for x in loads((path / "instances.json").read_bytes())["instances"]], ["PROVED"])
+        self.assertFalse((path / "function.json").exists())
+        log = [(x["strategy"], x["failure"], x["detail"]) for x in attempts(path)]
+        self.assertIn(("expand", "try-other-cut"), [x[:2] for x in log])
+        self.assertEqual(log[-1], ("realign", "try-other-cut", "no other plan gives the function theorem"))
+        answer, = region_replay.strict(out)["manifests"]
+        self.assertEqual((answer["status"], answer["function"], answer["claim"]["status"]),
+                         ("ACCEPTED", None, "REGIONS_PROVED"))
+
+    def veto(self, times):
+        """A composer that refuses the first `times` plans and names one context pair to move."""
+        real, seen = region_compose.compose, []
+
+        def compose(graphs, coverage, instances):
+            seen.append(digest(coverage))
+            if len(seen) > times:
+                return real(graphs, coverage, instances)
+            limit = len(graphs["old"]["instrs"])
+            pairs = [(a, b) for block in coverage["contextBlocks"]
+                     for a, b in zip(expand(block["oldNodes"], limit), expand(block["newNodes"], len(graphs["new"]["instrs"])))]
+            # The consumer of the changed fragment: the last paired instruction that defines a value.
+            movable = [(a, b) for a, b in pairs if graphs["old"]["instrs"][a]["defs"]
+                       and graphs["old"]["instrs"][a]["opKey"] not in ("const", "copy")]
+            failure = region_compose.Failure("try-other-cut", "forced veto of this plan")
+            failure.release = movable[-1:]
+            raise failure
+        return compose, seen
+
+    def test_after_a_refused_plan_the_next_plan_gives_the_theorem(self):
+        pair = tuple(ended(t, "%s") for t in PLAIN)
+        base, base_path, _ = run(self.root, "f", pair)
+        self.assertEqual((base["status"], base["basis"]), ("PROVED", "function-theorem"))
+        self.assertNotIn("alignmentRounds", base)
+        compose, seen = self.veto(1)
+        with patch.object(region_compose, "compose", compose):
+            row, path, out = run(self.root, "f", pair)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual((row["status"], row["basis"], row["function"]["axioms"]),
+                         ("PROVED", "function-theorem", ["Classical.choice", "Quot.sound", "propext"]))
+        first, second = row["alignmentRounds"]
+        self.assertEqual((first["status"], first["reason"]),
+                         ("REGIONS_PROVED", "composition: try-other-cut: forced veto of this plan"))
+        self.assertEqual((second["status"], second["reason"]), ("PROVED", None))
+        self.assertEqual(first["contract"], second["contract"])
+        # The second plan is a child of the first one. The moved pair gives one new local proof,
+        # and the proof of the first region is used again.
+        plan = loads((path / "alignment.json").read_bytes())
+        self.assertEqual((plan["id"], plan["parent"], len(plan["expansions"])), (second["alignment"], first["alignment"], 1))
+        self.assertEqual((second["reusedLocalProofs"], second["newLocalProofs"]), (1, 1))
+        self.assertNotEqual(loads((path / "regions.json").read_bytes()), loads((base_path / "regions.json").read_bytes()))
+        log = [(x["strategy"], x["failure"]) for x in attempts(path)]
+        self.assertIn(("expand", "try-other-cut"), log)
+        self.assertEqual(log[-1], ("compose", None))
+        # Strict replay runs without the patch: Lean checks the theorem of the second plan again.
+        answer, = region_replay.strict(out)["manifests"]
+        self.assertEqual((answer["function"]["status"], answer["claim"]["basis"]), ("PROVED", "function-theorem"))
+
+    def test_the_round_budget_ends_the_search_and_keeps_the_local_evidence(self):
+        pair = tuple(ended(t, "%s") for t in PLAIN)
+        compose, seen = self.veto(99)
+        with patch.object(region_compose, "compose", compose):
+            row, path, out = run(self.root, "f", pair)
+        # maxExpansions is 2 and maxAlignments is 4: the first plan and at most three more.
+        self.assertLessEqual(len(seen), 4)
+        self.assertEqual(len(row["alignmentRounds"]), len(seen))
+        self.assertEqual((row["status"], row["basis"]), ("REGIONS_PROVED", "regions"))
+        self.assertEqual(loads((path / "alignment.json").read_bytes())["id"], row["alignmentRounds"][0]["alignment"])
+        self.assertEqual({x["status"] for x in loads((path / "instances.json").read_bytes())["instances"]}, {"PROVED"})
+        self.assertEqual(region_replay.strict(out)["manifests"][0]["status"], "ACCEPTED")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,8 +28,11 @@ class Failure(Exception):
         return ": ".join(map(str, self.args))
 
 
-def fail(name, detail):
-    raise Failure(name, detail)
+def fail(name, detail, release=()):
+    """`release` lists context pairs (old index, new index). With them inside a region the failure can go away."""
+    failure = Failure(name, detail)
+    failure.release = list(release)
+    raise failure
 
 
 def reads(inst):
@@ -372,7 +375,8 @@ class Composer:
                                         and literal(self.inst(other, order[after + len(more)])) is not None:
                                     more.append(order[after + len(more)])
                                 if after + len(more) >= len(order) or order[after + len(more)] != y:
-                                    fail("try-other-cut", f"region {row['regionId']} is interleaved with other code")
+                                    fail("try-other-cut", f"region {row['regionId']} is interleaved with other code",
+                                         [(x, y) if side == "old" else (y, x)])
                                 span[other] = span[other] + more + [y]
                                 changed = True
                             pair = (x, y) if side == "old" else (y, x)
@@ -382,7 +386,7 @@ class Composer:
                 for x, y in moved:
                     a, c = self.inst("old", x), self.inst("new", y)
                     if a != c:
-                        fail("try-other-cut", f"region {row['regionId']} is interleaved with changed code")
+                        fail("try-other-cut", f"region {row['regionId']} is interleaved with changed code", [(x, y)])
                     shared.append((a[0], a[1], c[1]))
                 # The local statement can hold a producer that other code also uses. That producer
                 # is a shared instruction just before the region. It joins the region on both sides

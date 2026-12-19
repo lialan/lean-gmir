@@ -129,7 +129,7 @@ class Case:
         self.identity = identity(comparison, capture["pairing"])
         self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
         self.sampled = 0
-        self.attempts = []
+        self.attempts, self.rounds, self.release = [], [], []
         self.unchanged = False
         try:
             self.prepare()
@@ -175,6 +175,12 @@ class Case:
             p.prepare()
             clock.retries += p.retries
             clock.retry_seconds += p.retry_seconds
+        self.banks = banks
+        self.assemble()
+
+    def assemble(self):
+        """Regions, relations and local statements of the plan that the planner holds now."""
+        clock, p, old, new, banks = self.clock, self.planner, self.old, self.new, self.banks
         self.regions, self.statements = p.closed.regions, p.closed.statements
         with clock("discover_ms"):
             self.relations, notes = discover(p.plan, self.regions, old, new, self.contract, self.budget, banks)
@@ -288,6 +294,7 @@ class Case:
         and carries the reason.
         """
         self.function = self.composed = self.refuted = None
+        self.release = []
         if self.planner and self.witness and not self.unchanged:
             self.refute()
             return
@@ -322,6 +329,7 @@ class Case:
                 checked = region_program.check(doc, graphs, jobs, contract=self.contract)
         except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
             limit = str(exc).startswith("verifier-limit")
+            self.release = list(getattr(exc, "release", ()))
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
             self.function = dict(status="UNKNOWN" if limit and not compiled else "REGIONS_PROVED",
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
@@ -358,6 +366,62 @@ class Case:
                              leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]],
                              **{k: checked[k] for k in ("transport",) if k in checked})
         self.function = self.composed
+
+    KEPT = ("files", "regions", "statements", "relations", "texts_of", "skipped", "rows", "records", "function",
+            "composed", "refuted")
+
+    def wants_other_plan(self):
+        """The composition failed for a reason that another alignment can remove, and one is left."""
+        f = self.function
+        if not (self.planner and f and not (self.composed or self.refuted) and f["status"] == "REGIONS_PROVED"
+                and f.get("reason", "").startswith("composition: ")
+                and not f["reason"].startswith("composition: internal")):
+            return False
+        wider = self.release and self.planner.expansions < self.budget["maxExpansions"]
+        return bool(wider or self.planner.others)
+
+    def note_round(self, reused=None, fresh=None):
+        """One line of the alignment search for the report. The contract digest never changes."""
+        f = self.function or {}
+        self.rounds.append(dict(
+            round=len(self.rounds), alignment=self.planner.plan.doc["id"], contract=digest(self.contract),
+            status=f.get("status"), reason=f.get("reason"), regions=len(self.regions),
+            reusedLocalProofs=reused, newLocalProofs=fresh))
+
+    def realign(self):
+        """Take the next plan of the aligner after a failed composition. Return the state to go back to.
+
+        The contract, the observation and the direction stay as they are: only the plan changes.
+        """
+        p = self.planner
+        kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed, local=p.local,
+                    failed=p.failed)
+        before = digest(self.contract)
+        p.failed = {}
+        if self.release and p.expansions < self.budget["maxExpansions"]:
+            # The composer named context pairs that stand inside a region. They join the changed part.
+            p.log("expand", failure="try-other-cut", detail=self.function["reason"][:300])
+            p.expansions += 1
+            p.retry(self.release, p.plan)
+        else:
+            p.log("realign", failure="try-other-cut", detail=self.function["reason"][:300])
+            p.plan = p.others.pop(0)
+            p.retry()
+        self.files = {k: v for k, v in self.files.items()
+                      if k not in ("regions.json", "instances.json", "proof-plan.json", "relations.json",
+                                   "composition.json", "function.json")}
+        self.assemble()
+        assert digest(self.contract) == before
+        return kept
+
+    def restore(self, kept):
+        """Go back to the first plan: no later plan gave the theorem."""
+        p = self.planner
+        p.plan, p.closed, p.local, p.failed = kept["plan"], kept["closed"], kept["local"], kept["failed"]
+        for k in self.KEPT:
+            setattr(self, k, kept[k])
+        p.log("realign", failure="try-other-cut", detail="no other plan gives the function theorem")
+        self.attempts = p.attempts
 
     def refute(self):
         """Let the kernel confirm the sampled difference. Sampling alone decides nothing."""
@@ -456,6 +520,8 @@ class Case:
         uniform = (decides and not legacy["status"].startswith("SLICE_")) or bool(self.composed or self.refuted)
         item["function"] = self.function
         item["basis"] = basis
+        if len(self.rounds) > 1:
+            item["alignmentRounds"] = self.rounds
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION,
             conclusion=self.contract["conclusion"] if self.planner else conclusion(),
@@ -541,6 +607,54 @@ class Batch:
         self.cases.append((case, legacy, put, limit))
         return case
 
+    def prove_more(self, cases):
+        """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
+        from verify import verify_batch
+        texts = list(dict.fromkeys(t for case in cases for _, t in case.goals() if t not in self.answers))
+        if texts:
+            with self.clock("prove_ms"):
+                rows = verify_batch(self.directory, texts, {}, single=True, known={}, submitted=set())
+            for text, answer in zip(texts, rows, strict=True):
+                if answer.get("certificate"):
+                    answer["certificateSHA256"] = sha256((self.directory / answer["certificate"]).read_bytes())
+                self.answers[text] = answer
+        return set(texts)
+
+    def realign(self):
+        """Give each function whose composition failed its next plans, within `maxAlignments`."""
+        first = {}
+        for case, *_ in self.cases:
+            if case.function is not None:
+                case.note_round()
+        for _ in range(self.budget["maxAlignments"] - 1):
+            again = [case for case, *_ in self.cases if case.wants_other_plan()]
+            if not again:
+                break
+            for case in again:
+                kept = case.realign()
+                first.setdefault(id(case), (case, kept))
+            fresh = self.prove_more(again)
+            for case in again:
+                goals = [t for _, t in case.goals()]
+                case.answers = self.answers
+                case.settle(self.answers)
+            with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
+                list(pool.map(lambda case: case.compose(self.directory), again))
+            for case in again:
+                goals = {t for _, t in case.goals()}
+                if case.function is None:
+                    # The new plan is not at REGIONS_PROVED, so nothing was composed.
+                    status, reason = case.summary()
+                    case.function = dict(status=status, reason="composition: not tried: " + str(reason))
+                    case.note_round(len(goals - fresh), len(goals & fresh))
+                else:
+                    case.note_round(len(goals - fresh), len(goals & fresh))
+        for case, kept in first.values():
+            if not case.composed:
+                rounds = case.rounds
+                case.restore(kept)
+                case.rounds = rounds
+
     def prove(self):
         from verify import verify_batch
         owners, local = {}, []
@@ -590,6 +704,7 @@ class Batch:
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             # Each function has its own Lean process. The processes share nothing.
             list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
+        self.realign()
         for k, (case, legacy, put, limit) in enumerate(self.cases):
             try:
                 row = case.merge(legacy)
