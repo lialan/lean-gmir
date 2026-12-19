@@ -1,0 +1,712 @@
+"""RD01-RD08: automatic relation discovery on abstract transition systems.
+
+The discoverer (`region_core.discovery.relfind`) gets two programs, a fixed
+alignment and no relation hints. Lean checks every result: tests marked
+`lean` run `lake env lean` and are skipped with `GMIR_FAST=1`.
+
+Regenerate the checked-in Lean file:
+    python3 -B -S region-core/tests/test_relfind.py --regenerate
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import time
+import unittest
+
+CORE = Path(__file__).resolve().parents[1]
+ROOT = CORE.parent
+if str(CORE / "python") not in sys.path:
+    sys.path.insert(0, str(CORE / "python"))
+
+from region_core.discovery import relfind as rf  # noqa: E402
+
+CHECKED_IN = ROOT / "tests" / "RegionDiscovery.lean"
+RD04_JSON = Path.home() / "gmir" / "p2-work" / "rd04.json"
+LEAN = bool(shutil.which("lake")) and not os.environ.get("GMIR_FAST")
+lean = unittest.skipUnless(LEAN, "needs `lake` on PATH; skipped with GMIR_FAST=1")
+
+# ---------------------------------------------------------------------------
+# RD01: one producer, two possible external consumers (plan 3.7, first row).
+
+
+def rd01(mask, rets):
+    return f"""
+in x
+A:
+  r = and x, {mask}
+  jmp B
+B:
+  o = and r, 15
+  ret {rets}
+"""
+
+
+RD01_AL = dict(cuts=[("E", "A", "A"), ("M", "B", "B")], arcs=[("E", "M", True, True)])
+
+# RD02: the counting loop of plan 6.2 and the decrement/increment pair of 3.4.
+COUNT_OLD = """
+in n
+P:
+  k = copy n
+  a = const 0
+  jmp H
+H:
+  br k == 0, X, T
+T:
+  m1 = and k, 255
+  m = and m1, 15
+  a1 = add a, m
+  a = add a1, 0
+  k = sub k, 1
+  jmp H
+X:
+  ret a
+"""
+COUNT_NEW = """
+in n
+P:
+  k = copy n
+  a = const 0
+  jmp H
+H:
+  br k == 0, X, T
+T:
+  m = and k, 15
+  a = add a, m
+  k = add k, -1
+  jmp H
+X:
+  ret a
+"""
+CNT_OLD = """
+in n
+P:
+  k = copy n
+  acc = const 0
+  jmp H
+H:
+  br k == 0, X, T
+T:
+  m = and k, 15
+  acc = add acc, m
+  k = sub k, 1
+  jmp H
+X:
+  ret acc
+"""
+CNT_NEW = """
+in n
+P:
+  i = const 0
+  acc = const 0
+  jmp H
+H:
+  br i == n, X, T
+T:
+  d = sub n, i
+  m = and d, 15
+  acc = add acc, m
+  i = add i, 1
+  jmp H
+X:
+  ret acc
+"""
+LOOP_AL = dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("X", "X", "X")],
+               arcs=[("P", "H", True, True), ("H", "H", True, True), ("H", "X", True, True)])
+
+# RD03: plan 3.8, per-lane conditional writes, arbitrary masks and lane count.
+LANES_OLD = """
+lanes
+in x out E M
+free t
+bool E M
+A:
+  x1 = add x, 1
+  t = mw E, x1
+  jmp B
+B:
+  t2 = add t, 2
+  out = mw E, t2
+  jmp X
+X:
+  ret out
+"""
+LANES_NEW = """
+lanes
+in x out E M
+free u w
+bool E M
+A:
+  x1 = add x, 1
+  u = mw E&M, x1
+  jmp A2
+A2:
+  x2 = add x, 1
+  w = mw E&!M, x2
+  jmp C
+C:
+  w2 = add w, 2
+  out = mw E&!M, w2
+  jmp C2
+C2:
+  u2 = add u, 2
+  out = mw E&M, u2
+  jmp X
+X:
+  ret out
+"""
+LANES_AL = dict(cuts=[("E", "A", "A"), ("M", "B", "C"), ("X", "X", "X")],
+                arcs=[("E", "M", True, True), ("M", "X", True, True)])
+
+# RD04: the frozen Phase 1 alignment of test_phases.py, as abstract programs.
+PH_OLD = """
+in n
+P:
+  k = copy n
+  a = const 0
+  jmp H
+H:
+  br k == 0, X, T
+T:
+  a = add a, k
+  k = sub k, 1
+  jmp H
+X:
+  ret a
+"""
+PH_NEW = """
+in n
+P:
+  k = copy n
+  a = const 0
+  jmp H
+H:
+  br k == 0, X, B
+B:
+  a = add a, k
+  k = sub k, 1
+  br k == 0, H, T
+T:
+  a = add a, k
+  k = sub k, 1
+  jmp H
+X:
+  ret a
+"""
+HALF_AL = dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("half", "H", "H"), ("tail", "H", "B"), ("X", "X", "X")],
+               arcs=[("P", "H", True, True), ("H", "X", True, True), ("H", "half", True, False),
+                     ("half", "H", True, True), ("H", "tail", True, True), ("tail", "H", False, True)])
+STOP_AL = dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("X", "X", "X")],
+               arcs=[("P", "H", True, True), ("H", "X", True, True), ("H", "H", True, True, dict(oldHit=2)),
+                     ("H", "H", True, True)])
+
+# RD05: plan 3.4, a cached slot with a fallback re-read.
+SLOT_OLD = """
+in a v q
+mem
+A:
+  store a, v
+  jmp B
+B:
+  r = load q
+  ret r, mem
+"""
+SLOT_NEW = """
+in a v q
+mem
+A:
+  p = load q
+  store a, v
+  c = load q
+  br c == p, U, F
+U:
+  ret p, mem
+F:
+  r = load q
+  ret r, mem
+"""
+SLOT_AL = dict(cuts=[("E", "A", "A"), ("U", "B", "U"), ("F", "B", "F")],
+               arcs=[("E", "U", True, True), ("E", "F", True, True)])
+SLOT_HINT = {"slot-read": True}
+
+# The cases of the checked-in Lean file: (namespace, old, new, alignment, total, hints).
+CASES = [
+    ("RD01_LowBits", rd01(255, "o"), rd01(15, "o"), RD01_AL, False, None),
+    ("RD02_CountMask", COUNT_OLD, COUNT_NEW, LOOP_AL, True, None),
+    ("RD02_Counter", CNT_OLD, CNT_NEW, LOOP_AL, True, None),
+    ("RD03_Lanes", LANES_OLD, LANES_NEW, LANES_AL, False, None),
+    ("RD04_Half", PH_OLD, PH_NEW, HALF_AL, True, None),
+    ("RD04_StopHit", PH_OLD, PH_NEW, STOP_AL, True, None),
+    ("RD05_SlotHinted", SLOT_OLD, SLOT_NEW, SLOT_AL, False, SLOT_HINT),
+]
+
+HEADER = """/-!
+GENERATED FILE. Do not edit.
+
+Generated by `region-core/python/region_core/discovery/relfind.py` from the
+RD cases of `region-core/tests/test_relfind.py`. Regenerate with
+
+    python3 -B -S region-core/tests/test_relfind.py --regenerate
+
+Each namespace holds two abstract machines, the relations that the discoverer
+found at each cut pair (typed `RegionCore.Relation` atoms), and proofs of
+`FunctionRefines` (and `FunctionTotal` with the discovered old-side rank)
+for all inputs, through `functionRefines_of_cuts` and `cutObligation_of_arcs`.
+No relation was given to the discoverer, except `RD05_SlotHinted`: there the
+manual template `slot-read` was enabled. It is a check of a hinted result and
+does not count as automatic discovery.
+-/
+
+"""
+
+_memo = {}
+
+
+def found(name, old, new, al, total=False, hints=None, **kw):
+    key = (name, old, new, json.dumps(al, sort_keys=True), total, json.dumps(hints), json.dumps(kw, sort_keys=True))
+    if key not in _memo:
+        _memo[key] = rf.discover(old, new, al, total=total, hints=hints, name=name, **kw)
+    return copy.deepcopy(_memo[key])
+
+
+def generated():
+    sols = [(ns, found(ns, o, n, al, total, hints)) for ns, o, n, al, total, hints in CASES]
+    for ns, sol in sols:
+        assert sol["status"] == "DISCOVERED", (ns, sol["unresolved"])
+    text, _ = rf.lean_file(sols, HEADER)
+    return text
+
+
+def rels(sol, cut):
+    return [rf.show(rf.dec(a)) for a in sol["relations"][cut]]
+
+
+def failures(sol):
+    return [a["failure"] for a in sol["attempts"] if a["failure"]]
+
+
+def rename(text, names):
+    for a, b in names.items():
+        text = text.replace(f" {a} ", f" {b} ").replace(f" {a},", f" {b},").replace(f" {a}\n", f" {b}\n") \
+            .replace(f"  {a} =", f"  {b} =").replace(f", {a}\n", f", {b}\n")
+    return text
+
+
+def check(sol, ns="Case"):
+    """Python binding check, then Lean. Returns (ok, output)."""
+    out, text = rf.verify(sol, ROOT, ns)
+    return out["status"] == "DISCOVERED", text or ""
+
+
+def lean_text(sol, ns="Case"):
+    text, _ = rf.lean_file([(ns, sol)])
+    return rf.run_lean(text, ROOT)
+
+
+def atom_index(sol, cut, shown):
+    return [rf.show(rf.dec(a)) for a in sol["relations"][cut]].index(shown)
+
+
+class RD01(unittest.TestCase):
+    """Fixed alignment, no hints: the needs follow the external consumers."""
+
+    def test_one_consumer_needs_low_bits(self):
+        sol = found("rd01", rd01(255, "o"), rd01(15, "o"), RD01_AL)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertEqual(rels(sol, "M"), ["(o.r & 15) = (n.r & 15)"])
+        weak = [a for a in sol["attempts"] if a["failure"] == "need-weaker-interface"]
+        self.assertEqual(weak[0]["detail"]["atom"], "o.r = n.r")
+        self.assertIn(weak[0]["detail"]["witness"]["input"][0] & 0xF0, range(16, 256, 16))
+
+    def test_two_consumers_give_external_counterexample(self):
+        sol = found("rd01b", rd01(255, "o, r"), rd01(15, "o, r"), RD01_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        cex = sol["counterexample"]
+        self.assertEqual(cex["input"]["params"], [16])
+        self.assertEqual((cex["old"], cex["new"]), ([0, 16], [0, 0]))
+        self.assertIn("need-weaker-interface", failures(sol))
+
+    @lean
+    def test_one_consumer_lean(self):
+        ok, out = check(found("rd01", rd01(255, "o"), rd01(15, "o"), RD01_AL))
+        self.assertTrue(ok, out)
+
+    @lean
+    def test_ignoring_second_consumer_fails(self):
+        sol = found("rd01", rd01(255, "o"), rd01(15, "o"), RD01_AL)
+        sol["old"], sol["new"] = rd01(255, "o, r"), rd01(15, "o, r")
+        ok, out = check(sol)
+        self.assertFalse(ok)
+        self.assertIn("error", out)
+
+    @lean
+    def test_low_bits_without_proof_fail(self):
+        # Claiming full equality at the cut: the prefix cannot establish it.
+        sol = found("rd01", rd01(255, "o"), rd01(15, "o"), RD01_AL)
+        sol["relations"]["M"] = [rf.enc(("eq", 32, ("o", "r"), ("n", "r")))]
+        ok, out = check(sol)
+        self.assertFalse(ok)
+
+
+class RD02(unittest.TestCase):
+    """Loop relations and the old-side rank from B01 and the two updates of 3.4."""
+
+    def test_count_mask(self):
+        sol = found("cm", COUNT_OLD, COUNT_NEW, LOOP_AL, total=True)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertEqual(rels(sol, "H"), ["o.k = n.k", "o.a = n.a"])
+        self.assertEqual(sol["rank"], dict(header="H", reg="k"))
+
+    def test_counter(self):
+        sol = found("cnt", CNT_OLD, CNT_NEW, LOOP_AL, total=True)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertEqual(rels(sol, "H"), ["o.k = (n.n - n.i)", "o.acc = n.acc"])
+        self.assertEqual(sol["rank"], dict(header="H", reg="k"))
+        self.assertEqual(sol["ranges"], [])
+
+    def test_variants_same_relation(self):
+        base = found("cm", COUNT_OLD, COUNT_NEW, LOOP_AL, total=True)
+        # Block order: the body before the header, the exit first after the entry.
+        order = COUNT_NEW.replace("H:\n  br k == 0, X, T\n", "").replace("X:\n  ret a\n", "") \
+            + "X:\n  ret a\nH:\n  br k == 0, X, T\n"
+        names = {"k": "cnt", "a": "sum"}
+        renamed = rename(COUNT_NEW, names)
+        neg = COUNT_OLD.replace("k = sub k, 1", "k = add k, -1")
+        for label, old, new, expect in (("order", COUNT_OLD, order, ["o.k = n.k", "o.a = n.a"]),
+                                        ("names", COUNT_OLD, renamed, ["o.k = n.cnt", "o.a = n.sum"]),
+                                        ("minus", neg, COUNT_NEW, ["o.k = n.k", "o.a = n.a"]),
+                                        ("name", COUNT_OLD, COUNT_NEW, rels(base, "H"))):
+            sol = found("unrelated-" + label, old, new, LOOP_AL, total=True)
+            self.assertEqual(sol["status"], "DISCOVERED", label)
+            self.assertEqual(rels(sol, "H"), expect, label)
+            self.assertEqual(sol["rank"]["reg"], "k")
+
+    @lean
+    def test_lean_count_mask_and_counter_total(self):
+        for nm, o, n in (("cm", COUNT_OLD, COUNT_NEW), ("cnt", CNT_OLD, CNT_NEW)):
+            ok, out = check(found(nm, o, n, LOOP_AL, total=True))
+            self.assertTrue(ok, out)
+
+    @lean
+    def test_lean_variants(self):
+        order = COUNT_NEW.replace("H:\n  br k == 0, X, T\n", "").replace("X:\n  ret a\n", "") \
+            + "X:\n  ret a\nH:\n  br k == 0, X, T\n"
+        for old, new in ((COUNT_OLD, order), (COUNT_OLD, rename(COUNT_NEW, {"k": "cnt", "a": "sum"})),
+                         (COUNT_OLD.replace("k = sub k, 1", "k = add k, -1"), COUNT_NEW)):
+            ok, out = check(found("v", old, new, LOOP_AL, total=True))
+            self.assertTrue(ok, out)
+
+    def test_wrong_accumulator_refuted(self):
+        wrong = CNT_NEW.replace("m = and d, 15", "m = and i, 15")
+        sol = found("cntw", CNT_OLD, wrong, LOOP_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        run = rf.Case(CNT_OLD, wrong, LOOP_AL)
+        o, n = run.entry_envs(((1,), {}, {}, 0))
+        self.assertEqual(rf.run_all(run.old, "P", o, 99), (1,))
+        self.assertEqual(rf.run_all(run.new, "P", n, 99), (0,))
+
+
+class RD03(unittest.TestCase):
+    """Plan 3.8: the conditional per-lane mapping, for arbitrary masks."""
+
+    TABLE = ["(n.E =[1] 0) -> (o.out = n.out)", "(n.E =[1] 1) -> ((n.M =[1] 0) -> (o.t = n.w))",
+             "(n.E =[1] 1) -> ((n.M =[1] 1) -> (o.t = n.u))", "o.E =[1] n.E"]
+
+    def test_mapping(self):
+        sol = found("lanes", LANES_OLD, LANES_NEW, LANES_AL)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertEqual(rels(sol, "M"), self.TABLE)
+
+    def test_variants(self):
+        renamed = rename(LANES_NEW, {"u": "p", "w": "q", "u2": "p2", "w2": "q2"})
+        sol = found("lanes-r", LANES_OLD, renamed, LANES_AL)
+        self.assertEqual(rels(sol, "M"), [s.replace("n.w", "n.q").replace("n.u", "n.p") for s in self.TABLE])
+        swapped = LANES_NEW.replace("C:\n  w2 = add w, 2\n  out = mw E&!M, w2\n  jmp C2\nC2:\n  u2 = add u, 2\n"
+                                    "  out = mw E&M, u2\n",
+                                    "C:\n  u2 = add u, 2\n  out = mw E&M, u2\n  jmp C2\nC2:\n  w2 = add w, 2\n"
+                                    "  out = mw E&!M, w2\n")
+        self.assertNotEqual(swapped, LANES_NEW)
+        sol = found("lanes-s", LANES_OLD, swapped, LANES_AL)
+        self.assertEqual(rels(sol, "M"), self.TABLE)
+
+    def test_non_contiguous_masks_replay(self):
+        # 32 lanes, M = 0x00ff00ff, E with holes; each lane runs the scalar semantics.
+        case = rf.Case(LANES_OLD, LANES_NEW, LANES_AL)
+        E, M = 0xF0F0FF0F, 0x00FF00FF
+        for lane in range(32):
+            e, m = bool(E >> lane & 1), bool(M >> lane & 1)
+            o, n = case.entry_envs(((lane * 7, 1000 + lane, e, m), {"t": 5}, {"u": 9, "w": 11}, 0))
+            self.assertEqual(rf.run_all(case.old, "A", o, 20), rf.run_all(case.new, "A", n, 20))
+
+    def test_miswired_u(self):
+        wrong = LANES_NEW.replace("w2 = add w, 2", "w2 = add u, 2")
+        sol = found("lanes-w", LANES_OLD, wrong, LANES_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        case = rf.Case(LANES_OLD, wrong, LANES_AL)
+        o, n = case.entry_envs(((4, 0, True, False), {"t": 0}, {"u": 100, "w": 0}, 0))
+        self.assertEqual((rf.run_all(case.old, "A", o, 20), rf.run_all(case.new, "A", n, 20)), ((7,), (102,)))
+
+    @lean
+    def test_lean_and_negatives(self):
+        sol = found("lanes", LANES_OLD, LANES_NEW, LANES_AL)
+        ok, out = check(sol)
+        self.assertTrue(ok, out)
+        wrong = copy.deepcopy(sol)
+        wrong["new"] = LANES_NEW.replace("w2 = add w, 2", "w2 = add u, 2")
+        self.assertFalse(check(wrong)[0])
+        # Ignoring the unwritten part (`not E -> out` atoms) is rejected.
+        drop = copy.deepcopy(sol)
+        for c in ("E", "M"):
+            drop["relations"][c] = [a for a in drop["relations"][c] if "out" not in json.dumps(a)]
+        self.assertFalse(check(drop)[0])
+
+
+class RD04(unittest.TestCase):
+    """The frozen two-phase alignment, once with `half` and once with `stopHit=2`."""
+
+    def test_relations_and_header_arcs(self):
+        sol = found("half", PH_OLD, PH_NEW, HALF_AL, total=True)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertEqual(rels(sol, "H"), ["o.k = n.k", "o.a = n.a"])
+        self.assertEqual(rels(sol, "half")[:2], ["o.k = (n.k - 1)", "o.a = (n.k + n.a)"])
+        en = {(a["src"], a["dst"]): [k["enabling"] for k in a["combos"]] for a in sol["arcs"]}
+        self.assertEqual(en["H", "X"], [["(o.k == 0)", "(n.k == 0)"]])
+        self.assertEqual(en["H", "half"], [["not (o.k == 0)", "not ((o.k - 1) == 0)", "not (n.k == 0)",
+                                            "not ((n.k - 1) == 0)"]])
+        self.assertEqual(en["H", "tail"], [["not (o.k == 0)", "not (n.k == 0)", "((o.k - 1) == 0)", "(n.k == 1)"]])
+        self.assertEqual(en["tail", "H"], [["((n.k - 1) == 0)"]])
+        stop = found("stop", PH_OLD, PH_NEW, STOP_AL, total=True)
+        self.assertEqual(stop["status"], "DISCOVERED")
+        self.assertEqual(rels(stop, "H"), ["o.k = n.k", "o.a = n.a"])
+
+    def test_negatives(self):
+        merged = dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("X", "X", "X")],
+                      arcs=[("P", "H", True, True), ("H", "X", True, True), ("H", "H", True, True)])
+        sol = found("merged", PH_OLD, PH_NEW, merged)
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertIn("try-other-cut", failures(sol))
+        notail = dict(cuts=[c for c in HALF_AL["cuts"] if c[0] != "tail"],
+                      arcs=[a for a in HALF_AL["arcs"] if "tail" not in a])
+        sol = found("notail", PH_OLD, PH_NEW, notail)
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertIn("need-stronger-fact", failures(sol))
+        double = dict(HALF_AL, arcs=HALF_AL["arcs"] + [("H", "H", False, False)])
+        sol = found("double", PH_OLD, PH_NEW, double)
+        self.assertEqual(sol["status"], "UNKNOWN")
+        self.assertEqual(failures(sol), ["try-other-cut"])
+        # A skipped event: the counter `e` is not advanced in the second body copy.
+        ev_old = PH_OLD.replace("T:\n  a = add a, k\n", "T:\n  a = add a, k\n  e = add e, 1\n") \
+            .replace("ret a", "ret a, e").replace("a = const 0", "a = const 0\n  e = const 0")
+        ev_new = PH_NEW.replace("B:\n  a = add a, k\n", "B:\n  a = add a, k\n  e = add e, 1\n") \
+            .replace("ret a", "ret a, e").replace("a = const 0", "a = const 0\n  e = const 0")
+        sol = found("evskip", ev_old, ev_new, HALF_AL)
+        self.assertEqual(sol["status"], "REFUTED")
+        ev_ok = ev_new.replace("T:\n  a = add a, k\n", "T:\n  a = add a, k\n  e = add e, 1\n")
+        self.assertEqual(found("evok", ev_old, ev_ok, HALF_AL)["status"], "DISCOVERED")
+
+    @lean
+    def test_lean_double_stay_rejected(self):
+        sol = found("half", PH_OLD, PH_NEW, HALF_AL, total=True)
+        sol["arcs"].append(dict(src="H", dst="H", oldMoves=False, newMoves=False, oldHit=1, newHit=1, combos=[]))
+        sol["alignment"]["arcs"].append(["H", "H", False, False, dict(oldHit=1, newHit=1)])
+        ok, _, out = lean_text(sol)
+        self.assertFalse(ok)
+        self.assertIn("progress", out)
+
+    @lean
+    def test_record_half_vs_stophit(self):
+        record = {}
+        for label, al in (("half", HALF_AL), ("stopHit", STOP_AL)):
+            sol = found(label, PH_OLD, PH_NEW, al, total=True)
+            text, obligations = rf.lean_file([("RD04", sol)])
+            ok, seconds, out = rf.run_lean(text, ROOT)
+            self.assertTrue(ok, out)
+            record[label] = dict(cuts=len(sol["alignment"]["cuts"]), arcs=len(sol["arcs"]),
+                                 obligations=obligations,
+                                 relations=sum(len(v) for v in sol["relations"].values()),
+                                 relationsPerCut={c: len(v) for c, v in sol["relations"].items()},
+                                 leanSeconds=round(seconds, 2), leanLines=text.count("\n"))
+        record["note"] = ("obligations = proof leaves (arc combinations, exits, infeasible branches); "
+                          "relations = atoms over all cut pairs; Lean time of one `lake env lean` run "
+                          "including startup")
+        RD04_JSON.parent.mkdir(parents=True, exist_ok=True)
+        RD04_JSON.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+
+
+class RD05(unittest.TestCase):
+    """The slot fallback of 3.4: two paths; a manual template is reported apart."""
+
+    def test_automatic_is_unresolved(self):
+        sol = found("slot", SLOT_OLD, SLOT_NEW, SLOT_AL)
+        self.assertEqual(sol["status"], "UNRESOLVED")
+        self.assertFalse(sol["hinted"])
+        self.assertIsNone(sol["counterexample"])
+        self.assertEqual(sol["unresolved"][0]["cut"], "U")
+
+    def test_hinted_is_reported_apart(self):
+        sol = found("slot-h", SLOT_OLD, SLOT_NEW, SLOT_AL, hints=SLOT_HINT)
+        self.assertEqual(sol["status"], "DISCOVERED")
+        self.assertTrue(sol["hinted"])
+        self.assertEqual(rels(sol, "U"), ["o.mem[q] = n.p", "o.mem == n.mem"])
+        # The automatic rate counts unhinted runs only.
+        auto = [found(ns, o, n, al, t, None) for ns, o, n, al, t, h in CASES if not h]
+        auto.append(found("slot", SLOT_OLD, SLOT_NEW, SLOT_AL))
+        self.assertEqual(sum(s["status"] == "DISCOVERED" for s in auto), len(auto) - 1)
+
+    def test_no_fallback_refuted(self):
+        nofb = SLOT_NEW.replace("br c == p, U, F", "jmp U")
+        sol = found("slot-n", SLOT_OLD, nofb, SLOT_AL, hints=SLOT_HINT)
+        self.assertEqual(sol["status"], "REFUTED")
+        case = rf.Case(SLOT_OLD, nofb, SLOT_AL)
+        o, n = case.entry_envs(((7, 20, 7), {}, {}, 0))
+        o["mem"] = n["mem"] = (0, ((7, 10),))
+        self.assertEqual(rf.run_all(case.old, "A", o, 9)[0], 20)
+        self.assertEqual(rf.run_all(case.new, "A", n, 9)[0], 10)
+
+    @lean
+    def test_hinted_lean(self):
+        ok, out = check(found("slot-h", SLOT_OLD, SLOT_NEW, SLOT_AL, hints=SLOT_HINT))
+        self.assertTrue(ok, out)
+
+
+class RD06(unittest.TestCase):
+    """The four feedback kinds, each from a real run, with the evidence kept."""
+
+    def kinds(self):
+        return dict(
+            weaker=found("rd01", rd01(255, "o"), rd01(15, "o"), RD01_AL),
+            stronger=found("half", PH_OLD, PH_NEW, HALF_AL, total=True),
+            other=found("merged", PH_OLD, PH_NEW, dict(cuts=[("P", "P", "P"), ("H", "H", "H"), ("X", "X", "X")],
+                        arcs=[("P", "H", True, True), ("H", "X", True, True), ("H", "H", True, True)])),
+            limit=found("limit", PH_OLD, PH_NEW, HALF_AL, budget=dict(iterations=1)))
+
+    def test_four_kinds(self):
+        k = self.kinds()
+        self.assertIn("need-weaker-interface", failures(k["weaker"]))
+        self.assertEqual(k["weaker"]["status"], "DISCOVERED")
+        strong = [a for a in k["stronger"]["attempts"] if a["failure"] == "need-stronger-fact"]
+        self.assertEqual({a["detail"]["cut"] for a in strong}, {"half"})
+        self.assertIn("try-other-cut", failures(k["other"]))
+        self.assertEqual(failures(k["limit"])[-1], "verifier-limit")
+        for name, sol in k.items():
+            fps = {a["fingerprint"] for a in sol["attempts"] if "fingerprint" in a}
+            self.assertEqual(len(fps), 1, name)
+
+    def test_limit_keeps_local_evidence(self):
+        k = self.kinds()
+        lim = k["limit"]
+        self.assertEqual(lim["status"], "UNRESOLVED")
+        self.assertIn("(n.k - 1) != 0", rels(lim, "half"))
+        self.assertEqual(rels(lim, "H"), ["o.k = n.k", "o.a = n.a"])
+        self.assertTrue(any(a["kind"] == "strengthen" for a in lim["attempts"]))
+
+    def test_retry_keeps_domain_observation_model_direction(self):
+        # The fingerprint digests programs, input domain, observation, direction
+        # and alignment. The budget is not part of it: the limited run and the
+        # full run work on the same problem, and no retry inside a run changes it.
+        k = self.kinds()
+        full = {a["fingerprint"] for a in k["stronger"]["attempts"]}
+        limited = {a["fingerprint"] for a in k["limit"]["attempts"]}
+        self.assertEqual(full, limited)
+        self.assertEqual(len(full), 1)
+
+
+class RD07(unittest.TestCase):
+    """Mutated candidates fail the binding check or Lean."""
+
+    def base(self):
+        return found("cnt", CNT_OLD, CNT_NEW, LOOP_AL, total=True)
+
+    def test_type_mismatch_binding(self):
+        sol = self.base()
+        sol["relations"]["H"][1] = rf.enc(("eq", 16, ("o", "acc"), ("n", "acc")))
+        self.assertTrue(any("width 16" in p for p in rf.bind(sol)))
+        sol = self.base()
+        sol["relations"]["H"][1] = rf.enc(("eq", 32, ("o", "acc"), ("n", "nope")))
+        self.assertTrue(any("no register" in p for p in rf.bind(sol)))
+
+    def test_false_reads_no_state(self):
+        sol = self.base()
+        sol["relations"]["H"] = [rf.enc(("eq", 1, ("c", 0), ("c", 1)))]
+        self.assertTrue(any("reads no state" in p for p in rf.bind(sol)))
+
+    @lean
+    def test_mutations_rejected_by_lean(self):
+        muts = {}
+        s = self.base()
+        s["relations"]["H"][0] = rf.enc(("eq", 32, ("o", "acc"), ("sub", ("n", "n"), ("n", "i"))))
+        muts["read point"] = s
+        s = self.base()
+        s["relations"]["P"][0] = rf.enc(("eq", 32, ("o", "n"), ("n", "i")))
+        muts["entry source"] = s
+        s = self.base()
+        s["relations"]["H"][1] = rf.enc(("eq", 32, ("n", "acc"), ("n", "acc")))
+        muts["old value"] = s
+        s = self.base()
+        s["rank"] = dict(header="H", reg="acc")
+        muts["rank"] = s
+        s = self.base()
+        s["relations"]["H"][1] = rf.enc(("natle", 32, ("o", "acc"), ("n", "acc")))
+        muts["one-way as equality"] = s
+        s = self.base()
+        s["relations"]["H"] = [rf.enc(("eq", 1, ("c", 0), ("c", 1)))]
+        muts["hand-written False"] = s
+        lanes = found("lanes", LANES_OLD, LANES_NEW, LANES_AL)
+        s = copy.deepcopy(lanes)
+        i = atom_index(s, "M", "(n.E =[1] 1) -> ((n.M =[1] 1) -> (o.t = n.u))")
+        s["relations"]["M"][i] = rf.enc(("guarded", ("eq", 1, ("n", "E"), ("c", 1)),
+                                         ("guarded", ("eq", 1, ("n", "M"), ("c", 0)), ("eq", 32, ("o", "t"), ("n", "u")))))
+        muts["guard"] = s
+        s = copy.deepcopy(lanes)
+        s["relations"]["M"][i] = rf.enc(("guarded", ("eq", 1, ("n", "E"), ("c", 1)),
+                                         ("guarded", ("eq", 1, ("n", "E"), ("c", 0)), ("eq", 32, ("o", "t"), ("n", "u")))))
+        muts["contradictory guard"] = s
+        for name, sol in muts.items():
+            ok, _, out = lean_text(sol)
+            self.assertFalse(ok, name)
+            self.assertIn("error", out, name)
+
+
+class RD08(unittest.TestCase):
+    """Replay without the discoverer."""
+
+    def test_checked_in_file_is_reproduced(self):
+        self.assertEqual(CHECKED_IN.read_text(), generated())
+
+    @lean
+    def test_checked_in_file_checks(self):
+        p = __import__("subprocess").run(["lake", "env", "lean", str(CHECKED_IN)], cwd=ROOT,
+                                         capture_output=True, text=True, timeout=600)
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 0, out)
+        self.assertNotIn("error", out)
+        self.assertNotIn("sorry", out)
+        axioms = [line for line in out.splitlines() if "depends on axioms" in line]
+        self.assertEqual(len(axioms), 2 * len(CASES) - sum(1 for c in CASES if not c[4]))
+        for line in axioms:
+            self.assertTrue(line.endswith("[propext, Classical.choice, Quot.sound]"), line)
+
+    @lean
+    def test_replay_saved_solution_and_strict_failures(self):
+        sol = found("half", PH_OLD, PH_NEW, HALF_AL, total=True)
+        saved = rf.save(sol)
+        ok, out = rf.replay(saved, ROOT)
+        self.assertTrue(ok, out)
+        no_arc = json.loads(saved)
+        no_arc["arcs"] = [a for a in no_arc["arcs"] if (a["src"], a["dst"]) != ("H", "tail")]
+        self.assertFalse(rf.replay(json.dumps(no_arc), ROOT)[0])
+        no_guard = json.loads(saved)
+        no_guard["relations"]["tail"] = [a for a in no_guard["relations"]["tail"]
+                                         if rf.show(rf.dec(a)) != "n.k = 1"]
+        self.assertFalse(rf.replay(json.dumps(no_guard), ROOT)[0])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--regenerate"]:
+        CHECKED_IN.write_text(generated())
+        print(f"wrote {CHECKED_IN}")
+    else:
+        unittest.main()

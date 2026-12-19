@@ -35,6 +35,8 @@ lake env lean tests/RegionLoop.lean
 lake env lean tests/RegionRelation.lean
 lake env lean tests/RegionMutableSlots.lean
 lake env lean tests/RegionTotal.lean
+lake env lean tests/RegionDiscovery.lean
+lake env lean tests/RegionDiscoveryGiven.lean
 for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay region_repairs region_compose regions; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done

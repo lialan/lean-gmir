@@ -38,6 +38,7 @@ The IR. A program text:
     X:
       ret a
 """
+import hashlib
 import itertools
 import json
 import os
@@ -200,7 +201,10 @@ def mem_read(m, a):
     for x, v in reversed(writes):
         if x == a:
             return v
-    return (base * 2654435761 + a * 40503) & M32
+    x = ((base * 0x9E3779B1) ^ (a * 0x85EBCA6B) ^ 0x5bd1e995) & M32
+    x ^= x >> 13
+    x = (x * 0xC2B2AE35) & M32
+    return x ^ (x >> 16)
 
 
 def ev(e, env):
@@ -418,6 +422,13 @@ def atom_holds(a, env):
     raise ValueError(k)
 
 
+def one_sided(a):
+    if atom_lit(a) is None:
+        return False
+    sides = {x[0] for x in leaves(a[2]) | leaves(a[3])}
+    return len(sides) == 1
+
+
 def lit_atom(cond, pol):
     """A branch literal as an atom, or None if the syntax cannot say it."""
     if cond[0] == "eq" and is_term(cond[1]) and is_term(cond[2]):
@@ -435,7 +446,9 @@ def show(e):
     """A short human form for logs and tests."""
     k = e[0]
     if k in ("o", "n"):
-        return f"{k}.{e[1]}"
+        return f"{k}.mem[{e[1][1]}]" if isinstance(e[1], tuple) else f"{k}.{e[1]}"
+    if k == "natle":
+        return f"toNat {show(e[2])} <= toNat {show(e[3])}"
     if k == "v":
         return e[1]
     if k == "c":
@@ -493,9 +506,13 @@ class Case:
         return envs
 
     def fingerprint(self):
-        return dict(old=self.old.text, new=self.new.text, direction="old->new", observation="ret",
+        """Digest of what a retry must not change: programs, input domain,
+        observation, direction and alignment."""
+        doc = dict(old=self.old.text, new=self.new.text, direction="old->new", observation="ret",
                     cuts=[(c["id"], c["old"], c["new"]) for c in self.cuts],
-                    arcs=[tuple(sorted(a.items())) for a in self.arcs])
+                    arcs=[sorted(a.items()) for a in self.arcs],
+                    inputs=dict(params=self.old.params, oldFree=self.old.frees, newFree=self.new.frees))
+        return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def inputs(case, rng, small, count):
@@ -693,8 +710,8 @@ class Discovery:
                 if r in lv and prog.kind(r) == "w":
                     feats.append((side, r, lv[r] if views else M32))
             if self.hints.get("slot-read") and prog.mem:
-                for r in prog.regs:
-                    if r in lv and prog.kind(r) == "w":
+                for r in addresses(prog):
+                    if r in lv:
                         feats.append((side, ("load", r), M32))
         return feats
 
@@ -733,9 +750,15 @@ class Discovery:
         the minimal cubes of the classes where it holds (absent classes are free)."""
         envs = self.samples[c] + self.refute[c]
         holds, fails = set(), set()
+        regs = {x for x in leaves(atom[2]) | leaves(atom[3])} if atom[0] == "eq" else set()
+        need = {}
         for _, env in envs:
             key = tuple(env[b] for b in bools)
-            (holds if self._holds(atom, env) else fails).add(key)
+            if key not in need:
+                live_ = {(s, r) for s, r, _ in self.features(c, dict(zip(bools, key)), True)}
+                live_ |= set(bools)
+                need[key] = regs <= live_
+            (holds if self._holds(atom, env) and need[key] else fails).add(key)
         if not fails:
             return [atom]
         if not holds:
@@ -778,6 +801,8 @@ class Discovery:
             return val(a[2]) == val(a[3])
         if a[0] == "ne":
             return val(a[2]) != val(a[3])
+        if a[0] == "natle":
+            return val(a[2]) <= val(a[3])
         if a[0] == "guarded":
             return (not self._holds(a[1], env)) or self._holds(a[2], env)
         if a[0] == "frame":
@@ -815,18 +840,18 @@ class Discovery:
 
     def witness(self, atom, c, bools):
         for inp, env in self.refute[c]:
-            if not any(self._holds(g, env) for g in self.guard_free(atom, env, bools)):
+            if not self._holds(atom, env):
                 return dict(input=list(inp[0]), cut=c,
                             values={show(k): v for k, v in env.items() if not isinstance(v, tuple)})
         return None
 
-    def guard_free(self, atom, env, bools):
-        # A proposal from one class is refuted only in its own class.
-        return [atom]
-
     # -- bounded pre-filter over the cut relations
     def rel(self, c):
         return self.atoms[c] + self.facts[c]
+
+    def guards(self, c):
+        """The one-sided atoms of a cut: they restrict when an arc may enter it."""
+        return [a for a in self.rel(c) if one_sided(a)]
 
     def states(self, c):
         """Reached states plus a bounded boundary domain filtered by the relation."""
@@ -837,6 +862,9 @@ class Discovery:
         lv.update({("n", r): m for r, m in live(case.new)[cut["new"]].items()})
         rel = self.rel(c)
         solved = {}
+        for a in rel:
+            if a[0] == "frame" and ("n", a[2]) not in solved:
+                solved[("n", a[2])] = ("o", a[1])
         for a in rel:
             if a[0] == "eq" and a[2][0] in ("o", "n") and not isinstance(a[2][1], tuple) and a[2] not in solved \
                     and a[2] not in leaves(a[3]) and not (leaves(a[3]) & set(solved)):
@@ -907,7 +935,7 @@ class Discovery:
                         continue
                     key = (ai, tuple(to[0]), tuple(tn[0]))
                     denv = tagged(to[1], tn[1])
-                    if not all(self._holds(f, denv) for f in self.facts[a["dst"]]):
+                    if not all(self._holds(f, denv) for f in self.guards(a["dst"])):
                         continue
                     ok = all(self._holds(x, denv) for x in self.atoms[a["dst"]])
                     s = stats.setdefault(key, [0, 0, None])
@@ -935,7 +963,7 @@ class Discovery:
         out = [(e, p) for e, p in oc + nc]
         env = {("o", r): oenv[r] for r in case.old.regs}
         env.update({("n", r): nenv[r] for r in case.new.regs})
-        for f in self.facts[a["dst"]]:
+        for f in self.guards(a["dst"]):
             lit = atom_lit(f)
             if lit is not None:
                 out.append((subst(lit[0], env), lit[1]))
@@ -1033,8 +1061,28 @@ class Discovery:
                             old=list(a), new=list(b))
         return None
 
+    def progress(self):
+        """No arc lets both sides wait, and the wait arcs of each side form no cycle."""
+        for a in self.case.arcs:
+            if not a["oldMoves"] and not a["newMoves"]:
+                return f"arc {a['src']}->{a['dst']} lets both sides wait"
+        for side in ("oldMoves", "newMoves"):
+            edges = {(a["src"], a["dst"]) for a in self.case.arcs if not a[side]}
+            reach = set(edges)
+            for _ in range(len(self.case.cuts)):
+                reach |= {(x, z) for x, y in reach for y2, z in edges if y == y2}
+            if any(x == y for x, y in reach):
+                return f"the arcs on which the {side[:3]} side waits form a cycle"
+        return None
+
     def run(self):
         try:
+            bad = self.progress()
+            if bad:
+                self.log("progress", failure="try-other-cut", detail=bad)
+                self.unresolved.append(dict(cut=None, failure="try-other-cut", need="progress"))
+                self.status = "UNKNOWN"
+                return self.result()
             self.collect()
             if not self.samples[self.case.entry]:
                 self.log("sample", failure="try-other-cut", detail="no input pairs a run along the alignment")
@@ -1056,9 +1104,10 @@ class Discovery:
                     self.log("counterexample", detail=cex)
                 else:
                     self.status = "UNRESOLVED"
-                    if any(u["need"] == "observation" for u in self.unresolved) and self.loopy():
+                    if any(u["need"] in ("observation", "coverage") for u in self.unresolved) and self.loopy():
                         self.log("realign", failure="try-other-cut",
-                                 detail="no relation at the loop cut gives the observation; the sync frequency differs")
+                                 detail="no relation closes the loop cut and no input tells the programs apart; "
+                                        "ask the aligner for other cuts (another phase or stop rule)")
                         self.unresolved.append(dict(cut=None, failure="try-other-cut", need="alignment"))
             else:
                 self.status = "DISCOVERED"
@@ -1077,7 +1126,9 @@ class Discovery:
         arcs = []
         for ai, a in enumerate(case.arcs):
             keys = [k for k in self.combos.get(a["src"], []) if k[0] == ai]
-            arcs.append(dict(a, combos=[dict(old=list(k[1]), new=list(k[2])) for k in sorted(keys)]))
+            arcs.append(dict(a, combos=[dict(old=list(k[1]), new=list(k[2]),
+                                             enabling=[("" if p else "not ") + show(e) for e, p in self.lits(k)])
+                                        for k in sorted(keys)]))
         return dict(schema="RelfindSolution/v1", name=case.name, status=self.status,
                     hinted=bool(self.hints), old=case.old.text, new=case.new.text,
                     alignment=dict(cuts=[[c["id"], c["old"], c["new"]] for c in case.cuts],
@@ -1086,10 +1137,22 @@ class Discovery:
                                    entry=case.entry),
                     relations={c["id"]: [enc(x) for x in self.atoms[c["id"]] + self.facts[c["id"]]]
                                for c in case.cuts},
-                    facts={c["id"]: [enc(x) for x in self.facts[c["id"]]] for c in case.cuts},
+                    facts={c["id"]: [enc(x) for x in self.guards(c["id"])] for c in case.cuts},
                     arcs=arcs, rank=getattr(self, "rank_", None), total=self.total,
+                    ranges=[], rangesNote="no ordered comparison in either program, so no Nat range is derived",
                     unresolved=self.unresolved, counterexample=self.counterexample,
                     attempts=self.attempts)
+
+
+def addresses(prog):
+    """Registers that some `load` reads as its address."""
+    out = []
+    for b in prog.order:
+        for ins in prog.blocks[b]["instrs"]:
+            w = ins.replace(",", " ").split()
+            if len(w) >= 4 and w[2] == "load" and w[3] not in out:
+                out.append(w[3])
+    return out
 
 
 def bullet(lines):
@@ -1123,11 +1186,13 @@ def discover(old, new, alignment, *, total=False, budget=None, hints=None, name=
 # Lean rendering of a solution. The renderer reads only the solution: the
 # programs, the alignment, the relations, the arc combinations and the rank.
 
-PRELUDE = """import RegionCore.Simulation
+IMPORTS = """import RegionCore.Simulation
 import RegionCore.Relation
 import RegionCore.Alignment
 
-open RegionCore RegionCore.Machine
+"""
+
+PRELUDE = """open RegionCore RegionCore.Machine
 
 namespace RegionDiscovery
 
@@ -1168,7 +1233,8 @@ class Render:
         self.sol, self.ns = sol, ns
         self.case = Case(sol["old"], sol["new"], sol["alignment"], sol["name"])
         self.rel = {c: [dec(a) for a in atoms] for c, atoms in sol["relations"].items()}
-        self.facts = {c: [dec(a) for a in atoms] for c, atoms in sol["facts"].items()}
+        # Guards come from the relations themselves, not from a saved list.
+        self.facts = {c: [a for a in atoms if one_sided(a)] for c, atoms in self.rel.items()}
         self.lanes = self.case.old.lanes or self.case.new.lanes
         self.out = []
         self.obligations = 0
@@ -1336,6 +1402,8 @@ class Render:
             return f"neAtom {a[1]} {self.term(a[2], a[1])} {self.term(a[3], a[1])}"
         if a[0] == "guarded":
             return f".guarded ({self.atom(a[1])}) ({self.atom(a[2])})"
+        if a[0] == "natle":
+            return f".natLe {a[1]} {self.term(a[2], a[1])} {self.term(a[3], a[1])}"
         raise ValueError(a)
 
     def plain_term(self, t, w, so, sn, lane):
@@ -1358,6 +1426,9 @@ class Render:
             return f"({s})" if a[0] == "eq" else f"¬ ({s})"
         if a[0] == "guarded":
             return f"({self.plain(a[1], so, sn, lane)} → {self.plain(a[2], so, sn, lane)})"
+        if a[0] == "natle":
+            return (f"(({self.plain_term(a[2], a[1], so, sn, lane)}).toNat ≤ "
+                    f"({self.plain_term(a[3], a[1], so, sn, lane)}).toNat)")
         if a[0] == "frame":
             return f"({so}.{self.field(a[1])} = {sn}.{self.field(a[2])})"
         raise ValueError(a)
@@ -1473,8 +1544,6 @@ class Render:
                 if v[0] in ("o", "n") and not isinstance(v[1], tuple) and v not in sub:
                     t2 = subst(t, sub)
                     if v not in leaves(t2) and all(x[0] in ("o", "n") for x in leaves(t2) | {v}):
-                        if any(isinstance(x[1], tuple) for x in leaves(t2)):
-                            continue
                         sub = {k: subst(x, {v: t2}) for k, x in sub.items()}
                         sub[v] = t2
                         self.emit(ind + f"subst {self.local(*v)}")
@@ -1502,6 +1571,8 @@ class Render:
         self.tree(i, leaves_, keys, {}, ind, arcs)
 
     def var_text(self, x, lane=None):
+        if isinstance(x[1], tuple):
+            return f"({self.var_text((x[0], 'mem'))} {self.var_text((x[0], x[1][1]))})"
         y = subst(x, self.sub) if x in self.sub else x
         if y != x:
             return self.expr(y, lambda z: self.var_text(z, lane))
@@ -1595,8 +1666,8 @@ class Render:
     def lane_close(self):
         bools = [f"{self.local('o', r)} l" for r in self.case.old.regs if self.case.old.kind(r) == "b"]
         bools += [f"{self.local('n', r)} l" for r in self.case.new.regs if self.case.new.kind(r) == "b"]
-        cases = " <;> ".join(f"cases {b}" for b in bools)
-        return f"revert h; {cases} <;> simp [bit]" if bools else "simp_all"
+        cases = " <;> ".join(f"cases hb{j} : {b}" for j, b in enumerate(bools))
+        return f"revert h; {cases} <;> simp_all [bit]" if bools else "simp_all"
 
     def exit_proof(self, i, cut, ind):
         self.obligations += 1
@@ -1637,7 +1708,6 @@ class Render:
         self.emit("theorem oldTotal : OldTotal oldM entryO (fun _ => True) := by")
         self.emit("  refine ⟨⟨default, trivial⟩, fun z _ => ?_⟩")
         if rk is None or rk.get("header") is None:
-            self.emit("  sorry")
             raise ValueError("straight-line old programs need no rank; not supported here")
         h, reg = rk["header"], rk["reg"]
         hpc = old.pc(h)
@@ -1746,7 +1816,6 @@ class Render:
         self.emit()
         self.cover()
         e = self.case.cid[self.case.entry]
-        atoms = self.typed(self.case.entry)
         if self.lanes:
             rel = f"fun l => (rel{e}_iff _ _ l).mpr (by simp_all)"
         else:
@@ -1757,7 +1826,6 @@ class Render:
         self.emit(f"  functionRefines_of_cuts (fun z _ => ⟨{e}, rfl, rfl, {frames}{rel}⟩)")
         self.emit("    (cutObligation_of_arcs progress cover)")
         self.emit()
-        del atoms
         theorems = [f"{self.ns}.refines"]
         if self.sol.get("total"):
             self.total_proof()
@@ -1813,7 +1881,7 @@ def lean_case(sol, ns):
 
 def lean_file(sols, header=""):
     """A complete Lean file for a list of (namespace, solution)."""
-    parts = [header + PRELUDE] if header else [PRELUDE]
+    parts = [IMPORTS + header + PRELUDE]
     names = []
     total = 0
     for ns, sol in sols:
@@ -1863,6 +1931,106 @@ def first_error(out):
         if "error" in line:
             return line.strip()[:300]
     return None
+
+
+def bind(sol):
+    """Python binding check of a solution against its programs. Returns the
+    mismatches; an empty list does not mean the solution is right."""
+    case = Case(sol["old"], sol["new"], sol["alignment"], sol["name"])
+    out = []
+
+    def reg(t, want):
+        prog = case.old if t[0] == "o" else case.new
+        r = t[1][1] if isinstance(t[1], tuple) else t[1]
+        if r not in prog.regs:
+            out.append(f"{show(t)}: no register {r} on the {t[0]} side")
+        elif isinstance(t[1], tuple) and not prog.mem:
+            out.append(f"{show(t)}: no memory on the {t[0]} side")
+        elif prog.kind(r) != ("b" if want == 1 else "w") and not isinstance(t[1], tuple):
+            out.append(f"{show(t)}: width {want} does not match the register type")
+
+    def term(t, w):
+        if t[0] in ("o", "n"):
+            reg(t, w)
+            return True
+        if t[0] == "c":
+            return False
+        a, b = term(t[1], w), term(t[2], w)
+        return a or b
+
+    def atom(a):
+        if a[0] in ("eq", "ne", "natle"):
+            if a[1] not in (1, W):
+                out.append(f"{show(a)}: width {a[1]} is not a register width")
+            if not (term(a[2], a[1]) | term(a[3], a[1])):
+                out.append(f"{show(a)}: the atom reads no state")
+        elif a[0] == "guarded":
+            atom(a[1])
+            atom(a[2])
+        elif a[0] == "frame":
+            for side, prog, r in (("old", case.old, a[1]), ("new", case.new, a[2])):
+                if r not in prog.regs or prog.kind(r) != "m":
+                    out.append(f"frame {a[1]}/{a[2]}: no memory {r} on the {side} side")
+    for c, atoms in sol["relations"].items():
+        if c not in case.cid:
+            out.append(f"relation for unknown cut {c}")
+        for a in atoms:
+            atom(dec(a))
+    for a in sol["arcs"]:
+        if not any(a["src"] == b["src"] and a["dst"] == b["dst"] and a["oldMoves"] == b["oldMoves"]
+                   and a["newMoves"] == b["newMoves"] for b in case.arcs):
+            out.append(f"arc {a['src']}->{a['dst']} is not in the alignment")
+        for k in a["combos"]:
+            for side, prog in (("old", case.old), ("new", case.new)):
+                seq = k[side]
+                if any(y not in succs(prog, x) for x, y in zip(seq, seq[1:])):
+                    out.append(f"arc {a['src']}->{a['dst']}: {side} route {seq} is not a program path")
+    rk = sol.get("rank")
+    if sol.get("total") and rk:
+        if rk["reg"] not in case.old.regs or case.old.kind(rk["reg"]) != "w":
+            out.append(f"rank register {rk['reg']} is not an old 32-bit register")
+    return out
+
+
+def verify(sol, root, ns="Case"):
+    """Python binding check, then Lean. A rejected proof is a failed candidate."""
+    sol = json.loads(json.dumps(sol))
+    if sol["status"] != "DISCOVERED":
+        return sol, None
+    problems = bind(sol)
+    if problems:
+        sol["status"] = "UNRESOLVED"
+        sol["attempts"].append(dict(schema="RelfindAttempt/v0", kind="binding", failure="need-stronger-fact",
+                                    detail=problems))
+        return sol, None
+    try:
+        text, n = lean_file([(ns, sol)])
+    except (ValueError, KeyError, IndexError) as e:
+        sol["status"] = "UNRESOLVED"
+        sol["attempts"].append(dict(schema="RelfindAttempt/v0", kind="render", failure="need-stronger-fact",
+                                    detail=str(e)))
+        return sol, None
+    ok, dt, out = run_lean(text, root)
+    sol["attempts"].append(dict(schema="RelfindAttempt/v0", kind="lean", failure=None if ok else "need-stronger-fact",
+                                detail=dict(seconds=round(dt, 2), error=first_error(out), obligations=n)))
+    sol["lean"] = dict(ok=ok, seconds=round(dt, 2), obligations=n)
+    if not ok:
+        sol["status"] = "UNRESOLVED"
+    return sol, out
+
+
+def replay(text, root, ns="Replay"):
+    """Check a saved solution without the discoverer: binding, render, Lean."""
+    sol = json.loads(text)
+    problems = bind(sol)
+    if problems:
+        return False, "binding: " + "; ".join(problems)
+    try:
+        lean, _ = lean_file([(ns, sol)])
+    except (ValueError, KeyError, IndexError) as e:
+        return False, f"render: {e}"
+    ok, _, out = run_lean(lean, root)
+    return ok, out
 
 
 def save(sol):
