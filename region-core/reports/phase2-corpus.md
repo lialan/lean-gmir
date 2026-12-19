@@ -37,29 +37,23 @@ There are no rows with status `REGIONS_REFUTED` now. The 20 rows that Phase 1 ca
 
 ### Function-level composition
 
-80 rows went to the function-level composition (the row has a `function` object).
-Lean proved 68 of them (`function.status = PROVED`).
-12 were not upgraded. Their `function.status` is `REGIONS_PROVED`. Their row status stays `PROVED` from the older whole-function check.
+Numbers of the run of 2026-12-19 on commit `0abe9ed` (output directory `~/gmir/p2-work/corpus5/`, log `~/gmir/p2-logs/corpus5.log`). The rest of this report describes the earlier run in `corpus3/`.
+
+90 rows went to the function-level composition (the row has a `function` object).
+Lean proved 77 of them (`function.status = PROVED`).
+The kernel confirmed a counterexample for 10 (`function.status = REFUTED`). All 10 are in `combine-shift-of-shifted-logic-shlsat`: `sshlsat_and_1`, `sshlsat_and_2`, `sshlsat_and_3`, `sshlsat_or_1`, `sshlsat_or_2`, `sshlsat_or_3`, `sshlsat_xor`, `ushlsat_and_1`, `ushlsat_and_3`, `ushlsat_xor`. Part 2 explains them: the `llc` binary is older than the source.
+3 were not upgraded. Their `function.status` is `REGIONS_PROVED`. Their row status stays `PROVED` from the older whole-function check.
 
 | File | Function | Reason | What the composer does not accept |
 |---|---|---|---|
-| `combine-redundant-and` | `test_lshr_and` | `composition: unmodeled-opcode` | `G_UBFX` in the new side |
-| `postlegalizercombiner-sbfx` | `bfe_sext_inreg_ashr_s32` | `composition: unmodeled-opcode` | `G_SBFX` |
-| `postlegalizercombiner-sbfx` | `bfe_sext_inreg_ashr_s64` | `composition: unmodeled-opcode` | `G_SBFX` |
-| `postlegalizercombiner-sbfx` | `bfe_sext_inreg_lshr_s32` | `composition: unmodeled-opcode` | `G_SBFX` |
-| `postlegalizercombiner-ubfx` | `bfe_and_ashr_s32` | `composition: unmodeled-opcode` | `G_UBFX` |
-| `postlegalizercombiner-ubfx` | `bfe_and_lshr_s32` | `composition: unmodeled-opcode` | `G_UBFX` |
-| `postlegalizercombiner-ubfx` | `bfe_and_lshr_s64` | `composition: unmodeled-opcode` | `G_UBFX` |
-| `postlegalizercombiner-ubfx` | `bfe_lshr_and_s32` | `composition: unmodeled-opcode` | `G_UBFX` |
-| `postlegalizercombiner-ubfx` | `bfe_lshr_and_s64` | `composition: unmodeled-opcode` | `G_UBFX` |
 | `combine-simplify-demanded-bits` | `ashr_to_lshr_i64_i32` | `composition: instruction-flags` | `exact G_ASHR` in the old side |
 | `combine-simplify-demanded-bits` | `lshr_i64_i32` | `composition: instruction-flags` | `exact G_LSHR` in the old side |
 | `combine-simplify-demanded-bits` | `shl_i64_i32` | `composition: instruction-flags` | `nuw nsw G_SHL` in the old side |
 
 Where the composer stops:
 
-- `unmodeled-opcode`: `integration/region_program.py:233`. `G_UBFX` and `G_SBFX` are not in `SHAPES` (`integration/region_program.py:41`).
-- `instruction-flags`: `integration/region_program.py:186-187`. Any instruction flag stops the composition.
+- `instruction-flags`: `Program.instruction` in `integration/region_program.py`. Any instruction flag stops the composition. Phase 1 models a flag as a `require` node of the region rule. The function theorem has no such node yet.
+- The earlier run had 9 more rows that stopped with `unmodeled-opcode` (`G_UBFX`, `G_SBFX`). The function theorem models both opcodes now, and the 9 rows are `PROVED`.
 
 ## 2. Triage of the refuted rows
 

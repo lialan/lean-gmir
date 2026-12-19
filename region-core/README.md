@@ -180,9 +180,10 @@ Measured on the frozen fixtures and on generated code (x86_64, 4 Lean threads):
 | chain of 50,000 operations on each side | 1 | 158 s |
 
 On the AMDGPU combiner `.mir` tests of LLVM (`llc` 24.0.0git, 81 files, 771
-functions) the pipeline tries the function theorem for 80 functions whose
-regions are all proved. Lean proves 68. The other 12 keep their earlier
-status: 9 use `G_UBFX` or `G_SBFX` and 3 carry the `exact` flag.
+functions) the pipeline tries the function theorem for 90 functions. Lean
+proves 77. The kernel confirms a counterexample for 10 (the `llc` binary is
+older than the test source). The other 3 carry an instruction flag (`exact`,
+`nuw`, `nsw`) and keep their earlier status.
 `tests/gmir/corpus_functions.py` repeats this run.
 
 Known limits of this phase:

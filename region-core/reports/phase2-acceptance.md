@@ -28,20 +28,20 @@ Commands are in the last section. The run of 2026-12-19 is in `~/gmir/p2-logs/fi
 | S04 | met | `count_mask` from real dumps: default theorem and `--total` theorem, both with strict replay. `test_region_compose.py::test_the_total_conclusion_needs_old_side_termination`, `test_region_discovery.py::test_RD02_*`, `tests/RegionTotal.lean` (zero iterations and three iterations). The invariant and the counter are found by the pipeline. |
 | S05 | met, abstract | `tests/RegionLoop.lean` b (fused 2-to-1), c (Phase 1 handwritten shape), d (lost tail refuted). In the GMIR pipeline a 2-to-1 pair stays below `PROVED` (`test_RD04_two_to_one_unrolled_loop_is_not_a_function_proof`): the composer needs the same block count on both sides. `irreducible-loop` is reported by Phase 1 (`tests/test_regions.py`). |
 | S06 | met | `tests/test_region_replay.py` (16 tests), `tests/test_region_mutants.py`, `test_region_compose.py::test_a_certificate_of_another_region_is_rejected`, `::test_replay_rejects_a_forged_function_proof`. |
-| S07 | open | No written comparison with the Google result. `RegionCore` imports neither `GMIR` nor a hardware model (`lake env leanchecker RegionCore`). |
-| S08 | partial | Phase 3 can take: the schemas in `region-core/schema/`, two machines on one `RegionCore` theorem (GMIR programs and the abstract machines of the Lean tests), the entry theorems `Program.refines_of_blocks`, `Program.total_of_certificate`, `Program.not_refines_of_refutes`, and correct and wrong evidence produced by the tests. No packaged hand-over directory exists. |
+| S07 | met | `docs/google-reuse.md` (small task 2.0, run on 2026-12-19): upstream snapshot `d0650dd` cloned, toolchain 4.36.0, import closure of `V4RelBridge.lean` (396 files), a cut-down copy of the loop rule compiled under 4.37.0, and the same `count_mask` statement proved in two decompositions (`tests/RegionLoop.lean` test a; `docs/google-reuse/CountMaskB.lean`) with time, memory and axioms. Decision: no upstream code, the loop rule is a design reference. `phase2-reuse-decision.md` has the layer table. `RegionCore` imports no `GMIR` module; `lake-manifest.json` has no package. Not done: a build on 4.36.0, a licence review. |
+| S08 | met | `region-core/scripts/handover.py` builds the package: schemas, `RegionCore` sources, entry theorems, two adapters on `RegionCore.returns_of_lockstep` (GMIR programs, the two-slot machine of `tests/RegionMutableSlots.lean`), and five evidence bundles with exact conclusions (`PROVED` default, `PROVED` total, kernel `REFUTED`, regions only, forged and rejected). Each bundle is replayed from the package. One run: `phase2-handover.md`. |
 | S09 | met, abstract | `tests/RegionRelation.lean` "Decrement against increment"; `region-core/tests/test_relfind.py` RD02 (n=1 counterexample, renamed slots). |
 | S10 | met, abstract | `tests/RegionRelation.lean` "A cached slot with a fallback re-read"; `tests/RegionDiscoveryGiven.lean` RD05 (20 against 10). GMIR has no memory model, so the pipeline does not see this shape. |
-| S11 | partial | One cut-point theorem serves two state representations (`GMIR.Program` and the abstract machines). Replay rejects a changed profile, conclusion or observation (`test_region_replay.py::test_complete_reseal`, `::test_contract_and_coverage`). No test switches the progress commitment. |
+| S11 | met | One cut-point theorem serves two state representations (`GMIR.Program` and the abstract machines). Replay rejects a changed profile, conclusion or observation (`test_region_replay.py::test_complete_reseal`, `::test_contract_and_coverage`) and a changed progress commitment (`::test_progress_commitment`: a forged and resealed arc where one side stands still). |
 | S12 | met | `lake build RegionCore`, `lake env leanchecker RegionCore`; `RegionCore` does not import `GMIR`. |
 | S13 | met | `tests/RegionMutableSlots.lean` (decrement before the accumulation, same slot at entry and exit, sequential PHI update), `tests/RegionLoop.lean` d. |
-| S14 | met, abstract | `tests/RegionMutableSlots.lean` B03, B05/B06, B08. B07 has no record. |
-| S15 | partial | RD01–RD08: see below. `RegionCore` builds alone. No separate package, version list or B01–B08 evidence bundle. |
+| S14 | met, abstract | `tests/RegionMutableSlots.lean` B03, B05/B06, B08. `tests/RegionGaps.lean`: B07 (the covered part is proved, the cut obligation is refuted for every rank, the wrong program is refuted), a wrong nondeterministic branch (`nd_wrong_rejected`, `nd_no_cutObligation`), and the wrong B08 variant. Limit: `RegionCore` has no syntactic coverage predicate, so an uncovered path that is correct is not rejected by a Lean statement; the Phase 1 coverage check does that (`coverage.status`). |
+| S15 | partial | RD01–RD08: see below. The package of S08 holds `RegionCore`, the GMIR adapter, a version manifest and a B01–B08 table. Alignment and discovery are listed by digest, not copied. B02, B04, B06, B08 have partial Lean records and B07 has none. A build of the executable without `AMDGCN` is not shown. |
 | S16 | met | `tests/test_region_lean_binding.py`: no Python binding check runs. Lean rejects F1, F2, F3, F5, F8, F12. The trusted renderer rejects F4, F6, F7 before Lean, because the proposal no longer fits the program. Through the whole pipeline the kernel proves `¬ Refines` for F2, F3, F4, F7; F6 ends `UNSUPPORTED may-trap`. F9–F11: Phase 1 regressions in `tests/test_region_repairs.py` and `tests/test_region_hardening.py`. |
 | S17 | met | The forged cases use `edit` + `reseal` (every digest sealed again): `test_region_compose.py`, `test_region_discovery.py` RD07/RD08, `test_region_replay.py::test_complete_reseal`. |
 | S18 | met | `test_region_compose.py::test_only_the_theorem_resolves_the_plan`, `::test_trust_note_and_files_go_together`, `::test_a_refuted_region_is_never_a_function_proof`. |
-| S19 | partial | Revisions raised in this phase: `ComparisonContract` 3, `EvidenceManifest` 3, `ProofPlan` 4, `RelationSet` 3. `region-core/tests/test_schema.py` runs four negative cases for each schema, and an earlier revision is rejected. `RelationSet.relation` is not yet the closed typed syntax of the plan; `relfind.py` has that syntax for its own output. |
-| S20 | met | `region-core/reports/phase2-corpus.md`: 68 of 80 composed functions `PROVED`, reason for each of the other 12, triage of the 20 refuted rows, loop census. |
+| S19 | met | Revisions raised in this phase: `ComparisonContract` 3 (typed `admissible`), `EvidenceManifest` 3, `ProofPlan` 4, `RelationSet` 4 (closed `relation`, required `domain`). `region-core/tests/test_schema.py` runs four negative cases for each schema, and an earlier revision is rejected. Fixtures are generated by the tests. |
+| S20 | met | `region-core/reports/phase2-corpus.md`: 77 of 90 composed functions `PROVED`, 10 `REFUTED` with a kernel-confirmed counterexample, a reason for each of the other 3, triage of the 20 refuted rows, loop census. |
 | S21 | met | Default is kernel only; the 100,009-instruction chain passes in it. `--compiled` never proves: `test_region_compose.py::test_compiled_mode_never_proves`. Past the budget: `::test_past_the_budget_the_kernel_mode_reports_unknown`. |
 | S22 | met | `test_region_compose.py::test_the_total_conclusion_needs_old_side_termination`; `tests/RegionTotal.lean` C (three regressions: both sides diverge, equal terminating programs, poison input). |
 | S23 | met | `test_region_compose.py::test_a_hundred_diamonds_scale_linearly` (`GMIR_LONG=1`): 50 and 100 diamonds, ratio at most 3, one relation for each join. |
@@ -80,13 +80,10 @@ Seven Lean test files compile with standard axioms only.
 
 ## Open items
 
-1. S07: the comparison with the Google result.
-2. S08, S15: a packaged hand-over for Phase 3 and the B01–B08 evidence bundle.
+2. S15: full Lean records for B02, B04, B06, B07, B08; alignment and discovery as separate packages; an executable without `AMDGCN`.
 3. S02: incremental re-check of one chunk in the pipeline (measured in the probe only).
 4. S05, RD03, RD04, RD05 in the GMIR pipeline: 2-to-1 alignment, lane masks and memory are proved for abstract machines only.
-5. S19: the closed typed syntax for `RelationSet.relation`.
-6. S14: B07.
-7. Model limits of the function theorem: `G_UBFX`, `G_SBFX`, instruction flags (`exact`, `nuw`, `nsw`), a division that reads the output of a changed region, a function observed through a virtual register with different names on the two sides, one-sided block order changes.
+7. Model limits of the function theorem: instruction flags (`exact`, `nuw`, `nsw`), a division that reads the output of a changed region, a function observed through a virtual register with different names on the two sides, one-sided block order changes.
 
 ## Commands
 
