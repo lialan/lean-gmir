@@ -181,9 +181,9 @@ Measured on the frozen fixtures and on generated code (x86_64, 4 Lean threads):
 
 On the AMDGPU combiner `.mir` tests of LLVM (`llc` 24.0.0git, 81 files, 771
 functions) the pipeline tries the function theorem for 90 functions. Lean
-proves 77. The kernel confirms a counterexample for 10 (the `llc` binary is
-older than the test source). The other 3 carry an instruction flag (`exact`,
-`nuw`, `nsw`) and keep their earlier status.
+proves 80. The kernel confirms a counterexample for the other 10 (the `llc`
+binary is older than the test source). 3 of the 80 carry a shift flag (`exact`,
+`nuw`, `nsw`); they were proved in a run of their file after the full run.
 `tests/gmir/corpus_functions.py` repeats this run.
 
 Known limits of this phase:

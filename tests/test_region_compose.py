@@ -264,6 +264,42 @@ pair),
         reseal(forged)
         self.rejected(forged, "manifest.trust.binding")
 
+    def test_flagged_shifts_are_part_of_the_theorem(self):
+        """`exact`, `nuw`, `nsw` on a shift give poison. Lean reads the flag: it is not dropped."""
+        head = ["bb.0:", "liveins: $sgpr0", "%0:_(i32) = COPY $sgpr0", "%1:_(i32) = G_CONSTANT i32 8"]
+        tail = ["$sgpr0 = COPY %9(i32)", "S_ENDPGM 0, implicit $sgpr0"]
+        low = ["%2:_(i32) = G_CONSTANT i32 -256", "%3:_(i32) = G_AND %0, %2"]
+        high = ["%2:_(i32) = G_CONSTANT i32 16777215", "%3:_(i32) = G_AND %0, %2"]
+        proved = dict(
+            # The masked value has no low bits, so the old shift is exact for every input.
+            exact_lshr=([*head, *low, "%9:_(i32) = exact G_LSHR %3, %1", *tail],
+                        [*head, "%9:_(i32) = G_LSHR %0, %1", *tail]),
+            both_shl=([*head, *high, "%9:_(i32) = nuw nsw G_SHL %3, %1", *tail],
+                      [*head, "%9:_(i32) = G_SHL %0, %1", *tail]))
+        for name, pair in proved.items():
+            with self.subTest(name):
+                row, path = self.diff(name, pair)
+                self.assertEqual((row["status"], row["scope"], row["function"]["status"]),
+                                 ("PROVED", "Function", "PROVED"), row["function"])
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
+                self.assertIn("requireBit", self.source(path))
+                answer, = region_replay.strict(path)["manifests"]
+                self.assertEqual(answer["function"]["status"], "PROVED")
+        # The new side gains a flag: it gives poison where the old side gives a value.
+        row, _ = self.diff("gains_exact", ([*head, "%9:_(i32) = G_LSHR %0, %1", *tail],
+                                           [*head, "%9:_(i32) = exact G_LSHR %0, %1", *tail]))
+        self.assertNotEqual(row["status"], "PROVED")
+        self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
+        # A flag that the model does not know stops the composition.
+        row, _ = self.diff("nsw_add", ([*head, *low, "%9:_(i32) = nsw G_ADD %3, %1", *tail],
+                                       [*head, *low, "%4:_(i32) = COPY %3", "%9:_(i32) = nsw G_ADD %4, %1", *tail]))
+        self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
+
+    def source(self, path):
+        """The Lean text that strict replay checks for this evidence."""
+        graphs = {s: loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+        return "".join(map(region_program.lean_inst, region_program.program(graphs["old"]).blocks[0][0]))
+
     def test_only_the_theorem_resolves_the_plan(self):
         """S18: the root, the loop duties and the trust note follow the kernel-checked theorem."""
         path = self.copy("count-mask")

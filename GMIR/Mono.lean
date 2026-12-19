@@ -99,6 +99,7 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .cmp _ x y => x.monoOn ok && y.monoOn ok
   | _, .abs x => x.monoOn ok
   | _, .select x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .requireBit c x => c.monoOn ok && x.monoOn ok
   | _, .truncSat _ x => x.monoOn ok
   | _, .bfx _ x _ _ => x.monoOn ok
   | _, .merge xs => xs.monoOn ok
@@ -189,6 +190,10 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.eval]
     exact choose_mono (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .requireBit c x, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval, requireBit]
+    exact choose_mono (Expr.eval_mono c m.1) (Expr.eval_mono x m.2) (.refl _)
   | _, .truncSat _ x, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
@@ -215,7 +220,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono3 (fun _ _ => rfl) (fun u _ => by cases u <;> rfl)
       (fun u v => by cases u <;> cases v <;> rfl)
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
-  | _, .requireBit .., m | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
+  | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpSign .., m | _, .copySign .., m | _, .fpClass .., m | _, .fcmp .., m
   | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m
@@ -267,8 +272,8 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
   | _, .cmp .., _, _ | _, .abs _, _, _ | _, .select .., _, _ | _, .truncSat .., _, _
   | _, .bfx .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
-  | _, .funnelShift .., _, _ => rfl
-  | _, .requireBit .., m, _ | _, .within .., m, _ | _, .mulLow .., m, _
+  | _, .funnelShift .., _, _ | _, .requireBit .., _, _ => rfl
+  | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
   | _, .copySign .., m, _ | _, .fpClass .., m, _ | _, .fcmp .., m, _

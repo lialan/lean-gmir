@@ -42,17 +42,11 @@ Numbers of the run of 2026-12-19 on commit `0abe9ed` (output directory `~/gmir/p
 90 rows went to the function-level composition (the row has a `function` object).
 Lean proved 77 of them (`function.status = PROVED`).
 The kernel confirmed a counterexample for 10 (`function.status = REFUTED`). All 10 are in `combine-shift-of-shifted-logic-shlsat`: `sshlsat_and_1`, `sshlsat_and_2`, `sshlsat_and_3`, `sshlsat_or_1`, `sshlsat_or_2`, `sshlsat_or_3`, `sshlsat_xor`, `ushlsat_and_1`, `ushlsat_and_3`, `ushlsat_xor`. Part 2 explains them: the `llc` binary is older than the source.
-3 were not upgraded. Their `function.status` is `REGIONS_PROVED`. Their row status stays `PROVED` from the older whole-function check.
+3 stopped with `composition: instruction-flags` in that run: `ashr_to_lshr_i64_i32` (`exact G_ASHR`), `lshr_i64_i32` (`exact G_LSHR`) and `shl_i64_i32` (`nuw nsw G_SHL`) of `combine-simplify-demanded-bits`.
+The function theorem models `exact`, `nuw` and `nsw` on a shift now, in the way of Phase 1 (a `require` node). A run of that file on the later code gives `PROVED` at function level for all 3, and strict replay accepts each (`tests/test_region_compose.py::test_flagged_shifts_are_part_of_the_theorem` has the same shapes).
+So 80 of the 90 functions are `PROVED` and 10 are `REFUTED`. The whole corpus was not run again after this change.
 
-| File | Function | Reason | What the composer does not accept |
-|---|---|---|---|
-| `combine-simplify-demanded-bits` | `ashr_to_lshr_i64_i32` | `composition: instruction-flags` | `exact G_ASHR` in the old side |
-| `combine-simplify-demanded-bits` | `lshr_i64_i32` | `composition: instruction-flags` | `exact G_LSHR` in the old side |
-| `combine-simplify-demanded-bits` | `shl_i64_i32` | `composition: instruction-flags` | `nuw nsw G_SHL` in the old side |
-
-Where the composer stops:
-
-- `instruction-flags`: `Program.instruction` in `integration/region_program.py`. Any instruction flag stops the composition. Phase 1 models a flag as a `require` node of the region rule. The function theorem has no such node yet.
+- A flag on another opcode (`nsw G_ADD`, for example) still stops the composition: `Program.instruction` in `integration/region_program.py`.
 - The earlier run had 9 more rows that stopped with `unmodeled-opcode` (`G_UBFX`, `G_SBFX`). The function theorem models both opcodes now, and the 9 rows are `PROVED`.
 
 ## 2. Triage of the refuted rows

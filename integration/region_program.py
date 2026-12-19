@@ -53,6 +53,10 @@ SHAPES = {
     **{k: (2, f".bin .{v} {{0}} {{1}}") for k, v in BINARY.items()},
     **{k: (1, f".count .{v} {{0}}") for k, v in COUNT.items()},
     **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}}
+# A flagged shift. The value is poison when the inverse shift does not give the first operand back.
+# Phase 1 states a flag in the same way (`flagged` in `integration/fixed.py`). The key of a flagged
+# instruction is the opcode, then `+flag` for each flag: the first flag is the inner condition.
+INVERSE = {"G_LSHR": {"exact": "G_SHL"}, "G_ASHR": {"exact": "G_SHL"}, "G_SHL": {"nuw": "G_LSHR", "nsw": "G_ASHR"}}
 PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
 CONTROL = ("phi", "br", "brcond")
 
@@ -81,8 +85,15 @@ def lean_atom(atom):
 def lean_expr(expr):
     if expr[0] != "op":
         return lean_atom(expr)
-    _, key, _, args = expr
+    _, key, w, args = expr
     texts = [lean_atom(a) for a in args]
+    if "+" in key:
+        key, *flags = key.split("+")
+        value = result = f"({SHAPES[key][1].format(*texts)} : Expr {w})"
+        for flag in flags:
+            back = SHAPES[INVERSE[key][flag]][1].format(value, texts[1])
+            result = f"(.requireBit (.cmp .eq {texts[0]} ({back} : Expr {w})) {result} : Expr {w})"
+        return result
     if key.startswith("G_ICMP:"):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
     if key.startswith("G_SEXT_INREG:"):
@@ -107,7 +118,24 @@ def echo_inst(inst):
     w, dst, expr = inst
     if expr[0] != "op":
         return [w, dst, list(expr), []]
-    return [w, dst, ["n", 0, 0], [[expr[1], [w], [list(a) for a in expr[3]]]]]
+    key, *flags = expr[1].split("+")
+    args, nodes = [list(x) for x in expr[3]], []
+
+    def node(*item):
+        # `Expr.emit` gives a node that it has seen before its first number.
+        item = list(item)
+        if item not in nodes:
+            nodes.append(item)
+        return ["n", nodes.index(item), 0]
+
+    def emit(count):
+        # `Expr.emit` prints the condition of a `require` node first, then the guarded value.
+        if not count:
+            return node(key, [w], args)
+        back = node(INVERSE[key][flags[count - 1]], [w], [node(key, [w], args), args[1]])
+        test = node("G_ICMP:eq", [1], [args[0], back])
+        return node("require", [w], [test, emit(count - 1)])
+    return [w, dst, emit(len(flags)), nodes]
 
 
 def lean_list(items):
@@ -191,7 +219,8 @@ class Program:
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
-        if ins["flags"]:
+        flags = [f for f in ("exact", "nuw", "nsw") if f in ins["flags"]]
+        if len(flags) != len(ins["flags"]) or any(f not in INVERSE.get(ins["opKey"], ()) for f in flags):
             raise Unsupported("instruction-flags")
         if any(v for k, v in effects.items() if k != "mayTrap"):
             raise Unsupported("unmodeled-effect")
@@ -246,7 +275,7 @@ class Program:
             ok = False
         if not ok:
             raise Unsupported("unmodeled-opcode")
-        return (w, dst, ("op", key, w, args))
+        return (w, dst, ("op", "+".join([key, *flags]), w, args))
 
     def transfer(self, edge):
         return [(self.types[t["def"]], self.names[t["def"]], self.atom(t["value"], self.types[t["def"]]))
