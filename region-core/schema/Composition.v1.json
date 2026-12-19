@@ -33,6 +33,9 @@
    }
   },
   "optional": {
+   "blockOrder": {
+    "list": "int"
+   },
    "termination": {
     "object": {
      "facts": {
@@ -46,6 +49,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "Composition/v1"
 }

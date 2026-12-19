@@ -163,7 +163,8 @@ def echo_term(term):
 class Program:
     """One side as Lean sees it. `names` gives the number of each definition."""
 
-    def __init__(self, graph, names=None):
+    def __init__(self, graph, names=None, order=None):
+        """`order` lists the blocks of the graph in another order. The entry block stays first."""
         instrs = graph["instrs"]
         # A literal operand of a bit-field instruction is the constant that defines the register.
         self.literals = {f"{ins['id']}#0": ins["reads"][0] for ins in instrs
@@ -183,7 +184,10 @@ class Program:
         self.names, self.types = names, {k: width(v) for k, v in defined.items()}
         if graph["unknowns"]:
             raise Unsupported("unknown-instruction")
-        blocks = {b["id"]: k for k, b in enumerate(graph["blocks"])}
+        layout = list(range(len(graph["blocks"]))) if order is None else order
+        require(type(layout) is list and sorted(layout) == list(range(len(graph["blocks"]))) and layout[:1] == [0],
+                "composition.blockOrder")
+        blocks = {graph["blocks"][i]["id"]: k for k, i in enumerate(layout)}
         if graph["blocks"][0]["id"] != graph["entry"]:
             raise Unsupported("entry-block-order")
         exits = {x["block"]: x for x in graph["exits"]}
@@ -192,7 +196,7 @@ class Program:
         for edge in graph["edges"]:
             edges.setdefault(edge["from"], []).append(edge)
         self.blocks, self.where = [], {}
-        for b, block in enumerate(graph["blocks"]):
+        for b, block in enumerate(graph["blocks"][i] for i in layout):
             insts = []
             for name in block["instrs"]:
                 ins = instrs[self.index[name]]
@@ -369,7 +373,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     total = doc["conclusion"] == TOTAL
     require(total == ("termination" in doc), "composition.termination")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
-    sides = dict(old=program(graphs["old"]), new=program(graphs["new"], doc["names"]["new"]))
+    real = dict(old=program(graphs["old"]), new=program(graphs["new"], doc["names"]["new"]))
+    # The proof reads the new side in the block order of the old side. `Program.relabel` goes back.
+    order = doc.get("blockOrder")
+    require(order is None or order != sorted(order), "composition.blockOrder is the identity")
+    sides = real if order is None else dict(
+        old=real["old"], new=program(graphs["new"], doc["names"]["new"], order))
     count = len(sides["old"].blocks)
     require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
             "composition block count")
@@ -478,13 +487,22 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             term = f"({name}.append {term})"
         proofs.append(f"theorem blk_{b} : BlockSim G {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} (by decide +kernel)")
-    for side in ("old", "new"):
-        out.append(f"def {side} : Program := ⟨{lean_list(bodies[side])}⟩")
+    out.append(f"def old : Program := ⟨{lean_list(bodies['old'])}⟩")
+    out.append(f"def {'new' if order is None else 'newAligned'} : Program := ⟨{lean_list(bodies['new'])}⟩")
+    if order is not None:
+        back = [order.index(k) for k in range(count)]
+        out.append(f"def new : Program := newAligned.relabel {lean_list(map(str, back))} {lean_list(map(str, order))}")
     out.extend(proofs)
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
-    out.append(f"theorem top : old.Refines new := Program.refines_of_blocks G (by decide +kernel) {spine}")
+    if order is None:
+        out.append(f"theorem top : old.Refines new := Program.refines_of_blocks G (by decide +kernel) {spine}")
+    else:
+        out.append("theorem topAligned : old.Refines newAligned := "
+                   f"Program.refines_of_blocks G (by decide +kernel) {spine}")
+        # The kernel checks that the two lists are inverse and keep the entry block first.
+        out.append("theorem top : old.Refines new := Program.Refines.relabel topAligned (by decide +kernel)")
     statement, proved = "Program.Refines Composition.old Composition.new", "top"
     if total:
         # The old side returns on each admissible input. The kernel decides the rank certificate.
@@ -507,7 +525,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if compiled:
         at = text.index("namespace Composition\n")
         text = text[:at] + text[at:].replace("(by decide +kernel)", "(by native_decide)")
-    return text, sides, "GMIR." + statement
+    return text, real, "GMIR." + statement
 
 
 TRAILER = '''

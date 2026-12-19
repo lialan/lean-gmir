@@ -382,6 +382,38 @@ pair),
         self.assertFalse((path / "function.json").exists())
         self.assertEqual(loads((path / "manifest.json").read_bytes())["trust"]["binding"], "python-checked")
 
+    def test_a_block_map_is_checked_by_lean(self):
+        """Review 2.2: the new side lists its blocks in another order. Lean checks the block map."""
+        from test_region_discovery import count_mask_variants, swap_exit_and_latch
+        old, new = count_mask_variants()["cm"]
+        row, path = self.diff("cm", [old, swap_exit_and_latch(new)], "--total")
+        self.assertEqual((row["status"], row["basis"]), ("PROVED", "function-theorem"))
+        composition = loads((path / "composition.json").read_bytes())
+        self.assertEqual(composition["blockOrder"], [0, 1, 3, 2])
+        graphs, _, _, jobs = self.load(path)
+        source, sides, _ = region_program.render(composition, graphs, jobs,
+                                                 contract=loads((path / "contract.json").read_bytes()))
+        self.assertIn("def new : Program := newAligned.relabel [0, 1, 3, 2] [0, 1, 3, 2]", source)
+        self.assertIn("Program.Refines.relabel topAligned (by decide +kernel)", source)
+        # The program that Lean echoes is the new side in the block order of its snapshot.
+        self.assertEqual(sides["new"].echo(), region_program.program(graphs["new"], composition["names"]["new"]).echo())
+        answer, = region_replay.strict(self.clone(path))["manifests"]
+        self.assertEqual((answer["function"]["status"], answer["function"]["conclusion"]), ("PROVED", TOTAL))
+        faults = dict(
+            dropped=lambda d: d.pop("blockOrder"),
+            other=lambda d: d.update(blockOrder=[0, 2, 1, 3]),
+            entry=lambda d: d.update(blockOrder=[1, 0, 3, 2]),
+            repeated=lambda d: d.update(blockOrder=[0, 1, 3, 3]),
+            identity=lambda d: d.update(blockOrder=[0, 1, 2, 3]))
+        for name, change in faults.items():
+            with self.subTest(name):
+                forged = self.clone(path)
+                edit(forged, "composition.json", change)
+                edit(forged, "function.json",
+                     lambda d: d.update(composition=digest(loads((forged / "composition.json").read_bytes()))))
+                reseal(forged)
+                self.rejected(forged, "")
+
     def test_each_loop_duty_names_the_evidence_that_resolves_it(self):
         """Review 2.3: a checked duty points to the part of the composition that the theorem used."""
         down = [spin(new, True) for new in (False, True)]

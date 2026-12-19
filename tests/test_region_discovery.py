@@ -273,14 +273,17 @@ class RD02(unittest.TestCase):
                     self.assertEqual((row["status"], row["function"]["status"]), (want["status"], "PROVED"),
                                      row["function"].get("reason"))
 
-    def test_RD02_one_sided_block_order_is_outside_the_composer(self):
-        # Not a metamorphic case: region_compose.py pairs block k with block k.
-        # The test records the honest outcome so that a change is noticed.
+    def test_RD02_one_sided_block_order_is_proved_with_a_checked_block_map(self):
+        # Review 2.2: only the new side lists the exit before the latch. The control flow is the same.
         for run in ("default", "total"):
             with self.subTest(run):
-                row = report(run)["cm_order_new"]
-                self.assertEqual((row["status"], row["function"]["status"]), ("REGIONS_PROVED", "REGIONS_PROVED"))
-                self.assertIn("try-other-cut", row["function"]["reason"])
+                row, want = report(run)["cm_order_new"], report(run)["cm"]
+                self.assertEqual((row["status"], row["basis"], row["function"]["theorem"]),
+                                 ("PROVED", "function-theorem", want["function"]["theorem"]))
+                composition = loads((evidence_of(run, "cm_order_new") / "composition.json").read_bytes())
+                self.assertEqual(composition["blockOrder"], [0, 1, 3, 2])
+                # The same order on both sides needs no block map.
+                self.assertNotIn("blockOrder", loads((evidence_of(run, "cm_order_both") / "composition.json").read_bytes()))
 
 
 class RD03(unittest.TestCase):

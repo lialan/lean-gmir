@@ -315,7 +315,7 @@ class Case:
                                      leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
                 self.planner.log("compose", detail="compiled-transport")
                 return
-            if cached := os.environ.get("GMIR_CHUNK_CACHE"):
+            if (cached := os.environ.get("GMIR_CHUNK_CACHE")) and "blockOrder" not in doc:
                 # Opt-in incremental mode: the same theorem, built as modules with an .olean cache.
                 checked = region_chunks.check_cached(doc, graphs, jobs, cached, contract=self.contract)
             else:

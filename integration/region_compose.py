@@ -86,9 +86,10 @@ class Composer:
                 paired = mate is not None and graphs["old"]["instrs"][mate]["defs"] == ins["defs"]
                 names[ins["id"] + "#0"] = mate if paired else base + index
         self.names = names
-        new = self.new = program(graphs["new"], names)
-        if len(old.blocks) != len(new.blocks):
+        if len(graphs["old"]["blocks"]) != len(graphs["new"]["blocks"]):
             fail("try-other-cut", "the block counts differ")
+        self.block_order = self.block_map()
+        new = self.new = program(graphs["new"], names, self.block_order)
         self.order = {}
         for side, prog in (("old", old), ("new", new)):
             rows = [[] for _ in prog.blocks]
@@ -468,6 +469,39 @@ class Composer:
             cn = {c for c in cn if c[:2] not in wn} | {c for c in unit.get("ln", ()) if c[:2] in self.needed["new"]}
         return self.prune((pairs, co, cn), unit["live"]["old"], unit["live"]["new"])
 
+    def block_map(self):
+        """The blocks of the new side in the order of the old side, or None when the orders agree.
+
+        The paired context instructions and the regions say which blocks belong
+        together. The two sides may list the same control flow in different
+        orders. Lean checks the returned order (`Program.Refines.relabel`).
+        """
+        at = {s: block_of(self.graphs[s]) for s in ("old", "new")}
+        count = len(self.graphs["old"]["blocks"])
+        votes = {}
+        for index, mate in self.partner.items():
+            if mate is not None and index in at["new"] and mate in at["old"]:
+                votes.setdefault(at["new"][index], set()).add(at["old"][mate])
+        limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
+        for row in self.instances:
+            here = {s: {at[s][i] for i in expand(row["coveredIds"][s], limit[s]) if i in at[s]} for s in ("old", "new")}
+            if len(here["old"]) == 1 and len(here["new"]) == 1:
+                votes.setdefault(next(iter(here["new"])), set()).update(here["old"])
+        if any(len(v) != 1 for v in votes.values()):
+            return None
+        order = [None] * count
+        for b, (a,) in ((b, tuple(v)) for b, v in votes.items()):
+            if order[a] is not None:
+                return None
+            order[a] = b
+        free = [b for b in range(count) if b not in votes]
+        for a in range(count):
+            if order[a] is None:
+                order[a] = free.pop(0)
+        if order[0] != 0 or order == list(range(count)):
+            return None
+        return order
+
     def edge(self, phis, facts, strict, target=None):
         xs, ys = phis
         pairs, co, cn = facts
@@ -562,10 +596,17 @@ class Composer:
             for phis in self.edges(b):
                 self.edge(phis, facts, True)
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=1, conclusion=CONCLUSION,
+        return dict(schema="Composition/v1", revision=2, conclusion=CONCLUSION,
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
-                    gamma=[rel(g) for g in gamma], blocks=blocks)
+                    gamma=[rel(g) for g in gamma], blocks=blocks,
+                    **(dict(blockOrder=self.block_order) if self.block_order else {}))
+
+
+def block_of(graph):
+    """Instruction index to the index of its block."""
+    index = {ins["id"]: k for k, ins in enumerate(graph["instrs"])}
+    return {index[name]: b for b, block in enumerate(graph["blocks"]) for name in block["instrs"]}
 
 
 def compose(graphs, coverage, instances):
