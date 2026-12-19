@@ -137,12 +137,16 @@
    "object": {
     "new": {
      "object": {
-      "read": "str"
+      "read": {
+       "nullable": "str"
+      }
      }
     },
     "old": {
      "object": {
-      "read": "str"
+      "read": {
+       "nullable": "str"
+      }
      }
     },
     "op": {

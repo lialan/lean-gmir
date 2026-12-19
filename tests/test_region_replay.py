@@ -14,7 +14,7 @@ import dependencies
 import proof
 import region_replay
 from region_core import evidence, instances, proofplan
-from region_core.canon import canonical, digest, loads, local_id
+from region_core.canon import RegionError, canonical, digest, loads, local_id
 from region_core.check import FUNCTION, KINDS
 from region_core.discovery import discover
 from region_core.graph.model import Graph
@@ -50,12 +50,14 @@ def reseal(directory, **changes):
     (directory / "manifest.json").write_bytes(canonical(new) + b"\n")
 
 
-def rebuild(directory, profile=None, conclusion=None):
-    """Change the contract and derive every other document from it again."""
+def rebuild(directory, profile=None, conclusion=None, plan_change=None):
+    """Change the contract or the alignment and derive every other document from it again."""
     files = {n: loads((directory / n).read_bytes()) for n in KINDS}
     made, plan, coverage = files["contract.json"], files["alignment.json"], files["coverage.json"]
     regions, old = files["regions.json"]["regions"], loads((directory / "manifest.json").read_bytes())
     made.update(semanticProfile=profile or made["semanticProfile"], conclusion=conclusion or made["conclusion"])
+    if plan_change:
+        plan_change(plan)
     plan["contractHash"] = digest(made)
     plan["id"] = local_id({k: v for k, v in plan.items() if k != "id"})
     names = {}
@@ -263,6 +265,27 @@ class Replay(unittest.TestCase):
         path = self.copy("count-mask")
         rebuild(path, profile="gmir-pure-int-v1")
         self.rejected(path, "contract.semanticProfile")
+
+    def test_progress_commitment(self):
+        """S11: an arc says how many steps each side takes. A forger may not let one side stand still."""
+        for side in ("oldRoute", "newRoute"):
+            with self.subTest(side):
+                path = self.copy("count-mask")
+
+                def stay(plan):
+                    arc = next(a for a in plan["arcs"] if a[side]["steps"] and a[side]["steps"][0] > 0)
+                    arc[side]["steps"] = [0] * len(arc[side]["steps"])
+                # The forger changes the plan, gives it a new id and seals every digest again.
+                def forge(plan):
+                    stay(plan)
+                    plan["id"] = local_id({k: v for k, v in plan.items() if k != "id"})
+                edit(path, "alignment.json", forge)
+                reseal(path)
+                self.rejected(path, f"arcs[].{side}.steps")
+                # Deriving every document again from the changed plan fails in the same check.
+                with self.assertRaises(RegionError) as caught:
+                    rebuild(self.copy("count-mask"), plan_change=stay)
+                self.assertIn(f"arcs[].{side}.steps", str(caught.exception))
 
     def test_borrowed_certificate(self):
         """One certificate file may not serve two different statements."""

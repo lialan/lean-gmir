@@ -87,6 +87,9 @@ def lean_expr(expr):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
     if key.startswith("G_SEXT_INREG:"):
         return f".sextInReg {int(key[13:])} {texts[0]}"
+    if key in ("G_UBFX", "G_SBFX"):
+        offset, size = (f"0x{a[2]}#{a[1]}" for a in args[1:])
+        return f".bfx {str(key == 'G_SBFX').lower()} {texts[0]} {offset} {size}"
     if key == "G_MERGE_VALUES":
         pieces = f".last {texts[-1]}"
         for text in reversed(texts[:-1]):
@@ -134,6 +137,10 @@ class Program:
 
     def __init__(self, graph, names=None):
         instrs = graph["instrs"]
+        # A literal operand of a bit-field instruction is the constant that defines the register.
+        self.literals = {f"{ins['id']}#0": ins["reads"][0] for ins in instrs
+                         if ins["opKey"] == "const" and len(ins["defs"]) == 1 and len(ins["reads"]) == 1
+                         and "imm" in ins["reads"][0]}
         self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
         self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
         defined = {f"{ins['id']}#0": ins["defs"][0] for ins in instrs if ins["defs"]}
@@ -203,6 +210,11 @@ class Program:
             if len(reads) != 1 or (key == "const") != ("imm" in reads[0]):
                 raise Unsupported("unmodeled-opcode")
             return (w, dst, self.atom(reads[0], w))
+        if key in ("G_UBFX", "G_SBFX"):
+            # Lean takes the offset and the size as literals. Each must be a constant of the function.
+            if len(reads) != 3 or any(r.get("def") not in self.literals for r in reads[1:]):
+                raise Unsupported("unmodeled-opcode")
+            reads = [reads[0], *(self.literals[r["def"]] for r in reads[1:])]
         args = [self.atom(r) for r in reads]
         widths = [a[2] if a[0] == "in" else a[1] for a in args]
         if key.startswith("G_ICMP:"):
@@ -211,6 +223,8 @@ class Program:
             ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
         elif key == "G_MERGE_VALUES":
             ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
+        elif key in ("G_UBFX", "G_SBFX"):
+            ok = args[0][0] == "in" and widths[0] == w and widths[1] == widths[2]
         elif key in SHAPES:
             ok = len(args) == SHAPES[key][0]
             if key in BINARY or key in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_ABS", "G_ORC_B", "G_BSWAP",
