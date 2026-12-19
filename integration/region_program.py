@@ -305,6 +305,9 @@ def render(doc, graphs, certificates):
         cases[name] = k
         body = proof.namespaced(k, certificate_source(*certificates[name]), "")
         out.append(body.replace(proof.AUDIT, ""))
+    # Without this the elaborator reduces a theorem type through `BlockSim` and runs the whole
+    # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
+    out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines")
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
     if any(i >= 1 << 20 for _, i in doc["kill"]):
@@ -344,7 +347,9 @@ def render(doc, graphs, certificates):
             names = {}
             for side in ("old", "new"):
                 if not lists[side]:
+                    # Keep the empty list in the body: the block term then equals the step terms as written.
                     names[side] = "[]"
+                    parts[side].append("[]")
                     continue
                 names[side] = f"c_{b}_{k}" if shared else f"{side[0]}_{b}_{k}"
                 if side == "old" or not shared:

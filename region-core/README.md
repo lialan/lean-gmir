@@ -155,6 +155,8 @@ A relation has a kill set, pairs `old ⊑ new` and constants. The kill set is a
 bit set held in one number, so a check does not grow with the function. Each
 side condition is a Boolean that the kernel evaluates. No path is listed: the
 proof has one step for each instruction and one relation for each block.
+The composer keeps a claim only while a later instruction reads its register,
+so a relation does not grow with the number of regions before it.
 
 On success the function row has `status` `PROVED`, `scope` `Function` and a
 `function` field with the theorem and its axioms. The evidence directory gains
@@ -174,6 +176,8 @@ Measured on the frozen fixtures and on generated code (x86_64, 4 Lean threads):
 | 20 diamonds in a row | 20 | 2.3 s |
 | 50 diamonds | 50 | 5.5 s |
 | 100 diamonds | 100 | 11.6 s |
+| 256 regions in one block | 256 | 11.8 s |
+| chain of 50,000 operations on each side | 1 | 158 s |
 
 Known limits of this phase:
 
@@ -185,6 +189,9 @@ Known limits of this phase:
 * The pipeline proves the default conclusion only. `FunctionTotal` and the
   phased alignments are proved in the Lean tests on abstract machines.
 * A function-level difference found by sampling is still `unconfirmed-witness`.
+* The program model observes locations. A function whose only observed value
+  is a virtual register with a different name on each side keeps its
+  region-level status.
 
 Commands, in addition to the Phase 1 list:
 

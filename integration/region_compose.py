@@ -178,19 +178,30 @@ class Composer:
         return table.get((w, number))
 
     def number(self, side, name):
+        if name.startswith("entry/"):
+            # A location that the function receives. Both sides read it under one number.
+            return region_program.location(name[6:])
         if side == "old":
             return self.old.names[name]
         return self.names[name]
+
+    def port(self, p):
+        """One region port as `(width, old register, new register)`. A one-sided location serves both."""
+        old, new = p["old"], p["new"]
+        if old is None or new is None:
+            only = old or new
+            if only is None or not only.startswith("entry/"):
+                fail("missing-source", f"port {p['id']} has one side only")
+            old = new = only
+        return (region_program.width(p["type"]), self.number("old", old), self.number("new", new))
 
     def region_unit(self, k, olds, news):
         row = self.instances[k]
         if row["status"] != "PROVED" or not row["certificate"]:
             fail("need-stronger-fact", f"region {row['regionId']} has no local proof")
         lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
-        ins = [(region_program.width(p["type"]), self.number("old", p["old"]), self.number("new", p["new"]))
-               for p in sorted(row["inputs"], key=lambda p: p["slot"])]
-        outs = [(region_program.width(p["type"]), self.number("old", p["old"]), self.number("new", p["new"]))
-                for p in sorted(row["outputs"], key=lambda p: p["slot"])]
+        ins = [self.port(p) for p in sorted(row["inputs"], key=lambda p: p["slot"])]
+        outs = [self.port(p) for p in sorted(row["outputs"], key=lambda p: p["slot"])]
         consts = {}
         for side in ("old", "new"):
             own = {(i[0], i[1]) for i in lists[side]}
