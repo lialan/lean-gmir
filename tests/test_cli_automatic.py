@@ -80,6 +80,26 @@ class Automatic(unittest.TestCase):
                 self.assertTrue(proof["observed"]["guard"])
                 self.assertEqual(proof["observed"]["outputs"][0], ["0", "0"])
 
+    def test_guard_and_poison(self):
+        text = """inputs %lhs:_(i13), %rhs:_(i13)
+%a:_(i13) = G_MUL %lhs, i13 0
+ret %a
+=>
+%b:_(i13) = G_MUL %rhs, i13 0
+ret %b
+"""
+        guarded = text.replace("\n", "\npre %lhs defined\npre %rhs defined\n", 1)
+        yes, no = self.cli("verify", self.write("guarded", guarded), self.write("free", text),
+                           "--equiv", "--output", self.work/"out")["results"]
+        self.checked(yes)
+        self.checked(no, "REFUTED", "REFUTED")
+        for d, poisoned in (("forward", "%rhs"), ("reverse", "%lhs")):
+            self.assertEqual(yes[d]["strategy"], "semantics")
+            self.assertEqual(yes[d]["assumptions"]["guard"],
+                             ["and", ["defined", 13, 0], ["defined", 13, 1]])
+            self.assertEqual(no[d]["proof"]["witness"][poisoned][0], "poison")
+            self.assertEqual(no[d]["proof"]["observed"]["outputs"], [["0000", "poison"]])
+
     def test_predicates(self):
         renamed = SWAP.replace("ogt", "uge").replace("olt", "ule").replace("%y", "%rhs")
         bad = SWAP.replace("olt", "ole")
@@ -186,6 +206,28 @@ ret %v, %v
         self.assertEqual(witness["inputs"], {"%x": "poison"})
         self.assertEqual(witness["outputs"], [[{"choice": 0}, 0], [{"choice": 0}, 1]])
         self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
+
+    def test_search_failures(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+
+        def run(sources):
+            if "slow" in sources:
+                raise subprocess.TimeoutExpired("lean", 90)
+            return [([s], None) for s in sources]
+
+        with patch("proof.run_cases", side_effect=run):
+            self.assertEqual(proof.bounded_cases(["a", "slow", "b"]),
+                             [(["a"], None), ([], "time limit"), (["b"], None)])
+
+        # A failed transitive audit on a successful tactic must be fatal.
+        item = (SWAP, *proof.read_rewrite(SWAP))
+        with patch("proof.AUDIT", proof.AUDIT.replace("``propext, ", "")):
+            with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
+                proof.prove_many([item])
 
     def test_export(self):
         path = self.write("swap", SWAP)

@@ -211,6 +211,40 @@ class LivePR(unittest.TestCase):
             self.assertEqual(result["reverse"]["replay"], "ACCEPTED")
             self.assertEqual(result["forward"]["replay"], "ACCEPTED")
 
+    def test_semantic_classification(self):
+        text = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
+---
+name: cmp
+body: |
+  bb.0:
+    liveins: $w0, $w1
+    ; CHECK-LABEL: name: cmp
+    ; CHECK: liveins: $w0, $w1
+    ; CHECK-NEXT: {{  $}}
+    ; CHECK-NEXT: [[A:%[0-9]+]]:_(i32) = COPY $w0
+    ; CHECK-NEXT: [[B:%[0-9]+]]:_(i32) = COPY $w1
+    ; CHECK-NEXT: [[V:%[0-9]+]]:_(i1) = G_FCMP floatpred(olt), [[B]], [[A]]
+    ; CHECK-NEXT: [[R:%[0-9]+]]:_(i32) = G_ZEXT [[V]]
+    ; CHECK-NEXT: $w0 = COPY [[R]](i32)
+    ; CHECK-NEXT: RET_ReallyLR implicit $w0
+    %x:_(i32) = COPY $w0
+    %y:_(i32) = COPY $w1
+    %cmp:_(i1) = G_FCMP floatpred(ogt), %x, %y
+    %z:_(i32) = G_ZEXT %cmp
+    $w0 = COPY %z
+    RET_ReallyLR implicit $w0
+...
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: text}])
+            report = json.loads((Path(data["output"])/"report.json").read_bytes())
+            row = report["runs"][0]["functions"]["cmp"]
+            self.assertEqual(row["classification"], "EQUIVALENCE")
+            self.assertEqual(data["checkedDirections"], {"PROVED": 2})
+            for direction in ("forward", "reverse"):
+                self.assertEqual(row[direction]["strategy"], "semantics")
+                self.assertEqual(row[direction]["replay"], "ACCEPTED")
+
     def test_reverse_refutation_preserves_forward_counts(self):
         text = (MIR.replace("G_ADD %x, i32 0", "nuw G_ADD %x, i32 1")
                 .replace("; CHECK-NEXT: $w0 = COPY [[COPY]](i32)",

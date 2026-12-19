@@ -31,11 +31,14 @@ Each count below is local to its row. Repeated queries exercise different interf
 | Check | Measured result |
 | --- | --- |
 | Build | Clean Lake build completed 275 jobs. |
-| Add zero | Two checked proofs in a mixed equivalence batch. |
-| Drop nuw | Forward proof and reverse refutation at i8 255. The reverse observations were 00 and poison. |
-| f32 ogt/olt | Included in the scalar matrix with a true guard. The forward standalone proof also replayed. |
+| Add zero | Two checked proofs both standalone and in a mixed equivalence batch. |
+| Drop nuw | Forward proof and reverse refutation at i8 255. The reverse observations were 00 and poison. The default command returned PROVED with accepted format 1 evidence. |
+| f32 ogt/olt | Included in the scalar matrix with a true guard. Both standalone directions replayed. |
 | ogt/olt and oge/ole, f16/f32/f64 | Six scalar and six scalable equivalences, 12 + 12 accepted directional proofs via semantics. Each scalable output uses factor 4 for every positive runtime scale. |
+| Guards and poison | Comparing two i13 products by zero gave two semantics proofs under both definedness guards. Removing the guards gave two checked refutations with poison on opposite inputs. |
+| Freeze | Two independent choices to one shared choice gave a proof forward and a checked split-choice counterexample in reverse. |
 | Budget isolation | A five-input comparison was unknown in both directions alongside add zero. An XOR followed by dropping nuw retained one proof and an open reverse. |
+| Fixed candidate timeout | Injecting a process timeout on the batch and its first fixed candidate left the first goal open and the other proved. The axiom audit still rejected an unexpected axiom. |
 | Renamed f32 uge/ule | Two accepted proofs with a renamed operand. |
 | f32 ogt/ole | Two accepted refutations. Equal inputs produce 0 and 1 on output 0 in the forward direction. |
 | Two observations | Changing one XOR operand from 29 to 31 after FCMP and ZEXT left output 0 equal and refuted output 1 in both directions. |
@@ -43,8 +46,8 @@ Each count below is local to its row. Repeated queries exercise different interf
 | Unsupported and invalid | G_LOAD returned UNSUPPORTED (exit 3). Malformed text returned INVALID_INPUT (exit 2). A wave projection kept the forward proof and reported an unsupported reverse. |
 | Rehashed envelopes | Replay rejected eight changes covering removal, duplication, direction, guard, factor, axioms, checker digest and witness. The checker file table already includes proof.py. |
 | Audit and export | Independent elaboration of the exported swap passed. The WordSym diagnostic test rejected an audit that excluded propext. |
-| Synthetic live extraction | A changed identity function had two checked proofs. Dropping nuw produced one checked proof and one checked reverse refutation with one forward PROVED in the count and the same register boundary. |
+| Synthetic live extraction | A changed identity and a separate FCMP followed by ZEXT each had two checked proofs. Both FCMP directions used semantics. Dropping nuw produced one checked proof and one checked reverse refutation with one forward PROVED in the count and the same register boundary. A separate partial result retained one forward proof with reverse UNKNOWN. An unchanged function added zero proofs. |
 
 ## Limits
 
-P1 and P2 remain future work. Phase 3 gates remain unverified. No external live PR was fetched for this implementation.
+P1 and P2 remain future work. Phase 3 gates remain unverified. On a separate run against three live patches, the baseline did not compare functions that only the patched legalizer could handle outside fixed-point division. The extractor now compares the patched legalizer input and output when the triple and layout match. Three distinct rewrites had checked proofs in both directions. Six separate selection slices had checked forward proofs only. An unmodeled floating-point addition remained unsupported. These are checks of the extracted observations. The external inputs and evidence stay outside the repository.
