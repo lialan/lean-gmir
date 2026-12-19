@@ -143,9 +143,12 @@ def setUpModule():
     # The one-sided block order change: the composer pairs blocks by index.
     one_sided = {"cm_order_new": [cm["cm"][0], swap_exit_and_latch(cm["cm"][1])]}
     two = [diamonds(10, new) for new in (False, True)]
+    # A shared instruction stands between the members of the changed fragment on the old side only.
+    from test_region_realign import NEW, OLD, ended
+    interleaved = (ended(OLD, "%r %s"), ended(NEW, "%r %s"))
     unrolled = {"rd04_unrolled": (cm["cm"][0], UNROLLED.splitlines())}
     jobs = dict(
-        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two}),
+        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two, "inter": interleaved}),
         # `spin` never changes its counter: the total conclusion has no rank for it.
         total=("total", {**cm, **one_sided, "spin": [spin(new, False) for new in (False, True)]}, "--total"),
         limit=("limit", {"diamonds10": two}),
@@ -342,7 +345,8 @@ class RD06(unittest.TestCase):
 
     def test_RD06_composer_failure_name_is_kept(self):
         # region_compose.Failure carries the planner name as args[0]. The log must keep it.
-        for name in ("cm_order_new",):
+        # (The one-sided block order no longer fails: see RD02.)
+        for name in ("inter",):
             with self.subTest(name):
                 row = report("default")[name]
                 self.assertIn("composition: try-other-cut: ", row["function"]["reason"])
