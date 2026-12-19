@@ -417,24 +417,50 @@ class Case:
             raise RuntimeError(f"{self.name}: samples contradict the function proof at {self.witness['inputs']}")
         if own and legacy["status"].endswith("REFUTED") and proved and all(proved) and not self.blocking():
             raise RuntimeError(f"{self.name}: the function is refuted but every region is proved")
+        if own and legacy["status"].endswith("REFUTED") and self.composed:
+            raise RuntimeError(f"{self.name}: the function is refuted by the older path and proved by the theorem")
+        wanted = self.contract["conclusion"] if self.planner else conclusion()
+        # The older path proves one statement: the default conclusion, forward, checked by the kernel.
+        # Its answer decides the row only when the command asked for that statement.
+        withheld = None
+        if own and wanted != contract.RETURNS:
+            withheld = "conclusion-mismatch"
+        elif own and legacy["status"].endswith("PROVED") and transport() != "kernel-chunks":
+            withheld = "compiled-transport"
+        decides = bool(own) and withheld is None and not (self.composed or self.refuted)
         item = dict(legacy or {})
-        if legacy and (own or legacy["status"] == "NO_GMIR_CHANGE"):
+        if self.composed or self.refuted:
+            basis = "function-theorem" if self.composed else "function-refutation"
+        elif decides:
+            basis = "legacy-rewrite"
+        elif legacy and legacy["status"] == "NO_GMIR_CHANGE":
+            basis = None
+        else:
+            basis = "regions" if self.rows else None
+        if decides or (legacy and legacy["status"] == "NO_GMIR_CHANGE" and not (self.composed or self.refuted)):
             status = legacy["status"]
         else:
             item.pop("reason", None)
             item["status"] = status
             if reason:
                 item["reason"] = reason
+            elif withheld and not (self.composed or self.refuted):
+                item["reason"] = f"legacy-{withheld}"
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
-        uniform = (own and not legacy["status"].startswith("SLICE_")) or bool(self.composed or self.refuted)
+        uniform = (decides and not legacy["status"].startswith("SLICE_")) or bool(self.composed or self.refuted)
         item["function"] = self.function
+        item["basis"] = basis
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION,
             conclusion=self.contract["conclusion"] if self.planner else conclusion(),
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
-            legacy=legacy and dict(status=legacy["status"], reason=legacy.get("reason") or
-                                   legacy.get("forward", {}).get("reason")), regions=self.rows,
+            legacy=legacy and dict(
+                status=legacy["status"], reason=legacy.get("reason") or legacy.get("forward", {}).get("reason"),
+                # The exact statement of the older path. It never changes with the request.
+                conclusion=contract.RETURNS, direction=contract.DIRECTION, transport="kernel",
+                certificate=legacy.get("forward", {}).get("certificate"), decides=decides, withheld=withheld),
+            regions=self.rows,
             target=self.contract["target"] if self.planner else None,
             scope="Function" if uniform else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
@@ -566,14 +592,18 @@ class Batch:
                 problems.append(str(exc))
                 row = dict(status="UNKNOWN", reason=str(exc))
             if limit and row["status"] not in ("NO_GMIR_CHANGE", "UNSUPPORTED"):
-                row.update(status="UNKNOWN", reason=limit)
+                row.update(status="UNKNOWN", reason=limit, basis=None)
             put(row)
             path = f"evidence/{k:04d}-{case.name[:80]}"
             sha = case.write(self.directory / path, self.directory)
             pairing = case.capture["pairing"]
             index.append(dict(path=path, comparison=case.comparison, input=str(pairing["input"]),
                               **{"pass": pairing["pass"]}, occurrence=pairing["occurrence"] or 0, function=case.name,
-                              status=row["status"], reason=row.get("reason"), sha256=sha))
+                              status=row["status"], reason=row.get("reason"), sha256=sha,
+                              basis=row.get("basis"), conclusion=row.get("conclusion") or conclusion(),
+                              legacy=dict(status=legacy["forward"]["status"], rewrite=legacy["forward"]["rewrite"],
+                                          certificate=legacy["forward"]["certificate"])
+                              if row.get("basis") == "legacy-rewrite" else None))
         run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
         evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
         with (self.directory / "timing.jsonl").open("ab") as out:
@@ -591,6 +621,7 @@ class Batch:
         return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
                     regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
                     bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
+                    basisCounts=dict(Counter(r["basis"] for r in rows if r.get("basis"))),
                     rewrites=self.rewrites, supportedShare=good / len(changed) if changed else None,
                     cache=dict(hits=self.store.hits, misses=self.store.misses, waits=self.store.waits),
                     libraryChecks=proof.STATS["library_check_count"], leanProcesses=proof.STATS["lean_processes"])

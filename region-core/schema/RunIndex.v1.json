@@ -5,9 +5,22 @@
    "manifests": {
     "list": {
      "object": {
+      "basis": {
+       "nullable": "str"
+      },
       "comparison": "str",
+      "conclusion": "str",
       "function": "str",
       "input": "str",
+      "legacy": {
+       "nullable": {
+        "object": {
+         "certificate": "str",
+         "rewrite": "str",
+         "status": "str"
+        }
+       }
+      },
       "occurrence": "int",
       "pass": {
        "nullable": "str"
@@ -28,6 +41,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "RunIndex/v1"
 }
