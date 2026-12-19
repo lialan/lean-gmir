@@ -1,0 +1,60 @@
+# Phase 2 hand-over package (rows S08 and S15)
+
+## How to run
+
+```
+cd <worktree>
+. ~/gmir/bin/env.sh; unset PYTHONPATH PYTHONHOME
+python3 -S region-core/scripts/handover.py --output DIR [--log FILE]
+```
+
+`DIR` must not exist. The script uses the built binary `.lake/build/bin/gmir`. It does not build Lean. It
+runs the pipeline five times, packages each run with its raw snapshots, and replays each bundle in strict
+mode from its packaged place. Exit 0: every observed result is the expected result. Exit 1: at least one
+result differs (see `mismatches` in that bundle's `CONCLUSION.json`). Exit 2: a command failed; the message
+and the stderr of the command are printed and logged, and the run outputs stay on disk.
+
+The package holds `MANIFEST.json`, `schema/`, `lean/` (the `RegionCore` sources and `ENTRY_POINTS.md`),
+`adapters/`, `evidence/<bundle>/` and `B01-B08.md`. Its `README.md` gives the replay command for each bundle
+and the trust boundary.
+
+## One run
+
+Commit `24af73b`, 2026-12-19, output `~/gmir/p2-work/handover`, log
+`~/gmir/p2-logs/handover-20261219-003220.log`. Another job ran the test suites at the same time, so the
+times are noisy.
+
+- 204 files, 1.5 MB: 172 in `evidence/`, 21 schemas, 7 in `lean/`, 2 adapters, `B01-B08.md`, `README.md`
+  (plus `MANIFEST.json`).
+- Wall time 3 min 22 s. Peak resident memory 4.5 GB (`/usr/bin/time -v`).
+- No entry point was missing. `lake-manifest.json` has no packages. 151 checker files are digested.
+
+| Bundle | Pipeline result | Pipeline s | Strict replay | Replay s |
+|---|---|---|---|---|
+| `proved-default` | `PROVED`, `GMIR.Program.Refines Composition.old Composition.new` | 31.5 | ACCEPTED, function `PROVED` | 16.0 |
+| `proved-total` | `PROVED`, `GMIR.Program.Total ... (GMIR.DefinedOn [(32, ...)])` | 30.5 | ACCEPTED, function `PROVED`, total | 15.5 |
+| `refuted` | `REFUTED`, `¬ GMIR.Program.Refines ...`, inputs `$sgpr0 = 1` | 31.7 | ACCEPTED, function `REFUTED` | 15.3 |
+| `regions-only` | `REGIONS_PROVED`, reason `missing-rank` | 30.4 | ACCEPTED, no function result | 14.6 |
+| `forged-rejected` | the files claim `PROVED` | – | REJECTED `function.json: composition same step relation` | 15.8 |
+
+All five match the expected result. The `gmir replay --strict --evidence` command in the package README was
+also run on `refuted` (exit 0) and on `forged-rejected` (exit 1, `REPLAY_REJECTED`).
+
+The forged bundle is rejected by the trusted renderer (`integration/region_program.py`) during strict replay,
+before Lean runs. It is not rejected by Lean.
+
+## Shared theorem
+
+Both adapters use `RegionCore.returns_of_lockstep`:
+- GMIR: `Program.refines_of_blocks` (`GMIR/Simulation.lean:778`).
+- The two-slot machine without PHI nodes: `slot_lockstep` (`tests/RegionMutableSlots.lean:135`).
+
+## Limits
+
+- Replay needs the repository at the same commit. The checker digest binds the evidence to the checker files.
+- The `gmir` executable imports `AMDGCN` (`Main.lean:2`). The `GMIR` and `RegionCore` libraries do not import
+  it. This package does not show that the main flow builds without the hardware libraries (S15, last part).
+  To show that, a build is necessary.
+- B07 has no Lean record. B02, B04 and B06 have partial Lean records only. B08 has no wrong variant in Lean.
+  See `B01-B08.md` in the package.
+- The alignment and discovery modules are named in the README with pointers. They are not copied.
