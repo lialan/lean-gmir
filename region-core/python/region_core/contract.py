@@ -55,8 +55,9 @@ def build(old, new, profiles, semantic_profile, *, conclusion=RETURNS):
                          for o, p in zip(x["observes"], y["observes"])]
     require(observations, "no observable output")
     require(conclusion in (RETURNS, TOTAL), "contract.conclusion")
-    # The total conclusion holds on the entry states where each input is defined.
-    admissible = "all" if conclusion == RETURNS else {"and": [dict(defined=x["slot"]) for x in inputs]}
+    # `admissible` is a conjunction of conditions on the entry state. The empty one admits each
+    # state. The total conclusion holds on the entry states where each input is defined.
+    admissible = {"and": [] if conclusion == RETURNS else [dict(defined=x["slot"]) for x in inputs]}
     return schema.stamp("ComparisonContract/v1", direction=DIRECTION, conclusion=conclusion,
                         semanticProfile=semantic_profile, admissible=admissible, entry=dict(inputs=inputs),
                         observations=observations, events=[],

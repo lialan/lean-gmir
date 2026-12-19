@@ -368,7 +368,7 @@ pair),
             inputs=("composition.json", lambda d: d["termination"].update(inputs=[]), "termination.inputs"),
             dropped=("composition.json", lambda d: d.pop("termination"), "termination"),
             weaker=("function.json", lambda d: d.update(theorem=region_program.THEOREM), "function"),
-            domain=("contract.json", lambda d: d.update(admissible="all"), "contract.admissible"))
+            domain=("contract.json", lambda d: d.update(admissible={"and": []}), "contract.admissible"))
         for name, (file, change, field) in faults.items():
             with self.subTest(name):
                 forged = self.clone(path)

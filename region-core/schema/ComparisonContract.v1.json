@@ -1,7 +1,17 @@
 {
  "body": {
   "object": {
-   "admissible": "any",
+   "admissible": {
+    "object": {
+     "and": {
+      "list": {
+       "object": {
+        "defined": "int"
+       }
+      }
+     }
+    }
+   },
    "conclusion": {
     "enum": [
      "source_returns_implies_target_returns",
@@ -114,6 +124,6 @@
   }
  },
  "defs": {},
- "revision": 2,
+ "revision": 3,
  "schema": "ComparisonContract/v1"
 }
