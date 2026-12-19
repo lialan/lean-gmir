@@ -1,0 +1,104 @@
+# Phase 2 acceptance ledger (rows S01–S25 and RD01–RD08)
+
+This file maps each acceptance row of `~/gmir/02-region-simulation.md` (sections 3.9 and 8) to the record that replays it.
+Each row has one of four states:
+
+- **met**: the row has a test or a report that replays it, and the test passes.
+- **met, abstract**: the row is proved for abstract machines in Lean, and the GMIR pipeline does not use that shape.
+- **partial**: a part of the row has a record. The missing part is named.
+- **open**: no record.
+
+Commands are in the last section. The run of 2026-12-19 is in `~/gmir/p2-logs/final3/summary.txt`.
+
+## Trust boundary
+
+- A function row is `PROVED` only if the Lean kernel checked `GMIR.Program.Refines old new` or `GMIR.Program.Total old new (DefinedOn inputs)`. The theorem depends on `propext`, `Classical.choice` and `Quot.sound` only.
+- A function row is `REFUTED` at function level only if the kernel checked `¬ GMIR.Program.Refines old new` from one concrete entry state.
+- Trusted Python: the MIR reader, the capture, the graph projection, `integration/region_program.py` (it renders the two programs and the theorem statement), and strict replay. Lean prints both programs again and replay compares them with the graphs.
+- Not trusted: alignment, relation discovery, the composer (`region_compose.py`), the rank proposal (`region_rank.py`), `relfind.py`. A wrong proposal fails in Lean.
+- `--compiled` uses `native_decide`. Its rows never become `PROVED`.
+
+## Rows S01–S25
+
+| Row | State | Record |
+|---|---|---|
+| S01 | met | `tests/RegionComposition.lean` A, B (chain, diamond, one-sided steps); `tests/RegionLoop.lean` a; `tests/test_region_compose.py::test_straight_line_branch_and_loop_are_proved`. Each pipeline theorem is in `function.json` and `proof-plan.json`. |
+| S02 | partial | The 100,009-instruction chain is `PROVED` by the kernel (`GMIR_LONG=1`, `test_region_alignment.py::test_long_inputs`; see "Measured"). Chunking is inside one Lean file. Incremental re-check of one chunk is measured in `phase2-transport.md` but is not in the pipeline: a change runs the whole function theorem again. |
+| S03 | met | `tests/RegionComposition.lean` D; `tests/test_region_compose.py::test_the_composer_is_not_trusted`; `tests/test_region_lean_binding.py`. |
+| S04 | met | `count_mask` from real dumps: default theorem and `--total` theorem, both with strict replay. `test_region_compose.py::test_the_total_conclusion_needs_old_side_termination`, `test_region_discovery.py::test_RD02_*`, `tests/RegionTotal.lean` (zero iterations and three iterations). The invariant and the counter are found by the pipeline. |
+| S05 | met, abstract | `tests/RegionLoop.lean` b (fused 2-to-1), c (Phase 1 handwritten shape), d (lost tail refuted). In the GMIR pipeline a 2-to-1 pair stays below `PROVED` (`test_RD04_two_to_one_unrolled_loop_is_not_a_function_proof`): the composer needs the same block count on both sides. `irreducible-loop` is reported by Phase 1 (`tests/test_regions.py`). |
+| S06 | met | `tests/test_region_replay.py` (16 tests), `tests/test_region_mutants.py`, `test_region_compose.py::test_a_certificate_of_another_region_is_rejected`, `::test_replay_rejects_a_forged_function_proof`. |
+| S07 | open | No written comparison with the Google result. `RegionCore` imports neither `GMIR` nor a hardware model (`lake env leanchecker RegionCore`). |
+| S08 | partial | Phase 3 can take: the schemas in `region-core/schema/`, two machines on one `RegionCore` theorem (GMIR programs and the abstract machines of the Lean tests), the entry theorems `Program.refines_of_blocks`, `Program.total_of_certificate`, `Program.not_refines_of_refutes`, and correct and wrong evidence produced by the tests. No packaged hand-over directory exists. |
+| S09 | met, abstract | `tests/RegionRelation.lean` "Decrement against increment"; `region-core/tests/test_relfind.py` RD02 (n=1 counterexample, renamed slots). |
+| S10 | met, abstract | `tests/RegionRelation.lean` "A cached slot with a fallback re-read"; `tests/RegionDiscoveryGiven.lean` RD05 (20 against 10). GMIR has no memory model, so the pipeline does not see this shape. |
+| S11 | partial | One cut-point theorem serves two state representations (`GMIR.Program` and the abstract machines). Replay rejects a changed profile, conclusion or observation (`test_region_replay.py::test_complete_reseal`, `::test_contract_and_coverage`). No test switches the progress commitment. |
+| S12 | met | `lake build RegionCore`, `lake env leanchecker RegionCore`; `RegionCore` does not import `GMIR`. |
+| S13 | met | `tests/RegionMutableSlots.lean` (decrement before the accumulation, same slot at entry and exit, sequential PHI update), `tests/RegionLoop.lean` d. |
+| S14 | met, abstract | `tests/RegionMutableSlots.lean` B03, B05/B06, B08. B07 has no record. |
+| S15 | partial | RD01–RD08: see below. `RegionCore` builds alone. No separate package, version list or B01–B08 evidence bundle. |
+| S16 | met | `tests/test_region_lean_binding.py`: no Python binding check runs. Lean rejects F1, F2, F3, F5, F8, F12. The trusted renderer rejects F4, F6, F7 before Lean, because the proposal no longer fits the program. Through the whole pipeline the kernel proves `¬ Refines` for F2, F3, F4, F7; F6 ends `UNSUPPORTED may-trap`. F9–F11: Phase 1 regressions in `tests/test_region_repairs.py` and `tests/test_region_hardening.py`. |
+| S17 | met | The forged cases use `edit` + `reseal` (every digest sealed again): `test_region_compose.py`, `test_region_discovery.py` RD07/RD08, `test_region_replay.py::test_complete_reseal`. |
+| S18 | met | `test_region_compose.py::test_only_the_theorem_resolves_the_plan`, `::test_trust_note_and_files_go_together`, `::test_a_refuted_region_is_never_a_function_proof`. |
+| S19 | partial | Revisions raised in this phase: `ComparisonContract` 3, `EvidenceManifest` 3, `ProofPlan` 4, `RelationSet` 3. `region-core/tests/test_schema.py` runs four negative cases for each schema, and an earlier revision is rejected. `RelationSet.relation` is not yet the closed typed syntax of the plan; `relfind.py` has that syntax for its own output. |
+| S20 | met | `region-core/reports/phase2-corpus.md`: 68 of 80 composed functions `PROVED`, reason for each of the other 12, triage of the 20 refuted rows, loop census. |
+| S21 | met | Default is kernel only; the 100,009-instruction chain passes in it. `--compiled` never proves: `test_region_compose.py::test_compiled_mode_never_proves`. Past the budget: `::test_past_the_budget_the_kernel_mode_reports_unknown`. |
+| S22 | met | `test_region_compose.py::test_the_total_conclusion_needs_old_side_termination`; `tests/RegionTotal.lean` C (three regressions: both sides diverge, equal terminating programs, poison input). |
+| S23 | met | `test_region_compose.py::test_a_hundred_diamonds_scale_linearly` (`GMIR_LONG=1`): 50 and 100 diamonds, ratio at most 3, one relation for each join. |
+| S24 | met | `tests/RegionComposition.lean` C; monotonicity lemma for each supported opcode in `GMIR/Mono.lean`. |
+| S25 | met | `region-core/reports/phase2-transport.md` and `region-core/scripts/transport_probe.py`: three schemes, three numbers each. The numbers come from commit `707be19`. Kernel-only is selected. |
+
+## Rows RD01–RD08
+
+Two halves are reported apart, as section 3.9 asks.
+"Given": the relation is written by hand and Lean checks it (`tests/RegionDiscoveryGiven.lean`).
+"Found": no relation is given (`region-core/tests/test_relfind.py` on abstract programs, with the generated `tests/RegionDiscovery.lean`; `tests/test_region_discovery.py` on GMIR).
+
+| Row | Given | Found, abstract | Found, GMIR pipeline |
+|---|---|---|---|
+| RD01 | met | met | met: one consumer, two consumers in order and reordered are `PROVED`; low bits for both consumers is `REFUTED` by the kernel |
+| RD02 | met | met | met: `count_mask` default and `--total`; renamed registers, `G_ADD -1` against `G_SUB 1`, block order changed on both sides. Block order changed on one side only: `try-other-cut`, not proved |
+| RD03 | met | met | not modeled: GMIR has no per-lane masked write (test is skipped with that reason) |
+| RD04 | met (the phased form has no event log) | met, both forms; numbers in `~/gmir/p2-work/rd04.json` | not modeled: a 2-to-1 pair is not proved end to end |
+| RD05 | met | hinted only, counted apart | not modeled: no memory |
+| RD06 | no Lean content | met | met: four failure kinds, each from its own cause |
+| RD07 | met | met | met: ten forged bundles, nine rejected by Lean, one by the binding check |
+| RD08 | no Lean content | met | met: strict replay with the search modules blocked; a dropped step or relation fails |
+
+## Measured
+
+Run of 2026-12-19 on the code of this commit. Other Lean jobs ran on the machine, so times are upper bounds.
+
+| Input | Result | Lean time | Wall time | Peak memory |
+|---|---|---|---|---|
+| chain, 100,009 instructions on each side (`gen_chain.py 50000`), kernel only | `PROVED`, three standard axioms | 150 s | 3 min 46 s | 7.9 GB |
+| 50 and 100 diamonds in a row (`GMIR_LONG=1`) | `PROVED`, ratio at most 3 | test passes in 164 s | | |
+| `count_mask`, default and `--total` | `PROVED` | about 1 s each | | |
+
+Suite results of the same run: `region_discovery` 18 tests (3 skipped: shapes that GMIR does not model), `region_lean_binding` 4, `region_compose` 13 (the scale test runs with `GMIR_LONG=1`), `regions` 12, `region_replay` 16, `region_alignment` 12, `region_baseline` 5, `region_capture` 17, `region_mutants` 2, `region_repairs` 12, `region_hardening` 17, `region-core/tests` 98.
+Seven Lean test files compile with standard axioms only.
+
+## Open items
+
+1. S07: the comparison with the Google result.
+2. S08, S15: a packaged hand-over for Phase 3 and the B01–B08 evidence bundle.
+3. S02: incremental re-check of one chunk in the pipeline (measured in the probe only).
+4. S05, RD03, RD04, RD05 in the GMIR pipeline: 2-to-1 alignment, lane masks and memory are proved for abstract machines only.
+5. S19: the closed typed syntax for `RelationSet.relation`.
+6. S14: B07.
+7. Model limits of the function theorem: `G_UBFX`, `G_SBFX`, instruction flags (`exact`, `nuw`, `nsw`), a division that reads the output of a changed region, a function observed through a virtual register with different names on the two sides, one-sided block order changes.
+
+## Commands
+
+```
+. ~/gmir/bin/env.sh
+lake build && lake env leanchecker GMIR && lake env leanchecker RegionCore
+for f in RegionComposition RegionLoop RegionRelation RegionMutableSlots RegionTotal RegionDiscovery RegionDiscoveryGiven; do
+  lake env lean tests/$f.lean; done
+for s in region_discovery region_lean_binding region_compose regions region_replay region_alignment \
+         region_baseline region_capture region_mutants region_repairs region_hardening; do
+  python3 -S -m unittest discover -s tests -p "test_$s.py"; done
+python3 -S -m unittest discover -s region-core/tests -p 'test_*.py'
+GMIR_LONG=1 python3 -S -m unittest discover -s tests -p test_region_alignment.py -k test_long_inputs
+GMIR_LONG=1 python3 -S -m unittest discover -s tests -p test_region_compose.py -k hundred_diamonds
+```
