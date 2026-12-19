@@ -93,6 +93,12 @@ Full command list of plan section 8, commit `d900a6c` (2026-12-19). Each command
 - `python3 -B -S -m unittest discover -s tests -p 'test_live*.py' -v`: 28 tests, OK.
 - `bash integration/check.sh --core`.
 
+Command list after the review changes, code of commit `0a4bbda` (2026-12-19). Summary: `~/gmir/p2-logs/ci-0a4bbda/summary.txt`.
+
+- Exit code 0: `lake build`, both `leanchecker` commands, `lake env lean` on `tests/Trust.lean`, `tests/WordSym.lean` and nine `tests/Region*.lean` files (with the new `RegionRelabel.lean`), the region-core tests (110), the live suites (28 tests).
+- `GMIR_LONG=1 ... -p 'test_region*.py'`: 162 tests, 1 error, 4 skipped. The error was `test_RD06_composer_failure_name_is_kept`: it read the failure of the one-sided block order, which is proved now. The test was changed in the next commit, and `test_region_discovery.py` then passed alone (18 tests, 3 skipped).
+- `bash integration/check.sh --core` stopped at that same test. It was not run to its end after the test change.
+
 ## Review of 2026-12-19
 
 A review of commit `9acc2c1` found four priority items and gaps in the negative
