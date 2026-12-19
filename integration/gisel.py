@@ -498,6 +498,14 @@ def diff(args):
     return save(directory, report, cache)
 
 
+def legacy_obligation(base, head, name):
+    """The rewrite that the older path proves for one function, built again from two raw snapshots."""
+    a, b = target_fields(base), target_fields(head)
+    a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
+    left, right = (functions(text, "dump", forward=True).get(name) for text in (base, head))
+    return compare_pass(name, left, right, a, b, None, None, False).get("obligation")
+
+
 def region_batch(directory, args):
     from regions import Batch
     return Batch(directory, args.command, cache=not getattr(args, "no_cache", False))

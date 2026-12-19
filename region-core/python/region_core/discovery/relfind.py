@@ -670,6 +670,7 @@ class Discovery:
         self.refute = {c["id"]: [] for c in case.cuts}
         self.combos = {}
         self.status, self.unresolved, self.counterexample = None, [], None
+        self.unpaired = []
         self.started = time.monotonic()
 
     def log(self, kind, failure=None, **detail):
@@ -685,6 +686,11 @@ class Discovery:
             for inp in inputs(case, self.rng, small, count):
                 vis = pair_trace(case, inp, self.budget)
                 if vis is None:
+                    # The old run returns, but the alignment pairs no run of the new side with it.
+                    so, _ = case.entry_envs(inp)
+                    if len(self.unpaired) < 4 and run_all(case.old, case.old.order[0], so,
+                                                          self.budget["runSteps"]) is not None:
+                        self.unpaired.append(dict(params=list(inp[0]), oldFree=inp[1], newFree=inp[2]))
                     continue
                 for c, oe, ne in vis:
                     store[c].append((inp, tagged(oe, ne)))
@@ -1091,6 +1097,11 @@ class Discovery:
                 return self.result()
             self.relations()
             ok = self.strengthen()
+            if self.unpaired:
+                # A relation that holds only on the paired inputs does not hold at the entry.
+                ok = False
+                self.log("sample", failure="need-stronger-fact", detail=dict(unpaired=self.unpaired[0]))
+                self.unresolved.append(dict(cut=self.case.entry, failure="need-stronger-fact", need="coverage"))
             r = self.rank() if self.total else None
             if self.total and r is None:
                 ok = False

@@ -233,8 +233,20 @@ def check_claims(directory, claims, rows, adapter):
                 raise proof.Rejected(f"{row['evidence']}: run.json status is not the replayed function result")
         if x["basis"] == "legacy-rewrite":
             item = x["legacy"]
-            jobs[row["evidence"]] = (row, item, ((directory / item["certificate"]).read_bytes(),
-                                                 (directory / item["rewrite"]).read_bytes()))
+            text = (directory / item["rewrite"]).read_bytes()
+            # The recorded rewrite must be the one that the snapshots of this function give.
+            from gisel import legacy_obligation
+            path = Path(row["evidence"])
+            capture = json.loads((path / "capture.json").read_bytes())
+            ident = json.loads((path / "manifest.json").read_bytes())["identity"]
+            try:
+                again = legacy_obligation(*(adapter.text(path, capture, ident, side) for side in ("old", "new")),
+                                          ident["function"])
+            except Exception as exc:  # A snapshot that the older path cannot read gives no rewrite.
+                raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite: {exc}") from exc
+            if again is None or again.encode() != text:
+                raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite is not the rewrite of this function")
+            jobs[row["evidence"]] = (row, item, ((directory / item["certificate"]).read_bytes(), text))
     if jobs:
         # The certificate of the older path is replayed with its recorded rewrite.
         answers = adapter.replay([job for *_, job in jobs.values()])
