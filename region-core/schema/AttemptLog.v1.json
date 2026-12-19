@@ -1,0 +1,41 @@
+{
+ "body": {
+  "object": {
+   "at": {
+    "nullable": "str"
+   },
+   "budget": "any",
+   "cost": {
+    "map": "int"
+   },
+   "detail": {
+    "nullable": "str"
+   },
+   "failure": {
+    "nullable": {
+     "enum": [
+      "need-stronger-fact",
+      "need-weaker-interface",
+      "missing-source",
+      "try-other-cut",
+      "needs-expansion",
+      "verifier-limit"
+     ]
+    }
+   },
+   "id": "str",
+   "parent": {
+    "nullable": "str"
+   },
+   "scope": "str",
+   "source": "str",
+   "strategy": "str",
+   "truncated": "bool",
+   "trusted": "bool",
+   "witness": "any"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "AttemptLog/v1"
+}

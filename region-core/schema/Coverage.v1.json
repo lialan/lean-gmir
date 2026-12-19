@@ -1,0 +1,136 @@
+{
+ "body": {
+  "object": {
+   "contextBlocks": {
+    "list": {
+     "object": {
+      "id": "str",
+      "inPorts": {
+       "list": "str"
+      },
+      "map": "any",
+      "newNodes": {
+       "list": {
+        "list": "int"
+       }
+      },
+      "oldNodes": {
+       "list": {
+        "list": "int"
+       }
+      },
+      "outPorts": {
+       "list": "str"
+      }
+     }
+    }
+   },
+   "deletions": {
+    "list": {
+     "object": {
+      "kind": {
+       "enum": [
+        "constant",
+        "control",
+        "dead",
+        "unreachable"
+       ]
+      },
+      "nodes": {
+       "list": {
+        "list": "int"
+       }
+      },
+      "side": {
+       "enum": [
+        "old",
+        "new"
+       ]
+      }
+     }
+    }
+   },
+   "edges": {
+    "object": {
+     "new": {
+      "object": {
+       "context": {
+        "list": "str"
+       },
+       "gap": {
+        "list": "str"
+       }
+      }
+     },
+     "old": {
+      "object": {
+       "context": {
+        "list": "str"
+       },
+       "gap": {
+        "list": "str"
+       }
+      }
+     }
+    }
+   },
+   "gaps": {
+    "list": "gap"
+   },
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "regions": {
+    "list": {
+     "object": {
+      "id": "str",
+      "new": {
+       "list": {
+        "list": "int"
+       }
+      },
+      "old": {
+       "list": {
+        "list": "int"
+       }
+      }
+     }
+    }
+   },
+   "status": {
+    "enum": [
+     "complete",
+     "partial",
+     "none"
+    ]
+   }
+  }
+ },
+ "defs": {
+  "gap": {
+   "object": {
+    "blocks": "str",
+    "name": "str",
+    "new": {
+     "nullable": "str"
+    },
+    "old": {
+     "nullable": "str"
+    }
+   },
+   "optional": {
+    "allowed": "int",
+    "limit": "str",
+    "nodes": {
+     "list": "int"
+    },
+    "value": "int"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "Coverage/v1"
+}

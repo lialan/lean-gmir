@@ -1,0 +1,532 @@
+"""Project one machine function to FlowGraph/v1. Both search and replay use it.
+
+Every token of every instruction is either interpreted or kept verbatim in an
+operation key that no profile accepts. Register names never enter the graph.
+"""
+from functools import cache, lru_cache
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "region-core/python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "region-core/python"))
+
+import analysis  # noqa: E402
+from mir import FLAGS, Invalid, Unsupported  # noqa: E402
+from region_core import schema  # noqa: E402
+from region_core.graph.model import Graph  # noqa: E402
+from target import byte_order, subtargets, target_fields  # noqa: E402
+from worker import HEADER  # noqa: E402
+
+TABLE = Path(__file__).with_name("region_opcodes.json")
+RETURNS = ("S_ENDPGM", "SI_RETURN", "SI_RETURN_TO_EPILOG", "RET_ReallyLR", "PseudoRET", "RetRA")
+TYPE = r"(?:<[^<>]+>|[\w]+)"
+VREG = re.compile(rf"(?:(?:killed|dead|renamable) )*(%[\w]+)(?::([\w]+))?(?:\(({TYPE})\))?")
+PREG = re.compile(r"(?:(?:killed|dead|renamable) )*(\$\w+)")
+TRAPS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM"}
+CHOICES = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT", "IMPLICIT_DEF"}
+SAFE = re.compile(r"[-\w.$]+")
+
+
+@cache
+def opcode_table():
+    return json.loads(TABLE.read_text())
+
+
+def scalar(ty):
+    """Integer types compare by width. Other types keep their spelling."""
+    return "i" + ty[1:] if ty and re.fullmatch(r"[si][1-9][0-9]*", ty) else ty
+
+
+def integer(ty):
+    return ty is not None and re.fullmatch(r"i[1-9][0-9]*", ty) is not None and int(ty[1:]) <= 256
+
+
+class Syntax:
+    """Print canonical nodes in the standalone rewrite syntax."""
+
+    @staticmethod
+    def literal(ty, bits):
+        w, value = int(ty[1:]), int(bits, 16)
+        if w == 1:
+            return "i1 true" if value else "i1 false"
+        return f"i{w} {value - (1 << w) if value >> (w - 1) else value}"
+
+    @staticmethod
+    def render(op, flags, args):
+        name, _, extra = op.partition(":")
+        if name == "G_ICMP":
+            args = [f"intpred({extra})", *args]
+        elif name == "G_SEXT_INREG":
+            args = [*args, extra]
+        return " ".join([*flags, name, ", ".join(args)])
+
+
+def hexbits(value, ty):
+    w = int(ty[1:])
+    if not -(1 << (w - 1)) <= value < 1 << w:
+        raise Invalid("integer out of range for " + ty)
+    return f"{value % (1 << w):0{(w + 3) // 4}x}"
+
+
+def units(reg):
+    """Split a physical register name into storage units, or return None."""
+    name = reg[1:].removesuffix("_lo16").removesuffix("_hi16")
+    if re.fullmatch(r"([vsat]gpr|ttmp)\d+(_\1\d+)*", name):
+        return frozenset(name.split("_"))
+    if m := re.fullmatch(r"[wx](\d+)", name):
+        return frozenset(["x" + m[1]])
+    if m := re.fullmatch(r"[bhsdqz](\d+)", name):
+        return frozenset(["z" + m[1]])
+    if re.fullmatch(r"(scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
+        return frozenset(["m0"] if name == "m0" else [name.partition("_")[0]])
+    return None
+
+
+def overlapping(locations):
+    """Two names may alias unless both families are known and disjoint."""
+    names = sorted(locations)
+    table = {x: units(x) for x in names}
+    owner = {}
+    for x in names:
+        if table[x] is None:
+            return x if len(names) > 1 else None
+        for u in table[x]:
+            if owner.setdefault(u, x) != x:
+                return x
+    return None
+
+
+class Builder:
+    def __init__(self, function, side, raw_digest, profile_ref):
+        self.f, self.side = function, side
+        self.raw, self.profile = raw_digest, profile_ref
+        self.unknowns, self.regs, self.types = [], {}, {}
+        self.locations = {}
+        self.written = set()
+
+    def unknown(self, kind, at, detail=""):
+        self.unknowns.append(dict(kind=kind, at=at, detail=detail))
+
+    def use(self, text, at):
+        """Read one register operand as (kind, name, type) or None."""
+        if m := VREG.fullmatch(text):
+            return "v", m[1], scalar(m[3])
+        if m := PREG.fullmatch(text):
+            return "p", m[1], None
+        return None
+
+    def read(self, text, at):
+        x = self.use(text, at)
+        if not x or x[0] != "v":
+            raise Unsupported("expected a virtual register in " + text)
+        if x[1] not in self.regs:
+            raise Unsupported("undefined register " + x[1])
+        ty = self.types.get(x[1])
+        if x[2] and ty and x[2] != ty:
+            raise Unsupported("inconsistent type for " + x[1])
+        return dict({"def": self.regs[x[1]]}, type=ty or x[2] or "untyped")
+
+    def build(self):
+        f = self.f
+        blocks = f["blocks"]
+        if not blocks:
+            raise Unsupported("machine function without blocks")
+        spans = [b["start"] for b in blocks] + [len(f["body"])]
+        ids = {"%" + b["name"]: k for k, b in enumerate(blocks)}
+        if len(ids) != len(blocks):
+            raise Unsupported("duplicate block")
+        table, rows = [], []
+        # Register names resolve in a first pass, since phis read forward.
+        for k, b in enumerate(blocks):
+            here = []
+            for n in range(spans[k], spans[k + 1]):
+                item = f["body"][n]
+                if "opcode" not in item:
+                    if not re.match(r"(bb\.\d+|liveins:|successors:|predecessors:|;|#|$)", item["text"]):
+                        raise Unsupported("unknown line " + item["text"][:80])
+                    continue
+                ident = f"bb.{k}/{len(here)}"
+                left, flags, op, args, memory = split(item)
+                for j, d in enumerate(left):
+                    m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
+                    if m:
+                        if m[1] in self.regs:
+                            raise Unsupported("multiple definitions of " + m[1])
+                        self.regs[m[1]] = f"{ident}#{j}"
+                        self.types[m[1]] = scalar(m[3]) if m[3] else "class:" + m[2]
+                here.append((ident, n, left, flags, op, args, memory))
+            rows.append(here)
+        edges, exits = [], []
+        instrs = []
+        for k, here in enumerate(rows):
+            start = len(instrs)
+            self.phi_rows = []
+            for row in here:
+                instrs.append(self.instruction(k, *row))
+            table.append(dict(id=f"bb.{k}", ordinal=k, instrs=[i["id"] for i in instrs[start:]]))
+        for k, here in enumerate(rows):
+            self.control(k, here, ids, blocks, edges, exits)
+        self.transfers(rows, ids, edges)
+        bad = overlapping(self.locations)
+        if bad and self.written:
+            self.unknown("register-alias", None, bad)
+        for x in exits:
+            for o in x["observes"]:
+                if "loc" in o["read"]:
+                    o["type"] = o["read"]["type"] = self.locations.get(o["read"]["loc"], "untyped")
+        return dict(schema="FlowGraph/v1", revision=schema.load("FlowGraph/v1")[0], side=self.side,
+                    rawDigest=self.raw, profileRef=self.profile, entry="bb.0", blocks=table, instrs=instrs,
+                    edges=edges, exits=exits, unknowns=self.unknowns)
+
+    def location(self, reg, ty, at):
+        if self.locations.setdefault(reg, ty) != ty:
+            self.unknown("register-view", at, reg)
+
+    def instruction(self, block, ident, n, left, flags, op, args, memory):
+        item = self.f["body"][n]
+        record = dict(id=ident, origin=dict(line=n, types=re.findall(rf"\(({TYPE})\)", item["text"])),
+                      opKey=op, flags=sorted(flags), valueIdentity="structural", defs=[], reads=[], writes=[],
+                      effects=None)
+        if op in ("G_PHI", "PHI"):
+            record.update(opKey="phi", valueIdentity="unique", defs=[self.types.get(left[0].split(":")[0])])
+            if flags or len(left) != 1:
+                raise Unsupported("unmodeled phi form")
+            return record
+        if op in ("G_BR", "G_BRCOND", *RETURNS) and not left and not memory and not flags:
+            if op == "G_BR":
+                record["opKey"] = "br"
+            elif op == "G_BRCOND":
+                record.update(opKey="brcond", reads=[self.read(args[0], ident)])
+            else:
+                record["opKey"] = ":".join([op, *(a for a in args if not a.startswith("implicit "))])
+            return record
+        if op == "COPY" and len(left) == len(args) == 1 and not flags and not memory:
+            if done := self.copy(record, left[0], args[0], ident):
+                return done
+        if op == "G_CONSTANT" and len(left) == 1 and not flags and (
+                m := re.fullmatch(r"([is][1-9][0-9]*) (-?\d+|true|false)", args[0])):
+            ty = self.types[left[0].split(":")[0]]
+            if integer(ty) and scalar(m[1]) == ty:
+                value = dict(true=1, false=0).get(m[2])
+                bits = hexbits(int(m[2]) if value is None else value, ty)
+                record.update(opKey="const", defs=[ty], reads=[dict(imm=bits, type=ty)])
+                return record
+        return self.operation(record, left, flags, op, args, memory, ident)
+
+    def copy(self, record, left, arg, ident):
+        a, b = self.use(left, ident), self.use(arg, ident)
+        if not a or not b:
+            return None
+        if a[0] == b[0] == "v":
+            r = self.read(arg, ident)
+            if not integer(r["type"]) or r["type"] != self.types[a[1]]:
+                return None
+            record.update(defs=[r["type"]], reads=[r])
+            return record
+        if a[0] == "v" and b[0] == "p":
+            ty = self.types[a[1]]
+            self.location(b[1], ty, ident)
+            record.update(defs=[ty], reads=[dict(loc=b[1], type=ty)])
+            if not integer(ty):
+                self.unknown("unmodeled-type", ident, ty)
+            return record
+        if a[0] == "p" and b[0] == "v":
+            r = self.read(arg, ident)
+            self.location(a[1], r["type"], ident)
+            self.written.add(a[1])
+            record["writes"] = [dict(location=a[1], bitRange=None, laneSet=None, guard=None, value=r,
+                                     otherwise="preserve")]
+            if not integer(r["type"]):
+                self.unknown("unmodeled-type", ident, r["type"])
+            return record
+        return None
+
+    def operation(self, record, left, flags, op, args, memory, ident):
+        """Model a pure integer operation or mark exactly why it is not one."""
+        reads, extra, problems = [], [], []
+        for d in left:
+            m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
+            if m:
+                record["defs"].append(self.types[m[1]])
+            else:
+                problems.append("unknown-implicit-write")
+                extra.append(d)
+        for a in args:
+            x = self.use(a, ident)
+            if a.startswith(("implicit-def ", "dead implicit-def ", "def ")):
+                problems.append("unknown-implicit-write")
+                extra.append(a)
+            elif "undef " in a:
+                problems.append("nondeterministic-value")
+                extra.append(re.sub(r"%\w+", "%", a))
+            elif x and x[0] == "v":
+                reads.append(self.read(a, ident))
+            elif a.startswith("implicit %"):
+                reads.append(self.read(a.removeprefix("implicit "), ident))
+                extra.append("implicit")
+            elif x or a.startswith("implicit $"):
+                problems.append("physical-register-read")
+                extra.append(a)
+            else:
+                extra.append(a)
+        record["reads"] = reads
+        key = op
+        if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
+            key, extra = "G_ICMP:" + m[1], extra[1:]
+        elif op == "G_SEXT_INREG" and len(extra) == 1 and re.fullmatch("[1-9][0-9]{0,2}", extra[0]):
+            key, extra = "G_SEXT_INREG:" + extra[0], []
+        modeled = opcode_table()["operations"]
+        name = key if op != "G_SEXT_INREG" else op
+        if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
+                "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
+            record["effects"] = effects(events=[dict(kind="memory-effect", volatile="volatile" in (memory or ""))])
+        elif problems:
+            record["effects"] = effects(unknowns=list(dict.fromkeys(problems)))
+        elif op in CHOICES:
+            record["effects"] = effects(unknowns=["nondeterministic-value"])
+        elif op.startswith("G_AMDGPU_"):
+            record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
+        elif len(left) > 1:
+            record["effects"] = effects(unknowns=["unmodeled-multi-result"])
+        elif name not in modeled or extra or not left:
+            record["effects"] = effects(unknowns=["unmodeled-opcode"])
+        elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
+            record["effects"] = effects(unknowns=["unmodeled-flag"])
+        elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]):
+            record["effects"] = effects(unknowns=["unmodeled-type"])
+        elif op in TRAPS:
+            record["effects"] = dict(effects(), mayTrap=True)
+        if record["effects"] and not record["effects"].get("mayTrap"):
+            record["valueIdentity"] = "unique"
+            key = " ".join([key, *extra, *(["::", memory] if memory else [])])
+        record["opKey"] = key
+        return record
+
+    def control(self, k, here, ids, blocks, edges, exits):
+        """Build identified edges. Unknown control stays an explicit gap."""
+        block = blocks[k]
+        name = f"bb.{k}"
+        tail = []
+        for row in here:
+            if row[4] in ("G_BR", "G_BRCOND", *RETURNS):
+                tail.append(row)
+            elif tail:
+                raise Unsupported("instruction after terminator " + row[4])
+        listed = []
+        for s in block.get("successors", []):
+            m = re.fullmatch(analysis.BLOCK_REF + r"(?:\((?:0x[\da-fA-F]+|\d+)\))?", s)
+            if not m or m[1] not in ids:
+                raise Unsupported("unknown CFG destination")
+            listed.append(ids[m[1]])
+        if len(set(listed)) != len(listed):
+            raise Unsupported("duplicate successor of " + name)
+        if block.get("successorSource") == "partial":
+            self.unknown("unknown-control", name, "successors")
+        if tail and tail[-1][4] in RETURNS:
+            row, args = tail[-1], tail[-1][5]
+            if len(tail) > 1 or listed:
+                raise Unsupported("return with successors")
+            observes = []
+            for a in args:
+                if not a.startswith("implicit "):
+                    if not re.fullmatch(r"-?\d+", a):
+                        raise Unsupported("unmodeled return operand " + a)
+                    continue
+                x = self.use(a.removeprefix("implicit "), row[0])
+                if not x:
+                    raise Unsupported("unmodeled return operand " + a)
+                if x[0] == "v":
+                    r = self.read(a.removeprefix("implicit "), row[0])
+                else:
+                    r = dict(loc=x[1], type="untyped")
+                observes.append(dict(slot=len(observes), read=r, type=r["type"]))
+            exits.append(dict(id=f"exit{len(exits)}", block=name, instr=row[0], kind=row[4], observes=observes))
+            return
+        targets = {}
+        conds = [t for t in tail if t[4] == "G_BRCOND"]
+        jumps = [t for t in tail if t[4] == "G_BR"]
+        if len(conds) > 1 or len(jumps) > 1 or (jumps and tail[-1][4] != "G_BR"):
+            self.unknown("unknown-control", name, "terminators")
+            conds = []
+        condition = None
+        if conds:
+            m = re.fullmatch(analysis.BLOCK_REF, conds[0][5][1])
+            condition = self.read(conds[0][5][0], conds[0][0])
+            if condition["type"] != "i1":
+                self.unknown("branch-condition-type", name, condition["type"])
+            targets[ids.get(m[1]) if m else None] = True
+        last = None
+        if jumps:
+            m = re.fullmatch(analysis.BLOCK_REF, jumps[0][5][0])
+            last = ids.get(m[1]) if m else None
+        elif listed and k + 1 < len(blocks) and (conds or len(listed) == 1):
+            last = k + 1
+        if last is not None and conds:
+            targets.setdefault(last, False)
+        elif last is not None:
+            targets[last] = None
+        if listed and set(targets) != set(listed):
+            opaque = here and here[-1][4]
+            self.unknown("indirect-branch-guard" if opaque in ("G_BRJT", "G_BRINDIRECT") else "unknown-control",
+                         name, str(opaque))
+            targets = {t: None for t in listed}
+        for slot, t in enumerate(listed):
+            when = targets[t]
+            edges.append(dict({"from": name}, id=f"{name}@{slot}", slot=slot, to=f"bb.{t}",
+                              condition=None if when is None else dict(read=condition, when=when), transfer=[]))
+        if listed:
+            return
+        if tail:
+            raise Unsupported("unknown CFG destination")
+        # A pass fixture may end with output copies and no return at all.
+        outputs = {}
+        for row in reversed(here):
+            m = re.fullmatch(r"(\$\w+)", row[2][0]) if row[4] == "COPY" and row[2] else None
+            if not m:
+                break
+            outputs.setdefault(m[1], row[0])
+        exits.append(dict(id=f"exit{len(exits)}", block=name, instr=None, kind="fixture-end", observes=[
+            dict(slot=s, read=dict(loc=loc, type="untyped"), type="untyped") for s, loc in enumerate(sorted(outputs))]))
+
+    def transfers(self, rows, ids, edges):
+        into = {}
+        for e in edges:
+            into.setdefault(int(e["to"][3:]), {})[int(e["from"][3:])] = e
+        for k, here in enumerate(rows):
+            for ident, n, left, flags, op, args, memory in here:
+                if op not in ("G_PHI", "PHI"):
+                    continue
+                if len(args) % 2:
+                    raise Unsupported("malformed phi")
+                seen = set()
+                for value, block in zip(args[::2], args[1::2]):
+                    m = re.fullmatch(analysis.BLOCK_REF, block)
+                    p = ids.get(m[1]) if m else None
+                    if p is None or p in seen or p not in into.get(k, {}):
+                        raise Unsupported("phi with a repeated or foreign predecessor")
+                    seen.add(p)
+                    into[k][p]["transfer"].append(dict({"def": ident + "#0"}, value=self.read(value, ident)))
+                if seen != set(into.get(k, {})):
+                    raise Unsupported("phi without a value for each incoming edge")
+
+
+def effects(events=(), unknowns=()):
+    return dict(mayRead=[], mayWrite=[], mustWrite=[], guardedWrites=[], events=list(events), unknowns=list(unknowns))
+
+
+def split(item):
+    """Split one line to definitions, flags, opcode, operands and memory text."""
+    text = item["text"]
+    if ";" in text or "/*" in text:
+        masked = analysis.mask_strings(text)
+        text = re.sub(r"/\*.*?\*/", "", text) if "/*" in masked else text
+        cut = analysis.mask_strings(text).find(";")
+        text = (text[:cut] if cut >= 0 else text).strip()
+    code, _, memory = text.partition(" :: ")
+    left, right = [], code
+    if m := re.match(r"((?:[^=(]|\([^()]*\))*?)\s*= ?", code):
+        if re.match(r"(?:[a-z-]+ )*[%$]", code):
+            left, right = list(analysis.arguments(m[1])), code[m.end():]
+    words = right.strip().split(None, 1)
+    flags = []
+    while words and words[0] in analysis.MI_FLAGS:
+        flags.append(words[0])
+        words = words[1].split(None, 1) if len(words) > 1 else []
+    if not words or words[0] != item["opcode"] or flags != item["flags"]:
+        raise Unsupported("unknown instruction form " + text[:80])
+    args = list(analysis.arguments(words[1])) if len(words) > 1 else []
+    defined = [re.match(r"(?:[a-z-]+ )*([%$]\w+)", d) for d in left]
+    if None in defined or [d[1] for d in defined] != item["defs"][:len(left)]:
+        raise Unsupported("unknown definition form " + text[:80])
+    return left, flags, words[0], args, memory or None
+
+
+@lru_cache(maxsize=8)
+def read_functions(text):
+    """Parse every machine function of one snapshot, YAML or debug dump.
+
+    Callers share the result and do not change it.
+    """
+    found = {}
+    analysis.read_dump(text, found)
+    for f in found.values():
+        for x in (f, *f.get("later", [])):
+            if "properties" in x:
+                analysis.index_cfg(x)
+    return found
+
+
+def flags_of(function):
+    """Read the stage flags of both printed forms."""
+    p = function.get("properties")
+    if isinstance(p, dict):
+        def flag(k):
+            v = p.get(k)
+            return v if isinstance(v, bool) or v is None else str(v) == "true"
+        return dict(isSSA=flag("isSSA"), legalized=flag("legalized"), regBankSelected=flag("regBankSelected"),
+                    selected=flag("selected"), failedISel=flag("failedISel"))
+    names = set(p or ())
+    return dict(isSSA="IsSSA" in names, legalized="Legalized" in names, regBankSelected="RegBankSelected" in names,
+                selected="Selected" in names, failedISel="FailedISel" in names)
+
+
+def build_graph(function, side, raw_digest=None, profile_ref=None):
+    stage = flags_of(function)
+    for k in ("isSSA", "failedISel"):
+        if stage[k] is None:
+            raise Unsupported("missing field " + k)
+    if not stage["isSSA"]:
+        raise Unsupported("expected SSA machine code")
+    if stage["failedISel"] or stage["selected"]:
+        raise Unsupported("unmodeled selection stage")
+    return Builder(function, side, raw_digest, profile_ref).build()
+
+
+@lru_cache(maxsize=8)
+def embedded_target(text):
+    return target_fields(text), subtargets(text)
+
+
+def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
+    """Describe one side. Missing required fields are errors, never defaults.
+
+    A dump without its IR function hides the CPU and the features. An IR
+    function without these attributes states that no CPU was selected.
+    """
+    stage = flags_of(function)
+    target, attributes = embedded_target(snapshot_text)
+    attributes = attributes.get(name)
+    for k, ok in (("triple", target["triple"]), ("datalayout", byte_order(target["layout"]) is not None),
+                  ("target-cpu", attributes is not None)):
+        if not ok:
+            raise Unsupported("missing field " + k)
+    features = sorted(x for x in attributes.get("target-features", "").split(",") if x)
+    wave = 32 if "+wavefrontsize32" in features else 64 if "+wavefrontsize64" in features else "unspecified"
+    na = "not_applicable"
+    return schema.check(dict(
+        schema="TargetProfile/v1", revision=schema.load("TargetProfile/v1")[0],
+        targetId=f"{target['triple']}/{attributes.get('target-cpu', 'unspecified')}", isaRevision=na, waveSize=wave, features=features,
+        representation=dict(kind="gmir", registerBanks="ignored", stage=stage), abi="abstract-physical-copies",
+        entry="physical copies at entry", observations="observationRule",
+        semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
+        effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],
+        gaps=[k + " not set" for k in ("target-cpu", "target-features") if k not in attributes],
+        provenance=dict(layout=target["layout"], opcodeTable=hashlib.sha256(TABLE.read_bytes()).hexdigest()),
+        observationRule=dict(version=1, inputs="entry physical copies",
+                             outputs="reaching definitions of the registers used by a return, or trailing output copies",
+                             terminators=sorted(RETURNS)),
+        captureCompiler=compiler, modelPin=HEADER["llvm"]), "TargetProfile/v1")
+
+
+def graph_of(text, name, side, profile=None):
+    """Rebuild one side from raw snapshot text. Strict replay starts here."""
+    from region_core.canon import digest
+    functions = read_functions(text)
+    if name not in functions:
+        raise Unsupported("function missing from snapshot: " + name)
+    return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
+                             None if profile is None else digest(profile)))

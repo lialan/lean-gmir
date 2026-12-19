@@ -340,14 +340,18 @@ def inspect(number, directory, cache, main):
 def run(args):
     directory = gisel.output_dir(args)
     cache = {}
+    from dependencies import SEARCH, digests
     from proof import dependencies
-    verifier = digest(dependencies())
+
+    def sources():
+        return digest(dict(checker=dependencies(), search=digests(SEARCH)))
+    verifier = sources()
     with fetch_lock():
         main = current_main()
     reports = [inspect(n, directory, cache, main) for n in dict.fromkeys(args.pr)]
     counts = sum((Counter(r["counts"]) for r in reports), Counter())
     report = reports[0] if len(reports) == 1 else dict(prs=reports, counts=counts)
-    require(verifier == digest(dependencies()), "verifier sources changed during verification")
+    require(verifier == sources(), "verifier sources changed during verification")
     report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     result = dict(output=str(directory), counts=counts, uniqueDirections=len(cache), main=main)

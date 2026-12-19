@@ -1,0 +1,477 @@
+"""Region path of `gmir diff --forward`, `gmir pass` and `gmir offline`."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import resource
+import time
+
+import proof
+import region_capture
+from dependencies import search_digest
+from mir import Unsupported
+from region_graph import Syntax, opcode_table
+from region_replay import identity, project, raw_record, semantic_profile
+from region_semantics import Semantics
+from region_core import binding, contract, evidence, instances, proofplan, schema, statement
+from region_core.alignment import align
+from region_core.canon import RegionError, canonical, digest, sha256
+from region_core.discovery import discover
+from region_core.exec import Unsupported as NotExecutable
+from region_core.exec import check_statement, differential
+from region_core.graph.model import content_digest
+from region_core.keys import locate_changes
+from region_core.planner import Planner
+from region_core.store import ProofCache
+from worker import HEADER
+
+DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
+STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
+          "cache_ms", "prove_ms", "binding_ms", "capture_ms")
+# Measured design choice of task 1.0. See region-core/README.md.
+TRANSPORT = "kernel-chunks"
+
+
+class Clock:
+    """Accumulated stage times. A stage that never ran stays null."""
+
+    def __init__(self):
+        self.start = time.monotonic()
+        self.stages = dict.fromkeys(STAGES)
+        self.current = []
+
+    def __call__(self, name):
+        self.current.append((name, time.monotonic()))
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        name, start = self.current.pop()
+        self.stages[name] = (self.stages[name] or 0) + 1000 * (time.monotonic() - start)
+
+    def row(self, command):
+        own, child = (resource.getrusage(k) for k in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
+        fields = {k: None if v is None else round(v) for k, v in self.stages.items()}
+        ran = proof.STATS["lean_processes"] > 0
+        fields.update(
+            compose_ms=None, replay_ms=None, library_check_ms=proof.STATS["library_check_ms"] if ran else None,
+            library_check_count=proof.STATS["library_check_count"], lean_processes=proof.STATS["lean_processes"],
+            lean_import_ms=None, lean_elab_ms=proof.STATS["lean_elab_ms"] if ran else None,
+            cpu_user_ms=round(1000 * (own.ru_utime + child.ru_utime)),
+            cpu_sys_ms=round(1000 * (own.ru_stime + child.ru_stime)), child_max_rss_kb=child.ru_maxrss,
+            peak_rss_bytes=own.ru_maxrss * 1024, retry_count=0, retry_wall_ms=0,
+            verify_wall_ms=round(1000 * (time.monotonic() - self.start)), load_avg=[f"{x:.2f}" for x in os.getloadavg()],
+            cpu_count=os.cpu_count(), lean_num_threads=int(os.environ.get("LEAN_NUM_THREADS", "4")))
+        return schema.stamp("Timing/v1", command=command, **fields)
+
+
+def line_seeds(before, after, trusted):
+    left, right = (Counter(region_capture.instruction_lines(f)) for f in (before, after))
+    return dict(status="used" if trusted else "ignored", old=sum((left - right).values()),
+                new=sum((right - left).values()))
+
+
+def evaluate(dag):
+    try:
+        return check_statement(dag, Semantics)
+    except NotExecutable:
+        return None
+
+
+class Case:
+    """One function of one pass instance, from raw text to evidence files."""
+
+    def __init__(self, texts, name, capture, comparison, used_budget, clock, *, providers=None):
+        self.texts, self.name, self.capture, self.comparison = texts, name, capture, comparison
+        self.budget, self.clock, self.providers = used_budget, clock, providers
+        self.reason = None
+        self.files, self.local = {"capture.json": capture}, {}
+        self.identity = identity(comparison, capture["pairing"])
+        self.planner = self.witness = self.relations = None
+        self.sampled = 0
+        self.attempts = []
+        self.unchanged = False
+        try:
+            self.prepare()
+        except (Unsupported, RegionError) as exc:
+            self.reason = str(exc)
+
+    def prepare(self):
+        clock = self.clock
+        graphs, self.functions, self.profiles = [], [], []
+        with clock("parse_ms"):
+            for side, text in zip(("old", "new"), self.texts, strict=True):
+                function, profile, graph = project(text, self.name, side)
+                self.functions.append(function)
+                self.profiles.append(profile)
+                self.files.update({f"profile.{side}.json": profile, f"graph.{side}.json": graph.doc})
+                graphs.append(graph)
+        self.old, self.new = old, new = graphs
+        with clock("graph_ms"):
+            self.unchanged = content_digest(dict(old.doc, side="")) == content_digest(dict(new.doc, side=""))
+            self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new))
+            self.files["contract.json"] = self.contract
+        with clock("seeds_ms"):
+            trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
+            self.files["seeds.json"] = locate_changes(old, new, digest(self.contract),
+                                                      line_seeds(*self.functions, trusted))
+        banks = []
+        if not self.unchanged:
+            with clock("differential_ms"):
+                banks = self.sample(self.budget["differentialInputs"])
+        with clock("align_ms"):
+            plans = align(old, new, self.contract, self.files["seeds.json"], self.budget,
+                          providers=[*(self.providers or ()), *banks])
+        with clock("closure_ms"):
+            self.planner = p = Planner(old, new, self.contract, self.budget, plans, evaluate, self.witness)
+            if self.witness:
+                p.log("differential", source="data", witness=dict(self.witness, inputs={
+                    k: str(v) for k, v in self.witness["inputs"].items()}, old=str(self.witness["old"]),
+                    new=str(self.witness["new"])), detail="entryWitness")
+            p.prepare()
+        self.regions, self.statements = p.closed.regions, p.closed.statements
+        with clock("discover_ms"):
+            self.relations, notes = discover(p.plan, self.regions, old, new, self.contract, self.budget, banks)
+            for x in notes:
+                p.log("discover", failure=x["failure"], at=x["at"], source="data", witness=x["witness"])
+        self.files["alignment.json"], self.files["coverage.json"] = p.plan.doc, p.closed.coverage
+        with clock("vc_ms"):
+            self.texts_of = {}
+            for r in self.regions:
+                r["coverageRef"] = digest(p.closed.coverage)
+                r["obligationIds"] = [x["id"] for b in self.relations["boundaries"] for x in b["requires"]
+                                      if x["regionId"] == r["id"]] + [
+                                          x["id"] for x in self.relations["obligations"] if r["id"] in x["regions"]]
+                if r["id"] in p.closed.failures:
+                    continue
+                dag = self.statements[r["id"]]["dag"]
+                if unstable := self.unstable(dag):
+                    p.closed.failures[r["id"]] = ("UNSUPPORTED", "opcode-not-revision-stable", unstable)
+                    continue
+                text = statement.render(dag, Syntax)
+                if len(text.encode()) > self.budget["limits"]["bytes"]:
+                    p.closed.failures[r["id"]] = ("UNKNOWN", "verifier-limit", "bytes")
+                    continue
+                self.texts_of[r["id"]] = text
+
+    def sample(self, count):
+        """Run both functions on shared inputs. The result is never trusted."""
+        try:
+            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000)
+        except NotExecutable:
+            return []
+        self.witness, self.sampled = found["witness"], found["completed"]
+        return found["banks"]
+
+    def unstable(self, dag):
+        """Name an opcode whose meaning can differ from the pinned revision."""
+        compiler = self.capture["captureCompiler"] or {}
+        if compiler.get("commit") == HEADER["llvm"]:
+            return None
+        stable = set(opcode_table()["stable"])
+        return next((op for op, *_ in dag["nodes"] if op.partition(":")[0] not in stable), None)
+
+    def goals(self):
+        return list(self.texts_of.items()) if self.planner else []
+
+    def key(self, rid):
+        return statement.statement_key(self.statements[rid]["dag"], self.contract["direction"],
+                                       self.contract["conclusion"], proof.checker_digest())
+
+    def settle(self, answers):
+        """Attach proof results, check each binding and fill the region rows."""
+        self.rows = []
+        if not self.planner:
+            return
+        failures = self.planner.closed.failures
+        records = []
+        refuted = any(answers[t]["status"] == "REFUTED" for t in self.texts_of.values())
+        if refuted and not self.witness:
+            # Try to lift a local counterexample to inputs of the function.
+            self.sample(4 * self.budget["differentialInputs"])
+            self.planner.witness = self.witness
+            self.planner.log("lift", source="data", detail="found" if self.witness else "not found")
+        with self.clock("binding_ms"):
+            relation, problem = None, None
+            try:
+                binding.check_function(self.old, self.new, self.contract, self.planner.plan.doc,
+                                       self.files["coverage.json"], self.regions)
+                relation = binding.relate(self.old, self.new, self.planner.plan.doc, self.files["coverage.json"])
+            except binding.BindingError as exc:
+                problem = str(exc)
+            describe = [raw_record(f, g) for f, g in zip(self.functions, (self.old, self.new))]
+            for r in self.regions:
+                dag = self.statements[r["id"]]["dag"]
+                ops = [sum(b - a for a, b in r[s]["coveredIds"]) for s in ("source", "target")]
+                row = dict(id=r["id"], scope="ValueSlice", statementKey=self.key(r["id"]), instanceKey=None, oldOps=ops[0],
+                           newOps=ops[1], reason=None)
+                self.rows.append(row)
+                if r["id"] in failures:
+                    row["status"], row["reason"], limit = failures[r["id"]]
+                    if limit:
+                        row["limit"] = limit
+                    continue
+                text = self.texts_of[r["id"]]
+                answer = answers[text]
+                certificate = answer.get("certificate")
+                x = instances.record(
+                    r, dag, self.contract, checker_deps=proof.checker_digest(), search_deps=search_digest(),
+                    raw=dict(old=describe[0](r["source"]["coveredIds"]), new=describe[1](r["target"]["coveredIds"])),
+                    rewrite=answer["rewrite"], status=answer["status"], certificate=certificate,
+                    certificate_sha=answer.get("certificateSHA256"))
+                records.append(x)
+                row["instanceKey"] = x["instanceKey"]
+                row["status"], row["reason"] = self.planner.settle(r, answer["status"])
+                if answer["status"] == "REFUTED":
+                    row["counterexample"] = answer["counterexample"]
+                    slot = answer["counterexample"]["output"]
+                    row["failingOutputs"] = [k for k, o in enumerate(r["exits"][0]["outputs"]) if o["slot"] == slot]
+                if row["reason"] is None and "reason" in answer:
+                    row["reason"] = answer["reason"]
+                try:
+                    if problem:
+                        raise binding.BindingError(problem)
+                    binding.check_binding(self.old, self.new, self.contract, relation, r, x, Syntax)
+                except binding.BindingError as exc:
+                    row.update(status="UNKNOWN", reason="binding: " + str(exc))
+        self.files["relations.json"] = self.relations
+        self.files["regions.json"] = schema.stamp("RegionSet/v1", regions=self.regions)
+        self.files["instances.json"] = instances.document(records)
+        self.files["proof-plan.json"] = proofplan.build(
+            self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations, records)
+        self.attempts = self.planner.attempts
+        self.records = records
+
+    def summary(self):
+        """Region-level status of the whole function, with its first reason."""
+        if not self.planner:
+            return "UNSUPPORTED", self.reason
+        if self.unchanged:
+            return "NO_GMIR_CHANGE", None
+        states = [r["status"] for r in self.rows]
+        cyclic = self.old.loops or self.new.loops
+        if "REGION_REFUTED" in states and not (self.witness and cyclic):
+            # P1 proves no loop duty. Around a loop, nothing ties the local
+            # counterexample to the sampled difference of the whole function.
+            return "REGIONS_REFUTED", None
+        if self.witness:
+            return "UNKNOWN", "unconfirmed-witness"
+        for status in ("UNSUPPORTED", "UNKNOWN"):
+            if bad := next((r for r in self.rows if r["status"] == status), None):
+                return status, bad["reason"]
+        if blocked := self.blocking():
+            return "UNSUPPORTED", blocked[0]
+        if not states:
+            return "UNKNOWN", "no changed region"
+        return "REGIONS_PROVED", None
+
+    def blocking(self):
+        return [g["name"] for g in self.files["coverage.json"]["gaps"] if g["blocks"] != "composition"]
+
+    def merge(self, legacy):
+        """Combine with the older whole-function result. Its meaning is kept."""
+        status, reason = self.summary()
+        own = DECISIVE.fullmatch(legacy["status"]) if legacy else None
+        proved = [r["status"] == "REGION_PROVED" for r in self.rows]
+        if own and legacy["status"].endswith("PROVED") and self.witness:
+            raise RuntimeError(f"{self.name}: samples contradict the function proof at {self.witness['inputs']}")
+        if own and legacy["status"].endswith("REFUTED") and proved and all(proved) and not self.blocking():
+            raise RuntimeError(f"{self.name}: the function is refuted but every region is proved")
+        item = dict(legacy or {})
+        if legacy and (own or legacy["status"] == "NO_GMIR_CHANGE"):
+            status = legacy["status"]
+        else:
+            item.pop("reason", None)
+            item["status"] = status
+            if reason:
+                item["reason"] = reason
+        covered = self.files.get("coverage.json", {})
+        ops = Counter(r["status"] for r in self.rows)
+        uniform = own and not legacy["status"].startswith("SLICE_")
+        item.update(
+            comparison=self.comparison, direction=contract.DIRECTION, conclusion=contract.RETURNS,
+            legacy=legacy and dict(status=legacy["status"], reason=legacy.get("reason") or
+                                   legacy.get("forward", {}).get("reason")), regions=self.rows,
+            scope="Function" if uniform else "ValueSlice" if self.rows else None,
+            coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
+            witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],
+                            new=self.witness["new"], trusted=False)] if self.witness else [],
+            sampledInputs=self.sampled)
+        if not self.planner:
+            return dict(item, gaps=[dict(name=self.reason)])
+        sizes = [len(g.instrs) for g in (self.old, self.new)]
+        keys = {r["statementKey"] for r in self.rows if r["id"] in self.texts_of}
+        done = {r["statementKey"] for r in self.rows if r["id"] in self.texts_of and
+                self.answers[self.texts_of[r["id"]]]["status"] in ("PROVED", "REFUTED")}
+        stats = self.planner.plan.stats
+        seeds = self.files["seeds.json"]["lines"]
+        item.update(
+            beforeInstructions=sizes[0], afterInstructions=sizes[1], rawInstructions=sum(sizes),
+            changedInstructions=sum(r["oldOps"] + r["newOps"] for r in self.rows), seedLines=seeds["old"] + seeds["new"],
+            uniqueGoals=len(keys), localRewrite=dict(oldOps=sum(r["oldOps"] for r in self.rows),
+                                                     newOps=sum(r["newOps"] for r in self.rows), uniqueProofs=len(done)),
+            maxGoalOps=max((len(self.statements[k]["dag"]["nodes"]) for k in self.texts_of), default=0),
+            maxGoalBytes=max((len(t.encode()) for t in self.texts_of.values()), default=0),
+            contextBlocks=len(covered["contextBlocks"]),
+            coveredEdges=sum(len(covered["edges"][s]["context"]) for s in ("old", "new")), gaps=covered["gaps"],
+            bindingChecks=len(self.records), visitedNodes=stats["visitedNodes"], visitedEdges=stats["visitedEdges"],
+            candidateExpansions=stats["candidateExpansions"], truncated=self.planner.plan.doc["truncated"])
+        return item
+
+    def write(self, directory, batch):
+        """Write one evidence directory. Certificates are copied next to it."""
+        directory.mkdir(parents=True)
+        certificates = set()
+        for x in self.files.get("instances.json", {}).get("instances", []):
+            for name in (x["rewrite"], x["certificate"]):
+                if name and not (directory / name).exists():
+                    (directory / name).write_bytes((batch / name).read_bytes())
+            if x["certificateSha256"]:
+                certificates.add(x["certificateSha256"])
+        bound = {k: v for k, v in self.files.items() if k != "seeds.json"}
+        complete = "proof-plan.json" in bound
+        if not complete:
+            # A case outside the model has no region evidence to bind.
+            bound = {k: v for k, v in bound.items() if k == "capture.json" or k.startswith(("profile.", "graph."))}
+        regions = self.files["regions.json"]["regions"] if complete else []
+        record = evidence.manifest(
+            bound, regions, certificates, search_deps=search_digest(), checker_deps=proof.checker_digest(),
+            used_budget=self.budget, identity=self.identity,
+            trust=dict(transport=TRANSPORT, binding="python-checked", capture=self.capture["trust"]["capture"]))
+        for name, doc in {**bound, **{k: v for k, v in self.files.items() if k == "seeds.json"}}.items():
+            evidence.write(directory, name, doc)
+        evidence.write(directory, "manifest.json", record)
+        with (directory / "attempts.jsonl").open("wb") as out:
+            for row in self.attempts:
+                out.write(canonical(schema.check(row, "AttemptLog/v1")) + b"\n")
+        return digest(record)
+
+
+class Batch:
+    """Collect the goals of one command, prove them once and write evidence."""
+
+    def __init__(self, directory, command, *, cache=True, used_budget=None, clock=None):
+        self.directory, self.command = directory, command
+        self.budget = used_budget or evidence.budget()
+        self.clock = clock or Clock()
+        self.cases, self.pending = [], []
+        root = os.environ.get("GMIR_CACHE") if cache else None
+        self.store = ProofCache(root, proof.checker_digest())
+        self.answers = {}
+
+    def add(self, texts, name, capture, comparison, put, legacy=None, limit=None):
+        """Queue one function. `put` receives its finished report row."""
+        case = Case(texts, name, capture, comparison, self.budget, self.clock)
+        self.cases.append((case, legacy, put, limit))
+        return case
+
+    def prove(self):
+        from verify import verify_batch
+        owners = {}
+        for case, *_ in self.cases:
+            for rid, text in case.goals():
+                owners.setdefault(text, (case, rid))
+        known = {}
+        with self.clock("cache_ms"):
+            keys = {text: case.key(rid) for text, (case, rid) in owners.items()}
+            for text in sorted(owners, key=lambda t: (keys[t], t)):
+                case, rid = owners[text]
+                hit = self.store.get(keys[text], case.statements[rid]["dag"])
+                if hit and hit["certificate"]["body"]["rewrite"] == text:
+                    known[text] = hit["certificate"]
+        old = [x["obligation"] for _, x, *_ in self.cases if x and "obligation" in x]
+        try:
+            with self.clock("prove_ms"):
+                texts = list(dict.fromkeys([*owners, *old]))
+                rows = verify_batch(self.directory, texts, {}, single=True, known=known) if texts else []
+            self.answers = dict(zip(texts, rows, strict=True))
+            for text, answer in self.answers.items():
+                if answer.get("certificate"):
+                    data = (self.directory / answer["certificate"]).read_bytes()
+                    answer["certificateSHA256"] = sha256(data)
+                    if text in owners and text not in known:
+                        case, rid = owners[text]
+                        self.store.put(keys[text], case.statements[rid]["dag"], answer["status"], json.loads(data))
+        finally:
+            self.store.release()
+
+    def finish(self):
+        """Fill every report row. Return the manifest index."""
+        self.prove()
+        index, problems = [], []
+        for k, (case, legacy, put, limit) in enumerate(self.cases):
+            if legacy and "obligation" in legacy:
+                answer = {a: b for a, b in self.answers[legacy.pop("obligation")].items() if a != "certificateSHA256"}
+                legacy["status"] = legacy["status"].removesuffix("PENDING") + answer["status"]
+                legacy["forward"] = answer
+            case.answers = self.answers
+            case.settle(self.answers)
+            try:
+                row = case.merge(legacy)
+            except RuntimeError as exc:
+                problems.append(str(exc))
+                row = dict(status="UNKNOWN", reason=str(exc))
+            if limit and row["status"] not in ("NO_GMIR_CHANGE", "UNSUPPORTED"):
+                row.update(status="UNKNOWN", reason=limit)
+            put(row)
+            path = f"evidence/{k:04d}-{case.name[:80]}"
+            sha = case.write(self.directory / path, self.directory)
+            pairing = case.capture["pairing"]
+            index.append(dict(path=path, comparison=case.comparison, input=str(pairing["input"]),
+                              **{"pass": pairing["pass"]}, occurrence=pairing["occurrence"] or 0, function=case.name,
+                              status=row["status"], reason=row.get("reason"), sha256=sha))
+        run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
+        evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
+        with (self.directory / "timing.jsonl").open("ab") as out:
+            out.write(canonical(schema.check(self.clock.row(self.command), "Timing/v1")) + b"\n")
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        return run
+
+    def totals(self, rows):
+        """Report fields that describe the whole command."""
+        rows = list(rows)
+        changed = [r for r in rows if r["status"] not in ("NO_GMIR_CHANGE", "NO_COMPARABLE_GMIR")]
+        good = sum(bool(r.get("regions")) and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
+        regions = [x for r in rows for x in r.get("regions") or ()]
+        return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
+                    regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
+                    bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
+                    supportedShare=good / len(changed) if changed else None,
+                    cache=dict(hits=self.store.hits, misses=self.store.misses, waits=self.store.waits),
+                    libraryChecks=proof.STATS["library_check_count"], leanProcesses=proof.STATS["lean_processes"])
+
+
+def only_regions(lines):
+    """Cyclic code and `S_ENDPGM` never had a whole-function answer."""
+    if not lines:
+        return False
+    if any(line.startswith("S_ENDPGM") for line in lines[-1:]):
+        return True
+    from region_core.graph.cfg import loops, dominators
+    names = [m[1] for line in lines if (m := re.match(r"bb\.(\d+)[^:]*:$", line))]
+    index = {n: k for k, n in enumerate(names)}
+    succ, here, listed = [[] for _ in names], None, set()
+    for line in lines:
+        if m := re.match(r"bb\.(\d+)[^:]*:$", line):
+            here = index[m[1]]
+        elif here is not None and not line.startswith("liveins:"):
+            if line.startswith("successors:"):
+                listed.add(here)
+            if line.startswith(("successors:", "G_BR", "G_BRCOND")):
+                succ[here] += [index[t] for t in re.findall(r"%bb\.(\d+)", line) if t in index]
+    if not names:
+        return False
+    for k in range(len(names) - 1):
+        if k not in listed:
+            succ[k].append(k + 1)
+    found, irreducible = loops(0, succ, dominators(0, succ))
+    return bool(found or irreducible)
+
+
+def pairing(function, *, source, build=None, pipeline=None, passes=None, occurrence=0, log=None, head=None):
+    return dict(build=build, input=str(source), pipeline=pipeline, passName=None, occurrence=occurrence,
+                function=function, log=log, head=head, **{"pass": passes})

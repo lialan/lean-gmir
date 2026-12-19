@@ -1,0 +1,271 @@
+"""Deterministic stepper for FlowGraph/v1 and the differential run.
+
+Results are untrusted. They serve as an oracle for tests and as a source of
+witnesses. An adapter supplies every operation through `semantics.function`.
+"""
+from itertools import product
+import random
+
+POISON = "poison"
+
+
+class Unsupported(ValueError):
+    pass
+
+
+def insert(old, value, write, width, guard=1):
+    """Apply one location write. Laned locations hold tuples."""
+    lo, size = write["bitRange"] or (0, width)
+    field = ((1 << size) - 1) << lo
+
+    def one(was, new, selected):
+        if not selected:
+            return 0 if write["otherwise"] == "zero" and write["guard"] is not None else was
+        if size == width:
+            return new
+        if POISON in (was, new):
+            return POISON
+        return was & ~field | (new << lo) & field
+    if type(old) is not tuple:
+        return one(old, value, guard == 1 if write["guard"] is not None else True)
+    news = value if type(value) is tuple else (value,) * len(old)
+    lanes = (1 << len(old)) - 1 if write["laneSet"] is None else write["laneSet"]
+    result = []
+    for k, (was, new) in enumerate(zip(old, news, strict=True)):
+        if not lanes >> k & 1:
+            result.append(was)
+        else:
+            result.append(one(was, new, guard >> k & 1 if write["guard"] is not None else True))
+    return tuple(result)
+
+
+def bits(ty):
+    return int(ty[1:]) if ty[:1] == "i" and ty[1:].isdecimal() else None
+
+
+def run(graph, inputs, semantics, *, limit=20000, record=None):
+    """Execute from entry. Return status, observations and edge counts.
+
+    `record` maps a DefId to a list of the values it took, in order.
+    """
+    env, state = {}, dict(inputs)
+    hits = {}
+    steps, block = 0, graph.entry
+    exits = {}
+    for k, x in enumerate(graph.exits):
+        exits.setdefault(graph.block_index[x["block"]], []).append(k)
+
+    def read(r):
+        if "def" in r:
+            return env[r["def"]]
+        if "loc" in r:
+            return state[r["loc"]]
+        return int(r["imm"], 16)
+    while True:
+        for i in range(*graph.ranges[block]):
+            ins = graph.instrs[i]
+            if graph.is_phi[i]:
+                continue
+            steps += 1
+            if steps > limit:
+                return dict(status="limit", observed=None, edges=hits, steps=steps)
+            if ins["effects"] and (ins["effects"]["events"] or ins["effects"]["unknowns"]):
+                raise Unsupported(ins["opKey"])
+            if ins["defs"]:
+                if ins["opKey"] == "const":
+                    values = (int(ins["reads"][0]["imm"], 16),)
+                else:
+                    f = semantics.function(ins["opKey"], tuple(ins["flags"]),
+                                           tuple(r["type"] for r in ins["reads"]), tuple(ins["defs"]))
+                    values = f(*[read(r) for r in ins["reads"]])
+                for k, v in enumerate(values):
+                    env[f"{ins['id']}#{k}"] = v
+                    if record is not None:
+                        record.setdefault(f"{ins['id']}#{k}", []).append(v)
+            for w in ins["writes"]:
+                loc, width = w["location"], bits(w["value"]["type"]) or 32
+                if w["bitRange"] or type(state.get(loc)) is tuple:
+                    width = bits(graph.locations[loc])
+                state[loc] = insert(state.get(loc, POISON), read(w["value"]), w, width,
+                                    1 if w["guard"] is None else read(w["guard"]))
+        if block in exits:
+            return dict(status="done", edges=hits, steps=steps, state=state, observed={
+                (n, o["slot"]): read(o["read"]) for n, k in enumerate(exits[block])
+                for o in graph.exits[k]["observes"]}, exit=graph.exits[exits[block][0]]["kind"])
+        taken = None
+        for e in graph.out[block]:
+            cond = graph.edges[e]["condition"]
+            if cond is None:
+                taken = e
+            else:
+                c = read(cond["read"])
+                if c == POISON:
+                    return dict(status="undefined", observed=None, edges=hits, steps=steps)
+                if bool(c) == cond["when"]:
+                    taken = e
+            if taken is not None:
+                break
+        if taken is None or graph.target(taken) is None:
+            return dict(status="stuck", observed=None, edges=hits, steps=steps)
+        edge = graph.edges[taken]
+        hits[edge["id"]] = hits.get(edge["id"], 0) + 1
+        # The transfer is parallel: read every source before any assignment.
+        values = [(t["def"], read(t["value"])) for t in edge["transfer"]]
+        for d, v in values:
+            env[d] = v
+            if record is not None:
+                record.setdefault(d, []).append(v)
+        block = graph.target(taken)
+
+
+def straight(graph):
+    return (len(graph.blocks) == 1 and not graph.edges and not graph.write_info and len(graph.exits) == 1)
+
+
+def sweep(graph, rows, semantics, keep=0):
+    """Evaluate a straight line for many inputs, one operation at a time."""
+    table = [None] * len(graph.value)
+    for v, (kind, a, _) in enumerate(graph.value):
+        if v in graph.const:
+            table[v] = [int(graph.const[v][1], 16)] * len(rows)
+        elif kind == "entry":
+            table[v] = [row.get(a, POISON) for row in rows]
+    for i in range(len(graph.instrs)):
+        ins = graph.instrs[i]
+        if ins["effects"] and (ins["effects"]["events"] or ins["effects"]["unknowns"]):
+            raise Unsupported(ins["opKey"])
+        if not ins["defs"] or ins["opKey"] == "const":
+            continue
+        f = semantics.function(ins["opKey"], tuple(ins["flags"]), tuple(r["type"] for r in ins["reads"]),
+                               tuple(ins["defs"]))
+        answers = [f(*xs) for xs in zip(*[table[v] for v in graph.operands[i]])]
+        for k, v in enumerate(graph.results[i]):
+            table[v] = [a[k] for a in answers]
+    observed = [{(0, slot): table[v][r] for slot, v in graph.observed[0]} for r in range(len(rows))]
+    bank = {graph.name(v): tuple(column[-keep:]) for v, column in enumerate(table) if column} if keep else {}
+    return observed, bank
+
+
+def sample_rows(inputs, count, seed=0):
+    """Corner values first, with the first input varying fastest, then random.
+
+    Half of the random rows use small values so that counted loops finish.
+    """
+    widths = []
+    for x in inputs:
+        w = bits(x["type"])
+        if w is None:
+            raise Unsupported("input type " + x["type"])
+        widths.append(w)
+    corners = [list(dict.fromkeys([0, 1 % (1 << w), (1 << w) - 1, 1 << (w - 1)])) for w in widths]
+    rows = []
+    for combination in product(*reversed(corners[:3])):
+        fixed = list(reversed(combination))
+        fixed += [corners[k][len(rows) % len(corners[k])] for k in range(3, len(widths))]
+        rows.append(fixed)
+    rng = random.Random(seed)
+    for k in range(count):
+        rows.append([rng.randrange(min(64, 1 << w)) if k % 2 == 0 else rng.getrandbits(w) for w in widths])
+    return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
+
+
+def refines(old, new):
+    return old == POISON or old == new
+
+
+def differential(old, new, contract, semantics, count, *, keep=8, limit=20000):
+    """Run both graphs on one input set. Return witness, banks and counts."""
+    inputs = contract["entry"]["inputs"]
+    rows = sample_rows(inputs, count)
+    result = dict(status="done", inputs=len(rows), completed=0, witness=None, banks=[])
+    if straight(old) and straight(new):
+        a, left = sweep(old, rows, semantics, keep)
+        b, right = sweep(new, rows, semantics, keep)
+        outcomes = [(dict(status="done", observed=x), dict(status="done", observed=y)) for x, y in zip(a, b)]
+        result["banks"] = [dict(source="data", old=left, new=right)]
+    else:
+        outcomes = []
+        left, right = {}, {}
+        spent = 0
+        for k, row in enumerate(rows):
+            traces = ({}, {}) if k >= len(rows) - keep else (None, None)
+            # Bound the whole run. A loop can use every step on each row.
+            bound = min(limit, max(2000, 600000 - spent))
+            x = run(old, row, semantics, limit=bound, record=traces[0])
+            y = run(new, row, semantics, limit=bound, record=traces[1])
+            spent += x["steps"] + y["steps"]
+            outcomes.append((x, y))
+            if traces[0] is not None and x["status"] == y["status"] == "done":
+                for bank, trace in ((left, traces[0]), (right, traces[1])):
+                    for name, values in trace.items():
+                        bank.setdefault(name, {})[k] = tuple(values[:4])
+        # Large loop counts never finish. Small inputs replace those rows.
+        rng, short = random.Random(2), count - sum("done" == x["status"] and y["status"] != "limit" for x, y in outcomes)
+        for _ in range(4 * count):
+            if short <= 0:
+                break
+            row = {i["location"]: rng.randrange(min(64, 1 << bits(i["type"]))) for i in inputs}
+            x, y = (run(g, row, semantics, limit=min(limit, 2000)) for g in (old, new))
+            rows.append(row)
+            outcomes.append((x, y))
+            short -= x["status"] == "done" and y["status"] != "limit"
+        result["inputs"] = len(rows)
+        both = [{n: tuple(v for _, v in sorted(t.items())) for n, t in bank.items()} for bank in (left, right)]
+        if any(both):
+            result["banks"] = [dict(source="data", old=both[0], new=both[1])]
+    for row, (x, y) in zip(rows, outcomes, strict=True):
+        if x["status"] != "done":
+            continue
+        if y["status"] == "limit":
+            continue
+        result["completed"] += 1
+        if y["status"] != "done":
+            result["witness"] = dict(inputs=row, old=str(x["observed"]), new=y["status"], slot=None)
+            break
+        bad = next((s for s, v in x["observed"].items() if s not in y["observed"] or
+                    not refines(v, y["observed"][s])), None)
+        if bad is not None:
+            result["witness"] = dict(inputs=row, slot=bad[1], old=x["observed"][bad], new=y["observed"].get(bad))
+            break
+    return result
+
+
+def check_statement(dag, semantics, *, count=64, extra=(), seed=1):
+    """Search a local statement for a concrete counterexample."""
+    widths = [bits(t) for t in dag["inputs"]]
+    if None in widths:
+        raise Unsupported("statement input type")
+    rng = random.Random(seed)
+    rows = [list(r) for r in extra]
+    corners = [[0, 1 % (1 << w), (1 << w) - 1, 1 << (w - 1), POISON] for w in widths]
+    for k in range(5):
+        rows.append([c[k] for c in corners])
+    for i in range(len(widths)):
+        for k in range(5):
+            rows.append([c[k] if j == i else rng.getrandbits(w) for j, (c, w) in enumerate(zip(corners, widths))])
+    literals = {int(r[2], 16) for *_, args in dag["nodes"] for r in args if r[0] == "lit"}
+    for x in sorted(literals)[:16]:
+        for d in (-1, 0, 1):
+            rows.append([(x + d) % (1 << w) for w in widths])
+            rows.append([~(x + d) % (1 << w) for w in widths])
+    rows += [[rng.getrandbits(w) for w in widths] for _ in range(count)]
+    functions = [semantics.function(op, tuple(flags), tuple(ref_type(dag, r) for r in args), tuple(types))
+                 for op, flags, types, args in dag["nodes"]]
+    for row in rows:
+        values = []
+
+        def read(r):
+            return row[r[1]] if r[0] == "in" else int(r[2], 16) if r[0] == "lit" else values[r[1]][r[2]]
+        for f, (*_, args) in zip(functions, dag["nodes"]):
+            values.append(f(*[read(r) for r in args]))
+        for k, (a, b) in enumerate(dag["outputs"]):
+            x, y = read(a), read(b)
+            if not refines(x, y):
+                return dict(inputs=list(row), output=k, old=x, new=y)
+    return None
+
+
+def ref_type(dag, r):
+    if r[0] == "in":
+        return dag["inputs"][r[1]]
+    return r[1] if r[0] == "lit" else dag["nodes"][r[1]][2][r[2]]

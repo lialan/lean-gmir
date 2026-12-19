@@ -1,0 +1,31 @@
+{
+ "body": {
+  "object": {
+   "differentialInputs": "int",
+   "limits": {
+    "object": {
+     "bytes": "int",
+     "inputs": "int",
+     "instructionsPerSide": "int",
+     "nodes": "int",
+     "outputs": "int"
+    }
+   },
+   "maxAlignments": "int",
+   "maxCandidatePlans": {
+    "nullable": "int"
+   },
+   "maxExpansions": "int",
+   "maxRelationSets": "int",
+   "maxVisitedNodes": {
+    "nullable": "int"
+   },
+   "wallMs": {
+    "nullable": "int"
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "Budget/v1"
+}

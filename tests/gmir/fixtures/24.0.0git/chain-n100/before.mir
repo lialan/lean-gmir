@@ -1,0 +1,541 @@
+--- |
+  ; ModuleID = 'input.mir'
+  source_filename = "input.mir"
+  target datalayout = "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9"
+  target triple = "amdgcn-amd-amdhsa"
+  
+  define void @long_chain() #0 {
+  entry:
+    unreachable
+  }
+  
+  attributes #0 = { "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }
+...
+---
+name:            long_chain
+alignment:       1
+exposesReturnsTwice: false
+legalized:       true
+regBankSelected: false
+selected:        false
+failedISel:      false
+tracksRegLiveness: true
+hasWinCFI:       false
+noPhis:          true
+isSSA:           true
+noVRegs:         false
+hasFakeUses:     false
+callsEHReturn:   false
+callsUnwindInit: false
+hasEHContTarget: false
+hasEHScopes:     false
+hasEHFunclets:   false
+isOutlined:      false
+debugInstrRef:   false
+failsVerification: false
+tracksDebugUserValues: false
+registers:
+  - { id: 0, class: _, preferred-register: '', flags: [  ] }
+  - { id: 1, class: _, preferred-register: '', flags: [  ] }
+  - { id: 2, class: _, preferred-register: '', flags: [  ] }
+  - { id: 3, class: _, preferred-register: '', flags: [  ] }
+  - { id: 4, class: _, preferred-register: '', flags: [  ] }
+  - { id: 5, class: _, preferred-register: '', flags: [  ] }
+  - { id: 6, class: _, preferred-register: '', flags: [  ] }
+  - { id: 7, class: _, preferred-register: '', flags: [  ] }
+  - { id: 8, class: _, preferred-register: '', flags: [  ] }
+  - { id: 9, class: _, preferred-register: '', flags: [  ] }
+  - { id: 10, class: _, preferred-register: '', flags: [  ] }
+  - { id: 11, class: _, preferred-register: '', flags: [  ] }
+  - { id: 12, class: _, preferred-register: '', flags: [  ] }
+  - { id: 13, class: _, preferred-register: '', flags: [  ] }
+  - { id: 14, class: _, preferred-register: '', flags: [  ] }
+  - { id: 15, class: _, preferred-register: '', flags: [  ] }
+  - { id: 16, class: _, preferred-register: '', flags: [  ] }
+  - { id: 17, class: _, preferred-register: '', flags: [  ] }
+  - { id: 18, class: _, preferred-register: '', flags: [  ] }
+  - { id: 19, class: _, preferred-register: '', flags: [  ] }
+  - { id: 20, class: _, preferred-register: '', flags: [  ] }
+  - { id: 21, class: _, preferred-register: '', flags: [  ] }
+  - { id: 22, class: _, preferred-register: '', flags: [  ] }
+  - { id: 23, class: _, preferred-register: '', flags: [  ] }
+  - { id: 24, class: _, preferred-register: '', flags: [  ] }
+  - { id: 25, class: _, preferred-register: '', flags: [  ] }
+  - { id: 26, class: _, preferred-register: '', flags: [  ] }
+  - { id: 27, class: _, preferred-register: '', flags: [  ] }
+  - { id: 28, class: _, preferred-register: '', flags: [  ] }
+  - { id: 29, class: _, preferred-register: '', flags: [  ] }
+  - { id: 30, class: _, preferred-register: '', flags: [  ] }
+  - { id: 31, class: _, preferred-register: '', flags: [  ] }
+  - { id: 32, class: _, preferred-register: '', flags: [  ] }
+  - { id: 33, class: _, preferred-register: '', flags: [  ] }
+  - { id: 34, class: _, preferred-register: '', flags: [  ] }
+  - { id: 35, class: _, preferred-register: '', flags: [  ] }
+  - { id: 36, class: _, preferred-register: '', flags: [  ] }
+  - { id: 37, class: _, preferred-register: '', flags: [  ] }
+  - { id: 38, class: _, preferred-register: '', flags: [  ] }
+  - { id: 39, class: _, preferred-register: '', flags: [  ] }
+  - { id: 40, class: _, preferred-register: '', flags: [  ] }
+  - { id: 41, class: _, preferred-register: '', flags: [  ] }
+  - { id: 42, class: _, preferred-register: '', flags: [  ] }
+  - { id: 43, class: _, preferred-register: '', flags: [  ] }
+  - { id: 44, class: _, preferred-register: '', flags: [  ] }
+  - { id: 45, class: _, preferred-register: '', flags: [  ] }
+  - { id: 46, class: _, preferred-register: '', flags: [  ] }
+  - { id: 47, class: _, preferred-register: '', flags: [  ] }
+  - { id: 48, class: _, preferred-register: '', flags: [  ] }
+  - { id: 49, class: _, preferred-register: '', flags: [  ] }
+  - { id: 50, class: _, preferred-register: '', flags: [  ] }
+  - { id: 51, class: _, preferred-register: '', flags: [  ] }
+  - { id: 52, class: _, preferred-register: '', flags: [  ] }
+  - { id: 53, class: _, preferred-register: '', flags: [  ] }
+  - { id: 54, class: _, preferred-register: '', flags: [  ] }
+  - { id: 55, class: _, preferred-register: '', flags: [  ] }
+  - { id: 56, class: _, preferred-register: '', flags: [  ] }
+  - { id: 57, class: _, preferred-register: '', flags: [  ] }
+  - { id: 58, class: _, preferred-register: '', flags: [  ] }
+  - { id: 59, class: _, preferred-register: '', flags: [  ] }
+  - { id: 60, class: _, preferred-register: '', flags: [  ] }
+  - { id: 61, class: _, preferred-register: '', flags: [  ] }
+  - { id: 62, class: _, preferred-register: '', flags: [  ] }
+  - { id: 63, class: _, preferred-register: '', flags: [  ] }
+  - { id: 64, class: _, preferred-register: '', flags: [  ] }
+  - { id: 65, class: _, preferred-register: '', flags: [  ] }
+  - { id: 66, class: _, preferred-register: '', flags: [  ] }
+  - { id: 67, class: _, preferred-register: '', flags: [  ] }
+  - { id: 68, class: _, preferred-register: '', flags: [  ] }
+  - { id: 69, class: _, preferred-register: '', flags: [  ] }
+  - { id: 70, class: _, preferred-register: '', flags: [  ] }
+  - { id: 71, class: _, preferred-register: '', flags: [  ] }
+  - { id: 72, class: _, preferred-register: '', flags: [  ] }
+  - { id: 73, class: _, preferred-register: '', flags: [  ] }
+  - { id: 74, class: _, preferred-register: '', flags: [  ] }
+  - { id: 75, class: _, preferred-register: '', flags: [  ] }
+  - { id: 76, class: _, preferred-register: '', flags: [  ] }
+  - { id: 77, class: _, preferred-register: '', flags: [  ] }
+  - { id: 78, class: _, preferred-register: '', flags: [  ] }
+  - { id: 79, class: _, preferred-register: '', flags: [  ] }
+  - { id: 80, class: _, preferred-register: '', flags: [  ] }
+  - { id: 81, class: _, preferred-register: '', flags: [  ] }
+  - { id: 82, class: _, preferred-register: '', flags: [  ] }
+  - { id: 83, class: _, preferred-register: '', flags: [  ] }
+  - { id: 84, class: _, preferred-register: '', flags: [  ] }
+  - { id: 85, class: _, preferred-register: '', flags: [  ] }
+  - { id: 86, class: _, preferred-register: '', flags: [  ] }
+  - { id: 87, class: _, preferred-register: '', flags: [  ] }
+  - { id: 88, class: _, preferred-register: '', flags: [  ] }
+  - { id: 89, class: _, preferred-register: '', flags: [  ] }
+  - { id: 90, class: _, preferred-register: '', flags: [  ] }
+  - { id: 91, class: _, preferred-register: '', flags: [  ] }
+  - { id: 92, class: _, preferred-register: '', flags: [  ] }
+  - { id: 93, class: _, preferred-register: '', flags: [  ] }
+  - { id: 94, class: _, preferred-register: '', flags: [  ] }
+  - { id: 95, class: _, preferred-register: '', flags: [  ] }
+  - { id: 96, class: _, preferred-register: '', flags: [  ] }
+  - { id: 97, class: _, preferred-register: '', flags: [  ] }
+  - { id: 98, class: _, preferred-register: '', flags: [  ] }
+  - { id: 99, class: _, preferred-register: '', flags: [  ] }
+  - { id: 100, class: _, preferred-register: '', flags: [  ] }
+  - { id: 101, class: _, preferred-register: '', flags: [  ] }
+  - { id: 102, class: _, preferred-register: '', flags: [  ] }
+  - { id: 103, class: _, preferred-register: '', flags: [  ] }
+  - { id: 104, class: _, preferred-register: '', flags: [  ] }
+  - { id: 105, class: _, preferred-register: '', flags: [  ] }
+  - { id: 106, class: _, preferred-register: '', flags: [  ] }
+  - { id: 107, class: _, preferred-register: '', flags: [  ] }
+  - { id: 108, class: _, preferred-register: '', flags: [  ] }
+  - { id: 109, class: _, preferred-register: '', flags: [  ] }
+  - { id: 110, class: _, preferred-register: '', flags: [  ] }
+  - { id: 111, class: _, preferred-register: '', flags: [  ] }
+  - { id: 112, class: _, preferred-register: '', flags: [  ] }
+  - { id: 113, class: _, preferred-register: '', flags: [  ] }
+  - { id: 114, class: _, preferred-register: '', flags: [  ] }
+  - { id: 115, class: _, preferred-register: '', flags: [  ] }
+  - { id: 116, class: _, preferred-register: '', flags: [  ] }
+  - { id: 117, class: _, preferred-register: '', flags: [  ] }
+  - { id: 118, class: _, preferred-register: '', flags: [  ] }
+  - { id: 119, class: _, preferred-register: '', flags: [  ] }
+  - { id: 120, class: _, preferred-register: '', flags: [  ] }
+  - { id: 121, class: _, preferred-register: '', flags: [  ] }
+  - { id: 122, class: _, preferred-register: '', flags: [  ] }
+  - { id: 123, class: _, preferred-register: '', flags: [  ] }
+  - { id: 124, class: _, preferred-register: '', flags: [  ] }
+  - { id: 125, class: _, preferred-register: '', flags: [  ] }
+  - { id: 126, class: _, preferred-register: '', flags: [  ] }
+  - { id: 127, class: _, preferred-register: '', flags: [  ] }
+  - { id: 128, class: _, preferred-register: '', flags: [  ] }
+  - { id: 129, class: _, preferred-register: '', flags: [  ] }
+  - { id: 130, class: _, preferred-register: '', flags: [  ] }
+  - { id: 131, class: _, preferred-register: '', flags: [  ] }
+  - { id: 132, class: _, preferred-register: '', flags: [  ] }
+  - { id: 133, class: _, preferred-register: '', flags: [  ] }
+  - { id: 134, class: _, preferred-register: '', flags: [  ] }
+  - { id: 135, class: _, preferred-register: '', flags: [  ] }
+  - { id: 136, class: _, preferred-register: '', flags: [  ] }
+  - { id: 137, class: _, preferred-register: '', flags: [  ] }
+  - { id: 138, class: _, preferred-register: '', flags: [  ] }
+  - { id: 139, class: _, preferred-register: '', flags: [  ] }
+  - { id: 140, class: _, preferred-register: '', flags: [  ] }
+  - { id: 141, class: _, preferred-register: '', flags: [  ] }
+  - { id: 142, class: _, preferred-register: '', flags: [  ] }
+  - { id: 143, class: _, preferred-register: '', flags: [  ] }
+  - { id: 144, class: _, preferred-register: '', flags: [  ] }
+  - { id: 145, class: _, preferred-register: '', flags: [  ] }
+  - { id: 146, class: _, preferred-register: '', flags: [  ] }
+  - { id: 147, class: _, preferred-register: '', flags: [  ] }
+  - { id: 148, class: _, preferred-register: '', flags: [  ] }
+  - { id: 149, class: _, preferred-register: '', flags: [  ] }
+  - { id: 150, class: _, preferred-register: '', flags: [  ] }
+  - { id: 151, class: _, preferred-register: '', flags: [  ] }
+  - { id: 152, class: _, preferred-register: '', flags: [  ] }
+  - { id: 153, class: _, preferred-register: '', flags: [  ] }
+  - { id: 154, class: _, preferred-register: '', flags: [  ] }
+  - { id: 155, class: _, preferred-register: '', flags: [  ] }
+  - { id: 156, class: _, preferred-register: '', flags: [  ] }
+  - { id: 157, class: _, preferred-register: '', flags: [  ] }
+  - { id: 158, class: _, preferred-register: '', flags: [  ] }
+  - { id: 159, class: _, preferred-register: '', flags: [  ] }
+  - { id: 160, class: _, preferred-register: '', flags: [  ] }
+  - { id: 161, class: _, preferred-register: '', flags: [  ] }
+  - { id: 162, class: _, preferred-register: '', flags: [  ] }
+  - { id: 163, class: _, preferred-register: '', flags: [  ] }
+  - { id: 164, class: _, preferred-register: '', flags: [  ] }
+  - { id: 165, class: _, preferred-register: '', flags: [  ] }
+  - { id: 166, class: _, preferred-register: '', flags: [  ] }
+  - { id: 167, class: _, preferred-register: '', flags: [  ] }
+  - { id: 168, class: _, preferred-register: '', flags: [  ] }
+  - { id: 169, class: _, preferred-register: '', flags: [  ] }
+  - { id: 170, class: _, preferred-register: '', flags: [  ] }
+  - { id: 171, class: _, preferred-register: '', flags: [  ] }
+  - { id: 172, class: _, preferred-register: '', flags: [  ] }
+  - { id: 173, class: _, preferred-register: '', flags: [  ] }
+  - { id: 174, class: _, preferred-register: '', flags: [  ] }
+  - { id: 175, class: _, preferred-register: '', flags: [  ] }
+  - { id: 176, class: _, preferred-register: '', flags: [  ] }
+  - { id: 177, class: _, preferred-register: '', flags: [  ] }
+  - { id: 178, class: _, preferred-register: '', flags: [  ] }
+  - { id: 179, class: _, preferred-register: '', flags: [  ] }
+  - { id: 180, class: _, preferred-register: '', flags: [  ] }
+  - { id: 181, class: _, preferred-register: '', flags: [  ] }
+  - { id: 182, class: _, preferred-register: '', flags: [  ] }
+  - { id: 183, class: _, preferred-register: '', flags: [  ] }
+  - { id: 184, class: _, preferred-register: '', flags: [  ] }
+  - { id: 185, class: _, preferred-register: '', flags: [  ] }
+  - { id: 186, class: _, preferred-register: '', flags: [  ] }
+  - { id: 187, class: _, preferred-register: '', flags: [  ] }
+  - { id: 188, class: _, preferred-register: '', flags: [  ] }
+  - { id: 189, class: _, preferred-register: '', flags: [  ] }
+  - { id: 190, class: _, preferred-register: '', flags: [  ] }
+  - { id: 191, class: _, preferred-register: '', flags: [  ] }
+  - { id: 192, class: _, preferred-register: '', flags: [  ] }
+  - { id: 193, class: _, preferred-register: '', flags: [  ] }
+  - { id: 194, class: _, preferred-register: '', flags: [  ] }
+  - { id: 195, class: _, preferred-register: '', flags: [  ] }
+  - { id: 196, class: _, preferred-register: '', flags: [  ] }
+  - { id: 197, class: _, preferred-register: '', flags: [  ] }
+  - { id: 198, class: _, preferred-register: '', flags: [  ] }
+  - { id: 199, class: _, preferred-register: '', flags: [  ] }
+  - { id: 200, class: _, preferred-register: '', flags: [  ] }
+  - { id: 201, class: _, preferred-register: '', flags: [  ] }
+  - { id: 202, class: _, preferred-register: '', flags: [  ] }
+  - { id: 203, class: _, preferred-register: '', flags: [  ] }
+  - { id: 204, class: _, preferred-register: '', flags: [  ] }
+  - { id: 205, class: _, preferred-register: '', flags: [  ] }
+  - { id: 206, class: _, preferred-register: '', flags: [  ] }
+  - { id: 207, class: _, preferred-register: '', flags: [  ] }
+liveins:         []
+frameInfo:
+  isFrameAddressTaken: false
+  isReturnAddressTaken: false
+  hasStackMap:     false
+  hasPatchPoint:   false
+  stackSize:       0
+  offsetAdjustment: 0
+  maxAlignment:    1
+  adjustsStack:    false
+  hasCalls:        false
+  framePointerPolicy: none
+  stackProtector:  ''
+  functionContext: ''
+  maxCallFrameSize: 4294967295
+  cvBytesOfCalleeSavedRegisters: 0
+  hasOpaqueSPAdjustment: false
+  hasVAStart:      false
+  hasMustTailInVarArgFunc: false
+  hasTailCall:     false
+  isCalleeSavedInfoValid: false
+  localFrameSize:  0
+fixedStack:      []
+stack:           []
+entry_values:    []
+callSites:       []
+debugValueSubstitutions: []
+constants:       []
+machineFunctionInfo:
+  explicitKernArgSize: 0
+  maxKernArgAlign: 1
+  ldsSize:         0
+  gdsSize:         0
+  dynLDSAlign:     1
+  isEntryFunction: false
+  isChainFunction: false
+  memoryBound:     false
+  waveLimiter:     false
+  hasSpilledSGPRs: false
+  hasSpilledVGPRs: false
+  hasNoWWMPoolSGPRSpillFallback: false
+  numWaveDispatchSGPRs: 0
+  numWaveDispatchVGPRs: 0
+  scratchRSrcReg:  '$private_rsrc_reg'
+  frameOffsetReg:  '$fp_reg'
+  stackPtrOffsetReg: '$sp_reg'
+  bytesInStackArgArea: 0
+  returnsVoid:     true
+  argumentInfo:
+    privateSegmentBuffer: { reg: '$sgpr0_sgpr1_sgpr2_sgpr3' }
+    dispatchPtr:     { reg: '$sgpr4_sgpr5' }
+    queuePtr:        { reg: '$sgpr6_sgpr7' }
+    dispatchID:      { reg: '$sgpr10_sgpr11' }
+    workGroupIDX:    { reg: '$sgpr12' }
+    workGroupIDY:    { reg: '$sgpr13' }
+    workGroupIDZ:    { reg: '$sgpr14' }
+    LDSKernelId:     { reg: '$sgpr15' }
+    implicitArgPtr:  { reg: '$sgpr8_sgpr9' }
+    workItemIDX:     { reg: '$vgpr31', mask: 1023 }
+    workItemIDY:     { reg: '$vgpr31', mask: 1047552 }
+    workItemIDZ:     { reg: '$vgpr31', mask: 1072693248 }
+  psInputAddr:     0
+  psInputEnable:   0
+  maxMemoryClusterDWords: 8
+  mode:
+    ieee:            true
+    dx10-clamp:      true
+    fp32-input-denormals: true
+    fp32-output-denormals: true
+    fp64-fp16-input-denormals: true
+    fp64-fp16-output-denormals: true
+  highBitsOf32BitAddress: 0
+  occupancy:       16
+  vgprForAGPRCopy: ''
+  sgprForEXECCopy: ''
+  longBranchReservedReg: ''
+  hasInitWholeWave: false
+  dynamicVGPRBlockSize: 0
+  scratchReservedForDynamicVGPRs: 0
+  numKernargPreloadSGPRs: 0
+  isWholeWaveFunction: false
+  minNumAGPRs:     4294967295
+body:             |
+  bb.0:
+    liveins: $vgpr0, $vgpr1
+  
+    %0:_(s32) = COPY $vgpr0
+    %1:_(s32) = COPY $vgpr1
+    %2:_(s32) = G_XOR %0, %1
+    %3:_(s32) = G_ADD %2, %1
+    %4:_(s32) = G_XOR %3, %1
+    %5:_(s32) = G_ADD %4, %1
+    %6:_(s32) = G_XOR %5, %1
+    %7:_(s32) = G_ADD %6, %1
+    %8:_(s32) = G_XOR %7, %1
+    %9:_(s32) = G_ADD %8, %1
+    %10:_(s32) = G_XOR %9, %1
+    %11:_(s32) = G_ADD %10, %1
+    %12:_(s32) = G_XOR %11, %1
+    %13:_(s32) = G_ADD %12, %1
+    %14:_(s32) = G_XOR %13, %1
+    %15:_(s32) = G_ADD %14, %1
+    %16:_(s32) = G_XOR %15, %1
+    %17:_(s32) = G_ADD %16, %1
+    %18:_(s32) = G_XOR %17, %1
+    %19:_(s32) = G_ADD %18, %1
+    %20:_(s32) = G_XOR %19, %1
+    %21:_(s32) = G_ADD %20, %1
+    %22:_(s32) = G_XOR %21, %1
+    %23:_(s32) = G_ADD %22, %1
+    %24:_(s32) = G_XOR %23, %1
+    %25:_(s32) = G_ADD %24, %1
+    %26:_(s32) = G_XOR %25, %1
+    %27:_(s32) = G_ADD %26, %1
+    %28:_(s32) = G_XOR %27, %1
+    %29:_(s32) = G_ADD %28, %1
+    %30:_(s32) = G_XOR %29, %1
+    %31:_(s32) = G_ADD %30, %1
+    %32:_(s32) = G_XOR %31, %1
+    %33:_(s32) = G_ADD %32, %1
+    %34:_(s32) = G_XOR %33, %1
+    %35:_(s32) = G_ADD %34, %1
+    %36:_(s32) = G_XOR %35, %1
+    %37:_(s32) = G_ADD %36, %1
+    %38:_(s32) = G_XOR %37, %1
+    %39:_(s32) = G_ADD %38, %1
+    %40:_(s32) = G_XOR %39, %1
+    %41:_(s32) = G_ADD %40, %1
+    %42:_(s32) = G_XOR %41, %1
+    %43:_(s32) = G_ADD %42, %1
+    %44:_(s32) = G_XOR %43, %1
+    %45:_(s32) = G_ADD %44, %1
+    %46:_(s32) = G_XOR %45, %1
+    %47:_(s32) = G_ADD %46, %1
+    %48:_(s32) = G_XOR %47, %1
+    %49:_(s32) = G_ADD %48, %1
+    %50:_(s32) = G_XOR %49, %1
+    %51:_(s32) = G_ADD %50, %1
+    %52:_(s32) = G_XOR %51, %1
+    %53:_(s32) = G_ADD %52, %1
+    %54:_(s32) = G_XOR %53, %1
+    %55:_(s32) = G_ADD %54, %1
+    %56:_(s32) = G_XOR %55, %1
+    %57:_(s32) = G_ADD %56, %1
+    %58:_(s32) = G_XOR %57, %1
+    %59:_(s32) = G_ADD %58, %1
+    %60:_(s32) = G_XOR %59, %1
+    %61:_(s32) = G_ADD %60, %1
+    %62:_(s32) = G_XOR %61, %1
+    %63:_(s32) = G_ADD %62, %1
+    %64:_(s32) = G_XOR %63, %1
+    %65:_(s32) = G_ADD %64, %1
+    %66:_(s32) = G_XOR %65, %1
+    %67:_(s32) = G_ADD %66, %1
+    %68:_(s32) = G_XOR %67, %1
+    %69:_(s32) = G_ADD %68, %1
+    %70:_(s32) = G_XOR %69, %1
+    %71:_(s32) = G_ADD %70, %1
+    %72:_(s32) = G_XOR %71, %1
+    %73:_(s32) = G_ADD %72, %1
+    %74:_(s32) = G_XOR %73, %1
+    %75:_(s32) = G_ADD %74, %1
+    %76:_(s32) = G_XOR %75, %1
+    %77:_(s32) = G_ADD %76, %1
+    %78:_(s32) = G_XOR %77, %1
+    %79:_(s32) = G_ADD %78, %1
+    %80:_(s32) = G_XOR %79, %1
+    %81:_(s32) = G_ADD %80, %1
+    %82:_(s32) = G_XOR %81, %1
+    %83:_(s32) = G_ADD %82, %1
+    %84:_(s32) = G_XOR %83, %1
+    %85:_(s32) = G_ADD %84, %1
+    %86:_(s32) = G_XOR %85, %1
+    %87:_(s32) = G_ADD %86, %1
+    %88:_(s32) = G_XOR %87, %1
+    %89:_(s32) = G_ADD %88, %1
+    %90:_(s32) = G_XOR %89, %1
+    %91:_(s32) = G_ADD %90, %1
+    %92:_(s32) = G_XOR %91, %1
+    %93:_(s32) = G_ADD %92, %1
+    %94:_(s32) = G_XOR %93, %1
+    %95:_(s32) = G_ADD %94, %1
+    %96:_(s32) = G_XOR %95, %1
+    %97:_(s32) = G_ADD %96, %1
+    %98:_(s32) = G_XOR %97, %1
+    %99:_(s32) = G_ADD %98, %1
+    %100:_(s32) = G_XOR %99, %1
+    %101:_(s32) = G_ADD %100, %1
+    %102:_(s32) = G_CONSTANT i32 255
+    %103:_(s32) = G_CONSTANT i32 15
+    %104:_(s32) = G_CONSTANT i32 0
+    %105:_(s32) = G_AND %101, %102
+    %106:_(s32) = G_AND %105, %103
+    %107:_(s32) = G_ADD %106, %104
+    %108:_(s32) = G_XOR %107, %1
+    %109:_(s32) = G_ADD %108, %1
+    %110:_(s32) = G_XOR %109, %1
+    %111:_(s32) = G_ADD %110, %1
+    %112:_(s32) = G_XOR %111, %1
+    %113:_(s32) = G_ADD %112, %1
+    %114:_(s32) = G_XOR %113, %1
+    %115:_(s32) = G_ADD %114, %1
+    %116:_(s32) = G_XOR %115, %1
+    %117:_(s32) = G_ADD %116, %1
+    %118:_(s32) = G_XOR %117, %1
+    %119:_(s32) = G_ADD %118, %1
+    %120:_(s32) = G_XOR %119, %1
+    %121:_(s32) = G_ADD %120, %1
+    %122:_(s32) = G_XOR %121, %1
+    %123:_(s32) = G_ADD %122, %1
+    %124:_(s32) = G_XOR %123, %1
+    %125:_(s32) = G_ADD %124, %1
+    %126:_(s32) = G_XOR %125, %1
+    %127:_(s32) = G_ADD %126, %1
+    %128:_(s32) = G_XOR %127, %1
+    %129:_(s32) = G_ADD %128, %1
+    %130:_(s32) = G_XOR %129, %1
+    %131:_(s32) = G_ADD %130, %1
+    %132:_(s32) = G_XOR %131, %1
+    %133:_(s32) = G_ADD %132, %1
+    %134:_(s32) = G_XOR %133, %1
+    %135:_(s32) = G_ADD %134, %1
+    %136:_(s32) = G_XOR %135, %1
+    %137:_(s32) = G_ADD %136, %1
+    %138:_(s32) = G_XOR %137, %1
+    %139:_(s32) = G_ADD %138, %1
+    %140:_(s32) = G_XOR %139, %1
+    %141:_(s32) = G_ADD %140, %1
+    %142:_(s32) = G_XOR %141, %1
+    %143:_(s32) = G_ADD %142, %1
+    %144:_(s32) = G_XOR %143, %1
+    %145:_(s32) = G_ADD %144, %1
+    %146:_(s32) = G_XOR %145, %1
+    %147:_(s32) = G_ADD %146, %1
+    %148:_(s32) = G_XOR %147, %1
+    %149:_(s32) = G_ADD %148, %1
+    %150:_(s32) = G_XOR %149, %1
+    %151:_(s32) = G_ADD %150, %1
+    %152:_(s32) = G_XOR %151, %1
+    %153:_(s32) = G_ADD %152, %1
+    %154:_(s32) = G_XOR %153, %1
+    %155:_(s32) = G_ADD %154, %1
+    %156:_(s32) = G_XOR %155, %1
+    %157:_(s32) = G_ADD %156, %1
+    %158:_(s32) = G_XOR %157, %1
+    %159:_(s32) = G_ADD %158, %1
+    %160:_(s32) = G_XOR %159, %1
+    %161:_(s32) = G_ADD %160, %1
+    %162:_(s32) = G_XOR %161, %1
+    %163:_(s32) = G_ADD %162, %1
+    %164:_(s32) = G_XOR %163, %1
+    %165:_(s32) = G_ADD %164, %1
+    %166:_(s32) = G_XOR %165, %1
+    %167:_(s32) = G_ADD %166, %1
+    %168:_(s32) = G_XOR %167, %1
+    %169:_(s32) = G_ADD %168, %1
+    %170:_(s32) = G_XOR %169, %1
+    %171:_(s32) = G_ADD %170, %1
+    %172:_(s32) = G_XOR %171, %1
+    %173:_(s32) = G_ADD %172, %1
+    %174:_(s32) = G_XOR %173, %1
+    %175:_(s32) = G_ADD %174, %1
+    %176:_(s32) = G_XOR %175, %1
+    %177:_(s32) = G_ADD %176, %1
+    %178:_(s32) = G_XOR %177, %1
+    %179:_(s32) = G_ADD %178, %1
+    %180:_(s32) = G_XOR %179, %1
+    %181:_(s32) = G_ADD %180, %1
+    %182:_(s32) = G_XOR %181, %1
+    %183:_(s32) = G_ADD %182, %1
+    %184:_(s32) = G_XOR %183, %1
+    %185:_(s32) = G_ADD %184, %1
+    %186:_(s32) = G_XOR %185, %1
+    %187:_(s32) = G_ADD %186, %1
+    %188:_(s32) = G_XOR %187, %1
+    %189:_(s32) = G_ADD %188, %1
+    %190:_(s32) = G_XOR %189, %1
+    %191:_(s32) = G_ADD %190, %1
+    %192:_(s32) = G_XOR %191, %1
+    %193:_(s32) = G_ADD %192, %1
+    %194:_(s32) = G_XOR %193, %1
+    %195:_(s32) = G_ADD %194, %1
+    %196:_(s32) = G_XOR %195, %1
+    %197:_(s32) = G_ADD %196, %1
+    %198:_(s32) = G_XOR %197, %1
+    %199:_(s32) = G_ADD %198, %1
+    %200:_(s32) = G_XOR %199, %1
+    %201:_(s32) = G_ADD %200, %1
+    %202:_(s32) = G_XOR %201, %1
+    %203:_(s32) = G_ADD %202, %1
+    %204:_(s32) = G_XOR %203, %1
+    %205:_(s32) = G_ADD %204, %1
+    %206:_(s32) = G_XOR %205, %1
+    %207:_(s32) = G_ADD %206, %1
+    $vgpr0 = COPY %207(s32)
+...

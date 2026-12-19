@@ -1,0 +1,97 @@
+{
+ "body": {
+  "object": {
+   "align_ms": {
+    "nullable": "int"
+   },
+   "binding_ms": {
+    "nullable": "int"
+   },
+   "cache_ms": {
+    "nullable": "int"
+   },
+   "capture_ms": {
+    "nullable": "int"
+   },
+   "child_max_rss_kb": {
+    "nullable": "int"
+   },
+   "closure_ms": {
+    "nullable": "int"
+   },
+   "command": "str",
+   "compose_ms": {
+    "nullable": "int"
+   },
+   "cpu_count": {
+    "nullable": "int"
+   },
+   "cpu_sys_ms": {
+    "nullable": "int"
+   },
+   "cpu_user_ms": {
+    "nullable": "int"
+   },
+   "differential_ms": {
+    "nullable": "int"
+   },
+   "discover_ms": {
+    "nullable": "int"
+   },
+   "graph_ms": {
+    "nullable": "int"
+   },
+   "lean_elab_ms": {
+    "nullable": "int"
+   },
+   "lean_import_ms": {
+    "nullable": "int"
+   },
+   "lean_num_threads": {
+    "nullable": "int"
+   },
+   "lean_processes": {
+    "nullable": "int"
+   },
+   "library_check_count": {
+    "nullable": "int"
+   },
+   "library_check_ms": {
+    "nullable": "int"
+   },
+   "load_avg": {
+    "list": "str"
+   },
+   "parse_ms": {
+    "nullable": "int"
+   },
+   "peak_rss_bytes": {
+    "nullable": "int"
+   },
+   "prove_ms": {
+    "nullable": "int"
+   },
+   "replay_ms": {
+    "nullable": "int"
+   },
+   "retry_count": {
+    "nullable": "int"
+   },
+   "retry_wall_ms": {
+    "nullable": "int"
+   },
+   "seeds_ms": {
+    "nullable": "int"
+   },
+   "vc_ms": {
+    "nullable": "int"
+   },
+   "verify_wall_ms": {
+    "nullable": "int"
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "Timing/v1"
+}

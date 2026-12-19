@@ -1,0 +1,81 @@
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function count_mask: IsSSA, TracksLiveness, Legalized
+
+bb.0:
+  successors: %bb.1(0x80000000); %bb.1(100.00%)
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 0
+  %2:_(s32) = G_CONSTANT i32 1
+  %3:_(s32) = G_CONSTANT i32 255
+  %4:_(s32) = G_CONSTANT i32 15
+  G_BR %bb.1
+
+bb.1:
+; predecessors: %bb.0, %bb.2
+  successors: %bb.2(0x40000000), %bb.3(0x40000000); %bb.2(50.00%), %bb.3(50.00%)
+
+  %5:_(s32) = G_PHI %0:_(s32), %bb.0, %6:_(s32), %bb.2
+  %7:_(s32) = G_PHI %1:_(s32), %bb.0, %8:_(s32), %bb.2
+  %9:_(s1) = G_ICMP intpred(eq), %5:_(s32), %1:_
+  G_BRCOND %9:_(s1), %bb.3
+  G_BR %bb.2
+
+bb.2:
+; predecessors: %bb.1
+  successors: %bb.1(0x80000000); %bb.1(100.00%)
+
+  %10:_(s32) = G_AND %5:_, %3:_
+  %11:_(s32) = G_AND %10:_, %4:_
+  %12:_(s32) = G_ADD %7:_, %11:_
+  %8:_(s32) = G_ADD %12:_, %1:_
+  %6:_(s32) = G_SUB %5:_, %2:_
+  G_BR %bb.1
+
+bb.3:
+; predecessors: %bb.1
+
+  $sgpr0 = COPY %7:_(s32)
+  S_ENDPGM 0, implicit $sgpr0
+
+# End machine code for function count_mask.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function count_mask: IsSSA, TracksLiveness, Legalized
+
+bb.0:
+  successors: %bb.1(0x80000000); %bb.1(100.00%)
+  liveins: $sgpr0
+  %0:_(s32) = COPY $sgpr0
+  %1:_(s32) = G_CONSTANT i32 0
+  %4:_(s32) = G_CONSTANT i32 15
+  G_BR %bb.1
+
+bb.1:
+; predecessors: %bb.0, %bb.2
+  successors: %bb.2(0x40000000), %bb.3(0x40000000); %bb.2(50.00%), %bb.3(50.00%)
+
+  %5:_(s32) = G_PHI %0:_(s32), %bb.0, %6:_(s32), %bb.2
+  %7:_(s32) = G_PHI %1:_(s32), %bb.0, %12:_(s32), %bb.2
+  %9:_(s1) = G_ICMP intpred(eq), %5:_(s32), %1:_
+  G_BRCOND %9:_(s1), %bb.3
+  G_BR %bb.2
+
+bb.2:
+; predecessors: %bb.1
+  successors: %bb.1(0x80000000); %bb.1(100.00%)
+
+  %11:_(s32) = G_AND %5:_, %4:_
+  %12:_(s32) = G_ADD %7:_, %11:_
+  %13:_(s32) = G_CONSTANT i32 -1
+  %6:_(s32) = G_ADD %5:_, %13:_
+  G_BR %bb.1
+
+bb.3:
+; predecessors: %bb.1
+
+  $sgpr0 = COPY %7:_(s32)
+  S_ENDPGM 0, implicit $sgpr0
+
+# End machine code for function count_mask.
+

@@ -1,6 +1,6 @@
 name = "lean-gmir"
 version = "0.1.0"
-defaultTargets = ["GMIR", "gmir"]
+defaultTargets = ["GMIR", "RegionCore", "gmir"]
 
 [[lean_lib]]
 name = "GMIR"
@@ -11,3 +11,7 @@ root = "Main"
 
 [[lean_lib]]
 name = "AMDGCN"
+
+[[lean_lib]]
+name = "RegionCore"
+srcDir = "region-core/lean"

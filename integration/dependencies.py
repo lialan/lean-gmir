@@ -1,0 +1,57 @@
+"""Classify source files and digest them.
+
+`CHECKER` files decide whether a certificate is still valid. `SEARCH` files
+only decide what is found. `OTHER` files belong to neither. Every tracked
+file below GMIR, integration and region-core matches exactly one table.
+"""
+from functools import cache
+import hashlib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CORE = "region-core/python/region_core"
+CHECKER = (
+    "GMIR/**/*.lean", "GMIR.lean", "Main.lean", "AMDGCN.lean", "region-core/lean/**/*.lean",
+    "lean-toolchain", "lakefile.toml", "lake-manifest.json",
+    *(f"integration/{n}" for n in (
+        "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "frozen.py", "ir.py", "mir.py", "models.py",
+        "opcodes.txt", "policies.py", "proof.py", "region_capture.py", "region_graph.py", "region_opcodes.json", "region_replay.py",
+        "selection.py", "target.py", "worker.py")),
+    "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
+    f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")
+SEARCH = (
+    *(f"integration/{n}" for n in (
+        "cfg.py", "cli.py", "compilers.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
+        "region_semantics.py", "regions.py", "slices.py", "verify.py")),
+    *(f"{CORE}/{n}/*.py" for n in ("alignment", "closure", "discovery", "exec", "keys", "planner", "store")))
+OTHER = (
+    "region-core/tests/**/*", "region-core/conformance/**/*", "region-core/scripts/*", "region-core/README.md",
+    "integration/*.patch", "integration/*.lean", "integration/*.sh", "integration/policy.json",
+    "integration/mibench.json", "integration/requirements.txt",
+    *(f"integration/{n}.py" for n in (
+        "access", "applications", "archive", "archive_replay", "baseline", "borrow", "candidates", "catalog",
+        "catalog_timing", "choices", "clients", "codegen", "compare", "coverage_report", "discover", "dominance",
+        "egraph", "emit", "eval_timing", "fact_implication", "fact_oracle", "fold_hooks", "fold_oracle",
+        "fold_regions", "freeze", "generic", "historical", "history", "history_timing", "instances", "intrinsics",
+        "joint_check", "lanes", "ledger", "logic_audit", "materialize", "mibench", "opcheck", "ordinary_check",
+        "paired", "parallel", "pilot", "projections", "recheck", "recipe_emit", "recipes", "replay", "results",
+        "roundtrips", "siblings", "synthesis", "vectors")))
+
+
+def expand(patterns):
+    files = {p for pattern in patterns for p in ROOT.glob(pattern) if p.is_file()}
+    return sorted(p for p in files if "__pycache__" not in p.parts)
+
+
+def digests(patterns):
+    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in expand(patterns)}
+
+
+def checker_files():
+    return digests(CHECKER)
+
+
+@cache
+def search_digest():
+    from worker import digest
+    return digest(digests(SEARCH))

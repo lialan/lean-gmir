@@ -1,0 +1,137 @@
+{
+ "body": {
+  "object": {
+   "alignmentHash": "str",
+   "boundaries": {
+    "list": {
+     "object": {
+      "candidates": {
+       "list": "rel"
+      },
+      "frame": {
+       "list": "any"
+      },
+      "gaps": {
+       "list": {
+        "object": {
+         "name": "str",
+         "port": "str"
+        }
+       }
+      },
+      "id": "str",
+      "offers": {
+       "list": "rel"
+      },
+      "progress": {
+       "list": "any"
+      },
+      "requires": {
+       "list": "rel"
+      }
+     }
+    }
+   },
+   "obligations": {
+    "list": "duty"
+   },
+   "regionIds": {
+    "list": "str"
+   }
+  }
+ },
+ "defs": {
+  "duty": {
+   "object": {
+    "at": {
+     "object": {
+      "new": "str",
+      "old": "str"
+     }
+    },
+    "gaps": {
+     "list": "str"
+    },
+    "id": "str",
+    "kind": {
+     "enum": [
+      "init",
+      "guard",
+      "body",
+      "backedge",
+      "progress",
+      "exit",
+      "frame"
+     ]
+    },
+    "loop": "int",
+    "ports": {
+     "list": {
+      "object": {
+       "new": {
+        "nullable": "str"
+       },
+       "old": {
+        "nullable": "str"
+       },
+       "port": {
+        "nullable": "str"
+       }
+      }
+     }
+    },
+    "regions": {
+     "list": "str"
+    },
+    "status": {
+     "enum": [
+      "checked",
+      "assumed",
+      "unresolved"
+     ]
+    },
+    "structuralCheck": {
+     "nullable": {
+      "enum": [
+       "pass",
+       "fail"
+      ]
+     }
+    }
+   }
+  },
+  "rel": {
+   "object": {
+    "boundaryId": "str",
+    "evidence": {
+     "list": "any"
+    },
+    "id": "str",
+    "portId": "str",
+    "regionId": "str",
+    "relation": "any",
+    "source": {
+     "enum": [
+      "structure",
+      "data",
+      "data-nullspace",
+      "hint"
+     ]
+    },
+    "status": {
+     "enum": [
+      "checked",
+      "assumed",
+      "unresolved"
+     ]
+    },
+    "type": "str"
+   },
+   "optional": {
+    "domain": "str"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "RelationSet/v1"
+}

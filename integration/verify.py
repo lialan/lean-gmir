@@ -6,11 +6,17 @@ import json
 
 from gisel import output_dir, record_answer
 from mir import Invalid, Unsupported, read_rewrite
-from proof import assumptions, checked_results, prove_many
+from proof import assumptions, checked_results, prove_batch, prove_many
 
 
-def verify_batch(directory, texts, cache):
-    pending, keys = {}, []
+def verify_batch(directory, texts, cache, *, single=False, known=None):
+    """Prove and replay each distinct rewrite.
+
+    With `single`, the whole batch shares one library check per process and a
+    constant number of Lean processes. `known` maps a rewrite to a cached
+    certificate. Its search is skipped and its replay is not.
+    """
+    pending, keys, reused = {}, [], {}
     for text in texts:
         key = hashlib.sha256(text.encode()).hexdigest()
         keys.append(key)
@@ -18,6 +24,8 @@ def verify_batch(directory, texts, cache):
             continue
         path = directory/(key+".mir")
         path.write_bytes(text.encode())
+        if known and text in known:
+            reused[key] = known[text]
         item = cache[key] = dict(rewrite=path.name)
         try:
             pending[key] = (text, *read_rewrite(text))
@@ -25,10 +33,12 @@ def verify_batch(directory, texts, cache):
             item.update(status="UNSUPPORTED" if isinstance(exc, Unsupported) else "INVALID_INPUT",
                         reason=str(exc))
 
-    def check_group(group):
-        proofs = prove_many([pending[key] for key in group])
+    def check_group(group, prove=prove_many):
+        proofs = prove([pending[key] for key in group if key not in reused])
+        packages = dict(zip((key for key in group if key not in reused), (p for _, p in proofs), strict=True))
         jobs = []
-        for key, (_, package) in zip(group, proofs, strict=True):
+        for key in group:
+            package = reused.get(key) or packages[key]
             if package is None:
                 _, names, dag, _ = pending[key]
                 cache[key].update(status="UNKNOWN", **assumptions(names, dag))
@@ -38,6 +48,9 @@ def verify_batch(directory, texts, cache):
             for (_, path, cert), answer in zip(jobs, checked_results(jobs), strict=True):
                 record_answer(cache[path.stem], answer, path.stem, cert)
 
+    if single:
+        check_group(list(pending), prove_batch)
+        return [cache[key] for key in keys]
     with ThreadPoolExecutor(max_workers=4) as pool:
         list(pool.map(check_group, batched(pending, 12)))
     return [cache[key] for key in keys]

@@ -1,0 +1,362 @@
+{
+ "body": {
+  "object": {
+   "regions": {
+    "list": "region"
+   }
+  }
+ },
+ "defs": {
+  "bind": {
+   "object": {
+    "new": {
+     "nullable": "str"
+    },
+    "old": {
+     "nullable": "str"
+    }
+   },
+   "optional": {
+    "port": "str",
+    "type": "str",
+    "view": "str"
+   }
+  },
+  "effects": {
+   "object": {
+    "events": {
+     "list": {
+      "object": {
+       "kind": "str"
+      },
+      "optional": {
+       "volatile": "bool"
+      }
+     }
+    },
+    "guardedWrites": {
+     "list": "int"
+    },
+    "mayRead": {
+     "list": "str"
+    },
+    "mayWrite": {
+     "list": "str"
+    },
+    "mustWrite": {
+     "list": "str"
+    },
+    "unknowns": {
+     "list": "str"
+    }
+   },
+   "optional": {
+    "mayTrap": "bool"
+   }
+  },
+  "gap": {
+   "object": {
+    "blocks": "str",
+    "name": "str",
+    "new": {
+     "nullable": "str"
+    },
+    "old": {
+     "nullable": "str"
+    }
+   },
+   "optional": {
+    "allowed": "int",
+    "limit": "str",
+    "nodes": {
+     "list": "int"
+    },
+    "value": "int"
+   }
+  },
+  "loop": {
+   "object": {
+    "blocks": {
+     "object": {
+      "new": {
+       "list": "str"
+      },
+      "old": {
+       "list": "str"
+      }
+     }
+    },
+    "carried": {
+     "list": "bind"
+    },
+    "edgeTransfers": {
+     "list": {
+      "object": {
+       "kind": {
+        "enum": [
+         "entry",
+         "backedge"
+        ]
+       },
+       "new": "str",
+       "old": "str",
+       "values": {
+        "list": "bind"
+       }
+      }
+     }
+    },
+    "edges": {
+     "object": {
+      "backedge": {
+       "object": {
+        "new": {
+         "list": "str"
+        },
+        "old": {
+         "list": "str"
+        }
+       }
+      },
+      "entry": {
+       "object": {
+        "new": {
+         "list": "str"
+        },
+        "old": {
+         "list": "str"
+        }
+       }
+      }
+     }
+    },
+    "entries": {
+     "object": {
+      "new": {
+       "list": "str"
+      },
+      "old": {
+       "list": "str"
+      }
+     }
+    },
+    "exitMap": {
+     "list": {
+      "object": {
+       "new": {
+        "list": "str"
+       },
+       "old": {
+        "list": "str"
+       },
+       "to": {
+        "object": {
+         "new": "str",
+         "old": "str"
+        }
+       }
+      }
+     }
+    },
+    "guard": {
+     "nullable": "bind"
+    },
+    "header": {
+     "object": {
+      "new": "str",
+      "old": "str"
+     }
+    },
+    "invariantCandidate": "any",
+    "latches": {
+     "object": {
+      "new": {
+       "list": "str"
+      },
+      "old": {
+       "list": "str"
+      }
+     }
+    },
+    "liveThrough": {
+     "list": "bind"
+    },
+    "rankCandidate": "any"
+   }
+  },
+  "region": {
+   "object": {
+    "alignmentHash": "str",
+    "boundaryIds": {
+     "list": "str"
+    },
+    "constraints": {
+     "list": {
+      "object": {
+       "name": "str",
+       "new": {
+        "nullable": "str"
+       },
+       "old": {
+        "nullable": "str"
+       },
+       "state": {
+        "enum": [
+         "checked",
+         "assumed",
+         "unresolved"
+        ]
+       }
+      }
+     }
+    },
+    "contractHash": "str",
+    "control": {
+     "object": {
+      "graphs": {
+       "object": {
+        "new": "str",
+        "old": "str"
+       }
+      },
+      "loops": {
+       "list": "loop"
+      }
+     }
+    },
+    "coverageRef": {
+     "nullable": "str"
+    },
+    "direction": {
+     "enum": [
+      "new_refines_old"
+     ]
+    },
+    "effects": "effects",
+    "entry": {
+     "object": {
+      "inputs": {
+       "list": {
+        "object": {
+         "id": "str",
+         "new": {
+          "nullable": "str"
+         },
+         "old": {
+          "nullable": "str"
+         },
+         "origin": {
+          "enum": [
+           "entry",
+           "context",
+           "one-sided"
+          ]
+         },
+         "slot": "int",
+         "type": "str"
+        }
+       }
+      }
+     }
+    },
+    "exits": {
+     "list": {
+      "object": {
+       "condition": "any",
+       "gaps": {
+        "list": "gap"
+       },
+       "label": "str",
+       "outputs": {
+        "list": {
+         "object": {
+          "id": "str",
+          "new": "str",
+          "old": "str",
+          "slot": "int",
+          "type": "str",
+          "uses": {
+           "list": "use"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "frame": {
+     "list": {
+      "object": {
+       "condition": "str",
+       "new": "str",
+       "old": "str",
+       "type": "str"
+      }
+     }
+    },
+    "gaps": {
+     "list": "gap"
+    },
+    "id": "str",
+    "obligationIds": {
+     "list": "str"
+    },
+    "profile": "str",
+    "revision": {
+     "enum": [
+      1
+     ]
+    },
+    "schema": {
+     "enum": [
+      "RegionPair/v2"
+     ]
+    },
+    "source": "side",
+    "target": "side"
+   }
+  },
+  "side": {
+   "object": {
+    "coveredIds": {
+     "list": {
+      "list": "int"
+     }
+    },
+    "graph": "str",
+    "profile": "str",
+    "raw": {
+     "nullable": "str"
+    },
+    "readOnlyIds": {
+     "list": {
+      "list": "int"
+     }
+    }
+   }
+  },
+  "use": {
+   "object": {
+    "kind": {
+     "enum": [
+      "operand",
+      "write",
+      "edge",
+      "guard",
+      "observation"
+     ]
+    }
+   },
+   "optional": {
+    "exit": "str",
+    "index": "int",
+    "new": "str",
+    "old": "str",
+    "port": "str",
+    "slot": "int"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "RegionSet/v1"
+}

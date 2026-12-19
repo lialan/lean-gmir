@@ -1,0 +1,204 @@
+{
+ "body": {
+  "object": {
+   "blocks": {
+    "list": {
+     "object": {
+      "id": "str",
+      "instrs": {
+       "list": "str"
+      },
+      "ordinal": "int"
+     }
+    }
+   },
+   "edges": {
+    "list": {
+     "object": {
+      "condition": {
+       "nullable": {
+        "object": {
+         "read": "read",
+         "when": "bool"
+        }
+       }
+      },
+      "from": "str",
+      "id": "str",
+      "slot": "int",
+      "to": {
+       "nullable": "str"
+      },
+      "transfer": {
+       "list": {
+        "object": {
+         "def": "str",
+         "value": "read"
+        }
+       }
+      }
+     }
+    }
+   },
+   "entry": "str",
+   "exits": {
+    "list": {
+     "object": {
+      "block": "str",
+      "id": "str",
+      "instr": {
+       "nullable": "str"
+      },
+      "kind": "str",
+      "observes": {
+       "list": {
+        "object": {
+         "read": "read",
+         "slot": "int",
+         "type": "str"
+        }
+       }
+      }
+     }
+    }
+   },
+   "instrs": {
+    "list": {
+     "object": {
+      "defs": {
+       "list": "str"
+      },
+      "effects": {
+       "nullable": "effects"
+      },
+      "flags": {
+       "list": "str"
+      },
+      "id": "str",
+      "opKey": "str",
+      "origin": {
+       "nullable": {
+        "object": {
+         "line": "int",
+         "types": {
+          "list": "str"
+         }
+        }
+       }
+      },
+      "reads": {
+       "list": "read"
+      },
+      "valueIdentity": {
+       "enum": [
+        "structural",
+        "unique"
+       ]
+      },
+      "writes": {
+       "list": {
+        "object": {
+         "bitRange": {
+          "nullable": {
+           "list": "int"
+          }
+         },
+         "guard": {
+          "nullable": "read"
+         },
+         "laneSet": {
+          "nullable": "int"
+         },
+         "location": "str",
+         "otherwise": {
+          "enum": [
+           "preserve",
+           "zero",
+           "unknown"
+          ]
+         },
+         "value": "read"
+        }
+       }
+      }
+     }
+    }
+   },
+   "profileRef": {
+    "nullable": "str"
+   },
+   "rawDigest": {
+    "nullable": "str"
+   },
+   "side": {
+    "enum": [
+     "old",
+     "new"
+    ]
+   },
+   "unknowns": {
+    "list": {
+     "object": {
+      "at": {
+       "nullable": "str"
+      },
+      "detail": "str",
+      "kind": "str"
+     }
+    }
+   }
+  }
+ },
+ "defs": {
+  "effects": {
+   "object": {
+    "events": {
+     "list": {
+      "object": {
+       "kind": "str"
+      },
+      "optional": {
+       "volatile": "bool"
+      }
+     }
+    },
+    "guardedWrites": {
+     "list": "int"
+    },
+    "mayRead": {
+     "list": "str"
+    },
+    "mayWrite": {
+     "list": "str"
+    },
+    "mustWrite": {
+     "list": "str"
+    },
+    "unknowns": {
+     "list": "str"
+    }
+   },
+   "optional": {
+    "mayTrap": "bool"
+   }
+  },
+  "read": {
+   "object": {
+    "type": "str"
+   },
+   "optional": {
+    "bits": {
+     "list": "int"
+    },
+    "def": "str",
+    "imm": "str",
+    "lanes": {
+     "nullable": "int"
+    },
+    "loc": "str"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "FlowGraph/v1"
+}

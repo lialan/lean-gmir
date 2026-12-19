@@ -1,0 +1,38 @@
+---
+name: diamond
+legalized: true
+tracksRegLiveness: true
+body: |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $sgpr0, $sgpr1
+
+    %0:_(i32) = COPY $sgpr0
+    %1:_(i32) = COPY $sgpr1
+    %2:_(i32) = G_CONSTANT i32 0
+    %3:_(i32) = G_CONSTANT i32 255
+    %4:_(i32) = G_CONSTANT i32 15
+    %5:_(i1) = G_ICMP intpred(eq), %0, %2
+    G_BRCOND %5, %bb.2
+    G_BR %bb.1
+
+  bb.1:
+    successors: %bb.3
+
+    %6:_(i32) = G_AND %1, %3
+    %7:_(i32) = G_AND %6, %4
+    %8:_(i32) = G_ADD %7, %0
+    G_BR %bb.3
+
+  bb.2:
+    successors: %bb.3
+
+    %9:_(i32) = G_XOR %1, %3
+    G_BR %bb.3
+
+  bb.3:
+    %10:_(i32) = G_PHI %8, %bb.1, %9, %bb.2
+    %11:_(i32) = G_ADD %10, %1
+    $sgpr0 = COPY %11
+    S_ENDPGM 0, implicit $sgpr0
+...

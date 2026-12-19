@@ -1,0 +1,81 @@
+# *** IR Dump Before AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function diamond: IsSSA, TracksLiveness, Legalized
+
+bb.0:
+  successors: %bb.1(0x40000000), %bb.2(0x40000000); %bb.1(50.00%), %bb.2(50.00%)
+  liveins: $sgpr0, $sgpr1
+  %0:_(i32) = COPY $sgpr0
+  %1:_(i32) = COPY $sgpr1
+  %2:_(i32) = G_CONSTANT i32 0
+  %3:_(i32) = G_CONSTANT i32 255
+  %4:_(i32) = G_CONSTANT i32 15
+  %5:_(i1) = G_ICMP intpred(eq), %0:_(i32), %2:_
+  G_BRCOND %5:_(i1), %bb.2
+  G_BR %bb.1
+
+bb.1:
+; predecessors: %bb.0
+  successors: %bb.3(0x80000000); %bb.3(100.00%)
+
+  %6:_(i32) = G_AND %1:_, %3:_
+  %7:_(i32) = G_AND %6:_, %4:_
+  %8:_(i32) = G_ADD %7:_, %0:_
+  G_BR %bb.3
+
+bb.2:
+; predecessors: %bb.0
+  successors: %bb.3(0x80000000); %bb.3(100.00%)
+
+  %9:_(i32) = G_XOR %1:_, %3:_
+  G_BR %bb.3
+
+bb.3:
+; predecessors: %bb.1, %bb.2
+
+  %10:_(i32) = G_PHI %8:_(i32), %bb.1, %9:_(i32), %bb.2
+  %11:_(i32) = G_ADD %10:_, %1:_
+  $sgpr0 = COPY %11:_(i32)
+  S_ENDPGM 0, implicit $sgpr0
+
+# End machine code for function diamond.
+
+# *** IR Dump After AMDGPUPostLegalizerCombiner (amdgpu-postlegalizer-combiner) ***:
+# Machine code for function diamond: IsSSA, TracksLiveness, Legalized
+
+bb.0:
+  successors: %bb.1(0x40000000), %bb.2(0x40000000); %bb.1(50.00%), %bb.2(50.00%)
+  liveins: $sgpr0, $sgpr1
+  %0:_(i32) = COPY $sgpr0
+  %1:_(i32) = COPY $sgpr1
+  %2:_(i32) = G_CONSTANT i32 0
+  %3:_(i32) = G_CONSTANT i32 255
+  %4:_(i32) = G_CONSTANT i32 15
+  %5:_(i1) = G_ICMP intpred(eq), %0:_(i32), %2:_
+  G_BRCOND %5:_(i1), %bb.2
+  G_BR %bb.1
+
+bb.1:
+; predecessors: %bb.0
+  successors: %bb.3(0x80000000); %bb.3(100.00%)
+
+  %7:_(i32) = G_AND %1:_, %4:_
+  %8:_(i32) = G_ADD %7:_, %0:_
+  G_BR %bb.3
+
+bb.2:
+; predecessors: %bb.0
+  successors: %bb.3(0x80000000); %bb.3(100.00%)
+
+  %9:_(i32) = G_XOR %1:_, %3:_
+  G_BR %bb.3
+
+bb.3:
+; predecessors: %bb.1, %bb.2
+
+  %10:_(i32) = G_PHI %8:_(i32), %bb.1, %9:_(i32), %bb.2
+  %11:_(i32) = G_ADD %10:_, %1:_
+  $sgpr0 = COPY %11:_(i32)
+  S_ENDPGM 0, implicit $sgpr0
+
+# End machine code for function diamond.
+

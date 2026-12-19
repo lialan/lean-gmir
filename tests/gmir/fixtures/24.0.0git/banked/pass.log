@@ -1,0 +1,34 @@
+# *** IR Dump Before AMDGPURegBankCombiner (amdgpu-regbank-combiner) ***:
+# Machine code for function banked: IsSSA, NoPHIs, TracksLiveness, Legalized, RegBankSelected
+
+bb.0:
+  liveins: $sgpr0, $vgpr0
+  %0:vgpr(i32) = COPY $vgpr0
+  %1:sgpr(i32) = COPY $sgpr0
+  %2:sgpr(i32) = G_CONSTANT i32 1
+  %3:sgpr(i32) = G_CONSTANT i32 31
+  %4:sgpr(i32) = G_LSHR %1:sgpr, %3:sgpr(i32)
+  %5:sgpr(i32) = G_AND %4:sgpr, %2:sgpr
+  %6:vgpr(i32) = COPY %5:sgpr(i32)
+  %7:vgpr(i32) = G_ADD %6:vgpr, %0:vgpr
+  $vgpr0 = COPY %7:vgpr(i32)
+  S_ENDPGM 0, implicit $vgpr0
+
+# End machine code for function banked.
+
+# *** IR Dump After AMDGPURegBankCombiner (amdgpu-regbank-combiner) ***:
+# Machine code for function banked: IsSSA, NoPHIs, TracksLiveness, Legalized, RegBankSelected
+
+bb.0:
+  liveins: $sgpr0, $vgpr0
+  %0:vgpr(i32) = COPY $vgpr0
+  %1:sgpr(i32) = COPY $sgpr0
+  %3:sgpr(i32) = G_CONSTANT i32 31
+  %4:sgpr(i32) = G_LSHR %1:sgpr, %3:sgpr(i32)
+  %6:vgpr(i32) = COPY %4:sgpr(i32)
+  %7:vgpr(i32) = G_ADD %6:vgpr, %0:vgpr
+  $vgpr0 = COPY %7:vgpr(i32)
+  S_ENDPGM 0, implicit $vgpr0
+
+# End machine code for function banked.
+

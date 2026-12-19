@@ -1,0 +1,223 @@
+{
+ "body": {
+  "object": {
+   "alternatives": {
+    "list": {
+     "object": {
+      "at": "str",
+      "kind": "str",
+      "options": "int"
+     }
+    }
+   },
+   "arcs": {
+    "list": {
+     "object": {
+      "eventRefs": {
+       "object": {
+        "new": {
+         "list": "str"
+        },
+        "old": {
+         "list": "str"
+        }
+       }
+      },
+      "from": "str",
+      "guardRefs": {
+       "list": {
+        "object": {
+         "new": "str",
+         "old": "str",
+         "view": {
+          "enum": [
+           "same",
+           "not"
+          ]
+         }
+        }
+       }
+      },
+      "id": "str",
+      "newRoute": "route",
+      "oldRoute": "route",
+      "to": "str"
+     }
+    }
+   },
+   "contractHash": "str",
+   "coverage": {
+    "enum": [
+     "complete",
+     "partial",
+     "none"
+    ]
+   },
+   "cuts": {
+    "list": {
+     "object": {
+      "id": "str",
+      "kind": {
+       "enum": [
+        "control",
+        "dataflow"
+       ]
+      },
+      "ports": {
+       "list": "port"
+      }
+     },
+     "optional": {
+      "anchorNew": {
+       "list": "any"
+      },
+      "anchorOld": {
+       "list": "any"
+      },
+      "newPoint": {
+       "list": "any"
+      },
+      "oldPoint": {
+       "list": "any"
+      },
+      "phase": "str",
+      "role": {
+       "enum": [
+        "entry",
+        "header",
+        "join",
+        "exit",
+        "inner"
+       ]
+      }
+     }
+    }
+   },
+   "expansions": {
+    "list": {
+     "list": "str"
+    }
+   },
+   "gaps": {
+    "list": "gap"
+   },
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "id": "str",
+   "pairCoverage": {
+    "list": {
+     "object": {
+      "arcRefs": {
+       "list": "str"
+      },
+      "cut": "str",
+      "excludedPairs": {
+       "list": {
+        "object": {
+         "newPrefix": {
+          "list": "str"
+         },
+         "obligationId": "str",
+         "oldPrefix": {
+          "list": "str"
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "parent": {
+    "nullable": "str"
+   },
+   "truncated": "bool"
+  }
+ },
+ "defs": {
+  "gap": {
+   "object": {
+    "blocks": "str",
+    "name": "str",
+    "new": {
+     "nullable": "str"
+    },
+    "old": {
+     "nullable": "str"
+    }
+   },
+   "optional": {
+    "allowed": "int",
+    "limit": "str",
+    "nodes": {
+     "list": "int"
+    },
+    "value": "int"
+   }
+  },
+  "port": {
+   "object": {
+    "evidence": {
+     "list": "use"
+    },
+    "id": "str",
+    "newRead": {
+     "object": {
+      "def": "str"
+     }
+    },
+    "oldRead": {
+     "object": {
+      "def": "str"
+     }
+    },
+    "type": "str",
+    "view": {
+     "enum": [
+      "same",
+      "not"
+     ]
+    }
+   }
+  },
+  "route": {
+   "object": {
+    "edges": {
+     "list": "str"
+    },
+    "steps": {
+     "list": "int"
+    }
+   },
+   "optional": {
+    "stopHit": "int"
+   }
+  },
+  "use": {
+   "object": {
+    "kind": {
+     "enum": [
+      "operand",
+      "write",
+      "edge",
+      "guard",
+      "observation"
+     ]
+    }
+   },
+   "optional": {
+    "exit": "str",
+    "index": "int",
+    "new": "str",
+    "old": "str",
+    "port": "str",
+    "slot": "int"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "AlignmentPlan/v1"
+}

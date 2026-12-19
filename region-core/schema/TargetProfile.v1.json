@@ -1,0 +1,68 @@
+{
+ "body": {
+  "object": {
+   "abi": "str",
+   "capabilities": {
+    "list": "str"
+   },
+   "captureCompiler": "any",
+   "decoder": "str",
+   "effects": "str",
+   "entry": "str",
+   "features": {
+    "list": "str"
+   },
+   "gaps": {
+    "list": "str"
+   },
+   "isaRevision": "str",
+   "model": "str",
+   "modelPin": "str",
+   "observationRule": {
+    "object": {
+     "inputs": "str",
+     "outputs": "str",
+     "terminators": {
+      "list": "str"
+     },
+     "version": "int"
+    }
+   },
+   "observations": "str",
+   "provenance": {
+    "map": "any"
+   },
+   "representation": {
+    "object": {
+     "kind": {
+      "enum": [
+       "gmir",
+       "selected-mir",
+       "assembly",
+       "abstract"
+      ]
+     },
+     "registerBanks": {
+      "enum": [
+       "ignored",
+       "none"
+      ]
+     },
+     "stage": "any"
+    }
+   },
+   "semantics": {
+    "object": {
+     "llvm": "str",
+     "profile": "str",
+     "protocol": "int"
+    }
+   },
+   "targetId": "str",
+   "waveSize": "any"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "TargetProfile/v1"
+}

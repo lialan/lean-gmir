@@ -30,9 +30,11 @@ bash integration/reflection.sh
 lake env lean integration/Context.lean
 lake env lean integration/VectorIndex.lean
 lake env lean integration/Intrinsic.lean
-for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench; do
+for suite in setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay regions; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
+lake env leanchecker RegionCore
+python3 -S -m unittest discover -s region-core/tests -p 'test_*.py'
 python3 -S integration/logic_audit.py
 python3 -S integration/replay.py
 tool=.consumer/tools/gisel-rule-synth

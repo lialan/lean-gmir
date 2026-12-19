@@ -1,0 +1,78 @@
+{
+ "body": {
+  "object": {
+   "argv": {
+    "list": {
+     "list": "str"
+    }
+   },
+   "captureCompiler": "any",
+   "changedList": {
+    "list": "any"
+   },
+   "limits": {
+    "map": "any"
+   },
+   "modelPin": "str",
+   "pairCheck": {
+    "object": {
+     "checks": {
+      "map": "any"
+     },
+     "status": {
+      "enum": [
+       "pass",
+       "fail",
+       "not-run"
+      ]
+     }
+    }
+   },
+   "pairing": {
+    "map": "any"
+   },
+   "passManager": {
+    "enum": [
+     "legacy",
+     "new",
+     "unknown"
+    ]
+   },
+   "snapshots": {
+    "map": "any"
+   },
+   "source": {
+    "enum": [
+     "same-run",
+     "paired-replay",
+     "different-version",
+     "expectation",
+     "supplied"
+    ]
+   },
+   "structuralChecks": {
+    "map": "any"
+   },
+   "trust": {
+    "object": {
+     "capture": "str"
+    },
+    "optional": {
+     "isolation": "str",
+     "opcodes": "any",
+     "paths": {
+      "list": "str"
+     }
+    }
+   }
+  },
+  "optional": {
+   "ruleSwitches": {
+    "list": "str"
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "Capture/v1"
+}

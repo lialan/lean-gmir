@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
 from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
+from target import byte_order, subtargets, target_fields
 from worker import BIN, require
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
@@ -232,15 +233,26 @@ def compile_side(binary, args, path, cut, dest, *, forward=False, isolated=False
         from compilers import invocation
         argv = invocation(binary, path, argv[1:-1])
     info = dict(argv=argv, dump=dest.name)
-    try:
-        proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
-    except subprocess.TimeoutExpired:
-        return dict(info, error="timeout"), {}
-    dest.write_bytes(proc.stdout)
-    info.update(sha256=sha(dest), exit=proc.returncode)
-    if proc.returncode or b"not a recognized" in proc.stderr:
-        return dict(info, error=proc.stderr[:1024].decode(errors="replace") or "llc failed"), {}
-    text = proc.stdout.decode()
+    if forward:
+        from region_capture import CaptureLimit, run_llc
+        log = dest.with_suffix(".err")
+        try:
+            code = run_llc(argv, dest, log, cwd=path.parent)
+        except CaptureLimit as exc:
+            return dict(info, error="timeout" if str(exc) == "wallSeconds" else "limit " + str(exc)), {}
+        errors, output = log.read_bytes()[:1 << 16], dest.read_bytes()
+        log.unlink()
+    else:
+        try:
+            proc = subprocess.run(argv, capture_output=True, timeout=30, cwd=path.parent)
+        except subprocess.TimeoutExpired:
+            return dict(info, error="timeout"), {}
+        code, errors, output = proc.returncode, proc.stderr, proc.stdout
+        dest.write_bytes(output)
+    info.update(sha256=sha(dest), exit=code)
+    if code or b"not a recognized" in errors:
+        return dict(info, error=errors[:1024].decode(errors="replace") or "llc failed"), {}
+    text = output.decode()
     info.update(target_fields(text))
     info["littleEndian"] = byte_order(info["layout"])
     if forward:
@@ -372,18 +384,6 @@ def refinement(directory, cache, rewrite):
     return dict(status=item["status"], forward=item)
 
 
-def subtargets(text):
-    """Read per-function CPU and feature attributes from the embedded IR."""
-    groups = dict(re.findall(r"^ +attributes #(\d+) = \{ (.*) \}$", text, re.M))
-    result = {}
-    for name, group in re.findall(r"^ +define [^@\n]+@([\w.]+)\([^\n]*\)(?: #(\d+))? \{$", text, re.M):
-        if group and group not in groups:
-            continue
-        attrs = groups.get(group, "")
-        result[name] = dict(re.findall(r'"(target-cpu|target-features)"="([^"]*)"', attrs))
-    return result
-
-
 def compare_pass(name, before, after, a, b, directory, cache, diff_only):
     if not before or not after:
         return dict(status="NO_COMPARABLE_GMIR", base=bool(before), head=bool(after))
@@ -432,17 +432,6 @@ def output_dir(args):
     if args.output:
         directory.mkdir(parents=True)
     return directory
-
-
-def byte_order(layout):
-    return {"e": True, "E": False}.get(layout.partition("-")[0])
-
-
-def target_fields(text):
-    def field(name):
-        match = re.search(r'^ *target ' + name + r' = "([^"]+)"', text, re.M)
-        return match[1] if match else ""
-    return dict(triple=field("triple"), layout=field("datalayout"))
 
 
 def snapshot(path):
@@ -494,17 +483,54 @@ def diff(args):
     require(left and right, "expected LLVM YAML MIR dumps")
     directory = output_dir(args)
     cache, results = {}, {}
-    for name in sorted(left.keys() | right.keys()):
-        if args.forward:
-            results[name] = compare_pass(name, left.get(name), right.get(name), a, b,
-                                         directory, cache, args.diff_only)
-        else:
-            results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                    a["layout"], fixture=True, triple=a["triple"])
     report = dict(base=a, head=b, functions=results)
     if args.forward:
+        batch = region_batch(directory, args)
+        for name in sorted(left.keys() | right.keys()):
+            forward_row(batch, name, left.get(name), right.get(name), a, b, (base, head), results,
+                        source=args.before.name, diff_only=args.diff_only)
+        finish(batch, report, cache)
         report["forwardOnly"] = True
+        return save(directory, report, cache)
+    for name in sorted(left.keys() | right.keys()):
+        results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
+                                a["layout"], fixture=True, triple=a["triple"])
     return save(directory, report, cache)
+
+
+def region_batch(directory, args):
+    from regions import Batch
+    return Batch(directory, args.command, cache=not getattr(args, "no_cache", False))
+
+
+def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_only, capture=None,
+                comparison="base.after_refines_base.before", limit=None):
+    """Queue one function for both paths, or settle it without a proof."""
+    from region_capture import document, store, structural_checks
+    from regions import only_regions, pairing
+    results[name] = None
+    if diff_only or not left or not right:
+        results[name] = compare_pass(name, left, right, a, b, batch.directory, None, diff_only)
+        return
+    legacy = None
+    if not (only_regions(left[0]) or only_regions(right[0])):
+        legacy = compare_pass(name, left, right, a, b, batch.directory, None, False)
+    if capture is None:
+        hashes = [store(batch.directory, t.encode()) for t in texts]
+        capture = document(
+            pairing=pairing(name, source=source), source="supplied",
+            snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
+            pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
+    batch.add(texts, name, capture, comparison, lambda row: results.update({name: row}), legacy, limit)
+
+
+def finish(batch, report, cache):
+    """Prove every queued goal in one batch and add the totals."""
+    batch.finish()
+    cache.update(batch.answers)
+    rows = report["functions"].values() if "functions" in report else [
+        fn for run in report["runs"] for fn in run.get("functions", {}).values()]
+    report.update(batch.totals(rows))
 
 
 def save(directory, report, cache):
@@ -512,6 +538,49 @@ def save(directory, report, cache):
     report.update(counts=counts)
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     return dict(output=str(directory), counts=counts, uniqueDirections=len(cache))
+
+
+def printed(flags):
+    """Print the machine code around a pass list in the run that changes it."""
+    passes = next(a for a in flags if a.startswith("-run-pass=")).partition("=")[2].split(",")
+    return passes, [*flags, "-print-before=" + passes[0], "-print-after=" + passes[-1]]
+
+
+def forward_run(batch, run, sides, flags, path, stem, llc, source, diff_only):
+    """Check the snapshot pair of each function, then queue it."""
+    import region_capture
+    from regions import pairing
+    passes, argv = printed(flags)
+    argv = [str(llc), *argv, "-o", "/dev/null", str(path)]
+    log, sink = stem.with_suffix(".log"), stem.with_suffix(".out")
+    code = region_capture.run_llc(argv, sink, log, cwd=path.parent)
+    sink.unlink()
+    text = log.read_text(errors="replace")
+    texts = [(batch.directory/run[s]["dump"]).read_text() for s in ("base", "head")]
+    hashes = [region_capture.store(batch.directory, t.encode()) for t in (*texts, text)]
+    run["log"] = dict(file=log.name, sha256=hashes[2], argv=argv, exit=code)
+    names = sorted(sides["base"].keys() | sides["head"].keys())
+    good = 0
+    for fn in names:
+        left, right = sides["base"].get(fn), sides["head"].get(fn)
+        check = region_capture.pair_check(*texts, text, fn, first=passes[0], last=passes[-1])
+        if code:
+            check = dict(status="fail", checks=dict(reason="printing run failed"))
+        if left and right and check["status"] == "fail":
+            run["functions"][fn] = dict(status="PAIR_UNVERIFIED", reason=check["checks"]["reason"])
+            continue
+        good += 1
+        capture = region_capture.document(
+            pairing=dict(pairing(fn, source=source, build=batch.compiler["sha256"], pipeline=run["run"],
+                                 passes=",".join(passes), log=hashes[2])),
+            source="paired-replay", compiler=batch.compiler, manager="legacy", pair=check,
+            argv=[run["base"]["argv"], run["head"]["argv"], argv],
+            snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
+            structural=region_capture.structural_checks(*texts, fn))
+        forward_row(batch, fn, left, right, run["base"], run["head"], texts, run["functions"], source=source,
+                    diff_only=diff_only, capture=capture)
+    if names and not good:
+        run.update(status="PAIR_UNVERIFIED", reason=run["functions"][names[0]]["reason"], functions={})
 
 
 def review(args):
@@ -525,13 +594,20 @@ def review(args):
     if args.command == "verify":
         report["source"] = "base llc vs head llc"
     cache, counts = {}, Counter()
+    explicit = getattr(args, "run", None)
+    if forward:
+        from region_capture import CaptureLimit, check_names, compiler_identity
+        batch = region_batch(directory, args)
+        batch.compiler = compiler_identity(args.llc.resolve())
     for i,(name,data) in enumerate(inputs(args.sources, report)):
         mir = name.endswith(".mir")
         path = directory/f"test-{i}{Path(name).suffix}"
         path.write_bytes(data)
         text = data.decode()
         report["tests"].append(dict(name=name, file=path.name, sha256=sha(path)))
-        commands = [] if forward and not mir else list(runs(text, mir))
+        commands = [] if forward and not mir else [explicit] if explicit else list(runs(text, mir))
+        if forward:
+            check_names(text)
         if not commands:
             counts["NO_COMPARABLE_GMIR"] += 1
             reason = "expected a MIR pass test" if forward and not mir else "no RUN"
@@ -566,19 +642,26 @@ def review(args):
                     run.update(status="UNSUPPORTED", reason="incompatible compiler targets")
                 elif not any(sides.values()):
                     run["status"] = "NO_COMPARABLE_GMIR"
+                elif forward:
+                    try:
+                        forward_run(batch, run, sides, flags, path, directory/str(index), args.llc.resolve(),
+                                    name, args.diff_only)
+                    except CaptureLimit as exc:
+                        run.update(status="CAPTURE_LIMIT", reason=str(exc), functions={})
+                    if "status" not in run:
+                        continue
                 else:
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
                         left, right = sides["base"].get(fn), sides["head"].get(fn)
-                        if forward:
-                            item = compare_pass(fn, left, right, run["base"], run["head"],
-                                                directory, cache, args.diff_only)
-                        else:
-                            item = compare(left, right, directory, cache, args.diff_only, run["head"]["layout"],
-                                           fixture=mir, triple=run["head"]["triple"])
+                        item = compare(left, right, directory, cache, args.diff_only, run["head"]["layout"],
+                                       fixture=mir, triple=run["head"]["triple"])
                         run["functions"][fn] = item
                         counts[item["status"]] += 1
                     continue
                 counts[run["status"]] += 1
+    if forward:
+        finish(batch, report, cache)
+        counts.update(fn["status"] for run in report["runs"] for fn in run.get("functions", {}).values())
     if not counts:
         counts["NO_COMPARABLE_GMIR"] += 1
     validation = Counter(item["status"] for run in report["runs"]

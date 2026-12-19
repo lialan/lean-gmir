@@ -1,29 +1,42 @@
 """Portable evidence for a single rewrite. Replay never invokes search."""
+import bisect
+from functools import cache
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import bitwise
 import frozen
 import models
+from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
 
 
 def dependencies():
-    files = [*sorted((ROOT/"GMIR").glob("*.lean"))]
-    files += [ROOT/f for f in ("GMIR.lean", "Main.lean", "AMDGCN.lean", "lean-toolchain",
-                               "lakefile.toml", "lake-manifest.json", "integration/worker.py",
-                               "integration/bitwise.py", "integration/frozen.py", "integration/models.py", "integration/selection.py", "integration/policies.py",
-                               "integration/fixed.py", "integration/mir.py", "integration/proof.py", "integration/cli.py",
-                               "integration/analysis.py", "integration/opcodes.txt", "integration/verify.py", "integration/live_pr.py",
-                               "integration/live_ir.py", "integration/live_slices.py", "integration/compilers.py", "integration/gisel.py", "integration/slices.py", "integration/ir.py", "integration/cfg.py")]
-    return dict(header=HEADER, lean=toolchain(), files={
-        str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files})
+    """Read every file that decides whether a certificate is valid."""
+    return dict(header=HEADER, lean=toolchain(), files=checker_files())
+
+
+@cache
+def checker():
+    """One process reads the toolchain and the checker sources once."""
+    return dependencies()
+
+
+@cache
+def checker_digest():
+    return digest(checker())
+
+
+@cache
+def capabilities():
+    return call("capabilities", [])["checked"]
 
 
 def high_product(nodes, pair, single):
@@ -319,11 +332,9 @@ def families(dag):
     return terms
 
 
-def specialize(dag):
+def specialization_query(dag):
     terms = families(dag)
-    if not terms:
-        return None
-    source = statement(dag) + f"""
+    return terms and statement(dag) + f"""
 #eval do
   let groups : List (List Checked) := [{", ".join(terms)}]
   let matchesGoal := fun c : Checked => c.rule.json == rewrite.json
@@ -331,6 +342,12 @@ def specialize(dag):
     (List.findIdx? matchesGoal group).map fun j => [i,j]
   IO.println (Lean.toJson hit).compress
 """
+
+
+def specialize(dag):
+    source = specialization_query(dag)
+    if not source:
+        return None
     raw = subprocess.check_output(["lake","env","lean","--stdin"], input=source,
                                   cwd=ROOT, text=True, timeout=90)
     match = json.loads(raw)
@@ -628,11 +645,28 @@ def binary_boolean(dag):
 
 
 def search(names, dag):
+    proof = direct(names, dag)
+    if proof is not None or not may_specialize(dag):
+        return proof
+    for i, (guard, _) in enumerate(consequences(dag["guard"])):
+        if proof := specialize(dict(dag, guard=guard)):
+            return dict(proof, premise=i)
+    return None
+
+
+def may_specialize(dag):
+    # The registry predates the value predicates. Do not launch a separate
+    # specialization process per lane for these new atoms.
+    return not ("freeze" in dag or "model" in dag or has_value_facts(dag))
+
+
+def direct(names, dag):
+    """Search without a Lean process: fixed steps, registry and samples."""
     if "freeze" in dag:
         return frozen.search(dag["outputs"])
     if "model" in dag:
         return dict(model=dag["model"])
-    registry = call("capabilities", [])["checked"]
+    registry = capabilities()
     if dag in registry:
         return dict(registry=registry.index(dag))
     steps = congruence_steps(dag)
@@ -662,12 +696,6 @@ def search(names, dag):
                                for s, _ in result["outputs"]])
     if boolean:
         return dict(steps=["binaryBoolean"])
-    # The registry predates the value predicates. Do not launch a separate
-    # specialization process per lane for these new atoms.
-    if not has_value_facts(dag):
-        for i, (guard, _) in enumerate(consequences(dag["guard"])):
-            if proof := specialize(dict(dag, guard=guard)):
-                return dict(proof, premise=i)
     return None
 
 
@@ -688,10 +716,19 @@ def wordsym_scope(dag, layout):
 def candidates(names, dag, layout):
     proof = search(names, dag)
     if proof is not None:
-        if layout and "scalable" in layout and "witness" in proof:
-            proof = splat_witness(layout, proof)
-        yield proof
+        yield adapt(proof, layout)
         return
+    yield from tactics(dag, layout)
+
+
+def adapt(proof, layout):
+    if layout and "scalable" in layout and "witness" in proof:
+        return splat_witness(layout, proof)
+    return proof
+
+
+def tactics(dag, layout):
+    """Proof attempts that Lean can still reject."""
     if wordsym_scope(dag, layout):
         kind, = call("wordSymKind", [dag])
         if kind is not None:
@@ -1021,6 +1058,72 @@ def kernel(source, *, replaying=False):
     return check_sources([source], replaying=replaying)[0]
 
 
+STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0)
+
+
+def count(field, start):
+    STATS["lean_processes"] += 1
+    STATS[field] += round(1000 * (time.monotonic() - start))
+
+
+def check_library(source):
+    """Recheck the compiled library in the kernel."""
+    modules = ["GMIR", "AMDGCN"] if "import AMDGCN" in source else ["GMIR"]
+    start = time.monotonic()
+    subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, check=True,
+                   stdout=subprocess.DEVNULL, timeout=180,
+                   env={"LEAN_NUM_THREADS": "4", **os.environ})
+    STATS["library_check_count"] += 1
+    count("library_check_ms", start)
+
+
+def namespaced(i, body, extra):
+    body = body.removeprefix("import GMIR\n").removeprefix(extra).replace(bitwise.BIT_TACTICS, "")
+    return f"namespace Case{i}\n{body}\nend Case{i}\n"
+
+
+def run_cases(sources, timeout=90):
+    """Elaborate independent cases once. Return (printed lines, error) for each.
+
+    An error in one case leaves the others intact. A caller that publishes a
+    result still replays it in a fresh process that allows no error at all.
+    """
+    extra = "import AMDGCN\n" if any("import AMDGCN" in s for s in sources) else ""
+    text = "import GMIR\n" + extra + "open GMIR\n" + bitwise.BIT_TACTICS
+    ends = []
+    for i, body in enumerate(sources):
+        text += namespaced(i, body, extra)
+        ends.append(text.count("\n"))
+    first = len(("import GMIR\n" + extra + "open GMIR\n" + bitwise.BIT_TACTICS).splitlines())
+    results = [([], None) for _ in sources]
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"Cases.lean"
+        path.write_text(text)
+        start = time.monotonic()
+        try:
+            run = subprocess.run(["lake","env","lean","--json",str(path)], cwd=ROOT, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+        finally:
+            count("lean_elab_ms", start)
+    if run.returncode not in (0, 1):
+        raise RuntimeError(f"Lean returned {run.returncode}: {run.stderr[:1200]}")
+    failed = False
+    for line in run.stdout.splitlines():
+        message = json.loads(line)
+        at = message["pos"]["line"]
+        if at <= first or at > ends[-1]:
+            raise RuntimeError("Lean message outside every case: " + message["data"][:400])
+        i = bisect.bisect_left(ends, at)
+        if message["severity"] == "error":
+            failed = True
+            results[i] = (results[i][0], results[i][1] or message["data"])
+        elif message["severity"] == "information":
+            results[i][0].append(message["data"].strip())
+    if failed != (run.returncode == 1):
+        raise RuntimeError("Lean status disagrees with its messages")
+    return results
+
+
 def check_sources(sources, *, replaying):
     # Independent rewrites can share a Lean invocation. Keep a separate axiom
     # report for each theorem, in the same order as the input rewrites.
@@ -1031,17 +1134,15 @@ def check_sources(sources, *, replaying):
         source = "import GMIR\n" + extra + "open GMIR\n" + bitwise.BIT_TACTICS
         for i, body in enumerate(sources):
             demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
-            body = body.removeprefix("import GMIR\n").removeprefix(extra).replace(bitwise.BIT_TACTICS, "")
-            source += f"namespace Case{i}\n{body}\nend Case{i}\n"
-    modules = ["GMIR", "AMDGCN"] if "import AMDGCN" in source else ["GMIR"]
-    subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, check=True,
-                   stdout=subprocess.DEVNULL, timeout=180,
-                   env={"LEAN_NUM_THREADS": "4", **os.environ})
+            source += namespaced(i, body, extra)
+    check_library(source)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"Replay.lean"
         path.write_text(source)
+        start = time.monotonic()
         run = subprocess.run(["lake","env","lean",str(path)], cwd=ROOT, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        count("lean_elab_ms", start)
         if replaying and run.returncode == 1 and "error:" in run.stdout:
             raise Rejected("Lean rejected proof: " + run.stdout[:1200])
         if run.returncode:
@@ -1056,7 +1157,7 @@ def check_sources(sources, *, replaying):
 
 def certify(text, names, dag, proof, layout=None):
     source = proof_source(names, dag, proof, layout)
-    body = dict(format=1, dependencies=dependencies(), rewrite=text, inputs=names, dag=dag,
+    body = dict(format=1, dependencies=checker(), rewrite=text, inputs=names, dag=dag,
                 status="REFUTED" if "witness" in proof else "PROVED", proof=proof,
                 lean=digest(source))
     if layout:
@@ -1106,12 +1207,85 @@ def prove_many(items):
     return [(statement(dag, layout), None) for _, _, dag, layout in items]
 
 
+def audited(lines):
+    """Read the single axiom report that a verified case prints."""
+    reports = [json.loads(x) for x in lines]
+    if len(reports) != 1 or type(reports[0]) is not dict or reports[0].keys() != {"checked"}:
+        raise RuntimeError("missing kernel report")
+    return sorted(reports[0]["checked"])
+
+
+def prove_batch(items):
+    """Prove many rewrites with a constant number of Lean processes.
+
+    One library check covers the batch. One process specializes the registry.
+    Then at most three rounds try the remaining tactics of every open item.
+    A round that exceeds its time limit runs its uncertain items one by one.
+    """
+    results = [None] * len(items)
+    choices, queries = {}, []
+    for i, (_, names, dag, layout) in enumerate(items):
+        proof = direct(names, dag)
+        if proof is not None:
+            choices[i] = iter([adapt(proof, layout)])
+            continue
+        choices[i] = tactics(dag, layout)
+        if may_specialize(dag):
+            for k, (guard, _) in enumerate(consequences(dag["guard"])):
+                if source := specialization_query(dict(dag, guard=guard)):
+                    queries.append((i, k, source))
+    if queries:
+        hits = {}
+        for (i, k, _), (lines, error) in zip(queries, run_cases([q[2] for q in queries]), strict=True):
+            if not error and (match := json.loads(lines[-1])) is not None:
+                hits.setdefault(i, dict(specialization=match, premise=k))
+        choices.update((i, iter([hit])) for i, hit in hits.items())
+    checked = False
+    while choices:
+        jobs = {}
+        for i, options in list(choices.items()):
+            proof = next(options, None)
+            if proof is None:
+                del choices[i]
+                results[i] = (statement(*items[i][2:]), None)
+            else:
+                text, names, dag, layout = items[i]
+                jobs[i] = (proof, *certify(text, names, dag, proof, layout))
+        if not jobs:
+            break
+        if not checked:
+            check_library("".join(source for _, source, _ in jobs.values()))
+            checked = True
+        order = list(jobs)
+        try:
+            answers = dict(zip(order, run_cases([jobs[i][1] for i in order]), strict=True))
+        except subprocess.TimeoutExpired:
+            answers = {}
+            for i in order:
+                try:
+                    answers[i], = run_cases([jobs[i][1]])
+                except subprocess.TimeoutExpired:
+                    answers[i] = ([], "time limit")
+        for i, (lines, error) in answers.items():
+            proof, source, body = jobs[i]
+            if error is None:
+                body["axioms"] = audited(lines)
+                results[i] = (source, dict(body=body, sha256=digest(body)))
+                del choices[i]
+            elif not proof.keys() & {"bitwise", "facts", "wordSym"}:
+                raise RuntimeError("Lean rejected a fixed proof: " + error[:1200])
+    return results
+
+
 def checked_results(jobs):
     """Replay canonical certificates in a fresh process before publishing them."""
     data = [canonical(package) + b"\n" for package, _, _ in jobs]
     paths = [path for _, path, _ in jobs]
-    results = json.loads(subprocess.check_output(
+    reply = json.loads(subprocess.check_output(
         [sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data), timeout=300))
+    for k, v in reply["stats"].items():
+        STATS[k] += v
+    results = reply["results"]
     for (package, _, certificate), raw, result in zip(jobs, data, results, strict=True):
         demand(result["replay"] == "ACCEPTED" and result["status"] == package["body"]["status"])
         if certificate:
@@ -1155,5 +1329,6 @@ def replay_many(items):
 
 if __name__ == "__main__":
     # One canonical JSON line per original MIR path. Replay never calls search.
-    print(json.dumps(replay_many((data, Path(path).read_bytes())
-                                 for data, path in zip(sys.stdin.buffer, sys.argv[1:], strict=True))))
+    answers = replay_many((data, Path(path).read_bytes())
+                          for data, path in zip(sys.stdin.buffer, sys.argv[1:], strict=True))
+    print(json.dumps(dict(results=answers, stats=STATS)))

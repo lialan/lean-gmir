@@ -1,0 +1,67 @@
+"""Evidence files, their digests and the per-pair manifest."""
+from pathlib import Path
+
+from . import schema
+from .canon import canonical, digest, loads, require
+
+HASHED = ("id", "profile", "direction", "contractHash", "alignmentHash", "boundaryIds", "source", "target",
+          "entry", "exits", "frame", "effects", "constraints", "control", "gaps")
+
+
+def region_hash(region):
+    body = {k: region[k] for k in HASHED}
+    body["control"] = dict(body["control"], loops=[
+        {k: v for k, v in x.items() if k not in ("invariantCandidate", "rankCandidate")}
+        for x in body["control"]["loops"]])
+    return digest(body)
+
+
+LIMITS = dict(inputs=16, outputs=64, instructionsPerSide=64, nodes=64, bytes=65536)
+FILES = {"captureHash": "capture.json", "contractHash": "contract.json", "alignmentHash": "alignment.json",
+         "coverageHash": "coverage.json", "relationHash": "relations.json", "instancesHash": "instances.json"}
+
+
+def budget(**changes):
+    doc = schema.stamp("Budget/v1", maxAlignments=4, maxRelationSets=8, maxExpansions=2, differentialInputs=64,
+                       maxVisitedNodes=None, maxCandidatePlans=None, wallMs=None, limits=dict(LIMITS))
+    limits = changes.pop("limits", {})
+    require(set(changes) <= set(doc) and set(limits) <= set(LIMITS), "budget field")
+    require(all(v <= LIMITS[k] for k, v in limits.items()), "budget limits exceed the verifier")
+    doc.update(changes)
+    doc["limits"].update(limits)
+    return schema.check(doc, "Budget/v1")
+
+
+def manifest(files, regions, certificates, *, search_deps, checker_deps, used_budget, trust, identity):
+    """Bind every evidence file of one function pair.
+
+    `files` maps a name to its document. A stage that never ran has no file
+    and its digest is null.
+    """
+    def hashed(name):
+        return digest(files[name]) if name in files else None
+    return schema.stamp(
+        "EvidenceManifest/v1", identity=identity,
+        profileHashes={s: hashed(f"profile.{s}.json") for s in ("old", "new")},
+        graphs={s: hashed(f"graph.{s}.json") for s in ("old", "new")},
+        regionHashes=[region_hash(r) for r in regions], regionsHash=hashed("regions.json"),
+        proofRoot=proof_root(files["proof-plan.json"], certificates) if "proof-plan.json" in files else None,
+        protocols={k: f"{v['schema']}#{v['revision']}" for k, v in sorted(files.items())},
+        searchDeps=search_deps, checkerDeps=checker_deps, budget=used_budget, trust=trust,
+        **{k: hashed(name) for k, name in FILES.items()})
+
+
+def proof_root(plan, certificates):
+    return digest(dict(plan=digest(plan), certificates=sorted(certificates)))
+
+
+def read(directory, name, kind):
+    data = (Path(directory) / name).read_bytes()
+    doc = loads(data)
+    require(canonical(doc) + b"\n" == data, name + " is not canonical")
+    return schema.check(doc, kind)
+
+
+def write(directory, name, doc):
+    schema.check(doc, doc["schema"])
+    (Path(directory) / name).write_bytes(canonical(doc) + b"\n")

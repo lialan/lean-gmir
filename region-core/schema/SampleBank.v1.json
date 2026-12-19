@@ -1,0 +1,21 @@
+{
+ "body": {
+  "object": {
+   "attempt": {
+    "nullable": "str"
+   },
+   "cut": "str",
+   "new": {
+    "list": "str"
+   },
+   "old": {
+    "list": "str"
+   },
+   "port": "str",
+   "source": "str"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "SampleBank/v1"
+}

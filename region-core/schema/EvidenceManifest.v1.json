@@ -1,0 +1,79 @@
+{
+ "body": {
+  "object": {
+   "alignmentHash": {
+    "nullable": "str"
+   },
+   "budget": "any",
+   "captureHash": "str",
+   "checkerDeps": "str",
+   "contractHash": {
+    "nullable": "str"
+   },
+   "coverageHash": {
+    "nullable": "str"
+   },
+   "graphs": {
+    "object": {
+     "new": {
+      "nullable": "str"
+     },
+     "old": {
+      "nullable": "str"
+     }
+    }
+   },
+   "identity": {
+    "map": "any"
+   },
+   "instancesHash": {
+    "nullable": "str"
+   },
+   "profileHashes": {
+    "object": {
+     "new": {
+      "nullable": "str"
+     },
+     "old": {
+      "nullable": "str"
+     }
+    }
+   },
+   "proofRoot": {
+    "nullable": "str"
+   },
+   "protocols": {
+    "map": "str"
+   },
+   "regionHashes": {
+    "list": "str"
+   },
+   "regionsHash": {
+    "nullable": "str"
+   },
+   "relationHash": {
+    "nullable": "str"
+   },
+   "searchDeps": "str",
+   "trust": {
+    "object": {
+     "binding": {
+      "enum": [
+       "python-checked"
+      ]
+     },
+     "capture": "str",
+     "transport": {
+      "enum": [
+       "kernel-chunks",
+       "compiled-checker"
+      ]
+     }
+    }
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "EvidenceManifest/v1"
+}

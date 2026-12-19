@@ -1,0 +1,353 @@
+"""Strict replay rejects each injected fault, even with fresh manifest digests."""
+import copy
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import region_fixtures as fx
+import dependencies
+import proof
+import region_replay
+from region_core import evidence, instances, proofplan
+from region_core.canon import canonical, digest, loads, local_id
+from region_core.check import KINDS
+from region_core.discovery import discover
+from region_core.graph.model import Graph
+from test_regions import gmir
+
+
+def edit(directory, name, change):
+    """Apply one change to a JSON file and keep its canonical form."""
+    path = directory / name
+    doc = loads(path.read_bytes())
+    change(doc)
+    path.write_bytes(canonical(doc) + b"\n")
+
+
+def reseal(directory, **changes):
+    """Compute every digest again, in the manifest and between the files."""
+    old = loads((directory / "manifest.json").read_bytes())
+    if all((directory / n).is_file() for n in KINDS):
+        coverage = loads((directory / "coverage.json").read_bytes())
+        edit(directory, "regions.json", lambda d: [r.update(coverageRef=digest(coverage)) for r in d["regions"]])
+        files = {n: loads((directory / n).read_bytes()) for n in KINDS}
+        if old["coverageHash"] != digest(coverage):
+            plan = proofplan.build(files["alignment.json"], files["contract.json"], coverage,
+                                   files["regions.json"]["regions"], files["relations.json"],
+                                   files["instances.json"]["instances"])
+            (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
+    files = {n: loads((directory / n).read_bytes()) for n in KINDS}
+    certificates = {x["certificateSha256"] for x in files["instances.json"]["instances"] if x["certificateSha256"]}
+    identity = dict(old["identity"], **changes.get("identity", {}))
+    new = evidence.manifest(files, files["regions.json"]["regions"], certificates, search_deps=old["searchDeps"],
+                            checker_deps=changes.get("checker", old["checkerDeps"]), used_budget=old["budget"],
+                            trust=old["trust"], identity=identity)
+    (directory / "manifest.json").write_bytes(canonical(new) + b"\n")
+
+
+def rebuild(directory, profile=None, conclusion=None):
+    """Change the contract and derive every other document from it again."""
+    files = {n: loads((directory / n).read_bytes()) for n in KINDS}
+    made, plan, coverage = files["contract.json"], files["alignment.json"], files["coverage.json"]
+    regions, old = files["regions.json"]["regions"], loads((directory / "manifest.json").read_bytes())
+    made.update(semanticProfile=profile or made["semanticProfile"], conclusion=conclusion or made["conclusion"])
+    plan["contractHash"] = digest(made)
+    plan["id"] = local_id({k: v for k, v in plan.items() if k != "id"})
+    names = {}
+    for r in regions:
+        r.update(contractHash=digest(made), alignmentHash=digest(plan), profile=made["semanticProfile"])
+        names[r["id"]] = local_id({k: v for k, v in r.items() if k not in ("id", "coverageRef", "obligationIds")})
+        r["id"] = names[r["id"]]
+    for x in coverage["regions"]:
+        x["id"] = names[x["id"]]
+    for r in regions:
+        r["coverageRef"] = digest(coverage)
+    graphs = [Graph(files[f"graph.{s}.json"]) for s in ("old", "new")]
+    nodes = type("Plan", (), dict(doc=plan, context=coverage["contextBlocks"]))
+    files["relations.json"], _ = discover(nodes, regions, *graphs, made, old["budget"])
+    rows = files["instances.json"]["instances"]
+    table = {r["id"]: r for r in regions}
+    rows[:] = [instances.record(table[names[x["regionId"]]], x["dag"], made, checker_deps=old["checkerDeps"],
+                                search_deps=old["searchDeps"], raw=x["raw"], rewrite=x["rewrite"], status=x["status"],
+                                certificate=x["certificate"], certificate_sha=x["certificateSha256"]) for x in rows]
+    files["proof-plan.json"] = proofplan.build(plan, made, coverage, regions, files["relations.json"], rows)
+    for n, doc in files.items():
+        (directory / n).write_bytes(canonical(doc) + b"\n")
+    reseal(directory)
+
+
+class Replay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.outputs = {}
+        for name in ("chain-n10", "count-mask"):
+            source = fx.offline(cls.root / ("in-" + name), dict(base=fx.saved(name)), head="1" * 40)
+            cls.outputs[name] = cls.root / name
+            run = gmir("offline", source, "--output", cls.root / name)
+            if run.returncode:
+                raise AssertionError(run.stdout + run.stderr)
+        pair = fx.pairs()["two_consumers_wrong"]
+        for k, which in enumerate(("before", "after")):
+            (cls.root / (which + ".mir")).write_text(fx.module(dict(f=pair[k])))
+        cls.outputs["two"] = cls.root / "two"
+        run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "two")
+        if run.returncode:
+            raise AssertionError(run.stdout + run.stderr)
+
+        old = """%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %x
+            %d = G_AND %y, #255\n%e = G_AND %d, #15\n%s = G_XOR %e, %y"""
+        new = "%b = G_AND %x, #15\n%r = G_XOR %b, %x\n%e = G_AND %y, #14\n%s = G_XOR %e, %y"
+        wrong = [fx.block(x, "%r %s") for x in (old, new)]
+        for k, which in enumerate(("before", "after")):
+            (cls.root / (which + ".mir")).write_text(fx.module(dict(f=wrong[k])))
+        cls.outputs["mixed"] = cls.root / "mixed"
+        run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "mixed")
+        if run.returncode:
+            raise AssertionError(run.stdout + run.stderr)
+
+    def copy(self, name):
+        target = Path(tempfile.mkdtemp(dir=self.root)) / "run"
+        shutil.copytree(self.outputs[name], target)
+        path, = target.glob("evidence/*")
+        return path
+
+    def rejected(self, path, field):
+        """No certificate may even reach Lean when the binding is wrong."""
+        def reached(*_):
+            raise AssertionError("the fault passed every binding check")
+        with mock.patch.object(region_replay.Adapter, "replay", reached):
+            with self.assertRaises(proof.Rejected) as caught:
+                region_replay.strict(path)
+        self.assertIn(field, str(caught.exception))
+
+    def test_accepts_the_untouched_directory(self):
+        path = self.copy("chain-n10")
+        run = gmir("replay", "--evidence", path, "--strict")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        answer, = json.loads(run.stdout)["manifests"]
+        self.assertEqual((answer["status"], answer["bindingChecks"], answer["proved"]), ("ACCEPTED", 1, 1))
+        self.assertIn("MIR text parser", answer["trusted"])
+        self.assertIn("graphs", answer["rechecked"])
+        self.assertFalse(answer["searchDepsChanged"])
+
+    def test_replay_never_searches(self):
+        # A fresh process may not load any of the search modules.
+        code = ("import sys; sys.path[:0]=sys.argv[2:]; import region_replay; region_replay.core.prepare("
+                "sys.argv[1], region_replay.Adapter()); print([m for m in sys.modules if m.startswith(("
+                "'region_core.alignment','region_core.discovery','region_core.planner','region_core.closure',"
+                "'region_core.keys'))])")
+        run = subprocess.run([sys.executable, "-S", "-c", code, str(self.copy("chain-n10")), str(fx.ROOT / "integration"),
+                              str(fx.ROOT / "region-core/python")], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "[]"), run.stderr)
+
+    def test_cli_names_the_field(self):
+        path = self.copy("chain-n10")
+        edit(path, "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs"))
+        reseal(path)
+        run = gmir("replay", "--evidence", path, "--strict")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("REPLAY_REJECTED", run.stderr)
+
+    def fault(self, base, name, change, field):
+        with self.subTest(file=name, field=field):
+            path = self.copy(base)
+            before = (path / name).read_bytes()
+            edit(path, name, change)
+            self.assertNotEqual((path / name).read_bytes(), before, "the fault changed nothing")
+            reseal(path)
+            self.rejected(path, field)
+
+    def test_instance_bindings(self):
+        def rebind(doc):
+            doc["instances"][0]["inputs"][0]["old"] = doc["instances"][0]["inputs"][0]["old"].replace("$vgpr0", "$vgpr1") \
+                if "entry/" in doc["instances"][0]["inputs"][0]["old"] else "bb.0:0#0"
+        self.fault("two", "instances.json", rebind, "instances[]")
+
+        def swap_inputs(doc):
+            row = doc["instances"][0]["dag"]
+            node = next(n for n in row["nodes"] if len(n[3]) == 2)
+            node[3].reverse()
+        self.fault("two", "instances.json", swap_inputs, "instances[].dag")
+        self.fault("two", "instances.json", lambda d: d["instances"][0]["dag"]["outputs"].reverse(), "instances[].dag")
+
+        def swap_uses(doc):
+            rows = doc["instances"][0]["outputs"]
+            rows[0]["uses"], rows[1]["uses"] = rows[1]["uses"], rows[0]["uses"]
+        self.fault("two", "instances.json", swap_uses, "instances[].outputs")
+
+        def cover(doc):
+            doc["instances"][0]["coveredIds"]["old"][0][1] += 1
+        self.fault("two", "instances.json", cover, "instances[].coveredIds")
+        self.fault("two", "instances.json", lambda d: d["instances"][0]["raw"]["old"].update(sha256="0" * 64),
+                   "instances[].raw")
+        self.fault("two", "instances.json", lambda d: d["instances"][0].update(status="PROVED", regionId="0" * 16), "instances[]")
+        self.fault("two", "instances.json", lambda d: d.update(instances=[]), "instances[] coverage")
+
+    def test_identity(self):
+        path = self.copy("chain-n10")
+        reseal(path, identity=dict(head="2" * 40))
+        self.rejected(path, "capture.pairing.head")
+        path = self.copy("chain-n10")
+        edit(path, "capture.json", lambda d: d["pairing"].update(head="2" * 40))
+        reseal(path)
+        self.rejected(path, "capture.pairing.head")
+        # Both records agree here, so only the dump frames can tell.
+        path = self.copy("chain-n10")
+        edit(path, "capture.json", lambda d: d["pairing"].update(occurrence=1))
+        reseal(path, identity=dict(occurrence=1))
+        self.rejected(path, "capture.pairCheck")
+
+    def test_snapshots(self):
+        path = self.copy("chain-n10")
+        capture = loads((path / "capture.json").read_bytes())
+        sha = capture["snapshots"]["base.after"]["sha256"]
+        (path.parents[1] / "snapshots" / sha).unlink()
+        self.rejected(path, "capture.snapshots")
+        path = self.copy("chain-n10")
+        edit(path, "capture.json", lambda d: d["snapshots"].update({"base.after": dict(missing="gone")}))
+        reseal(path)
+        self.rejected(path, "capture.snapshots.base.after")
+        # The after snapshot of another input, with and without a pass log.
+        for log in (True, False):
+            path = self.copy("chain-n10")
+            import region_capture
+            other = region_capture.store(path.parents[1], fx.saved("chain-n100")["after"].encode())
+
+            def swap(doc):
+                doc["snapshots"]["base.after"]["sha256"] = other
+                if not log:
+                    doc["pairCheck"] = dict(status="not-run", checks={})
+            edit(path, "capture.json", swap)
+            reseal(path)
+            self.rejected(path, "capture.pairCheck" if log else "graph.new.json")
+
+    def test_contract_and_coverage(self):
+        self.fault("chain-n10", "contract.json", lambda d: d.update(conclusion="total_on_admissible_inputs"),
+                   "contract.conclusion")
+
+        def swap_pair(doc):
+            a, b = doc["contextBlocks"][:2]
+            a["newNodes"], b["newNodes"] = b["newNodes"], a["newNodes"]
+        self.fault("chain-n10", "coverage.json", swap_pair, "contextBlocks[].map")
+        self.fault("count-mask", "coverage.json", lambda d: d.update(status="complete"), "coverage.status")
+        self.fault("count-mask", "coverage.json", lambda d: d.update(gaps=[]), "coverage")
+
+    def test_complete_reseal(self):
+        """An attacker who derives every file again still cannot widen a claim."""
+        path = self.copy("chain-n10")
+        rebuild(path)
+        with mock.patch.object(region_replay.Adapter, "replay", lambda self, jobs: [
+                dict(status="PROVED", axioms=[]) for _ in jobs]):
+            region_replay.strict(path)
+        rebuild(path, conclusion="total_on_admissible_inputs")
+        self.rejected(path, "contract.conclusion")
+        path = self.copy("count-mask")
+        rebuild(path, profile="gmir-pure-int-v1")
+        self.rejected(path, "contract.semanticProfile")
+
+    def test_borrowed_certificate(self):
+        """One certificate file may not serve two different statements."""
+        path = self.copy("mixed")
+
+        def borrow(doc):
+            rows = sorted(doc["instances"], key=lambda x: x["status"])
+            self.assertEqual([x["status"] for x in rows], ["PROVED", "REFUTED"])
+            good, bad = rows
+            bad.update({k: good[k] for k in ("certificate", "certificateSha256", "status")})
+            doc["instances"] = [bad, good]
+        edit(path, "instances.json", borrow)
+        rebuild(path)
+        self.rejected(path, "instances[].certificate")
+
+    def test_run_index(self):
+        path = self.copy("count-mask").parents[1]
+        edit(path, "run.json", lambda d: d["manifests"][0].update(sha256="0" * 64))
+        self.rejected(path, "run.json manifests[0].sha256")
+        path = self.copy("mixed").parents[1]
+        edit(path, "run.json", lambda d: d["manifests"][0].update(status="REGIONS_PROVED"))
+        self.rejected(path, "run.json manifests[0].status")
+
+    def test_loop_records(self):
+        def drop(doc):
+            for r in doc["regions"]:
+                for x in r["control"]["loops"]:
+                    del x["exitMap"][0]
+        self.fault("count-mask", "regions.json", drop, "control.loops[0].exitMap")
+        self.fault("count-mask", "relations.json", lambda d: d["obligations"].pop(), "relations.obligations")
+        self.fault("count-mask", "relations.json", lambda d: d["obligations"][0].update(status="checked"), "relations.obligations")
+
+    def test_every_bound_file(self):
+        """Change one leaf of each file in turn."""
+        def touch(doc):
+            """Change the last scalar leaf that a schema does not enumerate."""
+            rows = []
+
+            def walk(x):
+                for k, v in (x.items() if isinstance(x, dict) else enumerate(x)):
+                    if isinstance(v, (dict, list)):
+                        walk(v)
+                    elif type(v) is int and k not in ("revision", "version") or isinstance(v, str) and len(v) == 64:
+                        rows.append((x, k))
+            walk(doc)
+            x, k = rows[-1]
+            x[k] = x[k] + 1 if type(x[k]) is int else "f" * 64
+        for name in KINDS:
+            if name == "capture.json":
+                # Process limits and argv are notes. The pin is bound.
+                self.fault("chain-n10", name, lambda d: d.update(modelPin="f" * 40), "capture.modelPin")
+            else:
+                self.fault("chain-n10", name, touch, ".")
+            with self.subTest(missing=name):
+                path = self.copy("chain-n10")
+                (path / name).unlink()
+                self.rejected(path, name)
+        path = self.copy("chain-n10")
+        edit(path, "alignment.json", lambda d: d.update(truncated=True))
+        self.rejected(path, "manifest.alignmentHash")
+
+    def test_checker_change_rejects(self):
+        path = self.copy("two")
+        reseal(path, checker="0" * 64)
+        self.rejected(path, "checkerDeps")
+
+    def test_certificates(self):
+        path = self.copy("chain-n10")
+        x = loads((path / "instances.json").read_bytes())["instances"][0]
+        data = json.loads((path / x["certificate"]).read_bytes())
+        data["body"]["rewrite"] += "\n"
+        (path / x["certificate"]).write_text(json.dumps(data))
+        self.rejected(path, "instances[].certificateSha256")
+
+
+class Dependencies(unittest.TestCase):
+    """E33: which files make an old certificate stale."""
+
+    def test_every_file_has_one_class(self):
+        files = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "GMIR", "integration",
+                                "region-core"], cwd=fx.ROOT, capture_output=True, text=True, check=True).stdout.split()
+        tables = [{str(p.relative_to(dependencies.ROOT)) for p in dependencies.expand(t)}
+                  for t in (dependencies.CHECKER, dependencies.SEARCH, dependencies.OTHER)]
+        for f in files:
+            if (fx.ROOT / f).is_file():
+                self.assertEqual(sum(f in t for t in tables), 1, f + " needs one entry in integration/dependencies.py")
+
+    def test_search_change_keeps_a_certificate(self):
+        before = proof.checker_digest()
+        with mock.patch.object(dependencies, "SEARCH", dependencies.SEARCH[1:]):
+            self.assertEqual(digest(proof.dependencies()), digest(proof.dependencies()))
+            self.assertEqual(proof.checker_digest(), before)
+        search = set(dependencies.digests(dependencies.SEARCH))
+        self.assertFalse(search & set(dependencies.checker_files()))
+
+
+
+if __name__ == "__main__":
+    unittest.main()

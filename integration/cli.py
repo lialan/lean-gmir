@@ -14,11 +14,13 @@ def run():
     commands = parser.add_subparsers(dest="command", required=True)
     for cmd in ("check", "eval", "prove", "replay", "export-lean"):
         p = commands.add_parser(cmd)
-        p.add_argument("file", type=Path)
+        p.add_argument("file", type=Path, nargs="?" if cmd == "replay" else None)
         if cmd == "eval":
             p.add_argument("--inputs", type=Path, required=True)
         if cmd == "replay":
             p.add_argument("--rewrite", type=Path, help="require the exact original MIR file")
+            p.add_argument("--evidence", type=Path, help="replay region evidence from a directory")
+            p.add_argument("--strict", action="store_true", help="rebuild every binding of the evidence")
         if cmd == "prove":
             p.add_argument("--certificate", type=Path)
     p = commands.add_parser("analyze", help="read ValueTracking reports and MIR dumps")
@@ -46,11 +48,18 @@ def run():
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
     p.add_argument("--forward", action="store_true", help="check only before-to-after refinement")
+    p.add_argument("--no-cache", action="store_true", help="do not use the proof cache in GMIR_CACHE")
     p = commands.add_parser("pass", help="check MIR before and after a RUN pass pipeline")
     p.add_argument("sources", nargs="+", help="LLVM PR number or local .mir files")
     p.add_argument("--llc", type=Path, required=True)
+    p.add_argument("--run", help="llc command to use in place of the RUN lines")
     p.add_argument("--output", type=Path, help="new evidence directory")
     p.add_argument("--diff-only", action="store_true")
+    p.add_argument("--no-cache", action="store_true", help="do not use the proof cache in GMIR_CACHE")
+    p = commands.add_parser("offline", help="check saved snapshots of one or more pass instances")
+    p.add_argument("directory", type=Path, help="directory with capture.json or a captures list")
+    p.add_argument("--output", type=Path, help="new evidence directory")
+    p.add_argument("--no-cache", action="store_true", help="do not use the proof cache in GMIR_CACHE")
     p = commands.add_parser("review", help="compare GlobalISel tests with two llc builds")
     p.add_argument("sources", nargs="+", help="LLVM PR number or local .ll/.mir files")
     p.add_argument("--base-llc", type=Path, required=True)
@@ -85,6 +94,16 @@ def run():
     if args.command in ("review", "pass"):
         from gisel import review
         return review(args)
+    if args.command == "offline":
+        from offline import run as offline
+        return offline(args)
+    if args.command == "replay" and args.evidence:
+        if args.file or args.rewrite or not args.strict:
+            parser.error("--evidence requires --strict and no certificate")
+        from region_replay import strict
+        return strict(args.evidence)
+    if args.file is None:
+        parser.error("expected a certificate or --evidence")
     data = args.file.read_bytes()
     if args.command == "replay":
         return replay_many([(data, args.rewrite.read_bytes() if args.rewrite else None)])[0]

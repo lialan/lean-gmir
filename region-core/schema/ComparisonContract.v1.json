@@ -1,0 +1,97 @@
+{
+ "body": {
+  "object": {
+   "admissible": "any",
+   "conclusion": {
+    "enum": [
+     "source_returns_implies_target_returns",
+     "total_on_admissible_inputs"
+    ]
+   },
+   "direction": {
+    "enum": [
+     "new_refines_old"
+    ]
+   },
+   "entry": {
+    "object": {
+     "inputs": {
+      "list": {
+       "object": {
+        "location": "str",
+        "new": {
+         "nullable": "str"
+        },
+        "old": {
+         "nullable": "str"
+        },
+        "slot": "int",
+        "type": "str"
+       }
+      }
+     }
+    }
+   },
+   "events": {
+    "list": "any"
+   },
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "observations": {
+    "list": {
+     "object": {
+      "exit": "int",
+      "new": {
+       "object": {
+        "type": "str"
+       },
+       "optional": {
+        "bits": {
+         "list": "int"
+        },
+        "def": "str",
+        "imm": "str",
+        "lanes": {
+         "nullable": "int"
+        },
+        "loc": "str"
+       }
+      },
+      "old": {
+       "object": {
+        "type": "str"
+       },
+       "optional": {
+        "bits": {
+         "list": "int"
+        },
+        "def": "str",
+        "imm": "str",
+        "lanes": {
+         "nullable": "int"
+        },
+        "loc": "str"
+       }
+      },
+      "slot": "int",
+      "type": "str"
+     }
+    }
+   },
+   "profiles": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "semanticProfile": "str"
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "ComparisonContract/v1"
+}

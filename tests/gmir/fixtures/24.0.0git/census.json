@@ -1,0 +1,1868 @@
+{
+ "compiler": {
+  "version": "24.0.0git",
+  "commit": null,
+  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+  "targets": [
+   "aarch64",
+   "aarch64_32",
+   "aarch64_be",
+   "amdgcn",
+   "amdgpu",
+   "arm64",
+   "arm64_32",
+   "r600",
+   "x86",
+   "x86-64"
+  ]
+ },
+ "totals": {
+  "files": 83,
+  "functions": 771,
+  "changed": 501,
+  "supported": 152,
+  "failed": [
+   {
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fold-binop-into-select.mir",
+    "reason": "unexpected cut on MIR input"
+   },
+   {
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-trap.mir",
+    "reason": "expected llc with one %s"
+   }
+  ]
+ },
+ "supported": [
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_and_both_constants",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_and_mask_lo_lhs",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_and_mask_lo_rhs",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_or_both_constants",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_or_mask_hi_lhs",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_OR",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-binop-s64-with-s32-mask.mir",
+   "function": "test_or_mask_hi_rhs",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_OR",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fsh.mir",
+   "function": "fsh_i32_const",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_FSHR",
+    "G_LSHR",
+    "G_OR",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fsh.mir",
+   "function": "fshl_commute_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_FSHL",
+    "G_LSHR",
+    "G_OR",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fsh.mir",
+   "function": "fshl_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_FSHL",
+    "G_LSHR",
+    "G_OR",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-fsh.mir",
+   "function": "fshr_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_FSHR",
+    "G_LSHR",
+    "G_OR",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-intdiv.mir",
+   "function": "udiv_shifted_zero",
+   "opcodes": [
+    "COPY",
+    "G_SHL",
+    "G_UDIV"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_const_const_1",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_const_const_2",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_const_const_3",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_lshr_xor_or",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_or_non_const",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_or_or",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-or-redundant.mir",
+   "function": "test_shl_xor_or",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-readlane-redundant-and.mir",
+   "function": "readfirstlane_redundant_and",
+   "opcodes": [
+    "COPY",
+    "G_AND"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-readlane-redundant-and.mir",
+   "function": "readlane_redundant_and",
+   "opcodes": [
+    "COPY",
+    "G_AND"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_and_and",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_and_non_const",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT",
+    "G_OR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_const_const",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_const_const_2",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_const_const_3",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_lshr_and",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_sext_inreg",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-and.mir",
+   "function": "test_shl_and",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg16_inreg16",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg16_inreg32_64bit",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg16_inreg8",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg32_inreg16_64bit",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg32_inreg32_64bit",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "inreg8_inreg16",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "vector_inreg16_inreg16",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "vector_inreg16_inreg8",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-redundant-sext-inreg.mir",
+   "function": "vector_inreg8_inreg16",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-rot.mir",
+   "function": "rot_i32_const",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_OR",
+    "G_ROTR",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-rot.mir",
+   "function": "rotl_commute_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_OR",
+    "G_ROTL",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-rot.mir",
+   "function": "rotl_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_OR",
+    "G_ROTL",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-rot.mir",
+   "function": "rotr_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_OR",
+    "G_ROTR",
+    "G_SHL",
+    "G_SUB"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "assert_sext_s8",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_s32_8_sextload_from_1",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_s32_9_sextload_from_1",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_s32_9_zextload_from_1",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_s32_select_sextload_from_1",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_v2s32_8_sext_from_v2s8",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+   "function": "sext_inreg_v2s32_9_sext_from_v2s8",
+   "opcodes": [
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-trunc-sextinreg.mir",
+   "function": "trunc_s16_inreg_16",
+   "opcodes": [
+    "COPY",
+    "G_SEXT",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-trunc-sextinreg.mir",
+   "function": "trunc_s16_inreg_8",
+   "opcodes": [
+    "COPY",
+    "G_SEXT",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-trunc-sextinreg.mir",
+   "function": "trunc_s8_inreg_16",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "ashr_zext_i16",
+   "opcodes": [
+    "G_AND",
+    "G_ASHR",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "ashr_zext_i8",
+   "opcodes": [
+    "G_AND",
+    "G_ASHR",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "lshr_zext_i16",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "lshr_zext_i8",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "shl_zext_i16",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-amount-zext.mir",
+   "function": "shl_zext_i8",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "sshlsat_i44",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "sshlsat_i55",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "test_ashr_i44",
+   "opcodes": [
+    "G_ASHR",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "test_ashr_i55",
+   "opcodes": [
+    "G_ASHR",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "test_lshr_i55",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "test_shl_i55",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-illegal-types.mir",
+   "function": "ushlsat_i55",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_USHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "sshlsat_1",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "sshlsat_2",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "sshlsat_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "sshlsat_i64",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SSHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "ushlsat_1",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_USHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "ushlsat_2",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_USHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "ushlsat_i32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_USHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-imm-chain-shlsat.mir",
+   "function": "ushlsat_i64",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_USHLSAT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "shl_and_positive_control",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_and_1",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_and_2",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_and_3",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_or_1",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_or_2",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_or_3",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "sshlsat_xor",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_and_1",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_and_2",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_and_3",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_or_1",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_or_2",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_or_3",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shift-of-shifted-logic-shlsat.mir",
+   "function": "ushlsat_xor",
+   "opcodes": [
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shifts.mir",
+   "function": "combine_ashr2",
+   "opcodes": [
+    "G_ASHR",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shifts.mir",
+   "function": "combine_shl",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.postlegal.mir",
+   "function": "do_not_shl_s32_zero_by_16_from_zext_s16",
+   "opcodes": [
+    "COPY",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.postlegal.mir",
+   "function": "narrow_shl_s64_by_2_from_sext_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SEXT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.postlegal.mir",
+   "function": "narrow_shl_s64_by_2_from_zext_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.postlegal.mir",
+   "function": "narrow_shl_s64_by_2_from_zext_s32_lookthrough_amount",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.prelegal.mir",
+   "function": "do_not_shl_s32_zero_by_16_from_zext_s16",
+   "opcodes": [
+    "COPY",
+    "G_CONSTANT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.prelegal.mir",
+   "function": "narrow_shl_s32_by_2_from_zext_s16",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-from-extend-narrow.prelegal.mir",
+   "function": "narrow_shl_s64_by_2_from_zext_s16",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-narrow.mir",
+   "function": "narrow_shl_s64_32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_SHL",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-narrow.mir",
+   "function": "narrow_shl_s64_32_s64amt",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_SHL",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-narrow.mir",
+   "function": "narrow_shl_s64_33",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_SHL",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-shl-narrow.mir",
+   "function": "narrow_shl_s64_63",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_MERGE_VALUES",
+    "G_SHL",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-simplify-demanded-bits.mir",
+   "function": "ashr_to_lshr_i64_i32",
+   "opcodes": [
+    "G_AND",
+    "G_ASHR",
+    "G_LSHR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-simplify-demanded-bits.mir",
+   "function": "lshr_i64_i32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-simplify-demanded-bits.mir",
+   "function": "shl_i64_i32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-sext.mir",
+   "function": "trunc_sext_i32_i16",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-sext.mir",
+   "function": "trunc_sext_i32_i8",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-sext.mir",
+   "function": "trunc_sext_i64_i32",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-sext.mir",
+   "function": "trunc_sext_v4i16_v4i8",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-sext.mir",
+   "function": "trunc_sext_v4i32_v4i16",
+   "opcodes": [
+    "G_SEXT",
+    "G_SEXT_INREG",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-shift.mir",
+   "function": "s16_trunc_s64_ashr_16",
+   "opcodes": [
+    "G_ASHR",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-shift.mir",
+   "function": "s16_trunc_s64_lshr_16",
+   "opcodes": [
+    "G_LSHR",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-shift.mir",
+   "function": "s26_trunc_s64_lshr_6",
+   "opcodes": [
+    "G_LSHR",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-trunc-shift.mir",
+   "function": "trunc_s32_shl_s64_5",
+   "opcodes": [
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-urem-pow-2.mir",
+   "function": "urem_s32_var_const1",
+   "opcodes": [
+    "COPY",
+    "G_CONSTANT",
+    "G_UREM"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-urem-pow-2.mir",
+   "function": "urem_s32_var_const2",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_UREM"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-urem-pow-2.mir",
+   "function": "urem_s32_var_shl1",
+   "opcodes": [
+    "G_ADD",
+    "G_AND",
+    "G_CONSTANT",
+    "G_UREM"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-urem-pow-2.mir",
+   "function": "urem_s64_var_shl1",
+   "opcodes": [
+    "G_ADD",
+    "G_AND",
+    "G_CONSTANT",
+    "G_UREM"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-zext-trunc.mir",
+   "function": "zext_trunc_s32_s16_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-zext-trunc.mir",
+   "function": "zext_trunc_s32_s16_s32_unknown_high_bits",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-zext-trunc.mir",
+   "function": "zext_trunc_s32_s16_s64",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-zext-trunc.mir",
+   "function": "zext_trunc_s64_s16_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-zext-trunc.mir",
+   "function": "zext_trunc_v2s32_v2s16_v2s32",
+   "opcodes": [
+    "COPY",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/compute-num-sign-bits-med3.mir",
+   "function": "known_sign_bits_smed3_0",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/compute-num-sign-bits-med3.mir",
+   "function": "known_sign_bits_smed3_1",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/compute-num-sign-bits-med3.mir",
+   "function": "known_sign_bits_smed3_2",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizer-combiner-reassoc.mir",
+   "function": "test_reassoc_infinite_loop",
+   "opcodes": [
+    "COPY",
+    "G_ADD",
+    "G_CONSTANT",
+    "G_ICMP:eq",
+    "G_SELECT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizer-combiner-trunc-bitcast-buildvector.mir",
+   "function": "s32_trunc_v2s32_buildvector_multiple_users",
+   "opcodes": [
+    "G_TRUNC"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizer-combiner-zextload-from-and.mir",
+   "function": "zextload_from_inreg",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_TRUNC",
+    "G_ZEXT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_131071_groupstaticsize",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_255_smax_zextload",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_255_smin_zextload",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_255_umax_zextload",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_255_umin_zextload",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_umin_lhs_only",
+   "opcodes": [
+    "COPY",
+    "G_AND"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+   "function": "remove_and_umin_rhs_only",
+   "opcodes": [
+    "COPY",
+    "G_AND",
+    "G_UMIN"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ashr.mir",
+   "function": "constant_fold_ashr_s32_s32",
+   "opcodes": [
+    "G_ASHR",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ashr.mir",
+   "function": "constant_fold_ashr_s64_s32",
+   "opcodes": [
+    "G_ASHR",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-lshr.mir",
+   "function": "constant_fold_lshr_s32_s32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-lshr.mir",
+   "function": "constant_fold_lshr_s64_s32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_LSHR"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-sbfx.mir",
+   "function": "bfe_sext_inreg_ashr_s32",
+   "opcodes": [
+    "COPY",
+    "G_ASHR",
+    "G_CONSTANT",
+    "G_SBFX",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-sbfx.mir",
+   "function": "bfe_sext_inreg_ashr_s64",
+   "opcodes": [
+    "COPY",
+    "G_ASHR",
+    "G_CONSTANT",
+    "G_SBFX",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-sbfx.mir",
+   "function": "bfe_sext_inreg_lshr_s32",
+   "opcodes": [
+    "COPY",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_SBFX",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-sbfx.mir",
+   "function": "toobig_sext_inreg_ashr_s32",
+   "opcodes": [
+    "COPY",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-shl.mir",
+   "function": "constant_fold_shl_s32_s32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-shl.mir",
+   "function": "constant_fold_shl_s64_s32",
+   "opcodes": [
+    "G_CONSTANT",
+    "G_SHL"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "bfe_and_ashr_s32",
+   "opcodes": [
+    "G_AND",
+    "G_ASHR",
+    "G_CONSTANT",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "bfe_and_lshr_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "bfe_and_lshr_s64",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "bfe_lshr_and_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "bfe_lshr_and_s64",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_LSHR",
+    "G_UBFX"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-ubfx.mir",
+   "function": "toobig_and_lshr_s32",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/prelegalizer-combiner-sext_inreg-to-and.mir",
+   "function": "sext_inreg_i32_8_and_neg255",
+   "opcodes": [
+    "G_AND",
+    "G_CONSTANT",
+    "G_SEXT_INREG"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": false
+  },
+  {
+   "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/regbankcombiner-redundant-and.mir",
+   "function": "replaceRegWith_requires_copy",
+   "opcodes": [
+    "COPY",
+    "G_AND"
+   ],
+   "blocks": 1,
+   "pairCheck": "pass",
+   "banked": true
+  }
+ ],
+ "unsupportedOpcodes": {
+  "G_BUILD_VECTOR": 18,
+  "G_ANYEXT": 14,
+  "G_IMPLICIT_DEF": 12,
+  "G_UNMERGE_VALUES": 12,
+  "G_STORE": 11,
+  "G_BITCAST": 10,
+  "G_LOAD": 7,
+  "G_FNEG": 7,
+  "G_FCONSTANT": 7,
+  "G_FCANONICALIZE": 6,
+  "G_FMINNUM_IEEE": 5,
+  "G_FMAXNUM_IEEE": 5,
+  "G_FMUL": 5,
+  "G_FADD": 5,
+  "G_ZEXTLOAD": 5,
+  "G_PTR_ADD": 4,
+  "G_INTRINSIC": 4,
+  "G_FSUB": 4,
+  "G_FMA": 3,
+  "G_FMAXNUM": 3,
+  "G_FMINNUM": 3,
+  "G_SEXTLOAD": 3,
+  "G_BUILD_VECTOR_TRUNC": 3,
+  "G_PTRTOINT": 2,
+  "G_INTTOPTR": 2,
+  "G_AMDGPU_CVT_F32_UBYTE0": 2,
+  "G_EXTRACT_VECTOR_ELT": 2,
+  "G_FSQRT": 2,
+  "G_FPEXT": 2,
+  "G_FPTRUNC": 2,
+  "G_INSERT_VECTOR_ELT": 2,
+  "G_AMDGPU_FMED3": 2,
+  "G_AMDGPU_CLAMP": 2,
+  "G_AMDGPU_LOAD_D16_HI_U8": 2,
+  "G_AMDGPU_LOAD_D16_LO_U8": 2,
+  "G_AMDGPU_CVT_F32_UBYTE2": 1,
+  "G_AMDGPU_CVT_F32_UBYTE3": 1,
+  "G_AMDGPU_CVT_F32_UBYTE1": 1,
+  "G_FDIV": 1,
+  "G_SITOFP": 1
+ }
+}

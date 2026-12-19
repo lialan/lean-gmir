@@ -659,6 +659,54 @@ branch UB, divergence, EXEC masks or speculative effects. Loops,
 non-entry physical inputs, memory and division on expanded paths are
 rejected. Expansion is bounded at 64 blocks and 128 block visits.
 
+#### Regions of a changed function
+
+`gmir diff --forward`, `gmir pass` and `gmir offline` also split each changed
+function into regions. A region is a small set of changed instructions with
+the values that enter and leave it. The tool states one local rewrite for each
+region and sends all of them to Lean in one batch. This path accepts functions
+that the whole-function path rejects, such as long functions, loops and
+functions that end with `S_ENDPGM`.
+
+```sh
+gmir diff before.mir after.mir --forward --output "$work/regions"
+gmir replay --evidence "$work/regions" --strict
+```
+
+Each function row keeps the whole-function answer in `legacy` and lists the
+regions in `regions`. If `legacy` is decisive, `status` is that answer.
+Otherwise `status` describes the regions.
+
+| Status | Meaning |
+| --- | --- |
+| `REGION_PROVED` | Lean proved the local rewrite, and the checker bound it to both snapshots. |
+| `REGION_REFUTED` | Lean checked a counterexample of the local rewrite. The surrounding code might not produce these inputs. |
+| `REGIONS_PROVED` | Every region is proved. This is not a proof of the function. |
+| `REGIONS_REFUTED` | At least one region is refuted. This is not a counterexample of the function. |
+| `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |
+| `CAPTURE_LIMIT` | The compiler reached a resource limit. |
+
+Read `coverage` and `gaps` before you rely on a result. A loop stays
+`partial`, and `relations.json` lists its seven open obligations. Memory
+accesses, unknown implicit writes, irreducible loops and nondeterministic
+values are gaps. Entries in `witnesses` come from a Python interpreter, so
+they have `trusted: false`. A function with such a witness is never
+`REGIONS_PROVED`.
+
+`--strict` parses the raw snapshots again. It rebuilds every graph, rewrite
+and instance binding, and then replays each certificate. It never searches.
+A failure names the rejected field. Keep the complete output directory.
+The MIR reader, the return convention and the region binding are trusted
+Python code. Lean checks only the local rewrites.
+
+`gmir offline DIRECTORY` reads a saved `capture.json` and the snapshots that
+it names. It needs no compiler and no network. `gmir pass` accepts
+`--run "llc ..."` for a `.mir` file without a RUN line. Set `GMIR_CACHE` to a
+directory to reuse certificates, and add `--no-cache` to ignore it. Replay
+checks a reused certificate in the same way as a new one.
+
+The [public package](../region-core/README.md) describes the file formats.
+
 ### Extract a scalable GEP from GlobalISel
 
 Use an AArch64-enabled `llc` built with

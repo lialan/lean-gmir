@@ -25,6 +25,10 @@ fi
 if git cat-file -e "$revision:integration/frozen.py" 2>/dev/null; then
   extra+=(integration/frozen.py)
 fi
+if git cat-file -e "$revision:integration/dependencies.py" 2>/dev/null; then
+  extra+=(integration/{dependencies,offline,region_capture,region_graph,region_replay,region_semantics,regions,target}.py
+    integration/region_opcodes.json region-core/{lean,python,schema})
+fi
 git -c tar.umask=0022 archive --format=tar --prefix=lean-gmir/ "$revision" -- \
   'GMIR/*.lean' GMIR.lean AMDGCN.lean Main.lean lean-toolchain lakefile.toml \
   lake-manifest.json integration/{cli,mir,fixed,proof,worker,gisel,slices,ir,cfg}.py "${extra[@]}" | gzip -n

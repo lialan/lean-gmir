@@ -1,0 +1,244 @@
+"""Region path from snapshots to replayed evidence. One Lean batch covers it."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+from region_core.canon import loads
+from worker import BIN
+
+FIXTURES = fx.ROOT / "tests/gmir/fixtures/24.0.0git"
+RETURN = "S_ENDPGM 0, implicit $vgpr0"
+
+
+def chain(count, constants):
+    """Repeat one local change, each behind a shared XOR with %y."""
+    old, new, x = [], [], "%x"
+    for k in range(count):
+        c = constants(k)
+        old += [f"%a{k} = G_AND {x}, #255", f"%b{k} = G_AND %a{k}, #{c}", f"%c{k} = G_ADD %b{k}, #0", f"%x{k} = G_XOR %c{k}, %y"]
+        new += [f"%b{k} = G_AND {x}, #{c}", f"%x{k} = G_XOR %b{k}, %y"]
+        x = f"%x{k}"
+    return tuple(fx.block("\n".join(s), x) for s in (old, new))
+
+
+def frozen(name, which, rename=None, s32=None):
+    """One frozen function body under a new name, optionally renumbered."""
+    text = (FIXTURES / name / (which + ".mir")).read_text()
+    body = re.search(r"^body: *\|\n(.*?)^\.\.\.", text, re.M | re.S)[1]
+    if rename:
+        body = fx.renumber(body, rename)
+    if s32:
+        body = re.sub(r"\([si]32\)", f"({s32})", body)
+    return [s.strip() for s in body.splitlines() if s.strip()]
+
+
+def cases():
+    pairs = {**fx.pairs(), **fx.special()}
+    for name, size in (("chain_n10", "chain-n10"), ("chain_n100", "chain-n100"), ("count_mask", "count-mask")):
+        pairs[name] = tuple(frozen(size, w) for w in ("before", "after"))
+    ids = fx.permutation((FIXTURES / "chain-n10/before.mir").read_text() + (FIXTURES / "chain-n10/after.mir").read_text())
+    for name, kw in (("chain_n10_shift20000", dict(rename=lambda k: k + 20000)), ("chain_n10_permuted", dict(rename=ids)),
+                     ("chain_n10_s32", dict(s32="s32")), ("chain_n10_i32", dict(s32="i32"))):
+        pairs[name] = tuple(frozen("chain-n10", w, **kw) for w in ("before", "after"))
+    old, new = pairs["chain_n100"]
+    pairs["chain_n100_mask14"] = old, [s.replace("G_CONSTANT i32 15", "G_CONSTANT i32 14") for s in new]
+    old, new = pairs["count_mask"]
+    phi = next(s for s in new if "G_PHI %1" in s)
+    own, latch = phi.partition(":")[0], re.search(r"%bb\.0, (%\d+)", phi)[1]
+    pairs["count_mask_bad_backedge"] = old, [s.replace(latch + "(", own + "(").replace(latch + ",", own + ",")
+                                             if s == phi else s for s in new]
+    two = "%a = G_AND %x, #255\n%b = G_AND %a, #15\n%c = G_AND %y, #127\n%d = G_AND %c, #7\n%r = G_XOR %b, %y\n%s = G_XOR %d, %x"
+    swapped = "%c = G_AND %y, #127\n%a = G_AND %x, #255\n%d = G_AND %c, #7\n%b = G_AND %a, #15\n%r = G_XOR %b, %y\n%s = G_XOR %d, %x"
+    after = "%b = G_AND %x, #15\n%d = G_AND %y, #7\n%r = G_XOR %b, %y\n%s = G_XOR %d, %x"
+    pairs["reorder_first"] = fx.block(two, "%r %s"), fx.block(after, "%r %s")
+    pairs["reorder_second"] = fx.block(swapped, "%r %s"), fx.block(after, "%r %s")
+    pairs["same_256"] = chain(256, lambda k: 15)
+    pairs["distinct_32"] = chain(32, lambda k: 2 * k + 1)
+    pairs["unchanged"] = (fx.block("%r = G_ADD %x, %y", "%r"),) * 2
+    return pairs
+
+
+def gmir(*args, **kw):
+    return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, **kw)
+
+
+class Batch(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        d = Path(cls.tmp.name)
+        pairs = cases()
+        for k, name in enumerate(("before", "after")):
+            (d / (name + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
+        cls.out = d / "out"
+        run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", cls.out)
+        if run.returncode:
+            raise AssertionError(run.stdout + run.stderr)
+        cls.report = json.loads((cls.out / "report.json").read_text())
+        cls.rows = cls.report["functions"]
+
+    def region(self, name, k=0):
+        return self.rows[name]["regions"][k]
+
+    def expect(self, name, status, regions, states="REGION_PROVED"):
+        row = self.rows[name]
+        with self.subTest(name=name):
+            self.assertEqual(row["status"], status, row.get("reason"))
+            self.assertEqual(len(row["regions"]), regions)
+            self.assertEqual({r["status"] for r in row["regions"]}, {states} if regions else set(), row["regions"])
+        return row
+
+    def document(self, name, file):
+        path, = self.out.glob(f"evidence/*-{name}")
+        return loads((path / file).read_bytes())
+
+    def test_chains(self):
+        # E01
+        self.expect("chain_n10", "PROVED", 1)
+        row = self.expect("chain_n100", "REGIONS_PROVED", 1)
+        self.assertEqual(row["legacy"], dict(status="UNSUPPORTED", reason="too many instructions"))
+        self.assertEqual((self.region("chain_n100")["oldOps"], self.region("chain_n100")["newOps"]), (3, 1))
+        self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
+        self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])
+        self.assertLessEqual(row["visitedNodes"], 4 * row["rawInstructions"])
+        bad = self.expect("chain_n100_mask14", "REGIONS_REFUTED", 1, "REGION_REFUTED")
+        example = self.region("chain_n100_mask14")["counterexample"]
+        self.assertEqual(example["observed"]["outputs"], [["00000001", "00000000"]])
+        self.assertEqual(example["output"], 0)
+        self.assertFalse(bad["witnesses"][0]["trusted"])
+
+    def test_renaming(self):
+        # E02
+        base = self.region("chain_n10")
+        for name in ("chain_n10_shift20000", "chain_n10_permuted", "chain_n10_s32", "chain_n10_i32"):
+            self.expect(name, "PROVED", 1)
+            self.assertEqual(self.region(name)["statementKey"], base["statementKey"])
+            if name != "chain_n10_s32":
+                # The frozen text already uses s32, so that copy is the base.
+                self.assertNotEqual(self.region(name)["instanceKey"], base["instanceKey"])
+        keys = [{r["statementKey"] for r in self.rows[n]["regions"]} for n in ("reorder_first", "reorder_second")]
+        self.assertEqual(*keys)
+
+    def test_partition(self):
+        # E03
+        for name in ("two_independent", "two_sequential"):
+            self.assertEqual(self.expect(name, "PROVED", 2)["uniqueGoals"], 1)
+        self.expect("two_adjacent", "PROVED", 1)
+        for name, limit in (("seventeen_live_ins", "inputs"), ("changed_70", "instructionsPerSide")):
+            # E25
+            r = self.region(name)
+            self.assertEqual((r["status"], r["reason"], r["limit"]), ("UNKNOWN", "verifier-limit", limit))
+            self.assertEqual(len(self.rows[name]["regions"]), 1)
+        self.assertEqual(self.region("changed_48")["status"], "REGION_PROVED")
+
+    def test_variants(self):
+        # E04, E05 and E18
+        self.expect("two_consumers_wrong", "REFUTED", 1, "REGION_REFUTED")
+        self.assertIn(1, self.region("two_consumers_wrong")["failingOutputs"])
+        for name in ("two_consumers_ok", "drop_nuw", "swapped_outputs_same", "chain_i16"):
+            self.expect(name, "PROVED", 1)
+        self.assertEqual(self.expect("dup_input", "REGIONS_PROVED", 1)["legacy"]["status"], "UNKNOWN")
+        for name in ("add_nuw", "swapped_outputs_crossed", "same_name_different_source"):
+            self.expect(name, "REFUTED", 1, "REGION_REFUTED")
+        regions = self.document("swapped_outputs_same", "regions.json")["regions"]
+        uses = [(o["uses"][0]["old"], o["uses"][0]["index"]) for o in regions[0]["exits"][0]["outputs"]]
+        self.assertEqual([k for _, k in uses], [0, 1])
+        self.assertEqual(len(regions[0]["entry"]["inputs"]), 1)
+        self.assertEqual(len(self.document("dup_input", "regions.json")["regions"][0]["entry"]["inputs"]), 1)
+        self.assertNotEqual(self.region("chain_i16")["statementKey"], self.region("chain_n10")["statementKey"])
+        row = self.rows["multi_result_wrong_slot"]
+        self.assertEqual((self.region("multi_result_wrong_slot")["status"], self.region("multi_result_wrong_slot")["reason"]),
+                         ("UNSUPPORTED", "unmodeled-multi-result"), row)
+        self.expect("and_zero_forward", "PROVED", 1)
+        self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
+        self.assertIn("poison", json.dumps(self.region("and_zero_exchanged")["counterexample"]["witness"]))
+
+    def test_masked_suffix(self):
+        self.expect("suffix_mask", "PROVED", 1)
+        path, = self.out.glob("evidence/*-suffix_mask/attempts.jsonl")
+        rows = [loads(s) for s in path.read_bytes().splitlines()]
+        self.assertEqual([r["failure"] for r in rows if r["strategy"] == "expand"], ["need-weaker-interface"])
+
+    def test_effects(self):
+        # E06
+        for name, gap in (("extra_store", "memory-effect"), ("volatile_op", "volatile-effect"),
+                          ("unknown_implicit_write", "unknown-implicit-write"), ("irreducible_loop", "irreducible-loop"),
+                          ("nondeterministic_value", "nondeterministic-value")):
+            row = self.rows[name]
+            with self.subTest(name=name):
+                self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
+                self.assertIn(gap, [g["name"] for g in row["gaps"]])
+                self.assertEqual(row["coverage"], "partial")
+        self.assertEqual(self.region("extra_store")["status"], "REGION_PROVED")
+        # An equal volatile access keeps the older slice status and its gap.
+        row = self.rows["volatile_same"]
+        self.assertEqual((row["status"], row["coverage"]), ("SLICE_PROVED", "partial"))
+
+    def test_control_flow(self):
+        # E10 and the join part of E30
+        row = self.expect("count_mask", "REGIONS_PROVED", 3)
+        self.assertEqual((row["coverage"], row["legacy"], row["scope"]), ("partial", None, "ValueSlice"))
+        relations = self.document("count_mask", "relations.json")
+        self.assertEqual([x["kind"] for x in relations["obligations"]],
+                         ["init", "guard", "body", "backedge", "progress", "exit", "frame"])
+        self.assertEqual({x["status"] for x in relations["obligations"]}, {"unresolved"})
+        bad = self.rows["count_mask_bad_backedge"]
+        self.assertEqual((bad["status"], bad["reason"]), ("UNKNOWN", "unconfirmed-witness"))
+        self.assertEqual((bad["witnesses"][0]["inputs"], bad["witnesses"][0]["old"], bad["witnesses"][0]["new"]),
+                         ({"$sgpr0": 1}, 1, 0))
+        self.expect("diamond", "REGIONS_PROVED", 1)
+        self.expect("diamond_swapped", "REGIONS_REFUTED", 2, "REGION_REFUTED")
+
+    def test_observation(self):
+        # E35
+        row = self.rows["no_observation"]
+        self.assertEqual((row["status"], row["reason"], row["regions"]), ("UNSUPPORTED", "no observable output", []))
+        self.expect("virtual_output", "REGIONS_PROVED", 1)
+
+    def test_counts(self):
+        # E09 and E24
+        row = self.expect("same_256", "REGIONS_PROVED", 256)
+        self.assertEqual((row["uniqueGoals"], row["localRewrite"]["uniqueProofs"], row["bindingChecks"]), (1, 1, 256))
+        self.assertEqual(len({r["instanceKey"] for r in row["regions"]}), 256)
+        self.assertEqual(self.expect("distinct_32", "REGIONS_PROVED", 32)["uniqueGoals"], 32)
+        self.assertLessEqual(self.report["libraryChecks"], 2)
+        self.assertLessEqual(self.report["leanProcesses"], 8)
+
+    def test_samples(self):
+        # E28
+        for name, row in self.rows.items():
+            if row["status"] in ("PROVED", "REGIONS_PROVED"):
+                with self.subTest(name=name):
+                    self.assertGreaterEqual(row["sampledInputs"], 64)
+                    self.assertEqual(row["witnesses"], [])
+        case, _ = fx.extract(cases()["chain_n100_mask14"])
+        with self.assertRaisesRegex(RuntimeError, "samples contradict the function proof"):
+            case.merge(dict(status="PROVED", reason=None))
+        case, _ = fx.extract(cases()["chain_n10"])
+        with self.assertRaisesRegex(RuntimeError, "every region is proved"):
+            case.merge(dict(status="REFUTED", reason=None))
+
+    def test_index(self):
+        # E26
+        run = loads((self.out / "run.json").read_bytes())
+        self.assertEqual(len(run["manifests"]), len(self.rows))
+        states = {m["function"]: m["status"] for m in run["manifests"]}
+        self.assertEqual([states[n] for n in ("chain_n100", "unchanged", "no_observation")],
+                         ["REGIONS_PROVED", "NO_GMIR_CHANGE", "UNSUPPORTED"])
+        self.assertEqual(len(list((self.out / "snapshots").iterdir())), 2)
+
+    def test_strict_replay(self):
+        run = gmir("replay", "--evidence", self.out, "--strict")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        answer = json.loads(run.stdout)
+        self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
+        self.assertTrue(all(m["status"] in ("ACCEPTED", "NO_EVIDENCE") for m in answer["manifests"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

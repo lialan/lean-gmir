@@ -1,0 +1,48 @@
+{
+ "llc": {
+  "version": "24.0.0git",
+  "commit": null,
+  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+  "targets": [
+   "aarch64",
+   "aarch64_32",
+   "aarch64_be",
+   "amdgcn",
+   "amdgpu",
+   "arm64",
+   "arm64_32",
+   "r600",
+   "x86",
+   "x86-64"
+  ],
+  "build": [
+   "Optimized build with assertions."
+  ],
+  "sourceCommit": "dad0d102e174a2df80d81c311c09a45d080bfe66"
+ },
+ "flags": [
+  "-mtriple=amdgcn-amd-amdhsa",
+  "-mcpu=gfx1250",
+  "-mattr=+wavefrontsize32",
+  "-verify-machineinstrs"
+ ],
+ "passName": "amdgpu-postlegalizer-combiner",
+ "commands": [
+  "llc FLAGS -run-pass=PASS -print-before=PASS -print-after=PASS input.mir -o after.mir 2> pass.log",
+  "llc FLAGS -run-pass=none input.mir -o before.mir"
+ ],
+ "generated": {
+  "chain-n5000": {
+   "input.mir": "3c31e9aedd12247fc1b1b38ee8ba81b47603d782933516bfeab3bd2ca151035b",
+   "before.mir": "20ab0d807b041e056f792108c6a88cf0ffd8a14c777884e0a22df7fe46981fdd",
+   "after.mir": "4e1dbb80adb27a84a9cd5190b94c93939f4744b552a151968fb8311b71c04c59",
+   "pass.log": "35a44f85e19f12afd9ac179645adc39bdd457a6b28076e21100de9a164f4381a"
+  },
+  "chain-n50000": {
+   "input.mir": "7dc0246f01243f988afd651ef9c2a865f96f40d783e21f3d42772342aade79f6",
+   "before.mir": "4190ad76d11219ee9f1b0bc2d2bb4564cfb678dcd7d04bf03ca63e57254e3772",
+   "after.mir": "d24114079682c486af0c730ad44032df7d3906b3defd21cd5f1d555ac533b04a",
+   "pass.log": "ba0e4ffb7037b608fe828e3fa98fe714e06ae01ab7e2317492901ffaa55627cd"
+  }
+ }
+}

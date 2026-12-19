@@ -47,10 +47,17 @@ python3 -S - <<'PY'
 import hashlib
 import json
 from pathlib import Path
+import sys
+sys.path.insert(0, "integration")
+sys.dont_write_bytecode = True
+from dependencies import SEARCH, checker_files, digests
 files = {str(p): hashlib.sha256(p.read_bytes()).hexdigest()
          for p in Path(".").rglob("*") if p.is_file()}
+checker = checker_files()
+if files != checker | digests(SEARCH):
+    raise SystemExit("package has a file outside the checker and search tables")
 for cert in Path("..").glob("*.gmir"):
-    if json.loads(cert.read_bytes())["body"]["dependencies"]["files"] != files:
+    if json.loads(cert.read_bytes())["body"]["dependencies"]["files"] != checker:
         raise SystemExit(f"package does not match {cert}")
 PY
 lake build

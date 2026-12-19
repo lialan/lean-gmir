@@ -1,0 +1,74 @@
+{
+ "body": {
+  "object": {
+   "instances": {
+    "list": {
+     "object": {
+      "certificate": {
+       "nullable": "str"
+      },
+      "certificateSha256": {
+       "nullable": "str"
+      },
+      "contractHash": "str",
+      "coveredIds": {
+       "object": {
+        "new": {
+         "list": {
+          "list": "int"
+         }
+        },
+        "old": {
+         "list": {
+          "list": "int"
+         }
+        }
+       }
+      },
+      "dag": "any",
+      "frame": {
+       "list": "any"
+      },
+      "graphs": {
+       "object": {
+        "new": "str",
+        "old": "str"
+       }
+      },
+      "inputs": {
+       "list": "any"
+      },
+      "instanceKey": "str",
+      "outputs": {
+       "list": "any"
+      },
+      "raw": {
+       "object": {
+        "new": "any",
+        "old": "any"
+       }
+      },
+      "regionHash": "str",
+      "regionId": "str",
+      "rewrite": "str",
+      "searchDeps": "str",
+      "statementKey": "str",
+      "status": "str",
+      "trust": {
+       "object": {
+        "binding": {
+         "enum": [
+          "python-checked"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "InstanceRecords/v1"
+}

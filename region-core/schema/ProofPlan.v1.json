@@ -1,0 +1,51 @@
+{
+ "body": {
+  "object": {
+   "alignmentHash": "str",
+   "contractHash": "str",
+   "nodes": {
+    "list": {
+     "object": {
+      "coveredIds": "any",
+      "dependencies": {
+       "list": "str"
+      },
+      "effectSummary": "any",
+      "ensures": {
+       "list": "str"
+      },
+      "id": "str",
+      "instanceKey": {
+       "nullable": "str"
+      },
+      "kind": {
+       "enum": [
+        "local",
+        "context",
+        "boundary",
+        "loop",
+        "root",
+        "pipelineCompose"
+       ]
+      },
+      "requires": {
+       "list": "str"
+      },
+      "statementKey": {
+       "nullable": "str"
+      },
+      "status": {
+       "enum": [
+        "checked",
+        "unresolved"
+       ]
+      }
+     }
+    }
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "ProofPlan/v1"
+}

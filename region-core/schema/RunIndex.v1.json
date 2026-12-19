@@ -1,0 +1,33 @@
+{
+ "body": {
+  "object": {
+   "command": "str",
+   "manifests": {
+    "list": {
+     "object": {
+      "comparison": "str",
+      "function": "str",
+      "input": "str",
+      "occurrence": "int",
+      "pass": {
+       "nullable": "str"
+      },
+      "path": {
+       "nullable": "str"
+      },
+      "reason": {
+       "nullable": "str"
+      },
+      "sha256": {
+       "nullable": "str"
+      },
+      "status": "str"
+     }
+    }
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "RunIndex/v1"
+}

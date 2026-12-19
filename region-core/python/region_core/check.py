@@ -1,0 +1,159 @@
+"""Strict replay of one evidence directory. It never searches.
+
+An adapter rebuilds both graphs from the raw snapshots and replays the
+certificates. Every rejection names the field that failed.
+"""
+from pathlib import Path
+
+from . import contract as contracts
+from . import evidence, instances, proofplan, schema
+from .binding import BindingError, check_binding, check_function, demand, guarded, relate
+from .canon import digest, local_id, sha256
+from .graph.loopdoc import loop_records, obligations
+from .graph.relate import pairs_of
+from .relations import offered, required
+
+KINDS = {
+    "capture.json": "Capture/v1", "profile.old.json": "TargetProfile/v1", "profile.new.json": "TargetProfile/v1",
+    "graph.old.json": "FlowGraph/v1", "graph.new.json": "FlowGraph/v1", "contract.json": "ComparisonContract/v1",
+    "alignment.json": "AlignmentPlan/v1", "regions.json": "RegionSet/v1", "coverage.json": "Coverage/v1",
+    "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
+
+
+def load(directory):
+    """Read and check every bound file. Return the documents and the manifest."""
+    directory = Path(directory)
+    files = {}
+    manifest = evidence.read(directory, "manifest.json", "EvidenceManifest/v1")
+    for name, kind in KINDS.items():
+        demand((directory / name).is_file(), name, "missing file")
+        files[name] = evidence.read(directory, name, kind)
+    return files, manifest
+
+
+def check_manifest(files, manifest, certificates):
+    expected = evidence.manifest(
+        files, files["regions.json"]["regions"], certificates, search_deps=manifest["searchDeps"],
+        checker_deps=manifest["checkerDeps"], used_budget=manifest["budget"], trust=manifest["trust"],
+        identity=manifest["identity"])
+    for k in expected:
+        demand(expected[k] == manifest[k], "manifest." + k)
+
+
+@guarded
+def prepare(directory, adapter):
+    """Do every step except Lean. Return the replay jobs and the last step."""
+    directory = Path(directory)
+    files, manifest = load(directory)
+    capture, contract = files["capture.json"], files["contract.json"]
+    plan, coverage = files["alignment.json"], files["coverage.json"]
+    regions, relations = files["regions.json"]["regions"], files["relations.json"]
+    records = files["instances.json"]["instances"]
+    demand(manifest["checkerDeps"] == adapter.checker_digest(), "manifest.checkerDeps", "checker sources changed")
+    schema.check(manifest["budget"], "Budget/v1")
+    certificates = {}
+    for x in records:
+        if x["certificate"] is not None:
+            path = directory / Path(x["certificate"]).name
+            demand(path.is_file(), "instances[].certificate", "missing file")
+            certificates[x["certificate"]] = path.read_bytes()
+            demand(sha256(certificates[x["certificate"]]) == x["certificateSha256"], "instances[].certificateSha256")
+    check_manifest(files, manifest, {x["certificateSha256"] for x in records if x["certificateSha256"]})
+    # Steps 1 and 2: parse the raw snapshots again and rebuild both graphs.
+    adapter.check_capture(directory, capture, manifest["identity"])
+    graphs, raw, profiles = [], [], []
+    for side in ("old", "new"):
+        profile, graph, describe = adapter.rebuild(directory, capture, manifest["identity"], side)
+        demand(digest(profile) == manifest["profileHashes"][side], f"profile.{side}.json")
+        demand(graph.digest == manifest["graphs"][side], f"graph.{side}.json")
+        graphs.append(graph)
+        raw.append(describe)
+        profiles.append(profile)
+    old, new = graphs
+    again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new), conclusion=contracts.RETURNS)
+    for k in again:
+        demand(again[k] == contract[k], "contract." + k)
+    demand(plan["contractHash"] == digest(contract), "alignment.contractHash")
+    demand(local_id({k: v for k, v in plan.items() if k != "id"}) == plan["id"], "alignment.id")
+    # Step 3: bind every instance.
+    gaps = check_function(old, new, contract, plan, coverage, regions)
+    table = {r["id"]: r for r in regions}
+    for r in regions:
+        body = {k: v for k, v in r.items() if k not in ("id", "coverageRef", "obligationIds")}
+        demand(local_id(body) == r["id"], "regions[].id")
+        for k, want in dict(contractHash=digest(contract), alignmentHash=digest(plan), coverageRef=digest(coverage),
+                            profile=contract["semanticProfile"]).items():
+            demand(r[k] == want, "regions[]." + k)
+        for side, g, p in (("source", old, "old"), ("target", new, "new")):
+            demand((r[side]["graph"], r[side]["profile"], r[side]["raw"]) == (
+                g.digest, manifest["profileHashes"][p], g.doc["rawDigest"]), f"regions[].{side}")
+    demand(relations["alignmentHash"] == digest(plan) and relations["regionIds"] == [r["id"] for r in regions],
+           "relations.alignmentHash")
+    duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
+                         regions, contract["conclusion"])
+    demand(duties == relations["obligations"], "relations.obligations")
+    for key, rows in (("requires", [x for r in regions for x in required(plan, r)]),
+                      ("offers", [x for r in regions for x in offered(r)])):
+        listed = [x for site in relations["boundaries"] for x in site[key]]
+        demand(all(x["boundaryId"] == site["id"] for site in relations["boundaries"] for x in site[key]) and
+               sorted(x["id"] for x in listed) == sorted(x["id"] for x in rows) and all(x in rows for x in listed),
+               f"relations.boundaries[].{key}")
+    for site in relations["boundaries"]:
+        for x in site["candidates"]:
+            # Phase 1 discovery never closes a relation.
+            demand(x["status"] == "unresolved", "relations.boundaries[].status")
+            demand(x["source"] == "hint" or local_id({k: v for k, v in x.items() if k != "id"}) == x["id"],
+                   "relations.boundaries[].candidates")
+    seen, jobs = set(), {}
+    relation = relate(old, new, plan, coverage)
+    for x in records:
+        r = table.get(x["regionId"])
+        demand(r is not None and x["regionId"] not in seen, "instances[].regionId")
+        seen.add(x["regionId"])
+        text = check_binding(old, new, contract, relation, r, x, adapter.syntax)
+        certificate_sha = x["certificateSha256"]
+        want = instances.record(r, x["dag"], contract, checker_deps=manifest["checkerDeps"],
+                                search_deps=manifest["searchDeps"],
+                                raw={s: f(r[k]["coveredIds"]) for s, f, k in zip(("old", "new"), raw,
+                                                                                ("source", "target"))},
+                                rewrite=sha256(text.encode()) + ".mir", status=x["status"],
+                                certificate=x["certificate"], certificate_sha=certificate_sha)
+        for k in want:
+            demand(want[k] == x[k], "instances[]." + k)
+        demand((x["status"] in ("PROVED", "REFUTED")) == (x["certificate"] is not None), "instances[].status")
+        if x["certificate"]:
+            job = certificates[x["certificate"]], text.encode()
+            demand(jobs.setdefault(x["certificate"], job) == job, "instances[].certificate", "used for two statements")
+            demand(not r["gaps"], "instances[].status", "a region with a gap has a certificate")
+    for r in regions:
+        demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
+    again = proofplan.build(plan, contract, coverage, regions, relations, records)
+    demand(again == files["proof-plan.json"], "proof-plan.nodes")
+
+    def finish(answers):
+        results = dict(zip(jobs, answers, strict=True))
+        for x in records:
+            if x["certificate"]:
+                demand(results[x["certificate"]]["status"] == x["status"], "instances[].status")
+        return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest())
+    return list(jobs.values()), finish
+
+
+def check(directory, adapter):
+    """Step 4 replays each distinct certificate once."""
+    jobs, finish = prepare(directory, adapter)
+    return finish(adapter.replay(jobs) if jobs else [])
+
+
+def report(regions, records, jobs, gaps, results, stale):
+    return dict(
+        status="ACCEPTED", regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
+        proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
+        gaps=gaps, searchDepsChanged=stale,
+        rechecked=["snapshots", "profiles", "graphs", "contract", "alignment", "coverage", "regions", "relations",
+                   "instances", "proof-plan", "certificates", "library"],
+        trusted=["MIR text parser", "operation table", "Python binding check", "capture by the compiler",
+                 "kernel and axioms " + ", ".join(sorted({a for r in results.values() for a in r["axioms"]}))])
+
+
+__all__ = ["BindingError", "check", "prepare"]

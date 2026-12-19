@@ -1,0 +1,46 @@
+"""Relation rows that follow from one region alone.
+
+Discovery writes them and the checker derives them again.
+"""
+from .canon import local_id
+
+
+def refines(old, new):
+    return dict(op="refines", old=dict(read=old), new=dict(read=new))
+
+
+def row(region, where, port, ty, relation, source, evidence):
+    """One relation. Phase 1 leaves each of them open."""
+    result = dict(regionId=region, boundaryId=where, portId=port, type=ty, relation=relation, source=source,
+                  status="unresolved", evidence=evidence)
+    result["id"] = local_id(result)
+    return result
+
+
+def required(doc, r):
+    """What the readers of the outputs need."""
+    cuts = [c for c in doc["cuts"] if c["id"] in r["boundaryIds"]]
+    return [row(r["id"], next(c["id"] for c in cuts if any(p["id"] == o["id"] for p in c["ports"])), o["id"], o["type"],
+                refines(o["old"], o["new"]), "structure", o["uses"]) for o in r["exits"][0]["outputs"]]
+
+
+def offered(r):
+    """What the code before the region supplies. A one-sided input has no mate."""
+    return [row(r["id"], r["boundaryIds"][0], p["id"], p["type"], refines(p["old"], p["new"]), "structure",
+                [dict(kind=p["origin"])]) for p in r["entry"]["inputs"] if p["origin"] != "one-sided"]
+
+
+def frame_of(graphs, uses, covered):
+    """Values that the readers of the outputs need and the region keeps."""
+    frame = {}
+    for rows in uses:
+        for x in rows:
+            if x["kind"] != "operand":
+                continue
+            a, b = graphs[0].index[x["old"]], graphs[1].index[x["new"]]
+            for k, (o, n) in enumerate(zip(graphs[0].operands[a], graphs[1].operands[b])):
+                i, j = graphs[0].producer(o), graphs[1].producer(n)
+                if k != x["index"] and i not in covered[0] and j not in covered[1] and o not in graphs[0].const:
+                    frame[graphs[0].name(o), graphs[1].name(n)] = dict(
+                        old=graphs[0].name(o), new=graphs[1].name(n), type=graphs[0].types[o], condition="unchanged")
+    return [frame[k] for k in sorted(frame)]

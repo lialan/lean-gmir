@@ -1,0 +1,63 @@
+{
+ "body": {
+  "object": {
+   "consumers": {
+    "object": {
+     "new": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "old": {
+      "list": {
+       "list": "int"
+      }
+     }
+    }
+   },
+   "contractHash": "str",
+   "fallback": "str",
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "lines": {
+    "object": {
+     "new": "int",
+     "old": "int",
+     "status": {
+      "enum": [
+       "absent",
+       "used",
+       "ignored"
+      ]
+     }
+    }
+   },
+   "matched": {
+    "list": {
+     "list": "int"
+    }
+   },
+   "unmatched": {
+    "object": {
+     "new": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "old": {
+      "list": {
+       "list": "int"
+      }
+     }
+    }
+   }
+  }
+ },
+ "defs": {},
+ "revision": 1,
+ "schema": "Seeds/v1"
+}
