@@ -17,10 +17,25 @@ def row(region, where, port, ty, relation, source, evidence):
     return result
 
 
-def required(doc, r):
-    """What the readers of the outputs need."""
-    cuts = [c for c in doc["cuts"] if c["id"] in r["boundaryIds"]]
-    return [row(r["id"], next(c["id"] for c in cuts if any(p["id"] == o["id"] for p in c["ports"])), o["id"], o["type"],
+def port_cuts(doc):
+    """Map each port id to its cut. Build it once for all regions."""
+    return {p["id"]: c["id"] for c in doc["cuts"] for p in c["ports"]}
+
+
+def duties_of(relations):
+    """Map each region to the ids of its requirements, then of its loop duties."""
+    table = {}
+    for x in (x for b in relations["boundaries"] for x in b["requires"]):
+        table.setdefault(x["regionId"], []).append(x["id"])
+    for x in relations["obligations"]:
+        for r in dict.fromkeys(x["regions"]):
+            table.setdefault(r, []).append(x["id"])
+    return table
+
+
+def required(cuts, r):
+    """What the readers of the outputs need. `cuts` comes from `port_cuts`."""
+    return [row(r["id"], cuts[o["id"]], o["id"], o["type"],
                 refines(o["old"], o["new"]), "structure", o["uses"]) for o in r["exits"][0]["outputs"]]
 
 

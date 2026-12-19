@@ -6,10 +6,12 @@ region cannot close it reports a gap and the planner decides what to do.
 from dataclasses import dataclass, field
 
 from .. import schema, statement
-from ..canon import digest, intervals, local_id
+from ..canon import digest, distinct, intervals, local_id
+from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
 from ..graph.ports import interfaces
-from ..graph.loopdoc import loop_records, meets
+from ..graph.gate import check_plan
+from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import partition
 from ..graph.relate import Steps, inert, pairs_of, trap_gaps
 from ..relations import frame_of
@@ -159,6 +161,7 @@ def side_record(g, profile_digest, covered, copies):
 def close(plan, old, new, contract, limits):
     """Return regions, their statements and the ownership table."""
     graphs = old, new
+    check_plan(plan.doc, old, new)
     result = Closed()
     pairs = pairs_of(plan.context, old, new)
     ports, cut_of = [], {}
@@ -187,6 +190,7 @@ def close(plan, old, new, contract, limits):
     names = Names(old, new, pairs, merges)
     contract_hash, plan_hash = plan.doc["contractHash"], digest(plan.doc)
     loops = loop_records(old, new, plan.doc, pairs)
+    member = Membership(graphs, loops)
     owned = [[None] * len(g.instrs) for g in graphs]
     for part in parts:
         covered = set(part["old"]), set(part["new"])
@@ -218,7 +222,7 @@ def close(plan, old, new, contract, limits):
                                       unknowns=[g["name"] for g in gaps if g["name"] != "guard-inverted"]),
             constraints=constraints, control=dict(graphs=dict(old=old.digest, new=new.digest), loops=[]),
             gaps=gaps + ([dict(over, old=None, new=None, blocks="statement")] if over else []))
-        region["control"]["loops"] = [x for x in loops if meets(graphs, region, x)]
+        region["control"]["loops"] = [loops[k] for k in sorted(member.of(region))]
         region["id"] = local_id(region)
         region.update(coverageRef=None, obligationIds=[])
         result.regions.append(region)
@@ -231,11 +235,17 @@ def close(plan, old, new, contract, limits):
             for i in covered[s]:
                 owned[s][i] = region["id"]
     result.loops = loops
-    own_nodes(result, plan, graphs, pairs, owned, dead)
+    own_nodes(result, plan, contract, graphs, pairs, owned, dead)
     return result
 
 
-def own_nodes(result, plan, graphs, pairs, owned, dead):
+def live_roots(g):
+    """Values that an edge, a guard or a return reads without an instruction."""
+    return ({v for table in g.incoming.values() for v in table.values()} | {c[0] for c in g.conditions if c}
+            | {v for rows in g.observed for _, v in rows or ()})
+
+
+def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
     """Give every node and edge one owner: context, region, deletion or gap."""
     old, new = graphs
     paired = {a for a, _ in pairs}, {b for _, b in pairs}
@@ -245,7 +255,9 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
         # an unpaired guard, an edge transfer or an observation.
         discard = {i for i in dead[s] if not g.instrs[i]["effects"] and not g.instrs[i]["writes"]
                    and g.instrs[i]["valueIdentity"] == "structural"}
-        pending = [i for i in discard if any(u not in discard for v in g.results[i] for u, _ in g.uses[v])]
+        roots = live_roots(g) if discard else ()
+        pending = [i for i in discard if any(v in roots or any(u not in discard for u, _ in g.uses[v])
+                                             for v in g.results[i])]
         while pending:
             i = pending.pop()
             if i in discard:
@@ -272,8 +284,8 @@ def own_nodes(result, plan, graphs, pairs, owned, dead):
     for c in plan.doc["cuts"]:
         if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
-    gaps += function_gaps(graphs) + trap_gaps(graphs, pairs, steps)
-    result.gaps = [g for k, g in enumerate(gaps) if g not in gaps[:k]]
+    gaps += function_gaps(graphs) + trap_gaps(graphs, pairs, steps) + unaligned_loops(old, new, steps) + target_gaps(contract)
+    result.gaps = distinct(gaps)
     edges = {}
     for s, (g, name) in enumerate(((old, "oldRoute"), (new, "newRoute"))):
         used = {e for a in plan.doc["arcs"] for e in a[name]["edges"]} | {g.edges[e]["id"] for e in steps.tails(s)}

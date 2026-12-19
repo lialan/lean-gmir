@@ -4,6 +4,7 @@ The aligner uses this module to list ports. The binding checker uses it to
 reject a plan. It performs no search.
 """
 from ..canon import RegionError, require
+from .model import write_form
 
 
 def inert(ins):
@@ -37,13 +38,27 @@ def exit_form(g, x):
 
 
 def trap_gaps(graphs, pairs, steps):
-    """Paired operations that can trap must run under the same conditions."""
+    """Paired operations that can trap must run under the same conditions.
+
+    Whenever the new program reaches such an operation, the old program must
+    run a paired one in the same step. One new block can stand for several old
+    blocks, and a route can run through it, so look at every arrival.
+    """
     old, new = graphs
     if len(old.blocks) == len(new.blocks) == 1:
         return []
+    traps = [(a, b) for a, b in pairs if (new.instrs[b]["effects"] or {}).get("mayTrap")]
+    if not traps:
+        return []
+    inside = {new.source(e) for _, _, right, _ in steps.rows for e in right[1:]}
+    mates, sources = {}, {}
+    for a, b in traps:
+        mates.setdefault(b, set()).add(old.home[a])
+    for x, y in steps.blocks.items():
+        sources.setdefault(y, set()).add(x)
     return [dict(name="may-trap", old=old.instrs[a]["id"], new=new.instrs[b]["id"], blocks="coverage")
-            for a, b in pairs if (new.instrs[b]["effects"] or {}).get("mayTrap")
-            and steps.blocks.get(old.home[a]) != new.home[b]]
+            for a, b in traps if steps.blocks.get(old.home[a]) != new.home[b] or new.home[b] in inside
+            or not sources[new.home[b]] <= mates[b]]
 
 
 class Steps:
@@ -253,11 +268,13 @@ class Correspondence:
             fields = ("opKey", "flags", "valueIdentity", "defs", "effects")
             for f in fields:
                 require(x[f] == y[f], f"contextBlocks[] {f} at {x['id']} and {y['id']}")
+            # A resolved operand can be a literal on one side and a place that
+            # holds this literal on the other. `demands` compares the values.
+            resolved = x["opKey"] != "const" and self.old.operands[a] is not None and self.new.operands[b] is not None
             require([r["type"] for r in x["reads"]] == [r["type"] for r in y["reads"]]
-                    and [r.get("imm") for r in x["reads"]] == [r.get("imm") for r in y["reads"]],
+                    and (resolved or [r.get("imm") for r in x["reads"]] == [r.get("imm") for r in y["reads"]]),
                     f"contextBlocks[] reads at {x['id']}")
-            require([{k: v for k, v in w.items() if k not in ("value", "guard")} for w in x["writes"]]
-                    == [{k: v for k, v in w.items() if k not in ("value", "guard")} for w in y["writes"]],
+            require([write_form(w) for w in x["writes"]] == [write_form(w) for w in y["writes"]],
                     f"contextBlocks[] writes at {x['id']}")
         mates = {}
         for a, b in self.pairs:
@@ -281,7 +298,8 @@ class Correspondence:
                 o, n = (g.lookup.get(f"{g.instrs[i]['id']}!{k}") for g, i in ((old, a), (new, b)))
                 if o in old.write_info and n in new.write_info:
                     for j, (p, q) in enumerate(zip(old.write_info[o], new.write_info[n], strict=True)):
-                        if p is not None and q is not None:
+                        require((p is None) == (q is None), f"contextBlocks[] writes at {x['id']}")
+                        if p is not None:
                             yield p, q, dict(kind="write", old=x["id"], new=new.instrs[b]["id"], index=3*k + j), "same"
         mates = {**self.phis, **merges}
         arrivals = {}

@@ -8,7 +8,7 @@ from .. import schema
 from ..canon import digest
 from ..graph.loopdoc import loop_records, obligations
 from ..graph.relate import pairs_of
-from ..relations import offered, required, row
+from ..relations import offered, port_cuts, required, row
 
 
 def veto(providers, old, new):
@@ -30,14 +30,14 @@ def discover(plan, regions, old, new, contract, budget, providers=None, hints=No
     `plan` carries the document and the context node map.
     """
     doc = plan.doc
-    boundaries, attempts = {}, []
+    boundaries, attempts, cuts = {}, [], port_cuts(doc)
 
     def boundary(name):
         return boundaries.setdefault(name, dict(id=name, requires=[], offers=[], candidates=[], frame=[],
                                                 progress=[], gaps=[]))
 
     for r in regions:
-        for out, need in zip(r["exits"][0]["outputs"], required(doc, r), strict=True):
+        for out, need in zip(r["exits"][0]["outputs"], required(cuts, r), strict=True):
             site = boundary(need["boundaryId"])
             site["requires"].append(need)
             good, witness = veto(providers, out["old"], out["new"])

@@ -34,6 +34,41 @@ def full_write(w):
     return w["bitRange"] is None and w["laneSet"] is None and w["guard"] is None
 
 
+def keeps_old(w):
+    """Some part of the old value can survive this write.
+
+    With `zero`, a false guard clears the place. The old value then matters
+    only outside the written bits or lanes.
+    """
+    return (w["bitRange"] is not None or w["laneSet"] is not None
+            or w["guard"] is not None and w["otherwise"] != "zero")
+
+
+def write_form(w):
+    """Everything about a write except which values it reads.
+
+    An absent guard differs from every guard. New fields compare by default.
+    """
+    form = {k: v for k, v in w.items() if k not in ("value", "guard")}
+    return dict(form, value=w["value"]["type"], guard=None if w["guard"] is None else w["guard"]["type"])
+
+
+def width(ty):
+    """Bits of an integer type, or None for any other type."""
+    return int(ty[1:]) if ty[:1] == "i" and ty[1:].isdecimal() else None
+
+
+def check_write(w, whole):
+    """`whole` is the type of the location, or None when no read shows it."""
+    if w["bitRange"] is not None:
+        require(len(w["bitRange"]) == 2, "writes[].bitRange")
+        lo, size = w["bitRange"]
+        limit = whole and width(whole)
+        require(lo >= 0 and size > 0 and (limit is None or lo + size <= limit)
+                and width(w["value"]["type"]) in (None, size), "writes[].bitRange")
+    require(w["laneSet"] is None or w["laneSet"] > 0, "writes[].laneSet")
+
+
 class Graph:
     """Value kinds: instr, entry, merge, write, unknown.
 
@@ -161,6 +196,9 @@ class Graph:
             for r in reads:
                 if "loc" in r:
                     locations.setdefault(r["loc"], r["type"])
+        for ins in instrs:
+            for w in ins["writes"]:
+                check_write(w, locations.get(w["location"]))
         for loc, ty in parts.items():
             locations.setdefault(loc, ty)
         self.locations = locations
@@ -203,7 +241,7 @@ class Graph:
                         continue
                     guard = None if w["guard"] is None else self.read(w["guard"], state, pending)
                     v = self.add("write", i, k, locations[loc], f"{ins['id']}!{k}")
-                    self.write_info[v] = (value, guard, state[loc])
+                    self.write_info[v] = (value, guard, state[loc] if keeps_old(w) else None)
                     state[loc] = v
             self.out_state[b] = state
         self.incoming = {}
@@ -242,6 +280,7 @@ class Graph:
         self.prune()
         self.build_uses()
         self.check_dominance()
+        self.ambiguous = [b for b in self.order if not self.deterministic(b)]
 
     def read(self, r, state, pending):
         if "def" in r:
@@ -293,17 +332,35 @@ class Graph:
             for loc in table:
                 table[loc] = find(table[loc])
 
+    def deterministic(self, b):
+        """A block returns, goes on, or takes one of two opposite outcomes."""
+        rows = self.out[b]
+        if any(x["block"] == self.blocks[b] for x in self.exits) or not rows:
+            return not rows and any(x["block"] == self.blocks[b] for x in self.exits)
+        conds = [self.conditions[e] for e in rows]
+        return conds == [None] or (len(conds) == 2 and None not in conds and conds[0][0] == conds[1][0]
+                                   and conds[0][1] != conds[1][1])
+
+    def depends(self, i):
+        """Every value that instruction i reads, as (role, value).
+
+        This is the one list of instruction dependencies. Uses, liveness and
+        the checker all read it. A role names an operand or a part of a write.
+        """
+        rows = [(k, v) for k, v in enumerate(self.operands[i] or ())]
+        for k, v in self.partial[i]:
+            rows += [(("write", v, j), x) for j, x in enumerate(self.write_info[v]) if x is not None]
+        return rows
+
     def build_uses(self):
         """Inverse of the operand table. `uses[v]` lists (instruction, operand)."""
         self.uses = [[] for _ in self.value]
-        for i, row in enumerate(self.operands):
-            for k, v in enumerate(row or ()):
-                self.uses[v].append((i, k))
-        for v, (value, guard, old) in self.write_info.items():
-            i = self.value[v][1]
-            for k, x in enumerate((value, guard, old)):
-                if x is not None:
-                    self.uses[x].append((i, ("write", v, k)))
+        self.partial = [[] for _ in self.instrs]
+        for v in self.write_info:
+            self.partial[self.value[v][1]].append((self.value[v][2], v))
+        for i in range(len(self.instrs)):
+            for role, v in self.depends(i):
+                self.uses[v].append((i, role))
         self.visited = [len(self.instrs), len(self.edges)]
 
         self.reach_instr = {i for b in self.order for i in range(*self.ranges[b])}
@@ -337,6 +394,11 @@ class Graph:
         for x, rows in zip(self.exits, self.observed, strict=True):
             for _, v in rows or ():
                 before(v, self.block_index[x["block"]], end)
+
+    def is_phi_name(self, name, b):
+        """DefId `name` belongs to a phi of block b."""
+        v = self.lookup.get(name)
+        return v is not None and self.value[v][0] == "instr" and self.is_phi[self.value[v][1]] and self.home_of(v) == b
 
     def home_of(self, v):
         """Block that assigns a merge or defines an instruction result."""
@@ -373,13 +435,9 @@ class Graph:
             need, made = set(), self.joined(b)
             kill[b] = made
             for i in range(*self.ranges[b]):
-                used = list(self.operands[i])
-                for k, w in enumerate(self.instrs[i]["writes"]):
-                    v = self.lookup.get(f"{self.instrs[i]['id']}!{k}")
-                    if v in self.write_info:
-                        used.extend(x for x in self.write_info[v] if x is not None)
-                        made.add(v)
-                need.update(v for v in used if v not in made)
+                # A later write of one instruction can read an earlier one.
+                made.update(v for _, v in self.partial[i])
+                need.update(v for _, v in self.depends(i) if v not in made)
                 made.update(self.results[i])
             for x, rows in zip(self.exits, self.observed, strict=True):
                 if self.block_index[x["block"]] == b and rows:

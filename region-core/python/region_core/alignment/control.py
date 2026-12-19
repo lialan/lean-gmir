@@ -32,13 +32,13 @@ class Shape:
 
     def follow(self, b):
         g = self.graph
-        if len(g.out[b]) != 1 or (t := g.target(g.out[b][0])) is None:
+        if len(g.out[b]) != 1 or g.conditions[g.out[b][0]] or (t := g.target(g.out[b][0])) is None:
             return None
         return t if t != g.entry and len(self.into(t)) == 1 and not g.phis[t] and not self.trivial(t) else None
 
     def trivial(self, b):
         g = self.graph
-        return (b != g.entry and len(g.out[b]) == 1 and g.target(g.out[b][0]) not in (None, b)
+        return (b != g.entry and len(g.out[b]) == 1 and not g.conditions[g.out[b][0]] and g.target(g.out[b][0]) not in (None, b)
                 and not g.phis[b] and not any(g.value[v][:2] == ("merge", b) for v in g.merges[b].values())
                 and all(inert(g.instrs[i]) for i in range(*g.ranges[b])))
 

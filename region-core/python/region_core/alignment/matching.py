@@ -6,6 +6,7 @@ They never accept one.
 from collections import Counter
 import heapq
 
+from ..graph.model import write_form
 from ..keys import Classes, Interner, inert, number, operation, visit
 
 
@@ -154,8 +155,8 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
                 if o in taken or old.instrs[o]["effects"] != new.instrs[i]["effects"]:
                     continue
                 if [left.operand(v) for v in old.operands[o]] == key and [
-                        w["location"] for w in old.instrs[o]["writes"]] == [
-                        w["location"] for w in new.instrs[i]["writes"]]:
+                        write_form(w) for w in old.instrs[o]["writes"]] == [
+                        write_form(w) for w in new.instrs[i]["writes"]]:
                     claim(i, o)
                     return True
                 return False
@@ -223,8 +224,10 @@ def match(old, new, control, *, providers=None, alternative=0, short=hash, stric
                     seen = [samples.agree(old, x, new, n) for x, n in both]
                     if bare and not alone and not all(seen):
                         continue
-                    if any(x in old.const and n in new.const for x, n in both):
-                        # Two different literals are never one value.
+                    if any(x in old.const and n in new.const or x in old.const and old.value[x][0] != "instr"
+                           or n in new.const and new.value[n][0] != "instr" for x, n in both):
+                        # Two different literals are never one value. An
+                        # immediate is part of its operation, not a port.
                         continue
                     if strict and False in seen:
                         continue

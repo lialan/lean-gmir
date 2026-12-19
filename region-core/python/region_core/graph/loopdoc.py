@@ -1,4 +1,6 @@
 """Describe aligned natural loops. The result is structure, not a proof."""
+from collections import Counter
+
 from ..canon import local_id
 from .relate import Correspondence, Steps
 
@@ -7,7 +9,7 @@ KINDS = ("init", "guard", "body", "backedge", "progress", "exit", "frame")
 
 def loop_gaps(graph):
     """Name each way a loop leaves the first supported shape."""
-    gaps = []
+    gaps, depth = [], Counter(b for x in graph.loops for b in set(x["blocks"]))
     for x in graph.loops:
         at = graph.blocks[x["header"]]
         if len(x["entries"]) != 1:
@@ -16,9 +18,21 @@ def loop_gaps(graph):
             gaps.append(("multi-latch-loop", at))
         if len(x["exits"]) != 1:
             gaps.append(("multi-exit-loop", at))
-        if sum(x["header"] in y["blocks"] for y in graph.loops) > 1:
+        if depth[x["header"]] > 1:
             gaps.append(("nested-loop", at))
     return gaps
+
+
+def unaligned_loops(old, new, steps):
+    """Name each loop whose header runs against no header of the other side."""
+    heads = {x["header"] for x in old.loops}, {x["header"] for x in new.loops}
+    back = {}
+    for a, b in steps.blocks.items():
+        back.setdefault(b, set()).add(a)
+    return [dict(name="unaligned-loop", old=old.blocks[a], new=None, blocks="coverage")
+            for a in sorted(heads[0]) if steps.blocks.get(a) not in heads[1]] + [
+                dict(name="unaligned-loop", old=None, new=new.blocks[b], blocks="coverage")
+                for b in sorted(heads[1]) if not back.get(b, set()) & heads[0]]
 
 
 def loop_records(old, new, plan, pairs):
@@ -29,11 +43,24 @@ def loop_records(old, new, plan, pairs):
     if not old.loops or not new.loops:
         return records
     live = old.live(), new.live()
+    heads, joined = {y["header"]: y for y in reversed(new.loops)}, {}
+    for v, w in [*relation.phis.items(), *merges.items()]:
+        joined.setdefault((old.home_of(v), new.home_of(w)), {})[v] = w
+    # Index the rows and guards once. Each loop then reads only its own.
+    leaving, arriving, tests = {}, {}, {}
+    for step, row in enumerate(steps.rows):
+        leaving.setdefault(row[0][0], []).append((step, row))
+        arriving.setdefault(row[3], []).append((step, row))
+    for k, (v, w, view, e, _) in enumerate(steps.guards()):
+        tests.setdefault(old.source(e), []).append((k, dict(old=old.name(v), new=new.name(w), view=view)))
+
+    def within(table, blocks):
+        return sorted((x for b in blocks for x in table.get(b, ())), key=lambda x: x[0])
     for x in old.loops:
-        y = next((y for y in new.loops if steps.blocks.get(x["header"]) == y["header"]), None)
+        y = heads.get(steps.blocks.get(x["header"]))
         if y is None:
             continue
-        a, b = x["header"], y["header"]
+        a, b, inner = x["header"], y["header"], set(x["blocks"])
 
         def both(f):
             return dict(old=f(old, x), new=f(new, y))
@@ -42,23 +69,22 @@ def loop_records(old, new, plan, pairs):
             inside = set(loop["blocks"])
             return [g.edges[e]["id"] for e in g.into[loop["header"]]
                     if (g.source(e) in inside) == (kind == "backedge") and g.source(e) in g.reachable]
-        mates = {v: w for v, w in [*relation.phis.items(), *merges.items()]
-                 if old.home_of(v) == a and new.home_of(w) == b}
+        mates = joined.get((a, b), {})
         transfers = []
-        for step, (start, left, right, end) in enumerate(steps.rows):
-            if step in steps.phased or end != (a, b) or not left or not right:
+        for step, (start, left, right, end) in arriving.get((a, b), ()):
+            if step in steps.phased or not left or not right:
                 continue
-            kind = "backedge" if old.source(left[-1]) in x["blocks"] else "entry"
+            kind = "backedge" if old.source(left[-1]) in inner else "entry"
             transfers.append(dict(
                 kind=kind, old=old.edges[left[-1]]["id"], new=new.edges[right[-1]]["id"],
                 values=[dict(port=old.name(v), old=old.name(old.incoming[v][left[-1]]),
                              new=new.name(new.incoming[w][right[-1]])) for v, w in mates.items()]))
         exits = [dict(old=[old.edges[e]["id"] for e in left], new=[new.edges[e]["id"] for e in right],
                       to=dict(old=old.blocks[end[0]], new=new.blocks[end[1]]))
-                 for start, left, right, end in steps.rows
-                 if start[0] in x["blocks"] and end[0] not in x["blocks"]]
-        guard = next((dict(old=old.name(v), new=new.name(w), view=view) for v, w, view, e, f in steps.guards()
-                      if old.source(e) == a or old.source(e) in x["blocks"]), None)
+                 for _, (start, left, right, end) in within(leaving, inner) if end[0] not in inner]
+        # The test that leaves the loop comes before a branch inside the body.
+        leaves = [b for b in inner if any(old.target(e) not in inner for e in old.out[b])]
+        guard = next((row for _, row in within(tests, leaves) or within(tests, inner)), None)
         carried = [dict(old=old.name(v), new=new.name(w), type=old.types[v]) for v, w in mates.items()]
         through, used = [], set()
         for v in sorted(live[0][a] - set(mates)):
@@ -79,13 +105,66 @@ def loop_records(old, new, plan, pairs):
     return records
 
 
-def meets(graphs, region, loop):
-    """A region meets a loop when one of its operations or readers is inside."""
-    for g, side, name in ((graphs[0], "source", "old"), (graphs[1], "target", "new")):
-        blocks = {g.block_index[b] for b in loop["blocks"][name]}
-        if any(g.home[i] in blocks for lo, hi in region[side]["coveredIds"] for i in range(lo, hi)):
-            return True
-    return False
+class Membership:
+    """Which duties of which loops one region contributes to.
+
+    An owned operation is one link. A region can also change only an edge, a
+    guard or an observation, and then the place that reads it is the link.
+    """
+
+    def __init__(self, graphs, records):
+        self.graphs = graphs
+        self.inside, self.heads, self.loops = [], [], ({}, {})
+        for k, x in enumerate(records):
+            row = [{g.block_index[b] for b in x["blocks"][s]} for g, s in zip(graphs, ("old", "new"))]
+            self.inside.append(row)
+            self.heads.append([g.block_index[x["header"][s]] for g, s in zip(graphs, ("old", "new"))])
+            for s in (0, 1):
+                for b in row[s]:
+                    self.loops[s].setdefault(b, set()).add(k)
+        self.edges = [{e["id"]: k for k, e in enumerate(g.edges)} for g in graphs] if records else None
+
+    def of(self, region):
+        """Map a loop number to the kinds of its duties."""
+        found = {}
+        if not self.inside:
+            return found
+
+        def add(k, kind):
+            found.setdefault(k, set()).add(kind)
+        for s, (g, side, name) in enumerate(zip(self.graphs, ("source", "target"), ("old", "new"))):
+            loops = self.loops[s]
+            for lo, hi in region[side]["coveredIds"]:
+                for i in range(lo, hi):
+                    for k in loops.get(g.home[i], ()):
+                        add(k, "body")
+            for out in region["exits"][0]["outputs"]:
+                v = g.lookup[out[name]]
+                made = set() if v in g.const or g.value[v][0] == "entry" else loops.get(g.home_of(v), set())
+                for use in out["uses"]:
+                    here = set()
+                    if use["kind"] in ("operand", "write"):
+                        here = loops.get(g.home[g.index[use[name]]], set())
+                        for k in here:
+                            add(k, "body")
+                    elif use["kind"] in ("edge", "guard"):
+                        e = self.edges[s][use[name]]
+                        a, b = loops.get(g.source(e), set()), loops.get(g.target(e), set())
+                        here = a | b
+                        for k in here:
+                            if use["kind"] == "guard":
+                                if k in a:
+                                    add(k, "guard")
+                            elif k not in a:
+                                add(k, "init")
+                            elif k not in b:
+                                add(k, "exit")
+                            else:
+                                add(k, "backedge" if g.target(e) == self.heads[k][s] else "body")
+                    for k in made - here:
+                        # Code after the loop reads what the loop made.
+                        add(k, "exit")
+        return found
 
 
 def progress_check(plan, old, new):
@@ -110,25 +189,24 @@ def progress_check(plan, old, new):
 
 
 def obligations(records, plan, old, new, regions, conclusion):
-    """Export the seven kinds for each loop. P1 resolves none of them."""
-    result = []
-    for k, x in enumerate(records):
-        inside = [{g.block_index[b] for b in x["blocks"][s]} for g, s in ((old, "old"), (new, "new"))]
+    """Export the seven kinds for each loop. P1 resolves none of them.
 
-        def touches(r):
-            for g, side, blocks in ((old, "source", inside[0]), (new, "target", inside[1])):
-                if any(g.home[i] in blocks for lo, hi in r[side]["coveredIds"] for i in range(lo, hi)):
-                    return True
-            return False
-        body = [r["id"] for r in regions if touches(r)]
+    Each duty lists the regions that its transfer, guard or body relies on.
+    """
+    result = []
+    member, users = Membership((old, new), records), {}
+    for r in regions:
+        for k, kinds in member.of(r).items():
+            for kind in kinds:
+                users.setdefault((k, kind), []).append(r["id"])
+    for k, x in enumerate(records):
         for kind in KINDS:
             row = dict(kind=kind, loop=k, status="unresolved", at=x["header"], regions=[], ports=[],
                        structuralCheck=None, gaps=[])
             if kind in ("guard", "body", "backedge", "exit") and any(
                     gap["name"] == "phase-relation" for gap in plan["gaps"]):
                 row["gaps"].append("phase-relation")
-            if kind == "body":
-                row["regions"] = body
+            row["regions"] = users.get((k, kind), [])
             if kind in ("init", "backedge"):
                 want = "entry" if kind == "init" else "backedge"
                 row["ports"] = [dict(old=v["old"], new=v["new"], port=v["port"]) for t in x["edgeTransfers"]

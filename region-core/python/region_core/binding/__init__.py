@@ -5,12 +5,15 @@ closure or extraction code. Every failure names the field it rejects.
 """
 from .. import statement
 from ..canon import RegionError, canonical, expand
+from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
 from ..graph.ports import interfaces
-from ..graph.loopdoc import loop_records, meets
+from ..graph.gate import check_plan
+from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import Groups
 from ..graph.relate import Correspondence, Steps, inert, pairs_of, trap_gaps
 from ..relations import frame_of
+from .audit import Audit
 
 
 class BindingError(RegionError):
@@ -31,7 +34,7 @@ def guarded(f):
             raise
         except RegionError as exc:
             raise BindingError(str(exc)) from exc
-        except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        except (KeyError, IndexError, TypeError, AttributeError, ValueError, RecursionError) as exc:
             raise BindingError(f"malformed evidence: {exc!r}") from exc
     return run
 
@@ -48,6 +51,7 @@ def check_function(old, new, contract, plan, coverage, regions):
         demand(contract["graphs"][side] == g.digest, "contract.graphs." + side)
         demand(plan["graphs"][side] == g.digest, "alignment.graphs." + side)
         demand(coverage["graphs"][side] == g.digest, "coverage.graphs." + side)
+    product = check_plan(plan, old, new)
     context = pairs_of(coverage["contextBlocks"], old, new)
     relation = Correspondence(old, new, context)
     relation.check_nodes()
@@ -55,7 +59,7 @@ def check_function(old, new, contract, plan, coverage, regions):
     for c in plan["cuts"]:
         if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
-    demand(not steps.blocks or steps.blocks.get(old.entry) == new.entry, "cuts[] entry")
+    demand(steps.blocks == product.forward, "cuts[] and arcs[] pairs")
     demand(coverage["phaseSteps"] == steps.phase_steps, "coverage.phaseSteps")
     demand(all(g in plan["gaps"] for g in steps.gaps), "phase relation gap")
     missing = {(side, block) for side, block in steps.complete()}
@@ -98,17 +102,20 @@ def check_function(old, new, contract, plan, coverage, regions):
     blocks, sources = interfaces(graphs, coverage["contextBlocks"], regions, steps)
     demand(blocks == coverage["contextBlocks"] and sources == coverage["sources"], "contextBlocks[] interfaces")
     records = loop_records(old, new, plan, context)
+    member = Membership(graphs, records)
     for r in regions:
         touched = r["control"]["loops"]
-        wanted = [x for x in records if meets(graphs, r, x)]
+        wanted = [records[k] for k in sorted(member.of(r))]
         demand(len(touched) == len(wanted), "control.loops")
         for k, (a, b) in enumerate(zip(touched, wanted)):
             for key in b:
                 if key not in ("invariantCandidate", "rankCandidate"):
                     demand(a.get(key) == b[key], f"control.loops[{k}].{key}")
-    known = [{k: v for k, v in g.items() if k != "nodes"} for g in coverage["gaps"]]
-    for g in [*plan["gaps"], *function_gaps(graphs), *trap_gaps(graphs, context, steps)]:
-        demand(g in coverage["gaps"] or g in known, "coverage.gaps", g["name"])
+    known = {canonical({k: v for k, v in g.items() if k != "nodes"}) for g in coverage["gaps"]}
+    for g in [*plan["gaps"], *function_gaps(graphs), *trap_gaps(graphs, context, steps), *unaligned_loops(old, new, steps),
+              *target_gaps(contract)]:
+        demand(canonical(g) in known, "coverage.gaps", g["name"])
+    Audit(old, new, product, plan, coverage, regions).run(contract)
     partial = bool(coverage["gaps"]) or any(r["gaps"] for r in regions)
     demand(coverage["status"] == ("partial" if partial else "complete"), "coverage.status")
     gaps = [g["name"] for g in coverage["gaps"]] + [g["name"] for r in regions for g in r["gaps"]]
@@ -283,7 +290,9 @@ def congruent(g, v, w):
         if any(a["valueIdentity"] != "structural" or a["effects"] and (a["effects"]["events"] or a["effects"]["unknowns"])
                for a in (x, y)) or any(x[f] != y[f] for f in ("opKey", "flags", "defs")):
             return False
-        todo += zip(g.operands[i], g.operands[j], strict=True)
+        if len(g.operands[i]) != len(g.operands[j]):
+            return False
+        todo += zip(g.operands[i], g.operands[j])
     return True
 
 

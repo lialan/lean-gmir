@@ -18,6 +18,9 @@ def insert(old, value, write, width, guard=1):
     lo, size = write["bitRange"] or (0, width)
     field = ((1 << size) - 1) << lo
 
+    if write["otherwise"] == "unknown" and write["guard"] is not None:
+        raise Unsupported("unknown value of an unselected lane")
+
     def one(was, new, selected):
         if not selected:
             return 0 if write["otherwise"] == "zero" and write["guard"] is not None else was
@@ -92,6 +95,8 @@ def run(graph, inputs, semantics, *, limit=20000, record=None):
             return dict(status="done", edges=hits, steps=steps, state=state, observed={
                 (n, o["slot"]): read(o["read"]) for n, k in enumerate(exits[block])
                 for o in graph.exits[k]["observes"]}, exit=graph.exits[exits[block][0]]["kind"])
+        if block in graph.ambiguous:
+            raise Unsupported("ambiguous control at " + graph.blocks[block])
         taken = None
         for e in graph.out[block]:
             cond = graph.edges[e]["condition"]

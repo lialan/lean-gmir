@@ -32,6 +32,11 @@ def local_id(obj):
     return digest(obj)[:16]
 
 
+def distinct(rows):
+    """Drop repeated documents and keep the first of each."""
+    return list({canonical(x): x for x in rows}.values())
+
+
 def intervals(indices):
     """Encode sorted distinct indices as half-open ranges."""
     result = []
@@ -59,4 +64,7 @@ def unique(pairs):
 
 
 def loads(data):
-    return json.loads(data, object_pairs_hook=unique)
+    try:
+        return json.loads(data, object_pairs_hook=unique)
+    except RecursionError as exc:
+        raise RegionError("JSON nesting") from exc

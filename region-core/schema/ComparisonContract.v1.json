@@ -88,10 +88,32 @@
      "old": "str"
     }
    },
-   "semanticProfile": "str"
+   "semanticProfile": "str",
+   "target": {
+    "object": {
+     "differs": {
+      "list": "str"
+     },
+     "gaps": {
+      "list": "str"
+     },
+     "statements": {
+      "enum": [
+       "target-independent"
+      ]
+     },
+     "status": {
+      "enum": [
+       "same",
+       "open",
+       "different"
+      ]
+     }
+    }
+   }
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "ComparisonContract/v1"
 }

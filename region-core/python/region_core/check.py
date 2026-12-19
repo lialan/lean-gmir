@@ -8,10 +8,11 @@ from pathlib import Path
 from . import contract as contracts
 from . import evidence, instances, proofplan, schema
 from .binding import BindingError, check_binding, check_function, demand, guarded, relate
+from .binding.audit import check_loops
 from .canon import digest, local_id, sha256
 from .graph.loopdoc import loop_records, obligations
 from .graph.relate import pairs_of
-from .relations import offered, required
+from .relations import duties_of, offered, port_cuts, required
 
 KINDS = {
     "capture.json": "Capture/v1", "profile.old.json": "TargetProfile/v1", "profile.new.json": "TargetProfile/v1",
@@ -85,25 +86,31 @@ def prepare(directory, adapter):
     # Step 3: bind every instance.
     gaps = check_function(old, new, contract, plan, coverage, regions)
     table = {r["id"]: r for r in regions}
+    contract_hash, plan_hash, owed = digest(contract), digest(plan), duties_of(relations)
+    links = dict(contractHash=contract_hash, alignmentHash=plan_hash, coverageRef=digest(coverage),
+                 profile=contract["semanticProfile"])
     for r in regions:
         body = {k: v for k, v in r.items() if k not in ("id", "coverageRef", "obligationIds")}
         demand(local_id(body) == r["id"], "regions[].id")
-        for k, want in dict(contractHash=digest(contract), alignmentHash=digest(plan), coverageRef=digest(coverage),
-                            profile=contract["semanticProfile"]).items():
+        for k, want in links.items():
             demand(r[k] == want, "regions[]." + k)
+        demand(r["obligationIds"] == owed.get(r["id"], []), "regions[].obligationIds")
         for side, g, p in (("source", old, "old"), ("target", new, "new")):
             demand((r[side]["graph"], r[side]["profile"], r[side]["raw"]) == (
                 g.digest, manifest["profileHashes"][p], g.doc["rawDigest"]), f"regions[].{side}")
-    demand(relations["alignmentHash"] == digest(plan) and relations["regionIds"] == [r["id"] for r in regions],
+    demand(relations["alignmentHash"] == plan_hash and relations["regionIds"] == [r["id"] for r in regions],
            "relations.alignmentHash")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
                          regions, contract["conclusion"])
     demand(duties == relations["obligations"], "relations.obligations")
-    for key, rows in (("requires", [x for r in regions for x in required(plan, r)]),
+    check_loops((old, new), regions, relations["obligations"])
+    cuts = port_cuts(plan)
+    for key, rows in (("requires", [x for r in regions for x in required(cuts, r)]),
                       ("offers", [x for r in regions for x in offered(r)])):
         listed = [x for site in relations["boundaries"] for x in site[key]]
+        wanted = {x["id"]: x for x in rows}
         demand(all(x["boundaryId"] == site["id"] for site in relations["boundaries"] for x in site[key]) and
-               sorted(x["id"] for x in listed) == sorted(x["id"] for x in rows) and all(x in rows for x in listed),
+               sorted(x["id"] for x in listed) == sorted(x["id"] for x in rows) and all(wanted[x["id"]] == x for x in listed),
                f"relations.boundaries[].{key}")
     for site in relations["boundaries"]:
         for x in site["candidates"]:
@@ -144,7 +151,7 @@ def prepare(directory, adapter):
         demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
-    proofplan.validate(files["proof-plan.json"], regions, coverage, records)
+    proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations)
     again = proofplan.build(plan, contract, coverage, regions, relations, records)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
     # The function-level theorem. Its files and the trust note go together.

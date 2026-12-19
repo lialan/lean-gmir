@@ -9,9 +9,13 @@ for p in ("conformance", "python"):
         sys.path.insert(0, str(CORE / p))
 
 import flow  # noqa: E402
-from region_core import contract, evidence  # noqa: E402
+from region_core import binding, contract, evidence, proofplan  # noqa: E402
 from region_core.alignment import align  # noqa: E402
+from region_core.binding.audit import check_loops  # noqa: E402
+from region_core.canon import RegionError, canonical  # noqa: E402
 from region_core.closure import close  # noqa: E402
+from region_core.discovery import discover  # noqa: E402
+from region_core.exec import check_statement  # noqa: E402
 from region_core.graph.model import Graph, load  # noqa: E402
 
 
@@ -42,4 +46,52 @@ def observe(graph, entry):
     return [list(v) if isinstance(v, tuple) else v for _, v in sorted((result["observed"] or {}).items())]
 
 
-__all__ = ["CORE", "Graph", "closed", "expected", "flow", "load", "observe", "setup", "stored"]
+class Syntax:
+    """Any injective text serves the abstract operations."""
+    literal = staticmethod(lambda ty, bits: f"{ty} {bits}")
+    render = staticmethod(lambda op, flags, args: " ".join([op, *flags, *args]))
+
+
+class Verdict:
+    """Every answer of the checker about one pair of graphs."""
+
+    def __init__(self, old, new, edit=None):
+        self.contract, used, plans = setup(old, new)
+        self.plan = plans[0]
+        done = close(self.plan, old, new, self.contract, used["limits"])
+        self.coverage = json.loads(canonical(done.coverage))
+        self.regions = json.loads(canonical(done.regions))
+        if edit:
+            edit(self.coverage)
+        self.gaps = binding.check_function(old, new, self.contract, self.plan.doc, self.coverage, self.regions)
+        relation = binding.relate(old, new, self.plan.doc, self.coverage)
+        self.good, self.bad = [], []
+        for r in self.regions:
+            dag = done.statements[r["id"]]["dag"]
+            row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"], dag=dag)
+            binding.check_binding(old, new, self.contract, relation, r, row, Syntax)
+            (self.bad if check_statement(dag, flow.Semantics) else self.good).append(r)
+        self.status = self.coverage["status"]
+        self.relations, _ = discover(self.plan, self.regions, old, new, self.contract, used)
+        self.proof = proofplan.build(self.plan.doc, self.contract, self.coverage, self.regions, self.relations, [])
+        proofplan.validate(self.proof, self.regions, self.coverage, [], self.relations)
+        check_loops((old, new), self.regions, self.relations["obligations"])
+
+
+def guards(old, new, left, right):
+    """The guardRefs that the branches on two routes need, step by step."""
+    tables = [{e["id"]: e["condition"] for e in g.doc["edges"]} for g in (old, new)]
+    rows = zip(*([x for x in route if t[x]] for t, route in zip(tables, (left, right))), strict=True)
+    return [dict(old=a, new=b, view="same" if tables[0][a]["when"] == tables[1][b]["when"] else "not") for a, b in rows]
+
+
+def verdict(old, new):
+    return Verdict(old, new)
+
+
+def bind(old, new, edit):
+    """Run the checker on coverage evidence that `edit` changed."""
+    return Verdict(old, new, edit)
+
+
+__all__ = ["CORE", "Graph", "RegionError", "bind", "closed", "expected", "flow", "guards", "load", "observe", "setup", "stored", "verdict"]

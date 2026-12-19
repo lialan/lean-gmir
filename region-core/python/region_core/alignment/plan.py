@@ -2,7 +2,9 @@
 from dataclasses import dataclass, field
 
 from .. import schema
-from ..canon import intervals, local_id, require
+from ..canon import canonical, distinct, intervals, local_id, require
+from ..graph.gate import inspect_plan, uncovered
+from ..graph.model import write_form
 from ..graph.partition import Groups, partition
 from ..graph.relate import Correspondence, Steps, inert
 from ..keys import runs
@@ -29,7 +31,7 @@ def positional(old, new, control, pairs):
                 for i in range(*g.ranges[x]):
                     ins = g.instrs[i]
                     if i not in used and not ins["defs"] and ins["valueIdentity"] == "structural":
-                        key = (ins["opKey"], tuple(ins["flags"]), tuple(w["location"] for w in ins["writes"]),
+                        key = (ins["opKey"], tuple(ins["flags"]), canonical([write_form(w) for w in ins["writes"]]),
                                tuple(r["type"] for r in ins["reads"]))
                         table.setdefault(key, []).append(i)
             rows.append(table)
@@ -79,9 +81,11 @@ def arcs_of(old, new, control, table):
                 x = inner(old, control["oldChain"][here[0]]) + r["old"]
                 y = inner(new, control["newChain"][here[1]]) + r["new"]
                 guard = []
-                if r["guard"]:
-                    guard = [dict(old=old.edges[r["old"][0]]["id"], new=new.edges[r["new"][0]]["id"],
-                                  view=r["guard"]["view"])]
+                conds = [[g.edges[e] for e in path if g.edges[e]["condition"]] for g, path in ((old, x), (new, y))]
+                if len(conds[0]) == len(conds[1]) == 1:
+                    (e,), (f,) = conds
+                    guard = [dict(old=e["id"], new=f["id"],
+                                  view="same" if e["condition"]["when"] == f["condition"]["when"] else "not")]
                 state = (r["end"], left + x, right + y, p + [len(x)], q + [len(y)], guards + guard)
                 if r["end"] not in table:
                     todo.append(state)
@@ -209,14 +213,24 @@ def finish(old, new, contract_hash, pairs, cuts, arcs, gaps, extra):
     for side, block in steps.complete():
         gaps.append(dict(name="uncovered-route", old=block if side == "old" else None,
                          new=block if side == "new" else None, blocks="coverage"))
-    gaps = [g for k, g in enumerate(gaps) if g not in gaps[:k]]
+    gaps = distinct(gaps)
     cuts = [c for c in cuts if c["kind"] == "control"] + dataflow_cuts(old, new, pairs, ports)
+    leaving = {}
+    for a in arcs:
+        leaving.setdefault(a["from"], []).append(a)
     doc = schema.stamp(
         "AlignmentPlan/v1", graphs=dict(old=old.digest, new=new.digest), contractHash=contract_hash,
         cuts=cuts, arcs=arcs,
-        pairCoverage=[dict(cut=c["id"], arcRefs=[a["id"] for a in arcs if a["from"] == c["id"]], excludedPairs=[])
+        pairCoverage=[dict(cut=c["id"], arcRefs=[a["id"] for a in leaving.get(c["id"], ())],
+                           excludedPairs=excluded_pairs(old, new, leaving.get(c["id"], ())))
                       for c in cuts if c["kind"] == "control"],
         coverage="partial" if gaps else "complete", gaps=gaps, **extra)
+    # The gate has its own view of coverage. Name every block it finds open.
+    for side, blocks in zip(("old", "new"), uncovered(dict(doc, id=""), old, new)):
+        doc["gaps"] += [dict(name="uncovered-route", old=b if side == "old" else None, new=b if side == "new" else None,
+                             blocks="coverage") for b in blocks]
+    doc["gaps"] = distinct(doc["gaps"])
+    doc["coverage"] = "partial" if doc["gaps"] else "complete"
     doc["id"] = local_id(doc)
     return doc, context_blocks(old, new, pairs, docs)
 
@@ -247,57 +261,49 @@ def build(old, new, contract_hash, shapes, control, found, *, alternatives, trun
     return Plan(doc, context, found["stats"], found["vetoes"])
 
 
+def excluded_pairs(old, new, arcs):
+    """Outcome pairs that no arc takes, each with the guard that forbids it."""
+    tables = [{e["id"]: e for e in g.edges} for g in (old, new)]
+
+    def guard(s, part):
+        return next((x for x in part if tables[s][x]["condition"]), None)
+
+    def steps(arc):
+        parts = []
+        for name in ("oldRoute", "newRoute"):
+            edges, at = arc[name]["edges"], 0
+            parts.append([])
+            for n in arc[name]["steps"]:
+                parts[-1].append(tuple(edges[at:at + n]))
+                at += n
+        return list(zip(*parts))
+    rows, todo = [], [([], [steps(a) for a in arcs])]
+    if any(() in pair for route in todo[0][1] for pair in route):
+        return rows
+    while todo:
+        done, routes = todo.pop(0)
+        table = {}
+        for r in routes:
+            if len(r) > len(done):
+                table.setdefault(r[len(done)], []).append(r)
+        todo += [(done + [pair], rest) for pair, rest in table.items()]
+        for p in dict.fromkeys(p for p, _ in table):
+            for q in dict.fromkeys(q for _, q in table):
+                a, b = guard(0, p), guard(1, q)
+                mate = next((guard(1, y) for x, y in table if x == p), None)
+                if (p, q) in table or not (a and b and mate):
+                    continue
+                view = "same" if tables[0][a]["condition"]["when"] == tables[1][mate]["condition"]["when"] else "not"
+                rows.append(dict(oldPrefix=[e for x, _ in done for e in x] + list(p),
+                                 newPrefix=[e for _, y in done for e in y] + list(q),
+                                 obligationId=local_id(dict(old=a, new=mate, view=view))))
+    return rows
+
+
 def validate(doc, old, new):
-    """Hard gate: positions exist, routes walk, no step stands still twice.
+    """Pass the gate that the checker also uses, and return the stalled sides.
 
     Accept plans written by hand, including one-sided steps and `stopHit`.
-    Return the open gaps. A cycle in which a side never moves is an error.
+    Closure and the checker also reject the open blocks of a stalled side.
     """
-    schema.check(doc, "AlignmentPlan/v1")
-    require(doc["graphs"] == dict(old=old.digest, new=new.digest), "graphs")
-    cuts = {c["id"]: c for c in doc["cuts"]}
-    require(len(cuts) == len(doc["cuts"]), "cuts[].id")
-    moves = {}
-    for arc in doc["arcs"]:
-        require(arc["from"] in cuts and arc["to"] in cuts, "arcs[] cut reference")
-        for g, name, point in ((old, "oldRoute", "oldPoint"), (new, "newRoute", "newPoint")):
-            route, here = arc[name], cuts[arc["from"]][point][1]
-            require(here in g.block_index, "cuts[] block")
-            table = {e["id"]: e for e in g.edges}
-            for e in route["edges"]:
-                require(e in table and table[e]["from"] == here, f"{name} is not connected at {e}")
-                here = table[e]["to"]
-            require(here == cuts[arc["to"]][point][1], f"{name} misses its end")
-            require(route.get("stopHit", 1) >= 1, "stopHit")
-        both = not arc["oldRoute"]["edges"], not arc["newRoute"]["edges"]
-        # A route inside one block moves when its two points differ.
-        still = [empty and cuts[arc["from"]][p] == cuts[arc["to"]][p]
-                 for empty, p in zip(both, ("oldPoint", "newPoint"))]
-        moves.setdefault(arc["from"], []).append((arc["to"], still))
-    require(not stalled(moves, None), "arcs[] form a cycle where both sides stand still")
-    return [s for s in (0, 1) if stalled(moves, s)]
-
-
-def stalled(moves, side):
-    """Find a cycle in which the given side, or each side, never moves."""
-    graph = {a: [b for b, still in rows if (all(still) if side is None else still[side])]
-             for a, rows in moves.items()}
-    state = {}
-    for root in graph:
-        stack = [(root, iter(graph[root]))]
-        if state.get(root):
-            continue
-        state[root] = 1
-        while stack:
-            node, rows = stack[-1]
-            for t in rows:
-                if state.get(t) == 1:
-                    return True
-                if t not in state:
-                    state[t] = 1
-                    stack.append((t, iter(graph.get(t, ()))))
-                    break
-            else:
-                state[node] = 2
-                stack.pop()
-    return False
+    return inspect_plan(doc, old, new).stalls

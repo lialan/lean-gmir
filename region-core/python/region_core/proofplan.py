@@ -87,8 +87,15 @@ def build(plan, contract, coverage, regions, relations, instances):
                         nodes=nodes, users=users)
 
 
-def validate(doc, regions, coverage, instances):
-    """Check the saved DAG independently of reconstruction from the plan."""
+def validate(doc, regions, coverage, instances, relations=None):
+    """Check the saved DAG independently of reconstruction from the plan.
+
+    With `relations`, each loop node must rest on each region that one of the
+    duties of that loop names.
+    """
+    duties, apps, loops = {}, {}, set()
+    for x in (relations or {}).get("obligations", ()):
+        duties.setdefault(x["loop"], []).append(x)
     seen, owner, templates, applied, uses, context = {}, {}, {}, set(), {}, set()
     by_region = {x["regionId"]: x for x in instances}
     expected = {r["id"]: r for r in regions}
@@ -105,6 +112,7 @@ def validate(doc, regions, coverage, instances):
             rid = at["region"]
             require(rid in expected and rid not in applied, "proof-plan.nodes application")
             applied.add(rid)
+            apps[rid] = key
             r = expected[rid]
             require(row["requires"] == [p["id"] for p in r["entry"]["inputs"]] and
                     row["ensures"] == [p["id"] for p in r["exits"][0]["outputs"]], "proof-plan.nodes ports")
@@ -123,8 +131,15 @@ def validate(doc, regions, coverage, instances):
             for p in row["ensures"]:
                 require(p not in owner, "proof-plan.nodes duplicate source")
                 owner[p] = key
+        if kind == "loop" and relations is not None:
+            require(at in duties and at not in loops and row["requires"] == [x["id"] for x in duties[at]]
+                    and {apps.get(r) for x in duties[at] for r in x["regions"]} <= deps, "proof-plan.nodes loop")
+            loops.add(at)
+        if kind == "root":
+            require(deps == seen.keys(), "proof-plan.nodes root")
         seen[key], uses[key] = row, []
         for d in deps:
             uses[d].append(key)
+    require(relations is None or loops == duties.keys(), "proof-plan.nodes loop coverage")
     require(applied == expected.keys() and context == blocks.keys() and uses == doc["users"],
             "proof-plan.nodes coverage")

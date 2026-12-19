@@ -2,10 +2,10 @@
 import copy
 import unittest
 
-from support import Graph, close, evidence, flow, contract
+from support import Graph, close, evidence, flow, contract, guards
 from region_core.alignment.plan import finish
 from region_core.binding import check_binding, check_function, relate
-from region_core.canon import RegionError, digest, local_id
+from region_core.canon import RegionError, digest, loads, local_id
 
 
 def graphs(*sources):
@@ -34,7 +34,7 @@ def forge(texts, blocks, routes, pairs, edit=lambda plan, done: None):
     arcs = []
     for a, b, left, right in routes:
         arc = {"from": cuts[a]["id"], "to": cuts[b]["id"], "oldRoute": dict(edges=left, steps=[len(left)]),
-               "newRoute": dict(edges=right, steps=[len(right)]), "guardRefs": [], "eventRefs": dict(old=[], new=[])}
+               "newRoute": dict(edges=right, steps=[len(right)]), "guardRefs": guards(old, new, left, right), "eventRefs": dict(old=[], new=[])}
         arcs.append(dict(arc, id=local_id(arc)))
     nodes = [(old.index[a], new.index[b]) for a, b in pairs]
     doc, context = finish(old, new, digest(made), nodes, list(cuts.values()), arcs, [],
@@ -127,6 +127,48 @@ class Forged(unittest.TestCase):
         status, gaps = forge(docs, [(x, x) for x in "PLRJ"], steps,
                              [("P/0", "P/1"), ("R/0", "P/0"), ("J/0", "J/0")])
         self.assertEqual((status, gaps), ("partial", ["may-trap"]))
+
+    def trapping(self, *texts):
+        docs = [copy.deepcopy(flow.parse(t, s)) for t, s in zip(texts, ("old", "new"))]
+        for d in docs:
+            for ins in d["instrs"]:
+                if ins["opKey"] == "udiv":
+                    ins["effects"] = dict(mayRead=[], mustWrite=[], mayWrite=[], guardedWrites=[], unknowns=[],
+                                          events=[], mayTrap=True)
+        return docs
+
+    def test_trap_on_a_new_path(self):
+        """The new program divides on both paths, the old one only on L."""
+        old = BRANCH + "L:\n  d = udiv $x, $y\n  -> J\nR:\n  -> J\nJ:\n  ret $x\n"
+        new = old.replace("R:\n  -> J", "R:\n  -> L")
+        pairs = [*ENTRY, ("L/0", "L/0")]
+        exclude = [("P", "J", ["P@0", "L@0"], ["P@0", "L@0"]), ("P", "J", ["P@1", "R@0"], ["P@1", "R@0", "L@0"])]
+        # One new block stands for two old blocks, or a route runs through it.
+        twice = [("P", "L", ["P@0"], ["P@0"]), ("P", "R", ["P@1"], ["P@1", "R@0"]),
+                 ("L", "J", ["L@0"], ["L@0"]), ("R", "J", ["R@0"], ["L@0"])]
+        through = [("P", "L", ["P@0"], ["P@0"]), ("L", "J", ["L@0"], ["L@0"]),
+                   ("P", "J", ["P@1", "R@0"], ["P@1", "R@0", "L@0"])]
+        for blocks, steps in (([("P", "P"), ("L", "L"), ("R", "L"), ("J", "J")], twice),
+                              ([("P", "P"), ("L", "L"), ("J", "J")], through), ([("P", "P"), ("J", "J")], exclude)):
+            with self.subTest(blocks=blocks):
+                status, gaps = forge(self.trapping(old, new), blocks, steps, pairs)
+                self.assertEqual(status, "partial")
+                self.assertIn("may-trap", gaps)
+        same = self.trapping(old, old)
+        self.assertEqual(forge(same, [(x, x) for x in "PLRJ"], [
+            ("P", "L", ["P@0"], ["P@0"]), ("P", "R", ["P@1"], ["P@1"]), ("L", "J", ["L@0"], ["L@0"]),
+            ("R", "J", ["R@0"], ["R@0"])], pairs), ("complete", []))
+
+    def test_malformed_shapes(self):
+        """Wrong shapes that the schema allows end in a rejection."""
+        text = "P:\n  a = add $x, 1\n  ret a\n"
+        for nodes in ([[1]], [[0, 1, 2]], [[]]):
+            def damage(plan, done, nodes=nodes):
+                done.coverage["contextBlocks"][0]["oldNodes"] = nodes
+            with self.assertRaises(RegionError):
+                forge((text, text), [("P", "P")], [], ENTRY, damage)
+        with self.assertRaises(RegionError):
+            loads("[" * 200000 + "]" * 200000)
 
 
 if __name__ == "__main__":

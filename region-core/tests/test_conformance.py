@@ -203,14 +203,17 @@ class Alignment(unittest.TestCase):
         self.assertIsNotNone(evaluate(done.statements[done.regions[0]["id"]]["dag"]))
 
     def plan_by_hand(self, steps):
-        """Old takes the loop twice while new takes it once."""
+        """Old takes the loop twice while new takes it once.
+
+        The steps before and after the loop stay those of the search.
+        """
         old, new = stored("SA06/substep")
         made, _, plans = setup(old, new)
         doc = json.loads(json.dumps(plans[0].doc))
         cuts = {c["role"]: c for c in doc["cuts"]}
         half = dict(cuts["header"], id="half", phase="half")
-        doc["cuts"].append(half)
-        route = {k: next(a for a in doc["arcs"] if a["from"] == a["to"])[k] for k in ("oldRoute", "newRoute")}
+        cycle = next(a for a in doc["arcs"] if a["from"] == a["to"])
+        route = {k: dict(cycle[k], steps=[len(cycle[k]["edges"])]) for k in ("oldRoute", "newRoute")}
         still = dict(edges=[], steps=[0])
 
         def arc(a, b, left, right):
@@ -218,8 +221,14 @@ class Alignment(unittest.TestCase):
                     "guardRefs": [], "eventRefs": dict(old=["T/0"] if left is not still else [],
                                                        new=["T/0"] if right is not still else [])}
         head = cuts["header"]["id"]
-        doc["arcs"] = [arc(a, b, route["oldRoute"] if x else still, route["newRoute"] if y else still)
-                       for a, b, x, y in ((head, "half", *steps[0]), ("half", head, *steps[1]))]
+        arcs = [arc(a, b, route["oldRoute"] if x else still, route["newRoute"] if y else still)
+                for a, b, x, y in ((head, "half", *steps[0]), ("half", head, *steps[1]))]
+        doc["cuts"].append(half)
+        doc["arcs"] = arcs + [a for a in doc["arcs"] if a is not cycle]
+        doc["pairCoverage"] = [dict(cut=c["id"], arcRefs=[a["id"] for a in doc["arcs"] if a["from"] == c["id"]],
+                                    excludedPairs=[]) for c in doc["cuts"]]
+        doc["gaps"] = [dict(name="phase-relation", blocks="composition", old=a["from"], new=a["to"]) for a in arcs]
+        doc["coverage"] = "partial"
         return doc, old, new
 
     def test_sa06_one_sided_steps(self):
@@ -232,7 +241,13 @@ class Alignment(unittest.TestCase):
         with self.assertRaisesRegex(RegionError, "stand still"):
             validate(doc, old, new)
         doc, old, new = self.plan_by_hand([(1, 0), (1, 1)])
-        doc["arcs"][0]["oldRoute"] = dict(doc["arcs"][0]["oldRoute"], stopHit=2)
+        # The route ends at its second arrival, so it must arrive twice.
+        route = doc["arcs"][0]["oldRoute"]
+        doc["arcs"][0]["oldRoute"] = dict(route, stopHit=2)
+        with self.assertRaisesRegex(RegionError, "stopHit"):
+            validate(doc, old, new)
+        doc["arcs"][0].update(oldRoute=dict(edges=2 * route["edges"], steps=[2 * len(route["edges"])], stopHit=2),
+                              eventRefs=dict(old=["T/0", "T/0"], new=[]))
         validate(doc, old, new)
         doc["arcs"][0]["oldRoute"] = dict(doc["arcs"][0]["oldRoute"], edges=["P@0", "P@0"])
         with self.assertRaisesRegex(RegionError, "not connected"):

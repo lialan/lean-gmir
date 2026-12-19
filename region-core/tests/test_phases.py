@@ -3,7 +3,7 @@ from collections import Counter
 import json
 import unittest
 
-from support import flow
+from support import flow, guards
 from region_core import binding, contract, evidence, proofplan, schema
 from region_core.alignment.plan import finish, Plan, validate
 from region_core.canon import canonical, digest, RegionError
@@ -64,7 +64,9 @@ def proposal(events=False, omit_tail=False):
                          oldPoint=["old", a, 2 if a == "H" else 0], newPoint=["new", b, 2 if b == "H" else 0]))
 
     def arc(start, end, left, right):
-        arcs.append({"id": start + end, "from": start, "to": end, "guardRefs": [],
+        # A phased arc keeps its guards in phaseSteps instead.
+        refs = guards(old, new, left, right) if not {start, end} & {"half", "tail"} else []
+        arcs.append({"id": start + end, "from": start, "to": end, "guardRefs": refs,
                      "oldRoute": dict(edges=left, steps=[len(left)]), "newRoute": dict(edges=right, steps=[len(right)]),
                      "eventRefs": dict(old=["T/0"] if events and "T@0" in left else [],
                                        new=["B/0"] if events and any(e.startswith("B@") for e in right) else [])})
