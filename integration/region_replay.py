@@ -128,11 +128,11 @@ class Adapter:
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc
 
-    def refutation_check(self, graphs, inputs, fuel):
+    def refutation_check(self, graphs, inputs, fuel, contract=None):
         """Let the kernel run both functions on the recorded entry state again."""
         import region_program
         try:
-            return region_program.check_refutation(graphs, inputs, fuel=fuel)
+            return region_program.check_refutation(graphs, inputs, fuel=fuel, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("refutation.json: " + str(exc)[:600]) from exc
 

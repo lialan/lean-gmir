@@ -167,12 +167,17 @@ class LoopMutants(unittest.TestCase):
                     self.assertIsNone(row.get("reason"))
                     function = row["function"]
                     self.assertEqual((function["status"], function["inputs"], function["axioms"]), ("REFUTED", inputs, AXIOMS))
-                    # In both modes the kernel theorem is the negation of the default refinement.
-                    self.assertEqual(function["theorem"], NOT_REFINES)
+                    # The kernel theorem negates the conclusion of its mode. With `--total` the kernel
+                    # also checks that the entry state is an admissible input.
+                    if mode == "total":
+                        self.assertTrue(function["theorem"].startswith(
+                            "¬ GMIR.Program.Total Refutation.old Refutation.new (GMIR.DefinedOn [(32, "))
+                    else:
+                        self.assertEqual(function["theorem"], NOT_REFINES)
                     self.assertTrue((evidence / "refutation.json").exists())
                     refutation = json.loads((evidence / "refutation.json").read_bytes())
                     self.assertEqual((refutation["inputs"], refutation["conclusion"], refutation["theorem"]),
-                                     (inputs, CONCLUSIONS[mode], NOT_REFINES))
+                                     (inputs, CONCLUSIONS[mode], function["theorem"]))
                     # The kernel input is the input of the model table.
                     self.assertEqual(inputs, {"$sgpr0": MUTANTS[name][1]})
                     self.replayed(row, answer)

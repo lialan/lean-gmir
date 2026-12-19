@@ -367,3 +367,24 @@ end RegionTotalTest
 #print axioms RegionTotalTest.old_total_old
 #print axioms RegionTotalTest.count_mask_not_total_all
 #print axioms RegionTotalTest.narrowing_changes_statement
+
+/-! A counterexample to the total conclusion needs an admissible entry state. -/
+namespace RefuteTotal
+open GMIR
+
+/-- The entry values define each admissible register. -/
+example : definedOnB [(32, 1), (32, 2)] [(32, 2, 7), (32, 1, 0)] = true := by decide
+
+/-- A register of the admissible inputs has no entry value: the state is not known to be admissible,
+    so `Program.not_total_of_refutes` cannot be used. -/
+example : definedOnB [(32, 1), (32, 2)] [(32, 1, 0)] = false := by decide
+
+/-- The same number with another width is another register. -/
+example : definedOnB [(32, 1)] [(1, 1, 0)] = false := by decide
+
+example : DefinedOn [(32, 1)] (entryRegs [(32, 1, 5)]) := DefinedOn.of_entryRegs (by decide)
+
+end RefuteTotal
+
+#print axioms GMIR.Program.not_total_of_refutes
+#print axioms GMIR.DefinedOn.of_entryRegs

@@ -1,4 +1,5 @@
 import GMIR.Simulation
+import GMIR.Refute
 
 /-!
 The optional conclusion `total_on_admissible_inputs` for GMIR programs
@@ -673,5 +674,41 @@ theorem Program.total_of_certificate {old new : Program} {Γ : Nat → TermFacts
     (entry : (Γ 0).entryOK ins = true) : old.Total new (DefinedOn ins) :=
   Program.total_of_countdownOK (DefinedOn.nonempty ins) refines ok
     (fun _ a => TermFacts.holds_of_entryOK entry a)
+
+/-! ## A counterexample to the total conclusion -/
+
+/-- Each register of `ins` is among the defined entry values `xs`. -/
+def definedOnB (ins : List (Nat × Nat)) (xs : List (Nat × Nat × Nat)) : Bool :=
+  ins.all fun d => (xs.find? (fun x => x.1 == d.1 && x.2.1 == d.2)).isSome
+
+theorem DefinedOn.of_entryRegs {ins : List (Nat × Nat)} {xs : List (Nat × Nat × Nat)}
+    (h : definedOnB ins xs = true) : DefinedOn ins (entryRegs xs) := by
+  intro w i m
+  have := List.all_eq_true.mp h (w, i) m
+  simp only [entryRegs]
+  cases f : xs.find? (fun x => x.1 == w && x.2.1 == i) with
+  | none => simp [f] at this
+  | some x => exact ⟨_, rfl⟩
+
+/-- An admissible entry state that separates the two programs refutes the total
+    conclusion: its second part is the refinement on the admissible inputs. -/
+theorem Program.not_total_of_refutes {old new : Program} {ins : List (Nat × Nat)}
+    {xs : List (Nat × Nat × Nat)} {n m : Nat} (d : definedOnB ins xs = true)
+    (h : old.refutes new (entryRegs xs) n m = true) : ¬ old.Total new (DefinedOn ins) := by
+  intro t
+  have r := t.2
+  unfold Program.refutes at h
+  cases ho : old.machine.run n (Program.init (entryRegs xs)) with
+  | next _ => simp [ho] at h
+  | undef => simp [ho] at h
+  | done o =>
+    obtain ⟨o', ret, rel⟩ := r (entryRegs xs) (DefinedOn.of_entryRegs d) o ⟨n, ho⟩
+    cases hn : new.machine.run m (Program.init (entryRegs xs)) with
+    | next _ => simp [ho, hn] at h
+    | undef => exact Machine.not_returns_of_undefined ⟨m, hn⟩ ret
+    | done o'' =>
+      have := Machine.Returns.unique ret ⟨m, hn⟩
+      subst this
+      simp [ho, hn, Obs.refinesB_of rel] at h
 
 end GMIR

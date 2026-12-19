@@ -557,8 +557,12 @@ REFUTATION = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
 FUEL = 100000
 
 
-def render_refutation(graphs, inputs, fuel=FUEL):
-    """Lean text that runs both programs from one entry state. `inputs` maps a location to a number."""
+def render_refutation(graphs, inputs, fuel=FUEL, contract=None):
+    """Lean text that runs both programs from one entry state. `inputs` maps a location to a number.
+
+    With the total conclusion in `contract` the theorem refutes that conclusion:
+    the kernel also checks that the entry state is an admissible input.
+    """
     sides = {s: Program(graphs[s]) for s in ("old", "new")}
     widths = {}
     for graph in graphs.values():
@@ -578,19 +582,26 @@ def render_refutation(graphs, inputs, fuel=FUEL):
     for side in ("old", "new"):
         blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
         out.append(f"def {side} : Program := ⟨{lean_list(blocks)}⟩")
-    out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
-               f"{lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel)")
+    statement = "Program.Refines Refutation.old Refutation.new"
+    if contract is not None and contract["conclusion"] == TOTAL:
+        given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
+        statement = f"Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
+        out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
+                   f"(xs := {lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel) (by decide +kernel)")
+    else:
+        out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
+                   f"{lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel)")
     out.append("end Refutation")
     out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
-                               "¬ _root_.GMIR.Program.Refines Refutation.old Refutation.new := Refutation.top")
+                               f"¬ _root_.GMIR.{statement.replace('(GMIR.', '(_root_.GMIR.')} := Refutation.top")
                .replace("Composition.", "Refutation."))
-    return "\n".join(out) + "\n", sides
+    return "\n".join(out) + "\n", sides, "¬ GMIR." + statement
 
 
-def check_refutation(graphs, inputs, *, fuel=FUEL, timeout=300):
+def check_refutation(graphs, inputs, *, fuel=FUEL, timeout=300, contract=None):
     """Let the kernel confirm that one entry state separates the two functions."""
-    source, sides = render_refutation(graphs, inputs, fuel)
-    return audited(source, sides, timeout, REFUTATION, "Lean did not confirm the counterexample: ")
+    source, sides, theorem = render_refutation(graphs, inputs, fuel, contract)
+    return audited(source, sides, timeout, theorem, "Lean did not confirm the counterexample: ")
 
 
 class Rejected(Exception):

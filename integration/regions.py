@@ -429,7 +429,7 @@ class Case:
         if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
             return
         try:
-            checked = region_program.check_refutation(graphs, self.witness["inputs"])
+            checked = region_program.check_refutation(graphs, self.witness["inputs"], contract=self.contract)
         except Exception as exc:  # Not confirmed: the row stays UNKNOWN with `unconfirmed-witness`.
             self.function = dict(status="UNKNOWN", reason=f"refutation: {exc}"[:400])
             self.planner.log("refute", source="data", failure="need-stronger-fact", detail=str(exc)[:400])

@@ -197,7 +197,7 @@ def prepare(directory, adapter):
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
             checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
-                                               refutation["fuel"])
+                                               refutation["fuel"], contract)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
