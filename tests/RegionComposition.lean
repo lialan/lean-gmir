@@ -428,12 +428,13 @@ example : (Expr.merge (.more x8 (.last x8)) : Expr 16).monoOn all = true := by d
 example : (Expr.count .population (r 0) : Expr 32).monoOn all = true := by decide
 example : (Expr.reverse true (r 0)).monoOn all = true := by decide
 example : (Expr.funnelShift true (r 0) (r 1) x8).monoOn all = true := by decide
+/-- A flag of a shift. Poison when the condition fails; monotone as `select` is. -/
+example : (Expr.requireBit c1 (r 0)).monoOn all = true := by decide
 
 /-- A register outside the permitted set is rejected. -/
 example : (Expr.bin .and (r 0) (r 1)).monoOn (fun _ i => i == 0) = false := by decide
 
 example : (Expr.within (r 0) (r 1) (r 2) (r 3)).monoOn all = false := by decide
-example : (Expr.requireBit c1 (r 0)).monoOn all = false := by decide
 example : (Expr.extract 8 (r 0) : Expr 8).monoOn all = false := by decide
 
 /-- `within` is not monotone: with poison bounds two different addresses give
