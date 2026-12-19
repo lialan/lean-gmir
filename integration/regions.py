@@ -10,6 +10,7 @@ import time
 
 import proof
 import region_capture
+import region_chunks
 import region_compose
 import region_program
 import region_rank
@@ -314,7 +315,11 @@ class Case:
                                      leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
                 self.planner.log("compose", detail="compiled-transport")
                 return
-            checked = region_program.check(doc, graphs, jobs, contract=self.contract)
+            if cached := os.environ.get("GMIR_CHUNK_CACHE"):
+                # Opt-in incremental mode: the same theorem, built as modules with an .olean cache.
+                checked = region_chunks.check_cached(doc, graphs, jobs, cached, contract=self.contract)
+            else:
+                checked = region_program.check(doc, graphs, jobs, contract=self.contract)
         except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
             limit = str(exc).startswith("verifier-limit")
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
@@ -345,7 +350,8 @@ class Case:
             self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations,
             self.records, theorem=checked["theorem"])
         self.composed = dict(status="PROVED", theorem=checked["theorem"], axioms=checked["axioms"],
-                             leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]])
+                             leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]],
+                             **{k: checked[k] for k in ("transport",) if k in checked})
         self.function = self.composed
 
     def refute(self):

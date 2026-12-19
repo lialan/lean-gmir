@@ -19,12 +19,10 @@ Run it with the project interpreter:
 Work files go to ~/gmir/p2-work/transport. The result is results.json there.
 """
 import argparse
-import concurrent.futures
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -36,6 +34,7 @@ for _p in ("integration", "tests", "region-core/python"):
         sys.path.insert(0, str(ROOT / _p))
 
 import region_fixtures as fx  # noqa: E402
+import region_chunks  # noqa: E402
 import region_compose  # noqa: E402
 import region_program  # noqa: E402
 from region_core.canon import canonical, loads  # noqa: E402
@@ -225,188 +224,30 @@ def audit(text, sides, expect_compiled=False):
     return [a for a in axioms if a in AXIOMS], len(extra)
 
 
-# Scheme B: split the rendered file into modules ------------------------------------------------
-
-STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : InstsSim (R\w+) (\S+) (\S+) (R\w+) :=")
-BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( \(by decide \+kernel\))$")
-
-
-def split(source, cuts):
-    """Turn one rendered file into modules. Return {module name: text} in build order and the shape.
-
-    `cuts` lists the first step of each chunk module (see `plan`). The modules are:
-      TPBase       the file head of scheme A without the certificates: tactics and options.
-      TPCase_<h>   one certificate each, named by the hash of its text.
-      TPKill       the kill set K.
-      TPChunk<j>   the instruction lists and step theorems of the steps from cuts[j].
-                   For each block in the slice one theorem g_<b>_<j> chains its steps with
-                   `.append`. It takes the rest of the block as a hypothesis. So the top
-                   module needs no list associativity: the block body stays right nested
-                   as in scheme A. The modules form a linear chain per block, not a tree.
-      TPTop        G, the two programs, one BlockSim per block from the g theorems, `top`
-                   and the trailer of scheme A.
-    A relation R<k> becomes R_<h>, named by the hash of its definition. Each module that
-    uses it has a private copy. A certificate Case<k> becomes Case_<h>. With these names
-    a module text changes only when its own content changes.
-    """
-    head, sep, rest = source.partition("namespace Composition\n")
-    assert sep
-    body, sep, trailer = rest.partition("end Composition\n")
-    assert sep
-    # The file options do not cross a module boundary. Repeat them in each module.
-    options = "open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n"
-    local = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
-    assert head.startswith("import GMIR\nopen GMIR\n") and head.endswith(local)
-    cases = {}
-    for m in re.finditer(r"^namespace (Case\d+)\n(.*?)^end \1\n", head, re.M | re.S):
-        cases[m[1]] = "Case_" + hashlib.sha256(m[2].encode()).hexdigest()[:12], m[2]
-    base = re.sub(r"^namespace (Case\d+)\n.*?^end \1\n", "", head, flags=re.M | re.S)
-    modules = {"TPBase": base[:-len(local)]}
-    for name, text in cases.values():
-        modules["TP" + name] = f"import TPBase\nnamespace {name}\n{text}end {name}\n"
-    lines = body.splitlines()
-    relations = {}
-    for line in lines:
-        m = re.match(r"def (R\d+) : Rel := (.*)$", line)
-        if m:
-            relations[m[1]] = "R_" + hashlib.sha256(m[2].encode()).hexdigest()[:12], m[2]
-
-    def rename(line):
-        line = re.sub(r"\bR\d+\b", lambda m: relations[m[0]][0], line)
-        return re.sub(r"\b(Case\d+)\.", lambda m: cases[m[1]][0] + ".", line)
-
-    def private(text):
-        """Private copies of the relations that `text` uses, and the certificate imports."""
-        used = sorted(set(re.findall(r"\bR_[0-9a-f]{12}\b", text)))
-        by_name = dict(relations.values())
-        certs = sorted(set(re.findall(r"\b(Case_[0-9a-f]{12})\.", text)))
-        return [f"private def {r} : Rel := {by_name[r]}" for r in used], [f"import TP{c}" for c in certs]
-
-    kill, items, tail = [], [], []
-    for line in lines:
-        if line.startswith("def K "):
-            kill.append(line)
-        elif line.startswith("def R"):
-            continue
-        elif line.startswith(("def G ", "def old ", "def new ", "theorem blk_", "theorem top ", "def T ",
-                              "theorem total ")):
-            tail.append(rename(line))
-        else:
-            items.append(rename(line))
-    modules["TPKill"] = "import TPBase\nnamespace Composition\n" + "\n".join(kill) + "\nend Composition\n"
-    # Group the item lines by step. Each step ends with its s_ theorem.
-    steps, pending = [], []
-    for line in items:
-        pending.append(line)
-        m = STEP.match(line)
-        if m:
-            steps.append(dict(block=int(m[2]), name=m[1], src=m[4], dst=m[7], lines=pending,
-                              size=sum(map(len, pending))))
-            pending = []
-    assert not pending, pending[:1]
-    if cuts is None:
-        return steps
-    chunks = [steps[a:b] for a, b in zip(cuts, [*cuts[1:], len(steps)])]
-    assert cuts[0] == 0 and all(chunks), "the cuts do not fit the steps"
-    links = {}
-    for j, chunk in enumerate(chunks):
-        out = []
-        for step in chunk:
-            out += step["lines"]
-        by_block = {}
-        for step in chunk:
-            by_block.setdefault(step["block"], []).append(step)
-        for b, group in by_block.items():
-            term = "h"
-            for step in reversed(group):
-                term = f"({step['name']}.append {term})"
-            name = f"g_{b}_{j}"
-            out.append(f"theorem {name} {{xs ys : List Inst}} {{D : Rel}} (h : InstsSim {group[-1]['dst']} xs ys D) : "
-                       f"InstsSim {group[0]['src']} {chain_of(group, 5, 'xs')} {chain_of(group, 6, 'ys')} D := {term}")
-            links.setdefault(b, []).append(name)
-        defs, imports = private("\n".join(out))
-        modules[f"TPChunk{j}"] = "\n".join(["import TPKill", *imports, options + local + "namespace Composition",
-                                            *defs, *out, "end Composition\n"])
-    top = []
-    for line in tail:
-        m = BLOCK.match(line)
-        if m:
-            term = "(.nil _)"
-            for name in reversed(links.get(int(m[2]), [])):
-                term = f"({name} {term})"
-            line = m[1] + term + m[4]
-        top.append(line)
-    defs, imports = private("\n".join(top))
-    modules["TPTop"] = "\n".join([*(f"import TPChunk{j}" for j in range(len(chunks))), *imports,
-                                  options + local + "namespace Composition", *defs, *top,
-                                  "end Composition"]) + "\n" + trailer
-    return modules, dict(chunks=len(chunks), steps=len(steps), cuts=cuts, certificates=len(cases),
-                         relations=len(relations), chunkBytes=[len(modules[f"TPChunk{j}"]) for j in range(len(chunks))])
-
-
-def plan(source, count):
-    """Cut the steps of `source` into about `count` slices of about equal text size.
-    The edited input uses the cuts of the base input, so a module keeps its name."""
-    steps = split(source, None)
-    budget = sum(s["size"] for s in steps) / count
-    cuts, weight = [0], 0
-    for k, step in enumerate(steps[:-1]):
-        weight += step["size"]
-        if weight >= budget:
-            cuts.append(k + 1)
-            weight = 0
-    return cuts
-
-
-def chain_of(group, field, tail):
-    """The right nested list of one side for the steps of a group: (c1 ++ (c2 ++ tail))."""
-    text = tail
-    for step in reversed(group):
-        name = STEP.match(step["lines"][-1])[field]
-        text = f"({name} ++ {text})"
-    return text
-
+# Scheme B: the modules of integration/region_chunks.py ----------------------------------------
 
 def build_modules(modules, directory, cache, jobs):
-    """Compile each module to an .olean file in `directory`, in waves of the import graph.
-
-    With `cache`, an .olean file is reused when the module text and the keys of all modules
-    it imports are the same (a content address). Every new .olean file goes to the cache.
+    """Compile the modules with `region_chunks.build` and measure each Lean process.
     Return the measurements and the output of the top module."""
     directory.mkdir(parents=True, exist_ok=True)
-    keys, depth = {}, {}
-    for name, text in modules.items():
-        deps = re.findall(r"^import (TP\w+)$", text, re.M)
-        keys[name] = hashlib.sha256((text + "".join(keys[d] for d in deps)).encode()).hexdigest()
-        depth[name] = 1 + max((depth[d] for d in deps), default=0)
-    rows, outputs = {}, {}
+    usage = {}
 
-    def one(name):
-        path = directory / (name + ".lean")
-        path.write_text(modules[name])
-        olean = directory / (name + ".olean")
-        stored = cache / (keys[name] + ".olean") if cache else None
-        if stored and stored.exists():
-            shutil.copy(stored, olean)
-            rows[name] = dict(reused=True)
-            return
-        row = lean(path, olean=olean, extra=directory, log=directory / (name + ".log"))
-        rows[name] = dict(reused=False, wall=row["wall"], cpu=row["cpu"], rss=row["rss"])
-        outputs[name] = row["out"]
-        if cache:
-            cache.mkdir(parents=True, exist_ok=True)
-            shutil.copy(olean, stored)
-
+    def runner(path, olean, root, timeout):
+        try:
+            row = lean(path, olean=olean, extra=root, log=root / (path.stem + ".log"))
+        except Failed as exc:
+            return 1, str(exc)
+        usage[path.stem] = row
+        return 0, row["out"]
     start = time.monotonic()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
-        for level in sorted(set(depth.values())):
-            list(pool.map(one, [n for n in modules if depth[n] == level]))
+    rows, out = region_chunks.build(modules, directory, cache, timeout=86400, jobs=jobs, runner=runner)
     wall = time.monotonic() - start
     built = [n for n in modules if not rows[n]["reused"]]
-    assert "TPTop" in built
-    return dict(wall=wall, rss=max(rows[n]["rss"] for n in built), cpu=sum(rows[n]["cpu"] for n in built),
-                serial=sum(rows[n]["wall"] for n in built), built=built,
-                reused=[n for n in modules if rows[n]["reused"]], modules=rows), outputs["TPTop"]
+    stats = {n: dict(reused=rows[n]["reused"], **{k: usage[n][k] for k in ("wall", "cpu", "rss")} if n in usage else {})
+             for n in modules}
+    return dict(wall=wall, rss=max(usage[n]["rss"] for n in built), cpu=sum(usage[n]["cpu"] for n in built),
+                serial=sum(usage[n]["wall"] for n in built), built=built,
+                reused=[n for n in modules if rows[n]["reused"]], modules=stats), out
 
 
 # Measurements --------------------------------------------------------------------------------
@@ -443,28 +284,6 @@ def compact(row):
     return {k: (round(v, 1) if isinstance(v, float) else v) for k, v in row.items() if k in keep}
 
 
-def body_lines(source):
-    return source.partition("namespace Composition\n")[2].partition("end Composition\n")[0].splitlines()
-
-
-def statements(lines):
-    """Each declaration of the Composition namespace without its proof, with relation names
-    replaced by the hash of their definition and private markers removed."""
-    names = {}
-    for line in lines:
-        m = re.match(r"(?:private )?def (R\w+) : Rel := (.*)$", line)
-        if m:
-            names[m[1]] = "R_" + hashlib.sha256(m[2].encode()).hexdigest()[:12]
-    out = set()
-    for line in lines:
-        line = re.sub(r"\bR\w+\b", lambda m: names.get(m[0], m[0]), line).removeprefix("private ")
-        if line.startswith("theorem "):
-            line = line.split(" :=", 1)[0]
-        if line.startswith(("def ", "theorem ")) and not line.startswith("theorem g_"):
-            out.add(re.sub(r"\b(Case\d+|Case_[0-9a-f]{12})\.", "Case.", line))
-    return out
-
-
 def probe(name, repeat, count, jobs):
     base_doc, graphs, certs = load(prepare(name, False))
     edit_doc, edit_graphs, edit_certs = load(prepare(name, True))
@@ -496,9 +315,11 @@ def probe(name, repeat, count, jobs):
     # B. The first full build fills a content-addressed cache of .olean files. The edited
     # input then builds from a copy of that cache: only modules whose text or imports changed
     # rebuild. Replay builds every module again from the stored .lean files with no cache.
-    cuts = plan(kernel, count)
-    modules, shape = split(kernel, cuts)
-    edit_modules, _ = split(kernel_edit, cuts)
+    cuts = region_chunks.plan(kernel, len(kernel) // count)
+    modules = region_chunks.split(kernel, cuts)
+    edit_modules = region_chunks.split(kernel_edit, cuts)
+    chunks = [n for n in modules if n.startswith("FnChunk_")]
+    shape = dict(chunks=len(chunks), cuts=cuts, chunkBytes=[len(modules[n]) for n in chunks])
     cache = directory / "B-cache"
     full = scheme_modules(modules, sides, directory / "B", repeat, jobs, cache)
     incr = []
@@ -522,14 +343,15 @@ def probe(name, repeat, count, jobs):
 
     # The statement, the trailer, the programs and every declaration of A are in B.
     # The axioms of A and B are the three standard ones in every run.
-    in_b = statements([x for text in modules.values() for x in text.splitlines()])
-    in_a = statements(body_lines(kernel))
+    in_b = region_chunks.statements([x for text in modules.values() for x in text.splitlines()])
+    in_a = region_chunks.statements(kernel.partition("namespace Composition\n")[2]
+                                    .partition("end Composition\n")[0].splitlines())
     trailer = kernel.partition("end Composition\n")[2]
     axioms = {s: sorted({tuple(r["axioms"]) for k in ("full", "incr", "replay") for r in result[s][k]})
               for s in "ABC"}
     result["check"] = dict(
         declarationsOfAInB=in_a <= in_b, extraInB=sorted(x[:60] for x in in_b - in_a),
-        trailerMatch=modules["TPTop"].endswith("\n" + trailer) and kernel.endswith(trailer),
+        trailerMatch=modules[region_chunks.TOP].endswith("\n" + trailer) and kernel.endswith(trailer),
         axiomsA=[list(x) for x in axioms["A"]], axiomsB=[list(x) for x in axioms["B"]],
         axiomsC=[list(x) for x in axioms["C"]],
         nativeAxiomsC=sorted({r["nativeAxioms"] for k in ("full", "incr", "replay") for r in result["C"][k]}))

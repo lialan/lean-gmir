@@ -626,7 +626,12 @@ def audited(source, sides, timeout, theorem, message):
     run, elapsed = run_lean(source, timeout)
     if run.returncode:
         raise Rejected(message + brief(run.stdout))
-    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    return accepted(run.stdout, source, sides, theorem, elapsed)
+
+
+def accepted(output, source, sides, theorem, elapsed):
+    """Compare the program echo and the axiom report of a Lean run. Return the checked facts."""
+    lines = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
     echo = [x for x in lines if x.keys() == {"old", "new"}]
     audit = [x for x in lines if x.keys() == {"composed"}]
     if len(echo) != 1 or len(audit) != 1:
