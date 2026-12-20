@@ -13,6 +13,7 @@ from mir import REGISTER, TYPE, Invalid, Unsupported
 from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
 from target import byte_order, subtargets, target_fields
 from worker import BIN, require
+from verdict import summary
 
 # Parse lit data, never execute a RUN string. In particular no plugins, response
 # files, arbitrary pass pipelines, redirections or output paths from a PR.
@@ -300,26 +301,11 @@ def computation(lines, *, fixture=False):
     return signature, ("inputs " + decl + "\n" if decl else ""), body + "\n"
 
 
-def verify(directory, text, cache):
-    key = hashlib.sha256(text.encode()).hexdigest()
-    if key in cache:
-        return cache[key]
-    path, cert = directory/(key+".mir"), directory/(key+".gmir")
-    path.write_text(text)
-    item = dict(rewrite=path.name)
-    proc = subprocess.run([BIN, "prove", path, "--certificate", cert],
-                          capture_output=True, timeout=300)
-    if proc.returncode not in (0, 2, 3):
-        raise RuntimeError(proc.stderr.decode()[:1024])
-    answer = json.loads(proc.stdout)
-    record_answer(item, answer, key, cert)
-    cache[key] = item
-    return item
-
-
 def record_answer(item, answer, key, cert):
     status = answer["status"]
     item.update(status=status)
+    if "strategy" in answer:
+        item["strategy"] = answer["strategy"]
     if "assumptions" in answer:
         item["assumptions"] = answer["assumptions"]
     if status in ("PROVED", "REFUTED"):
@@ -331,7 +317,7 @@ def record_answer(item, answer, key, cert):
     elif "reason" in answer:
         item.update(reason=answer["reason"])
     if status == "REFUTED":
-        item["counterexample"] = answer["proof"]
+        item["counterexample"] = answer.get("counterexample", answer["proof"])
 
 
 def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, triple="", forward=False):
@@ -365,10 +351,7 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
         return dict(status="UNSUPPORTED", reason=str(exc))
     if forward and info.get("unchanged") and not (before or after or any(cfg)):
         return dict(status="NO_GMIR_CHANGE", boundary=info)
-    if forward:
-        result = refinement(directory, cache, inputs + src + "=>\n" + dst)
-    else:
-        result = directions(directory, cache, inputs, src, dst)
+    result = refinement(directory, cache, inputs + src + "=>\n" + dst)
     if any(cfg):
         result["status"] = "CFG_" + result["status"]
     elif info["memory"]:
@@ -377,54 +360,14 @@ def compare(left, right, directory, cache, diff_only, layout, *, fixture=False, 
 
 
 def refinement(directory, cache, rewrite):
-    # Live extraction collects all obligations before invoking Lean.
-    if cache is None:
-        return dict(status="PENDING", obligation=rewrite)
-    item = verify(directory, rewrite, cache)
-    return dict(status=item["status"], forward=item)
+    return dict(status="PENDING", obligation=rewrite)
 
 
-def compare_pass(name, before, after, a, b, directory, cache, diff_only):
-    if not before or not after:
-        return dict(status="NO_COMPARABLE_GMIR", base=bool(before), head=bool(after))
-    left, start = before
-    right, end = after
-    target = a["subtargets"].get(name)
-    little = byte_order(a["layout"])
-    if not a["triple"] or little is None or target is None or target != b["subtargets"].get(name):
-        return dict(status="UNSUPPORTED", reason="missing target or incompatible subtargets")
-    if start > end:
-        return dict(status="UNSUPPORTED", reason="reversed pass stages")
-    if diff_only or left == right:
-        return dict(status="NO_GMIR_CHANGE" if left == right else "GMIR_CHANGE")
-    if (start, end) == (2, 3):
-        model = "banks aarch64"
-    elif end < 2 and any("@llvm.aarch64.neon.st" in line for line in right):
-        model = "interleave aarch64"
-    elif end < 2:
-        return compare(left, right, directory, cache, False, a["layout"], fixture=True,
-                       triple=a["triple"], forward=True)
-    else:
-        return dict(status="UNSUPPORTED", reason="unmodeled register bank or selection stage")
-    features = target.get("target-features", "").split(",")
-    if (a["triple"].partition("-")[0] != "aarch64" or not little
-            or "+neon" not in features or "-neon" in features):
-        return dict(status="UNSUPPORTED", reason="expected little-endian AArch64 with explicit NEON")
-    if any("SQRDML" in line for line in right) and ("+rdm" not in features or "-rdm" in features):
-        return dict(status="UNSUPPORTED", reason="expected explicit RDM")
-    if model == "interleave aarch64" and not any(" :: " in line for line in right):
-        return dict(status="UNSUPPORTED", reason="missing target store memory operand")
-    rewrite = "\n".join([model, *left, "=>", *right, ""])
-    return dict(refinement(directory, cache, rewrite), model=model)
-
-
-def directions(directory, cache, inputs, src, dst):
-    forward = verify(directory, inputs + src + "=>\n" + dst, cache)
-    reverse = verify(directory, inputs + dst + "=>\n" + src, cache)
-    states = {forward["status"], reverse["status"]}
-    status = next(x for x in ("REFUTED", "INVALID_INPUT", "UNSUPPORTED", "UNKNOWN", "PROVED")
-                  if x in states)
-    return dict(status=status, forward=forward, reverse=reverse)
+def directions(batch, name, source, inputs, src, dst, row):
+    for side, left, right in (("forward", src, dst), ("reverse", dst, src)):
+        batch.local(inputs + left + "=>\n" + right, name, source + "/" + side,
+                    lambda answer, key=side: row.update({key: answer}))
+    return row
 
 
 def output_dir(args):
@@ -441,7 +384,7 @@ def snapshot(path):
                       **target_fields(text))
 
 
-def validate_functions(ir, target, bodies, directory, cache):
+def validate_functions(ir, target, bodies, batch):
     from ir import definitions, fold_insert_extract, reference
     source = definitions(ir)
     results = {}
@@ -456,8 +399,8 @@ def validate_functions(ir, target, bodies, directory, cache):
         except (Invalid, Unsupported) as exc:
             results[name] = dict(status="UNSUPPORTED", reason=str(exc))
             continue
-        results[name] = dict(directions(directory, cache, inputs, expected, actual),
-                             boundary=signature, model="AArch64 integral p0")
+        results[name] = dict(boundary=signature, model="AArch64 integral p0")
+        directions(batch, name, "IR vs IRTranslator", inputs, expected, actual, results[name])
     return results
 
 
@@ -467,43 +410,45 @@ def validate(args):
     require(all(not source[k] or source[k] == target[k] for k in ("triple", "layout")),
             "incompatible IR and MIR targets")
     directory, cache = output_dir(args), {}
-    results = validate_functions(ir, target, functions(dump, "ir-translator"), directory, cache)
+    batch = region_batch(directory, args)
+    results = validate_functions(ir, target, functions(dump, "ir-translator"), batch)
     require(results, "expected LLVM IR definitions or machine functions")
-    return save(directory, dict(source=source, target=target, functions=results), cache)
+    report = dict(source=source, target=target, functions=results)
+    finish(batch, report, cache)
+    return save(directory, report, cache)
 
 
 def diff(args):
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
     require((a["triple"], a["layout"]) == (b["triple"], b["layout"]), "incompatible targets")
-    left = functions(base, "dump", forward=args.forward)
-    right = functions(head, "dump", forward=args.forward)
-    if args.forward:
-        a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
+    left, right = (functions(t, "dump", forward=True) for t in (base, head))
+    a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
     require(left and right, "expected LLVM YAML MIR dumps")
     directory = output_dir(args)
     cache, results = {}, {}
-    report = dict(base=a, head=b, functions=results)
-    if args.forward:
-        batch = region_batch(directory, args)
-        for name in sorted(left.keys() | right.keys()):
-            forward_row(batch, name, left.get(name), right.get(name), a, b, (base, head), results,
-                        source=args.before.name, diff_only=args.diff_only)
-        finish(batch, report, cache)
-        report["forwardOnly"] = True
-        return save(directory, report, cache)
+    report = dict(base=a, head=b, functions=results, forwardOnly=args.forward)
+    batch = region_batch(directory, args)
     for name in sorted(left.keys() | right.keys()):
-        results[name] = compare(left.get(name), right.get(name), directory, cache, args.diff_only,
-                                a["layout"], fixture=True, triple=a["triple"])
+        queue_pair(batch, name, left.get(name), right.get(name), a, b, (base, head), results,
+                   args.before.name, args.diff_only, args.forward)
+    finish(batch, report, cache)
     return save(directory, report, cache)
 
 
-def legacy_obligation(base, head, name):
-    """The rewrite that the older path proves for one function, built again from two raw snapshots."""
-    a, b = target_fields(base), target_fields(head)
-    a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
-    left, right = (functions(text, "dump", forward=True).get(name) for text in (base, head))
-    return compare_pass(name, left, right, a, b, None, None, False).get("obligation")
+def queue_pair(batch, name, left, right, a, b, texts, results, source, diff_only, forward=False,
+               snapshots=("base.before", "base.after")):
+    """Queue one or both directions. Each comparison names its own old and new snapshot."""
+    old, new = snapshots
+    if forward or diff_only or not left or not right:
+        forward_row(batch, name, left, right, a, b, texts, results, source=source, diff_only=diff_only,
+                    comparison=f"{new}_refines_{old}")
+        return
+    row = results[name] = {}
+    forward_row(batch, name, left, right, a, b, texts, row, source=source, diff_only=False,
+                comparison=f"{new}_refines_{old}", key="forward")
+    forward_row(batch, name, right, left, b, a, texts[::-1], row, source=source, diff_only=False,
+                comparison=f"{old}_refines_{new}", key="reverse")
 
 
 def region_batch(directory, args):
@@ -512,45 +457,56 @@ def region_batch(directory, args):
 
 
 def forward_row(batch, name, left, right, a, b, texts, results, *, source, diff_only, capture=None,
-                comparison="base.after_refines_base.before", limit=None):
-    """Queue one function for both paths, or settle it without a proof."""
+                comparison="base.after_refines_base.before", limit=None, key=None):
+    """Submit a complete snapshot pair. The answer goes to `results[key]`, by default under its name."""
     from region_capture import document, store, structural_checks
-    from regions import only_regions, oversized_pure, pairing
-    results[name] = None
-    if diff_only or not left or not right:
-        results[name] = compare_pass(name, left, right, a, b, batch.directory, None, diff_only)
+    from regions import pairing
+    key = key or name
+    results[key] = None
+    if not left or not right:
+        results[key] = dict(status="NO_COMPARABLE_GMIR", base=bool(left), head=bool(right))
         return
-    legacy = None
-    if not (only_regions(left[0]) or only_regions(right[0])):
-        if (left[0] != right[0] and left[1] <= right[1] < 2 and
-                oversized_pure(left[0], right[0])):
-            legacy = dict(status="SKIPPED", reason="oversized pure GMIR")
-        else:
-            legacy = compare_pass(name, left, right, a, b, batch.directory, None, False)
+    if diff_only:
+        # Each side is (lines, pass stage). The stage alone is not a change of the function.
+        results[key] = dict(status="GMIR_CHANGE" if left[0] != right[0] else "NO_GMIR_CHANGE")
+        return
     if capture is None:
         with batch.clock("capture_ms"):
             hashes = [store(batch.directory, t.encode()) for t in texts]
             capture = document(
                 pairing=pairing(name, source=source), source="supplied",
-                snapshots={k: dict(sha256=h) for k, h in zip(("base.before", "base.after"), hashes)},
+                snapshots={k: dict(sha256=h) for k, h in zip(reversed(comparison.split("_refines_")), hashes)},
                 pair=dict(status="not-run", checks={}), structural=structural_checks(*texts, name))
-    batch.add(texts, name, capture, comparison, lambda row: results.update({name: row}), legacy, limit)
+    batch.add(texts, name, capture, comparison, lambda row: results.update({key: row}), limit)
 
 
 def finish(batch, report, cache):
     """Prove every queued goal in one batch and add the totals."""
+    from verdict import equivalence
     batch.finish()
     cache.update(batch.answers)
-    rows = report["functions"].values() if "functions" in report else [
-        fn for run in report["runs"] for fn in run.get("functions", {}).values()]
+    groups = [report["functions"]] if "functions" in report else [
+        run[key] for run in report["runs"] for key in ("functions", "validation") if key in run]
+    rows = []
+    for group in groups:
+        for row in group.values():
+            if "reverse" in row:
+                row.update(status=equivalence(row["forward"], row["reverse"]), conclusion="equivalence")
+                rows.extend([row["forward"], row["reverse"]])
+            else:
+                rows.append(row)
     report.update(batch.totals(rows))
+    rows.extend(run for run in report.get("runs", []) if "status" in run)
+    # A translation check that could not start is a gap in the requested scope.
+    rows.extend(dict(status="UNSUPPORTED") for run in report.get("runs", []) if "validationError" in run)
+    report["summary"] = summary(rows, "requested comparison directions")
 
 
 def save(directory, report, cache):
     counts = dict(Counter(item["status"] for item in report["functions"].values()))
     report.update(counts=counts)
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return dict(output=str(directory), counts=counts, uniqueDirections=len(cache))
+    return dict(output=str(directory), counts=counts, uniqueDirections=len(cache), summary=report["summary"])
 
 
 def printed(flags):
@@ -609,9 +565,9 @@ def review(args):
         report["source"] = "base llc vs head llc"
     cache, counts = {}, Counter()
     explicit = getattr(args, "run", None)
+    batch = region_batch(directory, args)
     if forward:
         from region_capture import CaptureLimit, check_names, compiler_identity
-        batch = region_batch(directory, args)
         batch.compiler = compiler_identity(args.llc.resolve())
     for i,(name,data) in enumerate(inputs(args.sources, report)):
         mir = name.endswith(".mir")
@@ -647,7 +603,7 @@ def review(args):
                     _, target = snapshot(directory/run["head"]["dump"])
                     _, source = snapshot(path)
                     if all(not source[k] or source[k] == target[k] for k in ("triple", "layout")):
-                        run["validation"] = validate_functions(text, target, sides["head"], directory, cache)
+                        run["validation"] = validate_functions(text, target, sides["head"], batch)
                     else:
                         run["validationError"] = "incompatible IR and MIR targets"
                 if any("error" in run[k] for k in builds):
@@ -665,17 +621,16 @@ def review(args):
                     if "status" not in run:
                         continue
                 else:
+                    texts = [(directory/run[k]["dump"]).read_text() for k in ("base", "head")]
+                    bodies = [functions(t, "dump", forward=True) for t in texts]
                     for fn in sorted(sides["base"].keys() | sides["head"].keys()):
-                        left, right = sides["base"].get(fn), sides["head"].get(fn)
-                        item = compare(left, right, directory, cache, args.diff_only, run["head"]["layout"],
-                                       fixture=mir, triple=run["head"]["triple"])
-                        run["functions"][fn] = item
-                        counts[item["status"]] += 1
+                        queue_pair(batch, fn, bodies[0].get(fn), bodies[1].get(fn), run["base"], run["head"],
+                                   texts, run["functions"], name, args.diff_only,
+                                   snapshots=("base.after", "patched.after"))
                     continue
                 counts[run["status"]] += 1
-    if forward:
-        finish(batch, report, cache)
-        counts.update(fn["status"] for run in report["runs"] for fn in run.get("functions", {}).values())
+    finish(batch, report, cache)
+    counts.update(fn["status"] for run in report["runs"] for fn in run.get("functions", {}).values())
     if not counts:
         counts["NO_COMPARABLE_GMIR"] += 1
     validation = Counter(item["status"] for run in report["runs"]
@@ -685,4 +640,4 @@ def review(args):
     report.update(counts=dict(counts), validationCounts=dict(validation))
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     return dict(output=str(directory), counts=dict(counts), validationCounts=dict(validation),
-                uniqueDirections=len(cache))
+                uniqueDirections=len(cache), summary=report["summary"])

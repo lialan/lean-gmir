@@ -5,6 +5,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
+from region_fixtures import check_slice
 from cfg import flatten
 from mir import read_rewrite
 
@@ -41,8 +42,10 @@ class ControlFlow(unittest.TestCase):
             for s, expected in [(SELECT, "CFG_PROVED"),
                                 (SELECT.replace("%2, %1","%1, %2"), "CFG_REFUTED")]:
                 result = gisel.compare(DIAMOND.splitlines(), s.splitlines(), Path(tmp), cache, False, "e")
-                self.assertEqual(result["status"],expected)
-                self.assertEqual(result["forward"]["replay"],"ACCEPTED")
+                self.assertEqual(result["status"], "CFG_PENDING")
+                checked = check_slice(Path(tmp), result)
+                self.assertEqual(checked["status"], expected.removeprefix("CFG_"))
+                self.assertEqual(checked["forward"]["replay"], "ACCEPTED")
 
     def test_return_copy_order(self):
         define = "%4:_(i32) = COPY %3(i32)"

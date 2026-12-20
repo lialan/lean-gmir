@@ -14,6 +14,8 @@ from worker import HEADER
 
 SNAPSHOTS = ("base.before", "base.after", "patched.before", "patched.after")
 SAFE = re.compile(r"[-\w.$]+")
+# Capture trust of a patch that touches one of the files below.
+UNTRUSTED = "pr-modified-format-or-opcodes"
 LIMITS = dict(wallSeconds=30, addressSpaceBytes=32 << 30, outputBytes=512 << 20, testFiles=256, functions=4096)
 # A change to one of these files can change how every later snapshot reads.
 SENSITIVE = ("MIRPrinter", "MIParser", "MachineVerifier", "LowLevelType", "GenericOpcodes.td", "TargetOpcodes.def")

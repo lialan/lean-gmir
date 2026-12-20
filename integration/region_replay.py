@@ -8,13 +8,14 @@ import sys
 import tempfile
 
 import proof
-from mir import Unsupported
+import verdict
+from mir import Invalid, Unsupported, read_rewrite
 from region_graph import Syntax, build_graph, build_profile, embedded_target, flags_of, opcode_table, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
-from region_core.contract import RETURNS
-from region_core.graph.model import Graph
+from region_core import contract, schema
+from region_core.graph.model import Graph, content_digest
 from worker import HEADER
 
 SIDES = dict(old="before", new="after")
@@ -143,7 +144,8 @@ class Adapter:
             for k, (_, text) in enumerate(jobs):
                 paths.append(Path(tmp) / f"{k}.mir")
                 paths[-1].write_bytes(text)
-            run = subprocess.run([sys.executable, "-E", "-s", "-S", proof.__file__, *paths], timeout=300,
+            run = subprocess.run([sys.executable, "-E", "-s", "-S", proof.__file__, *paths],
+                                 timeout=proof.replay_limit(len(jobs)),
                                  input=b"".join(data for data, _ in jobs), capture_output=True)
         if run.returncode:
             demand(b"Rejected" not in run.stderr, "certificates",
@@ -163,103 +165,110 @@ def find(directory):
     return sorted(p.parent for p in directory.glob("evidence/*/manifest.json"))
 
 
-DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
+def function_key(request, graphs):
+    """Keep semantic inputs, excluding the original dump and its source locations."""
+    return digest(dict(request, graphs={side: content_digest(g) for side, g in graphs.items()}))
 
 
 def check_index(directory):
-    """The run index may not claim more than its manifests show.
-
-    Return the claim of each evidence path. A decisive status needs a basis:
-    the function theorem, the function refutation, or the certificate of the
-    older whole-function path. The older path proves the default conclusion only.
-    """
+    """Bind every indexed claim to exactly one manifest."""
+    from region_capture import UNTRUSTED
+    if (directory / "manifest.json").is_file():
+        demand(not (directory / "run.json").exists(), "ambiguous evidence root")
+        return {}
+    demand((directory / "run.json").is_file(), "missing run.json")
+    run = schema.check(json.loads((directory / "run.json").read_bytes()), "RunIndex/v1")
+    paths = set(find(directory))
     claims = {}
-    if not (directory / "run.json").is_file():
-        return claims
-    for k, x in enumerate(json.loads((directory / "run.json").read_bytes())["manifests"]):
+    for k, x in enumerate(run["manifests"]):
         path = directory / x["path"]
         where = f"{path}: run.json manifests[{k}]"
-        if not (path / "manifest.json").is_file():
-            raise proof.Rejected(where + ".path")
-        data = (path / "manifest.json").read_bytes()
-        manifest = json.loads(data)
-        if digest(manifest) != x["sha256"]:
-            raise proof.Rejected(where + ".sha256")
+        demand(path in paths and str(path) not in claims, where + ".path")
+        claims[str(path)] = x
+        manifest = json.loads((path / "manifest.json").read_bytes())
+        demand(digest(manifest) == x["sha256"], where + ".sha256")
+        demand(x["direction"] == contract.DIRECTION, where + ".direction")
+        if manifest["schema"] == "RegionStatement/v1":
+            demand(dict(manifest["claim"], sha256=digest(manifest)) == x, where + ".claim")
+            continue
+        ident = manifest["identity"]
+        for field in ("comparison", "function", "input", "pass", "occurrence"):
+            expected = ident[field]
+            if field == "occurrence":
+                expected = expected or 0
+            if field == "input":
+                expected = str(expected)
+            demand(x[field] == expected, where + "." + field)
         bound = manifest.get("contractHash") is not None
+        if bound:
+            request = json.loads((path / "contract.json").read_bytes())
+            graphs = {s: json.loads((path / f"graph.{s}.json").read_bytes()) for s in ("old", "new")}
+            demand(x["conclusion"] == request["conclusion"], where + ".conclusion")
+            demand(x["semanticKey"] == function_key(request, graphs), where + ".semanticKey")
+            same = len({content_digest(dict(g, side="")) for g in graphs.values()}) == 1
+            demand((x["status"] == "NO_GMIR_CHANGE") == same, where + ".status")
+            decided = [s for s, k in (("PROVED", "functionHash"), ("REFUTED", "refutationHash")) if manifest.get(k)]
+            capture = json.loads((path / "capture.json").read_bytes())
+            if not same and capture["trust"]["capture"] == UNTRUSTED:
+                # The dump format itself may have changed, so no verdict may rest on this capture.
+                demand(x["status"] in ("UNKNOWN", "UNSUPPORTED"), where + ".status")
+            elif decided:
+                demand([x["status"]] == decided, where + ".status")
+        else:
+            demand(x["semanticKey"] is None, where + ".semanticKey")
+            demand(x["status"] in ("UNSUPPORTED", "INVALID_INPUT", "UNKNOWN"), where + ".status")
+        if x["status"] == "REGIONS_REFUTED":
+            demand(bound and any(r["status"] == "REFUTED" for r in
+                                 json.loads((path / "instances.json").read_bytes())["instances"]), where + ".status")
         if x["status"] == "REGIONS_PROVED":
             states = [] if not bound else [
                 r["status"] for r in json.loads((path / "instances.json").read_bytes())["instances"]]
-            if not states or set(states) != {"PROVED"}:
-                raise proof.Rejected(where + ".status")
-        basis, decisive = x["basis"], bool(DECISIVE.fullmatch(x["status"]))
-        if basis not in (None, "regions", "legacy-rewrite", "function-theorem", "function-refutation"):
-            raise proof.Rejected(where + ".basis")
-        if decisive != (basis in ("legacy-rewrite", "function-theorem", "function-refutation")):
-            # A decisive status without a proof, or a proof under a weaker status.
-            if decisive or x["status"] != "UNKNOWN":
-                raise proof.Rejected(where + ".basis")
-        if bound:
-            wanted = json.loads((path / "contract.json").read_bytes())["conclusion"]
-            if x["conclusion"] != wanted:
-                raise proof.Rejected(where + ".conclusion")
-        if decisive:
-            for name, key, status in (("function-theorem", "functionHash", "PROVED"),
-                                      ("function-refutation", "refutationHash", "REFUTED")):
-                if basis == name and (x["status"] != status or manifest.get(key) is None):
-                    raise proof.Rejected(where + ".status")
-            if basis == "legacy-rewrite":
-                item = x["legacy"]
-                if x["conclusion"] != RETURNS or not item or not x["status"].endswith(item["status"]):
-                    raise proof.Rejected(where + ".legacy")
-                for name in (item["rewrite"], item["certificate"]):
-                    if Path(name).name != name or not (directory / name).is_file():
-                        raise proof.Rejected(where + ".legacy")
-        claims[str(path)] = x
+            demand(set(states) == {"PROVED"}, where + ".status")
+        required = {"PROVED": ("function-theorem", "functionHash"),
+                    "REFUTED": ("function-refutation", "refutationHash")}
+        if x["status"] in required:
+            basis, key = required[x["status"]]
+            demand(x["basis"] == basis, where + ".basis")
+            demand(bound and manifest.get(key), where + ".status")
+        else:
+            demand(x["basis"] in (None, "regions"), where + ".basis")
+            demand(x["status"] in ("REGIONS_PROVED", "REGIONS_REFUTED", "UNKNOWN", "UNSUPPORTED",
+                                   "NO_GMIR_CHANGE", "INVALID_INPUT"), where + ".status")
+    demand(set(claims) == set(map(str, paths)), "run.json incomplete index")
     return claims
 
 
-def legacy_jobs(directory, claims, rows, adapter):
-    """The certificate of the older path for each row that it decides, with the rewrite built again."""
-    from gisel import legacy_obligation
-    jobs = {}
-    for row in rows:
-        x = claims.get(row["evidence"])
-        if x is None or x["basis"] != "legacy-rewrite":
-            continue
-        item, path = x["legacy"], Path(row["evidence"])
-        text = (directory / item["rewrite"]).read_bytes()
-        # The recorded rewrite must be the one that the snapshots of this function give.
-        capture = json.loads((path / "capture.json").read_bytes())
-        ident = json.loads((path / "manifest.json").read_bytes())["identity"]
-        try:
-            again = legacy_obligation(*(adapter.text(path, capture, ident, side) for side in ("old", "new")),
-                                      ident["function"])
-        except Exception as exc:  # A snapshot that the older path cannot read gives no rewrite.
-            raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite: {exc}") from exc
-        if again is None or again.encode() != text:
-            raise proof.Rejected(f"{row['evidence']}: run.json legacy.rewrite is not the rewrite of this function")
-        jobs[row["evidence"]] = (item, ((directory / item["certificate"]).read_bytes(), text))
-    return jobs
-
-
-def check_claims(claims, rows, legacy, answers):
-    """Compare each claim of the run index with the replayed result of its function."""
-    for row in rows:
-        x = claims.get(row["evidence"])
-        if x is None:
-            continue
-        function = row.get("function")
-        row["claim"] = dict(status=x["status"], basis=x["basis"], conclusion=x["conclusion"])
-        for name, status in (("function-theorem", "PROVED"), ("function-refutation", "REFUTED")):
-            if x["basis"] == name and DECISIVE.fullmatch(x["status"]) and not (
-                    function and function["status"] == status and function["conclusion"] == x["conclusion"]):
-                raise proof.Rejected(f"{row['evidence']}: run.json status is not the replayed function result")
-        if row["evidence"] in legacy:
-            item, job = legacy[row["evidence"]]
-            answer = answers[job]
-            if answer["status"] != item["status"]:
-                raise proof.Rejected(f"{row['evidence']}: run.json legacy.status")
-            row["legacy"] = dict(status=item["status"], conclusion=RETURNS, replayed=True, axioms=answer["axioms"])
+def prepare_statement(directory, manifest):
+    """Reconstruct the exact local obligation without calling search."""
+    entry = manifest["claim"]
+    demand(entry["comparison"] == "target_refines_source" and entry["direction"] == contract.DIRECTION
+           and entry["conclusion"] in ("rewrite_refinement", "equivalence"), "statement conclusion")
+    demand(manifest["checkerDeps"] == proof.checker_digest(), "statement checkerDeps")
+    rewrite = manifest["rewrite"]
+    demand(re.fullmatch("[0-9a-f]{64}\\.mir", rewrite), "statement rewrite")
+    text = (directory / rewrite).read_bytes()
+    demand(sha256(text) + ".mir" == rewrite, "statement rewrite hash")
+    try:
+        names, dag, layout = read_rewrite(text.decode())
+        key = proof.semantic_key(dag, layout, entry["conclusion"])
+        status = "UNKNOWN"
+        if entry["conclusion"] == "equivalence" and any(
+                isinstance(o, Unsupported) for o in proof.obligations((text.decode(), names, dag, layout))):
+            status = "UNSUPPORTED"
+    except (Unsupported, Invalid) as exc:
+        key = None
+        status = "UNSUPPORTED" if isinstance(exc, Unsupported) else "INVALID_INPUT"
+    demand(entry["semanticKey"] == key, "statement semanticKey")
+    cert = manifest["certificate"]
+    if cert is None:
+        demand(entry["basis"] is None and entry["status"] == status and manifest["certificateHash"] is None,
+               "unproved statement")
+        return []
+    demand(key and entry["basis"] == "region-certificate" and cert == rewrite[:-4] + ".gmir",
+           "statement basis")
+    raw = (directory / cert).read_bytes()
+    demand(sha256(raw) == manifest["certificateHash"], "statement certificateHash")
+    return [(raw, text)]
 
 
 def check(directory):
@@ -267,35 +276,61 @@ def check(directory):
 
 
 def strict(directory):
-    """Check each manifest below a directory and list what stays trusted."""
+    """Replay all indexed function and local claims with one library audit."""
+    try:
+        return replay_directory(Path(directory))
+    except (RegionError, ValueError, KeyError, TypeError, OSError) as exc:
+        raise proof.Rejected(str(exc)) from exc
+
+
+def replay_directory(directory):
     adapter = Adapter()
-    rows, work = [], []
+    rows, work, statements = [], [], []
     for path in find(directory):
         try:
             manifest = json.loads((path / "manifest.json").read_bytes())
-            if manifest.get("contractHash") is None:
-                rows.append(dict(evidence=str(path), status="NO_EVIDENCE", reason="no region evidence was produced"))
-                continue
-            rows.append(dict(evidence=str(path)))
-            work.append((rows[-1], *core.prepare(path, adapter)))
+            row = dict(evidence=str(path))
+            rows.append(row)
+            if manifest["schema"] == "RegionStatement/v1":
+                part = prepare_statement(path.parent.parent, manifest)
+                statements.append((row, part, manifest["claim"]))
+            elif manifest.get("contractHash") is None:
+                row.update(status="NO_EVIDENCE", reason="no region evidence was produced")
+            else:
+                work.append((row, *core.prepare(path, adapter)))
         except (BindingError, ValueError) as exc:
             raise proof.Rejected(f"{path}: {exc}") from exc
-    claims = check_index(Path(directory))
+    claims = check_index(directory)
     if not rows:
         raise proof.Rejected("no evidence manifest below " + str(directory))
-    if not work:
+    if not work and not any(part for _, part, _ in statements):
         raise proof.Rejected("no region evidence below " + str(directory))
-    # All certificates of the directory share one library check.
-    legacy = legacy_jobs(Path(directory), claims, rows, adapter)
-    jobs = list(dict.fromkeys([*(job for _, part, _ in work for job in part), *(job for _, job in legacy.values())]))
-    try:
-        answers = dict(zip(jobs, adapter.replay(jobs) if jobs else [], strict=True))
-        for row, part, last in work:
-            row.update(last([answers[job] for job in part]))
-        check_claims(claims, rows, legacy, answers)
-    except BindingError as exc:
-        raise proof.Rejected(str(exc)) from exc
-    return dict(status="ACCEPTED", manifests=rows, checkerDeps=proof.checker_digest(),
+    jobs = list(dict.fromkeys(job for _, part, _ in work + statements for job in part))
+    answers = dict(zip(jobs, adapter.replay(jobs) if jobs else [], strict=True))
+    for row, part, last in work:
+        row.update(last([answers[job] for job in part]))
+    for row, part, entry in statements:
+        if part:
+            answer = answers[part[0]]
+            if entry["conclusion"] == "equivalence":
+                demand(answer.get("goal") == "equivalence", "statement certificate goal")
+            elif answer.get("goal") == "equivalence":
+                # A two-direction certificate also binds its forward component.
+                answer = answer["forward"]
+            demand(answer["status"] == entry["status"], "statement status")
+        row.update(status="ACCEPTED" if part else "NO_EVIDENCE", scope="ValueSlice")
+    for row in rows:
+        x = claims.get(row["evidence"])
+        if x is None:
+            continue
+        row["claim"] = {k: x[k] for k in ("status", "basis", "conclusion")}
+        if x["basis"] in ("function-theorem", "function-refutation"):
+            function = row.get("function")
+            demand(function and function["status"] == x["status"] and function["conclusion"] == x["conclusion"],
+                   "run.json status is not the replayed function result")
+    # The verdict comes from the replayed claims. Nothing here reads report.json.
+    extra = dict(summary=verdict.summary(claims.values(), "indexed claims")) if claims else {}
+    return dict(status="ACCEPTED", **extra, manifests=rows, checkerDeps=proof.checker_digest(),
                 libraryChecks=proof.STATS["library_check_count"])
 
 

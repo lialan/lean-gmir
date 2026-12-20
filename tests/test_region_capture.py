@@ -230,7 +230,7 @@ class Directory(unittest.TestCase):
 class Compiler(unittest.TestCase):
     def test_three_entries_agree(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root, found = Path(tmp), []
+            root, found, claims = Path(tmp), [], []
             shutil.copy(fx.FROZEN / "chain-n10/input.mir", root / "input.mir")
             runs = (["pass", root / "input.mir", "--llc", LLC, "--run", COMMAND],
                     ["offline", fx.offline(root / "in", dict(base=fx.saved("chain-n10")))],
@@ -241,8 +241,42 @@ class Compiler(unittest.TestCase):
                 path, = (root / f"o{k}").glob("evidence/*/regions.json")
                 rows = copy.deepcopy(json.loads(path.read_text())["regions"])
                 found.append([(r["source"]["coveredIds"], r["target"]["coveredIds"], r["entry"], r["exits"]) for r in rows])
+                claims.append(self.claim(root / f"o{k}", path.parent, rows))
             self.assertEqual(found[0], found[1])
             self.assertEqual(found[1], found[2])
+            self.assertEqual(claims[0], claims[1])
+            self.assertEqual(claims[1], claims[2])
+
+    def claim(self, out, evidence, regions):
+        """The meaning of the one forward claim of a command, without paths, times or raw digests."""
+        report = json.loads((out / "report.json").read_text())
+        # `diff` reports functions directly. `pass` and `offline` report them per run.
+        groups = [r["functions"] for r in report["runs"]] if "runs" in report else [report["functions"]]
+        row, = [g["long_chain"] for g in groups if "long_chain" in g]
+        entry, = json.loads((out / "run.json").read_text())["manifests"]
+        self.assertEqual((entry["function"], out / entry["path"]), ("long_chain", evidence))
+        fields = ("comparison", "semanticKey", "direction", "conclusion", "basis", "status")
+        claim = {k: row[k] for k in fields}
+        self.assertEqual({k: entry[k] for k in fields}, claim)
+        self.assertRegex(claim["semanticKey"], r"\A[0-9a-f]{64}\Z")
+        # The frozen pair is a decided function proof, not only a set of proved regions.
+        self.assertEqual({k: claim[k] for k in fields if k != "semanticKey"}, dict(
+            comparison="base.after_refines_base.before", direction="new_refines_old",
+            conclusion="source_returns_implies_target_returns", basis="function-theorem", status="PROVED"))
+        self.assertEqual(row["scope"], "Function")
+        proof = json.loads((evidence / "function.json").read_text())
+        self.assertEqual((proof["theorem"], proof["conclusion"]), (row["function"]["theorem"], claim["conclusion"]))
+        # Each region has one proved statement with real operations and outputs, in region order.
+        records = json.loads((evidence / "instances.json").read_text())["instances"]
+        self.assertTrue(records)
+        self.assertEqual([x["regionId"] for x in records], [r["id"] for r in regions])
+        for x in records:
+            self.assertTrue(x["dag"]["nodes"] and x["dag"]["outputs"], x["regionId"])
+            self.assertEqual(x["status"], "PROVED")
+        keys = [x["statementKey"] for x in records]
+        self.assertEqual([r["statementKey"] for r in row["regions"]], keys)
+        self.assertEqual({r["status"] for r in row["regions"]}, {"REGION_PROVED"})
+        return dict(claim, statements=[(x["statementKey"], x["dag"]) for x in records])
 
 
 if __name__ == "__main__":

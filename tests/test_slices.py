@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"integration"))
 import gisel
+from region_fixtures import check_slice
 from slices import project
 
 BODY = """bb.0:
@@ -70,9 +71,13 @@ class Slices(unittest.TestCase):
             a.write_text(dump(BODY))
             b.write_text(dump(HEAD))
             data = subprocess.check_output([gisel.BIN, "diff", a, b, "--output", d/"out"])
-            self.assertEqual(json.loads(data)["counts"], {"SLICE_PROVED": 1})
-            result = json.loads((d/"out/report.json").read_bytes())["functions"]["f"]
-            self.assertEqual(result["boundary"]["inputs"], ["load1"])
+            # An incomplete dump has no SSA/stage identity. Only the projected slice can be checked.
+            self.assertEqual(json.loads(data)["counts"], {"NO_COMPARABLE_GMIR": 1})
+            row = gisel.compare(BODY.splitlines(), HEAD.splitlines(), None, None, False, "e")
+            self.assertEqual(row["boundary"]["inputs"], ["load1"])
+            result = check_slice(d, row)
+            self.assertEqual(result["scope"], "ValueSlice")
+            self.assertEqual(result["status"], "PROVED")
             for direction in ("forward", "reverse"):
                 self.assertEqual(result[direction]["replay"], "ACCEPTED")
 
@@ -138,14 +143,10 @@ RET_ReallyLR implicit $w0"""
         for order, expected in [("E", "SLICE_PROVED"), ("e", "SLICE_REFUTED")]:
             with self.subTest(order=order), tempfile.TemporaryDirectory() as tmp:
                 d = Path(tmp)
-                a, b = d/"a.mir", d/"b.mir"
-                layout = f'target datalayout = "{order}-p:64:64"\n'
-                a.write_text(layout + dump(WIDE))
-                b.write_text(layout + dump(SPLIT))
-                subprocess.check_output([gisel.BIN, "diff", a, b, "--output", d/"out"])
-                result = json.loads((d/"out/report.json").read_bytes())["functions"]["f"]
-                self.assertEqual(result["status"], expected)
-                self.assertEqual(result["boundary"]["inputs"], ["byte0", "byte1", "byte2"])
+                row = gisel.compare(WIDE.splitlines(), SPLIT.splitlines(), None, None, False, order)
+                self.assertEqual(row["boundary"]["inputs"], ["byte0", "byte1", "byte2"])
+                result = check_slice(d, row)
+                self.assertEqual(result["status"], expected.removeprefix("SLICE_"))
                 for direction in ("forward", "reverse"):
                     self.assertEqual(result[direction]["replay"], "ACCEPTED")
 
@@ -154,7 +155,8 @@ RET_ReallyLR implicit $w0"""
             with self.subTest(little=little), tempfile.TemporaryDirectory() as tmp:
                 result = gisel.compare(STORE.splitlines(), STORE_PARTS.splitlines(),
                                        Path(tmp), {}, False, "e" if little else "E")
-                self.assertEqual(result["status"], expected, result)
+                result = check_slice(Path(tmp), result)
+                self.assertEqual(result["status"], expected.removeprefix("SLICE_"), result)
                 for direction in ("forward", "reverse"):
                     self.assertEqual(result[direction]["replay"], "ACCEPTED")
         for old, new in [("i64 2", "i64 1"), ("align 2", "align 4"),
@@ -236,9 +238,9 @@ RET_ReallyLR implicit $w0"""
             d = Path(tmp)
             for a,b in [("G_MUL %x, i32 8", "G_SHL %x, i16 3"),
                         ("G_UBFX %x, i32 0, i32 8", "G_AND %x, i32 255")]:
-                result = gisel.directions(d, {}, "inputs %x:_(i32)\n",
-                                          f"%a:_(i32) = {a}\nret %a\n",
-                                          f"%b:_(i32) = {b}\nret %b\n")
+                text = (f"inputs %x:_(i32)\n%a:_(i32) = {a}\nret %a\n=>\n"
+                        f"%b:_(i32) = {b}\nret %b\n")
+                result = check_slice(d, dict(obligation=text))
                 self.assertEqual(result["status"], "PROVED")
 
     def test_vector_index_width(self):

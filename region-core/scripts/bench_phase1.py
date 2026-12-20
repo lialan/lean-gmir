@@ -55,8 +55,6 @@ def real(folder, size, warm):
         row = report["functions"]["long_chain"]
         if row["beforeInstructions"] != size or len(row["regions"]) != 1:
             raise RuntimeError("unexpected chain size or number of changed regions")
-        if size > 200 and (report["rewrites"]["legacy"]["requests"] or row["legacy"]["status"] != "SKIPPED"):
-            raise RuntimeError("whole rewrite reached the batch")
         timing = json.loads((out / "timing.jsonl").read_text().splitlines()[-1])
         emit(kind="gmir", instructions=size, trial=trial, capture=captures if trial == 0 else None,
              verify=verify, strictReplay=replay, stages=timing, composition=None,

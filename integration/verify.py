@@ -1,20 +1,17 @@
 """Verify distinct GMIR rewrites and bind evidence to each original file."""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
-from itertools import batched
 import json
 
 from gisel import output_dir, record_answer
 from mir import Invalid, Unsupported, read_rewrite
-from proof import assumptions, checked_results, prove_batch, prove_many
+from proof import assumptions, checked_results, equivalences, prove_batch, semantic_key, unknown
 
 
-def verify_batch(directory, texts, cache, *, single=False, known=None, submitted=None):
+def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=False,
+                 explain=False, reverse_diagnostics=False):
     """Prove and replay each distinct rewrite.
 
-    With `single`, the whole batch shares one library check per process and a
-    constant number of Lean processes. `known` maps a rewrite to a cached
-    certificate. Its search is skipped and its replay is not.
+    Known certificates skip search only. Every result is replayed.
     """
     pending, keys, reused = {}, [], {}
     for text in texts:
@@ -28,48 +25,61 @@ def verify_batch(directory, texts, cache, *, single=False, known=None, submitted
             reused[key] = known[text]
         item = cache[key] = dict(rewrite=path.name)
         try:
-            pending[key] = (text, *read_rewrite(text))
+            names, dag, layout = read_rewrite(text)
+            pending[key] = (text, names, dag, layout)
+            item["semanticKey"] = semantic_key(dag, layout, "equivalence" if equiv else "rewrite_refinement")
         except (Invalid, Unsupported) as exc:
             item.update(status="UNSUPPORTED" if isinstance(exc, Unsupported) else "INVALID_INPUT",
                         reason=str(exc))
 
-    def check_group(group, prove=prove_many):
-        fresh = [pending[key] for key in group if key not in reused]
-        if submitted is not None:
-            submitted.update(row[0] for row in fresh)
-        proofs = prove(fresh)
-        packages = dict(zip((key for key in group if key not in reused), (p for _, p in proofs), strict=True))
-        jobs = []
-        for key in group:
-            package = reused.get(key) or packages[key]
-            if package is None:
-                _, names, dag, _ = pending[key]
-                cache[key].update(status="UNKNOWN", **assumptions(names, dag))
-            else:
-                jobs.append((package, directory/(key+".mir"), directory/(key+".gmir")))
-        if jobs:
-            for (_, path, cert), answer in zip(jobs, checked_results(jobs), strict=True):
-                record_answer(cache[path.stem], answer, path.stem, cert)
+            if explain:
+                item["explain"] = [dict(stage="decode", candidate="encoding", outcome="unavailable",
+                                        reason=str(exc))]
 
-    if single:
-        check_group(list(pending), prove_batch)
+    group = list(pending)
+    if equiv or reverse_diagnostics:
+        jobs = [(pending[k], directory/(k+".mir"), directory/(k+".gmir")) for k in group]
+        for key, answer in zip(group, equivalences(jobs, explain=explain), strict=True):
+            if "certificate" in answer:
+                answer["certificate"] = key + ".gmir"
+            cache[key].update(answer)
         return [cache[key] for key in keys]
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(check_group, batched(pending, 12)))
+    fresh = [pending[key] for key in group if key not in reused]
+    if submitted is not None:
+        submitted.update(row[0] for row in fresh)
+    traces = {k: [] for k in group if k not in reused}
+    proofs = prove_batch(fresh, list(traces.values()))
+    if explain:
+        for key, trace in traces.items():
+            cache[key]["explain"] = trace
+    packages = dict(zip((key for key in group if key not in reused), (p for _, p in proofs), strict=True))
+    jobs = []
+    for key in group:
+        package = reused.get(key) or packages[key]
+        if package is None:
+            _, names, dag, _ = pending[key]
+            cache[key].update(unknown(traces[key]), **assumptions(names, dag))
+        else:
+            jobs.append((package, directory/(key+".mir"), directory/(key+".gmir")))
+    if jobs:
+        for (_, path, cert), answer in zip(jobs, checked_results(jobs), strict=True):
+            record_answer(cache[path.stem], answer, path.stem, cert)
+
     return [cache[key] for key in keys]
 
 
-def verify_files(paths, directory):
-    answers = verify_batch(directory, (p.read_bytes().decode() for p in paths), {})
-    results = [dict(file=str(p), **item) for p, item in zip(paths, answers, strict=True)]
-    states = {item["status"] for item in results}
-    status = next(s for s in ("INVALID_INPUT", "UNSUPPORTED", "REFUTED", "UNKNOWN", "PROVED")
-                  if s in states)
-    return dict(status=status, results=results)
-
-
 def run_verification(args):
+    from regions import Batch
+    from verdict import summary
     directory = output_dir(args)
-    report = verify_files(args.files, directory)
+    batch = Batch(directory, args.command, equiv=args.equiv, explain=args.explain)
+    results = []
+    for path in args.files:
+        row = dict(file=str(path))
+        results.append(row)
+        batch.local(path.read_bytes().decode(), path.name, str(path), row.update)
+    batch.finish()
+    totals = summary(results, "supplied rewrites")
+    report = dict(status=totals["verdict"], results=results, summary=totals)
     (directory / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     return dict(output=str(directory), **report)

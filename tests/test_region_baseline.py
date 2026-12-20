@@ -1,15 +1,12 @@
-"""Rows of the old paths that the region path must not change, and real inputs."""
+"""Local statements that the region path must not change, and real inputs."""
 import json
 from pathlib import Path
-import re
 import tempfile
 import unittest
 
 import region_fixtures as fx
-import gisel
 import mir
-from target import subtargets
-from test_regions import cases, gmir
+from test_regions import gmir
 
 LOCAL = """inputs %x:_(i32)
 
@@ -48,36 +45,6 @@ class OldPaths(unittest.TestCase):
         text = LOCAL.format(15)
         with self.assertRaisesRegex(mir.Invalid, "rewrite too large"):
             mir.read_rewrite(text + "\n" * (65537 - len(text)))
-
-    def old(self, pair):
-        texts = [fx.module(dict(f=x)) for x in pair] if not isinstance(pair[0], str) else pair
-        with tempfile.TemporaryDirectory() as tmp:
-            sides = []
-            for k, text in enumerate(texts):
-                path = Path(tmp) / f"{k}.mir"
-                path.write_text(text)
-                raw, info = gisel.snapshot(path)
-                info["subtargets"] = subtargets(raw)
-                sides.append((gisel.functions(raw, "dump", forward=True), info))
-            (left, a), (right, b) = sides
-            name, = left
-            row = gisel.compare_pass(name, left[name], right[name], a, b, Path(tmp), None, False)
-            if row["status"] == "PENDING":
-                # The old command reads the queued rewrite next.
-                try:
-                    mir.read_rewrite(row["obligation"])
-                except mir.Unsupported as exc:
-                    return "UNSUPPORTED", str(exc)
-            return row["status"], row.get("reason")
-
-    def test_whole_functions(self):
-        pairs = cases()
-        self.assertEqual(self.old(pairs["chain_n10"])[0], "PENDING")
-        self.assertEqual(self.old(pairs["chain_n100"]), ("UNSUPPORTED", "too many instructions"))
-        loop = pairs["count_mask"]
-        self.assertEqual(self.old(loop), ("UNSUPPORTED", "unknown CFG destination"))
-        returned = [[re.sub(r"^S_ENDPGM 0,", "SI_RETURN", s) for s in side] for side in loop]
-        self.assertEqual(self.old(returned), ("UNSUPPORTED", "cyclic CFG"))
 
 
 class RealInputs(unittest.TestCase):

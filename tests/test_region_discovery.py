@@ -249,7 +249,7 @@ class RD02(unittest.TestCase):
         self.assertEqual((row["status"], row["scope"], row["conclusion"]),
                          ("PROVED", "Function", "source_returns_implies_target_returns"))
         self.assertEqual(row["function"]["theorem"], "GMIR.Program.Refines Composition.old Composition.new")
-        self.assertIsNone(row["legacy"])
+        self.assertNotIn("legacy", row)
         composition = loads((evidence_of("default", "cm") / "composition.json").read_bytes())
         self.assertNotIn("termination", composition)
 

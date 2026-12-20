@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 from mir import Invalid, Unsupported, evaluate_inputs, read_rewrite, parse
-from proof import Rejected, assumptions, checked_results, prove_many, replay_many
+from proof import Rejected, prove_batch, replay_many
 
 
 def run():
@@ -76,7 +77,22 @@ def run():
         commands.choices[name].add_argument(
             "--total", action="store_true",
             help="prove total_on_admissible_inputs: the old function returns on each defined input")
+    for name in ("prove", "verify"):
+        commands.choices[name].add_argument("--equiv", action="store_true", help="check both directions")
+        commands.choices[name].add_argument("--explain", action="store_true", help="include search diagnostics")
+    for name in ("verify", "pass", "diff", "offline", "review", "validate", "prove"):
+        commands.choices[name].add_argument("--strict-ci", action="store_true",
+                                           help="exit zero only for a fully proved scope")
     args = parser.parse_args()
+    result = dispatch(args, parser)
+    if getattr(args, "strict_ci", False):
+        from verdict import EXIT
+        print(json.dumps(result))
+        sys.exit(EXIT[result["summary"]["verdict"]])
+    return result
+
+
+def dispatch(args, parser):
     if getattr(args, "compiled", False):
         os.environ["GMIR_TRANSPORT"] = "compiled-checker"
     if getattr(args, "total", False):
@@ -121,6 +137,8 @@ def run():
     data = args.file.read_bytes()
     if args.command == "replay":
         return replay_many([(data, args.rewrite.read_bytes() if args.rewrite else None)])[0]
+    if args.command == "prove":
+        return prove(args, data)
     text = data.decode()
     names, dag, layout = read_rewrite(text)
     metadata = dict(layout=layout) if layout else {}
@@ -131,22 +149,40 @@ def run():
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
-    source, package = prove_many([(text, names, dag, layout)])[0]
     if args.command == "export-lean":
-        return source
-    if package is None:
-        return dict(status="UNKNOWN", **assumptions(names, dag))
-    return checked_results([(package, args.file, args.certificate)])[0]
+        return prove_batch([(text, names, dag, layout)])[0][0]
+    parser.error("unsupported command")
+
+
+def prove(args, data):
+    from verify import run_verification
+    with tempfile.TemporaryDirectory() as tmp:
+        args.files, args.output = [args.file], Path(tmp) / "out"
+        report = run_verification(args)
+        row, = report["results"]
+        if row.get("certificate"):
+            raw = (args.output / row["certificate"]).read_bytes()
+            result = row if args.equiv else replay_many([(raw, data)])[0]
+            if args.explain:
+                result["explain"] = row.get("explain", [])
+            if args.certificate:
+                with args.certificate.open("xb") as out:
+                    out.write(raw)
+                result["certificate"] = str(args.certificate)
+            else:
+                result["certificate"] = json.loads(raw)
+        else:
+            result = row
+        return dict(result, summary=report["summary"])
 
 
 if __name__ == "__main__":
     try:
         result = run()
         print(result if isinstance(result, str) else json.dumps(result))
-        if isinstance(result, dict) and result.get("status") == "PATCH_CONFLICT":
-            sys.exit(1)
-        if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED"):
-            sys.exit(2 if result["status"] == "INVALID_INPUT" else 3)
+        if isinstance(result, dict) and result.get("status") in ("INVALID_INPUT", "UNSUPPORTED", "PATCH_CONFLICT"):
+            from verdict import EXIT
+            sys.exit(EXIT[result["status"]])
     except (Invalid, UnicodeError) as e:
         print(json.dumps(dict(status="INVALID_INPUT", reason=str(e))))
         sys.exit(2)

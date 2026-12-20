@@ -283,8 +283,8 @@ def apply_patch(report, files, directory):
     return changes
 
 
-def inspect(number, directory, cache, main):
-    report = dict(main=main, source="live LLVM PR", forwardOnly=True, runs=[])
+def inspect(number, directory, batch, main):
+    report = dict(main=main, source="live LLVM PR", forwardOnly=False, runs=[])
     files = gisel.pr_files(number, report)
     report["files"] = [item["filename"] for item in files]
     files = apply_patch(report, files, directory)
@@ -311,7 +311,38 @@ def inspect(number, directory, cache, main):
                                       for row in rows)
         except ValueError as e:
             report["runs"].append(dict(file=path, status="UNSUPPORTED", reason=str(e)))
-    from verify import verify_batch
+    for run in report["runs"]:
+        for name, fn in run.get("functions", {}).items():
+            for row in [fn, *(fn[k] for k in ("reference", "mainStore", "patchedTreeStore") if k in fn)]:
+                if "obligation" not in row:
+                    continue
+
+                def put(answer, row=row):
+                    forward = answer.get("forward", answer)
+                    row.update(forward=forward, scope=answer["scope"], basis=answer["basis"],
+                               conclusion=answer["conclusion"], semanticKey=answer.get("semanticKey"),
+                               status=row["status"].removesuffix("PENDING") + forward["status"])
+                    if "reverse" in answer:
+                        row.update(reverse=answer["reverse"], equivalence=answer["status"])
+                        for side in ("forward", "reverse"):
+                            forward_result = row[side]
+                            forward_result["rewrite"] = answer["rewrite"]
+                            if "proof" in forward_result:
+                                forward_result["certificate"] = answer["certificate"]
+                        if forward["status"] == "PROVED":
+                            row["classification"] = {
+                                "PROVED": "EQUIVALENCE", "REFUTED": "FORWARD_REFINEMENT",
+                                "UNKNOWN": "FORWARD_PROVED_REVERSE_UNKNOWN",
+                                "UNSUPPORTED": "FORWARD_PROVED_REVERSE_UNSUPPORTED",
+                            }[row["reverse"]["status"]]
+
+                batch.local(row.pop("obligation"), name, run["file"], put)
+    return report
+
+
+def collect(report):
+    if report.get("status") == "PATCH_CONFLICT":
+        return [report]
     cases = []
     for run in report["runs"]:
         source = run.get("source", "extraction")
@@ -321,11 +352,6 @@ def inspect(number, directory, cache, main):
             cases.append((source, fn))
             cases.extend((fn[key]["source"], fn[key])
                          for key in ("reference", "mainStore", "patchedTreeStore") if key in fn)
-    pending = [fn for _, fn in cases if "obligation" in fn]
-    answers = verify_batch(directory, (fn.pop("obligation") for fn in pending), cache)
-    for fn, answer in zip(pending, answers, strict=True):
-        fn["forward"] = answer
-        fn["status"] = fn["status"].removesuffix("PENDING") + answer["status"]
     by_source = {}
     for source, row in cases:
         by_source.setdefault(source, Counter())[row["status"]] += 1
@@ -334,12 +360,14 @@ def inspect(number, directory, cache, main):
         report["reason"] = "no changed .mir or .ll tests under llvm/test/CodeGen/"
     report["counts"] = sum(by_source.values(), Counter())
     report["countsBySource"] = by_source
-    return report
+    return [row for _, row in cases]
 
 
 def run(args):
     directory = gisel.output_dir(args)
-    cache = {}
+    from regions import Batch
+    batch = Batch(directory, args.command, equiv=args.equiv, explain=args.explain,
+                  reverse_diagnostics=not args.equiv)
     from dependencies import SEARCH, digests
     from proof import dependencies
 
@@ -348,13 +376,25 @@ def run(args):
     verifier = sources()
     with fetch_lock():
         main = current_main()
-    reports = [inspect(n, directory, cache, main) for n in dict.fromkeys(args.pr)]
+    reports = [inspect(n, directory, batch, main) for n in dict.fromkeys(args.pr)]
+    batch.finish()
+    rows = [row for r in reports for row in collect(r)]
     counts = sum((Counter(r["counts"]) for r in reports), Counter())
     report = reports[0] if len(reports) == 1 else dict(prs=reports, counts=counts)
     require(verifier == sources(), "verifier sources changed during verification")
+    from verdict import summary
+    rows.extend(dict(status="SKIPPED") for r in reports for _ in r.get("skipped", []))
+    if args.equiv:
+        rows = [dict(r, status=r["equivalence"], conclusion="equivalence") if "equivalence" in r else r
+                for r in rows]
+    goal = "equivalence" if args.equiv else "forward refinement"
+    report["summary"] = summary(rows, f"changed test {goal} and skipped files, not PR correctness")
     report["verifierSHA256"] = verifier
     (directory/"report.json").write_text(json.dumps(report, indent=2) + "\n")
-    result = dict(output=str(directory), counts=counts, uniqueDirections=len(cache), main=main)
+    result = dict(output=str(directory), counts=counts, uniqueDirections=len(batch.answers), main=main, summary=report["summary"])
+    result["checkedDirections"] = dict(Counter(
+        answer[d]["status"] for answer in batch.answers.values() for d in ("forward", "reverse")
+        if answer.get(d, {}).get("replay") == "ACCEPTED"))
     if len(reports) == 1 and "countsBySource" in report:
         result["countsBySource"] = report["countsBySource"]
         if "reason" in report:

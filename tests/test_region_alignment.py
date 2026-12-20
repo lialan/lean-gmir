@@ -284,7 +284,7 @@ class Compiler(unittest.TestCase):
                 self.assertEqual(run.returncode, 0, run.stderr)
                 row = json.loads((tmp / "out/report.json").read_text())["functions"]["long_chain"]
                 # Phase 2 composes the chain. Past the time limit the row stays at the region level.
-                self.assertEqual(row["legacy"]["status"], "SKIPPED")
+                self.assertNotIn("legacy", row)
                 if row["status"] == "PROVED":
                     self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
                 else:

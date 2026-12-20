@@ -299,7 +299,7 @@ def extract(pair, **kw):
         case.answers[text] = dict(status="REFUTED" if found else "PROVED", rewrite=sha256(text.encode()) + ".mir",
                                   counterexample=found)
     case.settle(case.answers)
-    return case, case.merge(None)
+    return case, case.report()
 
 
 if __name__ == "__main__":
@@ -308,3 +308,14 @@ if __name__ == "__main__":
     import cases
     for file, doc in projected():
         cases.write(cases.ROOT / file, doc)
+
+
+def check_slice(directory, row):
+    """Check both directions of an extracted local statement."""
+    import regions
+    import tempfile
+    batch = regions.Batch(Path(tempfile.mkdtemp(dir=directory)), "verify", equiv=True)
+    result = {}
+    batch.local(row["obligation"], "f", "fixture", result.update)
+    batch.finish()
+    return result

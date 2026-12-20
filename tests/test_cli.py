@@ -4,6 +4,11 @@ import subprocess
 import tempfile
 import unittest
 
+if __package__:
+    from .bench_wordsym import cases as wordsym_inputs
+else:
+    from bench_wordsym import cases as wordsym_inputs
+
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
 EX = ROOT / "examples"
@@ -926,7 +931,7 @@ ret i8 0, %x
                     target=[["%q","G_MUL",[13],["%y",zero]]],
                     outputs=[["%p","%q"]])
         self.path.write_text(json.dumps(case))
-        self.assertEqual(self.cli("prove", self.path)["status"], "UNKNOWN")
+        self.assertEqual(self.cli("prove", self.path)["strategy"], "semantics")
 
     def test_boolean_compare(self):
         rewrite = """inputs %lhs:_(i1), %rhs:_(i1)
@@ -1013,17 +1018,16 @@ ret i32 255
         out = self.work/"batch"
         rows = self.cli("verify", *paths, "--output", out)["results"]
         self.assertEqual([r["status"] for r in rows],
-                         ["PROVED"] * 4 + ["REFUTED"] * 3 + ["UNKNOWN", "PROVED"])
+                         ["PROVED"] * 4 + ["REFUTED"] * 3 + ["PROVED", "PROVED"])
         for i, (path, row) in enumerate(zip(paths, rows, strict=True)):
             self.assertEqual(row["file"], str(path))
-            if row["status"] == "UNKNOWN":
-                self.assertNotIn("certificate", row)
-                continue
             self.assertEqual(row["replay"], "ACCEPTED")
             body = json.loads((out/row["certificate"]).read_bytes())["body"]
             self.assertEqual(body["rewrite"], path.read_text())
             if path == legacy:
                 self.assertEqual(body["proof"], {"bitwise": True})
+            elif i == 7:
+                self.assertEqual(body["proof"], {"semantics": True})
             elif row["status"] == "PROVED":
                 self.assertEqual(body["proof"], {"wordSym": "eq-v1"})
             else:
@@ -1096,8 +1100,7 @@ ret i32 255
             proof.replay_many([(self.path.read_bytes(), bad.encode())])
 
     def wordsym_cases(self, names, tag):
-        from bench_wordsym import cases
-        texts = dict(cases())
+        texts = dict(wordsym_inputs())
         paths = []
         for name in names:
             path = self.work/(name + ".mir")
@@ -1171,8 +1174,7 @@ ret i32 255
             (texts["polarity"], tag), (texts["missing"], tag), (g, "eq-v1")])
 
     def test_wordsym_guard_witnesses(self):
-        from bench_wordsym import cases
-        texts = dict(cases())
+        texts = dict(wordsym_inputs())
         paths = []
         for name in ("missing", "polarity", "wrong-input", "missing-second", "missing-known"):
             path = self.work/name
@@ -1200,6 +1202,31 @@ ret i32 255
             self.assertTrue(result["guard"])
             self.assertEqual(result["outputs"], [["poison","poison"]]*2)
 
+    def test_fixed_proof_timeout_is_local(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+        items = [(text, *proof.read_rewrite(text)) for text in
+                 ((EX/name).read_text() for name in ("add-zero.mir", "drop-nuw.mir", "policy-wave.mir"))]
+        run = proof.run_cases
+
+        def limited(sources):
+            if len(sources) > 1 or "neutralRight" in sources[0] or "def claim" in sources[0]:
+                raise subprocess.TimeoutExpired("lean", 90)
+            return run(sources)
+
+        traces = [[], [], []]
+        with patch("proof.run_cases", limited):
+            first, second, model = proof.prove_batch(items, traces)
+        self.assertIsNone(model[1])
+        self.assertIn("def proposition", model[0])
+        self.assertEqual(traces[2][-1]["outcome"], "budget")
+        self.assertIsNone(first[1])
+        self.assertEqual(traces[0][-1]["outcome"], "budget")
+        self.assertEqual(second[1]["body"]["status"], "PROVED")
+
     def test_wordsym_diagnostics(self):
         import sys
         from unittest.mock import patch
@@ -1212,7 +1239,7 @@ ret i32 255
             args = proof.read_rewrite((EX/"unknown.mir").read_text())
             self.assertEqual(next(proof.candidates(*args)), {"bitwise": True})
             call.assert_any_call("wordSymKind", [args[1]])
-        with patch("proof.search", return_value=None), \
+        with patch("proof.search", return_value={}), \
              patch("proof.statement", return_value="import GMIR\nopen GMIR\n"):
             with self.assertRaisesRegex(RuntimeError, "Lean returned 1"):
                 proof.prove_many([item])
@@ -1234,8 +1261,23 @@ ret %f
 ret i16 0
 """)
         cert = self.work / "missing.gmir"
-        self.assertEqual(self.cli("prove", self.path, "--certificate", cert), dict(status="UNKNOWN"))
+        result = self.cli("prove", self.path, "--certificate", cert, "--explain")
+        self.assertEqual(result["status"], "UNKNOWN")
+        self.assertEqual(result["explain"][-1]["outcome"], "open")
+        self.assertIn("open", result["reason"])
         self.assertFalse(cert.exists())
+
+        # The nonzero fact triggers a real `simp` no-progress diagnostic.
+        self.path.write_text(self.path.read_text().replace("\n", "\npre %x nonzero\n", 1))
+        gap, ok = self.cli("verify", self.path, EX/"add-zero.mir", "--equiv", "--explain",
+                           "--output", self.work/"batch")["results"]
+        self.assertEqual(gap["forward"]["status"], "UNKNOWN")
+        self.assertNotIn("proof", gap["forward"])
+        self.assertTrue(any(e["candidate"] == "facts" and e["outcome"] == "open"
+                            for e in gap["forward"]["explain"]))
+        for direction in ("forward", "reverse"):
+            self.assertEqual(ok[direction]["status"], "PROVED")
+            self.assertEqual(ok[direction]["replay"], "ACCEPTED")
 
     def test_legalizer_proofs(self):
         for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr",
@@ -1601,7 +1643,7 @@ ret i16 0
     def test_verify_files(self):
         out = self.work/"checks"
         original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
+        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
         answer = self.cli("verify", EX/"add-zero.mir", EX/"weak.mir",
                           EX/"unknown.mir", self.path, "--output", out)
         self.assertEqual(answer["status"], "REFUTED")
@@ -1645,7 +1687,7 @@ ret i16 0
 
     def test_unknown(self):
         original = (EX/"unknown.mir").read_text()
-        self.path.write_text(original.replace("\n", "\npre %x defined\n", 1))
+        self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
         path = self.work / "missing.gmir"
         result = self.cli("prove", self.path, "--certificate", path)
         self.assertEqual(result["status"], "UNKNOWN")

@@ -72,7 +72,7 @@ def one_side(batch, source, capture, side, entries, comparison, log_entry, row, 
     pairing = capture["pairing"]
     passes = (pairing.get("pass") or "").split(",")
     hashes = [region_capture.store(batch.directory, t.encode()) for t in texts]
-    trust = "pr-modified-format-or-opcodes" if paths else capture["trust"]["capture"]
+    trust = region_capture.UNTRUSTED if paths else capture["trust"]["capture"]
     source_kind = "paired-replay" if log is not None else "supplied"
     row["captureSource"] = source_kind
     for name in sorted(left.keys() | right.keys()):
@@ -91,6 +91,6 @@ def one_side(batch, source, capture, side, entries, comparison, log_entry, row, 
             structural=region_capture.structural_checks(*texts, name))
         forward_row(batch, name, left.get(name), right.get(name), a, b, texts, row["functions"], source=pairing["input"],
                     diff_only=False, capture=own, comparison=comparison,
-                    limit="pr-modified-format-or-opcodes" if paths else None)
+                    limit=region_capture.UNTRUSTED if paths else None)
     if row["functions"] and all(r and r["status"] == "PAIR_UNVERIFIED" for r in row["functions"].values()):
         row.update(status="PAIR_UNVERIFIED", reason=next(iter(row["functions"].values()))["reason"], functions={})

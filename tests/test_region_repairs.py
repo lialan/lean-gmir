@@ -97,10 +97,11 @@ class Capture(unittest.TestCase):
         s = fx.saved("chain-n100")
         texts = [s["before"], s["after"]]
         a, b = [gisel.functions(t, "dump", forward=True)["long_chain"] for t in texts]
-        with patch.object(gisel, "compare_pass", side_effect=AssertionError), patch.object(regions.Batch, "add") as add:
+        with patch.object(regions.Batch, "add") as add:
             batch = object.__new__(regions.Batch)
             gisel.forward_row(batch, "long_chain", a, b, {}, {}, texts, {}, source="test", diff_only=False, capture={})
-            self.assertEqual(add.call_args.args[-2]["status"], "SKIPPED")
+            self.assertEqual(len(add.call_args.args), 6)
+            self.assertIsNone(add.call_args.args[-1])
         c = case_of([fx.module({"f": b}) for b in fx.pairs()["suffix_mask"]])
         self.assertGreater(c.clock.row("test")["retry_count"], 0)
         self.assertGreater(c.clock.retry_seconds, 0)
@@ -190,7 +191,7 @@ class Evidence(unittest.TestCase):
             stats = batch.rewrites["local"]
             self.assertEqual((stats["requests"], stats["distinct"], stats["submitted"]), (2, 1, 1))
             self.assertEqual(stats["bytes"], 2 * stats["maxBytes"])
-            self.assertEqual(batch.rewrites["legacy"]["requests"], 0)
+            self.assertNotIn("legacy", batch.rewrites)
 
     @unittest.skipUnless(BIN.is_file(), "requires a built GMIR worker and Lean")
     def test_mixed_strict_cli(self):
@@ -212,6 +213,21 @@ class Evidence(unittest.TestCase):
                     cap.store(out, text.encode())
                 case.settle({})
                 case.write(out / "evidence" / f"extra-{i}", out)
+            rejected = gmir("replay", "--evidence", out, "--strict")
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("incomplete index", rejected.stderr)
+            # Build a complete index for this deliberately mixed run.
+            run_index = json.loads((out / "run.json").read_text())
+            for i, case in enumerate((unknown, unstable)):
+                path = f"evidence/extra-{i}"
+                from region_core.canon import digest
+                manifest = json.loads((out / path / "manifest.json").read_text())
+                row = case.report()
+                run_index["manifests"].append(dict(path=path, sha256=digest(manifest),
+                    input="fixture", function="f", occurrence=0, **{"pass": None},
+                    **{k: row.get(k) for k in ("comparison", "direction", "status", "reason",
+                                              "semanticKey", "basis", "conclusion")}))
+            (out / "run.json").write_text(json.dumps(run_index))
             run = gmir("replay", "--evidence", out, "--strict")
             self.assertEqual(run.returncode, 0, run.stderr)
             checks = json.loads(run.stdout)["manifests"]

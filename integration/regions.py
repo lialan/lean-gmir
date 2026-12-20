@@ -1,4 +1,4 @@
-"""Region path of `gmir diff --forward`, `gmir pass` and `gmir offline`."""
+"""Batch function pairs and explicit value statements for all verification commands."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -17,7 +17,7 @@ import region_rank
 from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax, opcode_table
-from region_replay import identity, project, raw_record, semantic_profile, statement_failure
+from region_replay import function_key, identity, project, raw_record, semantic_profile, statement_failure
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
@@ -31,7 +31,6 @@ from region_core.planner import Planner
 from region_core.relations import duties_of
 from region_core.store import ProofCache
 
-DECISIVE = re.compile(r"(?:CFG_|SLICE_)?(?:PROVED|REFUTED)")
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
           "cache_ms", "prove_ms", "binding_ms", "capture_ms", "compose_ms", "records_ms", "evidence_ms")
 # Measured design choice of task 1.0. See region-core/README.md.
@@ -44,6 +43,8 @@ def transport():
     if name not in ("kernel-chunks", "compiled-checker"):
         raise RuntimeError("unknown GMIR_TRANSPORT " + name)
     return name
+
+
 def conclusion():
     """The default conclusion unless the command asked for `total_on_admissible_inputs`."""
     name = os.environ.get("GMIR_CONCLUSION", contract.RETURNS)
@@ -478,63 +479,27 @@ class Case:
     def blocking(self):
         return [g["name"] for g in self.files["coverage.json"]["gaps"] if g["blocks"] != "composition"]
 
-    def merge(self, legacy):
-        """Combine with the older whole-function result. Its meaning is kept."""
+    def report(self):
+        """Only the exact composition or refutation can decide the function."""
         status, reason = self.summary()
-        own = DECISIVE.fullmatch(legacy["status"]) if legacy else None
-        proved = [r["status"] == "REGION_PROVED" for r in self.rows]
-        if own and legacy["status"].endswith("PROVED") and self.witness:
-            raise RuntimeError(f"{self.name}: samples contradict the function proof at {self.witness['inputs']}")
-        if own and legacy["status"].endswith("REFUTED") and proved and all(proved) and not self.blocking():
-            raise RuntimeError(f"{self.name}: the function is refuted but every region is proved")
-        if own and legacy["status"].endswith("REFUTED") and self.composed:
-            raise RuntimeError(f"{self.name}: the function is refuted by the older path and proved by the theorem")
-        wanted = self.contract["conclusion"] if self.planner else conclusion()
-        # The older path proves one statement: the default conclusion, forward, checked by the kernel.
-        # Its answer decides the row only when the command asked for that statement.
-        withheld = None
-        if own and wanted != contract.RETURNS:
-            withheld = "conclusion-mismatch"
-        elif own and legacy["status"].endswith("PROVED") and transport() != "kernel-chunks":
-            withheld = "compiled-transport"
-        decides = bool(own) and withheld is None and not (self.composed or self.refuted)
-        item = dict(legacy or {})
-        if self.composed or self.refuted:
-            basis = "function-theorem" if self.composed else "function-refutation"
-        elif decides:
-            basis = "legacy-rewrite"
-        elif legacy and legacy["status"] == "NO_GMIR_CHANGE":
-            basis = None
-        else:
-            basis = "regions" if self.rows else None
-        if decides or (legacy and legacy["status"] == "NO_GMIR_CHANGE" and not (self.composed or self.refuted)):
-            status = legacy["status"]
-        else:
-            item.pop("reason", None)
-            item["status"] = status
-            if reason:
-                item["reason"] = reason
-            elif withheld and not (self.composed or self.refuted):
-                item["reason"] = f"legacy-{withheld}"
+        basis = ("function-theorem" if self.composed else "function-refutation" if self.refuted
+                 else "regions" if self.rows else None)
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
-        uniform = (decides and not legacy["status"].startswith("SLICE_")) or bool(self.composed or self.refuted)
-        item["function"] = self.function
-        item["basis"] = basis
+        item = dict(status=status, function=self.function, basis=basis,
+                    semanticKey=function_key(self.contract, {"old": self.old.doc, "new": self.new.doc})
+                    if self.planner else None)
+        if reason:
+            item["reason"] = reason
         if len(self.rounds) > 1:
             item["alignmentRounds"] = self.rounds
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION,
             conclusion=self.contract["conclusion"] if self.planner else conclusion(),
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
-            legacy=legacy and dict(
-                status=legacy["status"], reason=legacy.get("reason") or legacy.get("forward", {}).get("reason"),
-                # The exact statement of the older path. It never changes with the request.
-                conclusion=contract.RETURNS, direction=contract.DIRECTION, transport="kernel",
-                certificate=legacy.get("forward", {}).get("certificate"), decides=decides, withheld=withheld),
             regions=self.rows,
             target=self.contract["target"] if self.planner else None,
-            scope="Function" if uniform else "ValueSlice" if self.rows else None,
+            scope="Function" if self.composed or self.refuted else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
             witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],
                             new=self.witness["new"], trusted=False)] if self.witness else [],
@@ -593,20 +558,27 @@ class Case:
 class Batch:
     """Collect the goals of one command, prove them once and write evidence."""
 
-    def __init__(self, directory, command, *, cache=True, used_budget=None, clock=None):
+    def __init__(self, directory, command, *, cache=True, used_budget=None, clock=None, equiv=False, explain=False,
+                 reverse_diagnostics=False):
+        self.reverse_diagnostics = reverse_diagnostics
+        self.equiv, self.explain = equiv, explain
         self.directory, self.command = directory, command
         self.budget = used_budget or evidence.budget()
         self.clock = clock or Clock()
-        self.cases, self.pending = [], []
+        self.cases, self.leaves = [], []
         root = os.environ.get("GMIR_CACHE") if cache else None
         self.store = ProofCache(root, proof.checker_digest())
         self.answers = {}
 
-    def add(self, texts, name, capture, comparison, put, legacy=None, limit=None):
+    def add(self, texts, name, capture, comparison, put, limit=None):
         """Queue one function. `put` receives its finished report row."""
         case = Case(texts, name, capture, comparison, self.budget, self.clock)
-        self.cases.append((case, legacy, put, limit))
+        self.cases.append((case, put, limit))
         return case
+
+    def local(self, text, name, source, put):
+        """A supplied region has exactly one goal and no enclosing function claim."""
+        self.leaves.append((text, name, source, put))
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
@@ -614,7 +586,7 @@ class Batch:
         texts = list(dict.fromkeys(t for case in cases for _, t in case.goals() if t not in self.answers))
         if texts:
             with self.clock("prove_ms"):
-                rows = verify_batch(self.directory, texts, {}, single=True, known={}, submitted=set())
+                rows = verify_batch(self.directory, texts, {}, known={}, submitted=set())
             for text, answer in zip(texts, rows, strict=True):
                 if answer.get("certificate"):
                     answer["certificateSHA256"] = sha256((self.directory / answer["certificate"]).read_bytes())
@@ -658,6 +630,8 @@ class Batch:
 
     def prove(self):
         from verify import verify_batch
+        if (self.equiv or self.reverse_diagnostics) and self.cases:
+            raise ValueError("function equivalence requires two directed contracts")
         owners, local = {}, []
         for case, *_ in self.cases:
             for rid, text in case.goals():
@@ -671,15 +645,16 @@ class Batch:
                 hit = self.store.get(keys[text], case.statements[rid]["dag"])
                 if hit and hit["certificate"]["body"]["rewrite"] == text:
                     known[text] = hit["certificate"]
-        old = [x["obligation"] for _, x, *_ in self.cases if x and "obligation" in x]
+        local.extend(text for text, *_ in self.leaves)
         try:
             with self.clock("prove_ms"):
-                texts = list(dict.fromkeys([*owners, *old]))
+                texts = list(dict.fromkeys(local))
                 submitted = set()
-                rows = verify_batch(self.directory, texts, {}, single=True, known=known,
-                                    submitted=submitted) if texts else []
+                rows = verify_batch(self.directory, texts, {}, known=known,
+                                    submitted=submitted, equiv=self.equiv, explain=self.explain,
+                                    reverse_diagnostics=self.reverse_diagnostics) if texts else []
             self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
-                             (("local", local), ("legacy", old), ("distinct", texts))}
+                             (("local", local), ("distinct", texts))}
             self.answers = dict(zip(texts, rows, strict=True))
             for text, answer in self.answers.items():
                 if answer.get("certificate"):
@@ -694,24 +669,16 @@ class Batch:
     def finish(self):
         """Fill every report row. Return the manifest index."""
         self.prove()
-        index, problems = [], []
-        for case, legacy, *_ in self.cases:
-            if legacy and "obligation" in legacy:
-                answer = {a: b for a, b in self.answers[legacy.pop("obligation")].items() if a != "certificateSHA256"}
-                legacy["status"] = legacy["status"].removesuffix("PENDING") + answer["status"]
-                legacy["forward"] = answer
+        index = []
+        for case, *_ in self.cases:
             case.answers = self.answers
             case.settle(self.answers)
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             # Each function has its own Lean process. The processes share nothing.
             list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))
         self.realign()
-        for k, (case, legacy, put, limit) in enumerate(self.cases):
-            try:
-                row = case.merge(legacy)
-            except RuntimeError as exc:
-                problems.append(str(exc))
-                row = dict(status="UNKNOWN", reason=str(exc))
+        for k, (case, put, limit) in enumerate(self.cases):
+            row = case.report()
             if limit and row["status"] not in ("NO_GMIR_CHANGE", "UNSUPPORTED"):
                 row.update(status="UNKNOWN", reason=limit, basis=None)
             put(row)
@@ -723,16 +690,32 @@ class Batch:
                               **{"pass": pairing["pass"]}, occurrence=pairing["occurrence"] or 0, function=case.name,
                               status=row["status"], reason=row.get("reason"), sha256=sha,
                               basis=row.get("basis"), conclusion=row.get("conclusion") or conclusion(),
-                              legacy=dict(status=legacy["forward"]["status"], rewrite=legacy["forward"]["rewrite"],
-                                          certificate=legacy["forward"]["certificate"])
-                              if row.get("basis") == "legacy-rewrite" else None))
+                              direction=row["direction"], semanticKey=row["semanticKey"]))
+        for text, name, source, put in self.leaves:
+            row = dict(self.answers[text])
+            row.update(scope="ValueSlice", comparison="target_refines_source",
+                       direction=contract.DIRECTION, conclusion="equivalence" if self.equiv else "rewrite_refinement",
+                       basis="region-certificate" if row.get("certificate") else None)
+            put(row)
+            if not self.equiv and "forward" in row:
+                row.update(status=row["forward"]["status"], reason=row["forward"].get("reason"))
+            path = f"evidence/{len(index):04d}-region"
+            entry = dict(path=path, comparison=row["comparison"], input=source, function=name,
+                         occurrence=0, **{"pass": None}, direction=row["direction"],
+                         conclusion=row["conclusion"], status=row["status"], basis=row["basis"],
+                         reason=row.get("reason"), semanticKey=row.get("semanticKey"))
+            directory = self.directory / path
+            directory.mkdir(parents=True)
+            manifest = dict(schema="RegionStatement/v1", claim=entry, rewrite=row["rewrite"],
+                            certificate=row.get("certificate"), certificateHash=row.get("certificateSHA256"),
+                            checkerDeps=proof.checker_digest())
+            (directory / "manifest.json").write_bytes(canonical(manifest) + b"\n")
+            index.append(dict(entry, sha256=digest(manifest)))
         with self.clock("evidence_ms"):
             run = schema.stamp("RunIndex/v1", command=self.command, manifests=index)
             evidence.write(self.directory, "run.json", schema.check(run, "RunIndex/v1"))
         with (self.directory / "timing.jsonl").open("ab") as out:
             out.write(canonical(schema.check(self.clock.row(self.command), "Timing/v1")) + b"\n")
-        if problems:
-            raise RuntimeError("; ".join(problems))
         return run
 
     def totals(self, rows):
@@ -754,63 +737,6 @@ def rewrite_stats(texts, submitted):
     sizes = [len(t.encode()) for t in texts]
     return dict(requests=len(texts), distinct=len(set(texts)), bytes=sum(sizes), maxBytes=max(sizes, default=0),
                 submitted=len(submitted.intersection(texts)))
-
-
-def oversized_pure(*sides):
-    """Skip full rewrite construction only for straight-line scalar integer chains."""
-    limit = evidence.LIMITS["instructionsPerSide"]
-    if all(len(lines) <= limit for lines in sides):
-        return False
-    pure = {k.split(":")[0] for k in opcode_table()["operations"]} | {"G_CONSTANT"}
-    large = False
-    for lines in sides:
-        count = blocks = 0
-        for line in lines:
-            if line.startswith("bb."):
-                blocks += 1
-                continue
-            if line.startswith(("liveins:", ";", "#")):
-                continue
-            dest, sep, expr = line.partition(" = ")
-            if not sep or " :: " in expr or "implicit" in expr or "<" in line:
-                return False
-            op = expr.partition(" ")[0]
-            if op not in pure or not (re.fullmatch(r"%\w+:_\([is]\d+\)", dest)
-                                      or op == "COPY" and re.fullmatch(r"\$\w+", dest)):
-                return False
-            if op not in ("G_CONSTANT", "COPY"):
-                count += 1
-        if blocks != 1:
-            return False
-        large |= count > limit
-    return large
-
-
-def only_regions(lines):
-    """Cyclic code and `S_ENDPGM` never had a whole-function answer."""
-    if not lines:
-        return False
-    if any(line.startswith("S_ENDPGM") for line in lines[-1:]):
-        return True
-    from region_core.graph.cfg import loops, dominators
-    names = [m[1] for line in lines if (m := re.match(r"bb\.(\d+)[^:]*:$", line))]
-    index = {n: k for k, n in enumerate(names)}
-    succ, here, listed = [[] for _ in names], None, set()
-    for line in lines:
-        if m := re.match(r"bb\.(\d+)[^:]*:$", line):
-            here = index[m[1]]
-        elif here is not None and not line.startswith("liveins:"):
-            if line.startswith("successors:"):
-                listed.add(here)
-            if line.startswith(("successors:", "G_BR", "G_BRCOND")):
-                succ[here] += [index[t] for t in re.findall(r"%bb\.(\d+)", line) if t in index]
-    if not names:
-        return False
-    for k in range(len(names) - 1):
-        if k not in listed:
-            succ[k].append(k + 1)
-    found, irreducible = loops(0, succ, dominators(0, succ))
-    return bool(found or irreducible)
 
 
 def pairing(function, *, source, build=None, pipeline=None, passes=None, occurrence=0, log=None, head=None):

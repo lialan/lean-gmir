@@ -9,6 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"integration"))
 import gisel
+from region_fixtures import check_slice
 import mir
 
 
@@ -88,7 +89,7 @@ RET_ReallyLR implicit $x0""".splitlines()
         with tempfile.TemporaryDirectory() as tmp:
             cache = {}
             for layout in ("e-p270:32:32", "e-p0:64:64:64:64"):
-                result = gisel.compare(left, right, Path(tmp), cache, False, layout)
+                result = check_slice(Path(tmp), gisel.compare(left, right, None, cache, False, layout))
                 self.assertEqual(result["status"], "PROVED", result)
                 for direction in ("forward", "reverse"):
                     self.assertEqual(result[direction]["replay"], "ACCEPTED")
@@ -150,7 +151,10 @@ RET_ReallyLR implicit $x0""".splitlines()
             test = d/"input.ll"
             test.write_text("; RUN: llc -global-isel %s\n")
             base, head = d/"base", d/"head"
-            for path, text in [(base, BODY), (head, BODY.replace("%0","%42"))]:
+            from region_fixtures import module, pairs
+            before, after = [module({"f": body}).replace("legalized:       true", "legalized:       false")
+                             for body in pairs()["two_adjacent"]]
+            for path, text in [(base, before), (head, after)]:
                 path.write_text("#!/bin/sh\ncat <<'END'\n" + text + "END\n")
                 path.chmod(0o755)
 
@@ -160,11 +164,11 @@ RET_ReallyLR implicit $x0""".splitlines()
                      "--output", d/dest], text=True)
                 return json.loads(output)["counts"]
 
-            self.assertEqual(run("result"), {"PROVED": 1, "NO_COMPARABLE_GMIR": 1})
+            self.assertEqual(run("result"), {"PROVED": 2})
             report = json.loads((d/"result/report.json").read_text())
             fn = report["runs"][0]["functions"]["f"]
             for direction in ("forward", "reverse"):
-                self.assertEqual(fn[direction]["replay"], "ACCEPTED")
+                self.assertEqual(fn[direction]["basis"], "function-theorem")
             for binary, triple in [(base, "aarch64"), (head, "amdgcn")]:
                 binary.write_text(f"""#!/bin/sh\ncat <<'END'\n  target triple = "{triple}"\n""" + BODY + "END\n")
             self.assertEqual(run("mismatch"), {"UNSUPPORTED": 2})
@@ -203,11 +207,10 @@ esac
             subprocess.check_output([gisel.BIN, "pass", test, "--llc", llc, "--output", out])
             report = json.loads((out/"report.json").read_text())
             self.assertTrue(report["forwardOnly"])
-            self.assertEqual(report["counts"], {"PROVED": 1})
+            # This fake binary emits no pass log. A snapshot alone cannot prove pairing.
+            self.assertEqual(report["counts"], {"PAIR_UNVERIFIED": 1})
+            self.assertEqual(report["summary"]["verdict"], "UNSUPPORTED")
             run, = report["runs"]
-            fn = run["functions"]["f"]
-            self.assertEqual(fn["forward"]["replay"], "ACCEPTED")
-            self.assertNotIn("reverse", fn)
             cmd = [gisel.BIN, "diff", out/run["base"]["dump"], out/run["head"]["dump"],
                    "--forward", "--diff-only", "--output", d/"saved"]
             self.assertEqual(json.loads(subprocess.check_output(cmd))["counts"], {"GMIR_CHANGE": 1})
@@ -232,29 +235,9 @@ esac
     def test_pass_banks(self):
         text = (ROOT/"examples/sqadd-mixed.mir").read_text().replace(
             "), %lhs, %rhs", "), %lhs(i64), %rhs(i64)").replace("COPY %result\n=>", "COPY %result(i64)\n=>")
-        src = text.splitlines()[1:]
-        mid = src.index("=>")
-        src, dst = src[:mid], src[mid+1:]
-        ir = '  define void @f(ptr %p) #2 {\n  attributes #2 = { "target-cpu"="generic" "target-features"="+neon" }'
-        target = dict(layout="e", triple="aarch64", subtargets=gisel.subtargets(ir))
-        self.assertEqual(target["subtargets"]["f"]["target-cpu"], "generic")
-
-        def compare(a, b, start=2, end=3):
-            return gisel.compare_pass("f", (src, start), (dst, end), a, b, None, {}, False)
-
-        with patch.object(gisel, "verify", return_value={"status": "CHECKED"}) as verify:
-            self.assertEqual(compare(target, target)["model"], "banks aarch64")
-            self.assertEqual(verify.call_args.args[1], text)
-            self.assertEqual(mir.read_rewrite(text)[1]["model"], "neonCopies")
-            with self.assertRaises(mir.Unsupported):
-                mir.read_rewrite(text.replace("%rhs(i64)", "%rhs(i32)"))
-            for bad in (dict(target, layout="E"), dict(target, triple="amdgcn"),
-                        dict(target, subtargets={}), dict(target, subtargets={"f": {"target-features": "-neon"}})):
-                self.assertEqual(compare(bad, bad)["status"], "UNSUPPORTED")
-            other = dict(target, subtargets=gisel.subtargets(ir.replace("generic", "other")))
-            self.assertEqual(compare(target, other)["status"], "UNSUPPORTED")
-            self.assertEqual(compare(target, target, 3, 2)["status"], "UNSUPPORTED")
-            verify.assert_called_once()
+        self.assertEqual(mir.read_rewrite(text)[1]["model"], "neonCopies")
+        with self.assertRaises(mir.Unsupported):
+            mir.read_rewrite(text.replace("%rhs(i64)", "%rhs(i32)"))
 
     def test_pass_interleave(self):
         text = """interleave aarch64

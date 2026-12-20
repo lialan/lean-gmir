@@ -62,7 +62,7 @@ class Translation(unittest.TestCase):
 %3:_(i32) = G_EXTRACT_VECTOR_ELT %1, %2(i32)
 $w0 = COPY %3(i32)
 RET_ReallyLR implicit $w0"""
-        result = gisel.validate_functions(source, target, {"lane": body.splitlines()}, None, {})
+        result = gisel.validate_functions(source, target, {"lane": body.splitlines()}, None)
         self.assertEqual(result["lane"]["status"], "UNSUPPORTED")
         self.assertIn("vector index", result["lane"]["reason"])
 

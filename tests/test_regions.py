@@ -101,8 +101,8 @@ class Batch(unittest.TestCase):
         # E01
         self.expect("chain_n10", "PROVED", 1)
         row = self.expect("chain_n100", "PROVED", 1)
-        self.assertEqual((row["legacy"]["status"], row["legacy"]["reason"], row["legacy"]["decides"], row["basis"]),
-                         ("SKIPPED", "oversized pure GMIR", False, "function-theorem"))
+        self.assertNotIn("legacy", row)
+        self.assertEqual(row["basis"], "function-theorem")
         self.assertEqual((self.region("chain_n100")["oldOps"], self.region("chain_n100")["newOps"]), (3, 1))
         self.assertEqual(self.region("chain_n100")["statementKey"], self.region("chain_n10")["statementKey"])
         self.assertEqual(row["contextBlocks"], self.rows["chain_n10"]["contextBlocks"])
@@ -142,10 +142,12 @@ class Batch(unittest.TestCase):
         # E04, E05 and E18
         self.expect("two_consumers_wrong", "REFUTED", 1, "REGION_REFUTED")
         self.assertIn(1, self.region("two_consumers_wrong")["failingOutputs"])
-        for name in ("two_consumers_ok", "drop_nuw", "swapped_outputs_same", "chain_i16"):
+        for name in ("two_consumers_ok", "swapped_outputs_same", "chain_i16"):
             self.expect(name, "PROVED", 1)
-        self.assertEqual(self.expect("dup_input", "PROVED", 1)["legacy"]["status"], "UNKNOWN")
-        for name in ("add_nuw", "swapped_outputs_crossed", "same_name_different_source"):
+        self.expect("dup_input", "PROVED", 1)
+        self.expect("drop_nuw", "REGIONS_PROVED", 1)
+        self.expect("add_nuw", "REGIONS_REFUTED", 1, "REGION_REFUTED")
+        for name in ("swapped_outputs_crossed", "same_name_different_source"):
             self.expect(name, "REFUTED", 1, "REGION_REFUTED")
         regions = self.document("swapped_outputs_same", "regions.json")["regions"]
         uses = [(o["uses"][0]["old"], o["uses"][0]["index"]) for o in regions[0]["exits"][0]["outputs"]]
@@ -157,7 +159,7 @@ class Batch(unittest.TestCase):
         self.assertEqual((self.region("multi_result_wrong_slot")["status"], self.region("multi_result_wrong_slot")["reason"]),
                          ("UNSUPPORTED", "unmodeled-multi-result"), row)
         self.expect("and_zero_forward", "PROVED", 1)
-        self.expect("and_zero_exchanged", "REFUTED", 1, "REGION_REFUTED")
+        self.expect("and_zero_exchanged", "REGIONS_REFUTED", 1, "REGION_REFUTED")
         self.assertIn("poison", json.dumps(self.region("and_zero_exchanged")["counterexample"]["witness"]))
 
     def test_masked_suffix(self):
@@ -177,15 +179,15 @@ class Batch(unittest.TestCase):
                 self.assertIn(gap, [g["name"] for g in row["gaps"]])
                 self.assertEqual(row["coverage"], "partial")
         self.assertEqual(self.region("extra_store")["status"], "REGION_PROVED")
-        # An equal volatile access keeps the older slice status and its gap.
+        # Matching volatile accesses still leave a function-level gap.
         row = self.rows["volatile_same"]
-        self.assertEqual((row["status"], row["coverage"]), ("SLICE_PROVED", "partial"))
+        self.assertEqual((row["status"], row["coverage"]), ("UNSUPPORTED", "partial"))
 
     def test_control_flow(self):
         # E10 and the join part of E30
         # Phase 2: Lean checks the theorem about the whole loop. The Phase 1 gap stays listed.
         row = self.expect("count_mask", "PROVED", 3)
-        self.assertEqual((row["coverage"], row["legacy"], row["scope"]), ("partial", None, "Function"))
+        self.assertEqual((row["coverage"], row["scope"]), ("partial", "Function"))
         self.assertEqual(row["function"]["closes"], ["loop-induction", "loop-induction"])
         relations = self.document("count_mask", "relations.json")
         self.assertEqual([x["kind"] for x in relations["obligations"]],
@@ -223,12 +225,8 @@ class Batch(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertGreaterEqual(row["sampledInputs"], 64)
                     self.assertEqual(row["witnesses"], [])
-        case, _ = fx.extract(cases()["chain_n100_mask14"])
-        with self.assertRaisesRegex(RuntimeError, "samples contradict the function proof"):
-            case.merge(dict(status="PROVED", reason=None))
-        case, _ = fx.extract(cases()["chain_n10"])
-        with self.assertRaisesRegex(RuntimeError, "every region is proved"):
-            case.merge(dict(status="REFUTED", reason=None))
+        self.assertTrue(self.rows["chain_n100_mask14"]["witnesses"])
+        self.assertTrue(all("legacy" not in row for row in self.rows.values()))
 
     def test_index(self):
         # E26

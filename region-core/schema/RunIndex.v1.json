@@ -10,17 +10,9 @@
       },
       "comparison": "str",
       "conclusion": "str",
+      "direction": "str",
       "function": "str",
       "input": "str",
-      "legacy": {
-       "nullable": {
-        "object": {
-         "certificate": "str",
-         "rewrite": "str",
-         "status": "str"
-        }
-       }
-      },
       "occurrence": "int",
       "pass": {
        "nullable": "str"
@@ -29,6 +21,9 @@
        "nullable": "str"
       },
       "reason": {
+       "nullable": "str"
+      },
+      "semanticKey": {
        "nullable": "str"
       },
       "sha256": {
@@ -41,6 +36,6 @@
   }
  },
  "defs": {},
- "revision": 2,
+ "revision": 3,
  "schema": "RunIndex/v1"
 }
