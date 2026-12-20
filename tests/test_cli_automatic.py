@@ -1,0 +1,313 @@
+"""End-to-end tests for bounded proof search and directional replay."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = ROOT / ".lake/build/bin/gmir"
+EX = ROOT / "examples"
+SWAP = """inputs %x:_(f32), %y:_(f32)
+%r:_(i1) = G_FCMP floatpred(ogt), %x, %y
+ret %r
+=>
+%r:_(i1) = G_FCMP floatpred(olt), %y, %x
+ret %r
+"""
+
+
+class Automatic(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+
+    def write(self, name, text):
+        path = self.work/name
+        path.write_text(text)
+        return path
+
+    def cli(self, *args, code=0):
+        p = subprocess.run([BIN, *args], cwd=self.work, capture_output=True, text=True, timeout=300)
+        self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
+        return json.loads(p.stderr if code == 1 else p.stdout)
+
+    def reject(self, body):
+        def encode(obj):
+            return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+        sha = hashlib.sha256(encode(body).encode()).hexdigest()
+        path = self.write("changed", encode(dict(body=body, sha256=sha)) + "\n")
+        self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "REPLAY_REJECTED")
+
+    def checked(self, row, forward="PROVED", reverse="PROVED"):
+        self.assertEqual(row["goal"], "equivalence")
+        self.assertEqual(row["replay"], "ACCEPTED")
+        for name, expected in (("forward", forward), ("reverse", reverse)):
+            result = row[name]
+            self.assertEqual(result["direction"], name)
+            self.assertEqual(result["status"], expected)
+            if expected in ("PROVED", "REFUTED"):
+                self.assertEqual(result["replay"], "ACCEPTED")
+                self.assertLessEqual(set(result["axioms"]), {"Classical.choice", "Quot.sound", "propext"})
+            else:
+                self.assertTrue(result["reason"])
+                self.assertNotIn("proof", result)
+                self.assertNotIn("replay", result)
+
+    def test_standalone_directions(self):
+        for path in (EX/"add-zero.mir", self.write("swap", SWAP)):
+            row = self.cli("prove", path, "--equiv")
+            self.checked(row)
+            self.assertEqual(row["status"], "PROVED")
+            for d in ("forward", "reverse"):
+                self.assertEqual(row[d]["assumptions"]["guard"], ["true"])
+        drop = EX/"drop-nuw.mir"
+        forward = self.cli("prove", drop)
+        self.assertEqual(forward["status"], "PROVED")
+        self.assertEqual(forward["replay"], "ACCEPTED")
+        self.assertEqual(forward["certificate"]["body"]["format"], 1)
+        pair = self.cli("prove", drop, "--equiv")
+        self.checked(pair, "PROVED", "REFUTED")
+        self.assertEqual(pair["status"], "REFUTED")
+        witness = pair["reverse"]["proof"]
+        self.assertEqual(witness["witness"]["%x"][0], "ff")
+        self.assertTrue(witness["observed"]["guard"])
+        self.assertEqual(witness["observed"]["outputs"], [["00", "poison"]])
+
+    def test_compositions(self):
+        text = SWAP.replace("%x", "%alpha").replace("%y", "%beta").replace(
+            "ret %r", "%z:_(i8) = G_ZEXT %r\n%v:_(i8) = G_XOR %z, i8 29\nret %r, %v")
+        good = self.write("first", text)
+        source, target = text.split("=>")
+        bad = self.write("second", source + "=>" + target.replace("i8 29", "i8 31"))
+        control = self.cli("prove", bad, "--equiv", "--explain")
+        self.checked(control, "REFUTED", "REFUTED")
+        self.assertEqual(control["status"], "REFUTED")
+        single = self.cli("prove", good, "--equiv", "--explain")
+        self.checked(single)
+        self.assertEqual(single["status"], "PROVED")
+        other = self.write("renamed", text)
+        for i, paths in enumerate(((bad, other), (good, bad))):
+            rows = self.cli("verify", *paths, "--equiv", "--explain", "--output", self.work/str(i))["results"]
+            negative, positive = rows[::1 if i == 0 else -1]
+            self.checked(positive)
+            self.checked(negative, "REFUTED", "REFUTED")
+            for d in ("forward", "reverse"):
+                self.assertEqual(single[d], positive[d])
+                self.assertEqual(control[d], negative[d])
+                self.assertEqual(negative[d]["strategy"], "witness")
+                self.assertEqual(positive[d]["strategy"], "semantics")
+                self.assertEqual(positive[d]["explain"][-1]["outcome"], "selected")
+                proof = negative[d]["proof"]
+                self.assertEqual(proof["output"], 1)
+                self.assertTrue(proof["observed"]["guard"])
+                expected = ["1d", "1f"] if d == "forward" else ["1f", "1d"]
+                self.assertEqual(proof["observed"]["outputs"], [["0", "0"], expected])
+
+    def test_guard_and_poison(self):
+        text = """inputs %lhs:_(i13), %rhs:_(i13)
+%a:_(i13) = G_MUL %lhs, i13 0
+ret %a
+=>
+%b:_(i13) = G_MUL %rhs, i13 0
+ret %b
+"""
+        guarded = text.replace("\n", "\npre %lhs defined\npre %rhs defined\n", 1)
+        yes, no = self.cli("verify", self.write("guarded", guarded), self.write("free", text),
+                           "--equiv", "--output", self.work/"out")["results"]
+        self.checked(yes)
+        self.checked(no, "REFUTED", "REFUTED")
+        for d, poisoned in (("forward", "%rhs"), ("reverse", "%lhs")):
+            self.assertEqual(yes[d]["strategy"], "semantics")
+            self.assertEqual(yes[d]["assumptions"]["guard"],
+                             ["and", ["defined", 13, 0], ["defined", 13, 1]])
+            self.assertEqual(no[d]["proof"]["witness"][poisoned][0], "poison")
+            self.assertEqual(no[d]["proof"]["observed"]["outputs"], [["0000", "poison"]])
+
+    def test_predicates(self):
+        renamed = SWAP.replace("ogt", "uge").replace("olt", "ule").replace("%y", "%rhs")
+        bad = SWAP.replace("olt", "ole")
+        paths = [self.write(str(i), t) for i, t in enumerate((renamed, bad))]
+        yes, no = self.cli("verify", *paths, "--equiv", "--output", self.work/"out")["results"]
+        self.checked(yes)
+        self.checked(no, "REFUTED", "REFUTED")
+        w = no["forward"]["proof"]
+        self.assertEqual(w["output"], 0)
+        self.assertEqual(w["witness"]["%x"][0], w["witness"]["%y"][0])
+        self.assertEqual(w["observed"]["outputs"], [["0", "1"]])
+
+    def test_envelope(self):
+        vector = SWAP.replace("f32", "<vscale x 4 x f32>").replace("i1", "<vscale x 4 x i1>")
+        path = self.write("vector", vector)
+        out = self.work/"out"
+        yes, no = self.cli("verify", path, EX/"drop-nuw.mir", "--equiv", "--output", out)["results"]
+        self.checked(yes)
+        self.checked(no, "PROVED", "REFUTED")
+        self.assertEqual(no["status"], "REFUTED")
+        self.assertEqual(no["reverse"]["proof"]["witness"]["%x"][0], "ff")
+        original = json.loads((out/yes["certificate"]).read_bytes())["body"]
+        files = original["dependencies"]["files"]
+        self.assertEqual(files["integration/proof.py"], hashlib.sha256((ROOT/"integration/proof.py").read_bytes()).hexdigest())
+        for change in (lambda b: b.pop("reverse"),
+                       lambda b: b.update(reverse=b["forward"]),
+                       lambda b: b["reverse"].update(direction="forward"),
+                       lambda b: b["dag"].update(guard=["defined", 32, 0]),
+                       lambda b: b["layout"].update(scalable=8),
+                       lambda b: b["forward"].update(axioms=[]),
+                       lambda b: b["dependencies"]["files"].update({"integration/proof.py": "changed"})):
+            body = deepcopy(original)
+            change(body)
+            self.reject(body)
+        body = json.loads((out/no["certificate"]).read_bytes())["body"]
+        body["reverse"]["proof"]["witness"]["%x"][0] = "00"
+        self.reject(body)
+
+    def test_partial_and_budget(self):
+        text = (EX/"drop-nuw.mir").read_text().replace(
+            "%r:", "%a:_(i8) = G_XOR %x, i8 42\n%r:").replace("G_ADD %x", "G_ADD %a")
+        partial = self.write("partial", text)
+        large = self.write("large", SWAP.replace("\n", ", %a:_(i8), %b:_(i8), %c:_(i8)\n", 1))
+        out = self.work/"out"
+        changed = text.replace("ret %r", "%s:_(i8) = G_ADD %x, i8 1\nret %r, %s")
+        refuted = self.write("refuted", changed.replace(
+            "%s:_(i8) = G_ADD", "%s:_(i8) = nuw G_ADD").replace(
+            "%s:_(i8) = nuw G_ADD", "%s:_(i8) = G_ADD", 1))
+        gap, ok, one, no = self.cli("verify", large, EX/"add-zero.mir", partial, refuted,
+                                 "--equiv", "--explain", "--output", out)["results"]
+        self.checked(no, "REFUTED", "UNKNOWN")
+        self.assertEqual(no["status"], "REFUTED")
+        self.assertEqual(gap["status"], "UNKNOWN")
+        self.assertNotIn("certificate", gap)
+        self.assertEqual(gap["forward"]["explain"][-1]["outcome"], "budget")
+        self.checked(ok)
+        self.checked(one, "PROVED", "UNKNOWN")
+        self.assertEqual(one["status"], "UNKNOWN")
+        self.checked(self.cli("replay", out/one["certificate"], "--rewrite", partial), "PROVED", "UNKNOWN")
+
+    def test_matrix(self):
+        paths = []
+        for width in (16, 32, 64):
+            for source, target in (("ogt", "olt"), ("oge", "ole")):
+                ty = f"f{width}"
+                scalar = SWAP.replace("f32", ty).replace("ogt", source).replace("olt", target)
+                vector = scalar.replace(ty, f"<vscale x 4 x {ty}>").replace("i1", "<vscale x 4 x i1>")
+                paths.extend((self.write(source+ty, scalar), self.write("v"+source+ty, vector)))
+        rows = self.cli("verify", *paths, "--equiv", "--output", self.work/"out")["results"]
+        self.assertEqual(len(rows), 12)
+        for row in rows:
+            self.checked(row)
+            self.assertEqual(row["status"], "PROVED")
+            for d in ("forward", "reverse"):
+                self.assertEqual(row[d]["assumptions"]["guard"], ["true"])
+                self.assertEqual(row[d]["strategy"], "semantics")
+
+    def test_unavailable(self):
+        bad = self.write("unsupported", (EX/"xor.mir").read_text().replace("G_XOR", "G_LOAD"))
+        result = self.cli("prove", bad, "--equiv", "--explain", code=3)
+        self.assertEqual(result["status"], "UNSUPPORTED")
+        self.assertEqual(result["explain"][0]["outcome"], "unavailable")
+        self.assertEqual(self.cli("prove", self.write("broken", "missing"), "--equiv",
+                                  code=2)["status"], "INVALID_INPUT")
+        row = self.cli("prove", EX/"policy-wave.mir", "--equiv", code=3)
+        self.checked(row, "PROVED", "UNSUPPORTED")
+
+    def test_directional_choices(self):
+        # Two independent source choices can both match one target value. The
+        # reverse would need one source choice to match two different values.
+        path = self.write("choices", """inputs %x:_(i8)
+%a:_(i8) = G_FREEZE %x
+%b:_(i8) = G_FREEZE %x
+ret %a, %b
+=>
+%v:_(i8) = G_FREEZE %x
+ret %v, %v
+""")
+        cert = self.work/"choices.gmir"
+        row = self.cli("prove", path, "--equiv", "--certificate", cert)
+        self.checked(row, "PROVED", "REFUTED")
+        self.assertEqual(row["forward"]["proof"]["choices"], [0, 1])
+        self.assertEqual(row["reverse"]["proof"]["witness"], [0, 1])
+        witness = row["reverse"]["counterexample"]
+        self.assertEqual(witness["inputs"], {"%x": "poison"})
+        self.assertEqual(witness["outputs"], [[{"choice": 0}, 0], [{"choice": 0}, 1]])
+        self.checked(self.cli("replay", cert, "--rewrite", path), "PROVED", "REFUTED")
+
+    def test_noisy_attempt_does_not_truncate_batch(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+
+        # Exceed Lean's default file-wide limit of 100 errors during the
+        # first bitwise attempt. Both real proofs must still reach replay.
+        path = self.write("swap", SWAP)
+        items = [(s, *proof.read_rewrite(s)) for s in (SWAP, (EX/"add-zero.mir").read_text())]
+        traces = [[], []]
+        noisy = "example : False := by skip\n" * 101
+        with patch.object(proof.bitwise, "theorem", return_value=noisy):
+            results = proof.prove_batch(items, traces)
+        self.assertIn(("bitwise", "open"), [(e["candidate"], e["outcome"]) for e in traces[0]])
+        self.assertEqual(traces[0][-1]["candidate"], "semantics")
+        jobs = [(package, original, None) for (_, package), original in
+                zip(results, (path, EX/"add-zero.mir"), strict=True)]
+        for row in proof.checked_results(jobs):
+            self.assertEqual((row["status"], row["replay"]), ("PROVED", "ACCEPTED"))
+
+    def test_search_failures(self):
+        import sys
+        from unittest.mock import patch
+        sys.path.insert(0, str(ROOT / "integration"))
+        self.addCleanup(sys.path.pop, 0)
+        import proof
+
+        def run(sources):
+            if "slow" in sources:
+                raise subprocess.TimeoutExpired("lean", 90)
+            return [([s], None) for s in sources]
+
+        with patch("proof.run_cases", side_effect=run):
+            self.assertEqual(proof.bounded_cases(["a", "slow", "b"]),
+                             [(["a"], None), ([], "time limit"), (["b"], None)])
+
+        # Worker timeouts during sample evaluation and symbolic lookup leave
+        # later tactics available. A neighboring direct proof remains selected.
+        texts = [(EX/name).read_text() for name in ("unknown.mir", "add-zero.mir")]
+        items = [(s, *proof.read_rewrite(s)) for s in texts]
+        traces = [[], []]
+        timeout = subprocess.TimeoutExpired("worker", 15)
+        with patch("proof.evaluate", side_effect=timeout), patch("proof.specialize"):
+            hits = proof.search(items, traces)
+        self.assertEqual(set(hits), {1})
+        with patch("proof.call", side_effect=timeout):
+            candidate = next(proof.candidates(*items[0][1:], resolved=hits, trace=traces[0]))
+        self.assertEqual(candidate, {"bitwise": True})
+        self.assertEqual([(e["candidate"], e["outcome"]) for e in traces[0]],
+                         [("direct", "budget"), ("wordSym", "budget")])
+
+        # A failed transitive audit on a successful tactic must be fatal.
+        item = (SWAP, *proof.read_rewrite(SWAP))
+        with patch("proof.AUDIT", proof.AUDIT.replace("``propext, ", "")):
+            with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
+                proof.prove_many([item])
+
+        # Run Lean with a real, deliberately tiny budget for the speculative tactic.
+        tiny = proof.semantic_theorem(item[2]).replace("maxHeartbeats 400000", "maxHeartbeats 1")
+        simple = (EX/"add-zero.mir").read_text()
+        traces = [[], []]
+        with patch("proof.semantic_theorem", return_value=tiny):
+            gap, ok = proof.prove_many([item, (simple, *proof.read_rewrite(simple))], traces)
+        self.assertIsNone(gap[1])
+        self.assertEqual(traces[0][-1]["outcome"], "budget")
+        self.assertEqual(ok[1]["body"]["status"], "PROVED")
+
+    def test_export(self):
+        path = self.write("swap", SWAP)
+        source = subprocess.check_output([BIN, "export-lean", path], cwd=self.work, text=True)
+        self.assertIn("FPBits.compare", source)
+        lean = self.write("Export.lean", source + "\nexample : proposition := verified\n")
+        checked = subprocess.check_output(["lake", "env", "lean", lean], cwd=ROOT, text=True)
+        self.assertLessEqual(set(json.loads(checked)["checked"]), {"Classical.choice", "Quot.sound", "propext"})

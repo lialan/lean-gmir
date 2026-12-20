@@ -15,6 +15,7 @@ import frozen
 import models
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
+from verdict import equivalence
 from worker import HEADER, ROOT, call, canonical, digest, toolchain
 
 
@@ -344,14 +345,22 @@ def specialization_query(dag):
 """
 
 
-def specialize(dag):
-    source = specialization_query(dag)
-    if not source:
-        return None
-    raw = subprocess.check_output(["lake","env","lean","--stdin"], input=source,
-                                  cwd=ROOT, text=True, timeout=90)
-    match = json.loads(raw)
-    return dict(specialization=match) if match is not None else None
+def specialize(queries, hits, traces):
+    """Resolve registry queries in premise order, sharing one Lean invocation."""
+    for (i, k, _), (lines, error) in zip(queries, bounded_cases([q[2] for q in queries]), strict=True):
+        # Some instructions require a guard to decode. Only a derived
+        # premise may be discarded here. Never hide an invalid original.
+        if k and error and ("invalid GMIR DAG" in error or "invalid gfx1100 DAG" in error):
+            event(traces[i], "specialization", "ineligible", "weaker guard cannot decode this DAG")
+            continue
+        if error:
+            if not exhausted(error):
+                raise RuntimeError("Lean specialization failed: " + error[:1200])
+            event(traces[i], "specialization", "budget", "Lean budget exhausted")
+        elif (match := json.loads(lines[-1])) is not None:
+            hits.setdefault(i, dict(specialization=match, premise=k))
+        else:
+            event(traces[i], "specialization", "miss", "no matching registry theorem")
 
 
 def consequences(guard):
@@ -644,14 +653,31 @@ def binary_boolean(dag):
                     for op, ws, _ in dag["nodes"]))
 
 
-def search(names, dag):
-    proof = direct(names, dag)
-    if proof is not None or not may_specialize(dag):
-        return proof
-    for i, (guard, _) in enumerate(consequences(dag["guard"])):
-        if proof := specialize(dict(dag, guard=guard)):
-            return dict(proof, premise=i)
-    return None
+def event(trace, candidate, outcome, reason):
+    trace.append(dict(stage="search", candidate=candidate, outcome=outcome, reason=reason))
+
+
+def search(items, traces):
+    hits, queries = {}, []
+    for i, (_, names, dag, layout) in enumerate(items):
+        try:
+            proof = direct(names, dag)
+        except subprocess.TimeoutExpired:
+            event(traces[i], "direct", "budget", "worker time limit")
+        else:
+            if proof is not None:
+                hits[i] = adapt(proof, layout)
+                continue
+            event(traces[i], "direct", "miss", "no fixed proof or distinguishing sample")
+        if may_specialize(dag):
+            for k, (guard, _) in enumerate(consequences(dag["guard"])):
+                if source := specialization_query(dict(dag, guard=guard)):
+                    queries.append((i, k, source))
+        else:
+            event(traces[i], "specialization", "ineligible", "guard outside registry scope")
+    if queries:
+        specialize(queries, hits, traces)
+    return hits
 
 
 def may_specialize(dag):
@@ -713,12 +739,15 @@ def wordsym_scope(dag, layout):
                     for op, ws, args in dag["nodes"]))
 
 
-def candidates(names, dag, layout):
-    proof = search(names, dag)
-    if proof is not None:
-        yield adapt(proof, layout)
+def candidates(names, dag, layout, *, resolved=None, index=0, trace=None):
+    if trace is None:
+        trace = []
+    if resolved is None:
+        resolved = search([(None, names, dag, layout)], [trace])
+    if index in resolved:
+        yield resolved[index]
         return
-    yield from tactics(dag, layout)
+    yield from tactics(dag, layout, trace)
 
 
 def adapt(proof, layout):
@@ -727,18 +756,61 @@ def adapt(proof, layout):
     return proof
 
 
-def tactics(dag, layout):
+def tactics(dag, layout, trace):
     """Proof attempts that Lean can still reject."""
     if wordsym_scope(dag, layout):
-        kind, = call("wordSymKind", [dag])
-        if kind is not None:
-            if type(kind) is not str or kind not in WORDSYM_THEOREMS:
+        try:
+            kind, = call("wordSymKind", [dag])
+        except subprocess.TimeoutExpired:
+            event(trace, "wordSym", "budget", "worker time limit")
+        else:
+            if kind is None:
+                event(trace, "wordSym", "miss", "no applicable symbolic identity")
+            elif type(kind) is not str or kind not in WORDSYM_THEOREMS:
                 raise RuntimeError("invalid WordSym response")
-            yield dict(wordSym=kind)
+            else:
+                yield dict(wordSym=kind)
+    else:
+        event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
+    else:
+        event(trace, "bitwise", "ineligible", "guard or layout outside bitwise tactic")
     if fact_candidate(dag):
         yield dict(facts=True)
+    else:
+        event(trace, "facts", "ineligible", "no applicable value facts")
+    if semantic_scope(dag):
+        yield dict(semantics=True)
+    else:
+        event(trace, "semantics", "budget", "DAG exceeds node or poison case budget")
+
+
+def semantic_scope(dag):
+    return ("nodes" in dag and len(dag["nodes"]) <= 32 and
+            len(dag["inputs"]) <= 4 and len(dag["outputs"]) * 2**len(dag["inputs"]) <= 64)
+
+
+def semantic_theorem(dag):
+    # Expr.eval selects the equations for the reachable constructors. Split each
+    # shared read once per observation, including reads mentioned by the guard.
+    cases = " <;> ".join(f"cases h{i} : e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 400000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
+    {cases} <;>
+      simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
+        requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
+        FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
+        BitVec.sle, BitVec.ofBool] at hg ⊢
+  all_goals first | rfl | grind
+"""
 
 
 def has_value_facts(dag):
@@ -823,6 +895,14 @@ def lane_witness(layout, proof):
 def statement(dag, layout=None):
     if "freeze" in dag:
         return frozen.statement(dag)
+    if "model" in dag:
+        _, term = models.match(dag["mir"])
+        return f"""import GMIR
+open GMIR
+
+def claim {{p : Prop}} (_ : p) : Prop := p
+def proposition : Prop := claim ({term})
+"""
     goal = f"rewrite.ScalableValid {layout['scalable']}" if layout and "scalable" in layout else "rewrite.Valid"
     gfx = any(op.startswith(INTRINSIC) for op, _, _ in dag["nodes"])
     imports = "import GMIR" + ("\nimport AMDGCN" if gfx else "")
@@ -859,12 +939,7 @@ def proof_source(names, dag, proof, layout=None):
     if "model" in dag:
         kind, term = models.match(dag["mir"])
         demand(proof == dict(model=kind) and dag["model"] == kind)
-        return f"""import GMIR
-open GMIR
-
-def claim {{p : Prop}} (_ : p) : Prop := p
-theorem verified : claim ({term}) := {term}
-""" + AUDIT
+        return statement(dag) + f"theorem verified : proposition := {term}\n" + AUDIT
     scalable = layout and "scalable" in layout
     if scalable and "witness" in proof:
         proof = lane_witness(layout, proof)
@@ -876,6 +951,9 @@ theorem verified : claim ({term}) := {term}
 theorem verified : rewrite.Valid :=
   WordSym.{WORDSYM_THEOREMS[kind]} rewrite (by decide)
 """
+    elif proof.keys() == {"semantics"}:
+        demand(proof["semantics"] is True and semantic_scope(dag))
+        source += semantic_theorem(dag)
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
@@ -1101,7 +1179,9 @@ def run_cases(sources, timeout=90):
         path.write_text(text)
         start = time.monotonic()
         try:
-            run = subprocess.run(["lake","env","lean","--json",str(path)], cwd=ROOT, text=True,
+            # Open goals can exhaust Lean's file-wide diagnostic limit before
+            # later cases run. Keep the heartbeat and process limits instead.
+            run = subprocess.run(["lake","env","lean","-DmaxErrors=0","--json",str(path)], cwd=ROOT, text=True,
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         finally:
             count("lean_elab_ms", start)
@@ -1127,32 +1207,53 @@ def run_cases(sources, timeout=90):
 def check_sources(sources, *, replaying):
     # Independent rewrites can share a Lean invocation. Keep a separate axiom
     # report for each theorem, in the same order as the input rewrites.
+    for body in sources if len(sources) > 1 else ():
+        demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
+    check_library("".join(sources))
+    return elaborate(sources, replaying=replaying)
+
+
+def elaborate(sources, *, replaying):
+    """Check complete proofs. A shared time limit splits the group and accepts nothing."""
     if len(sources) == 1:
         source = sources[0]
     else:
         extra = "import AMDGCN\n" if any("import AMDGCN" in s for s in sources) else ""
         source = "import GMIR\n" + extra + "open GMIR\n" + bitwise.BIT_TACTICS
         for i, body in enumerate(sources):
-            demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
             source += namespaced(i, body, extra)
-    check_library(source)
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/"Replay.lean"
         path.write_text(source)
         start = time.monotonic()
-        run = subprocess.run(["lake","env","lean",str(path)], cwd=ROOT, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
-        count("lean_elab_ms", start)
-        if replaying and run.returncode == 1 and "error:" in run.stdout:
-            raise Rejected("Lean rejected proof: " + run.stdout[:1200])
-        if run.returncode:
-            raise RuntimeError(f"Lean returned {run.returncode}: {run.stdout[:1200]}")
-        reports = [json.loads(line) for line in run.stdout.splitlines()]
-        if len(reports) != len(sources) or any(
-                type(r) is not dict or r.keys() != {"checked"} or type(r["checked"]) is not list
-                for r in reports):
-            raise RuntimeError("missing kernel report")
-        return [sorted(r["checked"]) for r in reports]
+        try:
+            run = subprocess.run(["lake","env","lean",str(path)], cwd=ROOT, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+        except subprocess.TimeoutExpired:
+            if len(sources) < 2:
+                raise
+            run = None
+        finally:
+            count("lean_elab_ms", start)
+    if run is None:
+        mid = len(sources) // 2
+        return [report for part in (sources[:mid], sources[mid:])
+                for report in elaborate(part, replaying=replaying)]
+    if replaying and run.returncode == 1 and "error:" in run.stdout:
+        raise Rejected("Lean rejected proof: " + run.stdout[:1200])
+    if run.returncode:
+        raise RuntimeError(f"Lean returned {run.returncode}: {run.stdout[:1200]}")
+    reports = [json.loads(line) for line in run.stdout.splitlines()]
+    if len(reports) != len(sources) or any(
+            type(r) is not dict or r.keys() != {"checked"} or type(r["checked"]) is not list
+            for r in reports):
+        raise RuntimeError("missing kernel report")
+    return [sorted(r["checked"]) for r in reports]
+
+
+def replay_limit(count):
+    """Seconds for one replay process: the library check, then 90 s per proof at worst."""
+    return 300 + 90 * count
 
 
 def certify(text, names, dag, proof, layout=None):
@@ -1173,38 +1274,44 @@ def assumptions(names, dag):
                                  scope="Input facts are assumed. LLVM analysis is unchecked."))
 
 
-def prove_many(items):
-    """Check candidates together, retrying open goals individually."""
-    if not items:
-        return []
-    choices = [candidates(names, dag, layout) for _, names, dag, layout in items]
-    proofs = [next(options, None) for options in choices]
-    if len(items) > 1 and None in proofs:
-        mid = len(items) // 2
-        return prove_many(items[:mid]) + prove_many(items[mid:])
-    while all(proof is not None for proof in proofs):
-        jobs = [certify(text, names, dag, proof, layout)
-                for (text, names, dag, layout), proof in zip(items, proofs, strict=True)]
-        # Split mixed batches on failure. A standalone WordSym miss has already
-        # been filtered out, so a failed template or audit is a tool error.
-        speculative = any("bitwise" in proof or "facts" in proof or
-                          (len(items) > 1 and "wordSym" in proof) for proof in proofs)
-        try:
-            audits = check_sources([source for source, _ in jobs], replaying=speculative)
-        except Rejected:
-            if not speculative:
-                raise
-            if len(items) > 1:
-                mid = len(items) // 2
-                return prove_many(items[:mid]) + prove_many(items[mid:])
-            proofs = [next(choices[0], None)]
-            continue
-        results = []
-        for (source, body), axioms in zip(jobs, audits, strict=True):
-            body["axioms"] = axioms
-            results.append((source, dict(body=body, sha256=digest(body))))
-        return results
-    return [(statement(dag, layout), None) for _, _, dag, layout in items]
+def semantic_key(dag, layout, conclusion):
+    """Identify one local obligation. Register names carry no meaning."""
+    from region_core import contract, statement
+    if layout and "inputs" in layout:
+        names = [row[0] for row in layout["inputs"]]
+        layout = dict(layout, inputs=[row[1:] for row in layout["inputs"]])
+        if "pointer_inputs" in layout:
+            layout["pointer_inputs"] = sorted(names.index(x) for x in layout["pointer_inputs"])
+    return statement.statement_key(dict(dag=dag, layout=layout), contract.DIRECTION,
+                                   conclusion, checker_digest())
+
+
+def prove_many(items, traces=None):
+    return prove_batch(items, traces)
+
+
+def bounded_cases(sources):
+    try:
+        return run_cases(sources)
+    except subprocess.TimeoutExpired:
+        if len(sources) == 1:
+            return [([], "time limit")]
+        mid = len(sources) // 2
+        return bounded_cases(sources[:mid]) + bounded_cases(sources[mid:])
+
+
+def exhausted(error):
+    return any(term in error for term in ("time limit", "heartbeats", "maximum recursion depth"))
+
+
+def strategy(proof):
+    return "witness" if "witness" in proof else next(key for key in proof if key != "premise")
+
+
+def unknown(trace):
+    reason = next((e["reason"] for e in reversed(trace) if e["outcome"] == "budget"),
+                  "bounded search exhausted with an open Lean goal")
+    return dict(status="UNKNOWN", reason=reason)
 
 
 def audited(lines):
@@ -1215,31 +1322,14 @@ def audited(lines):
     return sorted(reports[0]["checked"])
 
 
-def prove_batch(items):
-    """Prove many rewrites with a constant number of Lean processes.
-
-    One library check covers the batch. One process specializes the registry.
-    Then at most three rounds try the remaining tactics of every open item.
-    A round that exceeds its time limit runs its uncertain items one by one.
-    """
+def prove_batch(items, traces=None):
+    """Share elaboration rounds without sharing successful or exhausted choices."""
     results = [None] * len(items)
-    choices, queries = {}, []
-    for i, (_, names, dag, layout) in enumerate(items):
-        proof = direct(names, dag)
-        if proof is not None:
-            choices[i] = iter([adapt(proof, layout)])
-            continue
-        choices[i] = tactics(dag, layout)
-        if may_specialize(dag):
-            for k, (guard, _) in enumerate(consequences(dag["guard"])):
-                if source := specialization_query(dict(dag, guard=guard)):
-                    queries.append((i, k, source))
-    if queries:
-        hits = {}
-        for (i, k, _), (lines, error) in zip(queries, run_cases([q[2] for q in queries]), strict=True):
-            if not error and (match := json.loads(lines[-1])) is not None:
-                hits.setdefault(i, dict(specialization=match, premise=k))
-        choices.update((i, iter([hit])) for i, hit in hits.items())
+    if traces is None:
+        traces = [[] for _ in items]
+    hits = search(items, traces)
+    choices = {i: candidates(names, dag, layout, resolved=hits, index=i, trace=traces[i])
+               for i, (_, names, dag, layout) in enumerate(items)}
     checked = False
     while choices:
         jobs = {}
@@ -1256,24 +1346,24 @@ def prove_batch(items):
         if not checked:
             check_library("".join(source for _, source, _ in jobs.values()))
             checked = True
-        order = list(jobs)
-        try:
-            answers = dict(zip(order, run_cases([jobs[i][1] for i in order]), strict=True))
-        except subprocess.TimeoutExpired:
-            answers = {}
-            for i in order:
-                try:
-                    answers[i], = run_cases([jobs[i][1]])
-                except subprocess.TimeoutExpired:
-                    answers[i] = ([], "time limit")
-        for i, (lines, error) in answers.items():
+        answers = bounded_cases([source for _, source, _ in jobs.values()])
+        for i, (lines, error) in zip(jobs, answers, strict=True):
             proof, source, body = jobs[i]
             if error is None:
                 body["axioms"] = audited(lines)
+                event(traces[i], strategy(proof), "selected", "kernel checked")
                 results[i] = (source, dict(body=body, sha256=digest(body)))
                 del choices[i]
-            elif not proof.keys() & {"bitwise", "facts", "wordSym"}:
-                raise RuntimeError("Lean rejected a fixed proof: " + error[:1200])
+            elif exhausted(error):
+                event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
+            elif not proof.keys() & {"bitwise", "facts", "semantics"}:
+                raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
+            elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
+                                              "Tactic `", "made no progress", "could not prove",
+                                              "No goals to be solved")):
+                event(traces[i], strategy(proof), "open", "Lean left an open goal")
+            else:
+                raise RuntimeError("Lean rejected generated source: " + error[:1200])
     return results
 
 
@@ -1282,7 +1372,8 @@ def checked_results(jobs):
     data = [canonical(package) + b"\n" for package, _, _ in jobs]
     paths = [path for _, path, _ in jobs]
     reply = json.loads(subprocess.check_output(
-        [sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data), timeout=300))
+        [sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data),
+        timeout=replay_limit(len(jobs))))
     for k, v in reply["stats"].items():
         STATS[k] += v
     results = reply["results"]
@@ -1295,7 +1386,167 @@ def checked_results(jobs):
     return results
 
 
-def reconstruct(data, original):
+DIRECTIONS = ("forward", "reverse")
+
+
+def reverse_dag(dag):
+    if "model" in dag:
+        raise Unsupported("directional model has no reverse encoding")
+    reverse = dict(dag, outputs=[[b, a] for a, b in dag["outputs"]])
+    if "low" in dag and "witness" in frozen.search(reverse["outputs"]):
+        raise Unsupported("unmatched projected freeze choices")
+    if "nodes" in dag:
+        # The decoder requires first-use postorder, including multi-result nodes.
+        nodes, indices = [], {}
+
+        def visit(ref):
+            kind, i, slot = ref
+            if kind != "n":
+                return ref
+            if i not in indices:
+                op, widths, args = dag["nodes"][i]
+                operands = [visit(a) for a in args]
+                indices[i] = len(nodes)
+                nodes.append([op, widths, operands])
+            return ["n", indices[i], slot]
+
+        reverse["outputs"] = [[visit(a), visit(b)] for a, b in reverse["outputs"]]
+        reverse["nodes"] = nodes
+    return reverse
+
+
+def obligations(item):
+    text, names, dag, layout = item
+    yield item
+    try:
+        yield text, names, reverse_dag(dag), layout
+    except Unsupported as exc:
+        yield exc
+
+
+def envelope(item, records):
+    text, names, dag, layout = item
+    body = dict(format=2, goal="equivalence", dependencies=checker(), rewrite=text,
+                inputs=names, dag=dag, layout=layout, status=equivalence(**records), **records)
+    return dict(body=body, sha256=digest(body))
+
+
+def direction_record(direction, obligation, evidence):
+    if isinstance(obligation, Unsupported):
+        return dict(direction=direction, status="UNSUPPORTED")
+    text, names, dag, layout = obligation
+    statement = digest(dict(direction=direction, rewrite=text, inputs=names, dag=dag, layout=layout))
+    record = dict(direction=direction, statementSHA256=statement, status="UNKNOWN")
+    if evidence is not None:
+        record.update((k, evidence[k]) for k in ("status", "proof", "lean", "axioms"))
+    return record
+
+
+def freeze_observations(names, dag, proof):
+    """Display the environments from Freeze.wrongInput and Freeze.splitChoice."""
+    if "freeze" not in dag or "witness" not in proof:
+        return {}
+    indices = proof["witness"]
+    source = dag["outputs"][indices[0]][0]
+    if len(indices) == 1:
+        values = {name: int(i == source[0]) for i, name in enumerate(names)}
+        outputs = [[1, 0]]
+    else:
+        values = dict.fromkeys(names, "poison")
+        # No single source choice can equal both target values.
+        outputs = [[dict(choice=source[1]), bit] for bit in (0, 1)]
+    return dict(counterexample=dict(guard=True, inputs=values, indices=indices, outputs=outputs))
+
+
+def describe(item, record):
+    text, names, dag, layout = item
+    model = "freeze" if "freeze" in dag else "Rule.Valid"
+    if layout and "scalable" in layout:
+        model = "Rule.ScalableValid"
+    rule = dag.get("mir", dag)
+    result = dict(record, rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
+                  scope=dict(outputs=rule.get("outputs"), layout=layout, model=dag.get("model", model)),
+                  **assumptions(names, rule))
+    result.setdefault("assumptions", dict(inputs=names, guard=["true"]))
+    if "proof" in record:
+        result.update(replay="ACCEPTED", strategy=strategy(record["proof"]),
+                      **freeze_observations(names, dag, record["proof"]))
+    return result
+
+
+def equivalences(jobs, *, explain=False):
+    """Search both directions together and replay only the available evidence."""
+    pairs = [list(obligations(item)) for item, _, _ in jobs]
+    items = [o for pair in pairs for o in pair if not isinstance(o, Unsupported)]
+    traces = [[] for _ in items]
+    attempts = iter(zip(prove_many(items, traces), traces, strict=True))
+    answers, checks, indices = [], [], []
+    for i, ((item, path, cert), pair) in enumerate(zip(jobs, pairs, strict=True)):
+        records, details = {}, {}
+        for direction, obligation in zip(DIRECTIONS, pair, strict=True):
+            evidence, trace = None, []
+            info = {}
+            if isinstance(obligation, Unsupported):
+                info["reason"] = str(obligation)
+                event(trace, "encoding", "unavailable", str(obligation))
+            else:
+                (_, package), trace = next(attempts)
+                if package:
+                    evidence = package["body"]
+                else:
+                    info.update(unknown(trace))
+            records[direction] = direction_record(direction, obligation, evidence)
+            if explain:
+                info["explain"] = trace
+            details[direction] = info
+        answers.append(details)
+        if any("proof" in r for r in records.values()):
+            checks.append((envelope(item, records), path, cert))
+            indices.append(i)
+        else:
+            details.update(goal="equivalence", status=equivalence(**records))
+            for direction, o in zip(DIRECTIONS, pair, strict=True):
+                details[direction].update(describe(item if isinstance(o, Unsupported) else o, records[direction]))
+    if checks:
+        for i, result in zip(indices, checked_results(checks), strict=True):
+            for direction in DIRECTIONS:
+                result[direction].update(answers[i][direction])
+            answers[i] = result
+    for result in answers:
+        if result["status"] in ("UNKNOWN", "UNSUPPORTED"):
+            result["reason"] = next(result[d]["reason"] for d in DIRECTIONS
+                                    if result[d]["status"] == result["status"])
+    return answers
+
+
+def reconstruct_pair(item, body):
+    records, results, audits = {}, {}, []
+    for direction, obligation in zip(DIRECTIONS, obligations(item), strict=True):
+        record = body[direction]
+        demand(type(record) is dict)
+        evidence = None
+        if "proof" in record:
+            demand(not isinstance(obligation, Unsupported))
+            text, names, dag, layout = obligation
+            source, evidence = certify(text, names, dag, record["proof"], layout)
+            evidence["axioms"] = record["axioms"]
+            audits.append((source, evidence["axioms"]))
+        records[direction] = direction_record(direction, obligation, evidence)
+        result = describe(item if isinstance(obligation, Unsupported) else obligation, records[direction])
+        if isinstance(obligation, Unsupported):
+            result["reason"] = str(obligation)
+        elif evidence is None:
+            result["reason"] = "no checked evidence for this direction"
+        results[direction] = result
+    demand(audits and canonical(envelope(item, records)["body"]) == canonical(body))
+    status = equivalence(**results)
+    result = dict(goal="equivalence", status=status, replay="ACCEPTED", **results)
+    if status in ("UNKNOWN", "UNSUPPORTED"):
+        result["reason"] = next(r["reason"] for r in results.values() if r["status"] == status)
+    return audits, result
+
+
+def decode_certificate(data, original, *, allow_pair=False):
     try:
         package = parse(data.decode())
         demand(canonical(package) + b"\n" == data)
@@ -1307,23 +1558,34 @@ def reconstruct(data, original):
         if original is not None and text.encode() != original:
             raise Rejected("certificate does not match the requested rewrite")
         names, dag, layout = read_rewrite(text)
+        if allow_pair and body["format"] == 2:
+            return reconstruct_pair((text, names, dag, layout), body)
         source, expected = certify(text, names, dag, body["proof"], layout)
         expected["axioms"] = body["axioms"]
         demand(canonical(expected) == canonical(body))
-    except (KeyError, Invalid, Unsupported, UnicodeError, RecursionError) as e:
+    except (KeyError, TypeError, IndexError, Invalid, Unsupported, UnicodeError, RecursionError) as e:
         raise Rejected("invalid evidence") from e
-    return source, dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
+    return [(source, expected["axioms"])], dict(status=body["status"], replay="ACCEPTED", proof=body["proof"],
+                strategy=strategy(body["proof"]),
+                **freeze_observations(names, dag, body["proof"]),
                 **assumptions(names, dag),
                 rewriteSHA256=hashlib.sha256(text.encode()).hexdigest(),
                 statementSHA256=digest(dict(dag=dag, scalable=layout["scalable"])
                                        if layout and "scalable" in layout else dag),
                 axioms=expected["axioms"])
 
+
+def reconstruct(data, original):
+    [(source, _)], result = decode_certificate(data, original)
+    return source, result
+
+
 def replay_many(items):
-    jobs = [reconstruct(data, original) for data, original in items]
-    audits = check_sources([source for source, _ in jobs], replaying=True)
-    for (_, result), axioms in zip(jobs, audits, strict=True):
-        demand(axioms == result["axioms"])
+    jobs = [decode_certificate(data, original, allow_pair=True) for data, original in items]
+    checks = [check for audits, _ in jobs for check in audits]
+    audits = check_sources([source for source, _ in checks], replaying=True)
+    for (_, expected), axioms in zip(checks, audits, strict=True):
+        demand(axioms == expected)
     return [result for _, result in jobs]
 
 
