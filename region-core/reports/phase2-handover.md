@@ -45,9 +45,15 @@ before Lean runs. It is not rejected by Lean.
 
 ## Shared theorem
 
-Both adapters use `RegionCore.returns_of_lockstep`:
-- GMIR: `Program.refines_of_blocks` (`GMIR/Simulation.lean:774`).
-- The two-slot machine without PHI nodes: `slot_lockstep` (`tests/RegionMutableSlots.lean:132`).
+Both adapters get the return clause from `RegionCore.returns_of_lockstep`:
+- GMIR: `Program.refines_of_blocks` (`GMIR/Simulation.lean`). Since Phase 2.6 it applies
+  `RegionCore.behaviorRefines_of_lockstep`, which uses `returns_of_lockstep` for the return clause and
+  `diverges_of_lockstep` for the divergence clause.
+- The two-slot machine without PHI nodes: `slot_lockstep` (`tests/RegionMutableSlots.lean`). It applies
+  `returns_of_lockstep` directly and proves only the return clause.
+
+`tests/test_region_handover.py` checks the source anchors and the static documents of the package. It does
+not run the pipeline.
 
 ## Limits
 

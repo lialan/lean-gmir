@@ -65,7 +65,7 @@ theorem Program.not_refines_of_refutes {old new : Program} {z : Regs} {n m : Nat
   | next _ => simp [ho] at h
   | undef => simp [ho] at h
   | done o =>
-    obtain ⟨o', ret, rel⟩ := r z trivial o ⟨n, ho⟩
+    obtain ⟨o', ret, rel⟩ := r.returns z trivial o ⟨n, ho⟩
     cases hn : new.machine.run m (Program.init z) with
     | next _ => simp [ho, hn] at h
     | undef => exact Machine.not_returns_of_undefined ⟨m, hn⟩ ret

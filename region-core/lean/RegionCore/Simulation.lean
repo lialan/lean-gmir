@@ -165,8 +165,10 @@ end Machine
 
 open Machine
 
-/-- The default conclusion `source_returns_implies_target_returns`. `init` maps
-    one external input to the two entry states. -/
+/-- The return clause `source_returns_implies_target_returns`. `init` maps one
+    external input to the two entry states. This is a proof step, not the
+    contract: the contract is `BehaviorRefines` in `Behavior.lean`, and
+    `behaviorRefines_iff` states what this clause does not cover. -/
 def FunctionRefines {I : Type} (Mo Mn : Machine) (io : I → Mo.State) (inw : I → Mn.State)
     (Admissible : I → Prop) (ObsRel : Mo.Obs → Mn.Obs → Prop) : Prop :=
   ∀ z, Admissible z → ∀ o, Mo.Returns (io z) o → ∃ o', Mn.Returns (inw z) o' ∧ ObsRel o o'

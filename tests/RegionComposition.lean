@@ -33,7 +33,7 @@ theorem not_refines_of_runs {old new : Program} {z : Regs} {n m : Nat} {o o' : O
     (hn : new.machine.run m (Program.init z) = .done o')
     (bad : ¬ ObsRefines o o') : ¬ old.Refines new := by
   intro h
-  obtain ⟨o'', hr, rel⟩ := h z trivial o ⟨n, ho⟩
+  obtain ⟨o'', hr, rel⟩ := h.returns z trivial o ⟨n, ho⟩
   have := Machine.Returns.unique hr ⟨m, hn⟩
   subst this
   exact bad rel
@@ -43,7 +43,7 @@ theorem not_refines_of_undef {old new : Program} {z : Regs} {n m : Nat} {o : Obs
     (ho : old.machine.run n (Program.init z) = .done o)
     (hn : new.machine.run m (Program.init z) = .undef) : ¬ old.Refines new := by
   intro h
-  obtain ⟨o', hr, _⟩ := h z trivial o ⟨n, ho⟩
+  obtain ⟨o', hr, _⟩ := h.returns z trivial o ⟨n, ho⟩
   exact Machine.not_returns_of_undefined ⟨m, hn⟩ hr
 
 /-- One observed 32-bit value. -/
@@ -68,8 +68,8 @@ def G : List Inst := [i32 5 (.bin .and (r 1) (k 15))]
 def C : List Inst := [i32 6 (.bin .xor (r 5) (r 2))]
 def ret : Jump := .ret "ret" [(32, 6)]
 
-def old : Program := ⟨[⟨P ++ F ++ C, ret⟩]⟩
-def new : Program := ⟨[⟨P ++ G ++ C, ret⟩]⟩
+def old : Program := ⟨[⟨P ++ F ++ C, ret⟩], by decide⟩
+def new : Program := ⟨[⟨P ++ G ++ C, ret⟩], by decide⟩
 
 /-- The fragment rule. Input 0 is x (r1 on both sides). -/
 def rule : Rule := regionRule F G [(32, 1, 1)] [] [] [(32, 5, 5)]
@@ -110,7 +110,7 @@ theorem refines : old.Refines new :=
 /-! Negative (i): the first suffix XOR of the new side reads literal 0 instead of y. -/
 
 def C0 : List Inst := [i32 6 (.bin .xor (r 5) (k 0))]
-def newBadXor : Program := ⟨[⟨P ++ G ++ C0, ret⟩]⟩
+def newBadXor : Program := ⟨[⟨P ++ G ++ C0, ret⟩], by decide⟩
 
 /-- The suffix is no longer a shared chunk: as a two-sided region, its rule is
     not valid (the local certificate of F/G is kept but does not help). -/
@@ -139,7 +139,7 @@ theorem badXor_refuted : ¬ old.Refines newBadXor :=
 /-! Negative (ii): the target mask is 14. Entry (1, 0) observes 1 against 0. -/
 
 def G14 : List Inst := [i32 5 (.bin .and (r 1) (k 14))]
-def new14 : Program := ⟨[⟨P ++ G14 ++ C, ret⟩]⟩
+def new14 : Program := ⟨[⟨P ++ G14 ++ C, ret⟩], by decide⟩
 
 theorem mask14_old_run : old.machine.run 1 (Program.init (inputs (some 1) (some 0) none)) =
     .done (obs1 6 (.val 1)) := rfl
@@ -175,8 +175,8 @@ def toJoin : Jump := .br 3 [i32 5 (r 4)]
 def fBlock : Block := ⟨[], .br 3 [i32 5 (r 101)]⟩
 def join : Block := ⟨[], .ret "ret" [(32, 5)]⟩
 
-def old : Program := ⟨[entry, ⟨tOld, toJoin⟩, fBlock, join]⟩
-def new : Program := ⟨[entry, ⟨tNew, toJoin⟩, fBlock, join]⟩
+def old : Program := ⟨[entry, ⟨tOld, toJoin⟩, fBlock, join], by decide⟩
+def new : Program := ⟨[entry, ⟨tNew, toJoin⟩, fBlock, join], by decide⟩
 
 def rule : Rule := regionRule tOld tNew [(32, 100, 100)] [] [] [(32, 4, 4)]
 
@@ -215,7 +215,7 @@ theorem refines : old.Refines new :=
 
 /-! Negative: the two PHI sources are swapped on the new side. -/
 
-def newSwap : Program := ⟨[entry, ⟨tNew, .br 3 [i32 5 (r 101)]⟩, ⟨[], .br 3 [i32 5 (r 4)]⟩, join]⟩
+def newSwap : Program := ⟨[entry, ⟨tNew, .br 3 [i32 5 (r 101)]⟩, ⟨[], .br 3 [i32 5 (r 4)]⟩, join], by decide⟩
 
 /-- The T edge of the swapped program pairs old r4 with new r101: `edgeOK` and `termOK` fail. -/
 theorem swap_edge_rejected : edgeOK DJ [i32 5 (r 4)] [i32 5 (r 101)] (Γ 3) = false := by decide
@@ -356,7 +356,7 @@ theorem cond_false_new : Diamond.new.machine.run 3
 /-- Negative: the new side branches on i1 register 1 without computing it, so
     it reads an input register that is poison where the old condition is defined. -/
 def newNoCond : Program :=
-  ⟨[⟨[], .brcond 1 1 [] 2 []⟩, ⟨Diamond.tNew, Diamond.toJoin⟩, Diamond.fBlock, Diamond.join]⟩
+  ⟨[⟨[], .brcond 1 1 [] 2 []⟩, ⟨Diamond.tNew, Diamond.toJoin⟩, Diamond.fBlock, Diamond.join], by decide⟩
 theorem noCond_new_undef : newNoCond.machine.run 3
     (Program.init (inputs (some 1) (some 0) (some 0))) = .undef := rfl
 theorem noCond_refuted : ¬ Diamond.old.Refines newNoCond :=
@@ -379,10 +379,10 @@ def udiv : Inst := i32 5 (.division false false false (r 100) (r 101))
 def cond : Inst := ⟨1, 1, .cmp .ne (r 101) (k 0)⟩
 /-- Old: divide only when y != 0, else 0. -/
 def old : Program := ⟨[⟨[cond], .brcond 1 1 [] 2 []⟩, ⟨[udiv], .br 3 [i32 6 (r 5)]⟩,
-  ⟨[], .br 3 [i32 6 (k 0)]⟩, ⟨[], .ret "ret" [(32, 6)]⟩]⟩
+  ⟨[], .br 3 [i32 6 (k 0)]⟩, ⟨[], .ret "ret" [(32, 6)]⟩], by decide⟩
 /-- New: the division runs in the entry block for every y. -/
 def new : Program := ⟨[⟨[udiv, cond], .brcond 1 1 [] 2 []⟩, ⟨[], .br 3 [i32 6 (r 5)]⟩,
-  ⟨[], .br 3 [i32 6 (k 0)]⟩, ⟨[], .ret "ret" [(32, 6)]⟩]⟩
+  ⟨[], .br 3 [i32 6 (k 0)]⟩, ⟨[], .ret "ret" [(32, 6)]⟩], by decide⟩
 
 theorem old_run : old.machine.run 3 (Program.init (inputs (some 9) (some 0) none)) =
     .done (obs1 6 (.val 0)) := rfl
@@ -510,7 +510,7 @@ theorem const_established_ok :
 /-! A missing CFG edge. -/
 
 /-- The old program has an extra block; the block lists cannot be aligned. -/
-def oldTwo : Program := ⟨[⟨[], .br 1 []⟩, ⟨P ++ F ++ C, ret⟩]⟩
+def oldTwo : Program := ⟨[⟨[], .br 1 []⟩, ⟨P ++ F ++ C, ret⟩], by decide⟩
 theorem missing_block (Γ : Nat → Rel) : ¬ BlocksSim Γ 0 oldTwo.blocks Straight.new.blocks := by
   intro h
   cases h with

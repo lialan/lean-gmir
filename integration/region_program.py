@@ -487,8 +487,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             term = f"({name}.append {term})"
         proofs.append(f"theorem blk_{b} : BlockSim G {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} (by decide +kernel)")
-    out.append(f"def old : Program := ⟨{lean_list(bodies['old'])}⟩")
-    out.append(f"def {'new' if order is None else 'newAligned'} : Program := ⟨{lean_list(bodies['new'])}⟩")
+    # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
+    out.append(f"def old : Program := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
+    out.append(f"def {'new' if order is None else 'newAligned'} : Program := "
+               f"⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
     if order is not None:
         back = [order.index(k) for k in range(count)]
         out.append(f"def new : Program := newAligned.relabel {lean_list(map(str, back))} {lean_list(map(str, order))}")
@@ -581,7 +583,7 @@ def render_refutation(graphs, inputs, fuel=FUEL, contract=None):
            "namespace Refutation"]
     for side in ("old", "new"):
         blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
-        out.append(f"def {side} : Program := ⟨{lean_list(blocks)}⟩")
+        out.append(f"def {side} : Program := ⟨{lean_list(blocks)}, by decide +kernel⟩")
     statement = "Program.Refines Refutation.old Refutation.new"
     if contract is not None and contract["conclusion"] == TOTAL:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))

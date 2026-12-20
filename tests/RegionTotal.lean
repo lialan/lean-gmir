@@ -44,13 +44,13 @@ def old : Program := ⟨[
     .br 1 [i32 5 (r 0), i32 7 (r 1)]⟩,
   ⟨cHead, .brcond 9 3 [] 2 []⟩,
   ⟨r1o ++ c12 ++ r2o ++ r3o, .br 1 [i32 5 (r 6), i32 7 (r 8)]⟩,
-  ⟨cExit, ret⟩]⟩
+  ⟨cExit, ret⟩], by decide⟩
 
 def new : Program := ⟨[
   ⟨[i32 0 (r 1000), i32 1 (k 0), i32 4 (k 15)], .br 1 [i32 5 (r 0), i32 7 (r 1)]⟩,
   ⟨cHead, .brcond 9 3 [] 2 []⟩,
   ⟨r1n ++ c12 ++ [] ++ r3n, .br 1 [i32 5 (r 6), i32 7 (r 12)]⟩,
-  ⟨cExit, ret⟩]⟩
+  ⟨cExit, ret⟩], by decide⟩
 
 /-- `(k & 255) & 15 → k & 15`. -/
 def rule1 := regionRule r1o r1n [(32, 5, 5)] [(32, 3, 255), (32, 4, 15)] [(32, 4, 15)] [(32, 11, 11)]
@@ -274,10 +274,12 @@ theorem old_run_3_short : ∃ c, old.machine.run 8 (Program.init (inp 3)) = .nex
 
 /-! ## C. S22 regressions -/
 
-/-! ### 1. A pair that diverges: `Refines` holds vacuously, `Total` is false -/
+/-! ### 1. A pair that diverges: `Refines` holds because both sides diverge, `Total` is false -/
+
+def allPoison : Regs := fun _ _ => .poison
 
 /-- One block that branches to itself. -/
-def spin : Program := ⟨[⟨[], .br 0 []⟩]⟩
+def spin : Program := ⟨[⟨[], .br 0 []⟩], by decide⟩
 
 theorem spin_refines : spin.Refines spin :=
   Program.refines_of_blocks (fun _ => {}) (by decide)
@@ -290,6 +292,95 @@ theorem spin_not_total : ¬ spin.Total spin (fun _ => True) := by
   intro h
   obtain ⟨o, ret⟩ := h.1.2 (fun _ _ => .poison) trivial
   exact not_returns_of_diverges (spin_diverges _) ret
+
+/-! A07 and A09 on GMIR programs. `give` returns register 0, `trapping` divides
+by zero, and `spin` diverges. -/
+
+def give : Program := ⟨[⟨[], .ret "ret" [(32, 0)]⟩], by decide⟩
+def trapping : Program :=
+  ⟨[⟨[⟨32, 1, .division false false false (.input 0) (.lit 0)⟩], .ret "ret" [(32, 0)]⟩], by decide⟩
+
+theorem give_returns (z : Regs) :
+    give.machine.Returns (Program.init z) ⟨"ret", [⟨32, 0, z 32 0⟩]⟩ := ⟨1, rfl⟩
+
+theorem trapping_undefined (z : Regs) : trapping.machine.Undefined (Program.init z) := ⟨1, rfl⟩
+
+/-- A target that newly diverges is refuted by a proof of divergence. -/
+theorem give_not_spin : ¬ give.Refines spin :=
+  not_behaviorRefines_of_return (z := allPoison) trivial (give_returns _) fun _ h _ =>
+    not_returns_of_diverges (spin_diverges _) h
+
+/-- A source that diverges does not allow a target that returns. The return
+    clause alone accepted this pair. -/
+theorem spin_not_give : ¬ spin.Refines give ∧
+    FunctionRefines spin.machine give.machine Program.init Program.init (fun _ => True) ObsRefines :=
+  ⟨not_behaviorRefines_of_divergence (z := allPoison) trivial (spin_diverges _) fun d =>
+     not_returns_of_diverges d (give_returns _),
+   fun _ _ _ h => absurd h (not_returns_of_diverges (spin_diverges _))⟩
+
+/-- Source UB allows a target that returns. Target UB on a source return is
+    refuted, also when the source returns poison: poison is not UB. -/
+theorem trap_direction : trapping.Refines give ∧ ¬ give.Refines trapping :=
+  ⟨Program.RefinesOn.of_returns
+     (fun z _ _ h => absurd h (not_returns_of_undefined (trapping_undefined z)))
+     (fun z _ d => by
+       obtain ⟨n, hn⟩ := trapping_undefined z
+       obtain ⟨t, ht⟩ := d n
+       rw [hn] at ht
+       cases ht),
+   not_behaviorRefines_of_return (z := allPoison) trivial (give_returns _) fun _ h _ =>
+     not_returns_of_undefined (trapping_undefined _) h⟩
+
+/-! Invalid programs: no entry block, and a jump to a missing block from each
+kind of branch. They are not source UB and not target UB, so they must not give
+a proof or a refutation, on either side. -/
+
+def noEntry : List Block := []
+def badJump : List Block := [⟨[], .br 1 []⟩]
+def badThen : List Block := [⟨[], .brcond 0 1 [] 0 []⟩]
+def badElse : List Block := [⟨[], .brcond 0 0 [] 1 []⟩]
+/-- The missing block is a target of a block that no execution reaches. -/
+def badDead : List Block := [⟨[], .ret "ret" []⟩, ⟨[], .br 2 []⟩]
+
+theorem invalid_blocks :
+    ∀ bs ∈ [noEntry, badJump, badThen, badElse, badDead], closedBlocks bs = false := by decide
+
+/-- No verdict exists for a pair that has an invalid side: not a proof, not a
+    refutation, and not for the total conclusion. -/
+theorem invalid_no_verdict : ∀ bs ∈ [noEntry, badJump, badThen, badElse, badDead],
+    ¬ ∃ (p q : Program) (A : Regs → Prop), p.blocks = bs ∧
+      (p.Refines q ∨ ¬ p.Refines q ∨ q.Refines p ∨ ¬ q.Refines p ∨
+       p.Total q A ∨ ¬ p.Total q A ∨ q.Total p A ∨ ¬ q.Total p A) := by
+  rintro bs hb ⟨p, _, _, rfl, _⟩
+  have := invalid_blocks _ hb
+  rw [p.closed] at this
+  cases this
+
+/-- The statements themselves are errors. The first line is the control: the
+    same form with valid blocks is accepted. -/
+example : True := by
+  have _control : Program := ⟨[⟨[], .br 0 []⟩], by decide +kernel⟩
+  fail_if_success have _p : Program := ⟨noEntry, by decide +kernel⟩
+  fail_if_success have _p : Program := ⟨badJump, by decide +kernel⟩
+  fail_if_success have _p : Program := ⟨badThen, by decide +kernel⟩
+  fail_if_success have _p : Program := ⟨badElse, by decide +kernel⟩
+  fail_if_success have _p : Program := ⟨badDead, by decide +kernel⟩
+  have _control : Prop := (⟨[⟨[], .br 0 []⟩], by decide +kernel⟩ : Program).Refines give
+  fail_if_success have _p : Prop := (⟨badJump, by decide +kernel⟩ : Program).Refines give
+  fail_if_success have _p : Prop := ¬ give.Refines ⟨badJump, by decide +kernel⟩
+  fail_if_success have _p : Prop := (⟨noEntry, by decide +kernel⟩ : Program).Refines give
+  fail_if_success have _p : Prop := ¬ give.Refines ⟨noEntry, by decide +kernel⟩
+  trivial
+
+/-- The undefined behavior of a program has a cause in one of its blocks. -/
+theorem trapping_cause : ∃ c b, trapping.machine.Reaches (Program.init allPoison) c ∧
+    trapping.blocks[c.pc]? = some b ∧ (execInsts b.insts c.regs = none ∨
+      ∃ s r t tp f fp, execInsts b.insts c.regs = some s ∧ b.term = .brcond r t tp f fp ∧
+        s 1 r = .poison) :=
+  Program.undefined_cause (trapping_undefined _)
+
+/-- Reflexivity and transitivity on the real pair. -/
+theorem count_mask_chain : old.Refines new := (Program.Refines.refl old).trans count_mask_refines
 
 /-- The default conclusion does not give the optional one: the old-side
     termination hypothesis of `Program.total_of_refines` cannot be dropped. -/
@@ -325,8 +416,6 @@ theorem old_total_old : old.Total old Defined :=
   Program.total_of_countdownOK defined_nonempty old_refines_old old_countdownOK defined_entry
 
 /-! ### 3. A poison input: narrowing `admissible` changes the statement -/
-
-def allPoison : Regs := fun _ _ => .poison
 
 /-- The entry value is poison, so the branch at the header is undefined. -/
 theorem old_run_poison : old.machine.run 2 (Program.init allPoison) = .undef := rfl
@@ -388,3 +477,16 @@ end RefuteTotal
 
 #print axioms GMIR.Program.not_total_of_refutes
 #print axioms GMIR.DefinedOn.of_entryRegs
+#print axioms RegionTotalTest.give_not_spin
+#print axioms RegionTotalTest.spin_not_give
+#print axioms RegionTotalTest.trap_direction
+#print axioms RegionTotalTest.count_mask_chain
+#print axioms RegionTotalTest.invalid_no_verdict
+#print axioms RegionTotalTest.trapping_cause
+#print axioms GMIR.Program.refines_of_blocks
+#print axioms GMIR.Program.not_refines_of_refutes
+#print axioms GMIR.Program.refinesOn_iff
+#print axioms GMIR.Program.total_iff
+#print axioms GMIR.Program.Refines.trans
+#print axioms GMIR.Program.reaches_block
+#print axioms GMIR.Program.undefined_cause

@@ -14,10 +14,10 @@ namespace RegionRelabel
 open GMIR RegionCore
 
 /-- Block 0 jumps to block 2, block 2 jumps to block 1, block 1 returns. -/
-def p : Program := ⟨[⟨[], .br 2 []⟩, ⟨[], .ret "r" [(32, 1)]⟩, ⟨[], .br 1 []⟩]⟩
+def p : Program := ⟨[⟨[], .br 2 []⟩, ⟨[], .ret "r" [(32, 1)]⟩, ⟨[], .br 1 []⟩], by decide⟩
 
 /-- The same control flow with the last two blocks in the other order. -/
-def q : Program := ⟨[⟨[], .br 1 []⟩, ⟨[], .br 2 []⟩, ⟨[], .ret "r" [(32, 1)]⟩]⟩
+def q : Program := ⟨[⟨[], .br 1 []⟩, ⟨[], .br 2 []⟩, ⟨[], .ret "r" [(32, 1)]⟩], by decide⟩
 
 theorem ok : p.relabelOK [0, 2, 1] [0, 2, 1] = true := by decide
 
@@ -51,10 +51,20 @@ theorem short : p.relabelOK [0, 2] [0, 1, 1] = false := by decide
 
 example : ¬ (p.relabelOK [1, 0, 2] [1, 0, 2] = true) := by rw [entry_moves]; decide
 
+/-- `relabel` needs the check, so it cannot make an invalid program. The first
+    line is the control. -/
+example : True := by
+  have _control : Program := p.relabel [0, 2, 1] [0, 2, 1]
+  fail_if_success have _p : Program := p.relabel [] []
+  fail_if_success have _p : Program := p.relabel [0, 2] [0, 1, 1]
+  trivial
+
 end RegionRelabel
 
 #print axioms RegionRelabel.carried
 #print axioms RegionRelabel.returns
 #print axioms RegionRelabel.ok
 #print axioms GMIR.Program.Refines.relabel
+#print axioms GMIR.Program.relabel_diverges
+#print axioms GMIR.Program.relabel_closed
 #print axioms GMIR.Program.relabel_returns

@@ -12,7 +12,7 @@ kernel decides (`... = true`), so no step trusts the search that proposed it.
 * `InstsSim.region`  a changed region, from one local `Rule.Valid`
 * `InstsSim.append`, `InstsSim.weaken`  sequence and relation implication
 * `BlockSim.mk`      terminator, branch agreement and the PHIs of each edge
-* `Program.refines_of_blocks`  the function result, by `returns_of_lockstep`
+* `Program.refines_of_blocks`  the function result, by `behaviorRefines_of_lockstep`
 
 A relation is used only on the pairs that it lists. `Refines` is not an
 equivalence and is never closed transitively.
@@ -774,10 +774,9 @@ theorem BlocksSim.append {Γ : Nat → Rel} {i : Nat} {os ns os' ns' : List Bloc
 theorem Program.refines_of_blocks {old new : Program} (Γ : Nat → Rel)
     (entry : (Γ 0).entryOK = true) (blocks : BlocksSim Γ 0 old.blocks new.blocks) :
     old.Refines new := by
-  intro z _ o ho
-  refine returns_of_lockstep (Mo := old.machine) (Mn := new.machine)
-    (R := fun c c' => c'.pc = c.pc ∧ (Γ c.pc).Holds c.regs c'.regs) ?_ _ _
-    ⟨rfl, Rel.holds_entry entry z⟩ o ho
+  refine behaviorRefines_of_lockstep (Mo := old.machine) (Mn := new.machine)
+    (V := fun c c' => c'.pc = c.pc ∧ (Γ c.pc).Holds c.regs c'.regs)
+    (fun z _ => ⟨rfl, Rel.holds_entry entry z⟩) ?_
   intro c c' ⟨pc, h⟩
   simp only [Program.machine, Program.step]
   cases e : old.blocks[c.pc]? with
@@ -792,10 +791,10 @@ theorem Program.refines_of_blocks {old new : Program} (Γ : Nat → Rel)
     | done o =>
       rw [r] at s
       obtain ⟨o', x, y⟩ := s
-      exact ⟨o', Machine.Returns.of_step (M := new.machine) (stepn.trans x), y⟩
+      exact ⟨o', stepn.trans x, y⟩
     | next to =>
       rw [r] at s
       obtain ⟨tn, x, y, z⟩ := s
-      exact ⟨tn, Machine.Reaches.step (M := new.machine) (stepn.trans x), y, z⟩
+      exact ⟨tn, stepn.trans x, y, z⟩
 
 end GMIR

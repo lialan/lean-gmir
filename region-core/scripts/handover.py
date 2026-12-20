@@ -235,8 +235,10 @@ def build_bundles(log, work, out):
     finish("proved-default", claim, path, strict(path), expect_proved(DEFAULT), dict(
         source="tests/gmir/fixtures/24.0.0git/count-mask (fx.saved, fx.offline)", command=command,
         pipelineSeconds=round(seconds, 1),
-        statement="For every entry register file: if the old function returns, the new one returns a "
-                  "related result (GMIR.Program.Refines). No claim about termination."))
+        statement="For every entry register file, the old function allows each behavior of the new one "
+                  "(GMIR.Program.Refines). If the old function returns, the new one returns a related "
+                  "result. If the old function diverges, the new one diverges. An entry with old "
+                  "undefined behavior allows each new behavior. No claim that the old function returns."))
     default_out = run_out
 
     # 2. proved-total: a countdown that always stops, with --total.
@@ -298,22 +300,31 @@ def build_bundles(log, work, out):
 
 RC_ENTRY = [
     # (file, namespace prefix, name, why)
+    ("region-core/lean/RegionCore/Behavior.lean", "RegionCore.", "BehaviorRefines",
+     "def: the function-level contract. The old side allows each behavior of the new side"),
+    ("region-core/lean/RegionCore/Behavior.lean", "RegionCore.", "behaviorRefines_iff",
+     "deterministic machines: the contract is the return clause and the divergence clause"),
+    ("region-core/lean/RegionCore/Behavior.lean", "RegionCore.", "behaviorRefines_of_lockstep",
+     "the contract from one step on each side; used by GMIR. The return clause comes from `returns_of_lockstep`"),
+    ("region-core/lean/RegionCore/Behavior.lean", "RegionCore.TargetSim.", "behaviorRefines",
+     "the contract for nondeterministic machines, from a simulation that the new side drives"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "CutObligation",
      "def: the cut-point obligation (each cut pair reaches the next cut pair, or both return)"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "returns_of_cuts",
      "cut-point simulation: returns of the old side give related returns of the new side"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "functionRefines_of_cuts",
-     "cut-point simulation at function level"),
+     "cut-point simulation at function level: the return clause only"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "returns_of_lockstep",
-     "lock-step form of the cut-point theorem; used by GMIR and by the slot machine"),
+     "lock-step form of the cut-point theorem: the return clause only; used by the slot machine and by "
+     "`behaviorRefines_of_lockstep`"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "returns_of_measure",
      "termination of one machine from a decreasing measure"),
     ("region-core/lean/RegionCore/Simulation.lean", "RegionCore.", "FunctionRefines.trans",
-     "composition of two refinements"),
+     "composition of two return clauses"),
     ("region-core/lean/RegionCore/Loop.lean", "RegionCore.LoopProof.", "cutObligation",
      "loop rule: a LoopProof gives the cut obligation"),
     ("region-core/lean/RegionCore/Loop.lean", "RegionCore.LoopProof.", "functionRefines",
-     "loop rule at function level"),
+     "loop rule at function level: the return clause only"),
     ("region-core/lean/RegionCore/Loop.lean", "RegionCore.", "LoopProof.functionTotal",
      "loop rule with the old-side rank: total conclusion"),
     ("region-core/lean/RegionCore/Loop.lean", "RegionCore.", "LoopTotal.returns",
@@ -357,7 +368,11 @@ def entry_points():
 
 def adapters():
     shared = "RegionCore.returns_of_lockstep"
-    gmir_use = line_of("GMIR/Simulation.lean", r"refine returns_of_lockstep")[0]
+    contract = "RegionCore.behaviorRefines_of_lockstep"
+    behavior = "region-core/lean/RegionCore/Behavior.lean"
+    gmir_use = line_of("GMIR/Simulation.lean", r"refine behaviorRefines_of_lockstep")[0]
+    returns = line_of(behavior, r"refine returns_of_lockstep")[0]
+    diverges = line_of(behavior, r"refine diverges_of_lockstep")[0]
     slot_use = line_of("tests/RegionMutableSlots.lean", r"refine returns_of_lockstep")[0]
     machine = line_of("GMIR/Program.lean", r"^def Program.machine")[0]
     adapter = line_of("integration/region_replay.py", r"^class Adapter")[0]
@@ -377,29 +392,35 @@ Pointers:
 
 The GMIR adapter reads two MIR functions, projects them to `FlowGraph/v1` graphs, and renders the two
 programs and a block relation as Lean source. The function theorem `Program.refines_of_blocks` proves
-`old.Refines new`. Its proof (`GMIR/Simulation.lean:{gmir_use}`) applies the shared `RegionCore` theorem
-`{shared}` with the relation "same block number and the block relation holds". Strict replay uses
-`Adapter` to render the programs again from the stored graphs and to make Lean check the theorem again.
+`old.Refines new`, which is the contract `RegionCore.BehaviorRefines` on the two programs. Its proof
+(`GMIR/Simulation.lean:{gmir_use}`) applies `{contract}` with the relation "same block
+number and the block relation holds". That theorem proves the two clauses of the contract:
+- return clause: the shared theorem `{shared}` (`{behavior}:{returns}`);
+- divergence clause: `RegionCore.diverges_of_lockstep` (`{behavior}:{diverges}`).
+
+Strict replay uses `Adapter` to render the programs again from the stored graphs and to make Lean check
+the theorem again.
 """
     slot_doc = f"""# Adapter (b): a two-slot machine without PHI nodes
 
 Pointers:
 - `tests/RegionMutableSlots.lean:{slots}` `slotM a b`: a machine with a program counter and a memory of
   mutable 32-bit slots (`MState`). It has no registers and no PHI nodes. The slots `a` and `b` are parameters.
-- `tests/RegionMutableSlots.lean:{theorem}` `count_mask_slots`: the old GMIR `count_mask` program refines to
-  `slotM a b` for any two distinct slots.
+- `tests/RegionMutableSlots.lean:{theorem}` `count_mask_slots`: for any two distinct slots and each
+  defined input, if the old GMIR `count_mask` program returns, `slotM a b` returns a related result. This is
+  the return clause (`FunctionRefines`). It is not the complete contract: it says nothing about divergence.
 
 This is the comparison of plan section 3.6 (B01, second representation). The state representation is
 different from GMIR: no register file, no block arguments, and one GMIR block is matched by one or two
-machine steps. The proof `slot_lockstep` (`tests/RegionMutableSlots.lean:{slot_use}`) applies the same
-`RegionCore` theorem `{shared}` as the GMIR adapter. Only the relation and the per-step lemmas are
-specific to this machine. The result is a test of the interface. It is not a machine-code correctness
-claim. Other abstract machines on the same core: `tests/RegionLoop.lean` (the loop rule `LoopProof`),
-`tests/RegionRelation.lean` (relations over slot readers).
+machine steps. The proof `slot_lockstep` (`tests/RegionMutableSlots.lean:{slot_use}`) applies
+`{shared}` directly. The GMIR adapter uses the same theorem for its return clause.
+Only the relation and the per-step lemmas are specific to this machine. The result is a test of the
+interface. It is not a machine-code correctness claim. Other abstract machines on the same core:
+`tests/RegionLoop.lean` (the loop rule `LoopProof`), `tests/RegionRelation.lean` (relations over slot readers).
 """
     pointers = ["GMIR/Program.lean", "GMIR/Simulation.lean", "integration/region_program.py",
                 "integration/region_replay.py", "tests/RegionMutableSlots.lean",
-                "region-core/lean/RegionCore/Simulation.lean"]
+                "region-core/lean/RegionCore/Simulation.lean", behavior]
     return gmir_doc, slot_doc, shared, pointers
 
 
@@ -463,7 +484,7 @@ sha256 for every file in this directory.
 - `lean/RegionCore.lean`, `lean/RegionCore/`: the `RegionCore` library sources. In the repository it is the
   `lean_lib` `RegionCore` with `srcDir = "region-core/lean"`. It does not import `GMIR`.
 - `lean/ENTRY_POINTS.md`: the reusable theorems, with file and line.
-- `adapters/`: two execution adapters on one `RegionCore` theorem (`{shared}`).
+- `adapters/`: two execution adapters. Both get the return clause from one `RegionCore` theorem (`{shared}`).
 - `evidence/<bundle>/`: five bundles. Each has `run/` (the output directory of the run, with `snapshots/`,
   `report.json`, `run.json` and `evidence/<id>/`), `input/` (the inputs of the run) and `CONCLUSION.json`.
 - `B01-B08.md`: the benchmark cases and the records that cover them.
@@ -504,7 +525,8 @@ so no digest check catches it. Strict replay renders the composition again, and 
 
 - A function row is `PROVED` only if the Lean kernel checked `GMIR.Program.Refines old new` or
   `GMIR.Program.Total old new (DefinedOn inputs)`. The theorem depends on `propext`, `Classical.choice` and
-  `Quot.sound` only.
+  `Quot.sound` only. `GMIR.Program.Refines` is the contract `RegionCore.BehaviorRefines`. The conclusion
+  label `source_returns_implies_target_returns` names only its return clause.
 - A function row is `REFUTED` at function level only if the kernel checked `¬ GMIR.Program.Refines old new`
   from one concrete entry state.
 - Trusted Python: the MIR reader, the capture, the graph projection, `integration/region_program.py` (it

@@ -5,7 +5,7 @@ import GMIR.Refute
 The optional conclusion `total_on_admissible_inputs` for GMIR programs
 (plan `02-region-simulation.md`, sections 3.2, 6.2 and 6.3; rows S04, S22).
 
-`Program.Total` is the default conclusion plus `OldTotal`. `OldTotal` is about
+`Program.Total` is the behavioral contract plus `OldTotal`. `OldTotal` is about
 the old program only. This file gives three ways to prove it.
 
 * `Program.total_of_refines`: the reduction. Totality is the default
@@ -31,7 +31,7 @@ theorem Program.total_of_refines {old new : Program} {adm : Regs → Prop}
     (nonempty : ∃ z, adm z) (refines : old.Refines new)
     (returns : ∀ z, adm z → ∃ o, old.machine.Returns (Program.init z) o) :
     old.Total new adm :=
-  ⟨⟨nonempty, returns⟩, fun z _ o ho => refines z trivial o ho⟩
+  ⟨⟨nonempty, returns⟩, fun z _ => refines z trivial⟩
 
 /-- The converse direction for the old side: totality gives old-side termination. -/
 theorem Program.Total.oldReturns {old new : Program} {adm : Regs → Prop}
@@ -696,7 +696,7 @@ theorem Program.not_total_of_refutes {old new : Program} {ins : List (Nat × Nat
     {xs : List (Nat × Nat × Nat)} {n m : Nat} (d : definedOnB ins xs = true)
     (h : old.refutes new (entryRegs xs) n m = true) : ¬ old.Total new (DefinedOn ins) := by
   intro t
-  have r := t.2
+  have r := t.2.returns
   unfold Program.refutes at h
   cases ho : old.machine.run n (Program.init (entryRegs xs)) with
   | next _ => simp [ho] at h

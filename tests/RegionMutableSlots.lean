@@ -31,7 +31,7 @@ def countMask : Program := ⟨[
   ⟨[i32 10 (.bin .and (r 5) (r 3)), i32 11 (.bin .and (r 10) (r 4)), i32 12 (.bin .add (r 7) (r 11)),
     i32 8 (.bin .add (r 12) (r 1)), i32 6 (.bin .sub (r 5) (r 2))],
     .br 1 [i32 5 (r 6), i32 7 (r 8)]⟩,
-  ⟨[i32 1000 (r 7)], .ret "S_ENDPGM:0" [(32, 1000)]⟩]⟩
+  ⟨[i32 1000 (r 7)], .ret "S_ENDPGM:0" [(32, 1000)]⟩], by decide⟩
 
 /-- The registers that the loop header of `G` needs: the constants, `k` and `a`. -/
 def Hdr (s : Regs) (A B : BitVec 32) : Prop :=

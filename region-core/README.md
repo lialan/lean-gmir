@@ -126,11 +126,13 @@ Lean theorem about both complete functions:
 theorem composed : GMIR.Program.Refines Composition.old Composition.new
 ```
 
-`Program.Refines` says: from each shared entry state, if the old function
-returns, the new function returns and each observed value of the new function
-refines the old one. An old run that branches on poison or traps is undefined,
-and the theorem says nothing about that input. A run that does not end is not
-a return. This is the conclusion `source_returns_implies_target_returns`.
+`Program.Refines` is the [behavioral contract](../docs/phase26/refinement.md):
+from each shared entry state, the old function allows each behavior of the new
+one. If the old function returns, the new function returns and each observed
+value refines the old one. If the old function does not end, the new function
+does not end. An old run that branches on poison or traps is undefined and
+allows each new run. Evidence still names this conclusion
+`source_returns_implies_target_returns`, which is its return part.
 The theorem is about the captured GMIR. It says nothing about later passes.
 
 The Lean side has three layers.
@@ -138,6 +140,7 @@ The Lean side has three layers.
 | File | Content |
 |---|---|
 | `region-core/lean/RegionCore/Simulation.lean` | Deterministic machines with different state types, `returns_of_cuts` and `returns_of_lockstep`, `FunctionRefines`, `FunctionTotal` |
+| `RegionCore/Behavior.lean` | The contract `BehaviorRefines` on behavior sets, nondeterministic machines, composition, refutation and the exact relation to `FunctionRefines` |
 | `RegionCore/Loop.lean`, `Alignment.lean`, `Relation.lean` | The loop rule with its seven obligations, progress on a phased arc graph, a typed relation language. None imports GMIR |
 | `GMIR/Program.lean`, `GMIR/Mono.lean`, `GMIR/Simulation.lean` | Program semantics, monotonicity of each supported operation, and the block lemmas that the generated proof uses |
 
@@ -209,6 +212,7 @@ lake env lean tests/RegionComposition.lean
 lake env lean tests/RegionLoop.lean
 lake env lean tests/RegionRelation.lean
 lake env lean tests/RegionMutableSlots.lean
+lake env lean tests/RegionBehavior.lean
 GMIR_LONG=1 python3 -B -S -m unittest discover -s tests -p 'test_region_compose.py' -v
 python3 -B -S tests/gmir/corpus_functions.py LLVM_SOURCE LLC OUTPUT_DIR
 ```
