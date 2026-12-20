@@ -619,10 +619,16 @@ cat "$work/diff/report.json"
 Use YAML MIR from `llc` before register bank selection. The command matches
 functions by name, checks the target triple and layout, and reports missing
 or failed functions separately. Add `--diff-only` to skip proofs. The output
-directory must be new. Inspect the per-function forward and reverse results.
-Every conclusive direction includes a rewrite and an independently replayed
-certificate. The certificate covers that rewrite. Dump parsing, slicing,
-ABI conventions and the bindings in the report remain trusted.
+directory must be new. Without `--forward`, the command checks both directions
+as two separate requests. Inspect the `forward` and `reverse` rows of each
+function. The function status is `PROVED` only when both are proved. The
+[regions section](#regions-of-a-changed-function) explains the rows.
+
+#### Slices of changed LLVM tests
+
+The rest of this section describes the local statements that `gmir verify --pr`
+extracts from changed tests. `gmir diff`, `pass`, `offline` and `review` do not
+use them. They compare complete functions and report unmodeled memory as a gap.
 
 The slicer traces returns and store values back to physical inputs and loads.
 It compares ordinary full-width accesses in order, including exact memory
@@ -661,24 +667,25 @@ rejected. Expansion is bounded at 64 blocks and 128 block visits.
 
 #### Regions of a changed function
 
-`gmir diff --forward`, `gmir pass` and `gmir offline` also split each changed
+`gmir diff`, `gmir review`, `gmir pass` and `gmir offline` split each changed
 function into regions. A region is a small set of changed instructions with
 the values that enter and leave it. The tool states one local rewrite for each
-region and sends all of them to Lean in one batch. This path accepts functions
-that the whole-function path rejects, such as long functions, loops and
-functions that end with `S_ENDPGM`.
+region and sends all of them to Lean in one batch. It then composes the local
+proofs into one Lean theorem about the function.
 
 ```sh
 gmir diff before.mir after.mir --forward --output "$work/regions"
 gmir replay --evidence "$work/regions" --strict
 ```
 
-Each function row keeps the whole-function answer in `legacy` and lists the
-regions in `regions`. If `legacy` is decisive, `status` is that answer.
-Otherwise `status` describes the regions.
+Each function row lists its regions in `regions` and names the evidence for
+its status in `basis`. Only `function-theorem` and `function-refutation` decide
+a function. The [architecture](phase25/architecture.md) describes the pipeline.
 
 | Status | Meaning |
 | --- | --- |
+| `PROVED` | Lean checked the theorem about the complete captured function. |
+| `REFUTED` | Lean checked an entry state on which the function violates the requested refinement. |
 | `REGION_PROVED` | Lean proved the local rewrite, and the checker bound it to both snapshots. |
 | `REGION_REFUTED` | Lean checked a counterexample of the local rewrite. The surrounding code might not produce these inputs. |
 | `REGIONS_PROVED` | Every region is proved. This is not a proof of the function. |
@@ -693,8 +700,7 @@ size, features or tables differ, so no result applies to one machine. `open`
 means that a profile is incomplete or contradicts itself. `gaps` names each
 reason, such as `unknown architecture`. The tool never assumes a GPU model.
 
-`legacy` is `SKIPPED` when a straight integer function is too long for the
-whole-function path. A region that is never sent to Lean keeps its reason in
+A region that is never sent to Lean keeps its reason in
 `instances.json`, and strict replay lists it in `skipped`. `ACCEPTED` means
 that the evidence is consistent. It does not mean that every region is proved.
 
@@ -708,8 +714,11 @@ they have `trusted: false`. A function with such a witness is never
 `--strict` parses the raw snapshots again. It rebuilds every graph, rewrite
 and instance binding, and then replays each certificate. It never searches.
 A failure names the rejected field. Keep the complete output directory.
-The MIR reader, the return convention and the region binding are trusted
-Python code. Lean checks only the local rewrites.
+The MIR reader and the return convention are trusted Python code. Lean checks
+the local rewrites, and it checks the function claims of `PROVED` and `REFUTED`
+rows. The binding of a row with basis `regions` is checked in Python only.
+Replay recomputes `summary` from the claims in `run.json` and does not read
+`report.json`.
 
 `gmir offline DIRECTORY` reads a saved `capture.json` and the snapshots that
 it names. It needs no compiler and no network. `gmir pass` accepts
@@ -793,8 +802,7 @@ index 3 with a four-byte stride. The target comes from the function's
 `body`. Turn the incoming `%0:_(<vscale x 2 x p0>) = COPY $z0` into
 a typed input, keep the generic assignments, and replace the outgoing
 `$z0 = COPY %3(...)` and return instruction with `ret %3`.
-To check equivalence, swap the two fragments around `=>`, keep the
-input declaration first and prove the reverse direction too.
+To check equivalence, run `gmir prove examples/scalable-gep.mir --equiv`.
 
 ### Compare a single MIR combiner pass
 
@@ -828,10 +836,47 @@ The JSON response gives the overall status and the directory containing
 new directory. For files, inspect `results` for the verdict on each rewrite.
 The first example reports `PROVED` for XOR and `REFUTED` for the weaker guard.
 
+Standalone `prove` and `verify` default to forward refinement. Add `--equiv`
+to check both directions with the same guard and output order. A checked
+refutation in either direction refutes equivalence. Otherwise an unsupported
+direction takes precedence over an open goal. One envelope retains all
+available checked evidence, including partial results. Add `--explain` to see
+candidate selection, open goals and budget limits. See the
+[proof search limits and evidence](automatic-proof-progress.md).
+
 Both commands use the same proof search, including a bitwise Lean tactic
 for eligible scalar rewrites with one to four inputs and an optional extra
 input guarded by `defined`. A fresh process checks decisive certificates
 against the original bytes. Inconclusive checks stay `UNKNOWN`.
+
+#### Scope summary and strict CI
+
+Every verification command returns `summary`. It counts the discovered,
+attempted, proven, refuted, unknown, unsupported, skipped, invalid and failed
+units of `requestedScope`, and gives one `verdict`. `coverage` is the attempted
+share of the discovered units. It does not measure the rest of a PR.
+
+By default an open or refuted result still exits 0. Add `--strict-ci` to
+`verify`, `prove`, `diff`, `review`, `validate`, `pass` or `offline` to derive
+the exit code from the verdict. Only a fully proved scope exits 0.
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | `PROVED` | Every unit is proved for the requested conclusion. |
+| 1 | `TOOL_ERROR`, `PATCH_CONFLICT` | A tool, compilation or patch application failed. |
+| 2 | `INVALID_INPUT` | A unit is malformed. |
+| 3 | `UNSUPPORTED` | No unit is proved, refuted or open, and at least one is outside the model. |
+| 4 | `REFUTED` | At least one unit has a checked refutation. |
+| 5 | `UNKNOWN` | No unit is proved, and at least one is open. Region-level results count as open. |
+| 6 | `PARTIAL` | Some units are proved. The others are open, unsupported or skipped. |
+| 7 | `EMPTY` | The request is valid but has nothing to prove, such as two equal dumps. |
+
+Errors take precedence over refutations, and refutations over the other rows.
+A command line without its required arguments also exits 2. It prints usage to
+stderr and no JSON, because there is no request. `EMPTY` always has a report.
+
+Use `gmir replay --evidence DIRECTORY --strict` on the output directory of any
+of these commands. `gmir prove` returns a single certificate instead.
 
 #### Live LLVM PRs
 
@@ -848,8 +893,8 @@ No prior PR models, expected verdicts or manual replay are required.
 
 The CLI extracts obligations only from changed `.mir` and `.ll` files under
 `llvm/test/CodeGen/`. All other files participate in the full patch check
-and appear in `skipped`. An implementation-only patch yields `UNSUPPORTED`
-with zero proof attempts.
+and appear in `skipped`. An implementation-only patch makes no proof attempt.
+`counts` reports it as `UNSUPPORTED`, and `summary.verdict` is `EMPTY`.
 
 - For changed MIR tests, the checker reads concrete FileCheck sequences
   without running lit. It checks whether the expected MIR refines the
@@ -866,8 +911,8 @@ with zero proof attempts.
   The report records compiler identities and dump hashes. Cold builds
   also produce build logs in the output directory.
   If main has no post-legalizer output for a function, a separate
-  `reference` check can compare fixed-point division before and after
-  legalization in the patched compiler. The comparison against main
+  `reference` check can compare the patched compiler’s input and output
+  at legalization when the target triple and layout agree. The comparison against main
   remains `NO_COMPARABLE_GMIR`.
   Selected RISC-V vector selects also compare the IR expression with
   the returned bits under explicit ABI assumptions. AArch64 interleaved
@@ -885,7 +930,7 @@ a poison result to become defined. It does not imply equivalence.
 extraction or modeling. Check which revision a counterexample concerns.
 
 To compare your own two builds, pass `--base-llc` and `--head-llc` with
-one PR number. This selects the bidirectional `gmir review` path. You
+one PR number. Like `gmir review`, this checks both directions. You
 are responsible for matching those binaries to the revisions.
 
 Use the [PR reply template](#pr-reply-template) to summarize the results.
@@ -935,8 +980,11 @@ Use the equivalence verdict only when both directions hold under the stated
 conditions. For forward refinement alone, write “lean-gmir proved that the
 new MIR refines the original MIR” and use **Forward refinement proved**.
 
-Plain `gmir verify --pr <number>` checks the forward direction only, so use
-the forward wording. Show that command and replace the build setup with
+Plain `gmir verify --pr <number>` attempts both directions for compatible
+rewrites. Function status and counts still describe forward refinement.
+Check each function’s `classification`, `forward` and `reverse` records before
+claiming equivalence. A reverse refutation alone leaves a forward proof intact.
+Show that command and replace the build setup with
 “I used lean-gmir <revision>, LLVM main <main> and the patched tree
 <patchedTree> from PR head <head>” and the compiler identities from
 `report.json`. Omit the build setup only if no IR test was compiled.
@@ -1142,7 +1190,8 @@ implies its precondition. Replay checks the recorded theorem
 instance directly. The fixed consumer schedules are unchanged.
 
 The command returns
-`PROVED`, `REFUTED` or `UNKNOWN` on stdout with exit code 0. Inspect the
+`PROVED`, `REFUTED` or `UNKNOWN` on stdout with exit code 0, unless
+[`--strict-ci`](#scope-summary-and-strict-ci) is set. Inspect the
 status before consuming any result. Only decisive answers include evidence.
 Without a filename, save the canonical JSON encoding of the `certificate`
 field (sorted keys, compact separators, ASCII escapes, one trailing newline).

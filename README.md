@@ -46,11 +46,11 @@ ret %r
 ret %x
 ```
 
-The [reverse file](examples/add-zero-reverse.mir) swaps the two sides.
-Pass both files to `gmir verify` and read the per-file verdicts in `results`.
+Use `--equiv` to check both directions from one file. Read the `forward`
+and `reverse` records for the individual verdicts and replay results.
 
 ```sh
-gmir verify examples/add-zero.mir examples/add-zero-reverse.mir
+gmir prove examples/add-zero.mir --equiv
 ```
 
 Both directions are `PROVED`. Adding zero preserves every 8-bit value
@@ -73,7 +73,7 @@ ret %r
 ```
 
 ```sh
-gmir verify examples/drop-nuw.mir examples/add-nuw.mir
+gmir prove examples/drop-nuw.mir --equiv
 ```
 
 The overall status is `REFUTED` because the reverse direction fails.

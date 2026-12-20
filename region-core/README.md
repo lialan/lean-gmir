@@ -106,9 +106,9 @@ Both benchmark modes take optional sizes 29, 209, 10009 and 100009. Use
 trials. Cold means a fresh application cache or chunk directory. OS caches
 are left alone. Real runs time compilation of the two snapshots once and
 measure diff and strict replay separately. Stage CPU includes completed child
-processes. Retry time is part of closure time. The local and legacy rows
-count requests including duplicates, while submitted counts distinct fresh
-requests given to proof search. The distinct row counts their union.
+processes. Retry time is part of closure time. In `rewrites`, the local row
+counts requests including duplicates and the distinct row counts them once.
+`submitted` counts the fresh requests given to proof search.
 
 Synthetic runs measure kernel chunks, imported chunk lemmas and a compiled
 comparator. The latter reports a mismatch for a one-sided edit or reorder.
