@@ -13,7 +13,7 @@ from ..graph.ports import interfaces
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import partition
-from ..graph.relate import Steps, inert, pairs_of, removable, trap_gaps
+from ..graph.relate import Steps, inert, only_traps, pairs_of, removable, trap_gaps, trap_nodes
 from ..relations import frame_of
 
 @dataclass
@@ -132,7 +132,7 @@ def definition_path(graphs, names, r, others, budget=16):
     parent, queue = {i: None}, [i]
     while queue and len(parent) <= budget:
         i = queue.pop(0)
-        if g.instrs[i]["valueIdentity"] != "structural" or g.instrs[i]["effects"] or g.is_phi[i]:
+        if g.instrs[i]["valueIdentity"] != "structural" or not only_traps(g.instrs[i]) or g.is_phi[i]:
             continue
         for v in g.operands[i]:
             if v in g.const:
@@ -283,7 +283,8 @@ def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
     for c in plan.doc["cuts"]:
         if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
-    gaps += function_gaps(graphs) + trap_gaps(graphs, pairs, steps) + unaligned_loops(old, new, steps) + target_gaps(contract)
+    gaps += function_gaps(graphs) + trap_gaps(graphs, pairs, steps, trap_nodes(graphs, result.regions))
+    gaps += unaligned_loops(old, new, steps) + target_gaps(contract)
     result.gaps = distinct(gaps)
     edges = {}
     for s, (g, name) in enumerate(((old, "oldRoute"), (new, "newRoute"))):

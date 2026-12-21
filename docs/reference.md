@@ -393,6 +393,32 @@ The trusted reader lowers flags into ordinary scalar operations and
 about a whole function. [Shifts](phase26/shifts.md) defines the shifts, their
 amounts and their flags.
 
+A statement that uses a division which can trap needs the first line
+`undefined division`. Such a division has a divisor that can be zero, or a signed
+overflow. Without the line, and without a guard such as `sdivfits`, the result is
+`UNSUPPORTED` with the reason `unsupported divisor`. With the line, the outputs
+count only where no source division traps, and the target must not trap there:
+
+```text
+undefined division
+inputs %x:_(i32), %y:_(i32)
+
+%r:_(i32) = G_UREM %x, %y
+ret %r
+
+=>
+
+%q:_(i32) = G_UDIV %x, %y
+%m:_(i32) = G_MUL %q, %y
+%r:_(i32) = G_SUB %x, %m
+ret %r
+```
+
+The line is for scalar integers and not for `G_SDIVREM`, `G_UDIVREM`, `G_FREEZE`,
+vectors or pointers. The checker rejects it if no division can trap.
+[Division and remainder](phase26/divisions.md) has the exceptional operands and
+the rules for a whole function.
+
 ### Integral pointer addresses
 
 The standalone text reader accepts scalar `p0`, `<N x p0>` and

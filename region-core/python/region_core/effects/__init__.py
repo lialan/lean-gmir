@@ -209,9 +209,12 @@ def region_effects(graphs, nodes, outputs, views):
     `nodes` holds the owned and copied operations of each side. `outputs`
     holds the value pairs. Closure records this result and the checker derives
     it again.
+
+    An operation that can trap adds no gap. The statement of the region has the
+    condition of each one (`header` of the syntax), and `trap_gaps` compares
+    the control that leads to them.
     """
     gaps, constraints = [], []
-    branches = len(graphs[1].blocks) > 1
 
     def at(s, i):
         return dict(old=None if s else graphs[s].instrs[i]["id"], new=graphs[s].instrs[i]["id"] if s else None)
@@ -222,10 +225,7 @@ def region_effects(graphs, nodes, outputs, views):
                 name = (effects or {}).get("unknowns") or ["nondeterministic-value"]
                 gaps.append(dict(name=name[0], blocks="statement", **at(s, i)))
             elif effects and effects.get("mayTrap"):
-                constraints.append(dict(name="no-new-trap", state="unresolved" if s and branches else "checked",
-                                        **at(s, i)))
-                if s and branches:
-                    gaps.append(dict(name="may-trap", blocks="statement", **at(s, i)))
+                constraints.append(dict(name="no-new-trap", state="checked", **at(s, i)))
     if not nodes[0] and not nodes[1]:
         # The port pairs two context values. Their definitions need a model.
         for s, g in enumerate(graphs):

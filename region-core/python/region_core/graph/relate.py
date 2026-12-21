@@ -3,7 +3,7 @@
 The aligner uses this module to list ports. The binding checker uses it to
 reject a plan. It performs no search.
 """
-from ..canon import RegionError, require
+from ..canon import RegionError, expand, require
 from .model import write_form
 
 
@@ -12,15 +12,19 @@ def inert(ins):
     return not ins["defs"] and not ins["writes"] and ins["effects"] is None
 
 
+def only_traps(ins):
+    """No effect, or no effect other than a trap. The statement of a region states the condition of a trap."""
+    return not any(v for k, v in (ins["effects"] or {}).items() if k != "mayTrap")
+
+
 def removable(ins, side):
     """An unread result is all that the program loses without this instruction.
 
     The source (side 0) can also lose a trap: source UB allows each target. The
     target cannot have a trap that the source does not have.
     """
-    effects = ins["effects"]
-    only_trap = effects is not None and side == 0 and not any(v for k, v in effects.items() if k != "mayTrap")
-    return (effects is None or only_trap) and not ins["writes"] and ins["valueIdentity"] == "structural"
+    return (ins["effects"] is None or side == 0 and only_traps(ins)) and not ins["writes"] \
+        and ins["valueIdentity"] == "structural"
 
 
 def pairs_of(blocks, old, new):
@@ -48,18 +52,35 @@ def exit_form(g, x):
     return None if i is None else g.instrs[g.index[i]]["opKey"], [o["read"].get("loc") for o in x["observes"]]
 
 
-def trap_gaps(graphs, pairs, steps):
-    """Paired operations that can trap must run under the same conditions.
+def trap_nodes(graphs, regions):
+    """For `trap_gaps`: the old nodes of each region statement and the new nodes that the region owns."""
+    old, new = graphs
+    return [({i for k in ("coveredIds", "readOnlyIds") for i in expand(r["source"][k], len(old.instrs))},
+             set(expand(r["target"]["coveredIds"], len(new.instrs)))) for r in regions]
 
-    Whenever the new program reaches such an operation, the old program must
+
+def trap_gaps(graphs, pairs, steps, regions):
+    """Operations that can trap must run under the same control in both programs.
+
+    Whenever the new program reaches a paired operation, the old program must
     run a paired one in the same step. One new block can stand for several old
     blocks, and a route can run through it, so look at every arrival.
+
+    The statement of a region covers the operands: if no old operation of the
+    region traps, no new one does. That is useful only if the old operations
+    run in the same step as the new ones, so their blocks follow the same rule.
+    `regions` holds (old nodes, owned new nodes) of each region. A region whose
+    old side cannot trap needs no rule: its statement has no such condition.
     """
     old, new = graphs
     if len(old.blocks) == len(new.blocks) == 1:
         return []
+
+    def trapping(g, nodes):
+        return [i for i in sorted(nodes) if (g.instrs[i]["effects"] or {}).get("mayTrap")]
     traps = [(a, b) for a, b in pairs if (new.instrs[b]["effects"] or {}).get("mayTrap")]
-    if not traps:
+    changed = [(left, right) for left, right in ((trapping(old, a), trapping(new, b)) for a, b in regions) if left and right]
+    if not traps and not changed:
         return []
     inside = {new.source(e) for _, _, right, _ in steps.rows for e in right[1:]}
     mates, sources = {}, {}
@@ -67,9 +88,16 @@ def trap_gaps(graphs, pairs, steps):
         mates.setdefault(b, set()).add(old.home[a])
     for x, y in steps.blocks.items():
         sources.setdefault(y, set()).add(x)
-    return [dict(name="may-trap", old=old.instrs[a]["id"], new=new.instrs[b]["id"], blocks="coverage")
-            for a, b in traps if steps.blocks.get(old.home[a]) != new.home[b] or new.home[b] in inside
-            or not sources[new.home[b]] <= mates[b]]
+
+    def apart(a, b, homes):
+        """The new operation b runs in another step than a, or some arrival at b has no old operation in `homes`."""
+        here = new.home[b]
+        return steps.blocks.get(old.home[a]) != here or here in inside or not sources[here] <= homes
+    found = [(a, b) for a, b in traps if apart(a, b, mates[b])]
+    for left, right in changed:
+        homes = {old.home[a] for a in left}
+        found += [(a, b) for b in right for a in left if apart(a, b, homes)]
+    return [dict(name="may-trap", old=old.instrs[a]["id"], new=new.instrs[b]["id"], blocks="coverage") for a, b in found]
 
 
 class Steps:

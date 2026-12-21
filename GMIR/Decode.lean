@@ -1,4 +1,4 @@
-import GMIR.Region
+import GMIR.Traps
 namespace GMIR
 open Lean
 
@@ -66,7 +66,60 @@ def Guard.permitsDiv (s : Bool) {n : Nat} (a b : Expr n) : Guard → Bool
     | _, _ => false
   | _ => false
 
-def instruction (g : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
+/-- The condition that a division of a local statement does not trap, or none if the
+    literals or the guard already show it. -/
+def Guard.trapNeed (g : Guard) : {w : Nat} → Expr w → Option (Expr 1)
+  | w, .division signed paired rem a b =>
+    let safe := match b with
+      | .lit y => y != 0 && (!(signed && y == BitVec.allOnes w) ||
+          match a with
+          | .lit x => x != BitVec.intMin w
+          | _ => false)
+      | _ => g.permitsDiv signed a b
+    if safe then none else (Expr.division signed paired rem a b).runs
+  | _, _ => none
+
+/-- The conditions of `(Expr.lit 1).under cs`. -/
+def conditionsOf : Expr 1 → Option (List (Expr 1))
+  | .lit x => if x = 1 then some [] else none
+  | .requireBit c x => (conditionsOf x).map (c :: ·)
+  | _ => none
+
+/-- The first `n` conditions of `x.under cs`. -/
+def firstConditions : Nat → {w : Nat} → Expr w → List (Expr 1)
+  | n+1, _, .requireBit c x => c :: firstConditions n x
+  | _, _, _ => []
+
+/-- The nodes that one side of the outputs uses. A node refers to earlier nodes only. -/
+def usedNodes (nodes : Array Json) (roots : List Json) : Array Bool := Id.run do
+  let mark := fun (seen : Array Bool) (r : Json) =>
+    match r.getArr?.toOption.map (·.toList) with
+    | some [.str "n", i, _] => (i.getNat?.toOption.map fun k => seen.setIfInBounds k true).getD seen
+    | _ => seen
+  let mut seen := roots.foldl mark (.replicate nodes.size false)
+  for k in (List.range nodes.size).reverse do
+    if seen[k]! then
+      if let some args := (nodes[k]!.getArr?.toOption.bind (·[2]?)).bind (·.getArr?.toOption) then
+        seen := args.foldl mark seen
+  return seen
+
+/-- A division that can trap needs the form of `guardRule`: the last output lists the conditions of
+    both sides, and each other output has the conditions of the source. `needS` and `needT` are the
+    conditions of the divisions that the source and the target use. -/
+def coversTraps (needS needT : List (Expr 1)) (outputs : List Output) : Bool :=
+  let show_ := fun (c : Expr 1) => let (r, nodes) := c.emit.run #[]; (toJson [r, toJson nodes]).compress
+  needS.isEmpty && needT.isEmpty ||
+  match outputs.getLast? with
+  | some ⟨1, s, t⟩ =>
+    match conditionsOf s, conditionsOf t with
+    | some cs, some ct =>
+      let names := cs.map show_
+      needS.all (fun c => names.contains (show_ c)) && needT.all (fun c => (ct.map show_).contains (show_ c)) &&
+        outputs.dropLast.all fun o => (firstConditions cs.length o.src).map show_ == names
+    | _, _ => false
+  | _ => false
+
+def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
   if ["G_SDIV","G_UDIV","G_SREM","G_UREM","G_SDIVREM","G_UDIVREM"].contains op then
@@ -75,12 +128,6 @@ def instruction (g : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     let signed := op.startsWith "G_S"
     if ws != (if paired then [a.w,a.w] else [a.w]) then throw "division result"
     let d ← b.atWidth a.w
-    if let .lit y := d then
-      if y == 0 then throw "unsupported divisor"
-      if signed && y.toInt == -1 then
-        let .lit x := a.term | throw "unsupported divisor"
-        if x.toNat == 2^(a.w-1) then throw "unsupported divisor"
-    else if !g.permitsDiv signed a.term d then throw "unsupported divisor"
     let term := fun rem => Term.mk a.w (.division signed paired rem a.term d) cost
     return if paired then [term false, term true] else [term (op.endsWith "REM")]
   if op == "G_MERGE_VALUES" then
@@ -404,6 +451,12 @@ def decodeWith (decodeNode : Guard → String → List Nat → List Term → Res
     if cost > 4096 then throw "expression budget"
     os := os ++ [Output.mk x.w x.term (← y.atWidth x.w)]
   let r := Rule.mk ws.toList g os
+  -- `Expr.eval` gives an arbitrary value to a division that traps, so the statement must exclude it.
+  let needs := ns.map fun ts => ts.findSome? fun t => g.trapNeed t.term
+  let needed := fun (side : Nat) =>
+    let used := usedNodes nodes (outputs.toList.filterMap fun o => (o.getArr?.toOption).bind (·[side]?))
+    (List.range nodes.size).filterMap fun k => if used[k]! then needs[k]! else none
+  if !coversTraps (needed 0) (needed 1) os then throw "unsupported divisor"
   if r.json != j then throw "noncanonical DAG"
   return r
 

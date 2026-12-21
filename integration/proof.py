@@ -13,6 +13,7 @@ from pathlib import Path
 import bitwise
 import frozen
 import models
+import traps
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from verdict import equivalence
@@ -787,6 +788,8 @@ def tactics(dag, layout, trace):
                 yield dict(wordSym=kind)
     else:
         event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
+    if division_candidate(dag, layout):
+        yield dict(division=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -878,6 +881,30 @@ def bitwise_candidate(dag, layout):
                  or {"G_MERGE_VALUES", "G_TRUNC"} <= ops)
             and ops <= {"G_MERGE_VALUES", "G_TRUNC", "G_SEXT", "G_ZEXT", "G_SHL", "G_ASHR", "G_LSHR",
                         "G_OR", "G_AND", "G_XOR", "G_ICMP:eq", "require"})
+
+
+def division_candidate(dag, layout):
+    """The folds of GMIR/DivisionFolds.lean. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(op in traps.DIVISIONS for op, _, _ in dag["nodes"]))
+
+
+def division_theorem(dag):
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+open GMIR.DivisionFolds in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases}
+  all_goals divisionCases
+  all_goals divisionFold
+"""
 
 
 def splat_witness(layout, proof):
@@ -972,6 +999,9 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
+    elif proof.keys() == {"division"}:
+        demand(proof["division"] is True and division_candidate(dag, layout))
+        source += division_theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -1380,7 +1410,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"bitwise", "facts", "semantics"}:
+            elif not proof.keys() & {"division", "bitwise", "facts", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

@@ -556,11 +556,13 @@ python3 docs/phase25/measure.py <new-output> <corpus>
    Package C must give it choices through `NMachine`.
 2. **Division inside an expression.** `Expr.traps` examines only the top
    operation of an instruction. The renderer writes one opcode for each
-   instruction and puts a division only there, so a rendered program is not
-   affected. A program written by hand can hide a trap in an operand. Package B
-   (I04) must close this.
-3. **Divisions in a changed region of the target.** They stay `may-trap` unless
-   a counterexample exists. Package B (I04) owns this.
+   instruction, and an operand is a register or a literal (`lean_atom`). The one
+   other division is the remainder in the condition of `exact`. It traps only if
+   the instruction does (`exact_hides_no_trap`). Thus a rendered program is not
+   affected. Lean does not reject a program written by hand that hides a trap in
+   an operand, and strict replay does not accept such a program.
+3. **Divisions in a changed region of the target.** Closed by I04:
+   [Division and remainder](divisions.md).
 
 Phase 2.5 has open items in [its record](../phase25/acceptance.md#open-items).
 None blocks the contract. For the function claims of `gmir diff`,

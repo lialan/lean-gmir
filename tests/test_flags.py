@@ -37,6 +37,7 @@ DEFINITIONS = {
     "G_TRUNC+nuw": "truncNUW", "G_TRUNC+nsw": "truncNSW", "G_TRUNC+nuw+nsw": "truncBoth", "G_ZEXT+nneg": "zextNNEG"}
 RESIZES = ("G_TRUNC", "G_ZEXT")
 SHIFTS = ("G_SHL", "G_LSHR", "G_ASHR")
+DIVISIONS = ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM")
 TRAP = "trap"
 
 
@@ -47,9 +48,9 @@ def signed(x, w):
 def value(op, flags, w, args, widths):
     """One instruction, from LangRef. The answer is a number, None for poison, or TRAP."""
     iw, (a, b) = widths[0], (args[0], args[-1])
-    if op in ("G_UDIV", "G_SDIV"):
+    if op in DIVISIONS:
         # Immediate undefined behavior. A poison operand can be each value.
-        if b in (None, 0) or op == "G_SDIV" and signed(b, w) == -1 and (a is None or signed(a, w) == -(1 << (w - 1))):
+        if b in (None, 0) or op[2] == "S" and signed(b, w) == -1 and (a is None or signed(a, w) == -(1 << (w - 1))):
             return TRAP
     if op == "G_SELECT":
         return None if a is None else args[1] if a else args[2]
@@ -66,6 +67,11 @@ def value(op, flags, w, args, widths):
     if op == "G_SDIV":
         q = abs(s) // abs(t) * (1 if (s < 0) == (t < 0) else -1)
         return None if "exact" in flags and q * t != s else q % (1 << w)
+    if op == "G_UREM":
+        return a - a // b * b
+    if op == "G_SREM":
+        # Zero, or a value with the sign of the dividend.
+        return abs(s) % abs(t) * (-1 if s < 0 else 1) % (1 << w)
     if op == "G_TRUNC":
         return None if "nuw" in flags and a >= 1 << w or "nsw" in flags and not low <= s <= high else a % (1 << w)
     if op == "G_ZEXT":
@@ -131,9 +137,9 @@ def run(lines, inputs):
 
 
 def registers(point):
-    """The inputs of a pair: two registers of 32 bits, or the same bits as one register of 64 bits."""
+    """The inputs of a pair: two registers of 32 bits, the same bits as one register of 64 bits, and a third register."""
     low, high = point
-    return {"$vgpr0": low, "$vgpr1": high, "$vgpr0_vgpr1": None if None in point else high << 32 | low}
+    return {"$vgpr0": low, "$vgpr1": high, "$vgpr2": low, "$vgpr0_vgpr1": None if None in point else high << 32 | low}
 
 
 def allowed(source, target):
@@ -290,7 +296,7 @@ class Pairs:
                     self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
                     self.assertFalse(again.get("function"))
                 elif expected == flag_cases.VALID:
-                    self.assertIn(row["status"], ("PROVED", "UNKNOWN", "UNSUPPORTED"))
+                    self.assertIn(row["status"], ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED"))
                 else:
                     self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row)
                     self.assertEqual((function["status"], again["function"]["status"]), (expected, expected))

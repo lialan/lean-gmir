@@ -11,7 +11,7 @@ from ..graph.ports import interfaces
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import Groups
-from ..graph.relate import Correspondence, Steps, inert, pairs_of, removable, trap_gaps
+from ..graph.relate import Correspondence, Steps, inert, pairs_of, removable, trap_gaps, trap_nodes
 from ..relations import frame_of
 from .audit import Audit
 
@@ -112,8 +112,8 @@ def check_function(old, new, contract, plan, coverage, regions):
                 if key not in ("invariantCandidate", "rankCandidate"):
                     demand(a.get(key) == b[key], f"control.loops[{k}].{key}")
     known = {canonical({k: v for k, v in g.items() if k != "nodes"}) for g in coverage["gaps"]}
-    for g in [*plan["gaps"], *function_gaps(graphs), *trap_gaps(graphs, context, steps), *unaligned_loops(old, new, steps),
-              *target_gaps(contract)]:
+    for g in [*plan["gaps"], *function_gaps(graphs), *trap_gaps(graphs, context, steps, trap_nodes(graphs, regions)),
+              *unaligned_loops(old, new, steps), *target_gaps(contract)]:
         demand(canonical(g) in known, "coverage.gaps", g["name"])
     Audit(old, new, product, plan, coverage, regions).run(contract)
     partial = bool(coverage["gaps"]) or any(r["gaps"] for r in regions)

@@ -121,7 +121,11 @@ def limit_gap(limits, dag):
 
 
 def render(dag, syntax):
-    """Write the statement in the standalone rewrite syntax of the checker."""
+    """Write the statement in the standalone rewrite syntax of the checker.
+
+    The syntax can have `header(dag)`: lines that say how the statement treats immediate undefined behavior.
+    """
+    header = getattr(syntax, "header", lambda dag: [])(dag)
     lines = ["inputs " + ", ".join(f"%x{i}:_({t})" for i, t in enumerate(dag["inputs"])), ""] if dag["inputs"] else []
     for side, letter in ((0, "a"), (1, "b")):
         names = {}
@@ -144,7 +148,7 @@ def render(dag, syntax):
         lines.append("ret " + ", ".join(ref(o[side]) for o in dag["outputs"]))
         if not side:
             lines.append("=>")
-    return "\n".join(lines) + "\n"
+    return "\n".join([*header, *lines]) + "\n"
 
 
 def statement_key(dag, direction, conclusion, checker_deps, kind=KIND):

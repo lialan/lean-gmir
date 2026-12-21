@@ -15,6 +15,7 @@ if str(ROOT / "region-core/python") not in sys.path:
     sys.path.insert(0, str(ROOT / "region-core/python"))
 
 import analysis  # noqa: E402
+import traps  # noqa: E402
 from mir import FLAGS, Invalid, Unsupported  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
@@ -67,6 +68,11 @@ class Syntax:
         elif name == "G_SEXT_INREG":
             args = [*args, extra]
         return " ".join([*flags, name, ", ".join(args)])
+
+    @staticmethod
+    def header(dag):
+        """The first lines of a statement. They say how it treats a division that can trap."""
+        return [traps.HEADER] if traps.needs_header(dag) else []
 
 
 UNARY = {"COPY", "G_ABS", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
@@ -221,6 +227,13 @@ class Builder:
             for row in here:
                 instrs.append(self.instruction(k, *row))
             table.append(dict(id=f"bb.{k}", ordinal=k, instrs=[i["id"] for i in instrs[start:]]))
+        # A division by a constant that is never exceptional has no effect. The constant can be in a later block.
+        consts = {f"{i['id']}#0": int(i["reads"][0]["imm"], 16) for i in instrs
+                  if i["opKey"] == "const" and len(i["reads"]) == 1 and "imm" in i["reads"][0]}
+        for i in instrs:
+            if i["effects"] and i["effects"].get("mayTrap") and traps.safe(
+                    i["opKey"], int(i["defs"][0][1:]), consts.get(i["reads"][1].get("def"))):
+                i["effects"] = None
         for k, here in enumerate(rows):
             self.control(k, here, ids, blocks, edges, exits)
         self.transfers(rows, ids, edges)

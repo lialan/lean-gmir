@@ -1,0 +1,105 @@
+"""Find the reason for each trap of a changed region. Untrusted search.
+
+`InstsSim.traps` (GMIR/Traps.lean) needs a reason for each condition of the new
+side: the local certificate shows it, or the old side has the same condition.
+`plan` proposes positions in the two condition lists, which Lean computes
+itself (`oldConds`, `newConds`). A wrong proposal does not elaborate.
+
+A condition is a key `(signed, dividend, divisor)` over interned expressions of
+the region inputs, so two spellings of one condition are equal here.
+"""
+from region_core.statement import postorder
+
+import traps
+
+
+class Terms:
+    """Interned expressions."""
+
+    def __init__(self):
+        self.ids, self.rows = {}, []
+
+    def node(self, *key):
+        if key not in self.ids:
+            self.ids[key] = len(self.rows)
+            self.rows.append(key)
+        return self.ids[key]
+
+    def literal(self, term):
+        row = self.rows[term]
+        return row[2] if row[0] == "lit" else None
+
+    def trap(self, op, width, args):
+        """The condition key of a division, or None if it never traps."""
+        if op not in traps.DIVISIONS or traps.safe(op, width, self.literal(args[1])):
+            return None
+        return op[2] == "S", *args
+
+
+def of_statement(terms, dag, side):
+    """The conditions that `traps.expand` writes for one side, in its order."""
+    ids, found = {}, []
+
+    def ref(a):
+        if a[0] == "in":
+            return terms.node("in", a[1])
+        if a[0] == "lit":
+            return terms.node("lit", a[1], int(a[2], 16))
+        return ids[a[1]]
+    for n in postorder(dag, side):
+        op, flags, types, args = dag["nodes"][n]
+        refs = [ref(a) for a in args]
+        # A copy has no node in the certificate and is no operation of the program.
+        ids[n] = refs[0] if op == "COPY" else terms.node("op", op, frozenset(flags), types[0], *refs)
+        key = terms.trap(op, int(types[0][1:]), refs)
+        if key and key not in found:
+            found.append(key)
+    return found
+
+
+def of_instructions(terms, insts, inputs, consts):
+    """`trapConds` of one side: one key for each division of the list that can trap."""
+    state, found = {}, []
+    for w, r, value in consts:
+        state.setdefault((w, r), terms.node("lit", f"i{w}", value))
+    for k, key in enumerate(inputs):
+        state.setdefault(key, terms.node("in", k))
+
+    def atom(a):
+        if a[0] == "lit":
+            return terms.node("lit", f"i{a[1]}", int(a[2], 16))
+        key = a[2], a[1]
+        return state[key] if key in state else terms.node("free", *key)
+    for w, dst, expr in insts:
+        if expr[0] == "op":
+            op, *flags = expr[1].split("+")
+            args = [atom(a) for a in expr[3]]
+            if key := terms.trap(op, w, args):
+                found.append(key)
+            state[w, dst] = terms.node("op", op, frozenset(flags), f"i{w}", *args)
+        else:
+            state[w, dst] = atom(expr)
+    return found
+
+
+def plan(lists, ins, consts, dag=None):
+    """Positions for `InstsSim.traps`, or None if the plain region step is enough.
+
+    `dag` is the statement of the local certificate. Raise `LookupError` with the
+    count of open conditions if a trap of the new side has no reason.
+    """
+    terms = Terms()
+    old = of_instructions(terms, lists["old"], [(w, a) for w, a, _ in ins], consts["old"])
+    new = of_instructions(terms, lists["new"], [(w, b) for w, _, b in ins], consts["new"])
+    marked = dag is not None and traps.needs_header(dag)
+    if not marked and not new:
+        return None
+    assume, show = (of_statement(terms, dag, s) for s in (0, 1)) if marked else ([], [])
+    if not set(assume) <= set(old) or not set(show) <= set(new):
+        raise LookupError("a condition of the local statement is not a condition of the region")
+    shared = list(dict.fromkeys(k for k in new if k not in show and k in old))
+    known = [*show, *shared]
+    if missing := {k for k in new if k not in known}:
+        raise LookupError(f"{len(missing)} division conditions of the new side have no reason")
+    return dict(assume=[old.index(k) for k in assume], show=[new.index(k) for k in show],
+                shared=[old.index(k) for k in shared], all=[known.index(k) for k in new])

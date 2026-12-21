@@ -57,6 +57,8 @@ import GMIR.BitShift
 import GMIR.CountRules
 import GMIR.FieldRules
 import GMIR.Simulation
+import GMIR.Traps
+import GMIR.DivisionFolds
 import GMIR.Refute
 import GMIR.Total
 import GMIR.Relabel

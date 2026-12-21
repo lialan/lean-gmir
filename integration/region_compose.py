@@ -18,6 +18,7 @@ is the invariant.
 from region_core.canon import digest, expand
 
 import region_program
+import region_traps
 from region_program import CHUNK, CONCLUSION, DIVISIONS, Unsupported, program
 
 
@@ -133,6 +134,8 @@ class Composer:
                 if unit["kind"] in ("region", "congruent"):
                     self.needed["old"].update((w, i) for w, i, _ in unit["ca"])
                     self.needed["new"].update((w, i) for w, i, _ in unit["cb"])
+                elif unit.get("divisor"):
+                    self.needed["new"].add(unit["divisor"][:2])
         for b in range(len(old.blocks)):
             for xs, ys in self.edges(b):
                 for x, y in zip(xs, ys):
@@ -224,15 +227,15 @@ class Composer:
             old = new = only
         return (region_program.width(p["type"]), self.number("old", old), self.number("new", new))
 
-    def folded(self, k, olds):
-        """Registers that the old region reads and that are no input, no constant and not its own."""
+    def folded(self, k, side, indexes):
+        """Registers that one side of the region reads and that are no input, no constant and not its own."""
         row = self.instances[k]
-        known = {(w, o) for w, o, _ in (self.port(p) for p in row["inputs"])}
+        known = {(w, n if side == "new" else o) for w, o, n in (self.port(p) for p in row["inputs"])}
         missing = []
-        for index in olds:
-            inst = self.inst("old", index)
+        for index in indexes:
+            inst = self.inst(side, index)
             for key in reads(inst):
-                if key not in known and self.constant("old", *key) is None and key not in missing:
+                if key not in known and self.constant(side, *key) is None and key not in missing:
                     missing.append(key)
             known.add((inst[0], inst[1]))
         return missing
@@ -268,16 +271,21 @@ class Composer:
                     lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
-                    trap=any(self.can_trap(i) for i in lists["new"]))
+                    traps=self.trap_plan(lists, ins, consts, row["dag"]))
 
-    def can_trap(self, inst):
-        """`Expr.safeAt` accepts a division of the new side only for a known divisor that never traps."""
-        op = operation(inst)
-        if op not in DIVISIONS:
-            return False
+    @staticmethod
+    def trap_plan(lists, ins, consts, dag=None):
+        """The reason for each trap of the new side (`InstsSim.traps`), or None if no reason is necessary."""
+        try:
+            return region_traps.plan(lists, ins, consts, dag)
+        except LookupError as exc:
+            fail("need-stronger-fact", f"the new side of a region can trap: {exc}")
+
+    def safe_divisor(self, inst):
+        """The constant fact `(width, register, value)` that makes a division of the new side safe, or None."""
         atom = inst[2][3][1]
-        value = int(atom[2], 16) if atom[0] == "lit" else self.constant("new", atom[2], atom[1])
-        return value is None or value == 0 or op[2] == "S" and value == (1 << inst[0]) - 1
+        value = self.constant("new", atom[2], atom[1]) if atom[0] == "in" else None
+        return (atom[2], atom[1], value) if region_traps.traps.safe(operation(inst), inst[0], value) else None
 
     def congruent_unit(self, a, b):
         if a[0] != b[0] or a[2][0] != b[2][0] or (a[2][0] == "op" and a[2][1] != b[2][1]):
@@ -296,7 +304,8 @@ class Composer:
             elif x != y:
                 fail("missing-source", "paired context instructions read different literals")
         return dict(kind="congruent", old=1, new=1, ins=ins, outs=[(a[0], a[1], b[1])], ca=consts, cb=list(consts),
-                    wo=[(a[0], a[1])], wn=[(b[0], b[1])], trap=False, certificate=None)
+                    wo=[(a[0], a[1])], wn=[(b[0], b[1])], certificate=None,
+                    traps=self.trap_plan(dict(old=[a], new=[b]), ins, dict(old=consts, new=consts)))
 
     def block_units(self, b):
         olds, news = self.order["old"][b], self.order["new"][b]
@@ -328,9 +337,10 @@ class Composer:
                 i += 1
             elif kn and kn[0] == "delete":
                 a = self.inst("new", news[j])
-                if operation(a) in DIVISIONS:
+                divisor = self.safe_divisor(a) if operation(a) in DIVISIONS else None
+                if operation(a) in DIVISIONS and divisor is None:
                     fail("need-stronger-fact", "the new side adds an instruction that can trap")
-                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])]))
+                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])], divisor=divisor))
                 j += 1
             elif ko and ko[0] == "context" and literal(self.inst("old", olds[i])) is not None:
                 # The other side loads this constant at another place: each side loads it alone.
@@ -405,7 +415,8 @@ class Composer:
                 # is a shared instruction just before the region. It joins the region on both sides
                 # and its output stays related.
                 keep, back = shared, 0
-                while self.folded(k, olds[i - back:i] + span["old"]):
+                while (self.folded(k, "old", olds[i - back:i] + span["old"])
+                       or self.folded(k, "new", news[j - back:j] + span["new"])):
                     last = units[-1] if units else None
                     if last is None or last["kind"] != "shared":
                         fail("try-other-cut", f"region {row['regionId']} reads a producer that is not next to it")
@@ -466,6 +477,8 @@ class Composer:
                 if value is not None and (w, dst) in self.needed["old"]:
                     co.add((w, dst, value))
             else:
+                if strict and unit.get("divisor") and unit["divisor"] not in cn:
+                    fail("missing-source", "the constant divisor of an added division is not known there")
                 pairs = {p for p in pairs if (p[0], p[2]) != (w, dst)}
                 cn = {c for c in cn if c[:2] != (w, dst)}
                 if value is not None and (w, dst) in self.needed["new"]:
@@ -477,8 +490,6 @@ class Composer:
                         fail("missing-source", f"region input ({w}, {a}, {b}) has no relation")
                 if not set(unit["ca"]) <= co or not set(unit["cb"]) <= cn:
                     fail("missing-source", "a region constant is not known at the region")
-                if unit["trap"]:
-                    fail("need-stronger-fact", "the new side of a region can trap")
             wo, wn = set(unit["wo"]), set(unit["wn"])
             pairs = {p for p in pairs if (p[0], p[1]) not in wo and (p[0], p[2]) not in wn}
             pairs.update(o for o in unit["outs"] if self.keep(*o))
@@ -608,7 +619,8 @@ class Composer:
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after),
                         ins=[list(x) for x in unit["ins"]], outs=[list(x) for x in unit["outs"]],
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
-                        certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {})))
+                        certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {}),
+                        **(dict(traps=unit["traps"]) if unit["traps"] else {})))
                 facts = after
             for phis in self.edges(b):
                 self.edge(phis, facts, True)

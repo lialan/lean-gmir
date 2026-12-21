@@ -8,7 +8,7 @@ import time
 from .. import alignment, schema
 from ..canon import local_id
 from ..closure import close
-from ..graph.relate import pairs_of
+from ..graph.relate import only_traps, pairs_of
 
 FAILURES = ("need-stronger-fact", "need-weaker-interface", "missing-source", "try-other-cut",
             "needs-expansion", "verifier-limit")
@@ -125,7 +125,7 @@ class Planner:
         if any(self.old.value[v][0] == "entry" for v in self.old.operands[i]):
             # A copy of an entry location is the input itself.
             return False
-        return (ins["defs"] and ins["valueIdentity"] == "structural" and ins["effects"] is None
+        return (ins["defs"] and ins["valueIdentity"] == "structural" and only_traps(ins)
                 and not self.old.is_phi[i] and ins["opKey"] != "const" and self.new.instrs[j]["defs"])
 
     def repair(self, region):

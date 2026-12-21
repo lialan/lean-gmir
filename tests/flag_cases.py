@@ -103,10 +103,9 @@ def build():
     # A value that a flag made poison supports no fact, and poison itself is not undefined behavior.
     unused = "%u = {}G_ADD %x, %y\n%r = G_ADD %x, #1" + TAIL
     add(out, "unused_poison", unused.format(""), unused.format("nuw nsw "), PROVED)
-    # The boundary to I04. `exact` does not hide a trap: a division by zero is undefined behavior,
-    # also if the program does not use the result. The coverage step rejects each added division (may-trap),
-    # so the pair with a safe divisor is open until I04.
-    for name, divisor, expected in (("register", "%y", REFUTED), ("four", "#4", VALID), ("zero", "#0", REFUTED)):
+    # The boundary to I04 (division_cases.py). `exact` does not hide a trap: a division by zero is undefined
+    # behavior, also if the program does not use the result.
+    for name, divisor, expected in (("register", "%y", REFUTED), ("four", "#4", PROVED), ("zero", "#0", REFUTED)):
         for op in ("G_UDIV", "G_SDIV"):
             code = "%r = G_ADD %x, #1\n{}" + TAIL[1:]
             add(out, f"unused_exact_{op[2:].lower()}_{name}", code.format(""),

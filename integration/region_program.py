@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import proof
+import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
@@ -553,13 +554,46 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 out.append(f"{head} .oldOnly (by decide +kernel)")
             elif kind == "newOnly":
                 require(take == dict(old=0, new=1), "composition newOnly size")
-                out.append(f"{head} .newOnly (by decide +kernel)")
+                # A division of the new side alone needs a known divisor that never traps.
+                expr = lists["new"][0][2]
+                lemma = "safeOnly" if expr[0] == "op" and expr[1].partition("+")[0] in DIVISIONS else "newOnly"
+                out.append(f"{head} .{lemma} (by decide +kernel)")
             else:
                 ins, outs = triples(step["ins"], 3, "ins"), triples(step["outs"], 3, "outs")
                 ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
                 head_rule = f"regionRule {names['old']} {names['new']} {ins} {ca} {cb}"
                 rule = f"{head_rule} {outs}"
-                if kind == "region":
+                lemma, given = "region", ""
+                if "traps" in step:
+                    # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
+                    # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
+                    names_of = step["traps"]
+                    require(type(names_of) is dict and names_of.keys() == {"assume", "show", "shared", "all"} and all(
+                        type(x) is list and all(type(n) is int and n >= 0 for n in x) for x in names_of.values()),
+                        "composition step traps")
+                    assume, show, shared, every = (lean_list(map(str, names_of[x]))
+                                                   for x in ("assume", "show", "shared", "all"))
+                    cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
+                    ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
+                    lemma, given = "traps", f" (us := {shared}) (ks := {every})"
+                    keep = step.get("keep", 0) if kind == "region" else 0
+                    require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
+                    local = f"{head_rule} {triples(step['outs'][keep:], 3, 'outs')}"
+                    if kind == "region":
+                        case = f"Case{cases[step['certificate']]}"
+                        marked = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
+                        shown = f"guardRule {cs} {ct} ({local})" if marked else local
+                        out.append(f"theorem b_{b}_{k} : {shown} = {case}.rewrite := rfl")
+                        proved = f"b_{b}_{k} ▸ {case}.verified"
+                        proved = f"guardRule_valid.1 ({proved})" if marked else f".plain ({proved})"
+                    else:
+                        require(len(step["outs"]) == 1, "composition congruent outputs")
+                        proved, marked = ".plain (regionRule_refl rfl)", False
+                    require(marked or not names_of["assume"] and not names_of["show"], "composition step traps")
+                    out.append(f"theorem w_{b}_{k} : TrapValid {cs} {ct} ({local}) := {proved}")
+                    out.append(f"theorem v_{b}_{k} : TrapValid {cs} {ct} ({rule}) := "
+                               + "TrapValid.keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
+                elif kind == "region":
                     # The first `keep` outputs come from shared producers that joined the region.
                     keep = step.get("keep", 0)
                     require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
@@ -572,7 +606,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 else:
                     require(len(step["outs"]) == 1, "composition congruent outputs")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
-                out.append(f"{head} .region v_{b}_{k} (by decide +kernel)")
+                out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
             chain.append(f"s_{b}_{k}")
             current = step["to"]
         for side in ("old", "new"):

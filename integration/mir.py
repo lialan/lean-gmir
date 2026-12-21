@@ -574,6 +574,10 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
     raise Invalid("missing ret")
 
 
+# The first line of a statement whose divisions can trap. `integration/traps.py` gives its meaning.
+UNDEFINED = "undefined division"
+
+
 def parse_text(text, *, input_types=None):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
     lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
@@ -583,6 +587,9 @@ def parse_text(text, *, input_types=None):
         profile = " ".join((triple, cpu, mode))
         if profile not in (GFX1100, AARCH64):
             raise Unsupported("target " + profile)
+    trapping = bool(lines) and lines[0][1] == UNDEFINED
+    if trapping:
+        lines.popleft()
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
     types = dict(declared)
@@ -607,6 +614,8 @@ def parse_text(text, *, input_types=None):
                 outputs=[[s, t] for s, t in zip(src, dst, strict=True)])
     if profile == AARCH64:
         obj["profile"] = profile
+    if trapping:
+        obj["trapping"] = True
     return obj
 
 
@@ -757,6 +766,7 @@ def read_rewrite(text):
                 raise Unsupported("expected a captured stack pointer and matching restore")
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
+        trapping = obj.pop("trapping", False)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         if any(isinstance(t, tuple) and t[1] == "bf16" for t in types):
@@ -778,6 +788,7 @@ def read_rewrite(text):
                 ws[:] = map(payload_width, ws)
             types = list(map(payload_width, types))
         if hit := match(obj):
+            expect(not trapping, "division statement of a model")
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
         p8 = obj.pop("p8")
         if obj.get("profile") == AARCH64:
@@ -807,7 +818,11 @@ def read_rewrite(text):
                 layout["pointer_layout"] = "p8:128:128:128:48"
             if frozen:
                 from frozen import decode
+                expect(not trapping, "division statement with G_FREEZE")
                 return decode(obj, layout)
+        if trapping:
+            from traps import expand
+            obj, layout = expand(obj, layout)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}

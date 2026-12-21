@@ -50,14 +50,8 @@ a flagged division traps exactly when the division without the flag traps
 (`Flags.traps_flag`). Thus `exact` cannot hide a division by zero.
 
 The theorems about `exact` describe the value only. They say nothing about an
-instruction that traps. Stage I04 must audit these items:
-
-- The trap conditions against the pinned LLVM revision.
-- A changed division whose divisor is not a literal. The region rule accepts a
-  division on the new side only if the divisor is a known safe literal
-  (`Expr.safeAt`).
-- An added division with no use. The coverage step reports `may-trap` and gives
-  no function verdict, also if the divisor is a safe literal.
+instruction that traps. [Division and remainder](divisions.md) has the audit of
+the trap conditions, and the rules for a changed or an added division (I04).
 
 ## Production
 
