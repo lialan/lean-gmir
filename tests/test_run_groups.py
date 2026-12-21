@@ -225,6 +225,21 @@ class NoRecord(Project):
             self.assertEqual(self.go(), dict(a="ok"))
             self.assertIn("It reuses and records nothing", self.out)
 
+    def test_bytecode_outside_the_checkout_is_not_read(self):
+        """PYTHONPYCACHEPREFIX names a directory outside the state. Its old bytecode of a test must not run."""
+        self.env["PYTHONPYCACHEPREFIX"] = str(self.top / "pycache")
+        source = self.root / "tests/test_graph.py"
+        subprocess.run([sys.executable, "-c", f"import py_compile; py_compile.compile({str(source)!r}, doraise=True)"],
+                       env=self.env, check=True)
+        self.assertTrue(list((self.top / "pycache").rglob("test_graph*.pyc")))
+        # An edit with the same size and time: Python accepts the old bytecode if it reads it.
+        at = source.stat()
+        source.write_text(ONE.format("1//0"))
+        os.utime(source, ns=(at.st_atime_ns, at.st_mtime_ns))
+        self.assertEqual(self.go(code=1), dict(a="FAIL"))
+        self.assertIn("ZeroDivisionError", (self.logs / "a.log").read_text())
+        self.assertEqual(self.go(code=1), dict(a="FAIL"))
+
     def test_a_damaged_record(self):
         for end, change in ((".json", lambda b: b[:-20]), (".json", lambda b: b.replace(b'"seconds": ', b'"seconds": 1')),
                             (".log", lambda b: b + b"x"), (".log", None)):
@@ -268,7 +283,8 @@ class Always(Project):
         A started program can read files that this hook does not see. For example, leanchecker reads each directory
         in LEAN_PATH, and an inherited LEAN_PATH can name a directory outside the state.
         """
-        env = dict(os.environ, PYTHONPATH="tests:region-core/tests", PYTHONDONTWRITEBYTECODE="1")
+        env = {k: v for k, v in os.environ.items() if k not in run_groups.DROPPED}
+        env.update(PYTHONPATH="tests:region-core/tests", PYTHONDONTWRITEBYTECODE="1")
         lean = subprocess.run(["lean", "--print-prefix"], cwd=HERE.parent, capture_output=True, text=True, check=True)
         known = tuple(os.path.realpath(x) + "/" for x in (
             HERE.parent, lean.stdout.strip(), sysconfig.get_path("stdlib"), tempfile.gettempdir(), "/dev", "/proc"))
@@ -294,7 +310,7 @@ class Always(Project):
 
     def test_the_list_has_no_test_of_replay_tampering_or_the_audit(self):
         about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict|refuse)|tamper|forge|corrupt|audit|\baxioms\b"
-                           r"|leanchecker|mutant|mock\.patch", re.I)
+                           r"|leanchecker|mutant|mock\.patch|\bevidence\b|eventRefs", re.I)
         texts = {p.stem: p.read_text() for d in ("tests", "region-core/tests") for p in (HERE.parent / d).glob("test_*.py")}
         for module in run_groups.REUSABLE:
             with self.subTest(module):
@@ -304,7 +320,7 @@ class Always(Project):
                        "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding", "test_forgery",
                        "test_region_isolated_core", "test_region_choice", "test_shifts", "test_divisions", "test_flags",
                        "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli",
-                       "test_autoalign", "test_region_mutants"):
+                       "test_autoalign", "test_region_mutants", "test_phases"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
         # One test of test_region_loop_mutants has only this sign.

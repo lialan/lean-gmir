@@ -34,8 +34,11 @@ ROOT = Path(__file__).resolve().parents[1]
 REUSABLE = {"test_fuzz", "test_graph"}
 # The full names of the tests that can skip themselves in a complete pass. No test of these modules does that.
 EXPECTED_SKIPS = set()
-# These variables change in each process or service. The groups do not get them.
-DROPPED = {"_", "OLDPWD", "SHLVL", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "SYSTEMD_EXEC_PID"}
+# The groups do not get these variables, and they are not in the state. Most change in each process or service.
+DROPPED = {"_", "OLDPWD", "SHLVL", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "SYSTEMD_EXEC_PID",
+           # Python reads bytecode from this directory, outside the state. Without it, Python uses only the
+           # __pycache__ directories in the checkout, which are in the state.
+           "PYTHONPYCACHEPREFIX"}
 TOOLS = ("FileCheck", "bash", "bwrap", "cc", "clang", "cmake", "git", "lake", "lean", "leanchecker", "llc", "llvm-as",
          "llvm-dis", "llvm-tblgen", "opt", "python3", "strings", "z3")
 RECORD = re.compile(r"[\w-]+\.[0-9a-f]{64}\.(json|log)|\.new-\w+")
@@ -112,7 +115,8 @@ class Job:
         elif self.lean:
             self.argv = ["lake", "env", "lean", *self.what]
         else:
-            self.argv = [sys.executable, "-B", "-S", "-m", "unittest", "-v", *self.what]
+            # -u: the output of a test cannot come after the last line of unittest.
+            self.argv = [sys.executable, "-B", "-S", "-u", "-m", "unittest", "-v", *self.what]
             self.env = dict(PYTHONPATH="tests:region-core/tests")
         self.reusable = bool(self.env) and all(x.split(".")[0] in REUSABLE for x in self.what)
 

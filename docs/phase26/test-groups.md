@@ -89,15 +89,21 @@ The state has these parts:
   link. The runner follows a link to a directory.
 - All files of the Lean toolchain and of the Python library.
 - The real path and the SHA-256 of Python and of each program in `TOOLS`.
-- The environment. The groups do not get the variables in `DROPPED`, which change
-  in each process or service.
+- The environment. The groups do not get the variables in `DROPPED`. Most of them
+  change in each process or service. `PYTHONPYCACHEPREFIX` is also in `DROPPED`:
+  it names a bytecode directory outside the state, and Python reads old bytecode
+  from it even with `-B`. Without it, the groups read only the `__pycache__`
+  directories in the checkout. `test_bytecode_outside_the_checkout_is_not_read`
+  checks this rule.
 
 Only these files are not in the state: `.git`, the log of each group in the list,
 the files with the name of a record in the record directory, and the files that
 `--gate-log` names.
 
 The key of a group is the SHA-256 of its name, the exact command with the test
-names, the time limit and the state.
+names, the time limit and the state. The command of a unittest group is
+`python3 -B -S -u -m unittest -v NAMES`. With `-u`, the output of a test cannot
+come after the last line of unittest.
 
 The runner reads the state before the first group and after each group that can
 make a record. It reads a file again only if the inode, size, mtime or ctime is
@@ -138,12 +144,12 @@ The other C1 groups are not in the list for these reasons:
 | Groups | Reason |
 | --- | --- |
 | `test_region_replay`, `test_region_compose`, `test_refinement`, `test_region_incremental`, `test_regions`, `test_region_realign`, `test_region_discovery`, `test_region_chunks`, `test_region_core_exe`, `test_region_loop_mutants`, `test_region_repairs`, `test_region_baseline`, `test_region_report`, `test_region_hardening`, `test_pipeline`, `test_cli` and the `-production` groups | Strict replay |
-| `test_region_lean_binding`, `test_forgery`, `test_autoalign`, `test_region_mutants` | Forged or changed evidence, relations or checkers |
+| `test_region_lean_binding`, `test_forgery`, `test_autoalign`, `test_region_mutants`, `test_phases` | Forged or changed evidence, relations or checkers (`test_phases` changes coverage evidence and event references) |
 | `test_region_choice`, `test_control`, `test_divisions`, `test_shifts`, `test_flags`, all Lean files, `leanchecker`, `test_region_isolated_core`, `test_hardening` | Library, axiom or shared-code audit |
 | `test_cfg` | It starts `leanchecker`, which reads directories outside the state through `LEAN_PATH` |
 | `test_relfind` | Replay, and a file in the home directory |
 | `test_region_alignment` | It reads `llvm-as`, `llvm-dis` and `VCSRevision.h` from `~/.cache/lean-gmir/ir-tools` or a build directory (`integration/target.py`) |
-| `test_region_handover`, `test_conformance`, `test_phases`, `test_schema` | They take less than 1 s. A review has no benefit. |
+| `test_region_handover`, `test_conformance`, `test_schema` | They take less than 1 s. A review has no benefit. |
 
 ## When a pass makes no record
 
