@@ -24,6 +24,13 @@ other way, and one plan serves all outputs. The rule has one more output for eac
 condition of a plan (`Planned.owed`): the result is defined, or it agrees with
 the operand of the site.
 
+No plan exists for an old `freeze` of a poison value that the new side does not
+have, because no expression makes poison defined. `Planned.free` is for this
+case. Its result is an input too: a coin of the old side. The rule then holds for
+every value of the coin, and the old side has a run with one of them. A plan must
+not read an old coin before the site that sets it. A later `freeze` of the same
+register can take the same result (`Planned.again`).
+
 **Followed coins.** The rule forgets that a frozen value refines its operand. An
 output with a mask uses this fact: it replaces the coin of each marked `freeze`
 by the operand (`followSym`). The operand is refined by the coin and expressions
@@ -43,6 +50,17 @@ inductive Planned where
   | freeze (w dst src : Nat) (e : Expr w) (m : Nat)
   | anyext (v w dst src : Nat) (e : Expr w) (m : Nat)
   | use (w dst src flag : Nat) (e : Expr w) (m : Nat)
+  /-- A `freeze` without a plan. The coin `k` holds its result. -/
+  | free (w dst src k : Nat)
+  /-- A `freeze` of a register that an earlier `free` froze with the coin `k`. It makes the same choice. -/
+  | again (w dst src k : Nat)
+
+/-- The coin that the old side sets here. -/
+def Planned.coins : Planned → List (Nat × Nat)
+  | .free w _ _ k => [(w, k)]
+  | _ => []
+
+def frees (ps : List Planned) : List (Nat × Nat) := ps.flatMap Planned.coins
 
 /-- The instruction of the program. -/
 def Planned.site : Planned → ChoiceInst
@@ -51,6 +69,8 @@ def Planned.site : Planned → ChoiceInst
   | .freeze w d s _ _ => .freeze w d s
   | .anyext v w d s _ _ => .anyext v w d s
   | .use w d s f _ _ => .use w d s f
+  | .free w d s _ => .freeze w d s
+  | .again w d s _ => .freeze w d s
 
 /-- The same instruction without a choice. -/
 def Planned.inst : Planned → Inst
@@ -59,6 +79,8 @@ def Planned.inst : Planned → Inst
   | .freeze w d _ e _ => ⟨w, d, e⟩
   | .anyext _ w d _ e _ => ⟨w, d, e⟩
   | .use w d _ _ e _ => ⟨w, d, e⟩
+  | .free w d _ k => ⟨w, d, .input k⟩
+  | .again w d _ k => ⟨w, d, .input k⟩
 
 /-- This output holds only if `e` is defined. -/
 def definedOut {w : Nat} (e : Expr w) : Output := ⟨w, .lit 0, .bin .and e (.lit 0)⟩
@@ -72,6 +94,8 @@ def Planned.owed (σ : Sym) : Planned → List (Nat × Output)
   | .use w _ s f e m =>
     [(m, ⟨w, .select (σ 1 f) (.lit 0) (σ w s),
              .select (σ 1 f) (.bin .and (e.subst σ) (.lit 0)) (e.subst σ)⟩)]
+  | .free _ _ _ _ => []
+  | .again _ _ _ _ => []
 
 def Sym.step (σ : Sym) (i : Inst) : Sym := σ.set i.w i.dst (i.e.subst σ)
 
@@ -83,16 +107,45 @@ def owedAll : List Planned → Sym → List (Nat × Output)
 def visible (Q : Nat → Nat → Bool) (C : List (Nat × Nat)) (σ : Sym) : Nat → Nat → Bool :=
   fun w a => !decide ((w, a) ∈ C) && (σ w a).monoOn Q
 
-def Planned.ok (Q : Nat → Nat → Bool) (C : List (Nat × Nat)) (σ : Sym) : Planned → Bool
-  | .det i => i.e.monoOn (visible Q C σ)
-  | .pick _ _ _ => true
-  | .freeze w _ s _ _ => visible Q C σ w s
-  | .anyext v w _ s _ _ => visible Q C σ v s && decide (v ≤ w)
-  | .use w _ s f _ _ => visible Q C σ w s && visible Q C σ 1 f
+/-- The rule input `j` is a register, and not one of the coins `F`. -/
+def quiet (regs F : List (Nat × Nat)) : Nat → Nat → Bool := fun w j =>
+  match regs[j]? with
+  | some r => !decide ((w, r.2) ∈ F)
+  | none => false
 
-def planOK (Q : Nat → Nat → Bool) (C : List (Nat × Nat)) : List Planned → Sym → Bool
-  | [], _ => true
-  | p :: ps, σ => p.ok Q C σ && planOK Q C ps (σ.step p.inst)
+/-- The expression is the rule input that holds the register `(w, k)`. -/
+def isSlot (regs : List (Nat × Nat)) (w k : Nat) : Expr w → Bool
+  | .input j => match regs[j]? with
+    | some r => r.2 == k
+    | none => false
+  | _ => false
+
+/-- `F` has the old coins that later sites set. No plan reads one of them. -/
+def Planned.ok (Q : Nat → Nat → Bool) (C regs F : List (Nat × Nat)) (σ : Sym) : Planned → Bool
+  | .det i => i.e.monoOn (visible Q C σ)
+  | .pick _ _ e => (e.subst σ).monoOn (quiet regs F)
+  | .freeze w _ s e _ => (e.subst σ).monoOn (quiet regs F) && visible Q C σ w s
+  | .anyext v w _ s e _ => (e.subst σ).monoOn (quiet regs F) && (visible Q C σ v s && decide (v ≤ w))
+  | .use w _ s f e _ => (e.subst σ).monoOn (quiet regs F) && (visible Q C σ w s && visible Q C σ 1 f)
+  | .free w _ _ k => isSlot regs w k (σ w k)
+  | .again _ _ _ _ => false
+
+/-- The site repeats a choice of the list `H`: `(width, register, coin)` of the frozen registers. -/
+def Planned.known (regs : List (Nat × Nat)) (H : List (Nat × Nat × Nat)) (σ : Sym) : Planned → Bool
+  | .again w _ s k => decide ((w, s, k) ∈ H) && isSlot regs w k (σ w k)
+  | _ => false
+
+/-- The frozen registers after one instruction. A write removes the register. -/
+def Planned.frozen (H : List (Nat × Nat × Nat)) (p : Planned) : List (Nat × Nat × Nat) :=
+  ((match p with
+    | .free w _ s k => [(w, s, k)]
+    | _ => []) ++ H).filter fun x => !decide ((x.1, x.2.1) = p.site.def)
+
+def planOK (Q : Nat → Nat → Bool) (C regs : List (Nat × Nat)) :
+    List Planned → Sym → List (Nat × Nat × Nat) → Bool
+  | [], _, _ => true
+  | p :: ps, σ, H => (p.ok Q C regs (frees ps) σ || p.known regs H σ) &&
+      planOK Q C regs ps (σ.step p.inst) (p.frozen H)
 
 /-- Each visible register of the state is refined by its expression in `e`. -/
 def Below (Q : Nat → Nat → Bool) (C : List (Nat × Nat)) (σ : Sym) (s : Regs) (e : Env) : Prop :=
@@ -137,32 +190,45 @@ theorem anyext_of_low {v w : Nat} (_ : v ≤ w) (x : BitVec w) :
   intro i hi
   by_cases h : i < v <;> simp [h, hi]
 
-/-- One old instruction has a run that the plan describes, or a run that is undefined. -/
-theorem Planned.sound {Q : Nat → Nat → Bool} {C : List (Nat × Nat)} {σ : Sym} {s : Regs} {e : Env}
-    (h : Below Q C σ s e) (p : Planned) (ok : p.ok Q C σ = true)
+/-- One old instruction has a run that the plan describes, or a run that is undefined. The run is
+    the same for each environment in `S`: a plan has one value in all of them. -/
+theorem Planned.sound {Q : Nat → Nat → Bool} {C regs F : List (Nat × Nat)} {σ : Sym} {s : Regs}
+    {S : Env → Prop} {e : Env} (me : S e)
+    (one : ∀ {w : Nat} (x : Expr w), x.monoOn (quiet regs F) = true → ∀ e', S e' → x.eval e' = x.eval e)
+    (h : ∀ e', S e' → Below Q C σ s e') (p : Planned) (planned : p.coins = [])
+    (ok : p.ok Q C regs F σ = true)
     (owed : ∀ o ∈ p.owed σ, Refines (o.2.src.eval e) (o.2.dst.eval e)) :
-    ∃ n, p.site.run s n = none ∨ ∃ t, p.site.run s n = some t ∧ Below Q C (σ.step p.inst) t e := by
+    ∃ n, p.site.run s n = none ∨ ∃ t, p.site.run s n = some t ∧
+      ∀ e', S e' → Below Q C (σ.step p.inst) t e' := by
+  have hs : ∀ {w d : Nat} {x : Expr w} {v : Value w}, (x.subst σ).monoOn (quiet regs F) = true →
+      Refines v ((x.subst σ).eval e) → ∀ e', S e' → Below Q C (σ.set w d (x.subst σ)) (s.set w d v) e' := by
+    intro w d x v q r e' m
+    exact (h e' m).set (by rw [one _ q e' m]; exact r)
+  have h' := h e me
   cases p with
+  | free w d a k => cases planned
+  | again w d a k => cases ok
   | det i =>
     refine ⟨0, ?_⟩
     simp only [Planned.site, ChoiceInst.run, Inst.exec]
     by_cases tr : i.e.traps s.env = true
     · exact .inl (by simp [tr])
-    · refine .inr ⟨s.set i.w i.dst (i.e.eval s.env), by simp [tr], ?_⟩
-      refine h.set ?_
+    · refine .inr ⟨s.set i.w i.dst (i.e.eval s.env), by simp [tr], fun e' m => ?_⟩
+      refine (h e' m).set ?_
       rw [Expr.eval_subst]
-      exact Expr.eval_mono (ok := visible Q C σ) (fun w a v => h w a v) i.e ok
+      exact Expr.eval_mono (ok := visible Q C σ) (fun w a v => h e' m w a v) i.e ok
   | pick w d x =>
     obtain ⟨b, eb⟩ := defined_of_owed (owed (0, definedOut (x.subst σ)) (by simp [Planned.owed]))
-    refine ⟨b.toNat, .inr ⟨_, rfl, h.set ?_⟩⟩
+    refine ⟨b.toNat, .inr ⟨_, rfl, hs ok ?_⟩⟩
     show Refines _ ((x.subst σ).eval e)
     rw [eb, BitVec.ofNat_toNat, BitVec.setWidth_eq]
     exact .refl _
   | freeze w d a x m =>
+    simp only [Planned.ok, Bool.and_eq_true] at ok
     obtain ⟨b, eb⟩ := defined_of_owed (owed (0, definedOut (x.subst σ)) (by simp [Planned.owed]))
     have r : Refines (s w a) ((x.subst σ).eval e) :=
-      (h w a ok).trans (owed (m, ⟨w, σ w a, x.subst σ⟩) (by simp [Planned.owed]))
-    refine ⟨b.toNat, .inr ⟨_, rfl, h.set ?_⟩⟩
+      (h' w a ok.2).trans (owed (m, ⟨w, σ w a, x.subst σ⟩) (by simp [Planned.owed]))
+    refine ⟨b.toNat, .inr ⟨_, rfl, hs ok.1 ?_⟩⟩
     show Refines (GMIR.freeze (s w a) (BitVec.ofNat w b.toNat)) ((x.subst σ).eval e)
     rw [eb] at r ⊢
     rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
@@ -171,12 +237,12 @@ theorem Planned.sound {Q : Nat → Nat → Bool} {C : List (Nat × Nat)} {σ : S
     | val c => rw [v] at r; exact r
   | anyext v w d a x m =>
     simp only [Planned.ok, Bool.and_eq_true, decide_eq_true_eq] at ok
+    obtain ⟨q, ok⟩ := ok
     have r : Refines (s v a) (resizeVal false ((x.subst σ).eval e)) :=
-      (h v a ok.1).trans (owed (m, ⟨v, σ v a, .resize false (x.subst σ)⟩) (by simp [Planned.owed]))
+      (h' v a ok.1).trans (owed (m, ⟨v, σ v a, .resize false (x.subst σ)⟩) (by simp [Planned.owed]))
     cases c : s v a with
     | poison =>
-      refine ⟨0, .inr ⟨_, rfl, h.set ?_⟩⟩
-      show Refines (GMIR.anyext (s v a) (BitVec.ofNat w 0)) ((x.subst σ).eval e)
+      refine ⟨0, .inr ⟨_, rfl, hs q ?_⟩⟩
       rw [c]
       exact True.intro
     | val y =>
@@ -186,21 +252,22 @@ theorem Planned.sound {Q : Nat → Nat → Bool} {C : List (Nat × Nat)} {σ : S
       | val b =>
         rw [z] at r
         have low : y = b.setWidth v := by simpa [resizeVal, Refines] using r
-        refine ⟨b.toNat, .inr ⟨_, rfl, h.set ?_⟩⟩
+        refine ⟨b.toNat, .inr ⟨_, rfl, hs q ?_⟩⟩
         show Refines (GMIR.anyext (s v a) (BitVec.ofNat w b.toNat)) ((x.subst σ).eval e)
         rw [c, z, low, BitVec.ofNat_toNat, BitVec.setWidth_eq, anyext_of_low ok.2]
         exact .refl _
   | use w d a f x m =>
     simp only [Planned.ok, Bool.and_eq_true] at ok
+    obtain ⟨q, ok⟩ := ok
     have o := owed (m, ⟨w, .select (σ 1 f) (.lit 0) (σ w a),
       .select (σ 1 f) (.bin .and (x.subst σ) (.lit 0)) (x.subst σ)⟩) (by simp [Planned.owed])
     have o : Refines (choose ((σ 1 f).eval e) (.val 0) ((σ w a).eval e))
       (choose ((σ 1 f).eval e) (band ((x.subst σ).eval e) (.val 0)) ((x.subst σ).eval e)) := o
-    have ra := h w a ok.1
-    have rf := h 1 f ok.2
+    have ra := h' w a ok.1
+    have rf := h' 1 f ok.2
     suffices g : ∃ n, Refines (useValue (s 1 f) (s w a) (BitVec.ofNat w n)) ((x.subst σ).eval e) by
       obtain ⟨n, g⟩ := g
-      exact ⟨n, .inr ⟨_, rfl, h.set g⟩⟩
+      exact ⟨n, .inr ⟨_, rfl, hs q g⟩⟩
     cases c : s 1 f with
     | poison => exact ⟨0, True.intro⟩
     | val b =>
@@ -223,20 +290,185 @@ theorem Planned.sound {Q : Nat → Nat → Bool} {C : List (Nat × Nat)} {σ : S
         have o : Refines ((σ w a).eval e) ((x.subst σ).eval e) := by simpa [choose] using o
         simpa [useValue] using ra.trans o
 
-theorem plan_sound {Q : Nat → Nat → Bool} {C : List (Nat × Nat)} {e : Env} : ∀ {ps : List Planned}
-    {σ : Sym} {s : Regs}, Below Q C σ s e → planOK Q C ps σ = true →
-      (∀ o ∈ owedAll ps σ, Refines (o.2.src.eval e) (o.2.dst.eval e)) →
-      Runs (ps.map Planned.site) s none ∨ ∃ t, Runs (ps.map Planned.site) s (some t) ∧
-        Below Q C (symExec (ps.map Planned.inst) σ) t e
-  | [], _, s, h, _, _ => .inr ⟨s, .nil s, h⟩
-  | p :: ps, σ, s, h, ok, owed => by
-    simp only [planOK, Bool.and_eq_true] at ok
-    simp only [owedAll, List.mem_append] at owed
-    obtain ⟨n, u | ⟨t, run, below⟩⟩ := p.sound h ok.1 fun o m => owed o (.inl m)
-    · exact .inl (.trap u)
-    · rcases plan_sound below ok.2 fun o m => owed o (.inr m) with u | ⟨t', run', b'⟩
-      · exact .inl (.cons run u)
-      · exact .inr ⟨t', .cons run run', b'⟩
+/-- The registers with the coins in their places. -/
+def over (C : List (Nat × Nat)) (c : (w : Nat) → Nat → BitVec w) (s : Regs) : Regs := fun w r =>
+  if (w, r) ∈ C then .val (c w r) else s w r
+
+theorem over_free {C : List (Nat × Nat)} {c : (w : Nat) → Nat → BitVec w} {s : Regs} {w r : Nat}
+    (h : (w, r) ∉ C) : over C c s w r = s w r := ite_eq_right h
+
+theorem over_coin {C : List (Nat × Nat)} {c : (w : Nat) → Nat → BitVec w} {s : Regs} {w r : Nat}
+    (h : (w, r) ∈ C) : over C c s w r = .val (c w r) := ite_eq_left h
+
+/-- The environment of the rule for one assignment of the coins. -/
+def coinEnv (C regs : List (Nat × Nat)) (s : Regs) (c : (w : Nat) → Nat → BitVec w) : Env :=
+  plainEnv (initRead regs (over C c s))
+
+/-- The two assignments differ in the coins `F` only. -/
+def SameOff (F : List (Nat × Nat)) (c c' : (w : Nat) → Nat → BitVec w) : Prop :=
+  ∀ w k, (w, k) ∉ F → c w k = c' w k
+
+theorem quiet_eval {C regs F : List (Nat × Nat)} {s : Regs} {c c' : (w : Nat) → Nat → BitVec w}
+    (a : SameOff F c c') {w : Nat} (x : Expr w) (q : x.monoOn (quiet regs F) = true) :
+    x.eval (coinEnv C regs s c) = x.eval (coinEnv C regs s c') := by
+  have same : ∀ w j, quiet regs F w j = true →
+      (coinEnv C regs s c).read w j = (coinEnv C regs s c').read w j := by
+    intro w j h
+    show initRead regs (over C c s) w j = initRead regs (over C c' s) w j
+    unfold quiet at h
+    unfold initRead
+    cases g : regs[j]? with
+    | none => rw [g] at h; cases h
+    | some r =>
+      rw [g] at h
+      simp only [Bool.not_eq_true', decide_eq_false_iff_not] at h
+      simp only [over, a w r.2 h]
+  exact (Expr.eval_mono (fun w j h => same w j h ▸ .refl _) x q).antisymm
+    (Expr.eval_mono (fun w j h => same w j h ▸ .refl _) x q)
+
+theorem isSlot_eval {C regs : List (Nat × Nat)} {s : Regs} {c : (w : Nat) → Nat → BitVec w} {w k : Nat}
+    (m : (w, k) ∈ C) {x : Expr w} (h : isSlot regs w k x = true) :
+    x.eval (coinEnv C regs s c) = .val (c w k) := by
+  cases x <;> simp only [isSlot, Bool.false_eq_true] at h
+  rename_i j
+  show initRead regs (over C c s) w j = _
+  unfold initRead
+  cases g : regs[j]? with
+  | none => rw [g] at h; cases h
+  | some r =>
+    rw [g] at h
+    simp only [beq_iff_eq] at h
+    subst h
+    exact over_coin m
+
+/-- Each register of the list is refined by its coin, and no later site sets this coin. -/
+def Frozen (C F : List (Nat × Nat)) (H : List (Nat × Nat × Nat)) (s : Regs) (c : (w : Nat) → Nat → BitVec w) :
+    Prop :=
+  ∀ x ∈ H, (x.1, x.2.2) ∉ F ∧ (x.1, x.2.2) ∈ C ∧ Refines (s x.1 x.2.1) (.val (c x.1 x.2.2))
+
+/-- One step keeps the frozen registers that it does not write. -/
+theorem Frozen.step {C F : List (Nat × Nat)} {H : List (Nat × Nat × Nat)} {s t : Regs}
+    {c : (w : Nat) → Nat → BitVec w} {p : Planned} {n : Nat} (h : Frozen C F H s c) (none : p.coins = [])
+    (run : p.site.run s n = some t) : Frozen C F (p.frozen H) t c := by
+  intro x m
+  simp only [Planned.frozen, List.mem_filter, List.mem_append, Bool.not_eq_true', decide_eq_false_iff_not] at m
+  obtain ⟨m, other⟩ := m
+  have m : x ∈ H := by
+    rcases m with m | m
+    · cases p <;> first | (simp at m; done) | (simp [Planned.coins] at none; done)
+    · exact m
+  obtain ⟨a, b, r⟩ := h x m
+  have keep : t x.1 x.2.1 = s x.1 x.2.1 :=
+    (Runs.cons run (.nil t)).keep (by simpa using other)
+  exact ⟨a, b, by rw [keep]; exact r⟩
+
+/-- The old side has a run that the plan describes, for some values of its coins. The premises hold
+    for each value of the coins that the rest of the list sets. -/
+theorem plan_sound {Q : Nat → Nat → Bool} {C regs : List (Nat × Nat)} {sn : Regs} : ∀ {ps : List Planned}
+    {σ : Sym} {s : Regs} {H : List (Nat × Nat × Nat)} {c0 : (w : Nat) → Nat → BitVec w},
+      (frees ps).Nodup → (∀ x ∈ frees ps, x ∈ C) → Frozen C (frees ps) H s c0 →
+      (∀ c, SameOff (frees ps) c c0 → Below Q C σ s (coinEnv C regs sn c)) → planOK Q C regs ps σ H = true →
+      (∀ c, SameOff (frees ps) c c0 → ∀ o ∈ owedAll ps σ,
+        Refines (o.2.src.eval (coinEnv C regs sn c)) (o.2.dst.eval (coinEnv C regs sn c))) →
+      ∃ c, SameOff (frees ps) c c0 ∧ (Runs (ps.map Planned.site) s none ∨
+        ∃ t, Runs (ps.map Planned.site) s (some t) ∧
+          Below Q C (symExec (ps.map Planned.inst) σ) t (coinEnv C regs sn c))
+  | [], _, s, _, c0, _, _, _, h, _, _ => ⟨c0, fun _ _ _ => rfl, .inr ⟨s, .nil s, h c0 fun _ _ _ => rfl⟩⟩
+  | p :: ps, σ, s, H, c0, nodup, sub, froz, h, ok, owed => by
+    simp only [planOK, Bool.and_eq_true, Bool.or_eq_true] at ok
+    have split : frees (p :: ps) = p.coins ++ frees ps := rfl
+    by_cases planned : p.coins = []
+    · rw [planned, List.nil_append] at split
+      rw [split] at nodup sub h owed froz ⊢
+      have one : ∃ n, p.site.run s n = none ∨ ∃ t, p.site.run s n = some t ∧
+          ∀ e', (∃ c, SameOff (frees ps) c c0 ∧ e' = coinEnv C regs sn c) → Below Q C (σ.step p.inst) t e' := by
+        rcases ok.1 with ok1 | known
+        case inr =>
+          -- The operand and the coin agree, so the choice of the coin gives the coin.
+          cases p <;> simp only [Planned.known, Bool.false_eq_true, Bool.and_eq_true, decide_eq_true_eq] at known
+          rename_i w d a k
+          obtain ⟨fresh, mem, r⟩ := froz _ known.1
+          refine ⟨(c0 w k).toNat, .inr ⟨s.set w d (.val (c0 w k)), ?_, ?_⟩⟩
+          · show some (s.set w d (GMIR.freeze (s w a) (BitVec.ofNat w (c0 w k).toNat))) = _
+            rw [BitVec.ofNat_toNat, BitVec.setWidth_eq]
+            have r : Refines (s w a) (.val (c0 w k)) := r
+            cases v : s w a with
+            | poison => rfl
+            | val b =>
+              rw [v] at r
+              rw [show b = c0 w k from r]
+              rfl
+          · rintro e' ⟨c, ag, rfl⟩
+            refine (h c ag).set ?_
+            show Refines _ ((σ w k).eval _)
+            rw [isSlot_eval mem known.2, ag w k fresh]
+            exact .refl _
+        exact Planned.sound (regs := regs) (F := frees ps)
+          (S := fun e => ∃ c, SameOff (frees ps) c c0 ∧ e = coinEnv C regs sn c)
+          ⟨c0, fun _ _ _ => rfl, rfl⟩
+          (fun x q e' m => by obtain ⟨c, a, rfl⟩ := m; exact quiet_eval a x q)
+          (fun e' m => by obtain ⟨c, a, rfl⟩ := m; exact h c a) p planned ok1
+          (fun o m => owed c0 (fun _ _ _ => rfl) o (List.mem_append.2 (.inl m)))
+      obtain ⟨n, u | ⟨t, run, below⟩⟩ := one
+      · exact ⟨c0, fun _ _ _ => rfl, .inl (.trap u)⟩
+      · obtain ⟨c, a, u | ⟨t', run', b'⟩⟩ := plan_sound nodup sub (froz.step planned run) (fun c a => below _ ⟨c, a, rfl⟩) ok.2
+          fun c a o m => owed c a o (List.mem_append.2 (.inr m))
+        · exact ⟨c, a, .inl (.cons run u)⟩
+        · exact ⟨c, a, .inr ⟨t', .cons run run', b'⟩⟩
+    · cases p <;> try exact absurd rfl planned
+      rename_i w d a k
+      have ok : isSlot regs w k (σ w k) = true ∧ _ := ⟨by simpa [Planned.ok, Planned.known] using ok.1, ok.2⟩
+      have split : frees (.free w d a k :: ps) = (w, k) :: frees ps := rfl
+      rw [split] at nodup sub h owed froz ⊢
+      obtain ⟨fresh, nodup⟩ := List.nodup_cons.1 nodup
+      obtain ⟨b, eb⟩ : ∃ b, GMIR.freeze (s w a) (BitVec.ofNat w 0) = .val b := by
+        cases s w a <;> exact ⟨_, rfl⟩
+      -- The coin has the value of the run with the choice 0.
+      let c1 : (w : Nat) → Nat → BitVec w := fun w' x =>
+        if g : w' = w then (if x = k then g ▸ b else c0 w' x) else c0 w' x
+      have at1 : c1 w k = b := by simp [c1]
+      have off1 : ∀ w' x, (w', x) ≠ (w, k) → c1 w' x = c0 w' x := by
+        intro w' x ne
+        by_cases g : w' = w
+        · subst g
+          have : x ≠ k := fun q => ne (by rw [q])
+          simp [c1, this]
+        · simp [c1, g]
+      have back : ∀ c, SameOff (frees ps) c c1 → SameOff ((w, k) :: frees ps) c c0 := by
+        intro c ag w' x m
+        simp only [List.mem_cons, not_or] at m
+        rw [ag w' x m.2, off1 w' x m.1]
+      have run : (Planned.free w d a k).site.run s 0 = some (s.set w d (.val b)) := by
+        show some (s.set w d (GMIR.freeze (s w a) (BitVec.ofNat w 0))) = _
+        rw [eb]
+      have below : ∀ c, SameOff (frees ps) c c1 →
+          Below Q C (σ.step (Planned.free w d a k).inst) (s.set w d (.val b)) (coinEnv C regs sn c) := by
+        intro c ag
+        refine (h c (back c ag)).set ?_
+        show Refines _ ((σ w k).eval _)
+        rw [isSlot_eval (sub _ (List.mem_cons_self ..)) ok.1, ag w k fresh, at1]
+        exact .refl _
+      have froz : Frozen C (frees ps) ((Planned.free w d a k).frozen H) (s.set w d (.val b)) c1 := by
+        intro x m
+        simp only [Planned.frozen, List.mem_filter, List.mem_append, List.mem_singleton, Bool.not_eq_true',
+          decide_eq_false_iff_not] at m
+        obtain ⟨m, other⟩ := m
+        have other : ¬ (x.1 = w ∧ x.2.1 = d) := fun q => other (by
+          show (x.1, x.2.1) = (w, d)
+          rw [q.1, q.2])
+        rw [Regs.set_other _ _ _ _ _ _ other]
+        rcases m with rfl | m
+        · refine ⟨fresh, sub _ (List.mem_cons_self ..), ?_⟩
+          show Refines (s w a) (.val (c1 w k))
+          rw [at1, ← eb]
+          cases s w a <;> simp [GMIR.freeze, Refines]
+        · obtain ⟨no, mem, r⟩ := froz x m
+          simp only [List.mem_cons, not_or] at no
+          exact ⟨no.2, mem, by rw [off1 _ _ no.1]; exact r⟩
+      obtain ⟨c, ag, u | ⟨t', run', b'⟩⟩ := plan_sound nodup (fun x m => sub x (List.mem_cons_of_mem _ m))
+        froz below ok.2 fun c ag o m => owed c (back c ag) o (List.mem_append.2 (.inr m))
+      · exact ⟨c, back c ag, .inl (.cons run u)⟩
+      · exact ⟨c, back c ag, .inr ⟨t', .cons run run', b'⟩⟩
 
 /-! ## The new side -/
 
@@ -255,16 +487,6 @@ def coinOf : ChoiceInst × Nat → List (Nat × Nat)
   | (.freeze w _ _, k) => [(w, k)]
   | (.anyext _ w _ _, k) => [(w, k)]
   | (.use w _ _ _, k) => [(w, k)]
-
-/-- The registers with the coins in their places. -/
-def over (C : List (Nat × Nat)) (c : (w : Nat) → Nat → BitVec w) (s : Regs) : Regs := fun w r =>
-  if (w, r) ∈ C then .val (c w r) else s w r
-
-theorem over_free {C : List (Nat × Nat)} {c : (w : Nat) → Nat → BitVec w} {s : Regs} {w r : Nat}
-    (h : (w, r) ∉ C) : over C c s w r = s w r := if_neg h
-
-theorem over_coin {C : List (Nat × Nat)} {c : (w : Nat) → Nat → BitVec w} {s : Regs} {w r : Nat}
-    (h : (w, r) ∈ C) : over C c s w r = .val (c w r) := if_pos h
 
 def notCoin (C : List (Nat × Nat)) : Nat → Nat → Bool := fun w r => !decide ((w, r) ∈ C)
 
@@ -392,16 +614,18 @@ def Tracked (c : (w : Nat) → Nat → BitVec w) : List (ChoiceInst × Nat) → 
   | b :: bs, s => (∀ w d a, b.1 = .freeze w d a → Refines (s w a) (.val (c w b.2))) ∧
       ∀ t, (coined b).exec s = some t → Tracked c bs t
 
-/-- Each run of the new side is the run of the instructions without choices, for some coins. -/
+/-- Each run of the new side is the run of the instructions without choices, for some coins. Coins
+    that are not in the list can have any value. -/
 theorem coined_runs {C : List (Nat × Nat)} : ∀ {bs : List (ChoiceInst × Nat)} {s : Regs}
     {r : Option Regs}, bs.all (fun b => freshFor C b.1) = true → (∀ x ∈ bs.flatMap coinOf, x ∈ C) →
       (bs.flatMap coinOf).Nodup → Runs (bs.map (·.1)) s r →
       ∀ c0 : (w : Nat) → Nat → BitVec w, ∃ c : (w : Nat) → Nat → BitVec w,
         (∀ w x, (w, x) ∉ bs.flatMap coinOf → c w x = c0 w x) ∧
-        execInsts (bs.map coined) (over C c s) = r.map (over C c) ∧ Tracked c bs (over C c s)
+        ∀ c' : (w : Nat) → Nat → BitVec w, (∀ w x, (w, x) ∈ bs.flatMap coinOf → c' w x = c w x) →
+          execInsts (bs.map coined) (over C c' s) = r.map (over C c') ∧ Tracked c' bs (over C c' s)
   | [], s, r, _, _, _, run, c0 => by
     cases run
-    exact ⟨c0, fun _ _ _ => rfl, rfl, trivial⟩
+    exact ⟨c0, fun _ _ _ => rfl, fun _ _ => ⟨rfl, trivial⟩⟩
   | (i, k) :: bs, s, r, fresh, sub, nodup, run, c0 => by
     simp only [List.all_cons, Bool.and_eq_true] at fresh
     simp only [List.flatMap_cons, List.mem_append] at sub
@@ -411,22 +635,26 @@ theorem coined_runs {C : List (Nat × Nat)} : ∀ {bs : List (ChoiceInst × Nat)
     cases run with
     | @trap _ _ _ n e =>
       obtain ⟨c, keep, all⟩ := coined_run fresh.1 (fun x m => sub x (.inl m)) e c0
-      obtain ⟨ex, tr⟩ := all c fun _ _ _ => rfl
-      have ex : (coined (i, k)).exec (over C c s) = none := ex
-      refine ⟨c, fun w x h => keep w x fun m => h (by simp [m]), ?_, tr, fun t e' => ?_⟩
+      refine ⟨c, fun w x h => keep w x fun m => h (by simp [m]), fun c' same => ?_⟩
+      obtain ⟨ex, tr⟩ := all c' fun w x m => same w x (by simp [m])
+      have ex : (coined (i, k)).exec (over C c' s) = none := ex
+      refine ⟨?_, tr, fun t e' => ?_⟩
       · simp only [List.map_cons, execInsts, ex, Option.map_none]
       · rw [ex] at e'; cases e'
     | @cons _ _ _ t n _ e rest =>
       obtain ⟨c1, keep1, all⟩ := coined_run fresh.1 (fun x m => sub x (.inl m)) e c0
-      obtain ⟨c, keep, ex', tr'⟩ := coined_runs fresh.2 (fun x m => sub x (.inr m)) nodup rest c1
-      obtain ⟨ex, tr⟩ := all c fun w x m => keep w x fun m' => apart _ m _ m' rfl
-      have ex : (coined (i, k)).exec (over C c s) = some (over C c t) := ex
-      refine ⟨c, fun w x h => ?_, ?_, tr, fun t' e' => ?_⟩
+      obtain ⟨c, keep, all'⟩ := coined_runs fresh.2 (fun x m => sub x (.inr m)) nodup rest c1
+      refine ⟨c, fun w x h => ?_, fun c' same => ?_⟩
       · simp only [List.flatMap_cons, List.mem_append, not_or] at h
         rw [keep w x h.2, keep1 w x h.1]
-      · simp only [List.map_cons, execInsts, ex]
-        exact ex'
-      · rw [ex] at e'; cases e'; exact tr'
+      · obtain ⟨ex', tr'⟩ := all' c' fun w x m => same w x (by simp [m])
+        obtain ⟨ex, tr⟩ := all c' fun w x m =>
+          (same w x (by simp [m])).trans (keep w x fun m' => apart _ m _ m' rfl)
+        have ex : (coined (i, k)).exec (over C c' s) = some (over C c' t) := ex
+        refine ⟨?_, tr, fun t' e' => ?_⟩
+        · simp only [List.map_cons, execInsts, ex]
+          exact ex'
+        · rw [ex] at e'; cases e'; exact tr'
 
 /-! ## Followed coins -/
 
@@ -576,11 +804,15 @@ def planClaims (ps : List Planned) (bs : List (ChoiceInst × Nat)) (ins ca cb : 
     (o.1, flipOutput (symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca))
       (symExec (bs.map coined) (initSym (newRegs ins) cb)) o.2)
 
+/-- All coins of the statement: the choices of the new side, and the old sites without a plan. -/
+def allCoins (ps : List Planned) (bs : List (ChoiceInst × Nat)) : List (Nat × Nat) :=
+  bs.flatMap coinOf ++ frees ps
+
 /-- The local statement of a region with choices. It has no choice. -/
 def planRule (ps : List Planned) (bs : List (ChoiceInst × Nat)) (ins ca cb : List (Nat × Nat × Nat))
     (outs : List (Nat × Bool × Nat × Nat × Nat)) : Rule where
   inputs := ins.map (·.1)
-  guard := definedAll (coinSlots (bs.flatMap coinOf) ins 0)
+  guard := definedAll (coinSlots (allCoins ps bs) ins 0)
   outputs := (planClaims ps bs ins ca cb outs).map
     (followOut (newRegs ins) (tracks bs (initSym (newRegs ins) cb)))
 
@@ -623,13 +855,13 @@ theorem Runs.lits {A : List ChoiceInst} {s t : Regs} (h : Runs A s (some t)) :
 /-- The kernel test of the step. Everything about the registers is here, and the values are in the rule. -/
 def plannedOK (D : Rel) (ps : List Planned) (bs : List (ChoiceInst × Nat))
     (ins ca cb : List (Nat × Nat × Nat)) (outs : List (Nat × Bool × Nat × Nat × Nat)) (D' : Rel) : Bool :=
-  let C := bs.flatMap coinOf
+  let C := allCoins ps bs
   decide C.Nodup && bs.all (fun b => freshFor C b.1) &&
   ins.all (fun x => if (x.1, x.2.2) ∈ C then x.2.1 == x.2.2 else
     D.related x.1 x.2.1 x.2.2) &&
   subsetOf ca D.oldConst && subsetOf cb D.newConst && cb.all (fun x => notCoin C x.1 x.2.1) &&
   instsSafe (bs.map coined) (initSym (newRegs ins) cb) &&
-  planOK (inputOK ins) C ps (initSym (oldRegs ins) ca) &&
+  planOK (inputOK ins) C (newRegs ins) ps (initSym (oldRegs ins) ca) [] &&
   outs.all (fun o => visible (inputOK ins) C (symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca))
       (if o.2.1 then 1 else o.2.2.1) o.2.2.2.1 && notCoin C (if o.2.1 then 1 else o.2.2.1) o.2.2.2.2) &&
   (planClaims ps bs ins ca cb outs).all (fun o => o.1 == 0 || o.2.dst.monoOn fun _ _ => true) &&
@@ -650,54 +882,62 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
   simp only [subsetOf, List.all_eq_true, decide_eq_true_eq] at hca hcb
   simp only [List.all_eq_true] at hin hcf hout mono
   intro so sn hd rn run
-  obtain ⟨c, _, ex, tracked⟩ := coined_runs fresh (fun _ m => m) nodup run fun _ _ => 0
-  generalize hC : bs.flatMap coinOf = C at *
-  -- The environment of the rule: the inputs of the new side, and the coins.
-  let s := over C c sn
-  let e := plainEnv (initRead (newRegs ins) s)
-  have describes : (initSym (newRegs ins) cb).Describes (initRead (newRegs ins) s) s :=
-    initSym_eval (newRegs ins) cb s fun w i n m => by
+  have nodup' := nodup
+  unfold allCoins at nodup'
+  rw [List.nodup_append] at nodup'
+  obtain ⟨nodupNew, nodupOld, apart⟩ := nodup'
+  have subNew : ∀ x ∈ bs.flatMap coinOf, x ∈ allCoins ps bs := fun x m => List.mem_append.2 (.inl m)
+  have subOld : ∀ x ∈ frees ps, x ∈ allCoins ps bs := fun x m => List.mem_append.2 (.inr m)
+  obtain ⟨c0, _, runs⟩ := coined_runs fresh subNew nodupNew run fun _ _ => 0
+  have runs := fun c (ag : SameOff (frees ps) c c0) => runs c fun w x m =>
+    ag w x fun m' => apart _ m _ m' rfl
+  generalize hC : allCoins ps bs = C at *
+  have describes : ∀ c, (initSym (newRegs ins) cb).Describes (initRead (newRegs ins) (over C c sn)) (over C c sn) :=
+    fun c => initSym_eval (newRegs ins) cb _ fun w i n m => by
       show over C c sn w i = _
       rw [over_free (notCoin_iff.1 (hcf _ m))]
       exact hd.newConst w i n (hcb _ m)
-  have slot : ∀ (k : Nat) (x : Nat × Nat × Nat), ins[k]? = some x →
-      initRead (newRegs ins) s x.1 k = s x.1 x.2.2 := by
-    intro k x h
+  have slot : ∀ c (k : Nat) (x : Nat × Nat × Nat), ins[k]? = some x →
+      initRead (newRegs ins) (over C c sn) x.1 k = over C c sn x.1 x.2.2 := by
+    intro c k x h
     simp [initRead, newRegs, h]
-  have sound : e.Sound := by
-    intro w i
-    refine ⟨by simp [e, plainEnv], ?_⟩
-    cases e.read w i <;> simp [e, plainEnv]
-  have guard : (planRule ps bs ins ca cb outs).guard.holds e = true := by
-    show (definedAll (coinSlots (bs.flatMap coinOf) ins 0)).holds e = true
+  have sound : ∀ c, (coinEnv C (newRegs ins) sn c).Sound := by
+    intro c w i
+    refine ⟨by simp [coinEnv, plainEnv], ?_⟩
+    cases (coinEnv C (newRegs ins) sn c).read w i <;> simp [coinEnv, plainEnv]
+  have guard : ∀ c, (planRule ps bs ins ca cb outs).guard.holds (coinEnv C (newRegs ins) sn c) = true := by
+    intro c
+    show (definedAll (coinSlots (allCoins ps bs) ins 0)).holds _ = true
     rw [hC]
     refine definedAll_holds fun x m => ?_
     obtain ⟨a, b, _, g, mem⟩ := mem_coinSlots (w := x.1) (j := x.2) m
     refine ⟨c x.1 b, ?_⟩
-    have r := slot x.2 (x.1, a, b) (by simpa using g)
-    show initRead (newRegs ins) s x.1 x.2 = _
+    have r := slot c x.2 (x.1, a, b) (by simpa using g)
+    show initRead (newRegs ins) (over C c sn) x.1 x.2 = _
     rw [r]
     exact over_coin mem
-  have pure := execInsts_of_safe describes safe
   obtain ⟨tn, er⟩ : ∃ tn, rn = some tn := by
+    have ex := (runs c0 fun _ _ _ => rfl).1
+    have pure := execInsts_of_safe (describes c0) safe
     cases rn with
     | none => rw [ex] at pure; cases pure
     | some tn => exact ⟨tn, rfl⟩
   subst er
-  have final : over C c tn = pureExec (bs.map coined) s := by
-    rw [ex] at pure
-    exact Option.some.inj pure
-  have high : ∀ w b, (symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval e = over C c tn w b := by
-    intro w b
-    rw [final]
-    exact symExec_eval (bs.map coined) _ s _ describes w b
-  have follows := tracks_sound describes safe tracked
+  have high : ∀ c, SameOff (frees ps) c c0 → ∀ w b, (symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval
+      (coinEnv C (newRegs ins) sn c) = over C c tn w b := by
+    intro c ag w b
+    have pure := execInsts_of_safe (describes c) safe
+    rw [(runs c ag).1] at pure
+    rw [show over C c tn = pureExec (bs.map coined) (over C c sn) from Option.some.inj pure]
+    exact symExec_eval (bs.map coined) _ _ _ (describes c) w b
   -- Each statement of the rule holds without its mask.
-  have claims : ∀ o ∈ planClaims ps bs ins ca cb outs, Refines (o.2.src.eval e) (o.2.dst.eval e) := by
-    intro o m
-    have v := valid e sound guard _ (List.mem_map.2 ⟨o, m, rfl⟩)
-    have v : Refines (o.2.src.eval e) ((o.2.dst.subst (followSym (newRegs ins)
-      (chosen o.1 (tracks bs (initSym (newRegs ins) cb))))).eval e) := v
+  have claims : ∀ c, SameOff (frees ps) c c0 → ∀ o ∈ planClaims ps bs ins ca cb outs,
+      Refines (o.2.src.eval (coinEnv C (newRegs ins) sn c)) (o.2.dst.eval (coinEnv C (newRegs ins) sn c)) := by
+    intro c ag o m
+    have follows := tracks_sound (describes c) safe (runs c ag).2
+    have v := valid _ (sound c) (guard c) _ (List.mem_map.2 ⟨o, m, rfl⟩)
+    have v : Refines (o.2.src.eval (coinEnv C (newRegs ins) sn c)) ((o.2.dst.subst (followSym (newRegs ins)
+      (chosen o.1 (tracks bs (initSym (newRegs ins) cb))))).eval (coinEnv C (newRegs ins) sn c)) := v
     refine v.trans ?_
     have mo := mono o m
     simp only [Bool.or_eq_true, beq_iff_eq] at mo
@@ -708,16 +948,14 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
         | nil => rfl
         | cons t ts ih => simpa [chosen] using ih
       rw [z, none]
-      exact (subst_input o.2.dst e) ▸ .refl _
+      exact (subst_input o.2.dst _) ▸ .refl _
     · rw [Expr.eval_subst]
       refine Expr.eval_mono (ok := fun _ _ => true) (fun w i _ => ?_) _ mo
       refine followSym_refines (c := c) (fun t mt => ?_) w i
       have mt := mem_chosen mt
-      refine ⟨follows t mt, over_coin ?_⟩
-      rw [← hC]
-      exact mem_tracks mt
-  have start : Below (inputOK ins) C (initSym (oldRegs ins) ca) so e := by
-    intro w a p
+      exact ⟨follows t mt, over_coin (subNew _ (mem_tracks mt))⟩
+  have start : ∀ c, Below (inputOK ins) C (initSym (oldRegs ins) ca) so (coinEnv C (newRegs ins) sn c) := by
+    intro c w a p
     simp only [visible, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at p
     obtain ⟨free, p⟩ := p
     unfold initSym at p ⊢
@@ -735,33 +973,33 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
         rw [this] at p
         cases p
       | some k =>
-        simp only [g]
+        simp only
         have at' := (findSlot_get g).2
         simp only [Nat.sub_zero, oldRegs, List.getElem?_map, Option.map_eq_some_iff] at at'
         obtain ⟨x, gx, ex⟩ := at'
         obtain ⟨rfl, rfl⟩ := Prod.mk.inj ex
-        show Refines _ (initRead (newRegs ins) s x.1 k)
-        rw [slot k x gx]
+        show Refines _ (initRead (newRegs ins) (over C c sn) x.1 k)
+        rw [slot c k x gx]
         have h := hin x (List.mem_of_getElem? gx)
         by_cases coin : (x.1, x.2.2) ∈ C
         · simp only [coin, ite_true, beq_iff_eq] at h
           rw [h] at free
           exact absurd coin free
         · simp only [coin, ite_false] at h
-          show Refines _ (over C c sn x.1 x.2.2)
           rw [over_free coin]
           exact hd.related h
-  rcases plan_sound start plan fun o m => claims o (List.mem_append.2 (.inl m)) with u | ⟨to, ro, below⟩
+  obtain ⟨c, ag, u | ⟨to, ro, below⟩⟩ := plan_sound (sn := sn) (H := []) nodupOld subOld
+    (fun _ m => by cases m) (fun c _ => start c) plan fun c ag o m => claims c ag o (List.mem_append.2 (.inl m))
   · exact .inl u
   · refine .inr ⟨to, tn, ro, rfl, ?_⟩
     have vals : ∀ o ∈ outs.map (·.2), Refines
         ((flipOutput (symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca))
-          (symExec (bs.map coined) (initSym (newRegs ins) cb)) o).src.eval e)
+          (symExec (bs.map coined) (initSym (newRegs ins) cb)) o).src.eval (coinEnv C (newRegs ins) sn c))
         ((flipOutput (symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca))
-          (symExec (bs.map coined) (initSym (newRegs ins) cb)) o).dst.eval e) := by
+          (symExec (bs.map coined) (initSym (newRegs ins) cb)) o).dst.eval (coinEnv C (newRegs ins) sn c)) := by
       intro o m
       obtain ⟨o', m', rfl⟩ := List.mem_map.1 m
-      exact claims _ (List.mem_append.2 (.inr (List.mem_map.2 ⟨o', m', rfl⟩)))
+      exact claims c ag _ (List.mem_append.2 (.inr (List.mem_map.2 ⟨o', m', rfl⟩)))
     refine hd.frame frame (fun _ _ no => ro.keep ?_) (fun _ _ no => run.keep ?_) ?_ (ro.lits) (run.lits) ?_
     · simpa [Function.comp_def] using no
     · simpa [Function.comp_def] using no
@@ -778,9 +1016,9 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
         have q := hout o' m'
         rw [eo] at q
         simp only [Bool.false_eq_true, ite_false, Bool.and_eq_true] at q
-        have v : Refines ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) w a).eval e)
-          ((symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval e) := v
-        rw [high, over_free (notCoin_iff.1 q.2)] at v
+        have v : Refines ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) w a).eval _)
+          ((symExec (bs.map coined) (initSym (newRegs ins) cb) w b).eval _) := v
+        rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
         exact (below w a q.1).trans v
     · intro a b m
       simp only [flipOuts, List.mem_filterMap] at m
@@ -797,9 +1035,9 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
         obtain ⟨y, x⟩ := x
         have h : x = (a, b) := h
         subst h
-        have v : Refines (flip ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) 1 a).eval e))
-          ((symExec (bs.map coined) (initSym (newRegs ins) cb) 1 b).eval e) := v
-        rw [high, over_free (notCoin_iff.1 q.2)] at v
+        have v : Refines (flip ((symExec (ps.map Planned.inst) (initSym (oldRegs ins) ca) 1 a).eval _))
+          ((symExec (bs.map coined) (initSym (newRegs ins) cb) 1 b).eval _) := v
+        rw [high c ag, over_free (notCoin_iff.1 q.2)] at v
         exact (flip_mono (below 1 a q.1)).trans v
 
 end GMIR

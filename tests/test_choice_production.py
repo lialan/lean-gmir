@@ -1,8 +1,7 @@
 """Nondeterministic values in the function pipeline (C01): `gmir diff`, evidence and strict replay.
 
 `Production` runs the pairs of choice_cases.py (2 bits) and choice_flows.py (32 bits). A method
-`test_cNN` exists only if the pipeline satisfies the complete acceptance case CNN. The case has no
-method while a required verdict is missing, and `OPEN` lists each correct pair without a verdict.
+`test_cNN` has the acceptance case CNN, and `OPEN` lists each correct pair without a verdict.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -21,13 +20,9 @@ from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 SHARDS = 6
-# Correct pairs with a site in a changed region, or with blocks that are not paired. They have no verdict yet.
-OPEN = {
-    "c01_defined", "c01_defined_back", "c02_copy_to_freeze", "c03_shared", "c03_shared_back", "c04_independent_back",
-    "c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted", "c07_low_bits", "c08_truncated", "c08_truncated_back",
-    "c09_zext", "c11_masked", "c11_masked_back", "c12_uses_back", "c13_narrow", "c13_sign_extension", "c14_divisor_back",
-    "c14_flag_dropped", "c14_freeze", "c14_from_poison", "c15_merge", "c15_operand_copy", "c15_operand_shared",
-    "c15_use_frozen", "c15_use_frozen_back", "c15_use_one_instruction", "c15_use_twice_back"}
+# Correct pairs without a verdict. In c05 the target has fewer blocks. In c06 a freeze leaves a loop, and a
+# relation cannot say that the register before the loop is defined.
+OPEN = {"c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted"}
 
 
 def run_pairs(here, cases):
@@ -95,30 +90,62 @@ class Production(unittest.TestCase):
                 else:
                     self.decided(want, name)
 
+    def test_c01(self):
+        self.decided(PROVED, "c01_defined", "c01_defined_back", "c01_constant", "c01_constant_back")
+
     def test_c02(self):
         self.decided(REFUTED, "c02_no_poison")
-        self.decided(PROVED, "c02_frozen_poison")
+        self.decided(PROVED, "c02_frozen_poison", "c02_copy_to_freeze", "c02_poison_to_choice")
+
+    def test_c03(self):
+        self.decided(PROVED, "c03_shared", "c03_shared_back", "c03_correlated", "c03_correlated_back")
+
+    def test_c04(self):
+        """Zero is one of the results of two choices. Two choices are not one of the results of zero."""
+        self.decided(REFUTED, "c04_independent", "c04_two_choices")
+        self.decided(PROVED, "c04_independent_back", "c04_two_choices_back", "c04_one_choice")
 
     def test_c05(self):
-        self.decided(PROVED, "c05_branches", "c05_branches_back")
+        self.decided(PROVED, "c05_branches", "c05_branches_back", "c05_changed")
         self.decided(REFUTED, "c05_split")
 
     def test_c06(self):
-        self.decided(PROVED, "c06_each_iteration", "c06_before_the_loop")
+        self.decided(PROVED, "c06_each_iteration", "c06_before_the_loop", "c06_each_undefined")
         self.decided(REFUTED, "c06_sunk", "c06_use_sunk")
+
+    def test_c07(self):
+        self.decided(PROVED, "c07_low_bits", "c07_sext")
+
+    def test_c08(self):
+        self.decided(PROVED, "c08_truncated", "c08_truncated_back", "c08_round_trip", "c08_round_trip_back")
+
+    def test_c09(self):
+        self.decided(PROVED, "c09_zext", "c09_zext_wide")
 
     def test_c10(self):
         self.decided(REFUTED, "c10_zext_to_anyext", "c10_high_bits")
 
+    def test_c11(self):
+        """The result of the extension has another value, and only its low bits are read."""
+        self.decided(PROVED, "c11_masked", "c11_masked_back", "c11_masked_wide", "c11_masked_back_wide")
+
     def test_c12(self):
         self.decided(REFUTED, "c12_uses", "c12_two_extensions")
+        self.decided(PROVED, "c12_uses_back")
 
     def test_c13(self):
         self.decided(REFUTED, "c13_not_zero", "c13_not_zero_wide", "c13_sign_extension_back")
-        self.decided(PROVED, "c13_undefined")
+        self.decided(PROVED, "c13_undefined", "c13_narrow", "c13_narrow_wide", "c13_sign_extension")
 
     def test_c14(self):
         self.decided(REFUTED, "c14_not_poison", "c14_flag_added", "c14_divisor")
+        self.decided(PROVED, "c14_from_poison", "c14_freeze", "c14_flag_dropped", "c14_divisor_back")
+
+    def test_c15(self):
+        """Copy, duplicate, merge and delete a definition."""
+        self.decided(PROVED, "c15_merge", "c15_merge_wide", "c15_operand_shared", "c15_operand_copy", "c15_use_frozen",
+                     "c15_use_frozen_back", "c15_use_one_instruction", "c15_use_twice_back", "c15_each_use")
+        self.decided(REFUTED, "c15_split", "c15_operand_apart", "c15_use_twice")
 
     def test_c16(self):
         """Each output alone has the same values on both sides. The pair of outputs does not."""
@@ -130,14 +157,18 @@ class Production(unittest.TestCase):
 
     def test_c17(self):
         """The choice is in the first block. The changed regions are in two other blocks and read it."""
-        self.decided(PROVED, "c17_multi_block")
+        self.decided(PROVED, "c17_multi_block", "c17_changed")
+        kinds = self.steps("c17_changed")
+        self.assertEqual(["planned" in k for k in kinds], [True, True, True, False])
         kinds = self.steps("c17_multi_block")
         self.assertEqual(len(kinds), 4)
         self.assertEqual([("site" in k, "region" in k) for k in kinds], [(True, False), (False, True), (False, True), (False, False)])
 
     def test_c18(self):
         """One choice, two changed regions that read it, and an observation of each region."""
-        self.decided(PROVED, "c18_multi_region", "c18_multi_region_back", "c18_extended")
+        self.decided(PROVED, "c18_multi_region", "c18_multi_region_back", "c18_extended", "c18_changed", "c18_changed_joint")
+        (kinds,) = self.steps("c18_changed")
+        self.assertGreaterEqual(kinds.count("planned"), 2)
         for name in ("c18_multi_region", "c18_extended"):
             (kinds,) = self.steps(name)
             self.assertEqual((kinds.count("site"), kinds.count("region")), (1, 2))
@@ -149,10 +180,6 @@ class Production(unittest.TestCase):
         doc = json.loads((self.evidence("c15_split") / "refutation.json").read_text())
         self.assertEqual(doc["ends"]["old"], dict(kind="returns", fuel=1, every=True))
         self.assertEqual(doc["ends"]["new"].keys(), {"kind", "coins"})
-
-    def test_refuted_directions(self):
-        """The wrong directions of cases that still need a proof of the other direction."""
-        self.decided(REFUTED, "c04_independent", "c04_two_choices", "c15_split", "c15_operand_apart", "c15_use_twice")
 
     def test_ambiguous_programs_have_a_reason(self):
         for name in choice_cases.AMBIGUOUS:
@@ -224,6 +251,28 @@ class Forgery(unittest.TestCase):
             to = steps[k]["to"]
             steps[k:k + 1] = [dict(kind="oldOnly", old=1, new=0, to=to), dict(kind="newOnly", old=0, new=1, to=to)]
         self.forged("c18_multi_region", "composition.json", as_region, one_side, split)
+
+    def test_forged_plan(self):
+        """A changed plan is another statement, so its certificate does not fit."""
+        def planned(doc):
+            return next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "planned")
+
+        def other_value(doc):
+            planned(doc)["plans"] = [p and dict(p, expr=["lit", 32, "0"]) for p in planned(doc)["plans"]]
+
+        def no_claim(doc):
+            planned(doc)["outs"] = []
+
+        def other_mask(doc):
+            planned(doc)["outs"][0][0] ^= 1
+
+        def no_coin(doc):
+            step = planned(doc)
+            step["coins"] = [0] * len(step["coins"])
+
+        def other_certificate(doc):
+            planned(doc)["certificate"] = "0" * 64 + ".gmir"
+        self.forged("c04_one_choice", "composition.json", other_value, no_claim, other_mask, no_coin, other_certificate)
 
 
 if __name__ == "__main__":

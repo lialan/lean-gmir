@@ -108,6 +108,8 @@ def classify(graphs, coverage, instances, side):
 
 
 class Composer:
+    PLANS = False   # `region_plan.PlannedComposer` finds its units itself.
+
     def __init__(self, graphs, coverage, instances):
         self.graphs, self.instances = graphs, instances
         self.kinds = {s: classify(graphs, coverage, instances, s) for s in ("old", "new")}
@@ -137,7 +139,7 @@ class Composer:
             rows = [[] for _ in prog.blocks]
             for index, (b, _) in sorted(prog.where.items(), key=lambda item: item[1]):
                 rows[b].append(index)
-            if prog.CHOICES and (sorted(prog.where.values()) != [
+            if prog.CHOICES and not self.PLANS and (sorted(prog.where.values()) != [
                     (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
                 # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction.
                 fail("need-stronger-fact", "an instruction has an undefined operand")
@@ -153,6 +155,8 @@ class Composer:
                     self.split["new"].add(j)
                     self.literals.add((a[0], a[1]))
         self.mate = {i: j for j, i in self.partner.items() if i is not None}
+        if self.PLANS:
+            return
         # A pass can find one more constant that the two sides load in a different order.
         # Then its readers change too, so the pass runs again.
         for _ in range(len(self.partner) + 2):
@@ -160,10 +164,15 @@ class Composer:
             self.units = [self.block_units(b) for b in range(len(old.blocks))]
             if not self.dirty:
                 break
+        self.facts()
+
+    def facts(self):
+        """The kill set, the constants and the live registers that follow from the units."""
+        old = self.old
         self.kill = set()
         for units in self.units:
             for unit in units:
-                if unit["kind"] in ("oldOnly", "newOnly", "region"):
+                if unit["kind"] in ("oldOnly", "newOnly", "region", "planned"):
                     self.kill.update(unit["wo"] + unit["wn"])
         for b in range(len(old.blocks)):
             for xs, ys in self.edges(b):
@@ -172,7 +181,7 @@ class Composer:
         self.needed = dict(old=set(), new=set())
         for units in self.units:
             for unit in units:
-                if unit["kind"] in ("region", "congruent"):
+                if unit["kind"] in ("region", "congruent", "planned"):
                     self.needed["old"].update((w, i) for w, i, _ in unit["ca"])
                     self.needed["new"].update((w, i) for w, i, _ in unit["cb"])
                 elif unit.get("divisor"):
@@ -653,11 +662,15 @@ class Composer:
             facts = self.apply(unit, facts, strict)
         return facts
 
+    def start(self):
+        """The facts at the function entry, where all registers of the two sides are equal."""
+        return (frozenset(),) * 4
+
     def solve(self):
         count = len(self.units)
         empty = (frozenset(),) * 4
         gamma = [None] * count
-        gamma[0] = empty
+        gamma[0] = self.start()
         work = [0]
         while work:
             b = work.pop()
@@ -706,6 +719,12 @@ class Composer:
                     steps.append(dict(kind=kind, old=unit["old"], new=unit["new"], to=rel(after)))
                 elif kind == "site":
                     steps.append(dict(kind=kind, old=1, new=1, to=rel(after)))
+                elif kind == "planned":
+                    steps.append(dict(
+                        kind=kind, old=unit["old"], new=unit["new"], to=rel(after), ins=unit["slots"],
+                        outs=[[m, *o] for m, o in zip(unit["masks"], unit["outs"], strict=True)],
+                        oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
+                        plans=unit["plans"], coins=unit["coins"], certificate=unit["certificate"]))
                 else:
                     steps.append(dict(
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after),

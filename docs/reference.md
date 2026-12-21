@@ -759,8 +759,10 @@ that the evidence is consistent. It does not mean that every region is proved.
 Read `coverage` and `gaps` before you rely on a result. A loop stays
 `partial`, and `relations.json` lists its seven open obligations. Memory
 accesses, unknown implicit writes, irreducible loops and nondeterministic
-values are gaps. [Nondeterministic values](phase26/choices.md) defines the
-semantics of the last item. The pipeline does not use it yet. Entries in `witnesses` come from a Python interpreter, so
+values are gaps. For the last item, the gap stays in the list, but the function
+can be `PROVED` or `REFUTED`:
+[Nondeterministic values](phase26/choices.md#production) gives the rules and the
+limits. Entries in `witnesses` come from a Python interpreter, so
 they have `trusted: false`. A function with such a witness is never
 `REGIONS_PROVED`.
 

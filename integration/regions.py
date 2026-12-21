@@ -14,6 +14,7 @@ import region_choice
 import region_chunks
 import region_compose
 import region_cycle
+import region_plan
 import region_program
 import region_rank
 from dependencies import search_digest
@@ -131,6 +132,7 @@ class Case:
         self.files, self.local = {"capture.json": capture}, {}
         self.identity = identity(comparison, capture["pairing"])
         self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
+        self.plan = None
         self.sampled = 0
         self.attempts, self.rounds, self.release = [], [], []
         self.unchanged = False
@@ -299,6 +301,39 @@ class Case:
         self.attempts = self.planner.attempts
         self.records = records
 
+    def plan_choices(self):
+        """Propose a proof of the changed regions with choices. Return its local statements.
+
+        `self.plan` is the composition and its statements, or the reason why there is none. It is not
+        necessary if each choice is in unchanged code: then the certificates of the regions are sufficient.
+        """
+        self.plan = None
+        if not self.planner or self.unchanged or self.witness or not self.nondeterministic() or \
+                contract.target_gaps(self.contract) or contract.capture_gaps(self.capture) or \
+                self.contract["conclusion"] == contract.TOTAL or transport() != "kernel-chunks":
+            return []
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        coverage, records = self.files["coverage.json"], self.files["instances.json"]["instances"]
+        try:
+            if self.ready():
+                region_compose.compose(graphs, coverage, records)
+                return []
+        except (region_compose.Failure, region_program.Unsupported, RegionError):
+            pass
+        try:
+            self.plan = region_plan.compose(graphs, coverage, records)
+            return self.plan[1]
+        except (region_compose.Failure, region_program.Unsupported, RegionError) as exc:
+            self.plan = str(exc)
+        except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
+            self.plan = f"internal: {type(exc).__name__}: {exc}"
+        return []
+
+    def ready(self):
+        """Each region has a certificate, and only nondeterministic values block the function claim."""
+        return all(r["status"] == "REGION_PROVED" for r in self.rows) and \
+            set(self.blocking()) <= {region_choice.REASON}
+
     def compose(self, batch):
         """Try the theorem about the whole function. Lean decides it.
 
@@ -325,22 +360,32 @@ class Case:
         return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))
 
     def compose_choices(self, batch):
-        """A function with choices: the theorem if each region has a certificate, else a search for a counterexample.
+        """A function with choices: the theorem, else a search for a counterexample.
 
-        The regions, the certificates, the composition and the evidence are the same as for other functions.
+        The certificates of the regions are sufficient if no changed region has a choice. Else `plan_choices`
+        gave a composition with its own statements.
         """
-        if all(r["status"] == "REGION_PROVED" for r in self.rows) and \
-                set(self.blocking()) <= {region_choice.REASON}:
+        if type(self.plan) is tuple:
+            doc, texts = self.plan
+            failed = [self.answers[t] for t in texts if self.answers[t]["status"] != "PROVED"]
+            if failed:
+                self.function = dict(status="UNKNOWN", reason="composition: a statement about choices has no proof: "
+                                     + str(failed[0].get("reason", failed[0]["status"]))[:300])
+            else:
+                self.compose_regions(batch, ready=True, doc=doc)
+        elif self.plan:
+            self.function = dict(status="UNKNOWN", reason=f"composition: {self.plan}"[:400])
+        elif self.ready():
             self.compose_regions(batch, ready=True)
-            if self.composed:
-                return
+        if self.composed:
+            return
         failed = self.function
         try:
             sides = region_program.programs({"old": self.old.doc, "new": self.new.doc})
             inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
             found = region_choice.find_refutation(sides["old"], sides["new"], inputs)
         except (region_program.Unsupported, RegionError) as exc:
-            self.function = failed or dict(status="UNSUPPORTED", reason=str(exc)[:400])
+            self.function = dict(status="UNSUPPORTED", reason=str(exc)[:400])
             return
         if found:
             given, ends = found
@@ -353,8 +398,11 @@ class Case:
             self.witness, failed = None, self.function
         self.function = failed
 
-    def compose_regions(self, batch, ready=False):
-        """Compose the certificates. `ready` means that only nondeterministic values block the function claim."""
+    def compose_regions(self, batch, ready=False, doc=None):
+        """Compose the certificates. `ready` means that only nondeterministic values block the function claim.
+
+        `doc` is a composition of `region_plan`. It names its own certificates.
+        """
         # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
         status, reason = self.summary()
         if status != "REGIONS_PROVED" and reason != "no changed region" and not ready:
@@ -363,17 +411,20 @@ class Case:
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
         compiled = transport() != "kernel-chunks"
         try:
-            if not all(x["status"] == "PROVED" for x in records) or len(records) != len(self.regions):
-                raise region_compose.Failure("a region has no certificate")
-            doc = region_compose.compose(graphs, self.files["coverage.json"], records)
+            if doc is None:
+                if not all(x["status"] == "PROVED" for x in records) or len(records) != len(self.regions):
+                    raise region_compose.Failure("a region has no certificate")
+                doc = region_compose.compose(graphs, self.files["coverage.json"], records)
+                names = [(x["certificate"], x["rewrite"]) for x in records]
+            else:
+                names = [(name, evidence.statement_name(name)) for name in evidence.planned(doc)]
             if self.contract["conclusion"] == contract.TOTAL:
                 # The total conclusion also needs old-side termination. Without a rank the row stays as it is.
                 doc["conclusion"] = contract.TOTAL
                 doc["termination"] = region_rank.certificate(
                     region_program.program(graphs["old"]), region_program.admissible(self.contract))
             doc = schema.check(doc, "Composition/v1")
-            jobs = {x["certificate"]: ((batch / x["certificate"]).read_bytes(), (batch / x["rewrite"]).read_bytes())
-                    for x in records}
+            jobs = {name: ((batch / name).read_bytes(), (batch / rewrite).read_bytes()) for name, rewrite in names}
             if compiled:
                 # Screening only. Compiled code is in its trusted base, so the row is never PROVED.
                 seen = region_program.check_compiled(doc, graphs, jobs, contract=self.contract)
@@ -381,7 +432,7 @@ class Case:
                                      leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
                 self.planner.log("compose", detail="compiled-transport")
                 return
-            if (cached := os.environ.get("GMIR_CHUNK_CACHE")) and "blockOrder" not in doc:
+            if (cached := os.environ.get("GMIR_CHUNK_CACHE")) and "blockOrder" not in doc and not ready:
                 # Opt-in incremental mode: the same theorem, built as modules with an .olean cache.
                 checked = region_chunks.check_cached(doc, graphs, jobs, cached, contract=self.contract)
             else:
@@ -597,6 +648,10 @@ class Case:
                     (directory / name).write_bytes((batch / name).read_bytes())
             if x["certificateSha256"]:
                 certificates.add(x["certificateSha256"])
+        for name in evidence.planned(self.files.get("composition.json")):
+            for part in (evidence.statement_name(name), name):
+                (directory / part).write_bytes((batch / part).read_bytes())
+            certificates.add(sha256((batch / name).read_bytes()))
         bound = {k: v for k, v in self.files.items() if k != "seeds.json"}
         complete = "proof-plan.json" in bound
         if not complete:
@@ -644,8 +699,15 @@ class Batch:
 
     def prove_more(self, cases):
         """Prove the statements of a later alignment round. A statement with an answer is not proved again."""
+        return self.prove_texts(t for case in cases for _, t in case.goals())
+
+    def plan_choices(self, cases):
+        """Prove the statements about choices of all functions together: each batch checks the library once."""
+        self.prove_texts([t for case in cases for t in case.plan_choices()])
+
+    def prove_texts(self, texts):
         from verify import verify_batch
-        texts = list(dict.fromkeys(t for case in cases for _, t in case.goals() if t not in self.answers))
+        texts = list(dict.fromkeys(t for t in texts if t not in self.answers))
         if texts:
             with self.clock("prove_ms"):
                 rows = verify_batch(self.directory, texts, {}, known={}, submitted=set())
@@ -673,6 +735,7 @@ class Batch:
                 goals = [t for _, t in case.goals()]
                 case.answers = self.answers
                 case.settle(self.answers)
+            self.plan_choices(again)
             with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
                 list(pool.map(lambda case: case.compose(self.directory), again))
             for case in again:
@@ -735,6 +798,7 @@ class Batch:
         for case, *_ in self.cases:
             case.answers = self.answers
             case.settle(self.answers)
+        self.plan_choices([case for case, *_ in self.cases])
         with self.clock("compose_ms"), ThreadPoolExecutor(COMPOSERS) as pool:
             # Each function has its own Lean process. The processes share nothing.
             list(pool.map(lambda entry: entry[0].compose(self.directory), self.cases))

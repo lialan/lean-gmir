@@ -5,11 +5,10 @@ in the GMIR program model. The definitions are in
 [Choice.lean](../../GMIR/Choice.lean). The import and the executor are in
 [region_choice.py](../../integration/region_choice.py).
 
-**Status.** `gmir diff` and strict replay use this model. A proof is possible if
-each choice site is in unchanged code. A refutation is possible if the source
-choices are few enough to examine. A changed region that contains a site has no
-local certificate yet, so a correct change there stays `UNSUPPORTED` with the
-reason `nondeterministic-value`. See [Production](#production).
+**Status.** `gmir diff` and strict replay use this model. A proof is possible for
+unchanged choice sites and for changed regions that contain sites. A refutation is
+possible if the source choices are few enough to examine. See
+[Production](#production) for the limits.
 
 ## Model
 
@@ -71,9 +70,11 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 | `IMPLICIT_DEF` "defines a register without a value", and "each use may observe a different value". | `TargetOpcodes.def` |
 | A use of an `IMPLICIT_DEF` register becomes an `undef` operand. A `COPY` or PHI that reads only `undef` operands becomes `IMPLICIT_DEF`. | `ProcessImplicitDefs.cpp` |
 
-`ProcessImplicitDefs.cpp` was read in an LLVM work tree that is not at the pin.
-A function that needs the `COPY` and PHI rule has no verdict (`implicit-def-copy`)
-until that comparison is done.
+`ProcessImplicitDefs.cpp` was read at the pin. The pass changes a `COPY` or a PHI
+only if each operand is `undef`, and it follows a physical register only in one
+block. `region_choice.implicit_definitions` permits exactly the registers that the
+pass changes. A PHI that has a value on one path, a PHI that reads itself, and a
+physical register thus give no function verdict (`implicit-def-copy`).
 
 **Open point.** The pin does not state that two uses of one `G_IMPLICIT_DEF`
 read the same value. LLVM IR `undef` permits a new value for each use. The model
@@ -122,7 +123,8 @@ choice site. Other functions use `Program` as before.
 
 - **Proof.** The composition has a step `site` for one site on each side. A step
   without a site has the same theorem as before, and `ChoicesSim.det` carries it
-  over. The theorem is `ChoiceProgram.Refines Composition.old Composition.new`.
+  over. A step `planned` proves a changed region that contains sites. The theorem
+  is `ChoiceProgram.Refines Composition.old Composition.new`.
 - **Refutation.** `refutation.json` has the choices of one target execution, and a
   bound for every source execution. The kernel examines each source execution from
   the same entry state. It also checks the recorded kind of the target end.
@@ -133,22 +135,40 @@ A correct pair without a verdict has one of these reasons:
 
 | Reason | Meaning |
 | --- | --- |
-| `nondeterministic-value` | a changed region contains a site |
+| `nondeterministic-value` | the search found no composition and no refutation |
 | `ambiguous-undefined-value` | the pin permits two readings of an undefined value |
-| `implicit-def-copy`, `implicit-def-undef-operand` | a rule of `IMPLICIT_DEF` that is not confirmed at the pin |
+| `implicit-def-copy` | the pinned pass does not change this `COPY` or PHI to `IMPLICIT_DEF` |
+| `implicit-def-undef-operand` | the graph does not say if an `undef` operand names the register of another operand |
 
-[ChoiceRegion.lean](../../GMIR/ChoiceRegion.lean) has the rule for a changed region
-with sites (`ChoicesSim.planned`). It reduces the claim to one ordinary local
-statement: each target choice is an input, and the proof plans each source choice.
-The composer does not use this rule yet.
+### Changed regions with sites
+
+[ChoiceRegion.lean](../../GMIR/ChoiceRegion.lean) has the rule `ChoicesSim.planned`.
+It reduces the claim to one ordinary local statement without choices, `planRule`:
+
+- Each choice of the new side is a defined input, a *coin*. The statement holds for
+  every coin, so the proof does not depend on a choice of the verifier.
+- The proof gives each choice of the old side as an expression over the registers
+  and the coins. The statement has one more output for each condition of this plan,
+  for example that the expression keeps the low bits of a `G_ANYEXT`.
+- All outputs of the region are in one statement, so they share the coins.
+
+[region_plan.py](../../integration/region_plan.py) is the untrusted search. It finds
+the regions, the plans and the statement text. The step names the certificate by the
+digest of the statement. The renderer makes `planRule` again from the two programs,
+and Lean compares it with the rewrite of the certificate (`rfl`). Strict replay does
+the same from the snapshots, and it checks each certificate again.
+
+The rule needs the same blocks on both sides. A function with fewer blocks, or a
+freeze that moves out of a loop, has no proof.
 
 [choice_flows.py](../../tests/choice_flows.py) has 32-bit pairs with several blocks,
 a loop and several changed regions. [test_choice_production.py](../../tests/test_choice_production.py)
 runs all pairs with `gmir diff` and strict replay. Its set `OPEN` lists each correct
-pair that has no verdict yet.
+pair that has no verdict. The class `Forgery` changes the evidence of a refutation, a
+composition and a plan, and strict replay must reject each change.
 
 ```sh
-PYTHONPATH=tests:region-core/tests python3 -S -m unittest test_choice_production
+python3 -S -m unittest discover -s tests -p test_choice_production.py
 ```
 
 ## Acceptance cases

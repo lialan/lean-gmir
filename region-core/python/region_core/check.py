@@ -73,7 +73,16 @@ def prepare(directory, adapter):
             demand(path.is_file(), "instances[].certificate", "missing file")
             certificates[x["certificate"]] = path.read_bytes()
             demand(sha256(certificates[x["certificate"]]) == x["certificateSha256"], "instances[].certificateSha256")
-    check_manifest(files, manifest, {x["certificateSha256"] for x in records if x["certificateSha256"]})
+    planned = {}
+    for name in evidence.planned(files.get("composition.json")):
+        # The statement is the text that Lean compares with the changed region (`planRule`).
+        paths = directory / name, directory / evidence.statement_name(name)
+        demand(all(p.is_file() for p in paths), "composition.blocks[].steps[].certificate", "missing file")
+        planned[name] = tuple(p.read_bytes() for p in paths)
+        demand(sha256(planned[name][1]) + ".gmir" == name, "composition.blocks[].steps[].certificate",
+               "names another statement")
+    check_manifest(files, manifest, {x["certificateSha256"] for x in records if x["certificateSha256"]}
+                   | {sha256(data) for data, _ in planned.values()})
     # Steps 1 and 2: parse the raw snapshots again and rebuild both graphs.
     adapter.check_capture(directory, capture, manifest["identity"])
     graphs, raw, profiles = [], [], []
@@ -165,6 +174,8 @@ def prepare(directory, adapter):
             job = certificates[x["certificate"]], text.encode()
             demand(jobs.setdefault(x["certificate"], job) == job, "instances[].certificate", "used for two statements")
             demand(not r["gaps"], "instances[].status", "a region with a gap has a certificate")
+    for name, job in planned.items():
+        demand(jobs.setdefault(name, job) == job, "composition.blocks[].steps[].certificate", "used for two statements")
     for r in regions:
         demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
@@ -194,7 +205,9 @@ def prepare(directory, adapter):
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
         # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
-        demand(all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
+        # With planned steps the composition has its own statement for each change, and Lean checks that the steps
+        # cover both functions. The region records are then no premise of the theorem.
+        demand(planned or all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
                "function.json", "a region is not proved")
         want = dict(composition=digest(composition), graphs=manifest["graphs"], contractHash=digest(contract),
                     conclusion=contract["conclusion"])
@@ -208,6 +221,8 @@ def prepare(directory, adapter):
         for x in records:
             if x["certificate"]:
                 demand(results[x["certificate"]]["status"] == x["status"], "instances[].status")
+        demand(all(results[name]["status"] == "PROVED" for name in planned), "composition.blocks[].steps[].certificate",
+               "is not a proof")
         if function:
             # Lean checks the composition again, from the rebuilt graphs and the bound certificates.
             checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract)

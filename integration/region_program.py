@@ -400,7 +400,8 @@ def target(inst):
     return inst[:2] if not is_site(inst) else inst[2:4] if inst[0] == "anyext" else inst[1:3]
 
 
-STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site")
+STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "planned")
+CERTIFIED = ("region", "planned")      # These steps name a local certificate.
 
 
 def table(pairs, bits):
@@ -457,10 +458,13 @@ def marked(rows):
     return lean_list(f"({str(r[0]).lower()}, {r[1]}, {r[2]}, {r[3]})" for r in rows)
 
 
-def certificate_source(data, rewrite):
-    """The Lean source of one local certificate, rebuilt by the proof checker."""
+def certificate_source(data, rewrite, guarded=False):
+    """The Lean source of one local certificate, rebuilt by the proof checker.
+
+    `guarded` permits an assumption. The step `planned` compares the complete rule, also its guard.
+    """
     source, result = proof.reconstruct(data, rewrite)
-    require(result["status"] == "PROVED" and "assumptions" not in result, "composition local certificate")
+    require(result["status"] == "PROVED" and (guarded or "assumptions" not in result), "composition local certificate")
     require("import AMDGCN" not in source, "composition local certificate target")
     return source
 
@@ -528,12 +532,13 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
            "set_option maxRecDepth 100000", "set_option maxHeartbeats 0"]
-    used = sorted({s["certificate"] for b in doc["blocks"] for s in b["steps"] if s["kind"] == "region"})
+    steps = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] in CERTIFIED]
+    used, planned = sorted({s["certificate"] for s in steps}), {s["certificate"] for s in steps if s["kind"] == "planned"}
     cases = {}
     for k, name in enumerate(used):
         require(name in certificates, "composition certificate " + str(name))
         cases[name] = k
-        body = proof.namespaced(k, certificate_source(*certificates[name]), "")
+        body = proof.namespaced(k, certificate_source(*certificates[name], guarded=name in planned), "")
         out.append(body.replace(proof.AUDIT, ""))
     # Without this the elaborator reduces a theorem type through `BlockSim` and runs the whole
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
@@ -571,6 +576,20 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 require(len(insts) == take[side], "composition step range")
                 at[side] += take[side]
                 lists[side] = insts
+            if kind == "planned":
+                # A changed region that can have choices. Its certificate is about `planRule`, which has none.
+                require(choices, "composition planned step without a choice")
+                from region_choice import lean_planned_step
+                lines, *texts = lean_planned_step(f"{b}_{k}", step, lists["old"], lists["new"],
+                                                  f"Case{cases[step['certificate']]}")
+                out.extend(lines)
+                for side, text in zip(("old", "new"), texts, strict=True):
+                    parts[side].append(text)
+                out.append(f"theorem s_{b}_{k} : ChoicesSim {rel(current)} {texts[0]} {texts[1]} {rel(step['to'])} := "
+                           f".planned v_{b}_{k} (by decide +kernel)")
+                chain.append(f"s_{b}_{k}")
+                current = step["to"]
+                continue
             sites = [i for side in ("old", "new") for i in lists[side] if is_site(i)]
             if sites:
                 # Only these steps have a rule for a choice. A region with a site needs a certificate about choices.

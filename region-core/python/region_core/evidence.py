@@ -1,5 +1,6 @@
 """Evidence files, their digests and the per-pair manifest."""
 from pathlib import Path
+import re
 
 from . import schema
 from .canon import canonical, digest, loads, require
@@ -50,6 +51,20 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
         protocols={k: f"{v['schema']}#{v['revision']}" for k, v in sorted(files.items())},
         searchDeps=search_deps, checkerDeps=checker_deps, budget=used_budget, trust=trust,
         **{k: hashed(name) for k, name in FILES.items()})
+
+
+def planned(composition):
+    """The certificates of the steps `planned`. No region record names them, so the composition does."""
+    names = {s.get("certificate") for b in (composition or {}).get("blocks", ()) for s in b["steps"]
+             if type(s) is dict and s.get("kind") == "planned"}
+    require(all(type(n) is str and re.fullmatch("[0-9a-f]{64}\\.gmir", n) for n in names),
+            "composition planned certificate name")
+    return sorted(names)
+
+
+def statement_name(certificate):
+    """The file with the statement of a planned certificate. Both names have the digest of the statement."""
+    return certificate.removesuffix(".gmir") + ".mir"
 
 
 def proof_root(plan, certificates):

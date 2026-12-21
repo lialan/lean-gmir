@@ -47,8 +47,8 @@ import re
 from region_core.canon import require
 from region_core.exec import POISON
 from region_graph import check_operands, integer, opcode_table
-from region_program import (FUEL, LOCATIONS, Program, Unsupported, echo_inst, echo_term, lean_inst, lean_list, lean_term,
-                            location, width)
+from region_program import (FUEL, LOCATIONS, PREDICATES, SHAPES, Program, Unsupported, echo_inst, echo_term, lean_atom,
+                            lean_inst, lean_list, lean_term, location, triples, width)
 from region_semantics import function, traps
 
 SITES = ("G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT")
@@ -76,11 +76,8 @@ def source(read):
     return read.get("def", read.get("loc"))
 
 
-def undefined_values(graph):
-    """The definitions and locations that IMPLICIT_DEF leaves without a value: (on all paths, on some paths).
-
-    A location is always in the second set, because it can have a value before the first write.
-    """
+def moves(graph):
+    """The definitions that IMPLICIT_DEF or a COPY of an undef operand makes, and each COPY and PHI as (target, source)."""
     start, copies = set(), []
     for ins in graph["instrs"]:
         key, *extra = ins["opKey"].split(" ")
@@ -90,6 +87,27 @@ def undefined_values(graph):
             copies += [(ins["id"] + "#0", source(r)) for r in ins["reads"] if ins["defs"]]
             copies += [(w["location"], source(w["value"])) for w in ins["writes"]]
     copies += [(t["def"], source(t["value"])) for e in graph["edges"] for t in e["transfer"]]
+    return start, copies
+
+
+def implicit_definitions(graph):
+    """The registers that ProcessImplicitDefs.cpp at the pin changes to IMPLICIT_DEF.
+
+    It changes a COPY or a PHI when each operand is undef. So a PHI that reads itself stays a PHI.
+    """
+    (found, copies), size = moves(graph), -1
+    while size != len(found):
+        size = len(found)
+        found |= {to for to, _ in copies if not to.startswith("$") and all(f in found for t, f in copies if t == to)}
+    return found
+
+
+def undefined_values(graph):
+    """The definitions and locations that IMPLICIT_DEF leaves without a value: (on all paths, on some paths).
+
+    A location is always in the second set, because it can have a value before the first write.
+    """
+    start, copies = moves(graph)
     some, size = set(start), -1
     while size != len(some):
         size = len(some)
@@ -112,9 +130,8 @@ class ChoiceProgram(Program):
     def __init__(self, graph, names=None, order=None):
         self.ambiguous = sharing(graph)
         self.always, self.sometimes = undefined_values(graph)
-        # The values that only the COPY and PHI rule of IMPLICIT_DEF leaves without a value.
-        self.moved = sorted((self.always | self.sometimes) - {
-            ins["id"] + "#0" for ins in graph["instrs"] if ins["opKey"] == "IMPLICIT_DEF"})
+        # The locations, and the PHIs that ProcessImplicitDefs.cpp does not change to IMPLICIT_DEF.
+        self.moved = sorted((self.always | self.sometimes) - implicit_definitions(graph))
         # Instructions that read one register as an undef operand and possibly also as an ordinary one.
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
@@ -139,7 +156,7 @@ class ChoiceProgram(Program):
         """Each condition for a function verdict, proved or refuted. The renderer calls this, so strict replay does too."""
         self.require_unambiguous()
         if self.moved:
-            # ProcessImplicitDefs.cpp was not compared with the pin for COPY, PHI and physical locations.
+            # The pin has no rule for a PHI with a value on one path, and it follows a location only in one block.
             raise Unsupported("implicit-def-copy: " + self.moved[0])
         if self.mixed:
             # The graph does not say if the undef operand names the same register as the other operand.
@@ -311,6 +328,88 @@ def lean_site_step(old, new):
     lemma = "pickFreeze" if kinds == ("pick", "freeze") else old[0]
     require(kinds[0] == kinds[1] or lemma == "pickFreeze", "composition site step kinds")
     return f".{lemma} " + " ".join([test] * dict(pick=1, pickFreeze=1, freeze=2, anyext=2, use=3)[lemma])
+
+
+# A changed region with sites (GMIR/ChoiceRegion.lean)
+
+
+def high_bits(v, w):
+    """The bits of a number of width `w` that an extension from width `v` does not specify."""
+    return (1 << w) - (1 << v)
+
+
+def plannable(key):
+    """A plan can have this operation. Its Lean form needs only the operands."""
+    return key in SHAPES or key.startswith(("G_ICMP:", "G_SEXT_INREG:"))
+
+
+def lean_plan(expr, w):
+    """The planned value of an old site: an expression over registers and coins. Lean checks that it is correct."""
+    require(type(expr) is list and len(expr) in (3, 4), "composition plan expression")
+    kind, *rest = expr
+    if kind == "in":
+        require(all(type(x) is int and x >= 0 for x in rest) and rest[1] == w, "composition plan register")
+        return lean_atom(("in", *rest))
+    if kind == "lit":
+        bits, digits = rest
+        require(bits == w and type(digits) is str and re.fullmatch("[0-9a-f]+", digits) and not int(digits, 16) >> w,
+                "composition plan literal")
+        return lean_atom(("lit", bits, digits))
+    require(kind == "op" and len(rest) == 3, "composition plan expression")
+    key, out, args = rest
+    require(type(key) is str and out == w and type(args) is list and plannable(key), "composition plan operation")
+    texts = []
+    for a in args:
+        require(type(a) is list and len(a) in (3, 4), "composition plan operand")
+        # The width is the second field of a literal and the third field of the others.
+        texts.append(lean_plan(a, a[1] if a[0] == "lit" else a[2]))
+    if key.startswith("G_ICMP:"):
+        require(key[7:] in PREDICATES and len(texts) == 2, "composition plan operation")
+        return f"(.cmp .{key[7:]} {texts[0]} {texts[1]} : Expr {w})"
+    if key.startswith("G_SEXT_INREG:"):
+        require(re.fullmatch("[1-9][0-9]{0,2}", key[13:]) and len(texts) == 1, "composition plan operation")
+        return f"(.sextInReg {key[13:]} {texts[0]} : Expr {w})"
+    count, text = SHAPES[key]
+    require(len(texts) == count, "composition plan operation")
+    return f"({text.format(*texts)} : Expr {w})"
+
+
+def lean_planned(inst, plan):
+    """One old instruction as `Planned`."""
+    if not is_site(inst):
+        require(plan is None, "composition plan of an instruction without a choice")
+        return f".det {lean_inst(inst)}"
+    require(type(plan) is dict, "composition plan is missing")
+    kind, *rest = inst
+    numbers = " ".join(map(str, rest))
+    if plan.keys() == {"coin"}:
+        require(kind == "freeze" and type(plan["coin"]) is int and plan["coin"] >= 0, "composition plan coin")
+        return f".free {numbers} {plan['coin']}"
+    if plan.keys() == {"again"}:
+        require(kind == "freeze" and type(plan["again"]) is int and plan["again"] >= 0, "composition plan coin")
+        return f".again {numbers} {plan['again']}"
+    require(plan.keys() == {"expr", "mask"} and type(plan["mask"]) is int and plan["mask"] >= 0
+            and (kind != "pick" or plan["mask"] == 0), "composition plan fields")
+    value = lean_plan(plan["expr"], rest[1 if kind == "anyext" else 0])
+    return f".{kind} {numbers} {value}" + ("" if kind == "pick" else f" {plan['mask']}")
+
+
+def lean_planned_step(name, step, olds, news, case):
+    """The definitions and theorems of one step `ChoicesSim.planned`: (lines, old list, new list)."""
+    plans, coins = step["plans"], step["coins"]
+    require(type(plans) is list and len(plans) == len(olds) and type(coins) is list and len(coins) == len(news)
+            and all(type(k) is int and k >= 0 for k in coins), "composition planned step")
+    triples(step["outs"], 4, "composition planned outputs")
+    outs = lean_list(f"({m}, false, {w}, {a}, {b})" for m, w, a, b in step["outs"])
+    olds, news = map(lean_planned, olds, plans), (f"({lean_site(i)}, {k})" for i, k in zip(news, coins))
+    rule = (f"planRule p_{name} q_{name} {triples(step['ins'], 3, 'ins')} {triples(step['oldConst'], 3, 'oldConst')} "
+            f"{triples(step['newConst'], 3, 'newConst')} {outs}")
+    lines = [
+        f"def p_{name} : List Planned := {lean_list(olds)}",
+        f"def q_{name} : List (ChoiceInst × Nat) := {lean_list(news)}",
+        f"theorem b_{name} : {rule} = {case}.rewrite := rfl",
+        f"theorem v_{name} : ({rule}).Valid := b_{name} ▸ {case}.verified"]
+    return lines, f"(p_{name}.map Planned.site)", f"(q_{name}.map (·.1))"
 
 
 # Definitions with an ambiguous reading

@@ -224,6 +224,20 @@ class Import(unittest.TestCase):
                 got = self.sites(code, entry=entry)
                 self.assertEqual([s[:len(k)] for s, k in zip(got, kinds, strict=True)], kinds)
 
+    def test_copies_of_undefined_values_follow_the_pinned_pass(self):
+        """ProcessImplicitDefs.cpp changes a COPY or a PHI only if each operand is undef."""
+        use = choice_cases.EACH_USE
+        copied = choice_cases.block(use + "%a:_(i2) = COPY %u(i2)\n%r:_(i2) = G_FREEZE %a", ("%r", 2))
+        both_arms = choice_cases.fx.number(
+            choice_cases.MERGE.format(undefined=use).replace("%x(i2), %bb.2", "%u(i2), %bb.2").splitlines())
+        for lines in (copied, both_arms):
+            program(lines).require_supported()
+        # The first PHI has a value on one path. The second PHI reads itself.
+        carried = "%p:_(i2) = G_PHI %u(i2), %bb.0, %p(i2), %bb.1\n%f:_(i2) = G_FREEZE %p\n"
+        for lines in (choice_cases.merge(use), choice_cases.loop(use, carried)):
+            with self.assertRaisesRegex(Unsupported, "^implicit-def-copy: "):
+                program(lines).require_supported()
+
     def test_implicit_def_has_a_site_at_each_use(self):
         head = "%u:sreg_32(i32) = IMPLICIT_DEF\n"
         entry = ("%x:_(i32) = COPY $vgpr0",)

@@ -1,9 +1,10 @@
-"""MIR pairs with nondeterministic values at 32 bits, for the function pipeline (C02, C04 to C06, C10, C12 to C19).
+"""MIR pairs with nondeterministic values at 32 bits, for the function pipeline.
 
-Each entry is (source, target, expected). In a PROVED pair the choices are the same on both sides, and the
-regions around them change. So each proof has a step for each choice, and the choice crosses the regions,
-the blocks or the loop iterations. In a REFUTED pair one target execution has a result that no source
-execution allows.
+Each entry is (source, target, expected). In the first PROVED pairs the choices are the same on both sides,
+and the regions around them change. So each proof has a step for each choice, and the choice crosses the
+regions, the blocks or the loop iterations. In the pairs of `changed` the choices themselves change, so the
+proof plans each source choice. In a REFUTED pair one target execution has a result that no source execution
+allows.
 """
 import region_fixtures as fx
 
@@ -82,6 +83,47 @@ def regions(k, define=FREEZE, second="%f"):
     return block(define + TWICE[k] + "%k:_(i32) = G_XOR %a, %y\n" + low + "%s:_(i32) = G_ADD %b, %k", "%k", "%s")
 
 
+def changed():
+    """Pairs with a changed choice. The first part of a name is the acceptance case."""
+    second, narrow = "%g:_(i32) = G_FREEZE %x\n", "%n:_(i16) = G_TRUNC %x(i32)\n"
+    anyext, zext, sext = (narrow + f"%f:_(i32) = {op} %n(i16)\n" for op in ("G_ANYEXT", "G_ZEXT", "G_SEXT"))
+    low = "%k:_(i32) = G_CONSTANT i32 65535\n"
+    zero = block("%r:_(i32) = COPY %zero(i32)", "%r")
+    same, apart = block(FREEZE + "%r:_(i32) = G_XOR %f, %f", "%r"), block(FREEZE + second + "%r:_(i32) = G_XOR %f, %g", "%r")
+    undefined, use = "%f:_(i32) = G_IMPLICIT_DEF\n", "%u:vgpr_32(i32) = IMPLICIT_DEF\n"
+    twice = use + "%f:_(i32) = G_FREEZE %u\n" + second.replace("%x", "%u")
+    each = "%a:_(i32) = G_ADD %f, %y\n"
+    return dict(
+        c01_constant=(block("%f:_(i32) = G_FREEZE %two\n", "%f"), block("", "%two"), PROVED),
+        c01_constant_back=(block("", "%two"), block("%f:_(i32) = G_FREEZE %two\n", "%f"), PROVED),
+        c02_poison_to_choice=(block("", "%x"), block(FREEZE, "%f"), PROVED),
+        c03_correlated=(same, zero, PROVED),
+        c03_correlated_back=(zero, same, PROVED),
+        c04_two_choices_back=(apart, zero, PROVED),
+        c04_one_choice=(apart, same, PROVED),
+        # The choice changes before the branch, and both arms and the merge read it.
+        c05_changed=(diamond(0, anyext), diamond(1, zext), PROVED),
+        c06_each_undefined=(loop(0, use, "%f:_(i32) = G_FREEZE %u\n"), loop(1, "", "%f:_(i32) = G_FREEZE %y\n"), PROVED),
+        c07_sext=(block(anyext, "%f"), block(sext, "%f"), PROVED),
+        c08_round_trip=(block(anyext + "%t:_(i16) = G_TRUNC %f(i32)\n%r:_(i32) = G_ZEXT %t(i16)", "%r"),
+                        block(narrow + "%r:_(i32) = G_ZEXT %n(i16)", "%r"), PROVED),
+        c08_round_trip_back=(block(narrow + "%r:_(i32) = G_ZEXT %n(i16)", "%r"),
+                             block(anyext + "%t:_(i16) = G_TRUNC %f(i32)\n%r:_(i32) = G_ZEXT %t(i16)", "%r"), PROVED),
+        c09_zext_wide=(block(anyext + TWICE[0], "%a", "%f"), block(zext + TWICE[1], "%a", "%f"), PROVED),
+        c11_masked_wide=(block(low + zext + "%r:_(i32) = G_AND %f, %k", "%r"),
+                    block(low + anyext + "%r:_(i32) = G_AND %f, %k", "%r"), PROVED),
+        c11_masked_back_wide=(block(low + anyext + "%r:_(i32) = G_AND %f, %k", "%r"),
+                         block(low + zext + "%r:_(i32) = G_AND %f, %k", "%r"), PROVED),
+        c13_narrow_wide=(block(undefined + each, "%a"), block("%a:_(i32) = COPY %y(i32)", "%a"), PROVED),
+        c15_merge_wide=(block(FREEZE + second, "%f", "%g"), block(FREEZE, "%f", "%f"), PROVED),
+        c15_each_use=(block(twice, "%f", "%g"), block(use + "%f:_(i32) = G_FREEZE %u\n", "%f", "%f"), PROVED),
+        # The choice changes in the first block, and two other blocks read it in changed regions.
+        c17_changed=(diamond(0, anyext), diamond(1, sext), PROVED),
+        # The changed choice and two changed regions, with an unchanged instruction between them. Both are observed.
+        c18_changed=(regions(0, anyext), regions(1, zext), PROVED),
+        c18_changed_joint=(regions(0, FREEZE + second, "%g"), regions(1), PROVED))
+
+
 def build():
     """Name to (source, target, expected)."""
     undefined = "%f:_(i32) = G_IMPLICIT_DEF\n"
@@ -90,7 +132,7 @@ def build():
     second = "%g:_(i32) = G_FREEZE %x\n"
     each = block(undefined + TWICE[0], "%a"), block(undefined + TWICE[1], "%a")
     apart = "%g:_(i32) = G_ANYEXT %n(i16)\n"
-    return dict(
+    return changed() | dict(
         c02_frozen_poison=(block(FREEZE + TWICE[0], "%a"), block(FREEZE + TWICE[1], "%a"), PROVED),
         c05_branches=(diamond(0), diamond(1), PROVED),
         c05_branches_back=(diamond(1), diamond(0), PROVED),

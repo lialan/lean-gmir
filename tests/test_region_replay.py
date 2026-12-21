@@ -14,7 +14,7 @@ import dependencies
 import proof
 import region_replay
 from region_core import evidence, instances, proofplan
-from region_core.canon import RegionError, canonical, digest, loads, local_id
+from region_core.canon import RegionError, canonical, digest, loads, local_id, sha256
 from region_core.check import FUNCTION, KINDS
 from region_core.discovery import discover
 from region_core.graph.model import Graph
@@ -43,6 +43,9 @@ def reseal(directory, **changes):
             (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
     files = {n: loads((directory / n).read_bytes()) for n in (*KINDS, *FUNCTION) if (directory / n).is_file()}
     certificates = {x["certificateSha256"] for x in files["instances.json"]["instances"] if x["certificateSha256"]}
+    # The steps `planned` name certificates that no record has. A forged name can have no file.
+    certificates |= {sha256((directory / n).read_bytes()) for n in evidence.planned(files.get("composition.json"))
+                     if (directory / n).is_file()}
     identity = dict(old["identity"], **changes.get("identity", {}))
     new = evidence.manifest(files, files["regions.json"]["regions"], certificates, search_deps=old["searchDeps"],
                             checker_deps=changes.get("checker", old["checkerDeps"]), used_budget=old["budget"],

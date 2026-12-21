@@ -1,4 +1,4 @@
-import GMIR.ChoiceMove
+import GMIR.ChoiceRegion
 
 /-!
 Nondeterministic values (Phase 2.6, C01): universal proofs at 32 bits.
@@ -309,6 +309,9 @@ theorem zext_to_anyext : ¬ zextOld.Refines anyextOld :=
 #print axioms ChoicesSim.oldOnly
 #print axioms ChoicesSim.newOnly
 #print axioms ChoicesSim.region
+#print axioms ChoicesSim.planned
+#print axioms plan_sound
+#print axioms coined_runs
 #print axioms ChoiceValid.of_coins
 #print axioms ChoiceProgram.refines_of_blocks
 #print axioms ChoiceProgram.Refines.trans
