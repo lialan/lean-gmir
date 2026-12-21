@@ -6,7 +6,6 @@ digests, so only the checker and Lean can reject it.
 """
 import argparse
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -28,6 +27,7 @@ from region_core import contract, proofplan, schema
 from region_core.canon import RegionError, canonical, digest, loads
 from region_core.graph.model import Graph
 from region_semantics import Semantics
+from slots import each
 from test_region_compose import AXIOMS
 from test_region_replay import edit, rebuild, reseal
 from test_region_repairs import case_of
@@ -201,8 +201,7 @@ class Refinement(unittest.TestCase):
             if run.returncode:
                 raise AssertionError(f"{mode}: {run.stdout}{run.stderr}")
             return json.loads((cls.root / mode / "report.json").read_text())["functions"], replay(cls.root / mode)
-        with ThreadPoolExecutor(len(MODES)) as pool:
-            cls.runs = dict(zip(MODES, pool.map(diff, MODES)))
+        cls.runs = dict(zip(MODES, each(diff, MODES)))
 
     def evidence(self, name, mode="default"):
         path, = (self.root / mode / "evidence").glob("*-" + name)

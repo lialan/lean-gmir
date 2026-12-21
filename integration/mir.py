@@ -581,6 +581,15 @@ UNDEFINED = "undefined division"
 GIVEN = re.compile(r"given ([1-9][0-9]?)")
 
 
+def trapping_text(text):
+    """True if `parse_text` reads the line `undefined division` in the text."""
+    stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
+    lines = [line for line in stripped if line]
+    if lines and lines[0].startswith("target "):
+        del lines[0]
+    return lines[:1] == [UNDEFINED]
+
+
 def parse_text(text, *, input_types=None):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
     lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
@@ -807,6 +816,9 @@ def read_rewrite(text):
         ops = {op for key in ("source", "target") for _, op, _, _ in obj[key]}
         if "G_AMDGPU_FMED3" in ops or "nnan G_FMINNUM" in ops:
             raise Unsupported("unmodeled median or missing inner nnan")
+        # The conditions of traps.py are about scalar integers. A vector is refused before `fixed.expand` hides it.
+        if trapping and (pointers or ptr_out or any(isinstance(t, tuple) for t in types)):
+            raise Unsupported("division that can trap in a statement with vectors or pointers")
         frozen = "G_FREEZE" in ops
         if frozen:
             allowed = {"G_TRUNC", "G_FREEZE", "G_IMPLICIT_DEF", "COPY", "G_BUILD_VECTOR",

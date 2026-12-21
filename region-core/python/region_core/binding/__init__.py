@@ -7,7 +7,7 @@ from .. import statement
 from ..canon import RegionError, canonical, expand
 from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
-from ..graph.ports import interfaces
+from ..graph.ports import check_order, interfaces, joints_of
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import Groups
@@ -73,6 +73,14 @@ def check_function(old, new, contract, plan, coverage, regions):
         if view == "same" and relation.same(o, n, merges):
             continue
         expected.setdefault((old.name(o), new.name(n), view), []).append(canonical(evidence))
+    # A port for another region is a choice of the plan. The audit demands a region that reads it, and
+    # the outputs below demand one region that proves it.
+    joints = joints_of(plan)
+    for a, b in joints:
+        o, n = old.lookup[a], new.lookup[b]
+        demand(old.producer(o) is not None and new.producer(n) is not None
+               and steps.blocks.get(old.home_of(o)) == new.home_of(n), "cuts[].ports[] between two regions", f"{a} {b}")
+        expected.setdefault((a, b, "same"), []).append(canonical(dict(kind="region", old=a, new=b)))
     listed, found = {}, {}
     for cut in plan["cuts"]:
         for p in cut["ports"]:
@@ -90,6 +98,7 @@ def check_function(old, new, contract, plan, coverage, regions):
             demand((o["old"], o["new"]) == listed[o["id"]][:2], "exits[].outputs[] binding")
             demand(sorted(map(canonical, o["uses"])) == sorted(found[listed[o["id"]]]), "exits[].outputs[].uses")
     demand(set(outputs) == set(listed), "exits[].outputs coverage")
+    check_order(joints, regions)
     for r in regions:
         own = r["exits"][0]["outputs"]
         nodes = [set(expand(r[k]["coveredIds"], len(g.instrs))) | set(expand(r[k]["readOnlyIds"], len(g.instrs)))
@@ -164,7 +173,8 @@ def same_input(relation, old, new, o, n):
     if o is None or n is None:
         # The statement quantifies over a value that only one side reads.
         return True
-    return relation.same(old.lookup[o], new.lookup[n], relation.mates)
+    o, n = old.lookup[o], new.lookup[n]
+    return relation.same(o, n, relation.mates) or (o, n) in relation.joints
 
 
 @guarded
@@ -305,6 +315,8 @@ def relate(old, new, plan, coverage):
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
     relation.mates = relation.merges(steps)
     relation.views = {p["id"]: p["view"] for c in plan["cuts"] for p in c["ports"]}
+    # Another region proves these pairs. `check_function` demands it.
+    relation.joints = {(old.lookup[a], new.lookup[b]) for a, b in joints_of(plan)}
     left, right = {}, {}
     for p in relation.pairs:
         left.setdefault(p[0], []).append(p)
@@ -320,7 +332,7 @@ def relate(old, new, plan, coverage):
 
     def linked(o, n):
         """Direct evidence that n refines o. Pairs do not chain."""
-        if relation.same(o, n, relation.mates):
+        if relation.same(o, n, relation.mates) or (o, n) in relation.joints:
             return True
         a, b = old.producer(o), new.producer(n)
         return any(relation.same(o, w, relation.mates) and congruent(new, w, n)

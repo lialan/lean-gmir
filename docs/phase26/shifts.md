@@ -57,6 +57,10 @@ then also tries the amounts 1, `w-1`, `w` and `w+1` if the amount is not a const
 Before this change, `nuw` to `nsw` on `G_SHL`, and shifts of 96 bits, had the
 result `UNKNOWN`. The samples are not trusted.
 
+The sampler changes at most three inputs in these rows. If a function has more
+inputs, `related_inputs` takes those that the changed operations read. If it has
+only one input, that input gets the amounts.
+
 ## Evidence
 
 The pairs are in [shift_cases.py](../../tests/shift_cases.py), and
@@ -100,6 +104,29 @@ lake env lean tests/RegionShifts.lean
 - LangRef says that `nsw` gives poison if a lost bit differs from the sign bit of
   the result. `shl_nsw_iff` proves the same condition as a signed range.
 - No rule here depends on the target.
+
+### A range test in LLVM that uses the other width
+
+`canCreateUndefOrPoison` in `llvm/lib/CodeGen/GlobalISel/Utils.cpp` asks
+`shiftAmountKnownInRange` if a constant amount is in range. That function compares
+the amount with the width of the amount type, not with the width of the value. The
+two answers differ only if the types differ:
+
+| Shift | LLVM helper | This model |
+| --- | --- | --- |
+| `i32` value, `i64` amount 40 | In range, so no poison | Poison, because 40 >= 32 |
+| `i64` value, `i32` amount 40 | Not in range, so possibly poison | Defined, because 40 < 64 |
+
+This model uses the width of the value, for these reasons:
+
+- LangRef defines the result as poison if the amount is equal to or larger than the
+  number of bits in the value. The IR has one type for both operands, so the helper
+  agrees with LangRef there.
+- The helper is an analysis and not a definition. Its second answer is only less
+  precise. Its first answer calls a poison result defined.
+
+Thus a rewrite that is correct only with the first answer is not a refinement in
+this model.
 
 The author read these files in a local LLVM checkout. That checkout is not known
 to be at the model pin `37a1706d0eac1774701a0a44d9fb4fa542f56fde`, and the text was

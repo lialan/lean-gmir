@@ -750,7 +750,9 @@ integer arithmetic and holds on every target. The machine of a function
 (`provenance.machine`) is what the pinned `llvm-as` reads from the IR module of
 the MIR file and the pinned `llvm-dis` prints: the triple, the data layout,
 each module flag and the function header with each attribute. Build the two
-tools with `integration/ir_tools.sh LLVM_CHECKOUT`, or set `GMIR_IR_TOOLS` or
+tools with `integration/ir_tools.sh LLVM_CHECKOUT` (it replaces an output
+directory only if that is empty, or if its record `ir_tools.sha256` agrees with
+each file and it has no other files), or set `GMIR_IR_TOOLS` or
 `LLVM_BUILD_DIR` to a pinned build that has them. `different` means that any
 part of the machine or the tables differ, so no result applies to one machine.
 Such a function is never `PROVED` or `REFUTED`: its row has the reason

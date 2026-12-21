@@ -45,11 +45,14 @@ def check_manifest(files, manifest, certificates):
         identity=manifest["identity"])
     for k in expected:
         demand(expected[k] == manifest[k], "manifest." + k)
+    check_trust(files["capture.json"], manifest)
+
+
+def check_trust(capture, manifest):
     # The trust of a capture follows from its recorded sensitive paths. A record that says otherwise is rejected.
-    demand(not contracts.trust_problem(files["capture.json"]), "capture.json.trust",
-           contracts.trust_problem(files["capture.json"]) or "")
+    demand(not contracts.trust_problem(capture), "capture.json.trust", contracts.trust_problem(capture) or "")
     # The trust note repeats the capture. Both say the same, so no reader can see one and the checks the other.
-    demand(manifest["trust"]["capture"] == files["capture.json"]["trust"]["capture"], "manifest.trust.capture",
+    demand(manifest["trust"]["capture"] == capture["trust"]["capture"], "manifest.trust.capture",
            "differs from capture.json")
 
 

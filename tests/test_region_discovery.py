@@ -5,7 +5,6 @@ No test gives the pipeline a relation, an invariant, a rank or a function name.
 The abstract half is `region-core/tests/test_relfind.py`; the Lean half is
 `tests/RegionDiscovery.lean`.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -22,6 +21,7 @@ from region_core import evidence
 from region_core.canon import digest, loads
 from region_core.planner import FAILURES
 from region_program import program
+from slots import each
 from test_region_compose import diamonds, spin
 from test_region_replay import edit, reseal
 from test_regions import frozen, gmir
@@ -155,9 +155,7 @@ def setUpModule():
     )
     envs = dict(limit=dict(GMIR_LEAN_SECONDS="1"))
     # Each run starts its own Lean processes. The runs share nothing.
-    with ThreadPoolExecutor(len(jobs)) as pool:
-        futures = {k: pool.submit(run_diff, *args, env=envs.get(k)) for k, args in jobs.items()}
-        STATE["out"] = {k: f.result() for k, f in futures.items()}
+    STATE["out"] = dict(zip(jobs, each(lambda k: run_diff(*jobs[k], env=envs.get(k)), jobs)))
 
 
 def report(run):
@@ -193,8 +191,7 @@ def replay(path, env=None):
 
 
 def replay_all(paths):
-    with ThreadPoolExecutor(4) as pool:
-        return list(pool.map(replay, paths))
+    return each(replay, paths)
 
 
 def forge(run, name, change):

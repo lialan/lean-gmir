@@ -27,6 +27,9 @@ SHARDS = 6
 # Correct pairs without a verdict. In c05 the target has fewer blocks. In c06 a freeze leaves a loop, and a
 # relation cannot say that the register before the loop is defined.
 OPEN = {"c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted"}
+# Pairs without a verdict because `ChoiceProgram.require_supported` rejects a side: an undef operand and an ordinary
+# operand that read one undefined register (implicit-def-undef-operand), or a PHI with an undef arm (implicit-def-copy).
+REJECTED = {"c15_operand_mixed", "c15_operand_mixed_back", "c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"}
 
 
 def run_pairs(here, cases):
@@ -88,7 +91,7 @@ class Production(unittest.TestCase):
                 self.assertEqual(self.replays[name]["claim"]["status"], status)
                 if status == "NO_GMIR_CHANGE":
                     self.assertEqual(want, PROVED)
-                elif name in OPEN or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
+                elif name in OPEN | REJECTED or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
                     self.assertEqual(status, "UNSUPPORTED")
                     self.assertFalse(self.replays[name].get("function"))
                 else:

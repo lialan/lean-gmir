@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from mir import REGISTER, TYPE, Invalid, Unsupported
 from slices import check_p0_layout, check_vector_indices, lower_instructions, memory_change, project
-from target import byte_order, subtargets, target_fields
+from target import byte_order, same_target, subtargets, target_fields
 from worker import BIN, require
 from verdict import summary
 
@@ -421,7 +421,7 @@ def validate(args):
 def diff(args):
     base, a = snapshot(args.before)
     head, b = snapshot(args.after)
-    require((a["triple"], a["layout"]) == (b["triple"], b["layout"]), "incompatible targets")
+    require(same_target((base, head), (a, b)), "incompatible targets")
     left, right = (functions(t, "dump", forward=True) for t in (base, head))
     a["subtargets"], b["subtargets"] = subtargets(base), subtargets(head)
     require(left and right, "expected LLVM YAML MIR dumps")

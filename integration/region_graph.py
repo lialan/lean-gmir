@@ -179,6 +179,7 @@ class Builder:
         self.unknowns, self.regs, self.types = [], {}, {}
         self.locations = {}
         self.written = set()
+        self.lacking, self.first = {}, 0
 
     def unknown(self, kind, at, detail=""):
         self.unknowns.append(dict(kind=kind, at=at, detail=detail))
@@ -201,6 +202,27 @@ class Builder:
         if x[2] and ty and x[2] != ty:
             raise Unsupported("inconsistent type for " + x[1])
         return dict({"def": self.regs[x[1]]}, type=ty or x[2] or "untyped")
+
+    def value(self, text, ident, line):
+        """Read an operand of a PHI, a branch or a return. It can be an undef use.
+
+        These places have no operation key that can name the undef use. ProcessImplicitDefs.cpp makes a use of an
+        IMPLICIT_DEF register an undef use, so the graph gets an IMPLICIT_DEF for it. That definition
+        is in the entry block, which dominates each use. It has no value and thus no place in the execution.
+        One instruction has one definition for each register.
+        """
+        m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
+        if not m:
+            return self.read(text, ident)
+        ty = scalar(m[3]) or self.types.get(m[1], "untyped")
+        if self.types.get(m[1], ty) != ty:
+            raise Unsupported("inconsistent type for " + m[1])
+        if (ident, m[1]) not in self.lacking:
+            self.lacking[ident, m[1]] = dict(
+                id=f"bb.0/{self.first + len(self.lacking)}", origin=dict(line=line, types=[]), opKey="IMPLICIT_DEF",
+                flags=[], valueIdentity="unique", defs=[ty], reads=[], writes=[],
+                effects=effects(unknowns=["nondeterministic-value"]))
+        return dict({"def": self.lacking[ident, m[1]]["id"] + "#0"}, type=ty)
 
     def build(self):
         f = self.f
@@ -232,6 +254,7 @@ class Builder:
                         self.types[m[1]] = scalar(m[3]) if m[3] else "class:" + m[2]
                 here.append((ident, n, left, flags, op, args, memory))
             rows.append(here)
+        self.first = len(rows[0])
         edges, exits = [], []
         instrs = []
         for k, here in enumerate(rows):
@@ -250,6 +273,10 @@ class Builder:
         for k, here in enumerate(rows):
             self.control(k, here, ids, blocks, edges, exits)
         self.transfers(rows, ids, edges)
+        # The new definitions go before the terminators of the entry block, which can read them.
+        at = next((n for n, row in enumerate(rows[0]) if row[4] in ("G_BR", "G_BRCOND", *RETURNS)), self.first)
+        instrs[at:at] = self.lacking.values()
+        table[0]["instrs"][at:at] = [i["id"] for i in self.lacking.values()]
         bad = overlapping(self.locations, self.arch)
         if bad and self.written:
             self.unknown("register-alias", None, bad)
@@ -291,7 +318,7 @@ class Builder:
             if op == "G_BR":
                 record["opKey"] = "br"
             elif op == "G_BRCOND":
-                record.update(opKey="brcond", reads=[self.read(args[0], ident)])
+                record.update(opKey="brcond", reads=[self.value(args[0], ident, n)])
             else:
                 record["opKey"] = ":".join([op, *(a for a in args if not a.startswith("implicit "))])
             return record
@@ -337,26 +364,28 @@ class Builder:
             return record
         return None
 
-    def undef(self, text, defined, undefs):
+    def undef(self, text, slots):
         """Name an undef use of a virtual register as `undef:SLOT:TYPE:SHARE`, or return None.
 
         SLOT is the position among the value operands. The use does not read its register, so it is
-        not a read of the graph. SHARE is the first slot with the same register: MachineOperand.h
-        permits an instruction to rely on one value for all its undef uses of one register.
+        not a read of the graph. SHARE is the slot of the first ordinary use of the same register, or else of the
+        first undef use: MachineOperand.h permits an instruction to rely on one value for all its undef uses
+        of one register, and a use of an IMPLICIT_DEF register is the same as an undef use.
+        `slots` has the register of each value operand so far, and if its use is an undef use. The caller adds
+        SHARE when it knows all operands.
         """
         m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
         if not m:
             return None
-        slot, ty = defined + len(undefs), scalar(m[3]) or self.types.get(m[1], "untyped")
+        slot, ty = len(slots), scalar(m[3]) or self.types.get(m[1], "untyped")
         if m[3] and self.types.get(m[1], ty) != ty:
             raise Unsupported("inconsistent type for " + m[1])
-        share = next((s for name, s in undefs if name == m[1]), slot)
-        undefs.append((m[1], slot))
-        return f"undef:{slot}:{ty}:{share}"
+        slots.append((m[1], True))
+        return f"undef:{slot}:{ty}:"
 
     def operation(self, record, left, flags, op, args, memory, ident):
         """Model a pure integer operation or mark exactly why it is not one."""
-        reads, extra, problems, undefs = [], [], [], []
+        reads, extra, problems, slots = [], [], [], []
         for d in left:
             m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
             if m:
@@ -371,17 +400,23 @@ class Builder:
                 extra.append(a)
             elif "undef " in a:
                 problems.append("nondeterministic-value")
-                extra.append(self.undef(a, len(reads), undefs) or re.sub(r"%\w+", "%", a))
+                extra.append(self.undef(a, slots) or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
+                slots.append((x[1], False))
             elif a.startswith("implicit %"):
                 reads.append(self.read(a.removeprefix("implicit "), ident))
+                slots.append((self.use(a.removeprefix("implicit "), ident)[1], False))
                 extra.append("implicit")
             elif x or a.startswith("implicit $"):
                 problems.append("physical-register-read")
                 extra.append(a)
             else:
                 extra.append(a)
+        for k, x in enumerate(extra):
+            if x.startswith("undef:"):
+                name = slots[int(x.split(":")[1])][0]
+                extra[k] += str(slots.index((name, False) if (name, False) in slots else (name, True)))
         record["reads"] = reads
         key = op
         if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
@@ -458,17 +493,21 @@ class Builder:
             row, args = tail[-1], tail[-1][5]
             if len(tail) > 1 or listed:
                 raise Unsupported("return with successors")
-            observes = []
+            observes, uses = [], [set(), set()]
             for a in args:
                 if not a.startswith("implicit "):
                     if not re.fullmatch(r"-?\d+", a):
                         raise Unsupported("unmodeled return operand " + a)
                     continue
-                x = self.use(a.removeprefix("implicit "), row[0])
-                if not x:
+                text = a.removeprefix("implicit ")
+                x = self.use(text.removeprefix("undef "), row[0])
+                if not x or x[0] == "p" and text.startswith("undef "):
                     raise Unsupported("unmodeled return operand " + a)
                 if x[0] == "v":
-                    r = self.read(a.removeprefix("implicit "), row[0])
+                    r = self.value(text, row[0], row[1])
+                    uses[text.startswith("undef ")].add(x[1])
+                    if uses[0] & uses[1]:
+                        raise Unsupported("a return with an ordinary and an undef use of " + x[1])
                 else:
                     r = dict(loc=x[1], type="untyped")
                 observes.append(dict(slot=len(observes), read=r, type=r["type"]))
@@ -482,7 +521,7 @@ class Builder:
             conds = []
         condition = None
         if conds:
-            condition = self.read(conds[0][5][0], conds[0][0])
+            condition = self.value(conds[0][5][0], conds[0][0], conds[0][1])
             if condition["type"] != "i1":
                 self.unknown("branch-condition-type", name, condition["type"])
             outcomes.append((self.target(conds[0][5][1], ids, "unknown conditional destination"), True))
@@ -536,7 +575,7 @@ class Builder:
                     seen.add(p)
                     # A phi names each predecessor once, for all of its edges.
                     for e in into[k][p]:
-                        e["transfer"].append(dict({"def": ident + "#0"}, value=self.read(value, ident)))
+                        e["transfer"].append(dict({"def": ident + "#0"}, value=self.value(value, ident, n)))
                 if seen != set(into.get(k, {})):
                     raise Unsupported("phi without a value for each incoming edge")
 

@@ -32,10 +32,13 @@ class Failure(Exception):
         return ": ".join(map(str, self.args))
 
 
-def fail(name, detail, release=()):
-    """`release` lists context pairs (old index, new index). With them inside a region the failure can go away."""
+def fail(name, detail, release=(), divide=None):
+    """`release` lists context pairs (old index, new index). With them inside a region the failure can go away.
+
+    `divide` is the id of a region with instructions in two blocks. As two regions it can be composed.
+    """
     failure = Failure(name, detail)
-    failure.release = list(release)
+    failure.release, failure.divide = list(release), divide
     raise failure
 
 
@@ -307,6 +310,8 @@ class Composer:
         dag = row["dag"]
         roots = [dag["outputs"][p["slot"]][0] for p in exits]
         flips = [False] * len(keep) + [r[0] == "n" and dag["nodes"][r[1]][0] == "not" for r in roots]
+        # Ports with equal expressions have one output in the certificate.
+        slots = [p["slot"] for p in exits]
         consts = {}
         for side in ("old", "new"):
             own = {(i[0], i[1]) for i in lists[side]}
@@ -327,7 +332,7 @@ class Composer:
         lits = {side: [(i[0], i[1], literal(i)) for i in lists[side] if literal(i) is not None]
                 for side in ("old", "new")}
         return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, flips=flips, ca=consts["old"],
-                    keep=len(keep),
+                    keep=len(keep), slots=slots if len(set(slots)) < len(slots) else None,
                     lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
@@ -447,6 +452,10 @@ class Composer:
                 limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
                 want = {s: [x for index in expand(row["coveredIds"][s], limit[s]) for x in self.items(s, index)
                             if x in (self.old if s == "old" else self.new).where] for s in ("old", "new")}
+                for side, prog in (("old", self.old), ("new", self.new)):
+                    if len({prog.where[x][0] for x in want[side]}) > 1:
+                        fail("try-other-cut", f"region {row['regionId']} has instructions in two blocks",
+                             divide=row["regionId"])
                 span = {}
                 for side, order, at in (("old", olds, i), ("new", news, j)):
                     # The region takes every instruction up to its last member. A constant between
@@ -735,6 +744,7 @@ class Composer:
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
                         certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {}),
                         **(dict(flips=unit["flips"]) if any(unit.get("flips", ())) else {}),
+                        **(dict(slots=unit["slots"]) if unit.get("slots") else {}),
                         **(dict(traps=unit["traps"]) if unit["traps"] else {}),
                         **(dict(context=unit["context"]) if "context" in unit else {})))
                 facts = after

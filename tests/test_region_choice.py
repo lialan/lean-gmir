@@ -89,9 +89,14 @@ class Reference:
             return self.NOTHING if x.startswith("undef") else regs[x] if x in regs else entry[x][1]
 
         def used(names):
-            """The operands of one instruction. All operands with one register read one value."""
+            """The operands of one instruction. All operands with one register that has no value read one value.
+
+            An undef use is the same as a use of a register without a value.
+            """
             got = {x: raw(x) for x in dict.fromkeys(names)}
-            return {x: choose(1 << self.width[x.split()[-1]]) if v == self.NOTHING else v for x, v in got.items()}
+            new = {x: choose(1 << self.width[x]) for x in dict.fromkeys(
+                x.split()[-1] for x, v in got.items() if v == self.NOTHING)}
+            return {x: new[x.split()[-1]] if v == self.NOTHING else v for x, v in got.items()}
         for _ in range(100):
             jump, phis = None, {}
             for s in self.blocks[here]:
@@ -126,7 +131,7 @@ class Reference:
                         regs[result] = value if value is None else int(value) % (1 << self.width[result])
                     continue
                 if code.startswith("G_PHI"):
-                    phis[target] = regs[names[names.index("%" + came) - 1]]
+                    phis[target] = raw(names[names.index("%" + came) - 1])
                     continue
                 op, nuw = code.split()[0], False
                 if op == "nuw":
@@ -270,15 +275,63 @@ class Import(unittest.TestCase):
         entry = ("%x:_(i32) = COPY $vgpr0",)
         for operands, extra in (("undef %u, %x", "undef:0:i32:0"), ("%x, undef %u", "undef:1:i32:1"),
                                 ("undef %u, undef %u", "undef:0:i32:0 undef:1:i32:0"),
+                                ("%u, undef %u", "undef:1:i32:0"), ("undef %u, %u", "undef:0:i32:1"),
                                 ("undef %u, undef %q", "undef:0:i32:0 undef:1:i32:1")):
             lines = choice_cases.block(head + "%r:_(i32) = G_SUB " + operands, ("%r", 32), entry=entry)
             doc = graph(lines)
             self.assertIn("G_SUB " + extra, [i["opKey"] for i in doc["instrs"]])
             inst = ChoiceProgram(doc).blocks[0][0][-1]
             args = [a[1] for a in inst[2][3]]
-            self.assertEqual(args[0] == args[1], operands == "undef %u, undef %u")
+            self.assertEqual(args[0] == args[1], not {"%x", "%q"} & set(re.findall(r"%\w+", operands)))
             if "%x" in operands:
                 self.assertEqual(args[operands.split(", ").index("%x")], 0)
+
+    def test_undef_operands_of_control(self):
+        """F26-023: a PHI, a branch and a return read an undef use as a use of an IMPLICIT_DEF register."""
+        text = """bb.0:
+successors: %bb.1, %bb.2
+%x:_(i32) = COPY $vgpr0
+%u:sreg_32(i32) = IMPLICIT_DEF
+%c:sreg_32(i1) = IMPLICIT_DEF
+%k:_(i1) = G_CONSTANT i1 true
+G_BRCOND {condition}(i1), %bb.2
+G_BR %bb.1
+bb.1:
+successors: %bb.2
+G_BR %bb.2
+bb.2:
+%p:_(i32) = G_PHI {arm}, %bb.0, %x(i32), %bb.1
+S_ENDPGM 0, implicit {output}"""
+
+        def read(**change):
+            lines = fx.number(text.format(**dict(dict(condition="%k", arm="%x(i32)", output="%p(i32)"), **change)).splitlines())
+            doc = graph(lines)
+            self.assertEqual(doc, graph(lines))
+            return doc, [[i[0] for i in insts if region_choice.is_site(i)] for insts, _ in ChoiceProgram(doc).blocks]
+        for change, sites in ((dict(condition="undef %c"), [["pick"], [], []]),
+                              (dict(arm="undef %u(i32)"), [[], [], ["use"]]),
+                              (dict(arm="undef %u:sreg_32(i32)"), [[], [], ["use"]]),
+                              (dict(output="undef %u(i32)"), [[], [], ["pick"]]),
+                              (dict(output="undef %u(i32), implicit %p(i32), implicit undef %u(i32)"), [[], [], ["pick"]])):
+            with self.subTest(**change):
+                doc, found = read(**change)
+                self.assertEqual(found, sites)
+                self.assertEqual(found, read(**{k: v.replace("undef ", "") for k, v in change.items()})[1])
+                self.assertEqual(sharing(doc), [(sharing(doc)[0][0], "a branch condition")] if "condition" in change else [])
+                # Production still gives no program for a value without a rule.
+                with self.assertRaisesRegex(Unsupported, "nondeterministic-value|unmodeled-effect"):
+                    region_program.Program(doc)
+        for change in (dict(output="undef $vgpr5"), dict(output="%u(i32), implicit undef %u(i32)"),
+                       dict(arm="undef %u(i16)")):
+            with self.subTest(**change), self.assertRaises((Unsupported, region_graph.Unsupported, Invalid)):
+                read(**change)
+
+    def test_undef_use_of_a_register_with_a_value_on_some_paths(self):
+        """The ordinary use has the value of its path, so one value for both uses is not certain."""
+        lines = [s.replace("G_SUB %4, %2", "G_SUB %4, undef %4") for s in choice_cases.merge(choice_cases.EACH_USE)]
+        self.assertIn("undef", " ".join(lines))
+        with self.assertRaisesRegex(Unsupported, "without a value on some paths"):
+            program(lines)
 
     def test_a_program_without_sites_is_the_old_projection(self):
         compared = 0
@@ -326,6 +379,29 @@ class Execution(unittest.TestCase):
                 for entry in entries(lines):
                     with self.subTest(name=name, entry=entry):
                         self.assertEqual(plain(behaviors(p, registers(entry))), r.results(entry))
+
+    def test_legal_inputs(self):
+        """F26-025: the cases with inputs of 32 bits. The high bits have no effect."""
+        checked, rng = 0, random.Random(25)
+        for name, (*sides, _) in CASES.items():
+            for lines in sides:
+                wide = choice_cases.legal(lines)
+                if wide is None:
+                    self.assertIn("place", name)
+                    continue
+                self.assertEqual([s for s in wide if re.search(r" = COPY \$", s) and "(i32) = " not in s], [])
+                self.assertEqual(sum("G_TRUNC" in s for s in wide) - sum("G_TRUNC" in s for s in lines),
+                                 sum(" = COPY $" in s for s in lines))
+                p, r = program(wide), Reference(lines)
+                for entry in entries(lines):
+                    inputs = {n: (32, v if v is None else v | rng.randrange(1 << 32) >> w << w) for n, (w, v) in entry.items()}
+                    with self.subTest(name=name, entry=inputs):
+                        self.assertEqual(plain(behaviors(p, registers(inputs))), r.results(entry))
+                        checked += 1
+        self.assertGreater(checked, 500)
+        # A physical register as an output, at its own width.
+        lines = choice_cases.block("%u:vgpr_32(i32) = IMPLICIT_DEF\n$vgpr2 = COPY %u(i32)", ("$vgpr2", 32), entry=())
+        self.assertEqual([i[:2] for i in program(lines).blocks[0][0] if region_choice.is_site(i)], [("use", 32)])
 
     def test_acceptance_cases(self):
         for name, (source, target, expected) in CASES.items():
@@ -461,11 +537,39 @@ class Sharing(unittest.TestCase):
     def test_control_flow(self):
         define = "%f:_(i2) = G_IMPLICIT_DEF\n"
         self.assertEqual([w for _, w in sharing(graph(choice_cases.loop(before=define)))],
-                         ["a use in another block of a function with a loop"])
+                         ["a use that a loop repeats"])
         self.assertEqual([w for _, w in sharing(graph(choice_cases.loop(inside=define)))], ["several uses"])
         self.assertEqual(sharing(graph(choice_cases.loop(inside=choice_cases.FREEZE))), [])
         lines = [s.replace("G_CONSTANT i1 true", "G_IMPLICIT_DEF") for s in choice_cases.branch("true", True)]
         self.assertEqual([w for _, w in sharing(graph(lines))], ["a branch condition"])
+
+    def test_a_use_that_runs_once_for_each_definition(self):
+        """F26-024: only a loop that has the use and not the definition repeats the use."""
+        text = """bb.0:
+successors: %bb.1
+%x:_(i2) = COPY $vgpr0
+%c:_(i1) = COPY $vgpr1
+{entry}G_BR %bb.1
+bb.1:
+successors: %bb.2
+{before}G_BR %bb.2
+bb.2:
+successors: %bb.3
+{head}G_BR %bb.3
+bb.3:
+successors: %bb.4, %bb.2
+{latch}G_BRCOND %c(i1), %bb.4
+G_BR %bb.2
+bb.4:
+{after}S_ENDPGM 0, implicit %r(i2)"""
+        define, use = "%u:_(i2) = G_IMPLICIT_DEF\n", "%r:_(i2) = G_XOR %u, %x\n"
+        for at, to, repeated in (("entry", "before", False), ("entry", "after", False), ("before", "after", False),
+                                 ("head", "latch", False), ("head", "after", False), ("latch", "after", False),
+                                 ("entry", "head", True), ("entry", "latch", True), ("before", "latch", True)):
+            with self.subTest(define=at, use=to):
+                parts = dict(dict.fromkeys(("entry", "before", "head", "latch", "after"), ""), **{at: define, to: use})
+                found = sharing(graph(fx.number(text.format(**parts).splitlines())))
+                self.assertEqual([w for _, w in found], ["a use that a loop repeats"] if repeated else [])
 
 
 class Lean(unittest.TestCase):

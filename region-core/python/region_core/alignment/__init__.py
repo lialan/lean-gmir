@@ -4,6 +4,7 @@ The output asserts no relation. Relation Discovery is a separate module and
 neither module imports the other.
 """
 from ..canon import local_id  # noqa: F401
+from ..graph.ports import joints_of
 from ..graph.relate import pairs_of
 from . import control, matching
 from .plan import Plan, build, finish, validate
@@ -58,8 +59,8 @@ def align(old, new, contract, seeds, budget, providers=None, hints=None):
     return plans
 
 
-def replan(plan, old, new, release):
-    """Move context pairs into the changed part at the planner's request."""
+def replan(plan, old, new, release=(), joints=()):
+    """Move context pairs into the changed part, or cut the changed part at `joints`, at the planner's request."""
     release = {tuple(p) for p in release}
     pairs = pairs_of(plan.context, old, new)
     kept = [p for p in pairs if p not in release]
@@ -69,7 +70,8 @@ def replan(plan, old, new, release):
     new_doc, context = finish(old, new, doc["contractHash"], kept,
                               [c for c in doc["cuts"] if c["kind"] == "control"], doc["arcs"], gaps,
                               dict(alternatives=doc["alternatives"], truncated=doc["truncated"],
-                                   parent=doc["id"], expansions=doc["expansions"] + rows))
+                                   parent=doc["id"], expansions=doc["expansions"] + rows),
+                              joints_of(doc) | set(joints))
     return Plan(new_doc, context, plan.stats, plan.vetoes)
 
 

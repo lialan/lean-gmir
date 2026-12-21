@@ -3,8 +3,11 @@
 Results are untrusted. They serve as an oracle for tests and as a source of
 witnesses. An adapter supplies every operation through `semantics.function`.
 """
+from collections import Counter
 from itertools import product
 import random
+
+from ..statement import postorder
 
 POISON = "poison"
 
@@ -200,11 +203,61 @@ def limits(graphs, semantics):
     limit = getattr(semantics, "limit", None)
     found = set()
     for g in graphs if limit else ():
-        for i, ins in enumerate(g.instrs):
+        for i in g.reach_instr:  # Another instruction has no operands.
+            ins = g.instrs[i]
             at = limit(ins["opKey"], tuple(ins["defs"]))
             if at and g.operands[i][at[0]] not in g.const:
                 found.add(at[1])
     return sorted(found)
+
+
+def read_by(graph, i):
+    """The entry locations that instruction `i` depends on through data, with their distances."""
+    found, seen, level, distance = {}, set(), list(graph.operands[i]), 0
+    while level:
+        after = []
+        for v in level:
+            if v in seen:
+                continue
+            seen.add(v)
+            kind, a, _ = graph.value[v]
+            if kind == "entry":
+                found[a] = distance
+            elif kind == "write":
+                after += [x for x in graph.write_info[v] if x is not None]
+            elif v in graph.incoming:
+                after += graph.incoming[v].values()
+            elif kind == "instr":
+                after += graph.operands[a]
+        level, distance = after, distance + 1
+    return found
+
+
+def related_inputs(inputs, graphs, count=3, budget=32):
+    """Positions of the inputs for the boundary rows, in their order.
+
+    With more than `count` inputs, those come first that a changed operation reads: a kind of operation that
+    one function has more often than the other, for example with a new flag. The rarest kind comes first,
+    then the nearest input. `budget` limits the operations that this function follows.
+    """
+    if len(inputs) <= count:
+        return list(range(len(inputs)))
+
+    def kind(ins):
+        return (ins["opKey"], *ins["flags"], None, *ins["defs"], None, *(r["type"] for r in ins["reads"]))
+    totals = [Counter(kind(g.instrs[i]) for i in g.reach_instr if g.operands[i]) for g in graphs]
+    changed = []
+    for side, g in enumerate(graphs):
+        for i in g.reach_instr:
+            own, other = (t[kind(g.instrs[i])] for t in (totals[side], totals[1 - side]))
+            if g.operands[i] and own > other:
+                changed.append((own, side, i))
+    rank = {}
+    for own, side, i in sorted(changed)[:budget]:
+        for location, distance in read_by(graphs[side], i).items():
+            rank[location] = min(rank.get(location, (own, distance)), (own, distance))
+    order = sorted(range(len(inputs)), key=lambda k: (rank.get(inputs[k]["location"], (float("inf"), 0)), k))
+    return sorted(order[:count])
 
 
 def boundary_rows(inputs, graphs, semantics=None):
@@ -212,6 +265,7 @@ def boundary_rows(inputs, graphs, semantics=None):
 
     One input is the sign bit of a narrower type of the functions, or half of the signed limit. The other
     inputs are 2. If an operand has a limit, one more input goes through the values next to that limit.
+    A function with only one input gets these values in it.
 
     The last rows have a signed limit with minus one, for the overflow of a signed division, and the largest
     signed or unsigned value, for a sum that wraps. There, the other inputs are 2 or their largest value, so that
@@ -220,19 +274,26 @@ def boundary_rows(inputs, graphs, semantics=None):
     types = {t for g in graphs for i in g.instrs for t in (*i["defs"], *(r["type"] for r in i["reads"]))}
     signs = {7, 15, 31, *(w - 1 for w in map(bits, types) if w)}
     widths = [bits(x["type"]) for x in inputs]
+    first = [(i, widths[i]) for i in related_inputs(inputs, graphs)]
     rows = [[1 << k if j == i else 2 % (1 << v) for j, v in enumerate(widths)]
-            for i, w in list(enumerate(widths))[:3] for k in sorted({*signs, w - 2}) if 0 <= k < w - 1]
-    first = list(enumerate(widths))[:3]
+            for i, w in first for k in sorted({*signs, w - 2}) if 0 <= k < w - 1]
     near = dict.fromkeys(n for top in limits(graphs, semantics) for n in (1, top - 1, top, top + 1))
     rows += [[x if j == i else n if j == k else 2 % (1 << v) for j, v in enumerate(widths)]
              for i, w in first for k, u in first if i != k
              for n in near for x in dict.fromkeys((1, 1 << max(w - 2, 0))) if n < 1 << u]
+    if len(widths) == 1:
+        rows += [[n] for n in near if n < 1 << widths[0]]
     rows += [[1 << k if j == i else (1 << v) - 1 for j, v in enumerate(widths)]
              for i, w in first for k in sorted(signs) if k < w]
     rows += [[top if j == i else rest for j, rest in enumerate(others)]
              for i, w in first for top in ((1 << w - 1) - 1, (1 << w) - 1)
              for others in ([2 % (1 << v) for v in widths], [(1 << v) - 1 for v in widths])]
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
+
+
+def common(a, b):
+    """The entries (sample, old value, new value) that both sides have. None: the run did not reach the value."""
+    return [(k, x, y) for k, (x, y) in enumerate(zip(a, b)) if x is not None and y is not None]
 
 
 def refines(old, new):
@@ -243,6 +304,9 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
     """Run both graphs on one input set. Return witness, banks and counts.
 
     Straight code also gets the boundary rows. Other code gets them if `boundary` is set.
+
+    A bank gives each value one entry for each kept row, in one order for both sides. The entry is None
+    if the value has no definition on this row, so use `common` to compare two values.
 
     `stalled` lists the rows on which exactly one side used all its steps.
     Such a row is no witness. It only says where to look for a cycle.
@@ -291,7 +355,8 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
             outcomes.append((x, y))
             short -= x["status"] == "done" and y["status"] != "limit"
         result["inputs"] = len(rows)
-        both = [{n: tuple(v for _, v in sorted(t.items())) for n, t in bank.items()} for bank in (left, right)]
+        kept = sorted({k for bank in (left, right) for t in bank.values() for k in t})
+        both = [{n: tuple(map(t.get, kept)) for n, t in bank.items()} for bank in (left, right)]
         if any(both):
             result["banks"] = [dict(source="data", old=both[0], new=both[1])]
     for row, (x, y) in zip(rows, outcomes, strict=True):
@@ -312,7 +377,11 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
 
 
 def check_statement(dag, semantics, *, count=64, extra=(), seed=1):
-    """Search a local statement for a concrete counterexample."""
+    """Search a local statement for a concrete counterexample.
+
+    A trap is undefined behavior of its side, also if no output shows the result. If the source traps, the
+    target can do anything. If only the target traps, the row is a counterexample, and `output` is None.
+    """
     widths = [bits(t) for t in dag["inputs"]]
     if None in widths:
         raise Unsupported("statement input type")
@@ -332,13 +401,22 @@ def check_statement(dag, semantics, *, count=64, extra=(), seed=1):
     rows += [[rng.getrandbits(w) for w in widths] for _ in range(count)]
     functions = [semantics.function(op, tuple(flags), tuple(ref_type(dag, r) for r in args), tuple(types))
                  for op, flags, types, args in dag["nodes"]]
+    traps, sides = trap_test(semantics), [set(postorder(dag, s)) for s in (0, 1)]
+    kinds = [tuple(ref_type(dag, r) for r in args) for *_, args in dag["nodes"]]
     for row in rows:
-        values = []
+        values, undefined = [], [False, False]
 
         def read(r):
             return row[r[1]] if r[0] == "in" else int(r[2], 16) if r[0] == "lit" else values[r[1]][r[2]]
-        for f, (*_, args) in zip(functions, dag["nodes"]):
-            values.append(f(*[read(r) for r in args]))
+        for k, (f, (op, *_, args)) in enumerate(zip(functions, dag["nodes"])):
+            xs = [read(r) for r in args]
+            if traps(op, kinds[k], xs):
+                undefined = [bad or k in side for bad, side in zip(undefined, sides)]
+            values.append(f(*xs))
+        if undefined[0]:
+            continue
+        if undefined[1]:
+            return dict(inputs=list(row), output=None, old="defined", new="undefined")
         for k, (a, b) in enumerate(dag["outputs"]):
             x, y = read(a), read(b)
             if not refines(x, y):

@@ -16,9 +16,9 @@ from region_graph import (Syntax, architecture, build_graph, build_profile, flag
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
-from region_core import contract, schema
+from region_core import contract, evidence, schema
 from region_core.graph.model import Graph, content_digest
-from worker import HEADER
+from worker import HEADER, run_tree
 
 SIDES = dict(old="before", new="after")
 # These pairing fields come from the request. The manifest repeats them.
@@ -167,9 +167,9 @@ class Adapter:
             for k, (_, text) in enumerate(jobs):
                 paths.append(Path(tmp) / f"{k}.mir")
                 paths[-1].write_bytes(text)
-            run = subprocess.run([sys.executable, "-E", "-s", "-S", proof.__file__, *paths],
-                                 timeout=proof.replay_limit(len(jobs)),
-                                 input=b"".join(data for data, _ in jobs), capture_output=True)
+            run = run_tree([sys.executable, "-E", "-s", "-S", proof.__file__, *paths],
+                           timeout=proof.replay_limit(len(jobs)), input=b"".join(data for data, _ in jobs),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if run.returncode:
             demand(b"Rejected" not in run.stderr, "certificates",
                    run.stderr.decode(errors="replace").strip().splitlines()[-1])
@@ -192,6 +192,22 @@ def find(directory):
 def function_key(request, graphs):
     """Keep semantic inputs, excluding the original dump and its source locations."""
     return digest(dict(request, graphs={side: content_digest(g) for side, g in graphs.items()}))
+
+
+def check_unbound(path, manifest):
+    """Check a record without a contract. It states no result, but it names its capture and the trust of it."""
+    schema.check(manifest, "EvidenceManifest/v1")
+    capture = evidence.read(path, "capture.json", "Capture/v1")
+    demand(digest(capture) == manifest["captureHash"], "manifest.captureHash")
+    core.check_trust(capture, manifest)
+    for k in IDENTITY:
+        demand(capture["pairing"].get(k) == manifest["identity"].get(k), "capture.pairing." + k)
+    # Only a record with a contract can have a region or a claim about the function.
+    for k in ("alignmentHash", "coverageHash", "relationHash", "instancesHash", "compositionHash", "functionHash",
+              "refutationHash", "regionsHash", "proofRoot"):
+        demand(manifest[k] is None, "manifest." + k, "a record without a contract")
+    demand(not manifest["regionHashes"] and manifest["trust"]["binding"] == "python-checked", "manifest.trust.binding",
+           "a record without a contract")
 
 
 def check_index(directory):
@@ -240,6 +256,8 @@ def check_index(directory):
         else:
             demand(x["semanticKey"] is None, where + ".semanticKey")
             demand(x["status"] in ("UNSUPPORTED", "INVALID_INPUT", "UNKNOWN"), where + ".status")
+            if contract.capture_gaps(json.loads((path / "capture.json").read_bytes())):
+                demand(x["status"] != "INVALID_INPUT", where + ".status")
         if x["status"] == "REGIONS_REFUTED":
             demand(bound and any(r["status"] == "REFUTED" for r in
                                  json.loads((path / "instances.json").read_bytes())["instances"]), where + ".status")
@@ -320,6 +338,7 @@ def replay_directory(directory):
                 part = prepare_statement(path.parent.parent, manifest)
                 statements.append((row, part, manifest["claim"]))
             elif manifest.get("contractHash") is None:
+                check_unbound(path, manifest)
                 row.update(status="NO_EVIDENCE", reason="no region evidence was produced")
             else:
                 work.append((row, *core.prepare(path, adapter)))

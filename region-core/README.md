@@ -57,6 +57,10 @@ Regenerate evidence after updating the checker. Strict replay rejects older
 schema revisions. Phase 01.1 raised the revision of AlignmentPlan,
 ComparisonContract, Coverage, ProofPlan, RegionPair, RegionSet, RelationSet
 and TargetProfile.
+A port has a use of the kind `region` if another region reads the pair of values.
+One region proves the pair and the other one takes it as an input. The checker
+demands both, the aligned block of the two definitions, and that no region relies
+on itself.
 A plan lists in guardRefs each branch that both sides take in one step, and
 in excludedPairs each pair of outcomes that cannot occur together. A phased
 arc leaves guardRefs empty, because its phaseSteps hold the guards.

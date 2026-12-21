@@ -755,6 +755,14 @@ theorem regionRule_keep {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
     exact .refl _
   · exact v e s g x hx
 
+/-- The outputs of a certificate at the positions `ks`. Two ports of a region can have one output there. -/
+theorem Rule.Valid.at {r r' : Rule} (ks : List Nat) (v : r.Valid) (guard : r'.guard = r.guard)
+    (outs : r'.outputs = ks.filterMap (r.outputs[·]?)) : r'.Valid := by
+  intro e s g o m
+  rw [outs] at m
+  obtain ⟨k, _, h⟩ := List.mem_filterMap.1 m
+  exact v e s (guard ▸ g) o (List.mem_of_getElem? h)
+
 /-! Edges, terminators and blocks -/
 
 /-- The value that a PHI takes on one edge: a register or a literal. -/

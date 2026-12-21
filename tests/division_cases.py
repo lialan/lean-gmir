@@ -177,15 +177,15 @@ def build():
         both(out, name, op + TAIL, target + TAIL, REFUTED, REFUTED)
     both(out, "sdiv_2_expanded", "%r = G_SDIV %x, #2" + TAIL, "%b = G_LSHR %x, #31\n%d = G_ADD %x, %b\n%r = G_ASHR %d, #1" + TAIL,
          VALID, VALID)
-    # B19 with control flow. In the arm, the divisor is not zero. The composition has no rule for one region in two
-    # blocks, with or without a division, so `urem_from_entry` is only a valid pair.
+    # B19 with control flow. In the arm, the divisor is not zero. In `urem_from_entry`, the changed divisor of the entry
+    # block and the changed remainder of the arm are two regions with a port between them.
     urem, udiv = "%r = G_UREM %x, %y", "%r = G_UDIV %x, %y"
     k = "%k = G_CONSTANT i32 {}\n"
     for name, old, new, expected in (
             ("urem_lowered", ("", urem), ("", lowered("UREM")), PROVED),
             ("srem_lowered", ("", "%r = G_SREM %x, %y"), ("", lowered("SREM")), PROVED),
             ("divisor_from_entry", ("%d = G_AND %y, %x", "%r = G_UDIV %x, %d"), ("%d = G_AND %x, %y", "%r = G_UDIV %x, %d"), PROVED),
-            ("urem_from_entry", ("%d = G_AND %y, %x", "%r = G_UREM %x, %d"), ("%d = G_AND %x, %y", lowered("UREM", y="%d")), VALID),
+            ("urem_from_entry", ("%d = G_AND %y, %x", "%r = G_UREM %x, %d"), ("%d = G_AND %x, %y", lowered("UREM", y="%d")), PROVED),
             ("urem_same_divisor", ("%d = G_ADD %y, %x", "%r = G_UREM %x, %d"), ("%d = G_ADD %y, %x", lowered("UREM", y="%d")), PROVED),
             ("unused_safe", ("", "%r = G_ADD %x, %y"), ("", k.format(7) + "%u = G_SDIV %y, %k\n%r = G_ADD %x, %y"), PROVED),
             ("unused_register", ("", "%r = G_ADD %x, %y"), ("", "%u = G_UDIV %y, %x\n%r = G_ADD %x, %y"), REFUTED),

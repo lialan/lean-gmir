@@ -6,6 +6,7 @@ veto a relation. It never closes one.
 """
 from .. import schema
 from ..canon import digest
+from ..exec import common
 from ..graph.loopdoc import loop_records, obligations
 from ..graph.relate import pairs_of
 from ..relations import offered, port_cuts, required, row
@@ -22,12 +23,12 @@ def agrees(x, y, flip=False):
 
 
 def veto(providers, old, new, flip=False):
-    """Return (agrees, witness) from the first bank that covers the pair. `flip` is the view `not`."""
+    """Return (agrees, witness) from the first bank with a sample of both values. `flip` is the view `not`."""
     for bank in providers or ():
         a, b = bank["old"].get(old), bank["new"].get(new)
-        if a is None or b is None:
+        if a is None or b is None or not (rows := common(a, b)):
             continue
-        for k, (x, y) in enumerate(zip(a, b)):
+        for k, x, y in rows:
             if not agrees(x, y, flip):
                 return False, dict(sample=k, oldValue=str(x), newValue=str(y), source=bank["source"])
         return True, dict(source=bank["source"])

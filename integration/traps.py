@@ -20,6 +20,7 @@ that no context gives does not become true here: `InstsSimUnder.context` in
 GMIR/Facts.lean asks for the fact of each condition.
 """
 from mir import UNDEFINED as HEADER, Unsupported, expect
+from worker import canonical
 
 # The two results of a combined operation have the condition of the separate ones: `rem_traps` in Traps.lean.
 DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM")
@@ -111,3 +112,40 @@ def expand(obj, layout, trapping=True, given=0):
         raise Unsupported("too many instructions")
     layout = dict(layout, outputs=[*shapes, [1, 1]])
     return dict(obj, source=source.rows, target=target.rows, outputs=outputs), layout
+
+
+def reverse(dag):
+    """The statement of the other direction, in the same form.
+
+    `expand` gives the conditions of the source to each source value. In the other direction, the target
+    is the source: its values get its conditions, and the values of the old source lose theirs. The result
+    keeps the unused nodes. `proof.reverse_dag` removes them.
+    """
+    nodes = [list(n) for n in dag["nodes"]]
+    index = {canonical(n): k for k, n in enumerate(nodes)}
+
+    def conditions(ref):
+        found = []
+        while ref[0] == "n":
+            condition, ref = nodes[ref[1]][2]
+            found.append(condition)
+        return found
+
+    def width(ref):
+        return dag["inputs"][ref[1]] if ref[0] == "in" else ref[1] if ref[0] == "lit" else nodes[ref[1]][1][ref[2]]
+
+    def under(ref, given):
+        for c in reversed(given):
+            node = ["require", [width(ref)], [c, ref]]
+            if (key := canonical(node)) not in index:
+                index[key] = len(nodes)
+                nodes.append(node)
+            ref = ["n", index[key], 0]
+        return ref
+    *values, (source, target) = dag["outputs"]
+    old, new, outputs = conditions(source), conditions(target), []
+    for s, t in values:
+        for _ in old:
+            s = nodes[s[1]][2][1]
+        outputs.append([under(t, new), s])
+    return dict(dag, nodes=nodes, outputs=[*outputs, [target, source]])

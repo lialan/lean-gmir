@@ -343,7 +343,8 @@
       "write",
       "edge",
       "guard",
-      "observation"
+      "observation",
+      "region"
      ]
     }
    },

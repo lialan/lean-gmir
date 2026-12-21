@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import struct
 import subprocess
 from tempfile import TemporaryDirectory
@@ -45,6 +46,44 @@ def unique(pairs):
 
 def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=unique)
+
+
+def descendants(pid):
+    """The processes below `pid`, parents first."""
+    listed = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, check=True).stdout
+    children = {}
+    for child, parent in (map(int, line.split()) for line in listed.splitlines()):
+        children.setdefault(parent, []).append(child)
+    found = [pid]
+    for parent in found:
+        found += children.get(parent, [])
+    return found[1:]
+
+
+def run_tree(command, *, timeout, input=None, **kw):
+    """`subprocess.run` that ends all processes of the command if it does not get their answer.
+
+    `lake env lean` starts `lean` as another process. At the time limit, `subprocess.run` stops only
+    `lake`, and `lean` keeps its memory and its processor. The process group stays the one of the caller,
+    so an interrupt from the terminal still stops each process.
+    """
+    if input is not None:
+        kw["stdin"] = subprocess.PIPE
+    with subprocess.Popen(command, **kw) as process:
+        try:
+            output, errors = process.communicate(input, timeout=timeout)
+        except BaseException:
+            try:
+                below = descendants(process.pid)
+            finally:
+                process.kill()
+            for pid in below:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
 
 def validate_evaluation(item, reply):

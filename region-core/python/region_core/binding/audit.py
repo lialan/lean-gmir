@@ -188,6 +188,14 @@ class Audit:
                 require(k in seen[s] or g.block_index[x["block"]] not in g.reachable or x["block"] in self.product.named[s],
                         "coverage misses exit " + x["id"])
 
+    def inputs(self):
+        """A region reads equal values, or an output that another region proves."""
+        old, new = self.graphs
+        for r in self.regions:
+            for p in r["entry"]["inputs"]:
+                if p["old"] is not None and p["new"] is not None:
+                    self.settle(old.lookup[p["old"]], new.lookup[p["new"]], ("region", (p["old"], p["new"]), "same"))
+
     def effects(self):
         """An effect outside the pure model always leaves its name behind."""
         for s, g in enumerate(self.graphs):
@@ -225,6 +233,7 @@ class Audit:
         self.transfers()
         self.outcomes()
         self.observations()
+        self.inputs()
         self.effects()
         self.deletions()
         self.entries(contract)

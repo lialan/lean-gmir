@@ -3,12 +3,13 @@
 The planner never edits a contract, an observation or a module's result. It
 asks the aligner for a plan with a new id and closes that plan again.
 """
+from itertools import islice
 import time
 
 from .. import alignment, schema
-from ..canon import local_id
+from ..canon import RegionError, expand, local_id
 from ..closure import close
-from ..graph.relate import only_traps, pairs_of
+from ..graph.relate import Steps, only_traps, pairs_of
 
 FAILURES = ("need-stronger-fact", "need-weaker-interface", "missing-source", "try-other-cut",
             "needs-expansion", "verifier-limit")
@@ -86,13 +87,52 @@ class Planner:
         self.retry_seconds += time.monotonic() - start
 
     def measure(self):
-        self.closed = close(self.plan, self.old, self.new, self.contract, self.budget["limits"])
-        self.local = {}
-        for r in self.closed.regions:
-            if r["id"] not in self.closed.failures:
-                found = self.evaluate(self.closed.statements[r["id"]]["dag"])
+        self.closed, self.local = self.measured(self.plan)
+
+    def measured(self, plan):
+        closed, local = close(plan, self.old, self.new, self.contract, self.budget["limits"]), {}
+        for r in closed.regions:
+            if r["id"] not in closed.failures:
+                found = self.evaluate(closed.statements[r["id"]]["dag"])
                 if found:
-                    self.local[r["id"]] = found
+                    local[r["id"]] = found
+        return closed, local
+
+    def divide(self, name, tries=16):
+        """Return a plan that cuts one region where a value goes from one block to another, or None.
+
+        Each such value needs a mate of the same type in the aligned block of the other side. The samples
+        select the mates. The region that computes a pair has to prove it, and the reader takes it as an input.
+        """
+        region = next(r for r in self.closed.regions if r["id"] == name)
+        blocks, sides = Steps(self.plan.doc, self.old, self.new).blocks, []
+        for g, side in ((self.old, "source"), (self.new, "target")):
+            own = set(expand(region[side]["coveredIds"], len(g.instrs)))
+            sides.append([v for i in sorted(own) for v in g.results[i]
+                          if any(u in own and g.home[u] != g.home[i] for u, _ in g.uses[v])])
+        left, right = sides
+        if not 1 <= len(left) == len(right) <= 8:
+            return None  # The number of orders grows with the factorial.
+
+        def mates(v, w):
+            return self.old.types[v] == self.new.types[w] and blocks.get(self.old.home_of(v)) == self.new.home_of(w)
+
+        def orders(k, rest):
+            if k == len(left):
+                yield ()
+            for w in rest:
+                if mates(left[k], w):
+                    yield from ((w, *more) for more in orders(k + 1, [x for x in rest if x != w]))
+        for row in islice(orders(0, right), tries):
+            joints = [(self.old.name(v), self.new.name(w)) for v, w in zip(left, row, strict=True)]
+            try:
+                plan = alignment.replan(self.plan, self.old, self.new, joints=joints)
+                closed, local = self.measured(plan)
+            except RegionError:
+                continue  # For example, the regions rely on each other.
+            if not closed.failures and not local:
+                return plan
+        return None
 
     def over_limit(self):
         return next((r for r, f in self.closed.failures.items() if f[1] == "verifier-limit"), None)
@@ -197,7 +237,8 @@ class Planner:
 
     def at_observation(self, region):
         """A local difference counts when no reader can still hide it."""
-        return not self.readers(region)
+        return not self.readers(region) and not any(
+            x["kind"] == "region" for out in region["exits"][0]["outputs"] for x in out["uses"])
 
     def settle(self, region, status):
         """Turn a proof result into the reported region status."""

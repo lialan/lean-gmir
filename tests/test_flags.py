@@ -5,7 +5,6 @@ Lean evaluator on the rendered text, the untrusted executor, and `value` below,
 which is written from LangRef in unbounded integers. `Production` runs the pairs
 of flag_cases.py through `gmir diff` and strict replay.
 """
-from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -23,6 +22,7 @@ import region_replay
 from region_core.canon import RegionError
 from region_core.exec import POISON
 from region_semantics import Semantics
+from slots import each, slot
 from test_region_compose import AXIOMS
 from test_region_replay import edit, reseal
 from test_region_report import environment, replay
@@ -96,15 +96,36 @@ def value(op, flags, w, args, widths):
     return dict(G_AND=a & b, G_XOR=a ^ b)[op]
 
 
+def seen(code, regs, types):
+    """What a function shows at the end of the block `code`: the kind of the return and the list of values.
+
+    Each value has its place, its width and its bits. The order counts, and also a place that occurs twice. A
+    virtual register has no name outside the function, so its place is None. A fixture without a return shows
+    its last output copies, in the order of the names.
+    """
+    if code and code[-1].startswith("S_ENDPGM"):
+        tag, *operands = code[-1].split(", ")
+        names = [re.fullmatch(r"implicit ([$%]\w+)(?:\(i\d+\))?", x)[1] for x in operands]
+    else:
+        ends = itertools.takewhile(lambda x: re.match(r"\$\w+ = COPY ", x), reversed(code))
+        tag, names = "fixture-end", sorted({line.split()[0] for line in ends})
+    return tag, tuple((x if x[0] == "$" else None, types[x], regs[x]) for x in names)
+
+
+def observed(result):
+    """The values of a return, by place."""
+    return {place: value for place, _, value in result[1]}
+
+
 def run(lines, inputs):
-    """Run MIR text without PHIs and loops. Return TRAP or the outputs by location."""
-    regs, types, out = dict(inputs), {x: 32 for x in inputs}, {}
+    """Run MIR text without PHIs and loops. Return TRAP or `seen`."""
+    regs, types = dict(inputs), {x: 32 for x in inputs}
     at = 0
     while at < len(lines):
         line = lines[at]
         at += 1
         if line.startswith("S_ENDPGM"):
-            break
+            return seen(lines[:at], regs, types)
         if line.startswith("G_BR"):
             if line.startswith("G_BRCOND"):
                 taken = regs[re.search(r"%\d+", line)[0]]
@@ -131,9 +152,7 @@ def run(lines, inputs):
             if regs[place] == TRAP:
                 return TRAP
         types[place] = w
-        if place[0] == "$":
-            out[place] = regs[place]
-    return out
+    return seen(lines, regs, types)
 
 
 def registers(point):
@@ -143,7 +162,41 @@ def registers(point):
 
 
 def allowed(source, target):
-    return source == TRAP or target != TRAP and all(v is None or v == target[k] for k, v in source.items())
+    """`ObsRefines` of GMIR/Program.lean: one kind of return, the same places in one order, and nothing more."""
+    if TRAP in (source, target):
+        return source == TRAP
+    return source[0] == target[0] and len(source[1]) == len(target[1]) and all(
+        a[:2] == b[:2] and a[2] in (None, b[2]) for a, b in zip(source[1], target[1]))
+
+
+class Observation(unittest.TestCase):
+    """F26-021: the reference compares the complete observation."""
+
+    def test_the_place_the_order_and_the_count(self):
+        code = ["%0:_(i32) = COPY $vgpr0", "%1:_(i32) = COPY $vgpr1", "$vgpr2 = COPY %0(i32)"]
+        ends = {n: f"S_ENDPGM {k}" + "".join(", implicit " + x for x in places.split()) for n, k, places in (
+            ("plain", 0, "$vgpr0 $vgpr1"), ("exchanged", 0, "$vgpr1 $vgpr0"), ("more", 0, "$vgpr0 $vgpr1 $vgpr1"),
+            ("less", 0, "$vgpr0"), ("twice", 0, "$vgpr0 $vgpr0"), ("place", 0, "$vgpr2 $vgpr1"),
+            ("kind", 1, "$vgpr0 $vgpr1"), ("virtual", 0, "%0(i32) %1(i32)"))}
+        ends["copies"] = "$vgpr3 = COPY %1(i32)"
+        # The two inputs are equal, so the values alone do not separate these returns.
+        for point in ((5, 5), (None, None)):
+            found = {n: run([*code, end], registers(point)) for n, end in ends.items()}
+            for a, b in itertools.product(found, found):
+                with self.subTest(source=a, target=b, point=point):
+                    self.assertEqual(allowed(found[a], found[b]), a == b)
+        self.assertEqual(found["copies"], ("fixture-end", (("$vgpr2", 32, None), ("$vgpr3", 32, None))))
+        # The name of a virtual register does not count.
+        named = [run([f"%{k}:_(i32) = COPY $vgpr0", f"S_ENDPGM 0, implicit %{k}(i32)"], registers((3, 4))) for k in (1, 7)]
+        self.assertTrue(allowed(*named))
+
+    def test_poison_and_traps(self):
+        def result(value):
+            return "S_ENDPGM 0", (("$vgpr0", 32, value),)
+        for source, target, good in ((None, 3, True), (3, None, False), (3, 3, True), (3, 4, False)):
+            with self.subTest(source=source, target=target):
+                self.assertEqual(allowed(result(source), result(target)), good)
+        self.assertEqual([allowed(TRAP, result(3)), allowed(result(None), TRAP), allowed(TRAP, TRAP)], [True, False, True])
 
 
 class Comparison:
@@ -284,8 +337,9 @@ class Pairs:
             return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
         # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
         busy = os.getloadavg()[0] > (os.cpu_count() or 1)
-        with ThreadPoolExecutor(min(cls.SHARDS, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))) as pool:
-            parts = list(pool.map(shard, range(cls.SHARDS)))
+        width = min(cls.SHARDS, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))
+        parts = [p for k in range(0, cls.SHARDS, width) for p in each(shard, range(k, min(k + width, cls.SHARDS)))]
+        cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 

@@ -4,7 +4,6 @@ Only a function theorem or refutation can decide a function claim.
 Rejected indexes include attempts to restore a retired rewrite basis.
 """
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
+from slots import each
 from test_region_replay import edit
 from test_regions import chain, gmir
 
@@ -72,8 +72,7 @@ class Basis(unittest.TestCase):
                 raise AssertionError(f"{mode}: {run.stdout}{run.stderr}")
             return root / mode
         # The runs share nothing. Each one starts its own Lean processes.
-        with ThreadPoolExecutor(len(RUNS)) as pool:
-            cls.outputs = dict(zip(RUNS, pool.map(diff, RUNS)))
+        cls.outputs = dict(zip(RUNS, each(diff, RUNS)))
         cls.reports = {m: json.loads((p / "report.json").read_text()) for m, p in cls.outputs.items()}
         cls.runs = {m: {x["function"]: x for x in json.loads((p / "run.json").read_text())["manifests"]}
                     for m, p in cls.outputs.items()}
@@ -90,8 +89,7 @@ class Basis(unittest.TestCase):
             assert (path / "run.json").read_bytes() != before, name
             cls.forged[name] = path
         jobs = {**{"ok-" + m: p for m, p in cls.outputs.items()}, **cls.forged}
-        with ThreadPoolExecutor(len(jobs)) as pool:
-            cls.replays = dict(zip(jobs, pool.map(replay, jobs.values())))
+        cls.replays = dict(zip(jobs, each(replay, jobs.values())))
 
     @classmethod
     def forgeries(cls):

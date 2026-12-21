@@ -253,6 +253,25 @@ def byte_order(layout):
     return {"e": True, "E": False}[found.pop()] if len(found) == 1 else None
 
 
+def same_target(texts, reports):
+    """True if two snapshots have one triple and one data layout.
+
+    The fields as written decide if they are equal. Otherwise the module text of the pinned tools
+    decides, because the same module can have another spelling. Then the reports get its fields.
+    """
+    if len({(r["triple"], r["layout"]) for r in reports}) == 1:
+        return True
+    try:
+        fields = [dict(triple=d["triple"], layout=d["layout"]) for d in map(describe, texts)]
+    except Unknown:
+        return False
+    if fields[0] != fields[1]:
+        return False
+    for report, found in zip(reports, fields, strict=True):
+        report.update(found, littleEndian=byte_order(found["layout"]))
+    return True
+
+
 def target_fields(text):
     """The triple and the data layout as written, for reports. A function claim uses `describe`."""
     def field(name):

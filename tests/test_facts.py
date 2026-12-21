@@ -72,7 +72,7 @@ class Expectations(unittest.TestCase):
                 self.assertFalse(allowed(*(run(lower(x), registers(point)) for x in (source, target))))
         # 27A07: the target has the undefined behavior and the source returns 7.
         source, target, _ = cases["early_division"]
-        self.assertEqual(run(source, registers((0, 1))), {"$vgpr0": 7})
+        self.assertEqual(run(source, registers((0, 1))), ("S_ENDPGM 0", (("$vgpr0", 32, 7),)))
         self.assertEqual(run(target, registers((0, 1))), TRAP)
 
 

@@ -38,7 +38,14 @@ register without a value, and each use can read a different value.
 - The definition has no Lean instruction. The importer puts a site before each
   instruction that uses the register. The site makes a new choice each time that
   it executes, also in a loop.
-- All operands of one instruction with the same register share the choice.
+- All operands of one instruction with the same register share the choice. This
+  includes an ordinary use and an `undef` use, as in `G_XOR %0, undef %0`.
+- An `undef` operand of a PHI, a branch or a return is the same as a use of an
+  `IMPLICIT_DEF` register. The graph gets an `IMPLICIT_DEF` for it in the entry
+  block, one for each instruction and register.
+- Two forms have no program. The first is an `undef` use of a register that has a
+  value on some paths only, if the same instruction also has an ordinary use of
+  it. The second is a return with an ordinary use and an `undef` use of one register.
 - A `G_FREEZE` is a use. Its result is one stable value.
 - `COPY` and PHI are not uses. Their result also has no value.
 - A PHI can get a value on one path and no value on another path. A physical
@@ -202,6 +209,9 @@ does these checks:
 - For every entry state, the executor gives the same set of behaviors as a
   reference that interprets the MIR text and shares no code with the pipeline.
 - Each pair has the expected result with both.
+- The inputs of the pairs are narrow, so each choice can be examined. The
+  MachineVerifier does not accept a narrow `COPY` from a 32-bit register. The
+  same pairs with a 32-bit `COPY` and a `G_TRUNC` give the same behaviors.
 - The Lean kernel proves `¬ old.Refines new` for each wrong pair.
 - Lean prints the same programs and the same ends of sampled executions.
 

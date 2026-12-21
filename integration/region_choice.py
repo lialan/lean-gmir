@@ -239,14 +239,25 @@ class ChoiceProgram(Program):
         uses, temporary = [UNDEF.fullmatch(x) for x in extra], {}
         if None in uses or len(ins["defs"]) != (2 if key in RESULTS else 1) or ins["writes"]:
             raise Unsupported("unmodeled-opcode")
+        # The value operands by slot: the ordinary uses fill the slots that the undef uses leave.
+        free = [k for k in range(len(reads) + len(uses)) if k not in {int(u[1]) for u in uses}]
+        ordinary, slots = dict(zip(free, ins["reads"])), dict(zip(free, reads))
         for use in uses:
             slot, ty, share = int(use[1]), use[2], int(use[3])
             if not integer(ty):
                 raise Unsupported("unmodeled-type")
-            if share == slot:
-                temporary[slot] = f"{ins['id']}!{slot}"
-                sites.append(("pick", width(ty), self.fresh(temporary[slot], width(ty))))
-            reads.insert(slot, dict({"def": temporary[share]}, type=ty))
+            # SHARE can be an ordinary use of the register. If the register has no value, that use has a site.
+            other = source(ordinary[share]) if share in ordinary else None
+            if other in self.sometimes:
+                raise Unsupported("undef use of a register without a value on some paths")
+            if other in self.always:
+                slots[slot] = slots[share]
+            else:
+                if share not in temporary:
+                    temporary[share] = f"{ins['id']}!{slot}"
+                    sites.append(("pick", width(ty), self.fresh(temporary[share], width(ty))))
+                slots[slot] = dict({"def": temporary[share]}, type=ty)
+        reads = [slots[k] for k in sorted(slots)]
         types = [r["type"] for r in reads]
         if not all(map(integer, [*ins["defs"], *types])):
             raise Unsupported("unmodeled-type")
@@ -448,6 +459,19 @@ def cyclic(graph):
     return any(b["id"] not in done and visit(b["id"]) for b in graph["blocks"])
 
 
+def repeats(out, at, define):
+    """Block `at` can run again before block `define` runs again. `out` lists the successors of each block."""
+    seen, todo = {define}, list(out.get(at, ()))
+    while todo:
+        b = todo.pop()
+        if b == at:
+            return True
+        if b not in seen:
+            seen.add(b)
+            todo += out.get(b, ())
+    return False
+
+
 def sharing(graph):
     """List (definition, reason) where one value for each definition can differ from one for each use.
 
@@ -492,7 +516,9 @@ def sharing(graph):
     for x in graph["exits"]:
         for o in x["observes"]:
             use(o["read"], "observe", x["block"])
-    loops, found = cyclic(graph), []
+    loops, out, found = cyclic(graph), {}, []
+    for e in graph["edges"]:
+        out.setdefault(e["from"], []).append(e["to"])
     for name, ins in instrs.items():
         key, *extra = ins["opKey"].split(" ")
         if name + "#0" in lacking:
@@ -515,8 +541,8 @@ def sharing(graph):
             seen_by = [k for k, b, p in places.get(result, ()) if loops or b != at or p > position] if kind == "place" else []
             if len(reads) > 1:
                 reason = "several uses"
-            elif loops and at != block:
-                reason = "a use in another block of a function with a loop"
+            elif at != block and repeats(out, at, block):
+                reason = "a use that a loop repeats"
             elif kind == "branch":
                 reason = "a branch condition"
             elif kind == "place" and len(seen_by) > 1:

@@ -29,6 +29,7 @@ import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
+from worker import run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCATIONS = 1 << 40
@@ -731,11 +732,23 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 require(flips is None or type(flips) is list and len(flips) == len(step["outs"]) and any(flips),
                         "composition step flips")
 
+                # The first `keep` outputs come from shared producers that joined the region. `slots` gives the output
+                # of the certificate for each other one, if two of them have the same output there.
+                count_outs = len(step["outs"])
+                keep, slots = step.get("keep", 0) if kind == "region" else 0, step.get("slots")
+                require(type(keep) is int and 0 <= keep < max(count_outs, 1), "composition step keep")
+                require(slots is None or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
+                        and all(type(n) is int for n in slots) and slots == sorted(slots)
+                        and sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < len(slots),
+                        "composition step slots")
+
                 def outputs(at):
-                    rows = step["outs"][at:]
+                    rows = [step["outs"][n] for n in at]
                     return triples(rows, 3, "outs") if flips is None else marked(
-                        [[f, *r] for f, r in zip(flips[at:], rows, strict=True)])
-                ins, outs = triples(step["ins"], 3, "ins"), outputs(0)
+                        [[flips[n], *r] for n, r in zip(at, rows, strict=True)])
+                proper = range(keep, count_outs)
+                certified = proper if slots is None else [keep + slots.index(n) for n in sorted(set(slots))]
+                ins, outs = triples(step["ins"], 3, "ins"), outputs(range(count_outs))
                 ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
                 head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
                 rule = f"{head_rule} {outs}"
@@ -760,9 +773,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
                     ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
                     lemma, given = "traps" if flips is None else "flipTraps", f" (us := {shared}) (ks := {every})"
-                    keep = step.get("keep", 0) if kind == "region" else 0
-                    require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
-                    local = f"{head_rule} {outputs(keep)}"
+                    local = f"{head_rule} {outputs(certified)}"
                     if kind == "region":
                         case = f"Case{cases[step['certificate']]}"
                         guarded = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
@@ -775,18 +786,25 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                         proved, guarded = ".plain (regionRule_refl rfl)", False
                     require(guarded or not names_of["assume"] and not names_of["show"], "composition step traps")
                     out.append(f"theorem w_{b}_{k} : TrapValid {cs} {ct} ({local}) := {proved}")
+                    base = f"w_{b}_{k}"
+                    if slots is not None:
+                        base = f"d_{b}_{k}"
+                        out.append(f"theorem {base} : TrapValid {cs} {ct} ({head_rule} {outputs(proper)}) := "
+                                   f".at {lean_list(map(str, slots))} w_{b}_{k} rfl rfl")
                     out.append(f"theorem v_{b}_{k} : TrapValid {cs} {ct} ({rule}) := "
-                               + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
+                               + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + base + ")" * keep)
                 elif kind == "region":
-                    # The first `keep` outputs come from shared producers that joined the region.
-                    keep = step.get("keep", 0)
-                    require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
                     case = f"Case{cases[step['certificate']]}"
-                    local = f"{head_rule} {outputs(keep)}"
+                    local = f"{head_rule} {outputs(certified)}"
                     out.append(f"theorem b_{b}_{k} : {local} = {case}.rewrite := rfl")
                     out.append(f"theorem w_{b}_{k} : ({local}).Valid := b_{b}_{k} ▸ {case}.verified")
+                    base = f"w_{b}_{k}"
+                    if slots is not None:
+                        base = f"d_{b}_{k}"
+                        out.append(f"theorem {base} : ({head_rule} {outputs(proper)}).Valid := "
+                                   f".at {lean_list(map(str, slots))} w_{b}_{k} rfl rfl")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := "
-                               + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
+                               + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + base + ")" * keep)
                 else:
                     require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
@@ -1000,9 +1018,9 @@ def run_lean(source, timeout):
         path.write_text(source)
         start = time.monotonic()
         try:
-            run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, text=True, timeout=timeout,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                 env={"LEAN_NUM_THREADS": "4", **os.environ})
+            run = run_tree(["lake", "env", "lean", str(path)], cwd=ROOT, text=True, timeout=timeout,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           env={"LEAN_NUM_THREADS": "4", **os.environ})
         except subprocess.TimeoutExpired as exc:
             raise Rejected("verifier-limit: Lean exceeded the time limit") from exc
         return run, round(1000 * (time.monotonic() - start))

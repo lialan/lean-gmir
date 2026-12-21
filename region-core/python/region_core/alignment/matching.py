@@ -6,6 +6,7 @@ They never accept one.
 from collections import Counter
 import heapq
 
+from ..exec import common
 from ..graph.model import write_form
 from ..keys import Classes, Interner, inert, number, operation, visit
 
@@ -22,9 +23,9 @@ class Samples:
         answer = None
         for bank in self.banks:
             a, b = bank["old"].get(old.name(o)), bank["new"].get(new.name(n))
-            if a is None or b is None:
+            if a is None or b is None or not (rows := common(a, b)):
                 continue
-            for k, (x, y) in enumerate(zip(a, b)):
+            for k, x, y in rows:
                 if x != "poison" and x != y:
                     self.vetoes.append(dict(old=old.name(o), new=new.name(n), source=bank["source"],
                                             sample=k, oldValue=str(x), newValue=str(y)))

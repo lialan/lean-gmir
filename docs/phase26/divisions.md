@@ -164,9 +164,11 @@ The audit read these files at the model pin
 - A division that moves to another block is not proved, also if it is correct. The
   result is not `REFUTED`.
 - The composition has no rule for one changed region with instructions in two
-  blocks. This limit is the same for each operation. For example, a changed divisor
-  in the entry block and a changed remainder in an arm have the status
-  `REGIONS_PROVED` (`arm_urem_from_entry`). In one block, the pair is proved
-  (`*_lowered_changed_divisor`).
+  blocks. The planner divides such a region where a value goes from one block to
+  the other. For example, a changed divisor in the entry block and a changed
+  remainder in an arm are two regions (`arm_urem_from_entry`): the first one proves
+  the pair of divisors, and the second one takes this pair as an input. This rule is
+  the same for each operation. It needs one mate for each such value, with the same
+  type and in the aligned block. Otherwise the status stays `REGIONS_PROVED`.
 - A fold without an equation in DivisionFolds.lean can stay `UNKNOWN`. The mark
   `VALID` in the case file shows the pairs that the test does not require.

@@ -138,8 +138,8 @@ def context_blocks(old, new, pairs, ports):
     return blocks
 
 
-def list_ports(old, new, pairs, steps):
-    """Each demand that the node map does not settle becomes a port."""
+def list_ports(old, new, pairs, steps, joints):
+    """Each demand that the node map does not settle becomes a port. So does each joint of two regions."""
     relation = Correspondence(old, new, pairs)
     merges = relation.merges(steps)
     table = {}
@@ -147,6 +147,8 @@ def list_ports(old, new, pairs, steps):
         if view == "same" and relation.same(o, n, merges):
             continue
         table.setdefault((o, n, view), []).append(evidence)
+    for a, b in sorted(joints):
+        table.setdefault((old.lookup[a], new.lookup[b], "same"), []).append(dict(kind="region", old=a, new=b))
     ports = []
     for (o, n, view), evidence in table.items():
         ty = old.types[o]
@@ -158,8 +160,9 @@ def list_ports(old, new, pairs, steps):
     return ports
 
 
-def dataflow_cuts(old, new, pairs, ports):
-    regions, _ = partition(old, new, pairs, [(o, n) for o, n, _ in ports])
+def dataflow_cuts(old, new, pairs, ports, joints):
+    regions, _ = partition(old, new, pairs, [(o, n) for o, n, _ in ports],
+                           [(old.lookup[a], new.lookup[b]) for a, b in joints])
     cuts = []
 
     def anchor(g, values):
@@ -196,21 +199,24 @@ def _dominates(g, a, b):
     return dominates(g.idom, a, b)
 
 
-def finish(old, new, contract_hash, pairs, cuts, arcs, gaps, extra):
-    """Assemble the document from a node map and aligned control steps."""
+def finish(old, new, contract_hash, pairs, cuts, arcs, gaps, extra, joints=()):
+    """Assemble the document from a node map and aligned control steps.
+
+    `joints` names the value pairs at which a changed region ends and another one starts.
+    """
     steps = Steps(dict(cuts=cuts, arcs=arcs), old, new)
     entry = next((c for c in cuts if c["role"] == "entry"), None)
     if entry:
         steps.pair(old.entry, new.entry)
 
-    ports = list_ports(old, new, pairs, steps)
+    ports = list_ports(old, new, pairs, steps, joints)
     docs = [p for _, _, p in ports]
     gaps = list(gaps) + steps.gaps
     for side, block in steps.complete():
         gaps.append(dict(name="uncovered-route", old=block if side == "old" else None,
                          new=block if side == "new" else None, blocks="coverage"))
     gaps = distinct(gaps)
-    cuts = [c for c in cuts if c["kind"] == "control"] + dataflow_cuts(old, new, pairs, ports)
+    cuts = [c for c in cuts if c["kind"] == "control"] + dataflow_cuts(old, new, pairs, ports, joints)
     leaving = {}
     for a in arcs:
         leaving.setdefault(a["from"], []).append(a)

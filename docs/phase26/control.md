@@ -49,6 +49,11 @@ register `a`. The complement of poison is poison.
 Before this change, the plan had the gap `guard-inverted`, and the function had no
 verdict.
 
+Two branches can read two registers with equal expressions. The local statement then
+has one output for the two ports. A step with the list `slots` gives the output of the
+certificate for each port, and `Rule.Valid.at` or `TrapValid.at` gives the theorem
+with one output for each port.
+
 `edgeOK` also accepts PHIs in another order, and a PHI that only one side has. A
 PHI without a partner makes no claim, so a later use of it needs its own proof.
 

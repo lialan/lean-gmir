@@ -4,6 +4,8 @@ Each entry is (source, target, expected). `expected` is the result of the contra
 every entry state. The widths are small, so a test can examine every choice. The text
 form is the form of llc. C17 to C19 need the function pipeline and belong to stage C2.
 """
+import re
+
 import region_fixtures as fx
 
 W, V = 2, 1     # The result width and the width before an extension.
@@ -80,7 +82,7 @@ CARRIED = ("%p:_(i2) = G_PHI %u(i2), %bb.0, %n(i2), %bb.1\n%j:_(i2) = G_SUB %p, 
 def block(code, *outputs, entry=(f"%x:_(i{W}) = COPY $vgpr0", f"%n:_(i{V}) = COPY $vgpr1")):
     lines = ["bb.0:", *entry, *code.strip().splitlines()]
     return fx.number([*lines, "S_ENDPGM 0" + "".join(
-        f", implicit {o}" + (f"(i{w})" if o[0] == "%" else "") for o, w in outputs)])
+        f", implicit {o}" + (f"(i{w})" if "%" in o else "") for o, w in outputs)])
 
 
 def loop(before="", inside=""):
@@ -92,8 +94,24 @@ def branch(taken, shared):
     return fx.number(BRANCH.format(taken=taken, second=second, other="f" if shared else "g").splitlines())
 
 
-def merge(undefined):
-    return fx.number(MERGE.format(undefined=undefined).splitlines())
+def merge(undefined, arm="%u"):
+    return fx.number(MERGE.format(undefined=undefined).replace("G_PHI %u", "G_PHI " + arm).splitlines())
+
+
+def legal(lines):
+    """The same function with inputs that the MachineVerifier accepts, or None.
+
+    A COPY between a physical and a virtual register needs equal widths. Each input is thus a COPY of 32 bits
+    and a G_TRUNC. A write of a narrow value to a physical register has no such form with the same behavior.
+    """
+    if any(re.match(r"\$\w+ = COPY ", s) for s in lines):
+        return None
+    result = []
+    for s in lines:
+        m = re.fullmatch(r"(%\w+)(:\w+\(i\d+\)) = COPY (\$\w+)", s)
+        wide = f"%{100 + len(result)}"
+        result += [f"{wide}:_(i32) = COPY {m[3]}", f"{m[1]}{m[2]} = G_TRUNC {wide}(i32)"] if m else [s]
+    return result
 
 
 # One side has a G_IMPLICIT_DEF that more than one use reads. The pin does not say if the uses read one
@@ -154,6 +172,12 @@ def build():
     add_use = [block(EACH_USE + pair + "G_UADDO %u, %u", *outs) for outs in (both[:1], both)]
     pair_each, pair_single = (block(u + copied, ("%u", W), ("%a", W)) for u in (EACH_USE, ONE_VALUE))
     placed_each, placed_single = (block(u + placed, ("%a", W), ("%b", W), ("$vgpr2", W)) for u in (EACH_USE, ONE_VALUE))
+    # One instruction reads the register in an ordinary use and in an undef use.
+    mixed, mixed_back = (block(EACH_USE + f"%r:_(i2) = G_XOR {x}", r) for x in ("%u, undef %u", "undef %u, %u"))
+    mixed_value = block("%r:_(i2) = G_XOR undef %x, %x", r)
+    undef_phi = merge(EACH_USE, "undef %u")
+    undef_return, undef_returns = (block(EACH_USE, *outputs) for outputs in (
+        [("undef %u", W)], [("undef %u", W), ("undef %u", W)]))
     return dict(
         c01_defined=(constant, block(one, ("%k", W)), True),
         c01_defined_back=(block(one, ("%k", W)), constant, True),
@@ -188,6 +212,18 @@ def build():
         c15_operand_shared=(undef_same, zero, True),
         c15_operand_apart=(zero, undef_apart, False),
         c15_operand_copy=(undefined, undef_copy, True),
+        c15_operand_mixed=(zero, mixed, True),
+        c15_operand_mixed_back=(zero, mixed_back, True),
+        c15_operand_mixed_value=(zero, mixed_value, False),
+        c15_undef_phi=(merge(EACH_USE), undef_phi, True),
+        c15_undef_phi_back=(undef_phi, merge(EACH_USE), True),
+        c15_undef_phi_value=(merge("%u:_(i2) = G_CONSTANT i2 0\n"), undef_phi, False),
+        c15_undef_return=(undefined, undef_return, True),
+        c15_undef_return_back=(undef_return, undefined, True),
+        c15_undef_return_value=(zero, undef_return, False),
+        c15_undef_returns=(undef_returns, block(EACH_USE, ("%u", W), ("%u", W)), True),
+        c15_undef_returns_back=(block(EACH_USE, ("%u", W), ("%u", W)), undef_returns, True),
+        c15_undef_returns_apart=(undef_returns, pair_apart, False),
         # A flag on an undef operand: the result can be poison, so the flag can go but not come.
         c14_flag_dropped=(undef_nuw, undef_add, True),
         c14_flag_added=(undef_add, undef_nuw, False),

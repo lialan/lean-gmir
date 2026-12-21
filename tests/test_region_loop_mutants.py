@@ -4,7 +4,6 @@ The source snapshot is the real `before.mir`. Each target is the real `after.mir
 text edit. Each pair goes through `gmir diff --forward`, in the default mode and with `--total`,
 and strict replay checks each output directory again.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -16,6 +15,7 @@ import region_replay
 from region_core.exec import run
 from region_replay import project
 from region_semantics import Semantics
+from slots import each
 from test_regions import gmir
 
 PAIR = fx.ROOT / "tests/gmir/fixtures/24.0.0git/count-mask"
@@ -96,8 +96,7 @@ class LoopMutants(unittest.TestCase):
                 answer = error
             return job, (done, row, evidence, answer)
         # Each run takes about 50 s, most of it in Lean. Run them side by side.
-        with ThreadPoolExecutor(7) as pool:
-            cls.runs = dict(pool.map(diff, jobs))
+        cls.runs = dict(each(diff, jobs))
 
     def result(self, name, mode):
         done, row, evidence, answer = self.runs[name, mode]

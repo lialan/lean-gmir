@@ -9,7 +9,7 @@ from .. import schema, statement
 from ..canon import digest, distinct, intervals, local_id
 from ..contract import target_gaps
 from ..effects import function_gaps, region_effects
-from ..graph.ports import interfaces
+from ..graph.ports import check_order, interfaces, joints_of
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import partition
@@ -29,7 +29,7 @@ class Closed:
 class Names:
     """Shared input identity for context values of both sides."""
 
-    def __init__(self, old, new, pairs, merges):
+    def __init__(self, old, new, pairs, merges, joints):
         self.graphs = old, new
         self.rep = {}
         self.partner = ({}, {})
@@ -39,7 +39,8 @@ class Names:
                 self.rep[0, v] = self.rep[1, w] = r
                 self.partner[0].setdefault(r, v)
                 self.partner[1].setdefault(r, w)
-        for v, w in merges.items():
+        self.joints = {("value", v) for v, _ in joints}
+        for v, w in [*merges.items(), *joints]:
             self.rep[0, v] = self.rep[1, w] = ("value", v)
             self.partner[0]["value", v], self.partner[1]["value", v] = v, w
 
@@ -127,8 +128,8 @@ def read_only(graphs, names, covered, outputs, flipped, limit):
 def definition_path(graphs, names, r, others, budget=16):
     """Pure context nodes between input r and another input of the region."""
     start = names.partner[0].get(r)
-    if start is None or r[0] != "value":
-        return None
+    if start is None or r[0] != "value" or r in names.joints:
+        return None  # Changed code computes a joint, so the context has no copy of it.
     g = graphs[0]
     i = g.producer(start)
     if i is None or g.is_phi[i]:
@@ -179,10 +180,11 @@ def close(plan, old, new, contract, limits):
         # Keep the order in which consumers read the outputs.
         x = p["evidence"][0]
         order[p["id"]] = ((0, old.index[x["old"]], x["index"]) if x["kind"] in ("operand", "write") else
-                          (1, 0, k) if x["kind"] in ("edge", "guard") else (2, 0, x["slot"]))
+                          (1, 0, k) if x["kind"] in ("edge", "guard", "region") else (2, 0, x["slot"]))
     ports.sort(key=lambda p: order[p["id"]])
     values = [(old.lookup[p["oldRead"]["def"]], new.lookup[p["newRead"]["def"]]) for p in ports]
-    parts, dead = partition(old, new, pairs, values)
+    joints = [(old.lookup[a], new.lookup[b]) for a, b in sorted(joints_of(plan.doc))]
+    parts, dead = partition(old, new, pairs, values, joints)
     merges = {}
     for c in plan.doc["cuts"]:
         if c["kind"] == "control":
@@ -191,7 +193,7 @@ def close(plan, old, new, contract, limits):
                 w = new.merges[b].get(loc)
                 if w is not None and old.value[v][:2] == ("merge", a) and new.value[w][:2] == ("merge", b):
                     merges[v] = w
-    names = Names(old, new, pairs, merges)
+    names = Names(old, new, pairs, merges, joints)
     contract_hash, plan_hash = plan.doc["contractHash"], digest(plan.doc)
     loops = loop_records(old, new, plan.doc, pairs)
     member = Membership(graphs, loops)
@@ -238,6 +240,7 @@ def close(plan, old, new, contract, limits):
         for s in (0, 1):
             for i in covered[s]:
                 owned[s][i] = region["id"]
+    check_order(joints_of(plan.doc), result.regions)
     result.loops = loops
     own_nodes(result, plan, contract, graphs, pairs, owned, dead)
     return result

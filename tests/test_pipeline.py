@@ -164,7 +164,7 @@ class Pipeline(unittest.TestCase):
         for name in ("add-zero", "xor"):
             names, dag, layout = proof.read_rewrite((ROOT / "examples" / (name + ".mir")).read_text())
             sources.append(proof.proof_source(names, dag, proof.direct(names, dag), layout))
-        run, sizes = subprocess.run, []
+        run, sizes = proof.run_tree, []
 
         def slow(command, **kw):
             sizes.append(Path(command[-1]).read_text().count("collectAxioms"))
@@ -173,7 +173,7 @@ class Pipeline(unittest.TestCase):
             return run(command, **kw)
 
         broken = sources[1].replace(proof.AUDIT, "\nexample : False := by decide\n" + proof.AUDIT)
-        with patch.object(proof.subprocess, "run", side_effect=slow), patch.object(proof, "check_library") as library:
+        with patch.object(proof, "run_tree", side_effect=slow), patch.object(proof, "check_library") as library:
             self.assertEqual(len(proof.check_sources(sources, replaying=True)), 2)
             self.assertEqual((sizes, library.call_count), ([2, 1, 1], 1))
             # The split accepts no proof that a single check rejects.

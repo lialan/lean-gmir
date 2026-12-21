@@ -190,12 +190,18 @@ def patch_name(text):
     return re.sub(r"^[abciow12]/", "", text)  # a b, or diff.mnemonicPrefix. Another prefix stays in the name.
 
 
+# A header of a patch that does not start its line, or a terminal color. Outside a hunk, this is a part of
+# another form, for example a colored patch or a patch in a quotation.
+FOREIGN = re.compile(r"\x1b|diff --(?:git|cc|combined) |@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
+
+
 def patch_files(diff):
     """Each file name in the headers of a Git patch, with any path prefix or none.
 
     The line counts of a hunk separate its content from the headers. A part
-    that this reader cannot follow, for example a combined diff, a submodule or
-    a text without a file header, raises `Invalid`: a path could be missing.
+    that this reader cannot follow, for example a combined diff, a submodule, a
+    colored or quoted patch, or a text without a file header, raises `Invalid`:
+    a path could be missing.
     """
     lines, names, k, open_file = diff.split("\n"), [], 0, False
     while k < len(lines):
@@ -221,7 +227,7 @@ def patch_files(diff):
                 old, new, k = old - (kind not in ("+", "\\")), new - (kind not in ("-", "\\")), k + 1
                 if old < 0 or new < 0:
                     raise Invalid("hunk line count")
-        elif re.match(r"--- |\+\+\+ |@@|diff -|Submodule |index \S+ 160000$|(?:\w+ )+mode 160000$", line):
+        elif re.match(r"--- |\+\+\+ |@@|diff -|Submodule |index \S+ 160000$|(?:\w+ )+mode 160000$", line) or FOREIGN.search(line):
             raise Invalid("patch header " + line[:40])
     if diff.strip() and not names:
         raise Invalid("no file header")

@@ -243,13 +243,13 @@ class Fake(unittest.TestCase):
                 self.check()
         self.assertEqual((self.ran(), self.entries()), (2, []))
         fail.unlink()
-        run = subprocess.run
+        run = proof.run_tree
 
         def slow(command, **kw):
             if "leanchecker" in command:
                 raise subprocess.TimeoutExpired(command, 180)
             return run(command, **kw)
-        with mock.patch.object(proof.subprocess, "run", side_effect=slow), \
+        with mock.patch.object(proof, "run_tree", side_effect=slow), \
                 self.assertRaises(subprocess.TimeoutExpired):
             proof.check_library("")
         self.assertEqual(self.entries(), [])

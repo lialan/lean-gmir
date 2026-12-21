@@ -19,7 +19,7 @@ import shift_cases
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
 from region_core.canon import RegionError
-from test_flags import TRAP, allowed, registers, signed
+from test_flags import TRAP, allowed, observed, registers, seen, signed
 from test_region_replay import edit, reseal
 
 SOURCE = (fx.ROOT / "tests/RegionControl.lean").read_text()
@@ -34,10 +34,7 @@ def compare(predicate, w, a, b):
 
 
 def run(lines, inputs, fuel=FUEL):
-    """The outputs by location, TRAP, or None if the execution is longer than `fuel` blocks.
-
-    The outputs are the operands of the return. A fixture without a return gives its last output copies.
-    """
+    """The observation (`test_flags.seen`), TRAP, or None if the execution is longer than `fuel` blocks."""
     blocks, name = {}, "bb.0"
     for line in lines:
         if re.fullmatch(r"bb\.\d+:", line):
@@ -59,7 +56,7 @@ def run(lines, inputs, fuel=FUEL):
         after = None
         for line in code[len(phis):]:
             if line.startswith("S_ENDPGM"):
-                return {x: regs[x] for x in re.findall(r"implicit (\$\w+)", line)}
+                return seen(code, regs, types)
             if line.startswith("G_BR"):
                 if line.startswith("G_BRCOND"):
                     taken = regs[re.search(r"%\d+", line)[0]]
@@ -89,8 +86,7 @@ def run(lines, inputs, fuel=FUEL):
                     return TRAP
             types[place] = w
         if after is None:
-            ends = itertools.takewhile(lambda x: re.match(r"\$\w+ = COPY ", x), reversed(code))
-            return {x: regs[x] for x in sorted({line.split()[0] for line in ends})}
+            return seen(code, regs, types)
         last, name = name, after
     return None
 
@@ -111,17 +107,18 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         """`run` separates poison, undefined behavior and an execution without an end."""
         cases = control_cases.build()
         given = registers((5, 5))
-        self.assertEqual(run(cases["observe_poison"][0], registers((3, 1)))["$vgpr0"], None)
+        self.assertEqual(observed(run(cases["observe_poison"][0], registers((3, 1)))), {"$vgpr0": None})
         self.assertEqual(run(cases["branch_condition_nsw"][0], registers(((1 << 31) - 1, 1))), TRAP)
-        self.assertEqual(run(cases["loop_body"][0], given), {"$vgpr0": 15})
+        self.assertEqual(run(cases["loop_body"][0], given), ("S_ENDPGM 0", (("$vgpr0", 32, 15),)))
         self.assertIsNone(run(cases["loop_body"][0], registers((1 << 31, 0))))
         # Only the operands of the return count, also if the function does not write one of them.
-        for last, want in (("S_ENDPGM 0, implicit $vgpr0", {"$vgpr0": 3}), ("S_ENDPGM 0, implicit $vgpr1", {"$vgpr1": 9}),
-                           ("S_ENDPGM 0", {})):
-            self.assertEqual(run(["%0:_(i32) = COPY $vgpr0", "$vgpr2 = COPY %0(i32)", last], registers((3, 9))), want)
+        for last, want in (("S_ENDPGM 0, implicit $vgpr0", [("$vgpr0", 32, 3)]), ("S_ENDPGM 0", []),
+                           ("S_ENDPGM 0, implicit $vgpr1, implicit $vgpr2", [("$vgpr1", 32, 9), ("$vgpr2", 32, 3)])):
+            found = run(["%0:_(i32) = COPY $vgpr0", "$vgpr2 = COPY %0(i32)", last], registers((3, 9)))
+            self.assertEqual(found, ("S_ENDPGM 0", tuple(want)))
         # (i, s, u) = (3, y, 1), (2, 1, y), (1, y, 1), (0, 1, y): the PHIs exchange s and u.
-        self.assertEqual(run(cases["loop_parallel_phis"][0], registers((3, 9))), {"$vgpr0": 1})
-        self.assertEqual(run(cases["loop_parallel_phis"][0], registers((2, 9))), {"$vgpr0": 9})
+        self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((3, 9)))), {"$vgpr0": 1})
+        self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((2, 9)))), {"$vgpr0": 9})
 
 
 class Production(test_flags.Pairs, unittest.TestCase):
@@ -222,7 +219,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 self.assertEqual(run(target, given), TRAP)
                 self.assertNotEqual(run(source, given), TRAP)
         given = registers((None, None)) | self.rows["observe_poison_back"]["function"]["inputs"]
-        self.assertIsNone(run(self.cases["observe_poison_back"][1], given)["$vgpr0"])
+        self.assertEqual(observed(run(self.cases["observe_poison_back"][1], given)), {"$vgpr0": None})
 
 
 class Ledger(unittest.TestCase):

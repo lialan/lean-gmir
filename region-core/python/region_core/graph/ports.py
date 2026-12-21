@@ -1,6 +1,25 @@
 """Recover data dependencies from matched values after region closure."""
+from graphlib import CycleError, TopologicalSorter
+
 from ..canon import local_id, require
 from .relate import Correspondence, pairs_of
+
+
+def joints_of(plan):
+    """Names of the value pairs that one region establishes for another region."""
+    return {(p["oldRead"]["def"], p["newRead"]["def"]) for c in plan["cuts"] for p in c["ports"]
+            if any(x["kind"] == "region" for x in p["evidence"])}
+
+
+def check_order(joints, regions):
+    """No region relies on its own output, also not through other regions."""
+    makers = {(o["old"], o["new"]): r["id"] for r in regions for o in r["exits"][0]["outputs"]}
+    needs = {r["id"]: {makers[k] for p in r["entry"]["inputs"] if (k := (p["old"], p["new"])) in joints and k in makers}
+             for r in regions}
+    try:
+        TopologicalSorter(needs).prepare()
+    except CycleError as exc:
+        require(False, "regions[] rely on each other in a cycle: " + " ".join(exc.args[1]))
 
 
 def interfaces(graphs, blocks, regions, steps):

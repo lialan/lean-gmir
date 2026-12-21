@@ -17,9 +17,9 @@ import models
 import pairs
 import traps
 from dependencies import checker_files
-from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
+from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample, trapping_text
 from verdict import equivalence
-from worker import HEADER, LIBRARIES, LIBRARY_LIMIT, ROOT, call, canonical, digest, toolchain
+from worker import HEADER, LIBRARIES, LIBRARY_LIMIT, ROOT, call, canonical, digest, run_tree, toolchain
 
 
 def dependencies():
@@ -1300,8 +1300,8 @@ def check_library(source, *, replaying=False):
 
     def recheck():
         start = time.monotonic()
-        run = subprocess.run(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        run = run_tree(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         if run.returncode:
             detail = " ".join(run.stderr.split())[-600:]
             raise (Rejected if replaying else RuntimeError)(
@@ -1344,8 +1344,8 @@ def run_cases(sources, timeout=90):
         try:
             # Open goals can exhaust Lean's file-wide diagnostic limit before
             # later cases run. Keep the heartbeat and process limits instead.
-            run = subprocess.run(["lake","env","lean","-DmaxErrors=0","--json",str(path)], cwd=ROOT, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+            run = run_tree(["lake","env","lean","-DmaxErrors=0","--json",str(path)], cwd=ROOT, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         finally:
             count("lean_elab_ms", start)
     if run.returncode not in (0, 1):
@@ -1390,8 +1390,8 @@ def elaborate(sources, *, replaying):
         path.write_text(source)
         start = time.monotonic()
         try:
-            run = subprocess.run(["lake","env","lean",str(path)], cwd=ROOT, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
+            run = run_tree(["lake","env","lean",str(path)], cwd=ROOT, text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=90)
         except subprocess.TimeoutExpired:
             if len(sources) < 2:
                 raise
@@ -1534,9 +1534,10 @@ def checked_results(jobs):
     """Replay canonical certificates in a fresh process before publishing them."""
     data = [canonical(package) + b"\n" for package, _, _ in jobs]
     paths = [path for _, path, _ in jobs]
-    reply = json.loads(subprocess.check_output(
-        [sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data),
-        timeout=replay_limit(len(jobs))))
+    run = run_tree([sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data),
+                   stdout=subprocess.PIPE, timeout=replay_limit(len(jobs)))
+    run.check_returncode()
+    reply = json.loads(run.stdout)
     for k, v in reply["stats"].items():
         STATS[k] += v
     results = reply["results"]
@@ -1552,10 +1553,11 @@ def checked_results(jobs):
 DIRECTIONS = ("forward", "reverse")
 
 
-def reverse_dag(dag):
+def reverse_dag(dag, trapping=False):
     if "model" in dag:
         raise Unsupported("directional model has no reverse encoding")
-    reverse = dict(dag, outputs=[[b, a] for a, b in dag["outputs"]])
+    reverse = traps.reverse(dag) if trapping else dict(dag, outputs=[[b, a] for a, b in dag["outputs"]])
+    dag = dict(dag, nodes=reverse["nodes"]) if trapping else dag
     if "low" in dag and "witness" in frozen.search(reverse["outputs"]):
         raise Unsupported("unmatched projected freeze choices")
     if "nodes" in dag:
@@ -1575,6 +1577,8 @@ def reverse_dag(dag):
 
         reverse["outputs"] = [[visit(a), visit(b)] for a, b in reverse["outputs"]]
         reverse["nodes"] = nodes
+        if trapping and len(nodes) > 64:
+            raise Unsupported("too many nodes")
     return reverse
 
 
@@ -1582,7 +1586,7 @@ def obligations(item):
     text, names, dag, layout = item
     yield item
     try:
-        yield text, names, reverse_dag(dag), layout
+        yield text, names, reverse_dag(dag, trapping_text(text)), layout
     except Unsupported as exc:
         yield exc
 

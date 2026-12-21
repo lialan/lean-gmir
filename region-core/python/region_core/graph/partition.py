@@ -2,7 +2,8 @@
 
 Two unmatched definitions are adjacent when one uses the other, or when they
 form an output port pair. A literal never joins two regions. Inside a region
-there is no cut.
+there is no cut, except at the values that the plan names in a port for another
+region (`joints`).
 """
 
 
@@ -29,13 +30,15 @@ def unmatched(graph, paired):
             and not graph.is_phi[i] and graph.instrs[i]["opKey"] != "const"}
 
 
-def partition(old, new, pairs, ports):
+def partition(old, new, pairs, ports, joints=()):
     """Return regions and the dead definitions of both sides.
 
     `ports` lists (old value, new value). A port pair between two context
-    values still forms a region with no operation.
+    values still forms a region with no operation. `joints` lists the ports
+    whose readers are regions: a reader takes such a value as an input.
     """
     graphs = old, new
+    ends = {o for o, _ in joints}, {n for _, n in joints}
     lone = (unmatched(old, {a for a, _ in pairs}), unmatched(new, {b for _, b in pairs}))
     live = (set(), set())
     for p in ports:
@@ -45,13 +48,13 @@ def partition(old, new, pairs, ports):
                 i = todo.pop()
                 if i in lone[s] and i not in live[s]:
                     live[s].add(i)
-                    todo.extend(g.producer(v) for v in g.operands[i])
+                    todo.extend(g.producer(v) for v in g.operands[i] if v not in ends[s])
     groups = Groups()
     for s, g in enumerate(graphs):
         for i in live[s]:
             groups.find((s, i))
             for v in g.operands[i]:
-                if (j := g.producer(v)) in live[s]:
+                if v not in ends[s] and (j := g.producer(v)) in live[s]:
                     groups.join((s, i), (s, j))
     for k, p in enumerate(ports):
         for s, g in enumerate(graphs):

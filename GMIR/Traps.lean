@@ -295,6 +295,16 @@ theorem TrapValid.keep {cs ct : List (Expr 1)} {A B : List Inst} {ins ca cb : Li
   rw [← flipRule_plain] at v ⊢
   exact v.flipKeep h
 
+/-- `Rule.Valid.at` under conditions. -/
+theorem TrapValid.at {cs ct : List (Expr 1)} {r r' : Rule} (ks : List Nat) (v : TrapValid cs ct r)
+    (guard : r'.guard = r.guard) (outs : r'.outputs = ks.filterMap (r.outputs[·]?)) : TrapValid cs ct r' := by
+  intro e sound g hs
+  obtain ⟨ht, vals⟩ := v e sound (guard ▸ g) hs
+  refine ⟨ht, fun o m => ?_⟩
+  rw [outs] at m
+  obtain ⟨k, _, h⟩ := List.mem_filterMap.1 m
+  exact vals o (List.mem_of_getElem? h)
+
 /-! ## Composition -/
 
 /-- The entries of a list at the given positions. -/

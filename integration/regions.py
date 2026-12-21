@@ -137,7 +137,7 @@ class Case:
         self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
         self.plan = None
         self.sampled = 0
-        self.attempts, self.rounds, self.release = [], [], []
+        self.attempts, self.rounds, self.release, self.divided = [], [], [], None
         self.unchanged = False
         try:
             self.prepare()
@@ -375,7 +375,7 @@ class Case:
         and carries the reason. `proposal` is a complete document of `region_facts`.
         """
         self.function = self.composed = self.refuted = None
-        self.release = []
+        self.release, self.divided = [], None
         if self.planner and contract.target_gaps(self.contract):
             return  # Two machines: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
@@ -478,6 +478,8 @@ class Case:
         except (region_rank.NoRank, region_compose.Failure, region_program.Unsupported, region_program.Rejected, RegionError) as exc:
             limit = str(exc).startswith("verifier-limit")
             self.release = list(getattr(exc, "release", ()))
+            if (region := getattr(exc, "divide", None)) and self.planner.expansions < self.budget["maxExpansions"]:
+                self.divided = self.planner.divide(region)
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
             self.function = dict(status="UNKNOWN" if limit and not compiled else status,
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
@@ -526,7 +528,7 @@ class Case:
                 and not f["reason"].startswith("composition: internal")):
             return False
         wider = self.release and self.planner.expansions < self.budget["maxExpansions"]
-        return bool(wider or self.planner.others)
+        return bool(self.divided or wider or self.planner.others)
 
     def note_round(self, reused=None, fresh=None):
         """One line of the alignment search for the report. The contract digest never changes."""
@@ -546,7 +548,13 @@ class Case:
                     failed=p.failed)
         before = digest(self.contract)
         p.failed = {}
-        if self.release and p.expansions < self.budget["maxExpansions"]:
+        if self.divided:
+            # A region has instructions in two blocks. Each part becomes a region with a port between them.
+            p.log("divide", failure="try-other-cut", detail=self.function["reason"][:300])
+            p.expansions += 1
+            p.plan = self.divided
+            p.retry()
+        elif self.release and p.expansions < self.budget["maxExpansions"]:
             # The composer named context pairs that stand inside a region. They join the changed part.
             p.log("expand", failure="try-other-cut", detail=self.function["reason"][:300])
             p.expansions += 1
