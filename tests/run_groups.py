@@ -27,12 +27,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 # Only groups of these test modules can be reused. All other groups always run. A reviewer read each module: it has no
-# test of strict replay, tampering or a library or axiom audit, and it reads no file outside the state.
-REUSABLE = {"test_cfg", "test_fuzz", "test_graph", "test_region_alignment"}
-# These tests can skip themselves in a complete pass. They need `llc`, or a machine that the owner reserved.
-EXPECTED_SKIPS = {
-    "test_region_alignment.Compiler.test_long_inputs", "test_region_alignment.Compiler.test_machine_loops",
-    "test_region_alignment.FixedMachine.test_every_length_is_proved_in_both_modes"}
+# test of strict replay, tampering or a library or axiom audit, and it reads no file outside the state. A module that
+# uses integration/target.py for LLVM IR reads its tools from a cache in the home directory, so it is not in the list.
+REUSABLE = {"test_cfg", "test_fuzz", "test_graph"}
+# The full names of the tests that can skip themselves in a complete pass. No test of these modules does that.
+EXPECTED_SKIPS = set()
 # These variables change in each process or service. The groups do not get them.
 DROPPED = {"_", "OLDPWD", "SHLVL", "INVOCATION_ID", "JOURNAL_STREAM", "MANAGERPID", "SYSTEMD_EXEC_PID"}
 TOOLS = ("FileCheck", "bash", "bwrap", "cc", "clang", "cmake", "git", "lake", "lean", "leanchecker", "llc", "llvm-as",
@@ -72,7 +71,8 @@ class State:
         s, link = os.lstat(path), None
         if stat.S_ISLNK(s.st_mode):
             link, s = os.path.realpath(path), os.stat(path)
-        rows[path] = [s.st_mode, link]
+        # Python compares the time of a source file with its bytecode, so the time selects the code that runs.
+        rows[path] = [s.st_mode, link, path.endswith(".py") and s.st_mtime_ns]
         if stat.S_ISREG(s.st_mode):
             files.append(path)
         elif not stat.S_ISDIR(s.st_mode):
@@ -149,17 +149,19 @@ class Runner:
             except (OSError, subprocess.CalledProcessError) as e:
                 print(f"The runner cannot read the state. It reuses and records nothing. {e}", flush=True)
 
-    def paths(self, job):
-        return [self.records / f"{job.name}.{job.key}{end}" for end in (".json", ".log")]
+    def path(self, job, log=None):
+        """The record of a group, or the log with this SHA-256. A later pass does not replace an earlier log."""
+        return self.records / (f"{job.name}.{log}.log" if log else f"{job.name}.{job.key}.json")
 
     def reused(self, job):
         """Is there a record of a complete pass in this state? Print it."""
-        if self.full or not job.key or not (path := self.paths(job)[0]).exists():
+        if self.full or not job.key or not (path := self.path(job)).exists():
             return False
         try:
-            data, log = json.loads(path.read_text()), self.paths(job)[1]
-            body, value = data["body"], hashlib.sha256(log.read_bytes()).hexdigest()
-            good = data["sha256"] == digest(body) and body["key"] == job.key and body["log"] == value
+            data = json.loads(path.read_text())
+            body, log = data["body"], self.path(job, data["body"]["log"])
+            good = (data["sha256"] == digest(body) and body["key"] == job.key
+                    and body["log"] == hashlib.sha256(log.read_bytes()).hexdigest())
         except (OSError, ValueError, KeyError, TypeError):
             good = False
         print(f"reused {job.name} key {job.key} passed {body['passed']} ({body['seconds']} s) {body['note']} log {log}"
@@ -186,10 +188,9 @@ class Runner:
         if after != self.before:
             names = sorted(k for k in after.keys() | self.before.keys() if after.get(k) != self.before.get(k))
             return "the state changed: " + ", ".join(names[:3]) + (" ..." if len(names) > 3 else "")
-        record, log = self.paths(job)
         body = dict(facts, key=job.key, log=hashlib.sha256(text.encode()).hexdigest())
-        self.write(log, text.encode())
-        self.write(record, json.dumps(dict(body=body, sha256=digest(body))).encode())
+        self.write(self.path(job, body["log"]), text.encode())
+        self.write(self.path(job), json.dumps(dict(body=body, sha256=digest(body))).encode())
 
     def execute(self, job, log):
         """Run the command. Return None for exit code 0, or the kind of the failure."""
@@ -233,7 +234,7 @@ class Runner:
             failure = "a Lean statement depends on sorry"
         if failure:
             if job.key and failure != "interrupted":
-                self.paths(job)[0].unlink(missing_ok=True)  # The group passed before in this state, but it is not stable.
+                self.path(job).unlink(missing_ok=True)  # The group passed before in this state, but it is not stable.
             found = re.search(r"^(FAIL|ERROR):.*|^.*error:.*", text, re.M)
             part = text[found.start():].splitlines()[:15] if found else text.splitlines()[-15:]
             print("\n".join([f"FAIL {job.name} ({seconds} s, {failure}) log {log}", *part]), flush=True)

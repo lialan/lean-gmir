@@ -63,7 +63,7 @@ Run `lake build` before the runner. The runner does not build.
 ### Output
 
 ```text
-reused test_graph-0 key 5d0f... passed 2026-12-21T10:02:11+0000 (31 s) Ran 7 tests log .../records/test_graph-0.5d0f....log
+reused test_graph-0 key 5d0f... passed 2026-12-21T10:02:11+0000 (31 s) Ran 7 tests log .../records/test_graph-0.91c2....log
 ok   test_cfg-0 (134 s) Ran 4 tests [recorded]
 ok   leanchecker (33 s) [not recorded: always runs]
 FAIL test_shifts (9 s, exit 1) log .../test_shifts.log
@@ -71,7 +71,8 @@ groups: 42, run: 41, reused: 1, failed: 1, 95 s
 ```
 
 Each reused group has its own line with the key, and with the start time, the
-duration and the log of the original pass. The last line has the counts.
+duration and the log of the original pass. The name of that log has the SHA-256 of
+its content, so a later pass does not replace it. The last line has the counts.
 
 ## The state
 
@@ -81,6 +82,8 @@ The state has these parts:
 - The path, the mode and the SHA-256 of each file in the checkout: tracked,
   untracked and ignored. This includes the complete `.build` and `.lake`
   directories, documents and bytecode.
+- The modification time of each `.py` file. Python compares it with the bytecode in
+  `__pycache__`, so it selects the code that runs.
 - The path and the mode of each directory, and the real path of each symbolic
   link. The runner follows a link to a directory.
 - All files of the Lean toolchain and of the Python library.
@@ -107,15 +110,23 @@ other groups always run. This includes all Lean files and `leanchecker`.
 
 The list comes from the job list of stage C1. Do not add a module that has a test
 of strict replay, tampering, or a library or axiom audit, or that reads a file
-outside the state. `test_the_list_has_no_test_of_replay_tampering_or_the_audit`
-fails for a module that names these subjects.
+outside the state. Two tests check the list:
+
+- `test_the_list_has_no_test_of_replay_tampering_or_the_audit` fails for a module
+  that names these subjects.
+- `test_the_listed_modules_read_no_file_outside_the_state` runs the real modules
+  and fails if one of them opens another file or starts an unknown program. It does
+  not see the files that a child process opens. For a new module, also use
+  `strace -f -e trace=open,openat,execve`.
 
 | Module | Time in the C1 gate | Review |
 | --- | --- | --- |
-| `test_cfg` | 134 s | Control flow and one local rule in both directions. The worker replays its certificate as part of the normal check. No strict replay. |
-| `test_region_alignment` | 16 s | Projections, keys, the evaluator, limits, and `llc` if it is on `PATH`. |
+| `test_cfg` | 134 s | Control flow and one local rule in both directions. The worker replays its certificate and starts `leanchecker` as part of the normal check. The module does not test them, and it has no strict replay. |
 | `test_graph` | 9 s | Graphs in memory and saved graphs in the checkout. |
 | `test_fuzz` | 1 s | Random programs with fixed seeds. `REGION_FUZZ` is in the environment. |
+
+`strace` showed that these modules and their child processes read only the state,
+the system libraries and the settings of `elan`.
 
 The other C1 groups are not in the list for these reasons:
 
@@ -125,6 +136,7 @@ The other C1 groups are not in the list for these reasons:
 | `test_region_lean_binding`, `test_forgery`, `test_autoalign`, `test_region_mutants` | Forged or changed evidence, relations or checkers |
 | `test_region_choice`, `test_control`, `test_divisions`, `test_shifts`, `test_flags`, all Lean files, `leanchecker`, `test_region_isolated_core`, `test_hardening` | Library, axiom or shared-code audit |
 | `test_relfind` | Replay, and a file in the home directory |
+| `test_region_alignment` | It reads `llvm-as`, `llvm-dis` and `VCSRevision.h` from `~/.cache/lean-gmir/ir-tools` or a build directory (`integration/target.py`) |
 | `test_region_handover`, `test_conformance`, `test_phases`, `test_schema` | They take less than 1 s. A review has no benefit. |
 
 ## When a pass makes no record
@@ -132,7 +144,8 @@ The other C1 groups are not in the list for these reasons:
 - The group failed, reached the time limit or was interrupted. A failure also
   removes the record of the group in the same state.
 - The log does not end with `OK`, or no test ran.
-- A test skipped itself and its name is not in `EXPECTED_SKIPS`.
+- A test skipped itself and its name is not in `EXPECTED_SKIPS`. This list is empty
+  now, because no test of the modules in `REUSABLE` skips itself.
 - The state after the group is different from the state before the first group. The
   output names the first differences.
 
@@ -150,7 +163,9 @@ wrong checksum or without its log is damaged, and the group runs.
 - The key contains the location of the checkout. Two clones do not share records.
 - A signal that the runner cannot handle (`SIGKILL`) does not stop the groups that
   run at that time.
-- The runner does not delete old records. Delete the record directory at any time.
+- The system libraries, such as `libc`, are not in the state. Delete the record
+  directory after an update of the system.
+- The runner does not delete old records and logs. Delete the record directory at any time.
 
 ## Measurement
 
@@ -159,20 +174,20 @@ gate, `test_cfg-0` and `test_region_repairs-1`. 12 groups ran at the same time,
 with a limit of 600 s for each group. In the first run, a script stopped the
 process of `test_region_repairs-1` with `SIGSTOP`, so this group reached the limit.
 The second run was on the same tree. Date: 2026-12-21, on a machine with 32 cores.
-Other jobs used the machine. The one-minute load average was 70 after the first
-run and 74 after the second.
+Other jobs used the machine. The one-minute load average was 138 after the first
+run and 135 after the second.
 
 | Run | Result | Groups that ran | Reused | Sum of the group times | Elapsed time |
 | --- | --- | --- | --- | --- | --- |
-| First, one forced timeout | 1 failed | 39 | 0 | 977 s | 607 s |
-| Repeat on the same tree | all passed | 35 | 4 | 347 s | 127 s |
+| First, one forced timeout | 1 failed | 39 | 0 | 1301 s | 606 s |
+| Repeat on the same tree | all passed | 36 | 3 | 279 s | 111 s |
 
 The 600 s limit causes most of the difference in the elapsed time. The reuse saved
-the four groups in `REUSABLE`, which took 187 s in the first run. The slowest of
-them took 158 s, and the slowest group of the repeat took 122 s.
+the three groups in `REUSABLE`, which took 324 s in the first run. The slowest of
+them took 289 s, and the slowest group of the repeat took 104 s.
 
 **The gain for the complete C1 list is small.** The sum of its group times in the C1
-gate is 15788 s for 80 groups. The reusable groups have 160 s of this, or 1 %. The
+gate is 15788 s for 80 groups. The reusable groups have 144 s of this, or 1 %. The
 slow groups do strict replay and always run. To get a larger gain, move the slow
 tests that do no replay into their own modules, review these modules, and add them
 to `REUSABLE`.

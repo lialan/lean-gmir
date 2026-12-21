@@ -11,6 +11,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import time
 import unittest
@@ -20,12 +21,20 @@ import run_groups
 HERE = Path(__file__).resolve().parent
 ONE = "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        {}\n"
 SKIPS = """import unittest
-class Compiler(unittest.TestCase):
-    def test_long_inputs(self):
+class T(unittest.TestCase):
+    def test_x(self):
         "The first line of a comment."
         self.skipTest("no llc")
     def test_other(self):
         {}
+"""
+# Run the module argv[1]. Print each file that it opens and each program that it starts.
+WATCH = """import os, sys, unittest
+def hook(event, args):
+    if event in ("open", "subprocess.Popen") and isinstance(args[0], (str, bytes, os.PathLike)):
+        print("READS", os.path.realpath(os.fsdecode(args[0])) if event == "open" else args[0], file=sys.__stderr__)
+sys.addaudithook(hook)
+unittest.main(None, argv=["watch", sys.argv[1]])
 """
 
 
@@ -110,6 +119,7 @@ class Reuse(Project):
             toolchain=lambda: self.put("toolchain/lib/Init.olean", "other"),
             tool=lambda: self.tool("llc", "echo 2"),
             variable=lambda: self.env.update(GMIR_CACHE="/x"),
+            source_time=lambda: os.utime(self.root / "integration/code.py", (1, 1)),
             time_limit=lambda: self.limit.extend(["--timeout", "100"]),
             command=lambda: self.jobs.update(a="test_graph"))
         self.limit = []
@@ -170,6 +180,15 @@ class NoRecord(Project):
         flag.unlink()
         self.assertEqual(self.go(), dict(a="ok"))
 
+    def test_a_later_pass_keeps_the_earlier_log(self):
+        self.put("project/tests/test_graph.py", ONE.format("import sys, time; print(time.time_ns(), file=sys.stderr)"))
+        self.go()
+        first, = self.records.glob("*.log")
+        text = first.read_text()
+        self.go("--full")
+        self.assertEqual(len(list(self.records.glob("*.log"))), 2)
+        self.assertEqual(first.read_text(), text)
+
     def test_a_later_failure_in_the_same_state_removes_the_record(self):
         flag = self.top / "flag"
         self.put("project/tests/test_graph.py", ONE.format(f"import os; self.assertFalse(os.path.exists({str(flag)!r}))"))
@@ -179,12 +198,14 @@ class NoRecord(Project):
         self.assertEqual(self.go(code=1), dict(a="FAIL"))
 
     def test_an_unexpected_skip(self):
-        self.jobs = dict(a="test_region_alignment")
-        self.put("project/tests/test_region_alignment.py", SKIPS.format("self.skipTest('x')"))
+        runner = self.root / "tests/run_groups.py"
+        runner.write_text(runner.read_text().replace("EXPECTED_SKIPS = set()", "EXPECTED_SKIPS = {'test_graph.T.test_x'}"))
+        self.jobs = dict(a="test_graph")
+        self.put("project/tests/test_graph.py", SKIPS.format("self.skipTest('x')"))
         self.go()
-        self.assertIn("unexpected skip of test_region_alignment.Compiler.test_other]", self.out)
+        self.assertIn("unexpected skip of test_graph.T.test_other]", self.out)
         self.assertEqual(self.go(), dict(a="ok"))
-        self.put("project/tests/test_region_alignment.py", SKIPS.format("pass"))
+        self.put("project/tests/test_graph.py", SKIPS.format("pass"))
         self.go()
         self.assertIn("[recorded]", self.out)
         self.assertEqual(self.go(), dict(a="reused"))
@@ -206,7 +227,9 @@ class NoRecord(Project):
         for end, change in ((".json", lambda b: b[:-20]), (".json", lambda b: b.replace(b'"seconds": ', b'"seconds": 1')),
                             (".log", lambda b: b + b"x"), (".log", None)):
             self.go("--full")
-            path, = self.records.glob("*" + end)
+            path, = self.records.glob("*.json")
+            if end == ".log":
+                path = self.records / f"a.{json.loads(path.read_text())['body']['log']}.log"
             path.write_bytes(change(path.read_bytes())) if change else path.unlink()
             self.assertEqual(self.go(), dict(a="ok"))
             self.assertIn("The record of a is damaged", self.out)
@@ -228,9 +251,33 @@ class Always(Project):
         self.put("project/tests/One.lean", "'x' depends on axioms: [sorryAx]\n")
         self.assertEqual(self.go(code=1)["lean"], "FAIL")
 
+    def test_a_change_of_the_llvm_tools_in_the_home_directory(self):
+        """These tools are not in the state, so the modules that use them always run."""
+        tool = self.put("home/.cache/lean-gmir/ir-tools/bin/llvm-as", "")
+        self.jobs = dict(a="test_region_alignment")
+        self.put("project/tests/test_region_alignment.py", ONE.format(f"open({str(tool)!r}).close()"))
+        self.assertEqual(self.go(), dict(a="ok"))
+        tool.unlink()
+        self.assertEqual(self.go(code=1), dict(a="FAIL"))
+
+    def test_the_listed_modules_read_no_file_outside_the_state(self):
+        """Run the real modules. Look at the files and programs only: a slow machine can make test_cfg fail."""
+        env = dict(os.environ, PYTHONPATH="tests:region-core/tests", PYTHONDONTWRITEBYTECODE="1")
+        lean = subprocess.run(["lean", "--print-prefix"], cwd=HERE.parent, capture_output=True, text=True, check=True)
+        known = tuple(os.path.realpath(x) + "/" for x in (
+            HERE.parent, lean.stdout.strip(), sysconfig.get_path("stdlib"), tempfile.gettempdir(), "/dev", "/proc"))
+        for module in sorted(run_groups.REUSABLE):
+            with self.subTest(module):
+                run = subprocess.run([sys.executable, "-B", "-S", "-c", WATCH, module], cwd=HERE.parent, env=env,
+                                     capture_output=True, text=True)
+                self.assertRegex(run.stderr, r"(?m)^Ran [1-9]\d* tests? in ")
+                reads = set(re.findall(r"READS (.+)", run.stderr))
+                self.assertTrue(reads)
+                self.assertEqual({x for x in reads - {*run_groups.TOOLS, sys.executable} if not x.startswith(known)}, set())
+
     def test_the_list_has_no_test_of_replay_tampering_or_the_audit(self):
-        about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict)|tamper|forge|corrupt|audit|print axioms|leanchecker",
-                           re.I)
+        about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict|refuse)|tamper|forge|corrupt|audit|\baxioms\b"
+                           r"|leanchecker", re.I)
         texts = {p.stem: p.read_text() for d in ("tests", "region-core/tests") for p in (HERE.parent / d).glob("test_*.py")}
         for module in run_groups.REUSABLE:
             with self.subTest(module):
@@ -239,9 +286,12 @@ class Always(Project):
         for module in ("test_region_replay", "test_region_compose", "test_refinement", "test_region_incremental",
                        "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding", "test_forgery",
                        "test_region_isolated_core", "test_region_choice", "test_shifts", "test_divisions", "test_flags",
-                       "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli"):
+                       "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli",
+                       "test_autoalign"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
+        # One test of test_region_loop_mutants has only this sign.
+        self.assertRegex('self.assertEqual(row["function"]["axioms"], AXIOMS)', about)
 
 
 if __name__ == "__main__":
