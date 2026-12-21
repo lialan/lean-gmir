@@ -10,6 +10,8 @@ Reuse is off by default. A group is reused only if all its inputs are the same a
 is not sure about an input, the group runs.
 """
 import argparse
+import ast
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import functools
@@ -20,6 +22,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import struct
 import subprocess
 import sys
@@ -28,49 +31,47 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-FORMAT = 1
+FORMAT = 2
 
 # ---- Policy. Each list here is an exception to "the complete tree is an input", or a reason to run a group.
 
-# The content of these files is an input only of the groups during which a program opened them. Their names are inputs
-# of all groups.
-WATCHED = re.compile(r"README\.md|docs/.+|(region-core/)?tests/test_\w+\.py|tests/Region\w*\.lean")
-# Scratch files of a phase. A group during which a program opened one of them is not recorded.
+# The content of these files is an input only of the groups during which a program opened them. Their names and modes
+# are inputs of all Python groups.
+WATCHED = re.compile(r"README\.md|docs/.+|(region-core/)?tests/test_\w+\.py|tests/Region\w*\.lean|"
+                     r"tests/run_groups\.reviewed")
+# Scratch files of a phase. Their names and modes are inputs of all Python groups, because a group can ask whether a
+# file exists. A group during which a program opened one of them is not recorded. The logs and records must be here or
+# outside the checkout.
 SCRATCH = re.compile(r"\.build/phase\w+")
-# Groups about strict replay, tampering or the library audit always run. The expression applies to
-# the unittest names and the Lean file.
-ALWAYS = re.compile(r"replay|strict|forge|tamper|mutant|mutation|audit|trust|leanchecker|reject|hardening|handover",
-                    re.I)
+# One reviewed file in each line: SHA-256, path and, for a test module that can be reused, the word "reuse". A
+# reviewer looked for lookups of other files and for tests of replay or tampering. A changed file is not reviewed.
+REVIEWED = "tests/run_groups.reviewed"
+FOLDERS = ("tests", "region-core/tests")
+# Groups about strict replay, tampering or the library audit always run. The expression applies to the test names, to
+# all names and strings in the code that a test can reach in the test sources, and to the name of a Lean file.
+ALWAYS = re.compile(r"replay|strict|forg(?!et)|tamper|corrupt|reseal|inject|refuse|(?<!per)mutat|mutant|audit|trust|"
+                    r"leanchecker|print axioms|reject|hardening|handover", re.I)
 # These tests read the Git index of the checkout, so the groups that run at the same time get no record. With --reuse
 # they run after the other parallel groups. This list only saves time.
 INDEX = re.compile(r"test_region_isolated_core\b|test_region_replay(\.Dependencies\b|$)")
-# The inputs of these test modules are known. Each other module always runs, for example the live PR tests.
-KNOWN = re.compile(r"test_(region\w*|refinement|control|divisions|shifts|flags|cli|pipeline|cfg|autoalign|relfind|"
-                   r"conformance|fuzz|graph|phases|schema)")
-# These tests always skip themselves. A group with any other skip is not recorded.
-SKIPS = {"test_region_discovery." + x for x in (
-    "RD03.test_RD03_per_lane_masked_writes", "RD04.test_RD04_two_phase_alignment_end_to_end",
-    "RD05.test_RD05_slot_fallback")}
-# Files that name a path outside the tree. `Inputs.outside` has the paths that the tests in KNOWN use.
-REVIEWED = {
-    "integration/compilers.py", "integration/ir_tools.sh", "integration/target.py",
-    "region-core/scripts/bench_chunks.py", "region-core/scripts/handover.py",
-    "region-core/scripts/no_hardware_build.py", "region-core/scripts/transport_probe.py",
-    "region-core/tests/test_relfind.py", "tests/live_repo.py", "tests/run_groups.py", "tests/test_run_groups.py"}
 # Library modules with such a command, but not in a tactic: Worker is the main program and Orc checks its axioms when
 # Lake builds it. A Lean file that imports them reads no more files.
 LIBRARY = {"GMIR/Worker.lean", "GMIR/Orc.lean"}
 MARKS = {
-    "names a path outside the tree": re.compile(rb"Path\.home|expanduser|XDG_|/home/|\$HOME|~/"),
+    "names a path outside the tree": re.compile(
+        rb"Path\.home|expanduser|XDG_|/home/|\$HOME|~/|gettempdir|TMPDIR|/tmp\b|Path\([\"']/|"
+        rb"[\"'](/|\.\./)(usr|etc|proc|sys|var|opt|root|run|mnt|srv|bin|lib)\b"),
     "names the scratch directory": re.compile(rb"\.build\W{1,8}phase"),
+    "asks for the size or time of a file": re.compile(rb"st_size|st_[acm]time|get[acm]time|getsize"),
     "reads a file in Lean": re.compile(rb"IO\.(FS|Process|getEnv|appPath)|include_str|run_cmd|run_elab|run_meta|"
                                       rb"\binitialize\b|\bunsafe\b|#eval")}
-OUTSIDE, SCRATCHES, LEAN_IO = MARKS
+LEAN_IO = "reads a file in Lean"
 # A group does not get these variables of the session. It gets all others, and they are inputs.
 DROPPED = re.compile(r"_|OLDPWD|PWD|SHLVL|INVOCATION_ID|JOURNAL_STREAM|SYSTEMD_EXEC_PID|MANAGERPID|"
                      r"MEMORY_PRESSURE_\w+|AI_AGENT|(CLAUDE|CODEX|LOOPE)\w*")
 # The files below a path in one of these variables are inputs. This includes the library caches.
 PATHS = re.compile(r"(GMIR|LLVM|GIRS|LEAN|LAKE|PYTHON|REGION|PLUGIN|MUTANT|LD)_?\w*|(?!XDG_)\w*CACHE\w*")
+RECORD = re.compile(r"[\w-]+\.[0-9a-f]{32}\.(json|log)|\.new-\w+")
 TOOLS = ("bash", "bwrap", "cc", "clang", "clang++", "cmake", "FileCheck", "git", "lake", "ld.lld", "lean",
          "leanchecker", "llc", "llvm-as", "llvm-dis", "llvm-tblgen", "opt", "python3", "z3")
 
@@ -82,14 +83,27 @@ def digest(*parts):
 def signature(path):
     """The identity of a file. Each write changes the ctime. None: the file does not exist."""
     try:
-        s = os.stat(path)
+        s = os.lstat(path)
+        row = s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino
+        if stat.S_ISLNK(s.st_mode):
+            t = os.stat(path)
+            row = t.st_mode, t.st_size, t.st_mtime_ns, t.st_ctime_ns, t.st_ino, os.readlink(path), *row
     except OSError:
         return None
-    return s.st_mode, s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino
+    return row
+
+
+def entry(path):
+    """What a program sees of a path without its content: the mode, and the target of a link."""
+    try:
+        s = os.lstat(path)
+        return [s.st_mode, os.readlink(path), os.path.exists(path)] if stat.S_ISLNK(s.st_mode) else [s.st_mode]
+    except OSError:
+        return None
 
 
 class Contents:
-    """The SHA-256 and the marks of a file. An unchanged file is read once."""
+    """The state of a file (mode, SHA-256 and link target) and its marks. An unchanged file is read once."""
 
     def __init__(self):
         self.memo = {}
@@ -104,15 +118,119 @@ class Contents:
         try:
             data = Path(path).read_bytes()
         except OSError:
-            return None, ()
+            return f"{sig[0]:o} unreadable", ()
         if signature(path) != sig:
-            return os.urandom(16).hex(), ()  # It changes now, so it is equal to nothing.
+            return os.urandom(16).hex() + " changing", ()  # It is equal to nothing.
         text = path.endswith((".py", ".sh", ".lean"))
-        result = hashlib.sha256(data).hexdigest(), tuple(k for k, v in MARKS.items() if text and v.search(data))
+        state = " ".join([f"{sig[0]:o}", hashlib.sha256(data).hexdigest(), *sig[5:6]])
+        result = state, tuple(k for k, v in MARKS.items() if text and v.search(data)
+                              and (k == LEAN_IO) == path.endswith(".lean"))
         # Two writes in one clock tick have the same ctime.
-        if time.time() - sig[3] / 1e9 > 1:
+        if time.time() - max(sig[3], sig[-2]) / 1e9 > 1:
             self.memo[path] = sig, result
         return result
+
+
+class Tests:
+    """The test sources as syntax, and the reviewed files. Call it with a test name: why does the test always run?"""
+    FUNCTION = (ast.FunctionDef, ast.AsyncFunctionDef)
+    FIXTURE = re.compile(r"(async)?(setUp|tearDown)\w*|load_tests", re.I)
+
+    def __init__(self):
+        rows = [x.split() for x in (ROOT / REVIEWED).read_text().splitlines()] if (ROOT / REVIEWED).is_file() else []
+        self.reviewed = {row[1]: row[0] for row in rows if len(row) > 1}
+        self.reusable = {row[1] for row in rows if row[2:] == ["reuse"]}
+        self.paths, self.trees, self.hashes, self.index, self.imports = {}, {}, {}, {}, {}
+        for folder in FOLDERS:
+            for path in sorted((ROOT / folder).glob("*.py")):
+                if path.stem not in self.paths:  # PYTHONPATH has the same order.
+                    self.paths[path.stem] = f"{folder}/{path.name}"
+                    data = path.read_bytes()
+                    self.hashes[path.stem] = hashlib.sha256(data).hexdigest()
+                    try:
+                        self.trees[path.stem] = ast.parse(data)
+                    except (SyntaxError, ValueError):
+                        pass  # `used` finds no reviewed file with this text.
+        for name, tree in self.trees.items():
+            index = self.index[name] = defaultdict(list)
+            for n in ast.walk(tree):
+                if isinstance(n, (*self.FUNCTION, ast.ClassDef)):
+                    index[n.name].append(n)
+            for n in self.loose(tree.body):
+                for x in ast.walk(n):
+                    if isinstance(x, ast.Name) and isinstance(x.ctx, ast.Store):
+                        index[x.id].append(n)
+            self.imports[name] = {
+                m for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+                for m in ([n.module] if isinstance(n, ast.ImportFrom) else [a.name for a in n.names])
+                if m in self.paths}
+
+    @classmethod
+    def loose(cls, body):
+        """The statements that run when the module or class is made."""
+        return [n for n in body if not isinstance(n, (*cls.FUNCTION, ast.ClassDef, ast.Import, ast.ImportFrom))]
+
+    def used(self, module):
+        """The test module and all test sources that it imports, also through other test sources."""
+        found, todo = set(), [module]
+        while todo:
+            if (m := todo.pop()) not in found:
+                found.add(m)
+                todo += self.imports.get(m, ())
+        return sorted(found)
+
+    def parts(self, node, whole):
+        """The code of a definition. A class that is not `whole` gives only its fixtures and statements."""
+        if not isinstance(node, ast.ClassDef):
+            return [node]
+        return [*node.bases, *node.decorator_list, *self.loose(node.body),
+                *(n for n in node.body if isinstance(n, ast.ClassDef)
+                  or isinstance(n, self.FUNCTION) and (whole or self.FIXTURE.fullmatch(n.name)))]
+
+    def about(self, module, rest):
+        """The first name or string that is about replay, tampering or the audit, in all code that the test can reach.
+
+        A name stands for each definition with this name in the same module and in the test modules that it imports.
+        """
+        body, index = self.trees[module].body, self.index[module]
+        todo = [(module, n, not rest) for n in (self.loose(body) if rest else body)]
+        todo += [(module, n, False) for n in body if isinstance(n, self.FUNCTION) and self.FIXTURE.fullmatch(n.name)]
+        todo += [(module, n, len(rest) == 1) for n in index[rest[0]]] if rest else []
+        todo += [(module, n, True) for name in rest[1:] for n in index[name]]
+        seen = set()
+        while todo:
+            m, node, whole = todo.pop()
+            if (id(node), whole) in seen:
+                continue
+            seen.add((id(node), whole))
+            for part in self.parts(node, whole):
+                texts = {id(n.value) for n in ast.walk(part) if isinstance(n, ast.Expr)}  # Documentation.
+                for x in ast.walk(part):
+                    if isinstance(x, ast.Constant):
+                        word = x.value if isinstance(x.value, str) and id(x) not in texts else ""
+                    else:
+                        word = getattr(x, "id", None) or getattr(x, "attr", None) or getattr(x, "name", None) or ""
+                    if isinstance(word, str) and (hit := ALWAYS.search(word)):
+                        return f"{self.paths[m]}:{getattr(x, 'lineno', 0)} has \"{hit[0]}\""
+                    if isinstance(x, (ast.Name, ast.Attribute)):
+                        # A base class of a whole class gives all its tests.
+                        base = whole and isinstance(node, ast.ClassDef) and part in node.bases
+                        todo += [(o, n, base) for o in (m, *self.imports[m]) if o in self.index
+                                 for n in self.index[o].get(word, ())]
+        return None
+
+    def __call__(self, item):
+        module, *rest = item.split(".")
+        if self.paths.get(module) not in self.reusable:
+            return f"{module} is not reviewed for reuse"
+        for m in self.used(module):
+            if self.reviewed.get(self.paths[m]) != self.hashes[m]:
+                return f"{self.paths[m]} is not reviewed in its present form"
+        if len(rest) > 2 or any(name not in self.index[module] for name in rest):
+            return f"{item} is not known"
+        if hit := ALWAYS.search(item) or self.about(module, rest):
+            return f"{item} is about replay, tampering or the audit" + (f": {hit}" if isinstance(hit, str) else "")
+        return None
 
 
 def derived(path):
@@ -132,49 +250,72 @@ def derived(path):
 
 def below(directory):
     """The identity of each file below a directory outside the tree. A bytecode file has its source as input."""
-    rows = []
-    for top, dirs, files in os.walk(directory):
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-        rows += [(os.path.join(top, f), signature(os.path.join(top, f))) for f in sorted(files)]
+    rows, seen = [], set()
+    for top, dirs, files in os.walk(directory, followlinks=True):
+        real = os.path.realpath(top)
+        dirs[:] = [] if real in seen else sorted(d for d in dirs if d != "__pycache__")
+        if real not in seen:
+            rows.append((top, real, entry(top)))
+            rows += [(os.path.join(top, f), signature(os.path.join(top, f))) for f in sorted(files)]
+        seen.add(real)
     return rows
 
 
 class Inputs:
     """The present state of everything that a group can read."""
 
-    def __init__(self, hidden, env):
-        self.hidden, self.env = {Path(p).resolve() for p in hidden}, env
+    def __init__(self, args, names, env):
+        self.logs = {args.logs / f"{n}.log" for n in names}
+        self.records, self.env = args.records, env
         self.contents = Contents()
-        # The paths in variables, if `tree` does not have them. `outside` counts the files below them.
+        # The paths in variables, if `tree` does not have them. `outside` has the files below them.
         self.named = sorted({p for k, v in env.items() if PATHS.fullmatch(k) for x in v.split(os.pathsep) if x
                              for p in [(ROOT / x).resolve()] if not self.scanned(p)})
         self.find = functools.partial(shutil.which, path=env.get("PATH", ""))
         ask = functools.partial(subprocess.run, cwd=ROOT, env=env, capture_output=True, text=True, check=True)
         self.lean = ask(["lean", "--print-prefix"]).stdout.strip()
         self.index = (ROOT / ask(["git", "rev-parse", "--git-path", "index"]).stdout.strip()).resolve()
-        self.head = lambda: ask(["git", "rev-parse", "HEAD"]).stdout.strip()
+        self.refs = lambda: ask(["git", "show-ref", "--head"]).stdout
 
     def scanned(self, path):
-        """Is this directory a part of `tree`?"""
-        if path != ROOT and ROOT not in path.parents:
-            return False
-        return not SCRATCH.match(path.relative_to(ROOT).as_posix()) and not self.hidden & {path, *path.parents}
+        """Does `tree` have the content of this path?"""
+        return (path == ROOT or ROOT in path.parents) and not SCRATCH.match(path.relative_to(ROOT).as_posix())
+
+    def owned(self, path):
+        """Did the runner write this file? Each other file in the same directory is an input."""
+        return path in self.logs or path.parent == self.records and bool(RECORD.fullmatch(path.name))
 
     def tree(self):
-        """The files of the tree with their identity, without .git, the scratch files, and the logs and records."""
-        found = {}
+        """The files with their identity, and the names: directories, watched files and scratch files with their mode.
+
+        Not here: .git, the logs and records of the runner, bytecode, and the scratch directories in `named`.
+        """
+        found, names = {}, {}
         for top, dirs, files in os.walk(ROOT):
             base = Path(top)
             rel = base.relative_to(ROOT)
-            dirs[:] = [d for d in dirs if (rel / d).as_posix() != ".git" and not SCRATCH.fullmatch((rel / d).as_posix())
-                       and base / d not in self.hidden]
+            scratch = SCRATCH.match(rel.as_posix())
+            dirs[:] = [d for d in dirs if (rel / d).as_posix() != ".git" and base / d not in self.named]
             for d in dirs:
                 if (base / d).is_symlink():
                     raise ValueError(f"{rel / d} is a link to a directory")
+                if d != "__pycache__":
+                    names[(rel / d).as_posix() + "/"] = entry(base / d)
             for f in files:
-                if not (f.endswith(".pyc") and rel.name == "__pycache__" and derived(base / f)):
-                    found[(rel / f).as_posix()] = signature(base / f)
-        return found
+                name = (rel / f).as_posix()
+                if scratch:
+                    if not self.owned(base / f):
+                        names[name] = entry(base / f)
+                elif not (f.endswith(".pyc") and rel.name == "__pycache__" and derived(base / f)):
+                    found[name] = signature(base / f)
+                    if WATCHED.fullmatch(name):
+                        names[name] = entry(base / f)
+        return found, names
+
+    def head(self):
+        """The commit, the references and the settings of the repository."""
+        return digest(self.refs(), [self.contents(self.index.parent / f)[0]
+                                    for f in ("HEAD", "config", "info/exclude", "info/attributes")])
 
     def outside(self):
         """The toolchain, Python, the external tools and the other files outside the tree."""
@@ -182,7 +323,8 @@ class Inputs:
         cache = Path(self.env.get("XDG_CACHE_HOME") or home / ".cache")
         config = Path(self.env.get("XDG_CONFIG_HOME") or home / ".config")
         programs = {t: self.find(t) for t in TOOLS} | {"": sys.executable}
-        files = [home / ".elan/settings.toml", home / ".gitconfig", config / "git/config",
+        files = [home / ".elan/settings.toml", home / ".lake/config.toml", home / ".gitconfig",
+                 *(config / "git" / x for x in ("config", "ignore", "attributes")),
                  home / "gmir/p2-work/rd04.json",
                  *map(Path, ("/etc/gitconfig", "/etc/os-release", "/etc/ld.so.cache", "/var/lib/dpkg/status"))]
         folders = [Path(self.lean), cache / "lean-gmir/ir-tools"]
@@ -201,7 +343,8 @@ class Inputs:
         return digest(found, [below(p) for p in folders], list(os.uname()))
 
     def now(self):
-        return dict(tree=self.tree(), outside=self.outside(), head=self.head())
+        tree, names = self.tree()
+        return dict(tree=tree, names=names, outside=self.outside(), head=self.head())
 
 
 class Opens:
@@ -218,7 +361,7 @@ class Opens:
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), "inotify is not available")
         self.folders = {}
-        self.index, self.hidden = inputs.index, inputs.hidden | set(inputs.named)
+        self.index, self.owned, self.named = inputs.index, inputs.owned, set(inputs.named)
         self.output = {os.path.realpath(f"/proc/self/fd/{k}") for k in (1, 2)}
         for folder in {str(Path(p).parent) for p in tree if WATCHED.fullmatch(p)}:
             self.watch(ROOT / folder)
@@ -230,8 +373,8 @@ class Opens:
         for scratch in ROOT.glob(".build/*"):
             if scratch.is_dir() and SCRATCH.fullmatch(scratch.relative_to(ROOT).as_posix()):
                 for top, dirs, _ in os.walk(scratch):
-                    dirs[:] = [d for d in dirs if Path(top, d) not in self.hidden]
-                    if Path(top) not in self.hidden:
+                    dirs[:] = [d for d in dirs if Path(top, d) not in self.named]
+                    if Path(top) not in self.named:
                         self.watch(Path(top))
 
     def watch(self, folder):
@@ -256,7 +399,7 @@ class Opens:
 
     def event(self, folder, mask, name):
         doubt, read = None, None
-        if folder and folder / name in self.hidden:
+        if folder and (self.owned(folder / name) or folder / name in self.named):
             return
         if mask & self.OVERFLOW or folder is None:
             doubt = "the list of opened files is not complete"
@@ -267,12 +410,12 @@ class Opens:
                 doubt = "a program read the Git index"
         else:
             rel = (folder / name).relative_to(ROOT).as_posix()
-            if SCRATCH.match(rel):
-                if str(folder / name) not in self.output:
-                    doubt = f"a program opened {rel}"
-            elif mask & self.FOLDER:
+            if mask & self.FOLDER:  # To list a directory gives only names, and they are inputs.
                 if mask & self.NEW:
                     doubt = f"new directory {rel}"
+            elif SCRATCH.match(rel):
+                if str(folder / name) not in self.output:
+                    doubt = f"a program opened {rel}"
             elif folder.name == "__pycache__":
                 rel = (folder.parent / (name.split(".")[0] + ".py")).relative_to(ROOT).as_posix()
             if not doubt and mask & self.OPEN and WATCHED.fullmatch(rel):
@@ -310,25 +453,13 @@ class Job:
         else:
             self.kind, self.argv = "unittest", [sys.executable, "-B", "-S", "-m", "unittest", *self.what]
 
-    def always(self):
+    def always(self, tests):
         """The reason to run this group in each case, or None."""
         if self.kind == "leanchecker":
             return "library audit"
         if self.kind == "lean":
             return f"{self.what[0]} is about the audit" if ALWAYS.search(self.what[0]) else None
-        for item in self.what:
-            module, *rest = item.split(".")
-            if not KNOWN.fullmatch(module):
-                return f"the inputs of {module} are not known"
-            names = [item]
-            if len(rest) != 2:
-                for folder in ("tests", "region-core/tests"):
-                    if (path := ROOT / folder / (module + ".py")).is_file():
-                        names += re.findall(r"^(?:class|\s+def) (\w+)", path.read_text(), re.M)
-            for name in names:
-                if ALWAYS.search(name):
-                    return f"{name} is about replay, tampering or the audit"
-        return None
+        return next(filter(None, map(tests, self.what)), None)
 
     def passed(self, text):
         """The reason why an exit code of 0 is not a complete pass, or None."""
@@ -336,11 +467,11 @@ class Job:
             return "the log has sorry" if re.search(r"sorryAx|declaration uses .?sorry", text) else None
         lines = [x for x in text.splitlines() if x.strip()]
         ran = re.fullmatch(r"Ran (\d+) tests? in .*", lines[-2]) if len(lines) > 1 else None
-        end = re.fullmatch(r"OK(?: \(skipped=(\d+)\))?", lines[-1]) if lines else None
-        if not ran or not end:
-            return "the log does not end with a plain OK"
-        if int(end[1] or 0) != len(SKIPS.intersection(self.what)):
+        # A plain OK. The log does not say which test skipped itself, so a group with a skip is not a complete pass.
+        if ran and re.fullmatch(r"OK \(.*skipped=.*\)", lines[-1]):
             return f"unexpected skip ({lines[-1]})"
+        if not ran or lines[-1] != "OK":
+            return "the log does not end with a plain OK"
         exact = all(x.count(".") == 2 for x in self.what)
         if int(ran[1]) == 0 or exact and int(ran[1]) != len(set(self.what)):
             return f"{ran[1]} tests ran"
@@ -348,7 +479,7 @@ class Job:
 
 
 class Runner:
-    def __init__(self, args):
+    def __init__(self, args, names):
         self.args = args
         self.env = {k: v for k, v in os.environ.items() if not DROPPED.fullmatch(k)}
         self.env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -356,8 +487,9 @@ class Runner:
         self.inputs = self.opens = None
         if args.reuse and not args.full:
             try:
-                inputs = Inputs([args.logs, args.records], self.env)
-                tree = inputs.tree()
+                inputs = Inputs(args, names, self.env)
+                tree, _ = inputs.tree()
+                self.tests = Tests()
                 # Read each file before the watch starts. A later read of the runner counts as an open.
                 with ThreadPoolExecutor(8) as pool:
                     list(pool.map(inputs.contents, [ROOT / p for p in tree]))
@@ -370,22 +502,26 @@ class Runner:
     # ---- The key
 
     def scope(self, job, state):
-        """The tree files with their content as input in each case, and the files with only their name as input."""
+        """The tree files with their content as input in each case, and the names of files that are inputs."""
         plain = sorted(p for p in state["tree"] if not WATCHED.fullmatch(p))
-        if job.kind == "lean" and job.what[0] in state["tree"]:
-            # `lean` reads the file and the compiled modules that it imports. All compiled modules count here. If the
-            # file or a library can read other files, the complete tree counts.
-            library = [p for p in plain
-                       if re.match(r"(GMIR|AMDGCN|region-core/lean)\b.*\.lean$", p) and p not in LIBRARY]
-            if not any(LEAN_IO in self.inputs.contents(ROOT / p)[1] for p in [*library, *job.what]):
-                return [*job.what, *(p for p in plain if p.startswith((".lake/", "lake", "lean-toolchain")))], None
-        return plain, sorted(p for p in state["tree"] if WATCHED.fullmatch(p))
+        if job.kind == "lean":
+            # `lean` reads the file and the compiled modules that it imports. All compiled modules count here.
+            return [*job.what, *(p for p in plain if p.startswith((".lake/", "lake", "lean-toolchain")))], None
+        return plain, state["names"]
 
-    def doubt(self, paths):
-        for p in paths:
-            for mark in self.inputs.contents(ROOT / p)[1]:
-                if mark in (OUTSIDE, SCRATCHES) and p not in REVIEWED:
-                    return f"{p} {mark}"
+    def doubt(self, job, state, scope):
+        """Why are the inputs of this group not certain?"""
+        if job.kind == "lean":
+            library = [p for p in state["tree"]
+                       if re.match(r"(GMIR|AMDGCN|region-core/lean)\b.*\.lean$", p) and p not in LIBRARY]
+            return next((f"{p} {LEAN_IO}" for p in [*job.what, *library]
+                         if LEAN_IO in self.inputs.contents(ROOT / p)[1]), None)
+        used = {self.tests.paths[m] for x in job.what for m in self.tests.used(x.split(".")[0])}
+        for p in [*sorted(used), *scope[0]]:
+            now, marks = self.inputs.contents(ROOT / p)
+            marks = [m for m in marks if m != LEAN_IO]
+            if (p in used or marks) and (now is None or now.split()[1] != self.tests.reviewed.get(p)):
+                return f"{p} {marks[0] if marks else 'changed'} and is not reviewed in its present form"
         return None
 
     def base(self, job, state, scope):
@@ -394,10 +530,11 @@ class Runner:
         detail = {f"variable {k}": digest(v) for k, v in env.items()}
         detail |= {"toolchain, Python or tools": state["outside"], "commit": state["head"]}
         detail |= {p: self.inputs.contents(ROOT / p)[0] for p in scope[0]}
-        return digest(FORMAT, job.name, job.argv, detail, scope[1]), {k: v and v[:12] for k, v in detail.items()}
+        return digest(FORMAT, job.name, job.argv, detail, scope[1]), {k: digest(v)[:12] for k, v in detail.items()}
 
     def same(self, job, a, b, scope, read):
-        return (a["outside"] == b["outside"] and a["head"] == b["head"] and scope == self.scope(job, b)
+        return (b is not None and a["outside"] == b["outside"] and a["head"] == b["head"]
+                and scope == self.scope(job, b)
                 and all(a["tree"].get(p) == b["tree"].get(p) for p in {*scope[0], *read}))
 
     # ---- Records
@@ -407,7 +544,14 @@ class Runner:
 
     def passes(self, job):
         """The records of the group, oldest first."""
-        return sorted(self.args.records.glob(f"{job.name}.*.json"), key=lambda p: (signature(p) or (0, 0, 0))[2])
+        return sorted((p for p in self.args.records.glob(f"{job.name}.*.json") if RECORD.fullmatch(p.name)),
+                      key=lambda p: (signature(p) or (0, 0, 0))[2])
+
+    def forget(self, paths):
+        """Remove these records and their logs, and no other file."""
+        for path in paths:
+            path.unlink(missing_ok=True)
+            path.with_suffix(".log").unlink(missing_ok=True)
 
     def load(self, job, path):
         """A record of a complete pass, or None if it is damaged."""
@@ -460,9 +604,7 @@ class Runner:
                     logSha256=hashlib.sha256(data).hexdigest(), detail=detail)
         self.write(path.with_suffix(".log"), data)
         self.write(path, json.dumps(dict(body=body, sha256=digest(body)), indent=1).encode())
-        for old in self.passes(job)[:-4]:
-            old.unlink(missing_ok=True)
-            old.with_suffix(".log").unlink(missing_ok=True)
+        self.forget(self.passes(job)[:-4])
 
     # ---- One group
 
@@ -512,18 +654,25 @@ class Runner:
             print(f"FAIL {job.name} ({type(e).__name__}: {e})", flush=True)
             return "failed"
 
+    def look(self):
+        """The present inputs, or None if the runner cannot read them all."""
+        try:
+            return self.inputs.now()
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            print(f"the inputs are not known: {e}", flush=True)
+            return None
+
     def group(self, job):
         log = self.args.logs / f"{job.name}.log"
         seen = why = base = None
         if self.inputs:
             seen = self.opens.start()
         try:
-            if self.inputs:
-                before = self.inputs.now()
+            if self.inputs and not (why := job.always(self.tests)) and not (before := self.look()):
+                why = "the inputs are not known"
+            if self.inputs and not why:
                 scope = self.scope(job, before)
-                why = job.always()
-                doubt = self.doubt(scope[0])
-                if not why and not doubt:
+                if not (why := self.doubt(job, before, scope)):
                     base, detail = self.base(job, before, scope)
                     body, why = self.lookup(job, base, detail)
                     if body:
@@ -540,8 +689,7 @@ class Runner:
             if failure:
                 if self.args.records and failure != "interrupted":
                     # The group can fail with inputs that passed before. Forget the passes.
-                    for path in self.args.records.glob(f"{job.name}.*"):
-                        path.unlink(missing_ok=True)
+                    self.forget(self.passes(job))
                 found = re.search(r"^(FAIL|ERROR):.*|^.*error:.*", text, re.M)
                 part = text[found.start():].splitlines()[:15] if found else text.splitlines()[-15:]
                 print("\n".join([f"FAIL {job.name} ({seconds} s, {failure}) log {log}", *part]), flush=True)
@@ -550,21 +698,20 @@ class Runner:
             line = f"ok   {job.name} ({seconds} s) {note}".rstrip()
             if self.inputs:
                 self.opens.stop(seen)
-                if scope[1] is None:  # A Lean file. It reads no watched file.
+                if job.kind == "lean":  # It reads no watched file.
                     seen = dict(read=set(), doubt=None)
                 # Hash the opened files before the second look at the inputs. The look finds a later change.
                 read = {p: self.inputs.contents(ROOT / p)[0] for p in seen["read"]}
-                after = self.inputs.now()
-                if doubt or base is None:
-                    kept = doubt or why
+                if base is None:
+                    kept = why
                 elif incomplete := job.passed(text):
                     kept = incomplete
                 elif seen["doubt"]:
                     kept = seen["doubt"]
-                elif not self.same(job, before, after, scope, read):
+                elif not self.same(job, before, self.look(), scope, read):
                     kept = "the inputs changed during the run"
                 else:
-                    kept = self.doubt(sorted(read))
+                    kept = None
                 if kept:
                     line += f" [not recorded: {kept}]"
                 else:
@@ -578,10 +725,12 @@ class Runner:
 
 
 def ignored(path):
-    """Is the directory outside the tracked files?"""
+    """Is this a place for output: outside the checkout, or in a scratch directory that Git ignores?"""
     path = path.resolve()
     if ROOT not in path.parents:
         return path != ROOT and path not in ROOT.parents
+    if not SCRATCH.match(path.relative_to(ROOT).as_posix() + "/"):
+        return False
     git = functools.partial(subprocess.run, cwd=ROOT, capture_output=True)
     return (git(["git", "check-ignore", "-q", str(path / "x")]).returncode == 0
             and git(["git", "ls-files", "--error-unmatch", str(path)]).returncode == 1)
@@ -609,7 +758,7 @@ def main():
         ap.error("the list needs one or more groups, and each group needs its own name")
     for path in filter(None, (args.logs, args.records)):
         if not ignored(path):
-            ap.error(f"{path} is not outside the tracked files")
+            ap.error(f"{path} is not in .build/phase* or outside the checkout")
         path.mkdir(parents=True, exist_ok=True)
     args.logs, args.records = args.logs.resolve(), args.records and args.records.resolve()
     if args.records and (args.logs == args.records or args.logs in args.records.parents
@@ -617,7 +766,7 @@ def main():
         ap.error("the logs and the records need separate directories")
 
     start = time.monotonic()
-    runner = Runner(args)
+    runner = Runner(args, names)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, runner.stop)
     print(f"{len(jobs)} groups, {args.jobs} at a time, "

@@ -2,6 +2,7 @@
 
 Each test makes a small project with its own home, toolchain and tools, and starts the real runner in it.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,11 +48,13 @@ class Project(unittest.TestCase):
         self.tool("lake", 'shift; exec "$@"')
         self.tool("leanchecker", "true")
         self.tool("llc", "echo llc 1")
+        self.unreviewed = set()
         self.env = dict(PATH=f"{self.bin}:/usr/bin:/bin", HOME=str(self.home), LANG="C.UTF-8")
         self.module("region_a", "import sys; sys.path.insert(0, 'integration'); import code_user")
         self.put("project/integration/code_user.py", "")
         self.module("region_b")
         shutil.copy(HERE / "run_groups.py", self.root / "tests/run_groups.py")
+        self.review()
         self.git("init", "-q")
         self.git("add", ".")
         self.git("commit", "-q", "-m", "first")
@@ -66,9 +69,19 @@ class Project(unittest.TestCase):
     def tool(self, name, text):
         self.put(f"bin/{name}", f"#!/bin/sh\n{text}\n").chmod(0o755)
 
-    def module(self, name, head="", body="pass"):
+    def module(self, name, head="", body="pass", reviewed=True):
         body = textwrap.indent(textwrap.dedent(body), " " * 8).strip()
-        return self.put(f"project/tests/test_{name}.py", TEST.format(head=head, body=body))
+        path = self.put(f"project/tests/test_{name}.py", TEST.format(head=head, body=body))
+        (self.unreviewed.discard if reviewed else self.unreviewed.add)(path)
+        self.review()
+        return path
+
+    def review(self):
+        """Mark the present test sources as reviewed, without the ones in `unreviewed`."""
+        rows = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} tests/{p.name}"
+                + (" reuse" if p.name.startswith("test_") else "")
+                for p in sorted((self.root / "tests").glob("*.py")) if p not in self.unreviewed]
+        self.put("project/tests/run_groups.reviewed", "\n".join(rows) + "\n")
 
     def git(self, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *args], cwd=self.root, env=self.env,
@@ -117,12 +130,19 @@ class Reuse(Project):
             run = subprocess.run(self.command(*extra, reuse=False), cwd=self.root, env=self.env, capture_output=True)
             self.assertEqual(run.returncode, 2)
 
-    def test_the_records_are_outside_the_tracked_files(self):
-        for place in (self.root, self.root / "tests", self.root / "new", self.logs):
-            self.records = place
-            run = subprocess.run(self.command(), cwd=self.root, env=self.env, capture_output=True, text=True)
-            self.assertEqual(run.returncode, 2, place)
+    def test_the_output_is_in_a_scratch_directory_or_outside(self):
+        good = self.records
+        places = [self.root, self.root / "tests", self.root / "new", self.root / ".git", self.root / ".build",
+                  self.root / ".build/other", self.root / ".lake", self.root / ".lake/build", self.top]
+        for logs, records in [(self.logs, p) for p in (*places, self.logs)] + [(p, good) for p in places]:
+            with self.subTest(logs=logs, records=records):
+                command = self.command("--logs", str(logs), "--records", str(records))
+                run = subprocess.run(command, cwd=self.root, env=self.env, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
         self.assertFalse((self.root / "new").exists())
+        self.records = self.top / "records"
+        self.go()
+        self.assertEqual(self.go(), dict(a="reused", b="reused"))
 
     def test_full_mode_ignores_the_records(self):
         self.go()
@@ -141,6 +161,16 @@ class Reuse(Project):
         marker.write_text("")
         self.assertEqual(self.go("--full", code=1), dict(a="ok", b="FAIL"))
         self.assertEqual(self.saved(), ["a"])
+
+    def test_a_failure_removes_only_records(self):
+        self.records = self.root / ".build/phase9"
+        self.logs = self.top / "logs"
+        others = [self.put(f"project/.build/phase9/{x}", "x") for x in ("a.files", "a.gate.log", "a.json", "a.1.json")]
+        self.go()
+        self.module("region_a", body="self.fail()")
+        self.go(code=1)
+        self.assertEqual([p.exists() for p in others], [True] * 4)
+        self.assertFalse([p for p in self.records.glob("a.*") if p not in others])
 
 
 class Changes(Project):
@@ -168,6 +198,42 @@ class Changes(Project):
 
     def test_built_executable(self):
         self.both("project/.lake/build/bin/gmir")
+
+    def test_mode_of_a_built_executable(self):
+        # The directory is not in PATH.
+        program = self.root / ".lake/build/bin/gmir"
+        program.chmod(0o700)
+        self.module("region_a", body="import subprocess; subprocess.run(['true'], check=True)")
+        self.check(lambda: program.chmod(0o600), dict(a="ok", b="ok"), ".lake/build/bin/gmir")
+
+    def test_a_program_that_is_not_executable_now_fails(self):
+        program = self.put("project/.lake/build/bin/gmir", "#!/bin/sh\n")
+        program.chmod(0o700)
+        self.module("region_a", body="import subprocess; subprocess.run(['.lake/build/bin/gmir'], check=True)")
+        self.go()
+        program.chmod(0o600)
+        self.assertEqual(self.go(code=1), dict(a="FAIL", b="ok"))
+
+    def test_mode_of_a_document_and_a_tool(self):
+        self.check(lambda: (self.root / "docs/page.md").chmod(0o640), dict(a="ok", b="ok"), "names of files")
+        self.check(lambda: (self.bin / "llc").chmod(0o700), dict(a="ok", b="ok"), "toolchain, Python or tools")
+
+    def test_target_of_a_link(self):
+        self.put("project/integration/other.py", "VALUE = 1\n")
+        link = self.root / "integration/link.py"
+        link.symlink_to("code.py")
+
+        def change():
+            link.unlink()
+            link.symlink_to("other.py")
+        self.check(change, dict(a="ok", b="ok"), "integration/link.py")
+
+    def test_an_empty_directory(self):
+        self.check(lambda: (self.root / "integration/new").mkdir(), dict(a="ok", b="ok"), "names of files")
+
+    def test_a_reference_and_a_setting_of_the_repository(self):
+        self.check(lambda: self.git("tag", "x"), dict(a="ok", b="ok"), "commit")
+        self.check(lambda: self.git("config", "x.y", "z"), dict(a="ok", b="ok"), "commit")
 
     def test_data_in_the_build_directory(self):
         self.both("project/.build/data.json")
@@ -268,20 +334,69 @@ class Documents(Project):
         self.put("project/.build/phase9/notes.md", "2")
         self.assertEqual(self.go(), dict(a="ok", b="reused"))
 
-    def test_a_source_that_names_the_scratch_directory(self):
-        self.module("region_a", body="import os; os.path.exists('.build/phase9/no')")
+    def test_the_existence_of_a_scratch_file(self):
+        body = "import os; p = '.build' + os.sep + 'phase' + '9'; self.assertFalse(os.path.exists(p + '/notes.md'))"
+        self.module("region_a", body=body)
         self.go()
-        self.assertEqual(self.go(), dict(a="ok", b="reused"))
-        self.assertIn("tests/test_region_a.py names the scratch directory", self.out)
-        self.put("project/integration/other.py", "P = ROOT / '.build' / 'phase9/x'\n")
+        self.assertEqual(self.go(), dict(a="reused", b="reused"))
+        path = self.put("project/.build/phase9/notes.md", "")
+        self.assertEqual(self.go(code=1), dict(a="FAIL", b="ok"))
+        path.unlink()
         self.go()
-        self.assertEqual(self.go(), dict(a="ok", b="ok"))
+        path.mkdir()
+        self.assertEqual(self.go(code=1), dict(a="FAIL", b="ok"))
 
-    def test_a_source_that_names_a_path_outside_the_tree(self):
-        self.put("project/integration/other.py", "P = Path.home() / 'x'\n")
+    def test_the_existence_of_a_file_beside_the_logs_and_records(self):
+        for folder in (self.logs, self.records):
+            with self.subTest(folder):
+                path = folder / "notes.log"
+                self.module("region_a", body=f"import os; self.assertFalse(os.path.exists({str(path)!r}))")
+                self.go()
+                self.assertEqual(self.go()["a"], "reused")
+                path.write_text("")
+                self.assertEqual(self.go(code=1)["a"], "FAIL")
+                path.unlink()
+
+    def test_an_outside_file_that_only_a_test_without_review_knows(self):
+        marker = self.top / "marker"
+        self.module("region_a", body=f"import os; self.assertFalse(os.path.exists({str(marker)!r}))", reviewed=False)
+        for _ in range(2):
+            self.assertEqual(self.go()["a"], "ok")
+            self.assertIn("not recorded: test_region_a is not reviewed for reuse", self.out)
+        marker.write_text("")
+        self.assertEqual(self.go(code=1), dict(a="FAIL", b="reused"))
+
+    def test_a_change_ends_the_review(self):
+        self.module("region_a", head="import helper")
+        helper = self.put("project/tests/helper.py", "")
+        self.review()
         self.go()
-        self.assertEqual(self.go(), dict(a="ok", b="ok"))
-        self.assertIn("integration/other.py names a path outside the tree", self.out)
+        self.assertEqual(self.go(), dict(a="reused", b="reused"))
+        for path in (helper, self.root / "tests/test_region_a.py"):
+            with self.subTest(path):
+                old = path.read_text()
+                path.write_text(old + "# new\n")
+                for _ in range(2):
+                    self.assertEqual(self.go()["a"], "ok")
+                    self.assertIn(f"not recorded: tests/{path.name} is not reviewed in its present form", self.out)
+                self.review()
+                self.go()
+                self.assertEqual(self.go(), dict(a="reused", b="reused"))
+
+    def test_a_source_that_can_look_outside_needs_a_review(self):
+        for text, reason in (("P = Path.home() / 'x'\n", "names a path outside the tree"),
+                             ("P = '/tmp/x'\n", "names a path outside the tree"),
+                             ("P = ROOT / '.build' / 'phase9/x'\n", "names the scratch directory"),
+                             ("P = p.stat().st_size\n", "asks for the size or time of a file")):
+            with self.subTest(text):
+                self.put("project/integration/other.py", text)
+                self.go()
+                self.assertEqual(self.go(), dict(a="ok", b="ok"))
+                self.assertIn(f"integration/other.py {reason} and is not reviewed", self.out)
+        with open(self.root / "tests/run_groups.reviewed", "a") as f:
+            f.write(hashlib.sha256(text.encode()).hexdigest() + " integration/other.py\n")
+        self.go()
+        self.assertEqual(self.go(), dict(a="reused", b="reused"))
 
     def test_the_git_index(self):
         self.module("region_a", body="import subprocess; subprocess.run(['git', 'status'], check=True)")
@@ -338,13 +453,16 @@ class Incomplete(Project):
         self.assertIn("not recorded: unexpected skip", self.out)
         self.assertEqual(self.go(), dict(a="ok", b="reused"))
 
-    def test_expected_skip(self):
-        name = "test_region_discovery.RD05.test_RD05_slot_fallback"
-        self.put("project/tests/test_region_discovery.py", TEST.format(head="", body="self.skipTest('no memory')")
-                 .replace("class T(", "class RD05(").replace("test_x", "test_RD05_slot_fallback"))
-        self.jobs = {"a": name}
-        self.go()
-        self.assertEqual(self.go(), dict(a="reused"))
+    def test_another_test_skips_itself(self):
+        """The number of skips stays the same, but another test skips itself."""
+        path = self.module("region_a")
+        for first, second in (("self.skipTest('known')", "pass"), ("pass", "self.skipTest('new')")):
+            path.write_text(TEST.format(head="", body=first) + f"\n    def test_y(self):\n        {second}\n")
+            self.review()
+            self.jobs["a"] = "test_region_a.T.test_x test_region_a.T.test_y"
+            for _ in range(2):
+                self.assertEqual(self.go()["a"], "ok")
+                self.assertIn("not recorded: unexpected skip (OK (skipped=1))", self.out)
 
     def test_expected_failure(self):
         path = self.module("region_a", body="self.fail()")
@@ -439,14 +557,48 @@ class Kinds(Project):
         self.put("project/tests/test_region_c.py",
                  TEST.format(head="", body="pass").replace("test_x", "test_strict_replay"))
         self.module("region_mutants")
-        self.module("live_pr")
+        self.module("live_pr", reviewed=False)
         self.jobs = {"a": "test_region_c.T.test_strict_replay", "b": "test_region_mutants.T.test_x",
                      "c": "test_region_c", "d": "test_live_pr.T.test_x", "leanchecker": "GMIR.A RegionCore"}
         for _ in range(2):
             self.assertEqual(set(self.go().values()), {"ok"})
         self.assertEqual(self.saved(), [])
         self.assertIn("not recorded: library audit", self.out)
-        self.assertIn("the inputs of test_live_pr are not known", self.out)
+        self.assertIn("test_region_mutants.T.test_x is about replay", self.out)
+
+    def test_a_test_that_reaches_replay_or_tampering_always_runs(self):
+        helper = """
+            import subprocess
+            def check(path): subprocess.run(['true', 'replay', '--strict'], check=True)
+            def damage(doc): return forged(doc)
+            def forged(doc): return doc
+            """
+        self.put("project/tests/fixture.py", textwrap.dedent(helper))
+        reached = dict(
+            string="class T(unittest.TestCase):\n    def test_x(self): self.assertTrue('--strict')\n",
+            helper="import fixture as fx\nclass T(unittest.TestCase):\n    def test_x(self): fx.check('x')\n",
+            chain="from fixture import damage\nclass T(unittest.TestCase):\n    def test_x(self): damage({})\n",
+            method="class T(unittest.TestCase):\n    def go(self): self.replayed = 1\n"
+                   "    def test_x(self): self.go()\n",
+            setup="import fixture\nclass T(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls): "
+                  "fixture.check('x')\n    def test_x(self): pass\n",
+            base="import fixture\nclass B(unittest.TestCase):\n    def setUp(self): fixture.check('x')\n"
+                 "class T(B):\n    def test_x(self): pass\n",
+            module="import fixture\ndef setUpModule(): fixture.check('x')\n"
+                   "class T(unittest.TestCase):\n    def test_x(self): pass\n",
+            table="CASES = ['tamper']\nclass T(unittest.TestCase):\n    def test_x(self): len(CASES)\n")
+        for name, code in reached.items():
+            self.put(f"project/tests/test_{name}.py", "import unittest\n" + code)
+        # The module knows the helper, but the test does not reach it.
+        self.put("project/tests/test_other.py", "import unittest\nimport fixture\nclass R(unittest.TestCase):\n"
+                 "    def test_y(self): fixture.check('x')\nclass T(unittest.TestCase):\n    def test_x(self): "
+                 "'Not about replay.'\n")
+        self.review()
+        self.jobs = {name: f"test_{name}.T.test_x" for name in (*reached, "other")}
+        self.jobs |= dict(all="test_other", part="test_other.R", inherited="test_base.T")
+        self.go(jobs=4)
+        self.assertEqual(self.saved(), ["other"], self.out)
+        self.assertEqual({k for k, v in self.go(jobs=4).items() if v == "reused"}, {"other"})
 
     def test_a_lean_file_depends_on_the_compiled_modules(self):
         self.jobs = {"a": "test_region_a.T.test_x", "lean-RegionOne": "tests/RegionOne.lean"}
@@ -461,16 +613,16 @@ class Kinds(Project):
         self.put("project/lean-toolchain", "other\n")
         self.assertEqual(set(self.go().values()), {"ok"})
 
-    def test_a_lean_file_that_can_read_files_depends_on_the_tree(self):
+    def test_a_lean_file_that_can_read_files_always_runs(self):
         self.jobs = {"lean-RegionOne": "tests/RegionOne.lean"}
         for name, text in (("project/tests/RegionOne.lean", "#eval IO.FS.readFile \"x\"\n"),
                            ("project/GMIR/A.lean", "def f := IO.FS.readFile \"x\"\n")):
             with self.subTest(name):
                 old = (self.top / name).read_text()
                 self.put(name, text)
-                self.go()
-                self.put("project/integration/code.py", text)
-                self.assertEqual(set(self.go().values()), {"ok"})
+                for _ in range(2):
+                    self.assertEqual(set(self.go().values()), {"ok"})
+                    self.assertIn(f"not recorded: {name.removeprefix('project/')} reads a file in Lean", self.out)
                 self.put(name, old)
 
     def test_a_lean_file_with_sorry_fails(self):
@@ -521,37 +673,43 @@ class Policy(unittest.TestCase):
         for name in self.files:
             document = name == "README.md" or name.startswith("docs/")
             test = re.fullmatch(r"(region-core/)?tests/(test_\w+\.py|Region\w+\.lean)", name)
-            self.assertEqual(bool(run_groups.WATCHED.fullmatch(name)), bool(document or test), name)
+            review = name == run_groups.REVIEWED
+            self.assertEqual(bool(run_groups.WATCHED.fullmatch(name)), bool(document or test or review), name)
         for name in ("tests/region_fixtures.py", "tests/flag_cases.py", "tests/run_groups.py", "lakefile.toml",
                      "integration/README.md", ".build/phase26/a", ".lake/build/bin/gmir"):
             self.assertFalse(run_groups.WATCHED.fullmatch(name), name)
 
-    def test_files_that_name_other_places_are_reviewed(self):
+    def test_the_library_reads_no_files(self):
         contents = run_groups.Contents()
-        found = {name for name in self.files for mark in contents(run_groups.ROOT / name)[1]
-                 if mark in (run_groups.OUTSIDE, run_groups.SCRATCHES)}
-        self.assertEqual(found, run_groups.REVIEWED)
         library = {name for name in self.files if re.match(r"(GMIR|AMDGCN|region-core/lean)\b", name)
                    and run_groups.LEAN_IO in contents(run_groups.ROOT / name)[1]}
         self.assertEqual(library, run_groups.LIBRARY)
 
-    def test_the_expected_skips_have_no_condition(self):
-        text = (HERE / "test_region_discovery.py").read_text()
-        for name in run_groups.SKIPS:
-            _, group, test = name.split(".")
-            body = re.search(rf"^class {group}\(.*?^    def {test}\(self\):\n(.*?)(?=^    def |^class |^\S)", text,
-                             re.M | re.S)
-            self.assertRegex(body[1], r"(?m)^ {8}self\.skipTest\(")
+    def test_the_reviewed_files_exist(self):
+        for name in (tests := run_groups.Tests()).reviewed:
+            self.assertTrue((run_groups.ROOT / name).is_file(), name)
+        self.assertLessEqual(tests.reusable, set(tests.reviewed))
 
     def test_groups_that_always_run(self):
-        for what in ("GMIR.Program RegionCore", "test_region_replay.Dependencies.test_every_file_has_one_class",
-                     "test_forgery.A.test_b", "test_region_hardening.A.test_b", "test_region_loop_mutants.A.test_b",
-                     "test_refinement.A.test_each_function_claim_has_a_library_audit", "test_logic_audit.A.test_b",
-                     "test_region_compose.A.test_replay_rejects_a_forged_function_proof", "test_pr_service.A.test_b",
-                     "test_divisions.A.test_evidence_about_another_division_is_rejected", "tests/Trust.lean"):
-            self.assertTrue(run_groups.Job("x " + what).always(), what)
-        for what in ("test_shifts.A.test_b", "tests/RegionShifts.lean", "test_region_compose.A.test_phi_order"):
-            self.assertIsNone(run_groups.Job("x " + what).always(), what)
+        tests = run_groups.Tests()
+        discovery, binding = "test_region_discovery.RD0", "test_region_lean_binding.LeanBinding.test_a_"
+        for what in ("GMIR.Program RegionCore", "tests/Trust.lean", "test_forgery", "test_region_hardening",
+                     "test_region_loop_mutants", "test_logic_audit", "test_pr_service", "test_region_replay",
+                     discovery + "7.test_RD07_each_forgery_is_rejected_by_the_named_check",
+                     discovery + "8.test_RD08_a_dropped_step_or_relation_fails",
+                     discovery + "8.test_RD08_replay_needs_no_search_module",
+                     binding + "relabelled_conclusion", binding + "wrong_proposal_for_a_correct_program",
+                     "test_region_incremental.Incremental.test_one_of_32_independent_distinct_regions_changes",
+                     "test_region_realign.Realign.test_after_a_refused_plan_the_next_plan_gives_the_theorem",
+                     "test_autoalign.Search.test_lean_refuses_a_solution_with_a_changed_relation",
+                     "test_region_baseline.RealInputs.test_real_changes", "test_regions.Batch.test_strict_replay",
+                     "test_shifts.Meaning.test_the_theorems", "test_divisions.Meaning.test_the_theorems",
+                     "test_region_choice.Lean.test_theorems", "test_region_choice.Lean.test_refutations",
+                     "test_regions", "test_flags.Production", "test_shifts.Production", "test_control.Production",
+                     "test_divisions.Production.test_evidence_about_another_division_is_rejected"):
+            with self.subTest(what):
+                self.assertTrue(run_groups.Job("x " + what).always(tests))
+        self.assertIsNone(run_groups.Job("x tests/RegionShifts.lean").always(tests))
 
 
 del Project
