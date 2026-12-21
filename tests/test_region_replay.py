@@ -43,7 +43,8 @@ def reseal(directory, **changes):
                                    files["instances.json"]["instances"])
             (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
     files = {n: loads((directory / n).read_bytes()) for n in (*KINDS, *FUNCTION) if (directory / n).is_file()}
-    certificates = {x["certificateSha256"] for x in files["instances.json"]["instances"] if x["certificateSha256"]}
+    certificates = {x["certificateSha256"] for x in [*files["instances.json"]["instances"], *files.get(
+        "composition.json", {}).get("contexts", [])] if x["certificateSha256"]}
     # The steps `planned` name certificates that no record has. A forged name can have no file.
     certificates |= {sha256((directory / n).read_bytes()) for n in evidence.planned(files.get("composition.json"))
                      if (directory / n).is_file()}

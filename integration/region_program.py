@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import proof
+import region_context
 import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
@@ -589,6 +590,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     choices = real["old"].CHOICES
     if choices and total:
         raise Unsupported("nondeterministic-value: total correctness")
+    if choices and "facts" in doc:
+        # The theorems of GMIR/Facts.lean are about `Program`.
+        raise Unsupported("nondeterministic-value: contextual facts")
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     size = sum(real[s].size for s in ("old", "new"))
@@ -619,7 +623,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # Without this the elaborator reduces a theorem type through `BlockSim` and runs the whole
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
-               + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices)
+               + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
+               + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else ""))
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
     if any(i >= 1 << 20 for _, i in doc["kill"]):
@@ -637,10 +642,16 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         return f"R{i}"
     arms = " ".join(f"| {b} => {rel(i)}" for b, i in enumerate(doc["gamma"]))
     out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
+    # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean).
+    region_context.certificates(doc)
+    facts = region_context.Facts(doc, sides["old"].blocks, lean_inst) if "facts" in doc else None
+    if facts:
+        out.extend(facts.header())
     bodies, proofs = dict(old=[], new=[]), []
     for b, block in enumerate(doc["blocks"]):
         at, current = dict(old=0, new=0), doc["gamma"][b]
         parts, chain = dict(old=[], new=[]), []
+        known = facts.start[b] if facts else None
         for k, step in enumerate(block["steps"]):
             kind = step["kind"]
             require(kind in STEPS, "composition step kind")
@@ -727,8 +738,16 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
                 head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
                 rule = f"{head_rule} {outs}"
+                if "context" in step:
+                    require(kind == "region" and facts is not None, "composition step context")
+                    out.extend(facts.region(
+                        b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
+                        marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
+                        f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1]))
                 lemma, given = "region" if flips is None else "flipRegion", ""
-                if "traps" in step:
+                if "context" in step:
+                    pass
+                elif "traps" in step:
                     # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
                     # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
                     names_of = step["traps"]
@@ -770,8 +789,13 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 else:
                     require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
-                out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
-            chain.append(f"(ChoicesSim.det s_{b}_{k})" if choices else f"s_{b}_{k}")
+                if "context" not in step:
+                    out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
+            if facts:
+                out.append(facts.step(b, k, at["old"] - take["old"], take["old"], known, step, "context" in step,
+                                      (rel(current), rel(step["to"])), names))
+                known = step["facts"]
+            chain.append(f"f_{b}_{k}" if facts else f"(ChoicesSim.det s_{b}_{k})" if choices else f"s_{b}_{k}")
             current = step["to"]
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
@@ -779,11 +803,13 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             for name in reversed(parts[side]):
                 body = f"({name} ++ {body})"
             bodies[side].append(f"⟨{body}, {lean_term(sides[side].blocks[b][1])}⟩")
-        term = "(.nil _)"
+        term = "(.nil _ _)" if facts else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        proofs.append(f"theorem blk_{b} : {'Choice' * choices}BlockSim G {rel(doc['gamma'][b])} {bodies['old'][-1]} "
-                      f"{bodies['new'][-1]} := .mk {term} (by decide +kernel)")
+        claim, jump = (f"BlockSimOn P G (P {b})", facts.jump(sides["old"].blocks[b][1], known) + " ") \
+            if facts else (f"{'Choice' * choices}BlockSim G", "")
+        proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
+                      f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
     kind = "ChoiceProgram" if choices else "Program"
     out.append(f"def old : {kind} := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
@@ -804,8 +830,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
-    out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := "
-               f"{kind}.refines_of_blocks G (by decide +kernel) {spine}")
+    lift = f"{kind}.refines_of_factBlocks P G rfl" if facts else f"{kind}.refines_of_blocks G"
+    out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := {lift} (by decide +kernel) {spine}")
     if order is not None:
         # The kernel checks that the two lists are inverse and keep the entry block first.
         out.append(f"theorem top{stages[1]} : old.Refines new{stages[1]} := "

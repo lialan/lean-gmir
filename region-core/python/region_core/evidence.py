@@ -72,6 +72,16 @@ def planned(composition):
     return dict(sorted(places.items()))
 
 
+def contextual(composition):
+    """The contextual statement of each region that the theorem proves with facts, by region.
+
+    The theorem uses its certificate in the place of the certificate of the region.
+    """
+    found = {x["region"]: x["rewrite"].removesuffix(".mir") for x in (composition or {}).get("contexts", ())}
+    require(not (found and planned(composition)), "composition mixes planned steps and contextual certificates")
+    return found
+
+
 def statement_name(certificate):
     """The file with the statement of a planned certificate. Both names have the digest of the statement."""
     return certificate.removesuffix(".gmir") + ".mir"

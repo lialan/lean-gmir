@@ -790,10 +790,16 @@ def tactics(dag, layout, trace):
                 yield dict(wordSym=kind)
     else:
         event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
+    if small_operands(dag, layout):
+        yield dict(enumerate=True)
     if division_candidate(dag, layout):
         yield dict(division=True)
     if pairs.candidate(dag, layout):
         yield dict(pairs=True)
+    # A statement with premises gets the folds that use them first. Another flagged statement gets them last.
+    premised = premise_candidate(dag, layout)
+    if premised and guarded_form(dag):
+        yield dict(premises=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -806,6 +812,8 @@ def tactics(dag, layout, trace):
         yield dict(semantics=True)
     else:
         event(trace, "semantics", "budget", "DAG exceeds node or poison case budget")
+    if premised and not guarded_form(dag):
+        yield dict(premises=True)
 
 
 def semantic_scope(dag):
@@ -891,6 +899,82 @@ def division_candidate(dag, layout):
     """The folds of GMIR/DivisionFolds.lean. Each input adds a poison case."""
     return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
             and any(op in traps.DIVISIONS for op, _, _ in dag["nodes"]))
+
+
+def guarded_form(dag):
+    """The last output of `guardRule` (GMIR/Traps.lean): one under the conditions of the source."""
+    ref = dag["outputs"][-1][0]
+    if ref[0] != "n" or dag["nodes"][ref[1]][0] != "require":
+        return False
+    while ref[0] == "n" and dag["nodes"][ref[1]][0] == "require":
+        ref = dag["nodes"][ref[1]][2][1]
+    return ref[:2] == ["lit", 1] and int(ref[2], 16) == 1
+
+
+def premise_candidate(dag, layout):
+    """The folds of GMIR/FactFolds.lean. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(op == "require" for op, _, _ in dag["nodes"]))
+
+
+SMALL = 10  # bits: the kernel evaluates at most 1024 rows.
+
+
+def small_operands(dag, layout):
+    """The operands of a statement that the kernel can enumerate, as `(input, width, narrow width)`.
+
+    An input counts with its own width, or with the width of the one truncation that reads it.
+    """
+    if layout and "scalable" in layout or "nodes" not in dag or dag["guard"] != ["true"]:
+        return None
+    found = []
+    for i, w in enumerate(dag["inputs"]):
+        uses = [(op, widths) for op, widths, args in dag["nodes"] if ["in", i, w] in args]
+        direct = any(["in", i, w] in pair for pair in dag["outputs"])
+        if not uses and not direct:
+            continue
+        narrow = {widths[0] if op == "G_TRUNC" else w for op, widths in uses} | ({w} if direct else set())
+        if len(narrow) != 1:
+            return None
+        found.append((i, w, narrow.pop()))
+    return found if found and len(found) <= 3 and sum(n for *_, n in found) <= SMALL else None
+
+
+def enumerate_theorem(dag, layout):
+    """Each operand is poison or one of a few bit vectors. The kernel evaluates the statement on each of them."""
+    steps = []
+    for i, w, n in small_operands(dag, layout):
+        read = f"e.read {w} {i}" if n == w else f"resizeVal false (e.read {w} {i})"
+        steps.append(f"""    obtain ⟨v{i}, h{i}⟩ : ∃ v : Value {n}, {read} = v := ⟨_, rfl⟩
+    try simp only [h{i}]
+    clear h{i}""")
+    cases = " <;> ".join(f"cases v{i}" for i, *_ in small_operands(dag, layout))
+    body = "\n".join(steps)
+    return f"""
+open GMIR.FactFolds in
+set_option linter.all false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+{body}
+    clear e
+    {cases}
+  all_goals first
+    | trivial
+    | decide +kernel
+    | (rename_i x; revert x; decide +kernel)
+    | (rename_i x y; revert x y; decide +kernel)
+    | (rename_i x y z; revert x y z; decide +kernel)
+"""
+
+
+def premise_theorem(dag):
+    return division_theorem(dag).replace("open GMIR.DivisionFolds in", "open GMIR.DivisionFolds GMIR.FactFolds in").replace(
+        "all_goals divisionFold", "all_goals factFold")
 
 
 def division_theorem(dag):
@@ -1009,6 +1093,12 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"pairs"}:
         demand(proof["pairs"] is True and pairs.candidate(dag, layout))
         source += pairs.theorem(dag)
+    elif proof.keys() == {"enumerate"}:
+        demand(proof["enumerate"] is True and small_operands(dag, layout))
+        source += enumerate_theorem(dag, layout)
+    elif proof.keys() == {"premises"}:
+        demand(proof["premises"] is True and premise_candidate(dag, layout))
+        source += premise_theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -1429,7 +1519,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "pairs", "bitwise", "facts", "semantics"}:
+            elif not proof.keys() & {"division", "pairs", "enumerate", "premises", "bitwise", "facts", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

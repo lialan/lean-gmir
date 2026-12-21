@@ -81,7 +81,16 @@ def prepare(directory, adapter):
         planned[name] = tuple(p.read_bytes() for p in paths)
         demand(sha256(planned[name][1]) + ".gmir" == name, "composition.blocks[].steps[].certificate",
                "names another statement")
-    check_manifest(files, manifest, {x["certificateSha256"] for x in records if x["certificateSha256"]}
+    # A region that needs facts has one more statement. The function theorem names it.
+    contexts = (files.get("composition.json") or {}).get("contexts", [])
+    for x in contexts:
+        names = [x[k] for k in ("rewrite", "certificate")]
+        demand(all(Path(n).name == n and (directory / n).is_file() for n in names), "composition.contexts[]", "missing file")
+        text, data = ((directory / n).read_bytes() for n in names)
+        demand(sha256(text) + ".mir" == x["rewrite"], "composition.contexts[].rewrite")
+        demand(sha256(data) == x["certificateSha256"], "composition.contexts[].certificateSha256")
+        demand(certificates.setdefault(x["certificate"], data) == data, "composition.contexts[].certificate")
+    check_manifest(files, manifest, {x["certificateSha256"] for x in [*records, *contexts] if x["certificateSha256"]}
                    | {sha256(data) for data, _ in planned.values()})
     # Steps 1 and 2: parse the raw snapshots again and rebuild both graphs.
     adapter.check_capture(directory, capture, manifest["identity"])
@@ -181,6 +190,15 @@ def prepare(directory, adapter):
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
     composed = files.get("composition.json")
+    # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
+    # With planned steps the composition has its own statement for each change, and Lean checks that the steps
+    # cover both functions. The region records are then no premise of the theorem.
+    # A region without its own proof needs a contextual statement. Lean ties it to its step.
+    contextual = {x["region"] for x in contexts}
+    complete = contextual <= seen and (planned or len(seen) == len(regions) and all(
+        x["status"] == "PROVED" or x["regionId"] in contextual for x in records))
+    # The proof plan names the contextual statements, so they are checked before it.
+    demand(complete or "contexts" not in (composed or {}), "function.json", "a region is not proved")
     proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composed)
     again = proofplan.build(plan, contract, coverage, regions, relations, records,
                             theorem=proved["theorem"] if proved else None, composition=composed)
@@ -205,11 +223,11 @@ def prepare(directory, adapter):
             demand(refutation[k] == v, "refutation." + k)
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
-        # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
-        # With planned steps the composition has its own statement for each change, and Lean checks that the steps
-        # cover both functions. The region records are then no premise of the theorem.
-        demand(planned or all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
-               "function.json", "a region is not proved")
+        demand(complete, "function.json", "a region is not proved")
+        for x in contexts:
+            job = certificates[x["certificate"]], (directory / x["rewrite"]).read_bytes()
+            demand(jobs.setdefault(x["certificate"], job) == job, "composition.contexts[].certificate",
+                   "used for two statements")
         want = dict(composition=digest(composition), graphs=manifest["graphs"], contractHash=digest(contract),
                     conclusion=contract["conclusion"])
         for k, v in want.items():
@@ -224,6 +242,8 @@ def prepare(directory, adapter):
                 demand(results[x["certificate"]]["status"] == x["status"], "instances[].status")
         demand(all(results[name]["status"] == "PROVED" for name in planned), "composition.blocks[].steps[].certificate",
                "is not a proof")
+        for x in contexts if function else ():
+            demand(results[x["certificate"]]["status"] == "PROVED", "composition.contexts[].status")
         if function:
             # Lean checks the composition again, from the rebuilt graphs and the bound certificates.
             checked = adapter.function_check(composition, dict(old=old.doc, new=new.doc), jobs, contract)

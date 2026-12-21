@@ -576,6 +576,9 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
 
 # The first line of a statement whose divisions can trap. `integration/traps.py` gives its meaning.
 UNDEFINED = "undefined division"
+# The next line of a statement with premises: `given N`. The first N values of the source `ret` are
+# conditions of the context, and the target has `i1 true` in their place (`integration/traps.py`).
+GIVEN = re.compile(r"given ([1-9][0-9]?)")
 
 
 def parse_text(text, *, input_types=None):
@@ -589,6 +592,9 @@ def parse_text(text, *, input_types=None):
             raise Unsupported("target " + profile)
     trapping = bool(lines) and lines[0][1] == UNDEFINED
     if trapping:
+        lines.popleft()
+    given = GIVEN.fullmatch(lines[0][1]) if lines else None
+    if given:
         lines.popleft()
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
@@ -616,6 +622,8 @@ def parse_text(text, *, input_types=None):
         obj["profile"] = profile
     if trapping:
         obj["trapping"] = True
+    if given:
+        obj["given"] = int(given[1])
     return obj
 
 
@@ -766,7 +774,7 @@ def read_rewrite(text):
                 raise Unsupported("expected a captured stack pointer and matching restore")
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
-        trapping = obj.pop("trapping", False)
+        trapping, given = obj.pop("trapping", False), obj.pop("given", 0)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         if any(isinstance(t, tuple) and t[1] == "bf16" for t in types):
@@ -788,7 +796,7 @@ def read_rewrite(text):
                 ws[:] = map(payload_width, ws)
             types = list(map(payload_width, types))
         if hit := match(obj):
-            expect(not trapping, "division statement of a model")
+            expect(not trapping and not given, "division or premise statement of a model")
             return [x for x, _ in obj["inputs"]], dict(model=hit[0], mir=obj), None
         p8 = obj.pop("p8")
         if obj.get("profile") == AARCH64:
@@ -818,11 +826,11 @@ def read_rewrite(text):
                 layout["pointer_layout"] = "p8:128:128:128:48"
             if frozen:
                 from frozen import decode
-                expect(not trapping, "division statement with G_FREEZE")
+                expect(not trapping and not given, "division or premise statement with G_FREEZE")
                 return decode(obj, layout)
-        if trapping:
+        if trapping or given:
             from traps import expand
-            obj, layout = expand(obj, layout)
+            obj, layout = expand(obj, layout, trapping, given)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}

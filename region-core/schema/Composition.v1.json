@@ -41,6 +41,19 @@
    "blockOrder": {
     "list": "int"
    },
+   "contexts": {
+    "list": {
+     "object": {
+      "certificate": "str",
+      "certificateSha256": "str",
+      "region": "str",
+      "rewrite": "str"
+     }
+    }
+   },
+   "facts": {
+    "list": "any"
+   },
    "termination": {
     "object": {
      "facts": {

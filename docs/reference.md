@@ -422,6 +422,12 @@ the rules for a whole function. [Instructions with two
 results](phase26/multi-result.md) defines overflow, carry and combined division
 there.
 
+The line `given N` says that the first `N` values of the source `ret` are premises.
+Each one is an `i1` value, and the target has `i1 true` in its place. The other
+outputs count only where each premise is a defined 1. It comes after the line
+`undefined division`. [Contextual facts](phase27/facts.md) defines how a function
+theorem supplies the premises.
+
 ### Integral pointer addresses
 
 The standalone text reader accepts scalar `p0`, `<N x p0>` and

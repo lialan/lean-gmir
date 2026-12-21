@@ -735,7 +735,8 @@ class Composer:
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
                         certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {}),
                         **(dict(flips=unit["flips"]) if any(unit.get("flips", ())) else {}),
-                        **(dict(traps=unit["traps"]) if unit["traps"] else {})))
+                        **(dict(traps=unit["traps"]) if unit["traps"] else {}),
+                        **(dict(context=unit["context"]) if "context" in unit else {})))
                 facts = after
             for phis in self.edges(b):
                 self.edge(phis, facts, True)

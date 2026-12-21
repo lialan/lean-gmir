@@ -1,0 +1,150 @@
+"""Lean text for a composition with facts (A01). Trusted part, used by `region_program.render`.
+
+A document names each fact. This module writes the equation of the named instruction, or of the named edge, from the
+bound old program. It writes no fact of its own. Lean checks with GMIR/Facts.lean that each fact holds where the
+document says so (`FactFlow.mk`), and that each contextual statement is the statement of its certificate (`rfl`).
+
+* `composition.facts[b]`          the facts at the start of block `b`
+* `composition...steps[k].facts`  the facts after the step
+* `composition...steps[k].context`  the facts that a changed region uses, and the inputs of its local statement
+* `composition.contexts`          the certificates of these local statements
+"""
+from region_core.canon import require
+
+import traps
+from mir import GIVEN
+
+FIELDS = {"region", "defs", "conds", "base"}
+
+
+def rows(value, name):
+    require(type(value) is list and all(type(x) is int and x >= 0 for x in value), name)
+    return "[" + ", ".join(map(str, value)) + "]"
+
+
+def guarded(text):
+    """The certificate has premises or trap conditions, so its statement is a `guardRule`."""
+    lines = text.decode().split("\n", 1)
+    return lines[0] == traps.HEADER or GIVEN.fullmatch(lines[0]) is not None
+
+
+class Facts:
+    """The facts of one composition document as Lean terms."""
+
+    def __init__(self, doc, blocks, lean_inst):
+        self.blocks, self.lean_inst = blocks, lean_inst
+        self.start = doc["facts"]
+        require(type(self.start) is list and len(self.start) == len(blocks), "composition.facts")
+        require(self.start[0] == [], "composition.facts of the entry block")
+        self.names = {}
+        named = [r for part in self.start for r in part]
+        for block in doc["blocks"]:
+            for step in block["steps"]:
+                require(type(step.get("facts")) is list, "composition step facts")
+                named += step["facts"]
+                if "context" in step:
+                    require(type(step["context"]) is dict and step["context"].keys() == FIELDS, "composition step context")
+                    named += step["context"]["defs"] + step["context"]["conds"]
+        for ref in named:
+            self.fact(ref)
+
+    def fact(self, ref):
+        """The Lean name of a fact."""
+        require(type(ref) is list and len(ref) == 3, "composition fact")
+        kind, a, b = ref
+        require(type(a) is int and a >= 0, "composition fact")
+        if kind == "edge":
+            require(type(b) is bool, "composition fact edge")
+            return f"(Inst.edge {a} {str(b).lower()})"
+        require(kind == "def" and type(b) is int and a < len(self.blocks) and 0 <= b < len(self.blocks[a][0]),
+                "composition fact instruction")
+        self.names[a, b] = f"F_{a}_{b}"
+        return self.names[a, b]
+
+    def list(self, refs):
+        return "[" + ", ".join(map(self.fact, refs)) + "]"
+
+    def header(self):
+        """The equation of each named instruction, and the facts at the start of each block."""
+        out = [f"def {name} : Inst := {self.lean_inst(self.blocks[b][0][k])}" for (b, k), name in sorted(self.names.items())]
+        arms = " ".join(f"| {b} => {self.list(refs)}" for b, refs in enumerate(self.start))
+        return [*out, f"def P : Nat → List Inst := fun pc => match pc with {arms} | _ => []"]
+
+    @staticmethod
+    def origins(before, after, made=lambda ref: None, edge=None):
+        """The reason for each fact in `after`."""
+        out = []
+        for ref in after:
+            k = made(ref)
+            if k is not None:
+                out.append(f".made {k}")
+            elif ref == edge:
+                out.append(".edge")
+            else:
+                require(ref in before, "composition fact without a reason")
+                out.append(f".before {before.index(ref)}")
+        return "[" + ", ".join(out) + "]"
+
+    def step(self, b, k, at, count, before, step, contextual, relations, names):
+        """The step theorem with the facts before and after it."""
+        def made(ref):
+            return ref[2] - at if ref[0] == "def" and ref[1] == b and at <= ref[2] < at + count else None
+        why = self.origins(before, step["facts"], made)
+        sim = f"s_{b}_{k}" if contextual else f"(s_{b}_{k}.under _)"
+        return (f"theorem f_{b}_{k} : InstsSimOn {self.list(before)} {relations[0]} {names['old']} {names['new']} "
+                f"{relations[1]} {self.list(step['facts'])} := .step {sim} (.mk {why} (by decide +kernel) rfl)")
+
+    def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text):
+        """The theorem of a changed region that uses facts."""
+        context, plan, a, c = step["context"], step["traps"], names["old"], names["new"]
+        base = "[" + ", ".join(self.pair(x) for x in context["base"]) + "]"
+        for ref in context["defs"]:
+            require(ref[0] == "def", "composition step context.defs")
+        for ref in context["conds"]:
+            require(ref[0] == "edge", "composition step context.conds")
+        require(step["oldConst"] == [] and not step.get("keep"), "composition step context constants")
+        used = [*context["defs"], *context["conds"]]
+        require(all(x in before for x in used), "composition step context without a fact")
+        conds = "[" + ", ".join(f"({c}, {str(t).lower()})" for _, c, t in context["conds"]) + "]"
+        x = f"X_{b}_{k}"
+        cs = f"({x}.given [] ++ pick ({x}.oldConds {a} []) {rows(plan['assume'], 'composition step traps')})"
+        ct = f"(pick ({x}.newConds {c} {ins} [] {consts}) {rows(plan['show'], 'composition step traps')})"
+        rule = f"({x}.rule {a} {c} {ins} [] {consts} {outs})"
+        guard = guarded(text)
+        require(guard or not (plan["assume"] or plan["show"] or context["conds"]), "composition step context premises")
+        proved = f"b_{b}_{k} ▸ {case}.verified"
+        return [
+            f"def {x} : Context := ⟨{self.list(context['defs'])}, {conds}, {base}⟩",
+            f"theorem b_{b}_{k} : {f'guardRule {cs} {ct} {rule}' if guard else rule} = {case}.rewrite := rfl",
+            f"theorem v_{b}_{k} : TrapValid {cs} {ct} {rule} := "
+            + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
+            f"theorem s_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
+            f".context (qs := {rows([before.index(r) for r in used], 'facts')}) "
+            f"(us := {rows(plan['shared'], 'composition step traps')}) (ks := {rows(plan['all'], 'composition step traps')}) "
+            f"rfl v_{b}_{k} rfl (by decide +kernel)"]
+
+    @staticmethod
+    def pair(x):
+        require(type(x) is list and len(x) == 2 and all(type(n) is int and n >= 0 for n in x), "composition step context.base")
+        return f"({x[0]}, {x[1]})"
+
+    def jump(self, term, before):
+        """The proof of `Jump.Carries`: the facts at the start of each successor."""
+        def flow(target, edge=None):
+            return f".mk {self.origins(before, self.start[target], edge=edge)} (by decide +kernel) rfl"
+        if term[0] == "br":
+            return f"(FactFlow{flow(term[1])})"
+        if term[0] == "brcond":
+            return (f"⟨FactFlow{flow(term[2], ['edge', term[1], True])}, "
+                    f"FactFlow{flow(term[4], ['edge', term[1], False])}⟩")
+        return "trivial"
+
+
+def certificates(doc):
+    """The local certificates of the contextual statements. Check that each region step with facts has one."""
+    listed = doc.get("contexts", [])
+    require(("facts" in doc) == ("contexts" in doc), "composition.contexts")
+    names = [x["certificate"] for x in listed]
+    used = {s["context"]["region"]: s["certificate"] for b in doc["blocks"] for s in b["steps"] if "context" in s}
+    require(used == {x["region"]: x["certificate"] for x in listed} and len(listed) == len(used), "composition.contexts")
+    return names

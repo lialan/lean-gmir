@@ -10,6 +10,14 @@ and `guardRule_valid` proves its meaning. This module writes it for one text.
 
 The Lean decoder rejects a division that can trap in any other statement
 (`coversTraps` in GMIR/Decode.lean).
+
+A statement can also have premises (A01). The line `given N` says that the first N
+values of the source `ret` are conditions that the context of a region gives, for
+example a branch condition. They have the place of the first conditions of
+`guardRule`: the outputs count only where each premise is a defined 1. The target
+has `i1 true` in the place of a premise, so it computes nothing for it. A premise
+that no context gives does not become true here: `InstsSimUnder.context` in
+GMIR/Facts.lean asks for the fact of each condition.
 """
 from mir import UNDEFINED as HEADER, Unsupported, expect
 
@@ -38,8 +46,8 @@ def literal(width, value):
 class Side:
     """The statements of one side, with the conditions of its divisions."""
 
-    def __init__(self, statements, taken):
-        self.taken, self.rows, self.conditions = taken, [], []
+    def __init__(self, statements, taken, trapping=True, given=()):
+        self.taken, self.rows, self.conditions = taken, [], list(given)
         seen = set()
         for row in statements:
             self.rows.append(row)
@@ -51,6 +59,8 @@ class Side:
             if key in seen or safe(op, w, int(b[2], 16) if isinstance(b, list) else None):
                 continue
             seen.add(key)
+            if not trapping:
+                raise Unsupported("unsupported divisor")
             # The condition is `Expr.runs`, node for node.
             condition = nonzero = self.emit("G_ICMP:ne", 1, [b, literal(w, 0)])
             if signed:
@@ -74,22 +84,30 @@ class Side:
         return value
 
 
-def expand(obj, layout):
-    """Write the conditions of each side into the scalar statement. Return it with its layout."""
+def expand(obj, layout, trapping=True, given=0):
+    """Write the conditions of each side into the scalar statement. Return it with its layout.
+
+    `trapping` says that the text has the line `undefined division`, and `given` is the number of premises.
+    """
     if layout is None:
         widths = {x: w for x, w in obj["inputs"]}
         widths.update((f"{x}.{k}" if k else x, w) for x, _, ws, _ in obj["source"] for k, w in enumerate(ws))
         kinds = [ref[1] if isinstance(ref, list) else widths[ref] for ref, _ in obj["outputs"]]
         layout = dict(inputs=[[x, 1, w] for x, w in obj["inputs"]], outputs=[[1, w] for w in kinds])
     if layout.keys() != {"inputs", "outputs"} or any(n != 1 for n, _ in layout["outputs"]):
-        raise Unsupported("division that can trap in a statement with vectors or pointers")
+        raise Unsupported("division that can trap or premise in a statement with vectors or pointers")
+    premises, rest = obj["outputs"][:given], obj["outputs"][given:]
+    shapes = layout["outputs"][given:]
+    expect(rest and all(w == 1 for _, w in layout["outputs"][:given]) and all(t == literal(1, 1) for _, t in premises),
+           "a premise is an i1 value of the source with i1 true on the target")
     taken = {x for x, _ in obj["inputs"]} | {x for side in ("source", "target") for x, *_ in obj[side]}
-    source, target = Side(obj["source"], taken), Side(obj["target"], taken)
-    expect(source.conditions or target.conditions, "no division of the statement can trap")
+    source = Side(obj["source"], taken, trapping, [s for s, _ in premises])
+    target = Side(obj["target"], taken, trapping)
+    expect(not trapping or len(source.conditions) > given or target.conditions, "no division of the statement can trap")
     outputs = [[source.under(s, w, source.conditions), t]
-               for (s, t), (_, w) in zip(obj["outputs"], layout["outputs"], strict=True)]
+               for (s, t), (_, w) in zip(rest, shapes, strict=True)]
     outputs.append([side.under(literal(1, 1), 1, side.conditions) for side in (source, target)])
     if len(source.rows) > 64 or len(target.rows) > 64 or len(outputs) > 64:
         raise Unsupported("too many instructions")
-    layout = dict(layout, outputs=[*layout["outputs"], [1, 1]])
+    layout = dict(layout, outputs=[*shapes, [1, 1]])
     return dict(obj, source=source.rows, target=target.rows, outputs=outputs), layout

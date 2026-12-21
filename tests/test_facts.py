@@ -1,0 +1,224 @@
+"""Contextual facts in the function theorem (A01): acceptance cases 27A01 to 27A10.
+
+Run one class alone, for example `python3 -B -S -m unittest test_facts.Meaning`: only `Production` runs `gmir`.
+
+`Expectations` compares the expectations of fact_cases.py with the MIR interpreter of test_control.py. It uses
+nothing of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionFacts.lean. `Production` runs the
+pairs through `gmir diff` and strict replay.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import itertools
+import json
+import random
+import re
+import shutil
+import unittest
+
+import fact_cases
+import region_fixtures as fx
+import region_program
+import region_replay
+import test_flags
+from flag_cases import OPEN, PROVED, REFUTED
+from mir import Invalid, Unsupported, read_rewrite
+from region_core.canon import RegionError, digest, loads
+from test_control import AXIOMS, run
+from test_flags import SAMPLES, TRAP, allowed, registers
+from test_region_replay import edit, reseal
+
+
+def lower(lines):
+    """G_SEXT_INREG as two shifts, from its definition in GenericOpcode.rst."""
+    out = []
+    for line in lines:
+        m = re.fullmatch(r"(%\d+):_\(i32\) = G_SEXT_INREG (%\d+), (\d+)", line)
+        if m:
+            k = 32 - int(m[3])
+            out += [f"%9000:_(i32) = G_CONSTANT i32 {k}", f"%9001:_(i32) = G_SHL {m[2]}, %9000(i32)",
+                    f"{m[1]}:_(i32) = G_ASHR %9001, %9000(i32)"]
+        else:
+            assert "G_SEXT_INREG" not in line, line
+            out.append(line)
+    return out
+
+
+def points():
+    """Each value of the narrow operand, the limits of the wide operands, and random values."""
+    rng = random.Random(5)
+    return [*itertools.product(SAMPLES, SAMPLES), *((x, y) for x in range(256) for y in (0, 1, 31, 32, 200)),
+            *((x, x) for x in range(64)), *((x, y) for x in (5, 100, 1 << 31) for y in range(40)),
+            *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
+
+
+class Expectations(unittest.TestCase):
+    def test_each_expectation_agrees_with_langref(self):
+        for name, (source, target, expected) in fact_cases.build().items():
+            with self.subTest(name):
+                source, target = lower(source), lower(target)
+                bad = [p for p in points() if not allowed(run(source, registers(p)), run(target, registers(p)))]
+                self.assertEqual(bool(bad), expected in (REFUTED, OPEN), bad[:3])
+
+    def test_the_named_witnesses(self):
+        """The inputs that the assignment names."""
+        cases = fact_cases.build()
+        for name, point in dict(zext_and_127=(128, 0), free_and_255=(256, 0), zext_then_sext=(128, 0), free_sext=(128, 0),
+                                extend_slt_0=(128, 0), wrap_245_255=(245, 0), nuw_other_edge=(255, 0), three=(5, 0),
+                                early_division=(0, 1), shift_up_to_32=(1, 32), power_or_zero_back=(5, 0),
+                                two_facts_edge_only=(16, 0), two_facts_mask_only=(15, 0)).items():
+            source, target, expected = cases[name]
+            with self.subTest(name):
+                self.assertEqual(expected, REFUTED)
+                self.assertFalse(allowed(*(run(lower(x), registers(point)) for x in (source, target))))
+        # 27A07: the target has the undefined behavior and the source returns 7.
+        source, target, _ = cases["early_division"]
+        self.assertEqual(run(source, registers((0, 1))), {"$vgpr0": 7})
+        self.assertEqual(run(target, registers((0, 1))), TRAP)
+
+
+class Statements(unittest.TestCase):
+    """The line `given N` of a local statement. No Lean."""
+    TEXT = ("{}inputs %x:_(i8), %y:_(i8)\n%c:_(i1) = G_ICMP intpred(ult), %x, i8 4\n%r:_(i8) = {}\nret {}\n=>\nret {}\n")
+
+    def read(self, head="given 1\n", value="G_ADD %x, %y", source="%c, %r", target="i1 true, %x"):
+        return read_rewrite(self.TEXT.format(head, value, source, target))
+
+    def test_each_output_is_under_the_premise(self):
+        _, dag, layout = self.read()
+        self.assertEqual(layout["outputs"], [[1, 8], [1, 1]])
+        for source, _ in dag["outputs"]:
+            op, _, args = dag["nodes"][source[1]]
+            self.assertEqual((op, dag["nodes"][args[0][1]][0]), ("require", "G_ICMP:ult"))
+        self.assertEqual(dag["outputs"][1][1][:2], ["lit", 1])
+
+    def test_other_forms_are_rejected(self):
+        for name, change in dict(target=dict(target="i1 false, %x"), computed=dict(target="%x, %x"),
+                                 alone=dict(source="%c", target="i1 true"), wide=dict(source="%r, %r", target="i8 1, %x"),
+                                 zero=dict(head="given 0\n"), order=dict(head="given 1\nundefined division\n")).items():
+            with self.subTest(name), self.assertRaises((Invalid, Unsupported)):
+                self.read(**change)
+        # A premise does not permit a division that can trap. The statement needs its own line for that.
+        with self.assertRaisesRegex(Unsupported, "divisor"):
+            self.read(value="G_UDIV %x, %y")
+        self.read(head="undefined division\ngiven 1\n", value="G_UDIV %x, %y")
+
+
+class Meaning(test_flags.Comparison, unittest.TestCase):
+    def test_the_theorems(self):
+        """Lean accepts tests/RegionFacts.lean, and its theorems use the standard axioms only."""
+        source = (fx.ROOT / "tests/RegionFacts.lean").read_text()
+        output = "\n".join(self.lean(source.replace("import GMIR\n", "", 1)))
+        named = re.findall(r"^#print axioms (\S+)$", source, re.M)
+        self.assertEqual(len(named), 21)
+        for name in named:
+            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
+            self.assertTrue(found, name)
+            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+
+
+class Production(test_flags.Pairs, unittest.TestCase):
+    CASES = fact_cases
+    # Each shard is two processes, and each process rechecks the library in the kernel once.
+    SHARDS = 4
+    UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
+
+    def test_the_verdicts_agree_with_langref(self):
+        """The input of each refutation is a counterexample in the interpreter too."""
+        for name, (source, target, expected) in self.cases.items():
+            if expected == REFUTED:
+                with self.subTest(name):
+                    given = registers((None, None)) | self.rows[name]["function"]["inputs"]
+                    self.assertFalse(allowed(run(lower(source), given), run(lower(target), given)), given)
+
+    def test_the_facts_are_in_the_evidence(self):
+        """A proof that needs an edge or a producer in another block names its facts."""
+        for name in ("zext_and_255_in_arm", "sext_inreg_in_arm", "extend_ult_128", "wrap_250_255", "nuw_below_255",
+                     "equal_edge", "shift_below_32", "power_or_zero", "two_facts_mask_and_edge"):
+            with self.subTest(name):
+                self.assertEqual(self.cases[name][2], PROVED)
+                doc = self.load(name)[1]
+                self.assertTrue(any(doc["facts"]))
+                self.assertEqual(doc["facts"][0], [])
+                self.assertTrue(doc["contexts"])
+        # Both facts are in the statement: the definition of the masked value and the edge.
+        used = [s["context"] for b in self.load("two_facts_mask_and_edge")[1]["blocks"] for s in b["steps"] if "context" in s]
+        self.assertEqual([len(x["conds"]) for x in used], [1])
+        self.assertGreaterEqual(len(used[0]["defs"]), 2)
+
+    def load(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        doc = json.loads((path / "composition.json").read_text())
+        graphs = {s: json.loads((path / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+        rows = [*json.loads((path / "instances.json").read_text())["instances"], *doc.get("contexts", [])]
+        jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
+                for x in rows if x["certificate"]}
+        return path, doc, graphs, jobs
+
+    def test_lean_rejects_a_changed_fact(self):
+        """Each change makes the document claim a fact that does not hold, or a statement that has no certificate."""
+        path, doc, graphs, jobs = self.load("extend_ult_128")
+        steps = [s for b in doc["blocks"] for s in b["steps"]]
+        at, = (k for k, s in enumerate(steps) if "context" in s)
+        edge, = steps[at]["context"]["conds"]
+
+        def each(d):
+            return [s for b in d["blocks"] for s in b["steps"]]
+
+        def flip(d):
+            for refs in [*d["facts"], *(s["facts"] for s in each(d)), each(d)[at]["context"]["conds"]]:
+                for r in refs:
+                    if r[0] == "edge":
+                        r[2] = not r[2]
+
+        def other_definition(d):
+            refs = each(d)[at]["context"]["defs"]
+            refs[0], refs[-1] = refs[-1], refs[0]
+
+        faults = dict(
+            wrong_edge=flip,
+            wrong_successor=lambda d: d["facts"][1].append(edge),
+            entry=lambda d: d["facts"][0].append(edge),
+            no_source=lambda d: [r.clear() for r in d["facts"]],
+            order=other_definition,
+            no_condition=lambda d: each(d)[at]["context"]["conds"].clear(),
+            inputs=lambda d: each(d)[at]["context"]["base"].reverse() or each(d)[at]["context"]["base"].append([32, 0]),
+            instruction=lambda d: each(d)[at]["context"]["defs"].append(["def", 0, 10 ** 6]),
+            no_certificate=lambda d: d.pop("contexts"))
+
+        def verdict(change):
+            forged = copy.deepcopy(doc)
+            change(forged)
+            assert forged != doc
+            try:
+                return region_program.check(forged, graphs, jobs)["theorem"]
+            except (region_program.Rejected, RegionError) as exc:
+                return exc
+        self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
+        with ThreadPoolExecutor(4) as pool:
+            for name, answer in zip(faults, pool.map(verdict, faults.values()), strict=True):
+                with self.subTest(name):
+                    self.assertIsInstance(answer, Exception)
+
+    def test_replay_binds_the_contextual_certificate(self):
+        """The record of a contextual statement cannot name another file, and a region without a proof needs one."""
+        path = self.load("extend_ult_128")[0]
+        faults = dict(hash=(lambda d: d["contexts"][0].update(certificateSha256="0" * 64), "certificateSha256"),
+                      rewrite=(lambda d: d["contexts"][0].update(rewrite="0" * 64 + ".mir"), "missing file"),
+                      region=(lambda d: d["contexts"][0].update(region="0" * 16), "a region is not proved"),
+                      dropped=(lambda d: d["contexts"].clear(), "a region is not proved"))
+        for name, (change, reason) in faults.items():
+            with self.subTest(name):
+                # The raw snapshots stay two directories above.
+                forged = path.parent / f"forged-{name}"
+                shutil.copytree(path, forged)
+                self.addCleanup(shutil.rmtree, forged)
+                edit(forged, "composition.json", change)
+                edit(forged, "function.json", lambda d: d.update(
+                    composition=digest(loads((forged / "composition.json").read_bytes()))))
+                reseal(forged)
+                with self.assertRaisesRegex(region_replay.proof.Rejected, re.escape(reason)):
+                    region_replay.strict(forged)
+
+
+if __name__ == "__main__":
+    unittest.main()

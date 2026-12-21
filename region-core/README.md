@@ -158,6 +158,11 @@ The pipeline has an untrusted and a trusted half.
    can use other numbers for its steps, and `GMIR/Rename.lean` carries the result
    back. Thus a proof and a refutation of one pair are about the same programs.
 
+If this gives no theorem, `integration/region_facts.py` proposes a composition that
+uses facts of the old side: definitions before a region and branch conditions.
+`integration/region_context.py` renders them. [Contextual facts](../docs/phase27/facts.md)
+has the rules.
+
 A relation has a kill set, pairs `old ⊑ new` and constants. The kill set is a
 bit set held in one number, so a check does not grow with the function. Each
 side condition is a Boolean that the kernel evaluates. No path is listed: the

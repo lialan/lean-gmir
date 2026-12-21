@@ -1,0 +1,470 @@
+"""Find the facts that hold at a changed region and propose a composition that uses them (A01). Untrusted search.
+
+A region can be wrong for free inputs and right in its place: `extend_ult_128` in tests/fact_cases.py needs the
+branch condition. This module proposes three things, and GMIR/Facts.lean decides them:
+
+* `Available`  which equations of the old program hold at which point. A fact is a reference: `["def", block, k]` is
+  the equation of an instruction, and `["edge", register, taken]` is the condition of a branch on one of its edges.
+* `ContextComposer`  a composition in which a chosen region reads its inputs through these facts. Its local statement
+  is written here, with the conditions as premises (`given N`, see traps.py).
+* `annotate`  the facts at the start of each block and after each step. Only facts that a region uses stay.
+
+All facts are about the old side, so the new side can justify nothing. This module gives no verdict.
+"""
+from region_core import statement
+from region_core.canon import expand
+
+import region_compose
+import traps
+from region_compose import Failure, fail, literal, reads
+from region_graph import Syntax
+from region_program import opcode, signature
+
+# The size of one local statement. More facts than this do not help a proof that needs a few of them.
+DEFINITIONS, CONDITIONS = 24, 8
+
+
+class Available:
+    """Forward data flow on the old program. A set of facts is an integer with one bit for each fact."""
+
+    def __init__(self, blocks):
+        self.blocks, self.refs, self.number = blocks, [], {}
+        self.kill, self.definition = {}, {}
+        for b, (insts, term) in enumerate(blocks):
+            for k, inst in enumerate(insts):
+                # An instruction that reads its own result gives no equation, and a division can trap.
+                if inst[:2] not in reads_of(inst) and opcode(inst[2]) not in traps.DIVISIONS:
+                    self.add(("def", b, k), [inst[:2], *reads_of(inst)])
+                    self.definition.setdefault(inst[:2], []).append(("def", b, k))
+            if term[0] == "brcond":
+                for taken in (True, False):
+                    self.add(("edge", term[1], taken), [(1, term[1])])
+        self.start = self.solve()
+
+    def add(self, ref, registers):
+        if ref not in self.number:
+            self.number[ref] = len(self.refs)
+            self.refs.append(ref)
+            for r in registers:
+                self.kill[r] = self.kill.get(r, 0) | 1 << self.number[ref]
+
+    def edges(self, b):
+        """The successors of a block: target, PHIs and the fact of the edge."""
+        term = self.blocks[b][1]
+        if term[0] == "br":
+            return [(term[1], term[2], None)]
+        if term[0] == "brcond":
+            return [(term[2], term[3], ("edge", term[1], True)), (term[4], term[5], ("edge", term[1], False))]
+        return []
+
+    def after(self, facts, b, start, stop):
+        for k, inst in enumerate(self.blocks[b][0][start:stop], start):
+            facts &= ~self.kill.get(inst[:2], 0)
+            if ("def", b, k) in self.number:
+                facts |= 1 << self.number["def", b, k]
+        return facts
+
+    def across(self, facts, phis, given):
+        if given:
+            facts |= 1 << self.number[given]
+        for phi in phis:
+            facts &= ~self.kill.get(phi[:2], 0)
+        return facts
+
+    def solve(self):
+        """The greatest solution. The entry block has no facts, because the inputs are free."""
+        full = (1 << len(self.refs)) - 1
+        start = [0] + [full] * (len(self.blocks) - 1)
+        work = list(range(len(self.blocks)))[::-1]
+        while work:
+            b = work.pop()
+            end = self.after(start[b], b, 0, None)
+            for target, phis, given in self.edges(b):
+                now = start[target] & self.across(end, phis, given)
+                if now != start[target]:
+                    start[target] = now
+                    work.append(target)
+        return start
+
+    def at(self, b, k):
+        """The facts before instruction `k` of a block."""
+        facts = self.after(self.start[b], b, 0, k)
+        return {ref for ref, n in self.number.items() if facts >> n & 1}
+
+    def instruction(self, ref):
+        return self.blocks[ref[1]][0][ref[2]]
+
+    def context(self, b, k, registers):
+        """The facts that say something about the registers: definitions in order, and branch conditions."""
+        here = self.at(b, k)
+        defined, order = {}, []
+
+        def close(r, limit):
+            """Add the definitions below a register. Each one comes after those that it reads."""
+            if r in defined:
+                return
+            found = next((x for x in self.definition.get(r, ()) if x in here), None)
+            if found is None or len(order) >= limit:
+                defined[r] = None
+                return
+            defined[r] = found
+            for x in reads_of(self.instruction(found)):
+                close(x, limit)
+            order.append(found)
+        for r in registers:
+            close(r, DEFINITIONS)
+        conditions, rest = [], sorted((x for x in here if x[0] == "edge"), key=lambda x: self.number[x])
+        while len(conditions) < CONDITIONS:
+            # A condition matters if it shares a register that is no constant with the rest of the statement.
+            known = {r for r, x in defined.items() if x is None or literal(self.instruction(x)) is None}
+            found = next((x for x in rest if self.below((1, x[1]), here) & known), None)
+            if found is None:
+                break
+            rest.remove(found)
+            conditions.append(found)
+            close((1, found[1]), 2 * DEFINITIONS)
+        return order, conditions
+
+    def below(self, r, here):
+        seen, todo = set(), [r]
+        while todo:
+            r = todo.pop()
+            if r in seen:
+                continue
+            found = next((x for x in self.definition.get(r, ()) if x in here), None)
+            if found is None or literal(self.instruction(found)) is None:
+                seen.add(r)
+            if found is not None:
+                todo.extend(x for x in reads_of(self.instruction(found)) if x not in seen)
+        return seen
+
+
+def reads_of(inst):
+    return reads(inst)
+
+
+class ContextSyntax(Syntax):
+    """The rewrite syntax with premises. The first `given` outputs of the statement are the premises."""
+
+    def __init__(self, given):
+        self.given = given
+
+    def header(self, dag):
+        return [*Syntax.header(dag), *([f"given {self.given}"] if self.given else [])]
+
+
+class Expressions:
+    """Hash-consed expressions over the old registers, as `Context.sym` and `symExec` make them."""
+
+    def __init__(self):
+        self.table, self.index = {}, {}
+
+    def node(self, op, flags, kinds, args, slot=0):
+        key = op, tuple(flags), tuple(kinds), tuple(args)
+        if key not in self.index:
+            self.index[key] = len(self.table)
+            self.table[self.index[key]] = (op, list(flags), list(kinds), list(args))
+        return "n", self.index[key], slot
+
+    def condition(self, n):
+        """The trap condition of a node, or None if it never traps."""
+        op, _, (kind, *_), args = self.table[n]
+        if op not in traps.DIVISIONS:
+            return None
+        value = int(args[1][2], 16) if args[1][0] == "lit" else None
+        return None if traps.safe(op, int(kind[1:]), value) else (op[2] == "S", kind, *args)
+
+    def run(self, insts, state):
+        """Execute symbolically. Return the trap conditions in the order of `trapConds`."""
+        def atom(a):
+            return ("lit", f"i{a[1]}", a[2]) if a[0] == "lit" else state.get((a[2], a[1]), ("in", (a[2], a[1])))
+        found = []
+        for w, dst, expr in insts:
+            if expr[0] != "op":
+                state[w, dst] = atom(expr)
+                continue
+            # An operation with two results is two instructions here. Both are results of one node.
+            first = expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]
+            op, flags, kinds, slot = signature(expr[1], w, first)
+            ref = state[w, dst] = self.node(op, flags, kinds, [atom(a) for a in expr[3]], slot)
+            if condition := self.condition(ref[1]):
+                found.append(condition)
+        return found
+
+    def shown(self, roots):
+        """The trap conditions of one side of the statement, in the order of `traps.expand`."""
+        order, _ = statement.walk(self.table, roots)
+        return list(dict.fromkeys(c for c in map(self.condition, order) if c))
+
+    def render(self, rows, given):
+        """The text of the statement and the old registers that it reads, in the order of its inputs."""
+        left, right = ([r[s] for r in rows] for s in (0, 1))
+        inputs = list(dict.fromkeys([*statement.walk(self.table, left)[1], *statement.walk(self.table, right)[1]]))
+        build = statement.Builder({x: k for k, x in enumerate(inputs)})
+        a, _ = build.side(self.table, left)
+        b, _ = build.side(self.table, right)
+        dag = dict(inputs=[f"i{w}" for w, _ in inputs], nodes=build.nodes, outputs=[list(x) for x in zip(a, b)])
+        return statement.render(dag, ContextSyntax(given)), [list(x) for x in inputs]
+
+
+def peel(graphs, coverage, instances, chosen):
+    """Take code out of the chosen regions that a fact can replace.
+
+    The planner makes a region larger until its statement holds for free inputs. Here the facts do that work. An
+    instruction that both sides have goes back to the context. An old instruction in another block than the change
+    stays on the old side alone. Its equation is still a fact.
+    """
+    limit = {s: len(graphs[s]["instrs"]) for s in ("old", "new")}
+    home = {s: region_compose.block_of(graphs[s]) for s in ("old", "new")}
+    producer = {s: {f"{ins['id']}#{k}": i for i, ins in enumerate(graphs[s]["instrs"]) for k in range(len(ins["defs"]))}
+                for s in ("old", "new")}
+    mate = {}
+    for block in coverage["contextBlocks"]:
+        pairs = zip(expand(block["oldNodes"], limit["old"]), expand(block["newNodes"], limit["new"])) \
+            if block["map"] == "parallel" else map(tuple, block["map"])
+        mate.update((b, a) for a, b in pairs)
+
+    def same(x, y):
+        """Two operands that a relation can connect."""
+        if x["type"] != y["type"]:
+            return False
+        if "def" not in x or "def" not in y:
+            return x == y
+        i, j = producer["old"][x["def"]], producer["new"][y["def"]]
+        a, b = graphs["old"]["instrs"][i], graphs["new"]["instrs"][j]
+        return mate.get(j) == i or a["opKey"] == b["opKey"] == "const" and a["reads"] == b["reads"]
+
+    context, deletions, rows = list(coverage["contextBlocks"]), list(coverage["deletions"]), []
+    for k, row in enumerate(instances):
+        if k not in chosen:
+            rows.append(row)
+            continue
+        olds, news = (list(expand(row["coveredIds"][s], limit[s])) for s in ("old", "new"))
+        for j in list(news):
+            b = graphs["new"]["instrs"][j]
+            for i in olds:
+                a = graphs["old"]["instrs"][i]
+                if (a["defs"] and all(a[x] == b[x] for x in ("opKey", "flags", "defs")) and not a["writes"]
+                        and a["opKey"] != "phi" and home["old"][i] == home["new"][j] and len(a["reads"]) == len(b["reads"])
+                        and all(map(same, a["reads"], b["reads"]))):
+                    mate[j] = i
+                    olds.remove(i)
+                    news.remove(j)
+                    context.append(dict(map=[[i, j]], oldNodes=[[i, i + 1]], newNodes=[[j, j + 1]]))
+                    break
+        # The change is in the block that defines the last output.
+        ends = {home[s][producer[s][p[s]]] for p in row["outputs"] for s in ("old", "new")
+                if p[s] in producer[s] and producer[s][p[s]] in dict(old=olds, new=news)[s]}
+        blocks = ends | {home["new"][j] for j in news}
+        if len(blocks) > 1:
+            fail("try-other-cut", f"region {row['regionId']} changes more than one block")
+        away = [i for i in olds if home["old"][i] not in blocks]
+        deletions += [dict(side="old", kind="context", nodes=[[i, i + 1]]) for i in away]
+        rows.append(dict(row, coveredIds=dict(old=[[i, i + 1] for i in olds if i not in away],
+                                              new=[[j, j + 1] for j in news])))
+    return dict(coverage, contextBlocks=context, deletions=deletions), rows
+
+
+class ContextComposer(region_compose.Composer):
+    """A composition whose chosen regions read their inputs through facts."""
+
+    def __init__(self, graphs, coverage, instances, chosen):
+        self.chosen, self.available = chosen, None
+        coverage, instances = peel(graphs, coverage, instances, chosen)
+        super().__init__(graphs, coverage, instances)
+
+    def folded(self, k, side, indexes):
+        # A fact replaces each producer that the statement folds.
+        return [] if k in self.chosen else super().folded(k, side, indexes)
+
+    def region_unit(self, k, olds, news, keep=()):
+        if k not in self.chosen:
+            return super().region_unit(k, olds, news, keep)
+        lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
+        own = {s: [(i[0], i[1]) for i in lists[s]] for s in lists}
+        lits = {s: [(i[0], i[1], literal(i)) for i in lists[s] if literal(i) is not None] for s in lists}
+        return dict(kind="region", old=len(olds), new=len(news), row=self.instances[k], lists=lists, joined=list(keep),
+                    lo=lits["old"], ln=lits["new"], wo=own["old"], wn=own["new"], keep=0, certificate=None)
+
+    def block_units(self, b):
+        units, at = super().block_units(b), 0
+        for unit in units:
+            if unit["kind"] == "region" and "lists" in unit and "text" not in unit:
+                self.write_statement(unit, b, at)
+            at += unit["old"]
+        return units
+
+    def source(self, w, n):
+        """The old register that the new register `n` refines before the region. The relation is checked later."""
+        for row in self.instances:
+            for p in (*row["inputs"], *row["outputs"]):
+                if p["old"] is not None and p["new"] is not None:
+                    width, o, m = self.port(p)
+                    if (width, m) == (w, n):
+                        return o
+        return n
+
+    def write_statement(self, unit, b, at):
+        """The local statement of a region, over the old registers that its facts read."""
+        if self.available is None:
+            self.available = Available(self.old.blocks)
+        row, lists = unit["row"], unit["lists"]
+        dag, exits = row["dag"], sorted(row["outputs"], key=lambda p: p["slot"])
+        outs, flips = list(unit["joined"]), [False] * len(unit["joined"])
+        for p in exits:
+            w, o, n = self.port(p)
+            if (w, o) in unit["wo"] or (w, n) in unit["wn"] or o != n:
+                root = dag["outputs"][p["slot"]][0]
+                outs.append((w, o, n))
+                flips.append(root[0] == "n" and dag["nodes"][root[1]][0] == "not")
+        if not outs:
+            fail("try-other-cut", f"region {row['regionId']} has no output after its facts")
+        # The new side reads known literals and old values.
+        ins, consts, made = [], [], set()
+        wanted = []
+        for inst in lists["new"]:
+            wanted.extend(r for r in reads(inst) if r not in made)
+            made.add(inst[:2])
+        wanted.extend((w, n) for w, _, n in outs if (w, n) not in made)
+        for w, n in dict.fromkeys(wanted):
+            value = self.constant("new", w, n)
+            if value is not None:
+                consts.append((w, n, value))
+            else:
+                ins.append((w, self.source(w, n), n))
+        made, start = set(), []
+        for inst in lists["old"]:
+            start.extend(r for r in reads(inst) if r not in made)
+            made.add(inst[:2])
+        start.extend((w, o) for w, o, _ in ins)
+        start.extend((w, o) for w, o, _ in outs if (w, o) not in made)
+        defs, conditions = self.available.context(b, at, list(dict.fromkeys(start)))
+        if row["status"] == "PROVED":
+            # The region holds for free inputs. The definitions replace the producers that it had, and a condition
+            # would only make the statement larger.
+            conditions = []
+
+        terms, state = Expressions(), {}
+        terms.run([self.available.instruction(x) for x in defs], state)
+        other = {(w, n): state.get((w, o), ("in", (w, o))) for w, o, n in ins}
+        if any(x[0] == "lit" for x in other.values()) and any(opcode(i[2]) in traps.DIVISIONS for i in lists["new"]):
+            fail("need-stronger-fact", "a divisor is a literal on the old side only")
+        other.update({(w, n): ("lit", f"i{w}", f"{v:0{(w + 3) // 4}x}") for w, n, v in consts})
+        one, zero, given = ("lit", "i1", "1"), ("lit", "i1", "0"), []
+        for _, c, taken in conditions:
+            value = state.get((1, c), ("in", (1, c)))
+            given.append((value if taken else terms.node("G_ICMP:eq", (), ("i1",), (value, zero)), one))
+        old_conditions, new_conditions = terms.run(lists["old"], state), terms.run(lists["new"], other)
+        rows = []
+        for (w, o, n), flip in zip(outs, flips, strict=True):
+            value = state.get((w, o), ("in", (w, o)))
+            if flip:
+                value = terms.node("not", (), ("i1",), (value,))
+            rows.append((value, other[w, n]))
+        rows = [*given, *rows]
+        assume, show = (terms.shown([r[s] for r in rows]) for s in (0, 1))
+        if not set(assume) <= set(old_conditions) or not set(show) <= set(new_conditions):
+            fail("need-stronger-fact", "a condition of the local statement is not a condition of the region")
+        shared = list(dict.fromkeys(c for c in new_conditions if c not in show and c in old_conditions))
+        known = [*show, *shared]
+        if any(c not in known for c in new_conditions):
+            fail("need-stronger-fact", "a division condition of the new side has no reason")
+        text, base = terms.render(rows, len(given))
+        unit.update(
+            ins=ins, outs=outs, flips=flips, ca=[], cb=consts, text=text, traps=dict(
+                assume=[old_conditions.index(c) for c in assume], show=[new_conditions.index(c) for c in show],
+                shared=[old_conditions.index(c) for c in shared], all=[known.index(c) for c in new_conditions]),
+            context=dict(region=row["regionId"], defs=[list(x) for x in defs],
+                         conds=[list(x) for x in conditions], base=base))
+
+
+def annotate(doc, available):
+    """Write the facts at the start of each block and after each step, by a backward pass from their uses."""
+    blocks = available.blocks
+    need = [set() for _ in blocks]
+
+    def before_edge(b):
+        """The facts that must hold before the jump of a block."""
+        found = set()
+        for target, _, given in available.edges(b):
+            found |= {x for x in need[target] if x != given}
+        return found
+
+    def walk(b, put=None):
+        now, stop = before_edge(b), len(blocks[b][0])
+        for step in reversed(doc["blocks"][b]["steps"]):
+            if put:
+                put(step, now)
+            start = stop - step["old"]
+            now = {x for x in now if not (x[0] == "def" and x[1] == b and start <= x[2] < stop)}
+            if "context" in step:
+                now |= {tuple(x) for part in ("defs", "conds") for x in step["context"][part]}
+            stop = start
+        return now
+    changed = True
+    while changed:
+        changed = False
+        for b in reversed(range(len(blocks))):
+            now = walk(b)
+            if now != need[b]:
+                need[b], changed = now, True
+
+    def ordered(facts):
+        return [list(x) for x in sorted(facts, key=available.number.get)]
+    if need[0]:
+        fail("need-stronger-fact", "a fact has no reason at the entry")
+    for b in range(len(blocks)):
+        walk(b, lambda step, now: step.update(facts=ordered(now)))
+    doc["facts"] = [ordered(x) for x in need]
+
+
+class Proposal:
+    """A composition whose contextual statements still need their certificates."""
+
+    def __init__(self, graphs, coverage, instances, chosen):
+        composer = ContextComposer(graphs, coverage, instances, chosen)
+        self.doc = composer.document()
+        steps = [s for block in self.doc["blocks"] for s in block["steps"] if "context" in s]
+        units = [u for units in composer.units for u in units if "text" in u]
+        self.goals = [(step, unit["text"]) for step, unit in zip(steps, units, strict=True)]
+        if {s["context"]["region"] for s in steps} != {instances[k]["regionId"] for k in chosen}:
+            fail("try-other-cut", "a changed region has no place in the composition")
+        annotate(self.doc, composer.available)
+
+    def texts(self):
+        return [text for _, text in self.goals]
+
+    def close(self, answers):
+        """Take the certificates. Return the complete document."""
+        rows = {}
+        for step, text in self.goals:
+            answer = answers[text]
+            if answer["status"] != "PROVED":
+                fail("need-stronger-fact", f"region {step['context']['region']} is {answer['status']} under its facts")
+            step["certificate"] = answer["certificate"]
+            rows[step["context"]["region"]] = dict(
+                region=step["context"]["region"], rewrite=answer["rewrite"], certificate=answer["certificate"],
+                certificateSha256=answer["certificateSHA256"])
+        self.doc["contexts"] = [rows[k] for k in sorted(rows)]
+        return self.doc
+
+
+def propose(graphs, coverage, instances):
+    """Use facts for the regions without a proof, then also for each region whose code is in several blocks.
+
+    Return None if there is no such region: then facts change nothing.
+    """
+    home = {s: region_compose.block_of(graphs[s]) for s in ("old", "new")}
+    open_ = {k for k, x in enumerate(instances) if x["status"] != "PROVED"}
+    wide = {k for k, x in enumerate(instances) if any(
+        len({home[s][i] for i in expand(x["coveredIds"][s], len(graphs[s]["instrs"]))}) > 1 for s in ("old", "new"))}
+    failure = None
+    for chosen in dict.fromkeys(map(frozenset, (open_, open_ | wide))):
+        if chosen:
+            try:
+                return Proposal(graphs, coverage, instances, chosen)
+            except Failure as exc:
+                failure = failure or exc
+    if failure:
+        raise failure
+    return None

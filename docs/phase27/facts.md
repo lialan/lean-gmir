@@ -1,0 +1,118 @@
+# Contextual facts (A01)
+
+A changed region can be wrong for free inputs and right in its place. This document
+defines how the function theorem uses the place. [Facts.lean](../../GMIR/Facts.lean)
+has the definitions and the proofs. [RegionFacts.lean](../../tests/RegionFacts.lean)
+has a complete program that needs a fact, and the limits of a fact.
+
+## What a fact is
+
+A fact is an equation about the old program at one program point: register `dst` holds
+the value of the expression `e`. It has the type of an instruction, so `Expr.eval` is
+the only owner of its meaning. There are two sources.
+
+| Source | Fact | Reason |
+| --- | --- | --- |
+| An instruction that cannot trap and does not read its own result | The equation of the instruction | The old program executed it (`made_on`) |
+| An edge of a conditional branch | The condition is a defined 1 or a defined 0 | A branch on poison is undefined behavior (`Jump.Carries.next`) |
+
+Known bits, sign bits, ranges, nonzero values, equalities and shift bounds have no fact
+type of their own. They follow from the equations inside the local statement, where the
+kernel checks them. For example, `y = zext x` in the statement gives the 24 zero bits.
+Thus there is no abstract domain to trust, and an interval cannot forget a wrap.
+
+- **Definedness.** An equation also holds for poison. `y = y & 255` does not say that
+  `y` is defined (`bits_do_not_define`). Only a condition of an edge says that a value is
+  defined (`edge_defines`, `ult_edge`).
+- **Side.** All facts are about the old side. `FactFlow` does not mention the new
+  program, so a transformation cannot justify itself. An old poison value lets the new
+  value be anything, so an old fact says nothing about the new register. The proof uses
+  `src(old) ⊑ dst(old) ⊑ dst(new)`: the local statement with its premises, then
+  monotonicity of the new region.
+- **Scope.** A fact ends when an instruction or a PHI writes a register that it
+  mentions (`Origin.ok`, `fact_dies`, `phi_ends_edge`). The entry block has no fact,
+  because the inputs are free.
+- **Joins and loops.** A block can have a fact only if each edge into it carries the
+  fact. This includes a backedge.
+
+## Theorems
+
+| Theorem | Statement |
+| --- | --- |
+| `FactsOn.append`, `FactsOn.subset`, `FactsOn.derive` | Combination, weakening and derivation |
+| `FactFlow.mk` | Each fact after some instructions, an edge and its PHIs has a reason: it held before, an instruction made it, or the edge gives it |
+| `InstsSimUnder.context` | A region whose local statement has facts as premises is a step of the block |
+| `Program.refines_of_factBlocks` | The function theorem. Its conclusion is `Program.Refines`, without a premise |
+
+## Local statements with premises
+
+The definitions that a region uses go into its local statement as instructions. The
+statement then reads the registers below them. A branch condition becomes a premise. The
+line `given N` says that the first `N` values of the source `ret` are premises. The other
+outputs count only where each premise is a defined 1. The target has `i1 true` in the
+place of a premise. This is `extend_ult_128` in
+[fact_cases.py](../../tests/fact_cases.py):
+
+```text
+given 1
+inputs %x0:_(i32)
+
+%a0:_(i8) = G_TRUNC %x0
+%a1:_(i1) = G_ICMP intpred(ult), %a0, i8 -128
+%a2:_(i32) = G_ZEXT %a0
+ret %a1, %a2
+=>
+%b0:_(i8) = G_TRUNC %x0
+%b1:_(i32) = G_SEXT %b0
+ret i1 true, %b1
+```
+
+`given N` comes after the line `undefined division` if the statement has both. The
+statement has the form `guardRule` ([Traps.lean](../../GMIR/Traps.lean)). A certificate
+of a statement with premises is a conditional result. It becomes a part of a function
+theorem only through `InstsSimUnder.context`, which asks for the fact of each premise.
+
+## Pipeline
+
+1. The pipeline first tries the function theorem without facts. A function that this
+   proves or refutes does not change.
+2. [region_facts.py](../../integration/region_facts.py) finds the available facts of the
+   old side and writes the contextual statements. It is a search and it is not trusted.
+3. The ordinary prover gets these statements. Two strategies are for them:
+   `enumerate` evaluates each value of operands with 10 bits or less in total, and `premises`
+   uses the equations of [FactFolds.lean](../../GMIR/FactFolds.lean).
+4. [region_context.py](../../integration/region_context.py) renders the facts of the
+   document. It takes each equation from the bound old program, never from the document.
+   Lean checks each reason, and that each statement is the statement of its certificate.
+
+The report row of a region keeps the result for free inputs, for example
+`REGION_REFUTED`. The field `context` is then `PROVED`. The evidence
+`composition.json` gets `facts`, one list for each block, and `contexts`, the
+certificates of the contextual statements. Strict replay checks their digests, replays
+them and checks the function theorem again.
+
+A refutation does not use facts. It is an input of the complete function, so a local
+counterexample that no execution reaches is not a refutation.
+
+## Limits
+
+- The changed code of one region must be in one block.
+- A definition that contains a division gives no fact.
+- A statement has at most 24 definitions for its operands and 8 branch conditions. With
+  fewer facts the result is `UNKNOWN` or a region status, and never a wrong verdict.
+- A function whose new side lists its blocks in another order can use definitions that
+  the regions already have, but shared instructions do not leave a region there.
+- `G_ASSERT_*`, choices (`G_FREEZE`, `G_IMPLICIT_DEF`) and the acceptance cases for joins
+  and loops belong to the next part of the package (27A11 to 27A18).
+
+## Reproduction
+
+```sh
+lake build
+lake env lean tests/RegionFacts.lean
+python3 -B tests/test_facts.py Expectations Meaning
+python3 -B tests/test_facts.py Production
+```
+
+`Expectations` compares each case with an interpreter of the MIR text. It uses nothing of
+the pipeline. It tries each value of the narrow operand.

@@ -58,7 +58,9 @@ import GMIR.CountRules
 import GMIR.FieldRules
 import GMIR.Simulation
 import GMIR.Traps
+import GMIR.Facts
 import GMIR.DivisionFolds
+import GMIR.FactFolds
 import GMIR.Refute
 import GMIR.Choice
 import GMIR.Total

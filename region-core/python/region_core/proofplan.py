@@ -20,14 +20,21 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     boundary and loop, so every node is checked. If it has steps `planned`, it uses only the certificates
     of these steps. Then the root rests on them, and the statements of the regions, which can be refuted,
     are no premise: their nodes keep the status that they have without a theorem. Ids ignore the status.
+
+    A region with a contextual certificate rests on that statement in the same way. Its own statement is
+    no premise, unless another region uses it.
     """
     used = evidence.planned(composition) if theorem is not None else {}
+    given = evidence.contextual(composition) if theorem is not None else {}
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
         key = x["statementKey"]
         templates[key] = templates.get(key, False) or x["status"] == "PROVED"
-    for key, proved in sorted(templates.items()):
+    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances}
+    idle = templates.keys() - needed if given else set()
+    templates.update((key, True) for key in given.values())
+    for key, proved in sorted(templates.items(), key=lambda x: (x[0] not in idle, x[0])):
         row = node("local", statement=key, status="checked" if proved else "unresolved")
         nodes.append(row)
         templates[key] = row["id"]
@@ -72,14 +79,14 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
         spec = specs[k]
         needs = {ids[d] for d in edges[k]} | set(blocked.get(k, ()))
         if spec.get("statement"):
-            needs.add(templates[spec["statement"]])
+            needs.add(templates[given.get(k[1], spec["statement"])])
         row = node(**spec, needs=needs)
         nodes.append(row)
         ids[k] = row["id"]
     for cut in plan["cuts"]:
         ports = [p["id"] for p in cut["ports"]]
         nodes.append(node("boundary", needs={ids[where[p]] for p in ports}, requires=ports, covered=cut["id"]))
-    aside = len(nodes) if used else 0   # The nodes before this one are no premise of the theorem.
+    aside = len(nodes) if used else len(idle)   # The nodes before this one are no premise of the theorem.
     if used:
         for name, places in used.items():
             nodes.append(node("planned", statement=name.removesuffix(".gmir"), covered=places))
@@ -110,10 +117,13 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
     With `relations`, each loop node must rest on each region that one of the
     duties of that loop names. If the `composition` of the theorem has steps
     `planned`, the root and each loop rest on the certificates of these steps,
-    and on no statement of a region.
+    and on no statement of a region. A region with a contextual certificate
+    rests on that statement, and not on its own.
     """
     used = evidence.planned(composition) if doc["theorem"] is not None else {}
-    proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"}
+    given = evidence.contextual(composition) if doc["theorem"] is not None else {}
+    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances}
+    proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"} | set(given.values())
     steps, whole, premises = {}, None, set()
     duties, apps, loops = {}, {}, set()
     for x in (relations or {}).get("obligations", ()):
@@ -126,12 +136,13 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
         key, kind, at = row["id"], row["kind"], row["coveredIds"]
         deps = set(row["dependencies"])
         require(key not in seen and deps <= seen.keys(), "proof-plan.nodes duplicate, cycle or dangling dependency")
-        premise = kind in ("planned", "composition", "loop", "root") if used else True
+        premise = kind in ("planned", "composition", "loop", "root") if used else (
+            not given or kind != "local" or row["statementKey"] in needed)
         require(row["status"] == "checked" if doc["theorem"] is not None and premise else
                 kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
         require(kind != "local" or row["status"] != "checked" or row["statementKey"] in proved,
                 "proof-plan.nodes a checked statement without a proof")
-        if used and premise:
+        if (used or given) and premise:
             require(deps <= premises, "proof-plan.nodes the theorem does not use this premise")
             premises.add(key)
         if kind == "planned":
@@ -155,7 +166,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
                     row["ensures"] == [p["id"] for p in r["exits"][0]["outputs"]], "proof-plan.nodes ports")
             if rid in by_region:
                 x = by_region[rid]
-                require(row["instanceKey"] == x["instanceKey"] and templates[x["statementKey"]] in deps,
+                require(row["instanceKey"] == x["instanceKey"] and templates.get(given.get(rid, x["statementKey"])) in deps,
                         "proof-plan.nodes instance")
         if kind == "context":
             require(at in blocks and at not in context and row["requires"] == blocks[at]["inPorts"]
@@ -174,7 +185,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
                     "proof-plan.nodes loop")
             loops.add(at)
         if kind == "root":
-            require(deps == (premises - {key} if used else seen.keys()) and (whole is not None or not used),
+            require(deps == (premises - {key} if used or given else seen.keys()) and (whole is not None or not used),
                     "proof-plan.nodes root")
         seen[key], uses[key] = row, []
         for d in deps:
