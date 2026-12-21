@@ -195,17 +195,34 @@ def sample_rows(inputs, count, seed=0):
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
 
 
-def boundary_rows(inputs, graphs):
+def limits(graphs, semantics):
+    """The operand limits that the semantics names, for the operands that are not constants."""
+    limit = getattr(semantics, "limit", None)
+    found = set()
+    for g in graphs if limit else ():
+        for i, ins in enumerate(g.instrs):
+            at = limit(ins["opKey"], tuple(ins["defs"]))
+            if at and g.operands[i][at[0]] not in g.const:
+                found.add(at[1])
+    return sorted(found)
+
+
+def boundary_rows(inputs, graphs, semantics=None):
     """Rows between the unsigned and the signed limit of a width.
 
     One input is the sign bit of a narrower type of the functions, or half of the signed limit. The other
-    inputs are 2.
+    inputs are 2. If an operand has a limit, one more input goes through the values next to that limit.
     """
     types = {t for g in graphs for i in g.instrs for t in (*i["defs"], *(r["type"] for r in i["reads"]))}
     signs = {7, 15, 31, *(w - 1 for w in map(bits, types) if w)}
     widths = [bits(x["type"]) for x in inputs]
     rows = [[1 << k if j == i else 2 % (1 << v) for j, v in enumerate(widths)]
             for i, w in list(enumerate(widths))[:3] for k in sorted({*signs, w - 2}) if 0 <= k < w - 1]
+    first = list(enumerate(widths))[:3]
+    near = dict.fromkeys(n for top in limits(graphs, semantics) for n in (1, top - 1, top, top + 1))
+    rows += [[x if j == i else n if j == k else 2 % (1 << v) for j, v in enumerate(widths)]
+             for i, w in first for k, u in first if i != k
+             for n in near for x in dict.fromkeys((1, 1 << max(w - 2, 0))) if n < 1 << u]
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
 
 
@@ -227,7 +244,7 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
     if line or boundary:
         # After the corner rows, which give the simplest witness. The last rows fill the banks.
         at = len(rows) - count
-        rows[at:at] = boundary_rows(inputs, (old, new))
+        rows[at:at] = boundary_rows(inputs, (old, new), semantics)
     result = dict(status="done", inputs=len(rows), completed=0, witness=None, stalled=[], banks=[])
     if line:
         a, left, u = sweep(old, rows, semantics, keep)

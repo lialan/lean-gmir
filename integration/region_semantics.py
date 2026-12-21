@@ -228,6 +228,12 @@ def traps(op, types, values):
     return b in (POISON, 0) or op[2] == "S" and b == (1 << w) - 1 and a in (POISON, 1 << (w - 1))
 
 
+def limit(op, outs):
+    """The operand that has a limit, and the limit. A shift by the width of the value or more is poison."""
+    return (1, int(outs[0][1:])) if op in ("G_SHL", "G_LSHR", "G_ASHR") and re.fullmatch("i[1-9][0-9]*", outs[0]) else None
+
+
 class Semantics:
     function = staticmethod(function)
+    limit = staticmethod(limit)
     traps = staticmethod(traps)

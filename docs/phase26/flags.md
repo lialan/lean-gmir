@@ -31,7 +31,7 @@ hold (`Means.both`).
 theorems hold for each width, which includes width one. The theorems for
 `G_TRUNC` have the hypothesis that the result is not wider than the operand.
 
-The flagged shifts keep their earlier model. Stage B2 (I02) audits them.
+[shifts.md](shifts.md) defines the shifts and their flags.
 
 ## Poison is not undefined behavior
 

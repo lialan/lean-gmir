@@ -51,6 +51,8 @@ def value(op, flags, w, args, widths):
         # Immediate undefined behavior. A poison operand can be each value.
         if b in (None, 0) or op == "G_SDIV" and signed(b, w) == -1 and (a is None or signed(a, w) == -(1 << (w - 1))):
             return TRAP
+    if op == "G_SELECT":
+        return None if a is None else args[1] if a else args[2]
     if None in args:
         return None
     s, t = signed(a, iw), signed(b, widths[-1])
@@ -70,10 +72,17 @@ def value(op, flags, w, args, widths):
         return None if "nneg" in flags and s < 0 else a
     if op == "G_SEXT":
         return s % (1 << w)
-    if op == "G_ASHR":
-        return None if b >= w else (s >> b) % (1 << w)
-    if op in ("G_SHL", "G_LSHR"):
-        return None if b >= w else (a << b) % (1 << w) if op == "G_SHL" else a >> b
+    if op in SHIFTS:
+        # The amount is unsigned in its own type. Division and multiplication, so that no shift of the host counts.
+        if b >= w or "exact" in flags and a % 2 ** b:
+            return None
+        if op != "G_SHL":
+            return (a if op == "G_LSHR" else s) // 2 ** b % 2 ** w
+        lost = a // 2 ** (w - b)
+        sign = a * 2 ** b % 2 ** w // 2 ** (w - 1)
+        # `nuw`: no lost bit is set. `nsw`: each lost bit equals the sign bit of the result.
+        bad = "nuw" in flags and lost or "nsw" in flags and lost != sign * (2 ** b - 1)
+        return None if bad else a * 2 ** b % 2 ** w
     if op == "G_ICMP":
         return int(a < b)
     if op == "G_OR":
@@ -121,11 +130,18 @@ def run(lines, inputs):
     return out
 
 
+def registers(point):
+    """The inputs of a pair: two registers of 32 bits, or the same bits as one register of 64 bits."""
+    low, high = point
+    return {"$vgpr0": low, "$vgpr1": high, "$vgpr0_vgpr1": None if None in point else high << 32 | low}
+
+
 def allowed(source, target):
     return source == TRAP or target != TRAP and all(v is None or v == target[k] for k, v in source.items())
 
 
-class Meaning(unittest.TestCase):
+class Comparison:
+    """Compare the rendered Lean text, the executor and `value` on given operands."""
     # (result, operand) widths.
     WIDTHS = {"G_TRUNC": ((1, 2), (1, 32), (7, 33), (8, 16), (16, 32), (32, 64), (64, 96)),
               "G_ZEXT": ((2, 1), (32, 1), (33, 7), (16, 8), (32, 16), (64, 32), (96, 64))}
@@ -140,6 +156,42 @@ class Meaning(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
         return run.stdout.splitlines()
 
+    def agree(self, jobs):
+        """Each job is a key, the result and operand widths, and the values of each operand.
+
+        A shift job also has the width and the values of the amount.
+        """
+        jobs = [(key, key.partition("+")[0], key.split("+")[1:], w, iw, values, *(rest or (iw, values)))
+                for key, w, iw, values, *rest in jobs]
+        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
+                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat',
+                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)",
+                "def file {w v : Nat} (x : Value w) (y : Value v) : Env :=",
+                "  Regs.env (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) v 1 y)"]
+        for key, op, _, w, iw, values, aw, amounts in jobs:
+            args = [("in", 0, iw)] if op in RESIZES else [("in", 0, iw), ("in", 1, aw)]
+            text = region_program.lean_expr(("op", key, w, args))
+            given, second = f"(values {iw} {list(values[1:])})", f"(values {aw} {list(amounts[1:])})"
+            body.append(f"run_cmd Lean.logInfo (\" \".intercalate ({given}.flatMap fun x => {second}.map fun y => "
+                        f"shown ({text} : Expr {w}) (file x y)))")
+        lines = self.lean("\n".join(body))
+        rows = [x.partition("info: ")[2] or x for x in lines if x.strip()]
+        self.assertEqual(len(rows), len(jobs))
+        for (key, op, flags, w, iw, values, aw, amounts), row in zip(jobs, rows, strict=True):
+            points = list(itertools.product(values, amounts))
+            unary = op in RESIZES
+            execute = Semantics.function(op, tuple(flags), (f"i{iw}",) if unary else (f"i{iw}", f"i{aw}"), (f"i{w}",))
+            for (a, b), seen in zip(points, row.split(), strict=True):
+                args = [a] if unary else [a, b]
+                want = value(op, flags, w, args, [iw, aw][:len(args)])
+                self.assertEqual(seen, {None: "p", TRAP: "t"}.get(want, str(want)), (key, w, iw, a, b))
+                given = [POISON if x is None else x for x in args]
+                self.assertEqual(Semantics.traps(op, (f"i{iw}",) * 2, given) if not unary else False, want == TRAP)
+                if want != TRAP:
+                    self.assertEqual(execute(*given), (POISON if want is None else want,), (key, w, iw, a, b))
+
+
+class Meaning(Comparison, unittest.TestCase):
     def test_the_model_has_each_legal_combination(self):
         """No legal flag of section 5.2 is missing, and no illegal one is present."""
         combinations = set()
@@ -188,52 +240,27 @@ class Meaning(unittest.TestCase):
                 jobs.append((key, w, iw, (None, *sorted({(x + d) % (1 << iw) for x in limits for d in (-1, 0, 1)}))))
         self.agree(jobs)
 
-    def agree(self, jobs):
-        """Each job is a key, the result and operand widths, and the values of each operand."""
-        jobs = [(key, key.partition("+")[0], key.split("+")[1:], *rest) for key, *rest in jobs]
-        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
-                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat',
-                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)",
-                "def file {w : Nat} (x y : Value w) : Env :=",
-                "  Regs.env (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) w 1 y)"]
-        for key, op, _, w, iw, values in jobs:
-            args = [("in", 0, iw)] if op in RESIZES else [("in", 0, iw), ("in", 1, iw)]
-            text = region_program.lean_expr(("op", key, w, args))
-            given = f"(values {iw} {list(values[1:])})"
-            body.append(f"run_cmd Lean.logInfo (\" \".intercalate ({given}.flatMap fun x => {given}.map fun y => "
-                        f"shown ({text} : Expr {w}) (file x y)))")
-        lines = self.lean("\n".join(body))
-        rows = [x.partition("info: ")[2] or x for x in lines if x.strip()]
-        self.assertEqual(len(rows), len(jobs))
-        for (key, op, flags, w, iw, values), row in zip(jobs, rows, strict=True):
-            points = list(itertools.product(values, repeat=2))
-            unary = op in RESIZES
-            execute = Semantics.function(op, tuple(flags), (f"i{iw}",) * (1 if unary else 2), (f"i{w}",))
-            for (a, b), seen in zip(points, row.split(), strict=True):
-                args = [a] if unary else [a, b]
-                want = value(op, flags, w, args, [iw] * len(args))
-                self.assertEqual(seen, {None: "p", TRAP: "t"}.get(want, str(want)), (key, w, iw, a, b))
-                given = [POISON if x is None else x for x in args]
-                self.assertEqual(Semantics.traps(op, (f"i{iw}",) * 2, given) if not unary else False, want == TRAP)
-                if want != TRAP:
-                    self.assertEqual(execute(*given), (POISON if want is None else want,), (key, w, iw, a, b))
-
 
 SHARDS = 10
 SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 16, (1 << 31) - 1, 1 << 31, (1 << 32) - 2,
            (1 << 32) - 1)
 
 
-class Production(unittest.TestCase):
+class Pairs:
+    """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
+    CASES = None
+    SAMPLES = SAMPLES
+    SHARDS = SHARDS
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.cases = flag_cases.build()
+        cls.cases = cls.CASES.build()
 
         def shard(k):
-            part = dict(list(cls.cases.items())[k::SHARDS])
+            part = dict(list(cls.cases.items())[k::cls.SHARDS])
             here = cls.root / str(k)
             here.mkdir()
             for side, which in enumerate(("before", "after")):
@@ -246,8 +273,8 @@ class Production(unittest.TestCase):
             if code:
                 raise AssertionError(err)
             return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
-        with ThreadPoolExecutor(SHARDS) as pool:
-            parts = list(pool.map(shard, range(SHARDS)))
+        with ThreadPoolExecutor(cls.SHARDS) as pool:
+            parts = list(pool.map(shard, range(cls.SHARDS)))
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 
@@ -272,18 +299,21 @@ class Production(unittest.TestCase):
     def test_the_verdicts_agree_with_langref(self):
         """`run` interprets the MIR text and uses nothing of the pipeline."""
         rng = random.Random(5)
-        points = [*itertools.product(SAMPLES, SAMPLES), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(300))]
+        points = [*itertools.product(self.SAMPLES, self.SAMPLES), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(300))]
         for name, (source, target, expected) in self.cases.items():
             if expected == flag_cases.OPEN:
                 continue
             with self.subTest(name):
-                bad = [p for p in points
-                       if not allowed(*(run(x, dict(zip(("$vgpr0", "$vgpr1"), p))) for x in (source, target)))]
+                bad = [p for p in points if not allowed(*(run(x, registers(p)) for x in (source, target)))]
                 self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:3])
                 if expected == flag_cases.REFUTED:
                     # The input of the kernel theorem is a counterexample here too.
-                    given = {"$vgpr0": None, "$vgpr1": None} | self.rows[name]["function"]["inputs"]
+                    given = registers((None, None)) | self.rows[name]["function"]["inputs"]
                     self.assertFalse(allowed(run(source, given), run(target, given)), given)
+
+
+class Production(Pairs, unittest.TestCase):
+    CASES = flag_cases
 
     def test_an_overflowing_input_refutes_a_new_flag(self):
         """B02 and B03: the counterexample overflows, in the sense of the flag that the target adds."""
