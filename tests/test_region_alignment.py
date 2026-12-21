@@ -122,7 +122,7 @@ class Evaluator(unittest.TestCase):
                 # `i32=7` is a constant operand.
                 fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
                 types = tuple(t.partition("=")[0] for t in shape)
-                key = op + ":8" if op == "G_SEXT_INREG" else op
+                key = op + ":8" if op in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else op
                 flags = rng.choice([(), ("nuw",), ("nsw",)]) if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else ()
                 args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
                         for k, (t, c) in enumerate(zip(types, fixed))]
@@ -190,6 +190,13 @@ class Evaluator(unittest.TestCase):
             return [(("i32",), "i8"), (("i64",), "i16"), (("i32",), "i1")]
         if op == "G_MERGE_VALUES":
             return [(("i16", "i16"), "i32"), (("i32", "i32"), "i64")]
+        # M02: the offset of G_EXTRACT and G_INSERT is 8 (`key` above).
+        if op == "G_UNMERGE_VALUES":
+            return [(("i32",), "i16 i16"), (("i64",), "i16 i16 i16 i16"), (("i24",), "i8 i8 i8")]
+        if op == "G_EXTRACT":
+            return [(("i32",), "i16"), (("i64",), "i32"), (("i16",), "i8")]
+        if op == "G_INSERT":
+            return [(("i32", "i16"), "i32"), (("i64", "i32"), "i64"), (("i16", "i8"), "i16")]
         return [((w,) * n, w) for w in ("i16", "i32") for n in (1, 2, 3)]
 
 

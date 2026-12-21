@@ -435,7 +435,10 @@ example : (Expr.requireBit c1 (r 0)).monoOn all = true := by decide
 example : (Expr.bin .and (r 0) (r 1)).monoOn (fun _ i => i == 0) = false := by decide
 
 example : (Expr.within (r 0) (r 1) (r 2) (r 3)).monoOn all = false := by decide
-example : (Expr.extract 8 (r 0) : Expr 8).monoOn all = false := by decide
+/-- M02: extraction, insertion and the parts of an unmerge are monotone (`Expr.eval_mono`). -/
+example : (Expr.extract 8 (r 0) : Expr 8).monoOn all = true := by decide
+example : (Expr.insert 8 (r 0) x8 : Expr 32).monoOn all = true := by decide
+example : (Expr.part (r 0) 1 : Expr 16).monoOn all = true := by decide
 
 /-- `within` is not monotone: with poison bounds two different addresses give
     0, and refining the bounds to defined values can give 1. -/

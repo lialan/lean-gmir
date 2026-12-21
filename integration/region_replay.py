@@ -70,6 +70,8 @@ def statement_failure(dag, text, capture, budget):
         for op, *_ in dag["nodes"]:
             if re.fullmatch(r"G_SEXT_INREG:[1-9][0-9]{0,2}", op) and "G_SEXT_INREG" in stable:
                 continue
+            if re.fullmatch(r"G_(EXTRACT|INSERT):(0|[1-9][0-9]{0,3})", op) and op.partition(":")[0] in stable:
+                continue
             if op == "not":
                 op = "G_XOR"
             if op not in stable:

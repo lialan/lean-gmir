@@ -46,8 +46,8 @@ import re
 
 from region_core.canon import require
 from region_core.exec import POISON
-from region_graph import check_operands, integer, opcode_table
-from region_program import (FUEL, LOCATIONS, PREDICATES, RESULTS, SHAPES, Program, Unsupported, echo_inst, echo_term,
+from region_graph import check_operands, integer, opcode_table, results
+from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, Program, Unsupported, echo_inst, echo_term,
                             lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
 from region_semantics import function, traps
 
@@ -237,7 +237,7 @@ class ChoiceProgram(Program):
         if plain:
             return [*sites, *super().instructions(dict(ins, reads=reads))]
         uses, temporary = [UNDEF.fullmatch(x) for x in extra], {}
-        if None in uses or len(ins["defs"]) != (2 if key in RESULTS else 1) or ins["writes"]:
+        if None in uses or len(ins["defs"]) != results(key, ins["defs"]) or ins["writes"]:
             raise Unsupported("unmodeled-opcode")
         # The value operands by slot: the ordinary uses fill the slots that the undef uses leave.
         free = [k for k in range(len(reads) + len(uses)) if k not in {int(u[1]) for u in uses}]
@@ -283,9 +283,9 @@ class ChoiceProgram(Program):
                 return [*sites, ("anyext", v, w, dst, src)]
             raise Unsupported("operand-type")
         operation = key.partition(":")[0]
-        if (operation if operation == "G_SEXT_INREG" else key) not in opcode_table()["operations"]:
+        if (operation if operation in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else key) not in opcode_table()["operations"]:
             raise Unsupported("unmodeled-opcode")
-        if key not in RESULTS:      # `Program.instructions` checks the shape of these operations.
+        if key not in RESULTS and key != UNMERGE:      # `Program.instructions` checks the shape of these operations.
             check_operands(key, ins["defs"], types)
         # Both results of one instruction read the same choice, because the site stands before the two of them.
         return [*sites, *super().instructions(dict(ins, opKey=key, reads=reads, valueIdentity="structural", effects=None))]
@@ -353,7 +353,8 @@ def high_bits(v, w):
 
 def plannable(key):
     """A plan can have this operation. Its Lean form needs only the operands."""
-    return key in SHAPES or key.partition("#")[0] in RESULTS or key.startswith(("G_ICMP:", "G_SEXT_INREG:"))
+    return key in SHAPES or key.partition("#")[0] in (*RESULTS, UNMERGE) or key.startswith(
+        ("G_ICMP:", "G_SEXT_INREG:", "G_EXTRACT:", "G_INSERT:"))
 
 
 def lean_plan(expr, w):
@@ -382,6 +383,16 @@ def lean_plan(expr, w):
     if key.startswith("G_SEXT_INREG:"):
         require(re.fullmatch("[1-9][0-9]{0,2}", key[13:]) and len(texts) == 1, "composition plan operation")
         return f"(.sextInReg {key[13:]} {texts[0]} : Expr {w})"
+    if key.startswith(("G_EXTRACT:", "G_INSERT:")):
+        name, at = key.split(":")
+        require(re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(texts) == (1 if name == "G_EXTRACT" else 2),
+                "composition plan operation")
+        return f"(.{name[2:].lower()} {at} {' '.join(texts)} : Expr {w})"
+    if key.partition("#")[0] == UNMERGE:
+        slot = key.partition("#")[2]
+        require(re.fullmatch("0|[1-9][0-9]?", slot) and int(slot) < PARTS and len(texts) == 1,
+                "composition plan operation")
+        return f"(.part {texts[0]} {slot} : Expr {w})"
     if "#" in key:
         op, slot = key.split("#")
         require(slot in ("0", "1"), "composition plan operation")

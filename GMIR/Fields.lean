@@ -1,0 +1,188 @@
+import GMIR.Region
+
+/-!
+Bit-level composition (Phase 2.6, M02): `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G_EXTRACT`, `G_INSERT`.
+
+`GMIR/Region.lean` defines the values: `Pieces.eval` for a merge, `extractBits (k * w)` for part `k` of an unmerge
+(`Expr.part`), `extractBits` for an extraction and `insertBits` for an insertion. Bit 0 is the least significant bit
+and the first operand of a merge. Poison is a property of the whole value: one poison operand makes the result
+poison, and each part of a poison value is poison. A scalar `G_BITCAST` is the copy of its operand
+(`integration/region_program.py`) and has no expression.
+
+This file gives the bit of each result (`getLsbD_insertWord`), the poison rules, and the round trips that hold for
+each width. The proof tactic `fields` (`fields_theorem` in `integration/proof.py`) uses the rewrite lemmas.
+-/
+
+namespace GMIR
+
+variable {w v u : Nat}
+
+/-- The word of `G_INSERT`: the low `v` bits of `y` at bit `i` of `x`. -/
+def insertWord (i : Nat) (x : BitVec w) (y : BitVec v) : BitVec w :=
+  (x &&& ~~~((BitVec.allOnes v).setWidth w <<< i)) ||| (y.setWidth w <<< i)
+
+theorem insertBits_val (i : Nat) (x : BitVec w) (y : BitVec v) :
+    insertBits i (.val x) (.val y) = .val (insertWord i x y) := rfl
+
+/-- `G_INSERT` is poison if the whole or the part is poison. -/
+theorem insertBits_left (i : Nat) (y : Value v) : insertBits (w := w) i .poison y = .poison := by
+  cases y <;> rfl
+
+theorem insertBits_right (i : Nat) (x : Value w) : insertBits (v := v) i x .poison = .poison := by
+  cases x <;> rfl
+
+theorem extractBits_val (i : Nat) (x : BitVec w) :
+    extractBits (v := v) i (.val x) = .val ((x >>> i).setWidth v) := rfl
+
+theorem extractBits_poison (i : Nat) : extractBits (w := w) (v := v) i .poison = .poison := rfl
+
+/-- Each bit of an insertion: from the part inside the field, from the whole outside it. -/
+theorem getLsbD_insertWord (i : Nat) (x : BitVec w) (y : BitVec v) (k : Nat) :
+    (insertWord i x y).getLsbD k =
+      if i ≤ k ∧ k < i + v then decide (k < w) && y.getLsbD (k - i) else x.getLsbD k := by
+  unfold insertWord
+  by_cases hk : k < w
+  · simp only [BitVec.getLsbD_or, BitVec.getLsbD_and, BitVec.getLsbD_not, BitVec.getLsbD_shiftLeft,
+      BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, hk]
+    by_cases h : i ≤ k ∧ k < i + v
+    · simp only [h, and_self, ite_true]
+      have h1 : ¬ k < i := by omega
+      have h2 : k - i < v := by omega
+      have h3 : k - i < w := by omega
+      simp [h1, h2, h3]
+    · simp only [h, ite_false]
+      by_cases h1 : k < i
+      · simp [h1]
+      · have h3 : v ≤ k - i := by omega
+        simp [h1, h3]
+  · rw [BitVec.getLsbD_of_ge _ k (by omega), BitVec.getLsbD_of_ge x k (by omega)]
+    split <;> simp [hk]
+
+/-- `getLsbD_insertWord` for the index notation, which `simp` prefers below the width. -/
+theorem getElem_insertWord (i : Nat) (x : BitVec w) (y : BitVec v) (k : Nat) (hk : k < w) :
+    (insertWord i x y)[k] = if i ≤ k ∧ k < i + v then y.getLsbD (k - i) else x[k] := by
+  rw [← BitVec.getLsbD_eq_getElem, getLsbD_insertWord, ← BitVec.getLsbD_eq_getElem]
+  simp [hk]
+
+/-! Rewrite lemmas without a `match`. The tactic `split` then finds the `if` of a poison condition (`choose`) also
+inside an operand of a merge or a refinement, because no `match` stands above it. -/
+
+/-- One step of a merge: the low part `a` of `v` bits under the rest. -/
+def mergeStep (v : Nat) (a : Value v) (r : Value w) : Value w :=
+  match a, r with
+  | .val x, .val y => .val (x.setWidth w ||| (y <<< v))
+  | _, _ => .poison
+
+theorem Pieces.eval_more (e : Env) (a : Expr v) (rest : Pieces v) :
+    (Pieces.more a rest).eval (w := w) e = mergeStep v (a.eval e) (rest.eval (w := w) e) := by
+  simp only [Pieces.eval]
+  cases a.eval e <;> cases rest.eval (w := w) e <;> rfl
+
+theorem Pieces.eval_last (e : Env) (a : Expr v) :
+    (Pieces.last a).eval (w := w) e = resizeVal false (a.eval e) := by
+  simp only [Pieces.eval]
+
+theorem mergeStep_val (x : BitVec v) (y : BitVec w) :
+    mergeStep v (.val x) (.val y) = .val (x.setWidth w ||| (y <<< v)) := rfl
+
+theorem mergeStep_left (r : Value w) : mergeStep v .poison r = .poison := rfl
+
+theorem mergeStep_right (a : Value v) : mergeStep (w := w) v a .poison = .poison := by
+  cases a <;> rfl
+
+theorem resizeVal_val (s : Bool) (x : BitVec v) :
+    resizeVal (w := w) s (.val x) = .val (if s then x.signExtend w else x.setWidth w) := rfl
+
+theorem resizeVal_poison (s : Bool) : resizeVal (v := v) (w := w) s .poison = .poison := rfl
+
+theorem refines_poison (y : Value w) : Refines .poison y = True := by
+  cases y <;> rfl
+
+theorem refines_val (a b : BitVec w) : Refines (.val a) (.val b) = (a = b) := rfl
+
+theorem refines_val_poison (a : BitVec w) : Refines (.val a) .poison = False := rfl
+
+/-! Round trips that hold at each width. A merge has one value; its parts share the poison of the whole. -/
+
+/-- D14: an extraction of an inserted field gives the field. -/
+theorem extract_insert (i : Nat) (x : Value w) (y : Value v) (h : i + v ≤ w) :
+    Refines (extractBits (v := v) i (insertBits i x y)) y := by
+  cases x with
+  | poison => simp [insertBits_left, extractBits_poison, Refines]
+  | val a =>
+    cases y with
+    | poison => simp [insertBits_right, extractBits_poison, Refines]
+    | val b =>
+      simp only [insertBits_val, extractBits_val, Refines]
+      apply BitVec.eq_of_getLsbD_eq
+      intro k hk
+      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
+      have h1 : i ≤ i + k ∧ i + k < i + v := by omega
+      have h2 : i + k < w := by omega
+      simp [hk, h1, h2]
+
+/-- D15: an extraction of bits outside the inserted field reads the old value. -/
+theorem extract_insert_outside (i j : Nat) (x : Value w) (y : Value v)
+    (h : j + u ≤ i ∨ i + v ≤ j) :
+    Refines (extractBits (v := u) j (insertBits i x y)) (extractBits (v := u) j x) := by
+  cases x with
+  | poison => simp [insertBits_left, extractBits_poison, Refines]
+  | val a =>
+    cases y with
+    | poison => simp [insertBits_right, extractBits_poison, Refines]
+    | val b =>
+      simp only [insertBits_val, extractBits_val, Refines]
+      apply BitVec.eq_of_getLsbD_eq
+      intro k hk
+      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, getLsbD_insertWord]
+      have h1 : ¬ (i ≤ j + k ∧ j + k < i + v) := by omega
+      simp [h1]
+
+/-- D11: the parts of an unmerge, merged again, give the value. -/
+theorem merge_parts (a : Expr (2 * w)) (e : Env) :
+    (Expr.merge (.more (.part a 0 : Expr w) (.last (.part a 1))) : Expr (2 * w)).eval e = a.eval e := by
+  simp only [Expr.eval, Pieces.eval]
+  cases a.eval e with
+  | poison => rfl
+  | val x =>
+    simp only [extractBits_val, resizeVal, Value.val.injEq]
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp only [BitVec.getLsbD_or, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft]
+    by_cases h : k < w
+    · simp [h, hk]
+    · have h1 : k - w < w := by omega
+      have h2 : w + (k - w) = k := by omega
+      have h3 : k - w < 2 * w := by omega
+      simp [h, hk, h1, h2, h3]
+
+/-- D12 and D18: a part of a merge gives the operand, or poison if another operand is poison. -/
+theorem part_merge (a b : Expr w) (e : Env) (k : Nat) (hk : k < 2) :
+    Refines ((Expr.part (.merge (.more a (.last b)) : Expr (2 * w)) k : Expr w).eval e)
+      (if k = 0 then a.eval e else b.eval e) := by
+  simp only [Expr.eval, Pieces.eval]
+  cases ha : a.eval e with
+  | poison => simp [extractBits_poison, Refines]
+  | val x =>
+    cases hb : b.eval e with
+    | poison => simp [extractBits_poison, resizeVal, Refines]
+    | val y =>
+      simp only [resizeVal, extractBits_val]
+      by_cases h0 : k = 0
+      · subst h0
+        simp only [ite_true, Refines]
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        have h2 : i < 2 * w := by omega
+        simp [hi, h2]
+      · have h1 : k = 1 := by omega
+        subst h1
+        simp only [Nat.one_ne_zero, ite_false, Refines]
+        apply BitVec.eq_of_getLsbD_eq
+        intro i hi
+        have h2 : ¬ w + i < w := by omega
+        have h3 : w + i < 2 * w := by omega
+        have h4 : i < 2 * w := by omega
+        simp [hi, h2, h3, h4]
+
+end GMIR

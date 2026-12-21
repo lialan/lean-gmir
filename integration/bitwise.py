@@ -121,7 +121,7 @@ theorem verified : rewrite.Valid := by
   all_goals
     simp only [Expr.eval, Pieces.eval, Op.eval{", choice" if defined else ""}]
     {cases} <;>
-      simp [bitField, rotate, orcVal, extractBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
+      simp [bitField, rotate, orcVal, extractBits, insertBits, band, bor, bxor, add, sub, strict, resizeVal, choose, shift, compareVal, requireBit, Refines]{bounds}
 '''
     # Narrow rotations truncate both sides after masking an extended count.
     if len(widths) == 2 and widths[0] == widths[1] and len(dag["outputs"]) == 1:

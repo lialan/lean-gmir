@@ -1280,8 +1280,7 @@ includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
 of the canonical typed DAG. For scalable vectors the statement hash also
 includes the scalable factor. Hashes do not authenticate the producer.
 Tests can reuse one library check with the [library cache](phase26/library-cache.md).
-`gmir verify` and `gmir replay` never use it. Release checks must run with
-`GMIR_TEST_LIBRARY_CACHE` and `GMIR_TEST_LIBRARY_CACHE_REPLAY` unset.
+Replay never uses it. Release checks must run with `GMIR_TEST_LIBRARY_CACHE` unset.
 
 Use `gmir replay proof.gmir --rewrite rewrite.mir` when verifying a
 particular file. It rejects a certificate for another rewrite even if

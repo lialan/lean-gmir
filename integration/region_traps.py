@@ -53,8 +53,8 @@ def of_statement(terms, dag, side):
     for n in postorder(dag, side):
         op, flags, types, args = dag["nodes"][n]
         refs = [ref(a) for a in args]
-        # A copy has no node in the certificate and is no operation of the program.
-        ids[n] = refs[0] if op == "COPY" else terms.node("op", op, frozenset(flags), types[0], *refs)
+        # A copy has no node in the certificate and is no operation of the program. Nor has a scalar G_BITCAST.
+        ids[n] = refs[0] if op in ("COPY", "G_BITCAST") else terms.node("op", op, frozenset(flags), types[0], *refs)
         key = terms.trap(op, int(types[0][1:]), refs)
         if key and key not in found:
             found.append(key)
@@ -83,7 +83,7 @@ def of_instructions(terms, insts, inputs, consts):
             if key := terms.trap(op, w, args):
                 found.append(key)
             # The type in the statement is the one of the first result, which is the type of the first operand.
-            first = (expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]) if slot else w
+            first = (expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]) if slot and op != "G_UNMERGE_VALUES" else w
             state[w, dst] = terms.result(terms.node("op", op, frozenset(flags), f"i{first}", *args), int(slot or 0))
         else:
             state[w, dst] = atom(expr)

@@ -133,6 +133,7 @@ The audit read these files at the model pin
 - The strategy `pairs` accepts at most 6 inputs and 32 operations.
 - The definitions hold for each width. The function proofs use 7, 8, 16, 32, 64 and
   128 bits, but not each instruction at each width.
-- `G_UNMERGE_VALUES` stays `unmodeled-multi-result`. M02 owns it.
+- `G_UNMERGE_VALUES` belongs to M02 ([Bit-level composition](bit-composition.md)).
+  [Package D](package-d.md) indexes both issues.
 - `G_UMULL` and `G_SMULL` are version-dependent coverage. They are not generic
   opcodes of the model pin (`integration/opcodes.txt`).

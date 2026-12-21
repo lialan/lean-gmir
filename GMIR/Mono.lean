@@ -1,4 +1,5 @@
 import GMIR.Program
+import GMIR.Fields
 
 /-!
 Two facts about `Expr.eval` that the composition of Phase 2 needs.
@@ -121,6 +122,9 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .requireBit c x => c.monoOn ok && x.monoOn ok
   | _, .truncSat _ x => x.monoOn ok
   | _, .bfx _ x _ _ => x.monoOn ok
+  | _, .extract _ x => x.monoOn ok
+  | _, .insert _ x y => x.monoOn ok && y.monoOn ok
+  | _, .part x _ => x.monoOn ok
   | _, .merge xs => xs.monoOn ok
   | _, .count _ x => x.monoOn ok
   | _, .reverse _ x => x.monoOn ok
@@ -225,6 +229,18 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
+  | _, .extract _ x, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    exact mono1 rfl (Expr.eval_mono x m)
+  | _, .insert i x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono2 (insertBits_left i) (insertBits_right i) (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .part x _, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    exact mono1 rfl (Expr.eval_mono x m)
   | _, .merge xs, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
@@ -268,8 +284,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpSign .., m | _, .copySign .., m | _, .fpClass .., m | _, .fcmp .., m
-  | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m
-  | _, .extract .., m | _, .insert .., m | _, .part .., m => by
+  | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m => by
     simp [Expr.monoOn] at m
 
 theorem Pieces.eval_mono : {v w : Nat} → (xs : Pieces v) → xs.monoOn ok = true →
@@ -320,14 +335,14 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
   | _, .cmp .., _, _ | _, .abs _, _, _ | _, .select .., _, _ | _, .truncSat .., _, _
   | _, .bfx .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
+  | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
   | _, .carryLow .., _, _ | _, .carryOut .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
   | _, .copySign .., m, _ | _, .fpClass .., m, _ | _, .fcmp .., m, _
-  | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _
-  | _, .extract .., m, _ | _, .insert .., m, _ | _, .part .., m, _ => by
+  | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _ => by
     simp [Expr.monoOn] at m
 end
 

@@ -48,6 +48,7 @@ import GMIR.Extended
 import GMIR.MaskFolds
 import GMIR.LowBits
 import GMIR.Parts
+import GMIR.Fields
 import GMIR.Folds
 import GMIR.Narrow
 import GMIR.Cover

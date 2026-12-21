@@ -1,0 +1,1600 @@
+{
+ "schema": "P0Coverage/v1",
+ "modelPin": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
+ "comment": "The single P0 opcode coverage inventory of Phase 2.6. tests/test_coverage.py checks it against the code and the acceptance documents. Widths: 'Scalar integers of 1 to 256 bits' is the width-polymorphic definition; the tested widths are in each document.",
+ "packages": {
+  "A": [
+   "C02"
+  ],
+  "B": [
+   "I01",
+   "I02",
+   "I04",
+   "B01"
+  ],
+  "C": [
+   "C01"
+  ],
+  "D": [
+   "M01",
+   "M02"
+  ]
+ },
+ "documents": {
+  "C02": "docs/phase26/refinement.md",
+  "I01": "docs/phase26/flags.md",
+  "I02": "docs/phase26/shifts.md",
+  "I04": "docs/phase26/divisions.md",
+  "B01": "docs/phase26/control.md",
+  "C01": "docs/phase26/choices.md",
+  "M01": "docs/phase26/multi-result.md",
+  "M02": "docs/phase26/bit-composition.md"
+ },
+ "ledgers": {
+  "B": "docs/phase26/package-b.md",
+  "D": "docs/phase26/package-d.md"
+ },
+ "opcodes": [
+  {
+   "opcode": "G_ADD",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nuw",
+    "nsw"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact sum does not fit. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_SUB",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nuw",
+    "nsw"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact difference does not fit. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_MUL",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nuw",
+    "nsw"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact product does not fit. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_TRUNC",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "one wider operand"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nuw",
+    "nsw"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if the value changes. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_ZEXT",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "one narrower operand"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nneg"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if the operand is negative. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_OR",
+   "issue": "I01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "disjoint"
+   ],
+   "semanticSource": [
+    "GMIR/Flags.lean",
+    "GMIR/Region.lean: requireBit",
+    "docs/phase26/flags.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. A flag gives poison if a bit is set in both operands. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
+   ],
+   "acceptance": [
+    "B01",
+    "B02",
+    "B03",
+    "B04",
+    "B05",
+    "B06",
+    "B07",
+    "B08"
+   ],
+   "tests": [
+    "tests/test_flags.py",
+    "tests/flag_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_SHL",
+   "issue": "I02",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "a value and an amount of any integer type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "nuw",
+    "nsw"
+   ],
+   "semanticSource": [
+    "GMIR/Shifts.lean",
+    "docs/phase26/shifts.md"
+   ],
+   "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/shifts.md, Limits"
+   ],
+   "acceptance": [
+    "B09",
+    "B10",
+    "B11",
+    "B12",
+    "B13",
+    "B14"
+   ],
+   "tests": [
+    "tests/test_shifts.py",
+    "tests/shift_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_LSHR",
+   "issue": "I02",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "a value and an amount of any integer type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "exact"
+   ],
+   "semanticSource": [
+    "GMIR/Shifts.lean",
+    "docs/phase26/shifts.md"
+   ],
+   "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/shifts.md, Limits"
+   ],
+   "acceptance": [
+    "B09",
+    "B10",
+    "B11",
+    "B12",
+    "B13",
+    "B14"
+   ],
+   "tests": [
+    "tests/test_shifts.py",
+    "tests/shift_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_ASHR",
+   "issue": "I02",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "a value and an amount of any integer type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "exact"
+   ],
+   "semanticSource": [
+    "GMIR/Shifts.lean",
+    "docs/phase26/shifts.md"
+   ],
+   "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/shifts.md, Limits"
+   ],
+   "acceptance": [
+    "B09",
+    "B10",
+    "B11",
+    "B12",
+    "B13",
+    "B14"
+   ],
+   "tests": [
+    "tests/test_shifts.py",
+    "tests/shift_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_UDIV",
+   "issue": "I04",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "exact"
+   ],
+   "semanticSource": [
+    "GMIR/Traps.lean",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "Immediate UB for a zero or poison divisor. Otherwise a poison dividend gives poison",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/divisions.md, Limits"
+   ],
+   "acceptance": [
+    "B15",
+    "B16",
+    "B17",
+    "B18",
+    "B19",
+    "B20"
+   ],
+   "tests": [
+    "tests/test_divisions.py",
+    "tests/division_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_SDIV",
+   "issue": "I04",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [
+    "exact"
+   ],
+   "semanticSource": [
+    "GMIR/Traps.lean",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "Immediate UB for a zero or poison divisor, and for the signed minimum by minus one, also with a poison dividend. Otherwise a poison dividend gives poison",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/divisions.md, Limits"
+   ],
+   "acceptance": [
+    "B15",
+    "B16",
+    "B17",
+    "B18",
+    "B19",
+    "B20"
+   ],
+   "tests": [
+    "tests/test_divisions.py",
+    "tests/division_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_UREM",
+   "issue": "I04",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Traps.lean",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "Immediate UB for a zero or poison divisor. Otherwise a poison dividend gives poison",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/divisions.md, Limits"
+   ],
+   "acceptance": [
+    "B15",
+    "B16",
+    "B17",
+    "B18",
+    "B19",
+    "B20"
+   ],
+   "tests": [
+    "tests/test_divisions.py",
+    "tests/division_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_SREM",
+   "issue": "I04",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Traps.lean",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "Immediate UB for a zero or poison divisor, and for the signed minimum by minus one, also with a poison dividend. Otherwise a poison dividend gives poison",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/divisions.md, Limits"
+   ],
+   "acceptance": [
+    "B15",
+    "B16",
+    "B17",
+    "B18",
+    "B19",
+    "B20"
+   ],
+   "tests": [
+    "tests/test_divisions.py",
+    "tests/division_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_BRCOND",
+   "issue": "B01",
+   "operandShapes": [
+    "an i1 condition and a block"
+   ],
+   "resultShapes": [],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Program.lean",
+    "docs/phase26/control.md"
+   ],
+   "poisonAndUB": "Immediate UB for a poison condition",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/control.md, Limits"
+   ],
+   "acceptance": [
+    "B21",
+    "B22",
+    "B23",
+    "B24",
+    "B25",
+    "B26",
+    "B27",
+    "B28"
+   ],
+   "tests": [
+    "tests/test_control.py",
+    "tests/control_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_BR",
+   "issue": "B01",
+   "operandShapes": [
+    "a block"
+   ],
+   "resultShapes": [],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Program.lean",
+    "docs/phase26/control.md"
+   ],
+   "poisonAndUB": "None",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/control.md, Limits"
+   ],
+   "acceptance": [
+    "B21",
+    "B22",
+    "B23",
+    "B24",
+    "B25",
+    "B26",
+    "B27",
+    "B28"
+   ],
+   "tests": [
+    "tests/test_control.py",
+    "tests/control_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_PHI",
+   "issue": "B01",
+   "operandShapes": [
+    "pairs of a value and a block"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Program.lean",
+    "docs/phase26/control.md"
+   ],
+   "poisonAndUB": "The operand of the taken edge",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/control.md, Limits"
+   ],
+   "acceptance": [
+    "B21",
+    "B22",
+    "B23",
+    "B24",
+    "B25",
+    "B26",
+    "B27",
+    "B28"
+   ],
+   "tests": [
+    "tests/test_control.py",
+    "tests/control_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_SELECT",
+   "issue": "B01",
+   "operandShapes": [
+    "an i1 condition and two values"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Program.lean",
+    "docs/phase26/control.md"
+   ],
+   "poisonAndUB": "A poison condition gives poison",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/control.md, Limits"
+   ],
+   "acceptance": [
+    "B21",
+    "B22",
+    "B23",
+    "B24",
+    "B25",
+    "B26",
+    "B27",
+    "B28"
+   ],
+   "tests": [
+    "tests/test_control.py",
+    "tests/control_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_IMPLICIT_DEF",
+   "issue": "C01",
+   "operandShapes": [],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Choice.lean",
+    "docs/phase26/choices.md"
+   ],
+   "poisonAndUB": "No immediate UB. Does not create poison",
+   "nondeterminism": "Any defined value, one choice for all uses",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/choices.md"
+   ],
+   "acceptance": [
+    "C01",
+    "C02",
+    "C03",
+    "C04",
+    "C05",
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C15",
+    "C16"
+   ],
+   "tests": [
+    "tests/test_region_choice.py",
+    "tests/choice_cases.py",
+    "tests/test_choice_production.py"
+   ]
+  },
+  {
+   "opcode": "IMPLICIT_DEF",
+   "issue": "C01",
+   "operandShapes": [],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Choice.lean",
+    "docs/phase26/choices.md"
+   ],
+   "poisonAndUB": "No immediate UB. Does not create poison",
+   "nondeterminism": "A register without a value: each use chooses again",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/choices.md"
+   ],
+   "acceptance": [
+    "C01",
+    "C02",
+    "C03",
+    "C04",
+    "C05",
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C15",
+    "C16"
+   ],
+   "tests": [
+    "tests/test_region_choice.py",
+    "tests/choice_cases.py",
+    "tests/test_choice_production.py"
+   ]
+  },
+  {
+   "opcode": "G_FREEZE",
+   "issue": "C01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Choice.lean",
+    "docs/phase26/choices.md"
+   ],
+   "poisonAndUB": "No immediate UB. Freeze stops poison",
+   "nondeterminism": "The operand, or one defined value if it is poison",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/choices.md"
+   ],
+   "acceptance": [
+    "C01",
+    "C02",
+    "C03",
+    "C04",
+    "C05",
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C15",
+    "C16"
+   ],
+   "tests": [
+    "tests/test_region_choice.py",
+    "tests/choice_cases.py",
+    "tests/test_choice_production.py"
+   ]
+  },
+  {
+   "opcode": "G_ANYEXT",
+   "issue": "C01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Choice.lean",
+    "docs/phase26/choices.md"
+   ],
+   "poisonAndUB": "No immediate UB. Does not create poison",
+   "nondeterminism": "The operand in the low bits, any high bits; poison if the operand is poison",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/choices.md"
+   ],
+   "acceptance": [
+    "C01",
+    "C02",
+    "C03",
+    "C04",
+    "C05",
+    "C06",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C13",
+    "C14",
+    "C15",
+    "C16"
+   ],
+   "tests": [
+    "tests/test_region_choice.py",
+    "tests/choice_cases.py",
+    "tests/test_choice_production.py"
+   ]
+  },
+  {
+   "opcode": "G_UADDO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_USUBO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_UMULO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_UADDE",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type",
+    "an i1 carry"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Carry.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The carry types must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_USUBE",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type",
+    "an i1 carry"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Carry.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The carry types must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_UDIVREM",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Traps.lean: divRem",
+    "docs/phase26/multi-result.md",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "The immediate UB of the separate division",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/multi-result.md"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SADDO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SSUBO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SMULO",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Overflow.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The overflow type must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SADDE",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type",
+    "an i1 carry"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Carry.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The carry types must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SSUBE",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type",
+    "an i1 carry"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "i1"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Overflow.lean: Carry.eval",
+    "docs/phase26/multi-result.md"
+   ],
+   "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "The carry types must be i1"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_SDIVREM",
+   "issue": "M01",
+   "operandShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "two operands of the result type"
+   ],
+   "resultShapes": [
+    "Scalar integers of 1 to 256 bits",
+    "Scalar integers of 1 to 256 bits"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Traps.lean: divRem",
+    "docs/phase26/multi-result.md",
+    "docs/phase26/divisions.md"
+   ],
+   "poisonAndUB": "The immediate UB of the separate division",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "See docs/phase26/multi-result.md"
+   ],
+   "acceptance": [
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D07",
+    "D08",
+    "D09",
+    "D10"
+   ],
+   "tests": [
+    "tests/test_multi_result.py"
+   ]
+  },
+  {
+   "opcode": "G_MERGE_VALUES",
+   "issue": "M02",
+   "operandShapes": [
+    "2 to 8 operands of one scalar integer type"
+   ],
+   "resultShapes": [
+    "The scalar integer of their sum"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Region.lean: Pieces.eval",
+    "docs/phase26/bit-composition.md"
+   ],
+   "poisonAndUB": "One poison operand makes the result poison. No immediate UB",
+   "nondeterminism": "None; an undefined operand is a choice of each bit",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "At most 8 operands",
+    "No vectors"
+   ],
+   "acceptance": [
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
+   ],
+   "tests": [
+    "tests/test_bits.py",
+    "tests/bit_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_UNMERGE_VALUES",
+   "issue": "M02",
+   "operandShapes": [
+    "One scalar integer"
+   ],
+   "resultShapes": [
+    "2 to 64 equal scalar integers that fill it"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/Region.lean: Expr.part, extractBits",
+    "docs/phase26/bit-composition.md"
+   ],
+   "poisonAndUB": "Each part of a poison value is poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "No vectors"
+   ],
+   "acceptance": [
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
+   ],
+   "tests": [
+    "tests/test_bits.py",
+    "tests/bit_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_EXTRACT",
+   "issue": "M02",
+   "operandShapes": [
+    "One scalar integer and an immediate offset"
+   ],
+   "resultShapes": [
+    "A narrower scalar integer inside it"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/BitOps.lean: extractBits",
+    "docs/phase26/bit-composition.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "Offsets up to 9999",
+    "No vectors"
+   ],
+   "acceptance": [
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
+   ],
+   "tests": [
+    "tests/test_bits.py",
+    "tests/bit_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_INSERT",
+   "issue": "M02",
+   "operandShapes": [
+    "A scalar integer, a narrower one and an immediate offset"
+   ],
+   "resultShapes": [
+    "The type of the first"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "GMIR/BitOps.lean: insertBits",
+    "GMIR/Fields.lean",
+    "docs/phase26/bit-composition.md"
+   ],
+   "poisonAndUB": "A poison operand gives poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "Offsets up to 9999",
+    "No vectors"
+   ],
+   "acceptance": [
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
+   ],
+   "tests": [
+    "tests/test_bits.py",
+    "tests/bit_cases.py"
+   ]
+  },
+  {
+   "opcode": "G_BITCAST",
+   "issue": "M02",
+   "operandShapes": [
+    "A scalar integer or f16, bf16, f32, f64, f80, f128, ppcf128 register"
+   ],
+   "resultShapes": [
+    "Another scalar type of the same width"
+   ],
+   "flags": [],
+   "semanticSource": [
+    "integration/region_program.py: COPIES",
+    "docs/phase26/bit-composition.md"
+   ],
+   "poisonAndUB": "Keeps poison. No immediate UB",
+   "nondeterminism": "None",
+   "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
+   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "refutation": "Supported: kernel-checked counterexample of the function theorem",
+   "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
+   "limitations": [
+    "Vector and pointer bitcasts are unmodeled-type",
+    "Floating-point registers only with COPY, PHI and G_BITCAST"
+   ],
+   "acceptance": [
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
+   ],
+   "tests": [
+    "tests/test_bits.py",
+    "tests/bit_cases.py"
+   ]
+  }
+ ]
+}

@@ -7,8 +7,7 @@ from functools import cache
 import re
 
 from mir import Invalid
-from region_graph import DIVREM, PAIRS, TRAPS, check_operands
-import region_pointer
+from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
 from region_core.exec import POISON, Unsupported
 
 
@@ -164,7 +163,7 @@ def function(op, flags, ins, outs):
     """Compile one operation to a Python function that returns a tuple."""
     if op == "not":
         return lambda a: (POISON if a == POISON else a ^ 1,)
-    if len(outs) != (2 if op in PAIRS else 1) or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
+    if len(outs) != result_count(op, outs) or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
         raise Unsupported(op)
     try:
         check_operands(op, outs, ins)
@@ -184,6 +183,12 @@ def function(op, flags, ins, outs):
     m = (1 << out) - 1
     name, _, extra = op.partition(":")
     f = None
+    if name == "G_UNMERGE_VALUES":
+        # Equal parts, the least significant one first (`Expr.part`). A poison source makes each part poison.
+        if flags:
+            raise Unsupported(op)
+        count = len(outs)
+        return lambda a: (POISON,) * count if a == POISON else tuple(a >> (out * k) & m for k in range(count))
     if name == "G_SELECT":
         def select(c, a, b):
             return (POISON if c == POISON else a if c else b,)
@@ -215,6 +220,13 @@ def function(op, flags, ins, outs):
     elif name == "G_MERGE_VALUES":
         w = widths[0]
         f = lambda *xs: sum(x << (w * k) for k, x in enumerate(xs))  # noqa: E731
+    elif name == "G_EXTRACT" and not flags:
+        f = lambda a, at=int(extra): a >> at  # noqa: E731
+    elif name == "G_INSERT" and not flags:
+        def f(a, b, at=int(extra), field=(1 << widths[1]) - 1):
+            return a & ~(field << at) | b << at
+    elif name == "G_BITCAST" and not flags:
+        f = lambda a: a  # noqa: E731
     elif name in ("G_FSHL", "G_FSHR"):
         w = out
         if name == "G_FSHL":

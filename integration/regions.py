@@ -104,8 +104,6 @@ class Clock:
             cpu_count=os.cpu_count(), lean_num_threads=int(os.environ.get("LEAN_NUM_THREADS", "4")))
         if proof.STATS["library_reuse_count"]:
             fields.update({k: proof.STATS[k] for k in ("library_reuse_count", "library_reuse_ms")})
-        if proof.STATS["library_replay_reuse_count"]:
-            fields["library_replay_reuse_count"] = proof.STATS["library_replay_reuse_count"]
         return schema.stamp("Timing/v1", command=command, **fields)
 
 
@@ -919,7 +917,7 @@ class Batch:
         good = sum(bool(r.get("regions")) and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
         regions = [x for r in rows for x in r.get("regions") or ()]
         # A stored library check of a test run is not a check. Other runs do not have this field.
-        reuses, replays = (proof.STATS[k] for k in ("library_reuse_count", "library_replay_reuse_count"))
+        reuses = proof.STATS["library_reuse_count"]
         return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
                     regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
                     bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
@@ -927,8 +925,7 @@ class Batch:
                     rewrites=self.rewrites, supportedShare=good / len(changed) if changed else None,
                     cache=dict(hits=self.store.hits, misses=self.store.misses, waits=self.store.waits),
                     libraryChecks=proof.STATS["library_check_count"], leanProcesses=proof.STATS["lean_processes"],
-                    **(dict(libraryReuses=reuses) if reuses else {}),
-                    **(dict(libraryReplayReuses=replays) if replays else {}))
+                    **(dict(libraryReuses=reuses) if reuses else {}))
 
 
 def rewrite_stats(texts, submitted):

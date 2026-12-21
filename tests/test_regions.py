@@ -160,9 +160,8 @@ class Batch(unittest.TestCase):
         self.assertEqual(len(regions[0]["entry"]["inputs"]), 1)
         self.assertEqual(len(self.document("dup_input", "regions.json")["regions"][0]["entry"]["inputs"]), 1)
         self.assertNotEqual(self.region("chain_i16")["statementKey"], self.region("chain_n10")["statementKey"])
-        row = self.rows["multi_result_wrong_slot"]
-        self.assertEqual((self.region("multi_result_wrong_slot")["status"], self.region("multi_result_wrong_slot")["reason"]),
-                         ("UNSUPPORTED", "unmodeled-multi-result"), row)
+        # G_UNMERGE_VALUES is modeled (M02, docs/phase26/bit-composition.md): the high half is not the low half.
+        self.expect("multi_result_wrong_slot", "REFUTED", 1, "REGION_REFUTED")
         self.expect("and_zero_forward", "PROVED", 1)
         self.expect("and_zero_exchanged", "REGIONS_REFUTED", 1, "REGION_REFUTED")
         self.assertIn("poison", json.dumps(self.region("and_zero_exchanged")["counterexample"]["witness"]))

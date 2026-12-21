@@ -808,6 +808,8 @@ def tactics(dag, layout, trace):
         yield dict(facts=True)
     else:
         event(trace, "facts", "ineligible", "no applicable value facts")
+    if fields_candidate(dag, layout):
+        yield dict(fields=True)
     if semantic_scope(dag):
         yield dict(semantics=True)
     else:
@@ -836,10 +838,50 @@ theorem verified : rewrite.Valid := by
     simp only [rewrite, Guard.holds, Expr.eval, Pieces.eval, Op.eval] at hg ⊢
     {cases} <;>
       simp [*, Refines, strict, add, sub, band, bor, bxor, resizeVal, shift, choose,
-        requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
+        extractBits, insertBits, requireBit, compareVal, FPBits.signOp, FPBits.copySign, FPBits.classify,
         FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
         BitVec.sle, BitVec.ofBool] at hg ⊢
   all_goals first | rfl | grind
+"""
+
+
+FIELD_OPS = {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_INSERT"}
+# The rewrite lemmas of GMIR/Fields.lean. None of them has a `match` on its right side, so `split` finds each `if`
+# of a poison condition, also below a merge or an insertion.
+FIELD_LEMMAS = """extractBits_val, extractBits_poison, insertBits_val, insertBits_left, insertBits_right,
+        resizeVal_val, resizeVal_poison, mergeStep_val, mergeStep_left, mergeStep_right,
+        refines_poison, refines_val, refines_val_poison, Bool.false_eq_true, ite_false, ite_true, true_implies"""
+
+
+def fields_candidate(dag, layout):
+    """Bit-level composition (M02): merges, parts, extractions and insertions in the budget of `semantic_scope`."""
+    return (not (layout and "scalable" in layout) and semantic_scope(dag)
+            and bool({op.partition(":")[0] for op, _, _ in dag["nodes"]} & FIELD_OPS))
+
+
+def fields_theorem(dag):
+    """Each poison case, then each bit (`getLsbD_insertWord`). The theorem does not use the guard or the facts."""
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 4000000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last, Op.eval]
+    {cases} <;>
+      simp only [{FIELD_LEMMAS}, band, bor, bxor, add, sub, strict, requireBit, choose, compareVal, Overflow.eval]
+  all_goals repeat' (split <;> simp only [{FIELD_LEMMAS}])
+  all_goals try trivial
+  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp [getLsbD_insertWord, getElem_insertWord, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight,
+      BitVec.getLsbD_shiftLeft, BitVec.getLsbD_or, BitVec.getLsbD_and, hk]
+    try grind
 """
 
 
@@ -1084,6 +1126,9 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"semantics"}:
         demand(proof["semantics"] is True and semantic_scope(dag))
         source += semantic_theorem(dag)
+    elif proof.keys() == {"fields"}:
+        demand(proof["fields"] is True and fields_candidate(dag, layout))
+        source += fields_theorem(dag)
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
@@ -1279,9 +1324,8 @@ def kernel(source, *, replaying=False):
 
 
 # `library_reuse_*` counts the stored successes that replaced a library check. They are not checks.
-# `library_replay_reuse_count` is the part of them in the replay of new certificates.
 STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0,
-             library_reuse_count=0, library_reuse_ms=0, library_replay_reuse_count=0)
+             library_reuse_count=0, library_reuse_ms=0)
 
 
 def count(field, start):
@@ -1294,16 +1338,15 @@ def check_library(source, *, replaying=False, reuse=False):
 
     `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
     the behavior semantics and the divergence theorems from the separate library RegionCore, so both
-    go to the same run. Tests can reuse a stored success (library_cache.py). Replay runs the
-    check, unless `checked_results` asks for a reuse and both variables of the cache allow it.
+    go to the same run. Tests can reuse a stored success (library_cache.py). Replay always runs the check.
     """
     modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
     command, env = ["lake","env","leanchecker",*modules], {"LEAN_NUM_THREADS": "4", **os.environ}
 
     def recheck():
         start = time.monotonic()
-        run = run_tree(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        run = subprocess.run(command, cwd=ROOT, text=True, timeout=180,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         if run.returncode:
             detail = " ".join(run.stderr.split())[-600:]
             raise (Rejected if replaying else RuntimeError)(
@@ -1311,14 +1354,12 @@ def check_library(source, *, replaying=False, reuse=False):
         STATS["library_check_count"] += 1
         count("library_check_ms", start)
 
-    cached = (reuse and library_cache.replays()) if replaying else library_cache.directory() is not None
-    if not cached:
+    if replaying or library_cache.directory() is None:
         recheck()
         return
     start = time.monotonic()
     if library_cache.reuse(command, env, recheck):
         STATS["library_reuse_count"] += 1
-        STATS["library_replay_reuse_count"] += replaying
         STATS["library_reuse_ms"] += round(1000 * (time.monotonic() - start))
 
 
@@ -1523,7 +1564,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "pairs", "enumerate", "premises", "bitwise", "facts", "semantics"}:
+            elif not proof.keys() & {"division", "pairs", "bitwise", "facts", "fields", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

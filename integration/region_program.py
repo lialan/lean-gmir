@@ -78,6 +78,15 @@ RESULTS = {
        for s in "US" for k in ("ADD", "SUB")},
     **{f"G_{s}DIVREM": (2, tuple(f".division {str(s == 'S').lower()} true {rem} {{0}} {{1}}"
                                  for rem in ("false", "true"))) for s in "US"}}
+# G_UNMERGE_VALUES (M02) has N equal parts: N instructions `.part a k` of the Lean program, next to each other and
+# with the same operand (`GMIR/Region.lean`: `extractBits (k * w)`). The operation is deterministic, so the parts
+# come from one value as above. Its key is `G_UNMERGE_VALUES#k`.
+UNMERGE = "G_UNMERGE_VALUES"
+# G_UNMERGE_VALUES has at most this many parts (the limit of `Decode.instruction` for local statements).
+PARTS = 64
+# G_BITCAST between scalars of one width keeps each bit (LangRef: "no bits change"): the Lean instruction is the copy
+# of its operand, as for COPY.
+COPIES = ("COPY", "const", "G_BITCAST")
 # The operations with immediate undefined behavior.
 DIVISIONS = traps.DIVISIONS
 PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
@@ -113,7 +122,14 @@ def signature(key, w, first):
     op, *flags = name.split("+")
     if not slot:
         return op, tuple(flags), (f"i{w}",), 0
+    if op == UNMERGE:
+        return op, tuple(flags), (f"i{w}",) * (first // w), int(slot)
     return op, tuple(flags), (f"i{first}", f"i{first if op in DIVISIONS else 1}"), int(slot)
+
+
+def is_result(key):
+    """The key names one result of an operation with several results."""
+    return key.partition("#")[0] in RESULTS or key.partition("#")[0] == UNMERGE
 
 
 def numbering(instrs):
@@ -178,6 +194,11 @@ def result_tree(key, w, args):
     """One result of an operation with two results. The node has both, and the slot selects one."""
     name, slot = key.split("#")
     first = args[0][2] if args[0][0] == "in" else args[0][1]
+    if name == UNMERGE:
+        count = first // w if w else 0
+        require(len(args) == 1 and 2 <= count <= PARTS and count * w == first and slot.isdecimal()
+                and str(int(slot)) == slot and int(slot) < count, "instruction result " + key)
+        return ("node", name, [w] * count, int(slot), args)
     widths = [first, first if name in DIVISIONS else 1]
     require(name in RESULTS and slot in ("0", "1") and widths[int(slot)] == w, "instruction result " + key)
     return ("node", name, widths, int(slot), args)
@@ -190,6 +211,8 @@ def lean_tree(tree):
     texts = [lean_tree(x) for x in operands]
     if op == "require":
         text = ".requireBit {0} {1}"
+    elif op == UNMERGE:
+        text = f".part {{0}} {slot}"
     elif op.startswith("G_ICMP:"):
         text = f".cmp .{op[7:]} {{0}} {{1}}"
     else:
@@ -210,6 +233,10 @@ def lean_expr(expr):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
     if key.startswith("G_SEXT_INREG:"):
         return f".sextInReg {int(key[13:])} {texts[0]}"
+    if key.startswith("G_EXTRACT:"):
+        return f".extract {int(key[10:])} {texts[0]}"
+    if key.startswith("G_INSERT:"):
+        return f".insert {int(key[9:])} {texts[0]} {texts[1]}"
     if key in ("G_UBFX", "G_SBFX"):
         offset, size = (f"0x{a[2]}#{a[1]}" for a in args[1:])
         return f".bfx {str(key == 'G_SBFX').lower()} {texts[0]} {offset} {size}"
@@ -244,6 +271,10 @@ def echo_inst(inst):
         return ["n", nodes.index(item), slot]
     tree = (flag_tree if "+" in expr[1] else result_tree if "#" in expr[1] else
             lambda key, w, args: ("node", key, [w], 0, args))(expr[1], w, expr[3])
+    # `Expr.emit` names these nodes with the offset (GMIR/Region.lean).
+    if tree[1].startswith(("G_EXTRACT:", "G_INSERT:")):
+        name, _, at = tree[1].partition(":")
+        tree = ("node", f"{name}:{int(at)}", *tree[2:])
     return [w, dst, emit(tree), nodes]
 
 
@@ -282,7 +313,7 @@ class Program:
                          and "imm" in ins["reads"][0]}
         self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
         self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
-        if any(len(ins["defs"]) > 1 and ins["opKey"].split(" ")[0] not in RESULTS for ins in instrs):
+        if any(len(ins["defs"]) > 1 and ins["opKey"].split(" ")[0] not in (*RESULTS, UNMERGE) for ins in instrs):
             raise Unsupported("unmodeled-multi-result")
         defined = {f"{ins['id']}#{k}": t for ins in instrs for k, t in enumerate(ins["defs"])}
         plain, self.size = numbering(instrs)
@@ -306,7 +337,8 @@ class Program:
         for edge in graph["edges"]:
             edges.setdefault(edge["from"], []).append(edge)
         # `where` maps (instruction, result slot) to a block and a position: slot 0 to the first Lean instruction
-        # of the MIR instruction, and slot 1 to the second result, which is the last one. A write has slot 0.
+        # of the MIR instruction, and each later slot k of n results to the instruction n - k from the end, so the
+        # results are the last instructions in slot order. A write has slot 0.
         self.blocks, self.where = [], {}
         for b, block in enumerate(graph["blocks"][i] for i in layout):
             insts = []
@@ -316,8 +348,9 @@ class Program:
                     continue
                 self.where[self.index[name], 0] = (b, len(insts))
                 insts.extend(self.instructions(ins))
-                if len(ins["defs"]) == 2:
-                    self.where[self.index[name], 1] = (b, len(insts) - 1)
+                count = len(ins["defs"])
+                for slot in range(1, count):
+                    self.where[self.index[name], slot] = (b, len(insts) - count + slot)
             self.blocks.append((insts, self.terminator(block["id"], edges.get(block["id"], []), exits, blocks)))
 
     def atom(self, operand, expect=None):
@@ -338,6 +371,8 @@ class Program:
     def instructions(self, ins):
         """The Lean instructions of one MIR instruction: one for each result. `region_choice.py` adds the choice sites."""
         key = ins["opKey"]
+        if key == UNMERGE:
+            return self.parts(ins)
         if key not in RESULTS:
             return [self.instruction(ins)]
         if ins["flags"]:
@@ -355,6 +390,25 @@ class Program:
         if any(a[0] == "in" and a[1] in targets for a in args):
             raise Unsupported("operand-type")
         return [(r, targets[slot], ("op", f"{key}#{slot}", r, args)) for slot, r in enumerate(results)]
+
+    def parts(self, ins):
+        """The equal parts of G_UNMERGE_VALUES, one Lean instruction for each, least significant first."""
+        if ins["flags"]:
+            raise Unsupported("instruction-flags")
+        if ins["writes"] or any(v for k, v in (ins["effects"] or {}).items()):
+            raise Unsupported("unmodeled-effect")
+        if len(ins["reads"]) != 1:
+            raise Unsupported("unmodeled-opcode")
+        source, results = self.atom(ins["reads"][0]), [width(t) for t in ins["defs"]]
+        whole, w = source[2] if source[0] == "in" else source[1], results[0]
+        if ins["valueIdentity"] != "structural" or not 2 <= len(results) <= PARTS or set(results) != {w} or \
+                w * len(results) != whole:
+            raise Unsupported("unmodeled-opcode")
+        # Each part reads the source after the earlier parts are written, so none of them may write it.
+        targets = [self.names[f"{ins['id']}#{slot}"] for slot in range(len(results))]
+        if source[0] == "in" and source[1] in targets:
+            raise Unsupported("operand-type")
+        return [(w, targets[slot], ("op", f"{UNMERGE}#{slot}", w, [source])) for slot in range(len(results))]
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
@@ -375,7 +429,7 @@ class Program:
             raise Unsupported("nondeterministic-value" if ins["defs"] else "unmodeled-instruction")
         w, dst, key = width(ins["defs"][0]), self.names[ins["id"] + "#0"], ins["opKey"]
         reads = ins["reads"]
-        if key in ("COPY", "const"):
+        if key in COPIES:
             if len(reads) != 1 or (key == "const") != ("imm" in reads[0]):
                 raise Unsupported("unmodeled-opcode")
             return (w, dst, self.atom(reads[0], w))
@@ -392,6 +446,12 @@ class Program:
             ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
         elif key == "G_MERGE_VALUES":
             ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
+        elif key.startswith(("G_EXTRACT:", "G_INSERT:")):
+            # The same limits as `check_operands` and `Decode.instruction`: a smaller part inside the whole.
+            at = key.partition(":")[2]
+            whole, part = (widths[0], w) if key[2] == "E" else (w, widths[-1])
+            ok = (re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(args) == (1 if key[2] == "E" else 2)
+                  and part < whole and int(at) + part <= whole and (key[2] == "E" or widths[0] == w))
         elif key in ("G_UBFX", "G_SBFX"):
             ok = args[0][0] == "in" and widths[0] == w and widths[1] == widths[2]
         elif key in SHAPES:

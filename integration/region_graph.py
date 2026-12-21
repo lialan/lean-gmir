@@ -27,6 +27,10 @@ from worker import HEADER  # noqa: E402
 TABLE = Path(__file__).with_name("region_opcodes.json")
 RETURNS = ("S_ENDPGM", "SI_RETURN", "SI_RETURN_TO_EPILOG", "RET_ReallyLR", "PseudoRET", "RetRA")
 TYPE = r"(?:<[^<>]+>|[\w]+)"
+# Scalar floating-point types of the model pin (LLT::getFloatingPoint). A register of such a type holds a bit
+# pattern of that width. Only operations that do not read the format can use it here: COPY, phis, returns and
+# G_BITCAST. Each other operation with such a register is `unmodeled-type`.
+FLOATS = {"f16": 16, "bf16": 16, "f32": 32, "f64": 64, "f80": 80, "f128": 128, "ppcf128": 128}
 VREG = re.compile(rf"(?:(?:killed|dead|renamable) )*(%[\w]+)(?::([\w]+))?(?:\(({TYPE})\))?")
 PREG = re.compile(r"(?:(?:killed|dead|renamable) )*(\$\w+)")
 TRAPS = frozenset(traps.DIVISIONS)
@@ -52,6 +56,19 @@ def integer(ty):
     return ty is not None and re.fullmatch(r"i[1-9][0-9]*", ty) is not None and int(ty[1:]) <= 256
 
 
+def payload(ty):
+    """The integer type of the same width for a scalar floating-point type, else None."""
+    return f"i{FLOATS[ty]}" if ty in FLOATS else None
+
+
+def results(key, defs=None):
+    """The number of results of a modeled operation. `G_UNMERGE_VALUES` has as many as its definitions."""
+    op = key.partition(":")[0]
+    if op == "G_UNMERGE_VALUES":
+        return max(2, len(defs or ()))
+    return 2 if op in PAIRS else 1
+
+
 class Syntax:
     """Print canonical nodes in the standalone rewrite syntax."""
 
@@ -70,8 +87,12 @@ class Syntax:
             return "G_XOR " + ", ".join([*args, "i1 true"])
         if name == "G_ICMP":
             args = [f"intpred({extra})", *args]
-        elif name == "G_SEXT_INREG":
+        elif name in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT"):
             args = [*args, extra]
+        elif name == "G_BITCAST":
+            # A legal scalar G_BITCAST changes the type and keeps each bit. Both types of the statement have the
+            # width of the payload, so the checker reads it as the copy that it is (`mir.COPIES`).
+            name = "COPY"
         return " ".join([*flags, name, ", ".join(args)])
 
     @staticmethod
@@ -80,7 +101,7 @@ class Syntax:
         return [traps.HEADER] if traps.needs_header(dag) else []
 
 
-UNARY = {"COPY", "G_ABS", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
+UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_EXTRACT", "G_UNMERGE_VALUES", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
          "G_CTTZ_ZERO_POISON", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U",
          "G_TRUNC_USAT_U", "G_ZEXT"}
 TERNARY = {"G_FSHL", "G_FSHR", "G_SBFX", "G_SELECT", "G_UBFX"}
@@ -97,8 +118,8 @@ def check_operands(key, defs, reads):
     and the proof statement rely on this shape.
     """
     op, _, extra = key.partition(":")
-    if len(defs) != (2 if op in PAIRS else 1):
-        raise Invalid(f"{op} needs {2 if op in PAIRS else 1} results, found {len(defs)}")
+    if len(defs) != results(op, defs):
+        raise Invalid(f"{op} needs {results(op, defs)} results, found {len(defs)}")
     want = 1 if op in UNARY else 3 if op in TERNARY or op in CARRY else 2
     if len(reads) < want or len(reads) > want and op != "G_MERGE_VALUES":
         raise Invalid(f"{op} needs {want} operands, found {len(reads)}")
@@ -120,6 +141,18 @@ def check_operands(key, defs, reads):
         good = ins[1] == ins[2] == out
     elif op == "G_MERGE_VALUES":
         good = len(set(ins)) == 1 and sum(ins) == out
+    elif op == "G_UNMERGE_VALUES":
+        # MachineVerifier: equal destination types whose sizes add up to the source.
+        good = len(set(defs)) == 1 and out * len(defs) == ins[0]
+    elif op in ("G_EXTRACT", "G_INSERT"):
+        # MachineVerifier: the part is smaller than the whole and lies inside it. The offset counts bits from the
+        # least significant one.
+        whole, part = (ins[0], out) if op == "G_EXTRACT" else (out, ins[1])
+        good = (extra.isdecimal() and str(int(extra)) == extra and part < whole and int(extra) + part <= whole
+                and (op == "G_EXTRACT" or ins[0] == out))
+    elif op == "G_BITCAST":
+        # The sizes match. `Builder.operation` checks that the declared types differ.
+        good = ins[0] == out
     elif op == "G_BSWAP":
         good = ins[0] == out and out % 16 == 0
     else:
@@ -177,6 +210,9 @@ class Builder:
         self.f, self.side, self.arch = function, side, arch
         self.raw, self.profile = raw_digest, profile_ref
         self.unknowns, self.regs, self.types = [], {}, {}
+        # `spelled` has the declared type of each register. `floats` has the registers of a scalar
+        # floating-point type; `types` has the integer type of their width.
+        self.floats, self.spelled = {}, {}
         self.locations = {}
         self.written = set()
         self.lacking, self.first = {}, 0
@@ -187,7 +223,9 @@ class Builder:
     def use(self, text, at):
         """Read one register operand as (kind, name, type) or None."""
         if m := VREG.fullmatch(text):
-            return "v", m[1], scalar(m[3])
+            if m[3] and m[1] in self.regs and (m[3] in FLOATS or m[1] in self.floats) and self.floats.get(m[1]) != m[3]:
+                raise Unsupported("inconsistent type for " + m[1])
+            return "v", m[1], payload(m[3]) or scalar(m[3])
         if m := PREG.fullmatch(text):
             return "p", m[1], None
         return None
@@ -252,6 +290,10 @@ class Builder:
                             raise Unsupported("multiple definitions of " + m[1])
                         self.regs[m[1]] = f"{ident}#{j}"
                         self.types[m[1]] = scalar(m[3]) if m[3] else "class:" + m[2]
+                        self.spelled[m[1]] = m[3]
+                        if m[3] in FLOATS:
+                            self.floats[m[1]] = m[3]
+                            self.types[m[1]] = payload(m[3])
                 here.append((ident, n, left, flags, op, args, memory))
             rows.append(here)
         self.first = len(rows[0])
@@ -329,7 +371,7 @@ class Builder:
                 m := re.fullmatch(r"([is][1-9][0-9]*) (-?\d+|true|false)", args[0])):
             dest = VREG.fullmatch(left[0])
             ty = self.types.get(dest[1]) if dest else None
-            if integer(ty) and scalar(m[1]) == ty:
+            if integer(ty) and scalar(m[1]) == ty and dest[1] not in self.floats:
                 value = dict(true=1, false=0).get(m[2])
                 bits = hexbits(int(m[2]) if value is None else value, ty)
                 record.update(opKey="const", defs=[ty], reads=[dict(imm=bits, type=ty)])
@@ -342,7 +384,8 @@ class Builder:
             return None
         if a[0] == b[0] == "v":
             r = self.read(arg, ident)
-            if not integer(r["type"]) or r["type"] != self.types[a[1]]:
+            # MachineVerifier: a generic COPY keeps the type. A floating-point type is not the integer type.
+            if not integer(r["type"]) or r["type"] != self.types[a[1]] or self.floats.get(a[1]) != self.floats.get(b[1]):
                 return None
             record.update(defs=[r["type"]], reads=[r])
             return record
@@ -385,11 +428,14 @@ class Builder:
 
     def operation(self, record, left, flags, op, args, memory, ident):
         """Model a pure integer operation or mark exactly why it is not one."""
-        reads, extra, problems, slots = [], [], [], []
+        reads, extra, problems, undefs = [], [], [], []
+        # The declared types of the registers, as LLVM spells them. G_BITCAST must change the type.
+        spelled = []
         for d in left:
             m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
             if m:
                 record["defs"].append(self.types[m[1]])
+                spelled.append(self.spelled.get(m[1]))
             else:
                 problems.append("unknown-implicit-write")
                 extra.append(d)
@@ -403,7 +449,7 @@ class Builder:
                 extra.append(self.undef(a, slots) or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
-                slots.append((x[1], False))
+                spelled.append(self.spelled.get(x[1]))
             elif a.startswith("implicit %"):
                 reads.append(self.read(a.removeprefix("implicit "), ident))
                 slots.append((self.use(a.removeprefix("implicit "), ident)[1], False))
@@ -424,8 +470,14 @@ class Builder:
         elif op == "G_SEXT_INREG" and extra and re.fullmatch("[1-9][0-9]{0,2}", extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
             key, extra = "G_SEXT_INREG:" + extra[-1], extra[:-1]
+        elif op in ("G_EXTRACT", "G_INSERT") and extra and re.fullmatch("0|[1-9][0-9]{0,3}", extra[-1]) and all(
+                x.startswith("undef:") for x in extra[:-1]):
+            # The bit offset is the last operand, an immediate (MachineVerifier: "offset must be a constant").
+            key, extra = f"{op}:{extra[-1]}", extra[:-1]
         modeled = opcode_table()["operations"]
-        name = key if op != "G_SEXT_INREG" else op
+        name = key if op not in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else op
+        # A register of a floating-point type holds bits whose meaning only G_BITCAST, COPY and phis keep.
+        formatted = any(s in FLOATS for s in spelled)
         if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
             record["effects"] = effects(events=[dict(kind="memory-effect", volatile="volatile" in (memory or ""))])
@@ -435,13 +487,14 @@ class Builder:
             record["effects"] = effects(unknowns=["nondeterministic-value"])
         elif op.startswith("G_AMDGPU_"):
             record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
-        elif len(left) > 1 and op not in PAIRS:
+        elif len(left) > 1 and op not in PAIRS and op != "G_UNMERGE_VALUES":
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
         elif name not in modeled or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
             record["effects"] = effects(unknowns=["unmodeled-flag"])
-        elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]):
+        elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]) or \
+                formatted and op != "G_BITCAST":
             record["effects"] = effects(unknowns=["unmodeled-type"])
         elif op in OVERFLOW | CARRY and any(t != "i1" for t in [*record["defs"][1:], *(r["type"] for r in reads[2:])]):
             # AMDGPU register banks can hold a carry in 32 bits. That MIR is valid, but the generic opcode does not
@@ -450,6 +503,8 @@ class Builder:
         else:
             try:
                 check_operands(key, record["defs"], [r["type"] for r in reads])
+                if op == "G_BITCAST" and len(set(spelled)) != 2:
+                    raise Invalid("bitcast must change the type")
             except Invalid as exc:
                 raise Invalid(f"{exc} at {ident}") from exc
             if op in TRAPS:
