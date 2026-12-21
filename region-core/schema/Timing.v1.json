@@ -96,6 +96,10 @@
    "verify_wall_ms": {
     "nullable": "int"
    }
+  },
+  "optional": {
+   "library_reuse_count": "int",
+   "library_reuse_ms": "int"
   }
  },
  "defs": {},

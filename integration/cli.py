@@ -97,6 +97,10 @@ def dispatch(args, parser):
         os.environ["GMIR_TRANSPORT"] = "compiled-checker"
     if getattr(args, "total", False):
         os.environ["GMIR_CONCLUSION"] = "total_on_admissible_inputs"
+    if args.command in ("verify", "replay"):
+        # These commands never use the library cache of the tests.
+        from library_cache import VARIABLE
+        os.environ.pop(VARIABLE, None)
     if args.command == "analyze":
         from analysis import analyze
         return analyze(args)

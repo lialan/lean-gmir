@@ -25,6 +25,9 @@ fi
 if git cat-file -e "$revision:integration/frozen.py" 2>/dev/null; then
   extra+=(integration/frozen.py)
 fi
+if git cat-file -e "$revision:integration/library_cache.py" 2>/dev/null; then
+  extra+=(integration/library_cache.py)
+fi
 if git cat-file -e "$revision:integration/dependencies.py" 2>/dev/null; then
   extra+=(integration/{dependencies,offline,region_capture,region_graph,region_replay,region_semantics,regions,target}.py
     integration/region_opcodes.json region-core/{lean,python,schema})

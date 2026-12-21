@@ -15,7 +15,7 @@ PYTHON
 mkdir -p .build
 rm -f .build/results.json .build/ledger.json
 bash integration/setup.sh --check
-unset PYTHONPATH PYTHONHOME GIRS_DIFFERENTIAL
+unset PYTHONPATH PYTHONHOME GIRS_DIFFERENTIAL GMIR_TEST_LIBRARY_CACHE
 export PYTHONDONTWRITEBYTECODE=1
 export LEAN_NUM_THREADS="${LEAN_NUM_THREADS:-2}"
 python3 -S - <<'PY'

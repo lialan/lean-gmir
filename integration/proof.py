@@ -12,6 +12,7 @@ from pathlib import Path
 
 import bitwise
 import frozen
+import library_cache
 import models
 import traps
 from dependencies import checker_files
@@ -1181,7 +1182,9 @@ def kernel(source, *, replaying=False):
     return check_sources([source], replaying=replaying)[0]
 
 
-STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0)
+# `library_reuse_*` counts the stored successes that replaced a library check. They are not checks.
+STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0,
+             library_reuse_count=0, library_reuse_ms=0)
 
 
 def count(field, start):
@@ -1194,19 +1197,29 @@ def check_library(source, *, replaying=False):
 
     `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
     the behavior semantics and the divergence theorems from the separate library RegionCore, so both
-    go to the same run.
+    go to the same run. Tests can reuse a stored success (library_cache.py). Replay always runs the check.
     """
     modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
+    command, env = ["lake","env","leanchecker",*modules], {"LEAN_NUM_THREADS": "4", **os.environ}
+
+    def recheck():
+        start = time.monotonic()
+        run = subprocess.run(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        if run.returncode:
+            detail = " ".join(run.stderr.split())[-600:]
+            raise (Rejected if replaying else RuntimeError)(
+                f"library: the kernel recheck returned {run.returncode}: {detail}")
+        STATS["library_check_count"] += 1
+        count("library_check_ms", start)
+
+    if replaying or library_cache.directory() is None:
+        recheck()
+        return
     start = time.monotonic()
-    run = subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                         env={"LEAN_NUM_THREADS": "4", **os.environ})
-    if run.returncode:
-        detail = " ".join(run.stderr.split())[-600:]
-        raise (Rejected if replaying else RuntimeError)(
-            f"library: the kernel recheck returned {run.returncode}: {detail}")
-    STATS["library_check_count"] += 1
-    count("library_check_ms", start)
+    if library_cache.reuse(command, env, recheck):
+        STATS["library_reuse_count"] += 1
+        STATS["library_reuse_ms"] += round(1000 * (time.monotonic() - start))
 
 
 def namespaced(i, body, extra):
