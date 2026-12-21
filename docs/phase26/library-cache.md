@@ -195,25 +195,27 @@ a small stand-in for the toolchain (`Fake`) and runs the real commands
 three tests in three processes in each of the three modes. The cache is empty at the
 start. All modes run at the same time under the same load.
 
-The group is `test_pipeline` `test_directions_and_adapters` (three function pair runs
-and strict replays in its process) and two proof searches of `test_cli_automatic`.
-One run on 2026-12-21, on 32 cores with a load average of 66 to 76 at the end,
-mostly from other work:
+The group has three ordinary tests: `test_pipeline` `test_guarded_division_alone`
+(two `gmir prove --equiv` runs), and `test_cli_automatic` `test_search_failures`
+(proof searches) and `test_noisy_attempt_does_not_truncate_batch` (a search and a
+direct replay of new certificates). None of them is protected
+(`Isolation.test_the_measured_group_is_ordinary`). One run on 2026-12-21, on 32
+cores with a load average of 50 to 53 at the end, mostly from other work:
 
 | | No cache | First variable | Both variables |
 | --- | --- | --- | --- |
-| Runs of `leanchecker` | 11 | 6 | 2 |
-| CPU time | 755.1 s | 473.6 s | 249.5 s |
-| Wall time of the group | 203.2 s | 187.2 s | 135.8 s |
-| `test_pipeline` `test_directions_and_adapters` | 203.2 s | 187.2 s | 135.8 s |
-| `test_cli_automatic` `test_search_failures` | 64.9 s | 51.7 s | 57.0 s |
-| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 62.2 s | 72.5 s | 50.5 s |
+| Runs of `leanchecker` | 8 | 4 | 1 |
+| CPU time | 538.1 s | 320.8 s | 145.2 s |
+| Wall time of the group | 119.7 s | 116.9 s | 72.9 s |
+| `test_pipeline` `test_guarded_division_alone` | 119.7 s | 116.9 s | 72.9 s |
+| `test_cli_automatic` `test_search_failures` | 64.2 s | 56.6 s | 59.7 s |
+| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 63.3 s | 69.8 s | 48.1 s |
 
-With the first variable, the checks before the search share one stored check. With
-both variables, the replays of new certificates use it too. The two runs that remain
-are the one stored check and the check of the strict replays in the process of
-`test_pipeline`, which is real in each mode (this split is a reading of the counts,
-not a separate measurement). The number of checks and the CPU time show the effect. The slowest test
+With the first variable, the checks before the search share one stored check. The
+other runs are the replays of new certificates. With both variables, the replays
+use the stored check too, so one run remains: the check that made the entry (this
+split is a reading of the counts, not a separate measurement). The number of checks
+and the CPU time show the effect. The slowest test
 decides the wall time, and the wall times of one run under load are not precise. A
 test with only one library check before its replay gains nothing in the first mode if
 it waits for the check of another process. One read of all inputs (13,411 files, about
