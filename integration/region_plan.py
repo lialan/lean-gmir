@@ -617,4 +617,3 @@ def compose(graphs, coverage, instances):
             raise
         texts = [u["text"] for part in composer.units for u in part if u["kind"] == "planned"]
         return doc, list(dict.fromkeys(texts))
-
