@@ -563,6 +563,11 @@ def run_one(inst, regs, number):
         missing = regs.get((1, flag), POISON)
         value = missing if missing == POISON else number % (1 << w) if missing else regs.get((w, src), POISON)
         return {**regs, (w, dst): value}
+    if kind == "call":
+        # `GMIR.fpSite`: region_float.py gives the function of the operand and the number.
+        v, w, coins, dst, src, tmp, run = rest
+        value = regs.get((v, src), POISON)
+        return {**regs, (coins, tmp): number, (w, dst): POISON if value == POISON else run(value, number)}
     v, w, dst, src = rest
     value = regs.get((v, src), POISON)
     high = number % (1 << w) & ~((1 << v) - 1)
@@ -578,6 +583,9 @@ def numbers(inst, regs):
         return range(1 << rest[0])
     if kind == "use":
         return range(1 << rest[0] if regs.get((1, rest[3]), POISON) == 1 else 1)
+    if kind == "call":
+        value = regs.get((rest[0], rest[4]), POISON)
+        return range(1) if value == POISON else rest[6].numbers(value)
     if kind == "freeze" or regs.get((rest[0], rest[3]), POISON) == POISON:
         return range(1)
     return range(0, 1 << rest[1], 1 << rest[0])
