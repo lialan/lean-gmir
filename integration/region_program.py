@@ -419,6 +419,14 @@ def triples(rows, size, name):
     return lean_list("(" + ", ".join(map(str, r)) + ")" for r in rows)
 
 
+def marked(rows):
+    """The outputs of a region that also gives the complement of a branch condition."""
+    require(type(rows) is list and all(type(r) is list and len(r) == 4 and type(r[0]) is bool and
+                                       (not r[0] or r[1] == 1) for r in rows), "composition marked outputs")
+    triples([r[1:] for r in rows], 3, "outs")
+    return lean_list(f"({str(r[0]).lower()}, {r[1]}, {r[2]}, {r[3]})" for r in rows)
+
+
 def certificate_source(data, rewrite):
     """The Lean source of one local certificate, rebuilt by the proof checker."""
     source, result = proof.reconstruct(data, rewrite)
@@ -502,9 +510,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # A bit set of register ids. The kernel tests a bit of a number in constant time.
     out.append(f"def K : Nat := {hex(sum(1 << i for i in {i for _, i in doc['kill']}))}")
     for k, rel in enumerate(relations):
-        require(type(rel) is dict and rel.keys() == {"pairs", "oldConst", "newConst"}, "composition.relations")
+        require(type(rel) is dict and rel.keys() - {"flips"} == {"pairs", "oldConst", "newConst"}, "composition.relations")
         out.append(f"def R{k} : Rel := ⟨K, {triples(rel['pairs'], 3, 'pairs')}, "
-                   f"{triples(rel['oldConst'], 3, 'oldConst')}, {triples(rel['newConst'], 3, 'newConst')}⟩")
+                   f"{triples(rel['oldConst'], 3, 'oldConst')}, {triples(rel['newConst'], 3, 'newConst')}, "
+                   f"{triples(rel.get('flips', []), 2, 'flips')}⟩")
 
     def rel(i):
         require(type(i) is int and 0 <= i < len(relations), "composition relation index")
@@ -559,11 +568,20 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 lemma = "safeOnly" if expr[0] == "op" and expr[1].partition("+")[0] in DIVISIONS else "newOnly"
                 out.append(f"{head} .{lemma} (by decide +kernel)")
             else:
-                ins, outs = triples(step["ins"], 3, "ins"), triples(step["outs"], 3, "outs")
+                # `flips` marks the outputs that are the complement of the old value, in the order of `outs`.
+                flips = step.get("flips")
+                require(flips is None or type(flips) is list and len(flips) == len(step["outs"]) and any(flips),
+                        "composition step flips")
+
+                def outputs(at):
+                    rows = step["outs"][at:]
+                    return triples(rows, 3, "outs") if flips is None else marked(
+                        [[f, *r] for f, r in zip(flips[at:], rows, strict=True)])
+                ins, outs = triples(step["ins"], 3, "ins"), outputs(0)
                 ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
-                head_rule = f"regionRule {names['old']} {names['new']} {ins} {ca} {cb}"
+                head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
                 rule = f"{head_rule} {outs}"
-                lemma, given = "region", ""
+                lemma, given = "region" if flips is None else "flipRegion", ""
                 if "traps" in step:
                     # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
                     # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
@@ -575,36 +593,36 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                                                    for x in ("assume", "show", "shared", "all"))
                     cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
                     ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
-                    lemma, given = "traps", f" (us := {shared}) (ks := {every})"
+                    lemma, given = "traps" if flips is None else "flipTraps", f" (us := {shared}) (ks := {every})"
                     keep = step.get("keep", 0) if kind == "region" else 0
                     require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
-                    local = f"{head_rule} {triples(step['outs'][keep:], 3, 'outs')}"
+                    local = f"{head_rule} {outputs(keep)}"
                     if kind == "region":
                         case = f"Case{cases[step['certificate']]}"
-                        marked = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
-                        shown = f"guardRule {cs} {ct} ({local})" if marked else local
+                        guarded = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
+                        shown = f"guardRule {cs} {ct} ({local})" if guarded else local
                         out.append(f"theorem b_{b}_{k} : {shown} = {case}.rewrite := rfl")
                         proved = f"b_{b}_{k} ▸ {case}.verified"
-                        proved = f"guardRule_valid.1 ({proved})" if marked else f".plain ({proved})"
+                        proved = f"guardRule_valid.1 ({proved})" if guarded else f".plain ({proved})"
                     else:
-                        require(len(step["outs"]) == 1, "composition congruent outputs")
-                        proved, marked = ".plain (regionRule_refl rfl)", False
-                    require(marked or not names_of["assume"] and not names_of["show"], "composition step traps")
+                        require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
+                        proved, guarded = ".plain (regionRule_refl rfl)", False
+                    require(guarded or not names_of["assume"] and not names_of["show"], "composition step traps")
                     out.append(f"theorem w_{b}_{k} : TrapValid {cs} {ct} ({local}) := {proved}")
                     out.append(f"theorem v_{b}_{k} : TrapValid {cs} {ct} ({rule}) := "
-                               + "TrapValid.keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
+                               + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
                 elif kind == "region":
                     # The first `keep` outputs come from shared producers that joined the region.
                     keep = step.get("keep", 0)
                     require(type(keep) is int and 0 <= keep < len(step["outs"]), "composition step keep")
                     case = f"Case{cases[step['certificate']]}"
-                    local = f"{head_rule} {triples(step['outs'][keep:], 3, 'outs')}"
+                    local = f"{head_rule} {outputs(keep)}"
                     out.append(f"theorem b_{b}_{k} : {local} = {case}.rewrite := rfl")
                     out.append(f"theorem w_{b}_{k} : ({local}).Valid := b_{b}_{k} ▸ {case}.verified")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := "
-                               + "regionRule_keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
+                               + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + f"w_{b}_{k}" + ")" * keep)
                 else:
-                    require(len(step["outs"]) == 1, "composition congruent outputs")
+                    require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
                 out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
             chain.append(f"s_{b}_{k}")

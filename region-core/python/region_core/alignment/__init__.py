@@ -64,7 +64,7 @@ def replan(plan, old, new, release):
     pairs = pairs_of(plan.context, old, new)
     kept = [p for p in pairs if p not in release]
     doc = plan.doc
-    gaps = [g for g in doc["gaps"] if g["name"] not in ("guard-inverted", "uncovered-route")]
+    gaps = [g for g in doc["gaps"] if g["name"] != "uncovered-route"]
     rows = [[old.instrs[a]["id"], new.instrs[b]["id"]] for a, b in sorted(release)]
     new_doc, context = finish(old, new, doc["contractHash"], kept,
                               [c for c in doc["cuts"] if c["kind"] == "control"], doc["arcs"], gaps,

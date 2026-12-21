@@ -61,8 +61,11 @@ class Names:
         return r
 
 
-def project(graphs, names, covered, outputs):
-    """Expand outputs through covered nodes and stop at shared inputs."""
+def project(graphs, names, covered, outputs, flipped):
+    """Expand outputs through covered nodes and stop at shared inputs.
+
+    `flipped` marks the outputs whose new value must refine the complement of the old one.
+    """
     tables = ({}, {})
     types, roots = {}, []
 
@@ -83,8 +86,9 @@ def project(graphs, names, covered, outputs):
         types[r] = g.types[v]
         return ("in", r)
     todo = []
-    for o, n in outputs:
-        roots.append((ref(0, o), ref(1, n)))
+    for (o, n), flip in zip(outputs, flipped, strict=True):
+        a = ref(0, o)
+        roots.append((statement.complement(tables[0], a) if flip else a, ref(1, n)))
     while todo:
         s, i = todo.pop()
         if i in tables[s]:
@@ -95,7 +99,7 @@ def project(graphs, names, covered, outputs):
     return tables, roots, types
 
 
-def read_only(graphs, names, covered, outputs, limit):
+def read_only(graphs, names, covered, outputs, flipped, limit):
     """Add matched pure definitions when one side reads past the other.
 
     If the sides use different inputs and one input computes from another,
@@ -103,7 +107,7 @@ def read_only(graphs, names, covered, outputs, limit):
     """
     copies = (set(), set())
     while True:
-        tables, roots, types = project(graphs, names, [covered[s] | copies[s] for s in (0, 1)], outputs)
+        tables, roots, types = project(graphs, names, [covered[s] | copies[s] for s in (0, 1)], outputs, flipped)
         used = [{x[1] for row in tables[s].values() for x in row[3] if x[0] == "in"}
                 | {r[s][1] for r in roots if r[s][0] == "in"} for s in (0, 1)]
         everything = used[0] | used[1]
@@ -196,9 +200,9 @@ def close(plan, old, new, contract, limits):
         covered = set(part["old"]), set(part["new"])
         rows = [ports[k] for k in part["ports"]]
         outputs = [values[k] for k in part["ports"]]
-        copies, tables, roots, types = read_only(graphs, names, covered, outputs, limits["nodes"])
-        gaps, constraints = region_effects(graphs, [covered[k] | copies[k] for k in (0, 1)], outputs,
-                                           {p["view"] for p in rows})
+        copies, tables, roots, types = read_only(graphs, names, covered, outputs, [p["view"] == "not" for p in rows],
+                                                  limits["nodes"])
+        gaps, constraints = region_effects(graphs, [covered[k] | copies[k] for k in (0, 1)], outputs)
         built = statement.build(tables[0], tables[1], roots, types)
         over = statement.limit_gap(limits, built["dag"])
         inputs = []
@@ -219,7 +223,7 @@ def close(plan, old, new, contract, limits):
             target=side_record(new, contract["profiles"]["new"], covered[1], copies[1]),
             entry=dict(inputs=inputs), exits=[dict(label="fallthrough", condition=None, gaps=[], outputs=outs)],
             frame=frame, effects=dict(mayRead=[], mayWrite=[], mustWrite=[], guardedWrites=[], events=[],
-                                      unknowns=[g["name"] for g in gaps if g["name"] != "guard-inverted"]),
+                                      unknowns=[g["name"] for g in gaps]),
             constraints=constraints, control=dict(graphs=dict(old=old.digest, new=new.digest), loops=[]),
             gaps=gaps + ([dict(over, old=None, new=None, blocks="statement")] if over else []))
         region["control"]["loops"] = [loops[k] for k in sorted(member.of(region))]

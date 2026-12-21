@@ -5,11 +5,13 @@ records. The result names the relation at each program point and the lemma
 for each step. `region_program.check` renders it and Lean decides it. A wrong
 proposal is rejected there; nothing here is trusted.
 
-The relation at a point has three parts (GMIR/Simulation.lean, `Rel`):
+The relation at a point has four parts (GMIR/Simulation.lean, `Rel`):
 * one fixed kill set: registers that only one side defines, or that a changed
   region defines;
 * pairs `old ⊑ new` that the regions establish;
-* constants that a later region inlines.
+* constants that a later region inlines;
+* complements `not old ⊑ new` of branch conditions, for a branch with exchanged
+  successors.
 A forward data-flow pass computes the pairs and constants that hold at each
 block entry. It starts from all facts and removes what an edge cannot keep,
 so a loop needs no separate invariant search: the fixed point at the header
@@ -52,9 +54,28 @@ def literal(inst):
     return int(expr[2], 16) if expr[0] == "lit" else None
 
 
-def classify(graph, coverage, instances, side):
+def matching(block, graphs):
+    """One partner for each instruction of a context block with an explicit map.
+
+    A side can load one constant several times. A constant without a partner of its own stays on its side
+    alone (`spare`). Another instruction without a partner has no rule.
+    """
+    pairs, used = [], dict(old=set(), new=set())
+    for a, b in sorted(map(tuple, block["map"])):
+        if a not in used["old"] and b not in used["new"]:
+            pairs.append((a, b))
+            used["old"].add(a)
+            used["new"].add(b)
+    spare = {s: [i for i in expand(block[s + "Nodes"], len(graphs[s]["instrs"])) if i not in used[s]]
+             for s in ("old", "new")}
+    if any(graphs[s]["instrs"][i]["opKey"] != "const" for s in spare for i in spare[s]):
+        fail("needs-expansion", "context map is not parallel")
+    return dict(old=[a for a, _ in pairs], new=[b for _, b in pairs]), spare
+
+
+def classify(graphs, coverage, instances, side):
     """Map each instruction index to its role."""
-    kinds = {}
+    graph, kinds = graphs[side], {}
 
     def put(index, role):
         if index in kinds:
@@ -62,9 +83,14 @@ def classify(graph, coverage, instances, side):
         kinds[index] = role
     limit = len(graph["instrs"])
     for k, block in enumerate(coverage["contextBlocks"]):
-        if block["map"] != "parallel":
-            fail("needs-expansion", "context map is not parallel")
-        for offset, index in enumerate(expand(block[side + "Nodes"], limit)):
+        if block["map"] == "parallel":
+            nodes = expand(block[side + "Nodes"], limit)
+        else:
+            paired, spare = matching(block, graphs)
+            nodes = paired[side]
+            for index in spare[side]:
+                put(index, ("delete", "duplicate"))
+        for offset, index in enumerate(nodes):
             put(index, ("context", k, offset))
     for row in coverage["deletions"]:
         if row["side"] == side:
@@ -79,7 +105,7 @@ def classify(graph, coverage, instances, side):
 class Composer:
     def __init__(self, graphs, coverage, instances):
         self.graphs, self.instances = graphs, instances
-        self.kinds = {s: classify(graphs[s], coverage, instances, s) for s in ("old", "new")}
+        self.kinds = {s: classify(graphs, coverage, instances, s) for s in ("old", "new")}
         old = self.old = program(graphs["old"])
         partner = {}
         for index, role in self.kinds["old"].items():
@@ -128,6 +154,10 @@ class Composer:
             for unit in units:
                 if unit["kind"] in ("oldOnly", "newOnly", "region"):
                     self.kill.update(unit["wo"] + unit["wn"])
+        for b in range(len(old.blocks)):
+            for xs, ys in self.edges(b):
+                # A PHI on one side only makes no claim.
+                self.kill.update({x[:2] for x in xs} ^ {y[:2] for y in ys})
         self.needed = dict(old=set(), new=set())
         for units in self.units:
             for unit in units:
@@ -138,7 +168,7 @@ class Composer:
                     self.needed["new"].add(unit["divisor"][:2])
         for b in range(len(old.blocks)):
             for xs, ys in self.edges(b):
-                for x, y in zip(xs, ys):
+                for x, y in self.partners(xs, ys):
                     if x[2][0] == "in" and y[2][0] == "lit":
                         self.needed["old"].add((x[2][2], x[2][1]))
                     if x[2][0] == "lit" and y[2][0] == "in":
@@ -187,9 +217,10 @@ class Composer:
         return entry
 
     def prune(self, facts, old, new):
-        pairs, co, cn = facts
+        pairs, co, cn, flips = facts
         return (frozenset(p for p in pairs if (p[0], p[1]) in old and (p[0], p[2]) in new),
-                frozenset(c for c in co if c[:2] in old), frozenset(c for c in cn if c[:2] in new))
+                frozenset(c for c in co if c[:2] in old), frozenset(c for c in cn if c[:2] in new),
+                frozenset(f for f in flips if (1, f[0]) in old and (1, f[1]) in new))
 
     def inst(self, side, index):
         prog = self.old if side == "old" else self.new
@@ -246,7 +277,12 @@ class Composer:
             fail("need-stronger-fact", f"region {row['regionId']} has no local proof")
         lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
         ins = [self.port(p) for p in sorted(row["inputs"], key=lambda p: p["slot"])]
-        outs = [*keep, *(self.port(p) for p in sorted(row["outputs"], key=lambda p: p["slot"]))]
+        exits = sorted(row["outputs"], key=lambda p: p["slot"])
+        outs = [*keep, *map(self.port, exits)]
+        # The statement complements the old side of an output that a branch with exchanged successors reads.
+        dag = row["dag"]
+        roots = [dag["outputs"][p["slot"]][0] for p in exits]
+        flips = [False] * len(keep) + [r[0] == "n" and dag["nodes"][r[1]][0] == "not" for r in roots]
         consts = {}
         for side in ("old", "new"):
             own = {(i[0], i[1]) for i in lists[side]}
@@ -266,12 +302,12 @@ class Composer:
         # A literal that the region itself loads is a constant fact after the region.
         lits = {side: [(i[0], i[1], literal(i)) for i in lists[side] if literal(i) is not None]
                 for side in ("old", "new")}
-        return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, ca=consts["old"],
+        return dict(kind="region", old=len(olds), new=len(news), ins=ins, outs=outs, flips=flips, ca=consts["old"],
                     keep=len(keep),
                     lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
-                    traps=self.trap_plan(lists, ins, consts, row["dag"]))
+                    traps=self.trap_plan(lists, ins, consts, dag))
 
     @staticmethod
     def trap_plan(lists, ins, consts, dag=None):
@@ -292,20 +328,27 @@ class Composer:
             fail("try-other-cut", "paired context instructions have different operations")
         left = a[2][3] if a[2][0] == "op" else [a[2]]
         right = b[2][3] if b[2][0] == "op" else [b[2]]
-        ins, consts = [], []
+        ins, consts, others = [], [], []
         for x, y in zip(left, right, strict=True):
             if x[0] == "in" and y[0] == "in" and x[2] == y[2]:
                 if x[1] == y[1] and (x[2], x[1]) in self.literals:
                     fact = (x[2], x[1], self.constant("old", x[2], x[1]))
-                    if fact not in consts:
-                        consts.append(fact)
+                    for facts in (consts, others):
+                        if fact not in facts:
+                            facts.append(fact)
+                elif x[1] != y[1] and None is not self.constant("old", x[2], x[1]) == self.constant("new", y[2], y[1]):
+                    # Each side reads its own load of one constant.
+                    for facts, atom in ((consts, x), (others, y)):
+                        fact = (atom[2], atom[1], self.constant("old", x[2], x[1]))
+                        if fact not in facts:
+                            facts.append(fact)
                 elif (x[2], x[1], y[1]) not in ins:
                     ins.append((x[2], x[1], y[1]))
             elif x != y:
                 fail("missing-source", "paired context instructions read different literals")
-        return dict(kind="congruent", old=1, new=1, ins=ins, outs=[(a[0], a[1], b[1])], ca=consts, cb=list(consts),
+        return dict(kind="congruent", old=1, new=1, ins=ins, outs=[(a[0], a[1], b[1])], ca=consts, cb=others,
                     wo=[(a[0], a[1])], wn=[(b[0], b[1])], certificate=None,
-                    traps=self.trap_plan(dict(old=[a], new=[b]), ins, dict(old=consts, new=consts)))
+                    traps=self.trap_plan(dict(old=[a], new=[b]), ins, dict(old=consts, new=others)))
 
     def block_units(self, b):
         olds, news = self.order["old"][b], self.order["new"][b]
@@ -431,9 +474,22 @@ class Composer:
                 fail("try-other-cut", f"block {b} cannot be aligned in program order")
         return units
 
-    def edges(self, b):
-        """Pairs of PHI lists, one pair for each successor in terminator order."""
+    def exchanged(self, b):
+        """The two conditional branches of a block have the same two successors in the opposite order."""
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
+        return told[0] == tnew[0] == "brcond" and told[2] != told[4] and (told[2], told[4]) == (tnew[4], tnew[2])
+
+    @staticmethod
+    def partners(xs, ys):
+        """The PHIs of one edge that define one register, in any order."""
+        table = {y[:2]: y for y in ys}
+        return [(x, table[x[:2]]) for x in xs if x[:2] in table]
+
+    def edges(self, b):
+        """Pairs of PHI lists, one pair for each successor in the order of the old terminator."""
+        told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
+        if self.exchanged(b):
+            return [(told[3], tnew[5]), (told[5], tnew[3])]
         if told[0] == "br":
             return [(told[2], tnew[2])] if tnew[0] == "br" else []
         if told[0] == "brcond":
@@ -451,7 +507,7 @@ class Composer:
         return a != b or (w, a) in self.kill
 
     def apply(self, unit, facts, strict):
-        pairs, co, cn = facts
+        pairs, co, cn, flips = facts
         kind = unit["kind"]
         if kind == "shared":
             w, dst, _ = inst = unit["inst"]
@@ -462,6 +518,7 @@ class Composer:
                 pairs.add((w, dst, dst))
             co = {c for c in co if c[:2] != (w, dst)}
             cn = {c for c in cn if c[:2] != (w, dst)}
+            flips = {f for f in flips if w != 1 or dst not in f}
             value = literal(inst)
             if value is not None:
                 if (w, dst) in self.needed["old"]:
@@ -474,6 +531,7 @@ class Composer:
             if kind == "oldOnly":
                 pairs = {p for p in pairs if (p[0], p[1]) != (w, dst)}
                 co = {c for c in co if c[:2] != (w, dst)}
+                flips = {f for f in flips if (1, f[0]) != (w, dst)}
                 if value is not None and (w, dst) in self.needed["old"]:
                     co.add((w, dst, value))
             else:
@@ -481,6 +539,7 @@ class Composer:
                     fail("missing-source", "the constant divisor of an added division is not known there")
                 pairs = {p for p in pairs if (p[0], p[2]) != (w, dst)}
                 cn = {c for c in cn if c[:2] != (w, dst)}
+                flips = {f for f in flips if (1, f[1]) != (w, dst)}
                 if value is not None and (w, dst) in self.needed["new"]:
                     cn.add((w, dst, value))
         else:
@@ -492,10 +551,13 @@ class Composer:
                     fail("missing-source", "a region constant is not known at the region")
             wo, wn = set(unit["wo"]), set(unit["wn"])
             pairs = {p for p in pairs if (p[0], p[1]) not in wo and (p[0], p[2]) not in wn}
-            pairs.update(o for o in unit["outs"] if self.keep(*o))
+            marks = unit.get("flips") or [False] * len(unit["outs"])
+            pairs.update(o for o, flip in zip(unit["outs"], marks) if not flip and self.keep(*o))
+            flips = {f for f in flips if (1, f[0]) not in wo and (1, f[1]) not in wn}
+            flips.update(o[1:] for o, flip in zip(unit["outs"], marks) if flip)
             co = {c for c in co if c[:2] not in wo} | {c for c in unit.get("lo", ()) if c[:2] in self.needed["old"]}
             cn = {c for c in cn if c[:2] not in wn} | {c for c in unit.get("ln", ()) if c[:2] in self.needed["new"]}
-        return self.prune((pairs, co, cn), unit["live"]["old"], unit["live"]["new"])
+        return self.prune((pairs, co, cn, flips), unit["live"]["old"], unit["live"]["new"])
 
     def block_map(self):
         """The blocks of the new side in the order of the old side, or None when the orders agree.
@@ -532,27 +594,27 @@ class Composer:
 
     def edge(self, phis, facts, strict, target=None):
         xs, ys = phis
-        pairs, co, cn = facts
+        pairs, co, cn, flips = facts
+        mates = self.partners(xs, ys)
         if strict:
-            if len(xs) != len(ys):
-                fail("try-other-cut", "the PHI lists of an edge differ")
-            for x, y in zip(xs, ys):
-                ok = x[:2] == y[:2]
-                if ok and x[2][0] == "in" and y[2][0] == "in":
+            for x, y in mates:
+                if x[2][0] == "in" and y[2][0] == "in":
                     ok = self.related(facts, x[0], x[2][1], y[2][1])
-                elif ok and x[2][0] == "lit" and y[2][0] == "lit":
+                elif x[2][0] == "lit" and y[2][0] == "lit":
                     ok = x[2] == y[2]
-                elif ok and x[2][0] == "in":
+                elif x[2][0] == "in":
                     ok = (x[0], x[2][1], int(y[2][2], 16)) in co
-                elif ok:
+                else:
                     ok = (y[0], y[2][1], int(x[2][2], 16)) in cn
                 if not ok:
                     fail("need-stronger-fact", f"PHI {x[:2]} has no relation on an edge")
         dsts = {x[:2] for x in xs} | {y[:2] for y in ys}
         pairs = {p for p in pairs if (p[0], p[1]) not in dsts and (p[0], p[2]) not in dsts}
-        pairs.update((w, d, d) for w, d in dsts if (w, d) in self.kill)
+        both = {x[:2] for x, _ in mates}
+        pairs.update((w, d, d) for w, d in both if (w, d) in self.kill)
         after = (frozenset(pairs), frozenset(c for c in co if c[:2] not in dsts),
-                 frozenset(c for c in cn if c[:2] not in dsts))
+                 frozenset(c for c in cn if c[:2] not in dsts),
+                 frozenset(f for f in flips if not {(1, f[0]), (1, f[1])} & dsts))
         if target is None:
             return after
         # A PHI result is live at the block entry: the edge defines it.
@@ -566,7 +628,7 @@ class Composer:
 
     def solve(self):
         count = len(self.units)
-        empty = (frozenset(), frozenset(), frozenset())
+        empty = (frozenset(),) * 4
         gamma = [None] * count
         gamma[0] = empty
         work = [0]
@@ -594,7 +656,8 @@ class Composer:
             if key not in table:
                 table[key] = len(relations)
                 relations.append(dict(pairs=[list(x) for x in key[0]], oldConst=[list(x) for x in key[1]],
-                                      newConst=[list(x) for x in key[2]]))
+                                      newConst=[list(x) for x in key[2]],
+                                      **(dict(flips=[list(x) for x in key[3]]) if key[3] else {})))
             return table[key]
         blocks = []
         for b, units in enumerate(self.units):
@@ -620,12 +683,17 @@ class Composer:
                         ins=[list(x) for x in unit["ins"]], outs=[list(x) for x in unit["outs"]],
                         oldConst=[list(x) for x in unit["ca"]], newConst=[list(x) for x in unit["cb"]],
                         certificate=unit["certificate"], **(dict(keep=unit["keep"]) if unit.get("keep") else {}),
+                        **(dict(flips=unit["flips"]) if any(unit.get("flips", ())) else {}),
                         **(dict(traps=unit["traps"]) if unit["traps"] else {})))
                 facts = after
             for phis in self.edges(b):
                 self.edge(phis, facts, True)
+            if told[0] == "brcond":
+                a, c = told[1], tnew[1]
+                if not ((a, c) in facts[3] if self.exchanged(b) else self.related(facts, 1, a, c)):
+                    fail("need-stronger-fact", f"the condition of block {b} has no relation")
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=3, conclusion=CONCLUSION,
+        return dict(schema="Composition/v1", revision=4, conclusion=CONCLUSION,
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,

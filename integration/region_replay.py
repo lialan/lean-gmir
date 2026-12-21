@@ -65,6 +65,8 @@ def statement_failure(dag, text, capture, budget):
         for op, *_ in dag["nodes"]:
             if re.fullmatch(r"G_SEXT_INREG:[1-9][0-9]{0,2}", op) and "G_SEXT_INREG" in stable:
                 continue
+            if op == "not":
+                op = "G_XOR"
             if op not in stable:
                 return dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=op)
     size, limit = len(text.encode()), budget["limits"]["bytes"]

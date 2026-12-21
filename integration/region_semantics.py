@@ -133,6 +133,8 @@ def unary(op, w, out):
 @cache
 def function(op, flags, ins, outs):
     """Compile one operation to a Python function that returns a tuple."""
+    if op == "not":
+        return lambda a: (POISON if a == POISON else a ^ 1,)
     if len(outs) != 1 or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
         raise Unsupported(op)
     try:

@@ -10,7 +10,7 @@ from region_core import evidence
 from region_core.alignment import align, validate
 from region_core.canon import RegionError
 from region_core.closure import close
-from region_core.discovery import discover
+from region_core.discovery import agrees, discover
 from region_core.effects import demand
 from region_core.exec import check_statement, differential
 from region_core.planner import Planner
@@ -143,13 +143,23 @@ class Alignment(unittest.TestCase):
             old, new = stored("SA02/" + name)
             made, used, plans = setup(old, new)
             self.assertEqual(len(plans), 2)
+            passed = []
             for p in plans:
                 done = close(p, old, new, made, used["limits"])
                 self.assertTrue(all(a["guardRefs"] for a in p.doc["arcs"]))
-                flipped = any(g["view"] == "not" for a in p.doc["arcs"] for g in a["guardRefs"])
-                self.assertEqual("guard-inverted" in [g["name"] for g in p.doc["gaps"]], flipped)
+                self.assertEqual(p.doc["gaps"], [])
                 bad = [r for r in done.regions if r["id"] in done.failures or evaluate(done.statements[r["id"]]["dag"])]
-                self.assertTrue(bad, "a swapped branch may not pass by its shape")
+                if not bad:
+                    passed.append({g["view"] for a in p.doc["arcs"] for g in a["guardRefs"]})
+            # A swapped branch passes only with the complement of its condition, never by its shape.
+            self.assertEqual(passed, [{"not"}] if name == "inverted" else [])
+
+    def test_samples_of_a_loop_have_their_own_poison(self):
+        for old, new, flip, good in (((0, "poison"), (0, 7), False, True), ((0, "poison"), (1, 1), True, True),
+                                     (("poison", 0), (1, 0), True, False), ((0, 1), (0, "poison"), False, False),
+                                     ((0, 1), (0,), False, False), ("poison", 3, False, True), (1, 0, True, True)):
+            with self.subTest((old, new, flip)):
+                self.assertEqual(agrees(old, new, flip), good)
 
     def test_sa03_choices(self):
         old, new = stored("SA03/repeated")

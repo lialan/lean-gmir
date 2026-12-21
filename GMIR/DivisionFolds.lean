@@ -186,6 +186,10 @@ theorem udiv_same (x : BitVec w) (h : x ≠ 0#w) : x / x = 1#w := by
 theorem sdiv_same (x : BitVec w) (h : x ≠ 0#w) : x.sdiv x = 1#w := by
   rw [BitVec.sdiv_self]; simp [h]
 
+/-! ## The complement of a branch condition (`flipRule`) -/
+
+theorem not_ofBool (b : Bool) : BitVec.ofBool b ^^^ 1#1 = BitVec.ofBool (!b) := by cases b <;> rfl
+
 /-! ## Goals of a local statement
 
 The equations of `Expr.eval` on defined operands and on an `if`. Each `if` moves
@@ -267,6 +271,7 @@ macro "divisionFold" : tactic => `(tactic| first
   | contradiction
   | exact umod_shl_add _ _ _ (by assumption) (by decide)
   | (simp (disch := first | assumption | decide | omega) only [umod_eq, srem_eq]; done)
+  | (simp only [not_ofBool, umod_eq, srem_eq, bne, BitVec.ule_eq_not_ult, BitVec.sle_eq_not_slt, Bool.not_not]; done)
   | (simp_all; done)
   | (simp_all (disch := first | assumption | decide | omega) [udiv_wide, umod_wide, sdiv_wide, srem_wide, zext_zero,
       sext_zero, sext_ones_lit, sext_ne_min_lit, udiv_shl, umod_shl, shl_ne_zero, sdiv_ones, srem_ones,

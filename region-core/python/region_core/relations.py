@@ -9,8 +9,14 @@ def refines(old, new):
     return dict(op="refines", old=dict(read=old), new=dict(read=new))
 
 
+def required_relation(out, view):
+    """The need of one output. The readers of a view `not` are branches with exchanged successors."""
+    relation = refines(out["old"], out["new"])
+    return dict(relation, op="refines-complement") if view == "not" else relation
+
+
 def row(region, where, port, ty, relation, source, evidence):
-    """One relation. `relation` is `refines(old, new)`: the only form of the closed syntax so far.
+    """One relation. `relation` is `refines(old, new)`, or the same for the complement of the old value.
     The domain `cut` says that it holds for each pair of states that stop at the boundary."""
     result = dict(regionId=region, boundaryId=where, portId=port, type=ty, relation=relation, domain="cut",
                   source=source, status="unresolved", evidence=evidence)
@@ -19,8 +25,8 @@ def row(region, where, port, ty, relation, source, evidence):
 
 
 def port_cuts(doc):
-    """Map each port id to its cut. Build it once for all regions."""
-    return {p["id"]: c["id"] for c in doc["cuts"] for p in c["ports"]}
+    """Map each port id to its cut and its view. Build it once for all regions."""
+    return {p["id"]: (c["id"], p["view"]) for c in doc["cuts"] for p in c["ports"]}
 
 
 def duties_of(relations):
@@ -36,8 +42,8 @@ def duties_of(relations):
 
 def required(cuts, r):
     """What the readers of the outputs need. `cuts` comes from `port_cuts`."""
-    return [row(r["id"], cuts[o["id"]], o["id"], o["type"],
-                refines(o["old"], o["new"]), "structure", o["uses"]) for o in r["exits"][0]["outputs"]]
+    return [row(r["id"], cuts[o["id"]][0], o["id"], o["type"], required_relation(o, cuts[o["id"]][1]),
+                "structure", o["uses"]) for o in r["exits"][0]["outputs"]]
 
 
 def offered(r):

@@ -11,14 +11,24 @@ from ..graph.relate import pairs_of
 from ..relations import offered, port_cuts, required, row
 
 
-def veto(providers, old, new):
-    """Return (agrees, witness) from the first bank that covers the pair."""
+def agrees(x, y, flip=False):
+    """One sample `x ⊑ y`, or the same for the complement of `x`. Code with a loop gives a tuple for each sample.
+
+    Each entry of a tuple has its own poison.
+    """
+    if type(x) is tuple:
+        return type(y) is tuple and len(x) == len(y) and all(agrees(a, b, flip) for a, b in zip(x, y))
+    return x == "poison" or (x ^ 1 if flip else x) == y
+
+
+def veto(providers, old, new, flip=False):
+    """Return (agrees, witness) from the first bank that covers the pair. `flip` is the view `not`."""
     for bank in providers or ():
         a, b = bank["old"].get(old), bank["new"].get(new)
         if a is None or b is None:
             continue
         for k, (x, y) in enumerate(zip(a, b)):
-            if x != "poison" and x != y:
+            if not agrees(x, y, flip):
                 return False, dict(sample=k, oldValue=str(x), newValue=str(y), source=bank["source"])
         return True, dict(source=bank["source"])
     return None, None
@@ -40,7 +50,7 @@ def discover(plan, regions, old, new, contract, budget, providers=None, hints=No
         for out, need in zip(r["exits"][0]["outputs"], required(cuts, r), strict=True):
             site = boundary(need["boundaryId"])
             site["requires"].append(need)
-            good, witness = veto(providers, out["old"], out["new"])
+            good, witness = veto(providers, out["old"], out["new"], cuts[out["id"]][1] == "not")
             if good:
                 site["candidates"].append(row(r["id"], need["boundaryId"], out["id"], out["type"], need["relation"],
                                               "data", [witness]))

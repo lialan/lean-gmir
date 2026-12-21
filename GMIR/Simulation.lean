@@ -10,6 +10,7 @@ kernel decides (`... = true`), so no step trusts the search that proposed it.
 * `InstsSim.same`    the same monotone instructions on both sides
 * `InstsSim.oldOnly`, `InstsSim.newOnly`  an instruction on one side only
 * `InstsSim.region`  a changed region, from one local `Rule.Valid`
+* `InstsSim.flipRegion`  a changed region that also gives the complement of a branch condition
 * `InstsSim.append`, `InstsSim.weaken`  sequence and relation implication
 * `BlockSim.mk`      terminator, branch agreement and the PHIs of each edge
 * `Program.refines_of_blocks`  the function result, by `behaviorRefines_of_lockstep`
@@ -26,12 +27,23 @@ open RegionCore
       tests a bit in constant time, so a check does not grow with the function. Every other register of the
       old side is refined by the register of the same name on the new side.
     * `pairs`: `(w, old, new)`, the old register is refined by the new one.
-    * `oldConst`, `newConst`: `(w, id, n)`, the register holds the defined value `n`. -/
+    * `oldConst`, `newConst`: `(w, id, n)`, the register holds the defined value `n`.
+    * `flips`: `(old, new)`, the new `i1` register refines the complement of the old one.
+      Only a branch with exchanged successors reads such a claim. -/
 structure Rel where
   kill : Nat := 0
   pairs : List (Nat × Nat × Nat) := []
   oldConst : List (Nat × Nat × Nat) := []
   newConst : List (Nat × Nat × Nat) := []
+  flips : List (Nat × Nat) := []
+
+/-- The complement of an `i1` value. The complement of poison is poison. -/
+def flip (x : Value 1) : Value 1 := Op.xor.eval x (.val 1)
+
+theorem flip_mono {x y : Value 1} (h : Refines x y) : Refines (flip x) (flip y) := by
+  cases x with
+  | poison => trivial
+  | val a => rw [h.eq_of_val]; exact .refl _
 
 /-- The kill set that holds the listed register ids. -/
 def killSet (ids : List Nat) : Nat := ids.foldl (fun m i => m ||| 1 <<< i) 0
@@ -43,6 +55,7 @@ structure Rel.Holds (D : Rel) (so sn : Regs) : Prop where
   pairs : ∀ w a b, (w, a, b) ∈ D.pairs → Refines (so w a) (sn w b)
   oldConst : ∀ w i n, (w, i, n) ∈ D.oldConst → so w i = constVal w n
   newConst : ∀ w i n, (w, i, n) ∈ D.newConst → sn w i = constVal w n
+  flips : ∀ a b, (a, b) ∈ D.flips → Refines (flip (so 1 a)) (sn 1 b)
 
 /-- The old register `a` is refined by the new register `b`: a listed pair, or
     one name that is not killed. -/
@@ -59,10 +72,10 @@ theorem Rel.Holds.related {D : Rel} {so sn : Regs} (h : D.Holds so sn) {w a b : 
 
 /-- The frame condition of one step. `wo` and `wn` are the registers that the
     old and the new side can write. `outs`, `co` and `cn` are the claims that
-    the step itself establishes. Every other claim of `D'` must come from `D`
-    and must not mention a written register. -/
+    the step itself establishes, and `fs` are its complements. Every other claim
+    of `D'` must come from `D` and must not mention a written register. -/
 def frameOK (D : Rel) (wo wn : List (Nat × Nat)) (outs : List (Nat × Nat × Nat))
-    (co cn : List (Nat × Nat × Nat)) (D' : Rel) : Bool :=
+    (co cn : List (Nat × Nat × Nat)) (D' : Rel) (fs : List (Nat × Nat) := []) : Bool :=
   (D.kill &&& D'.kill == D.kill) &&
   (wo ++ wn).all (fun k => D'.kill.testBit k.2 || decide ((k.1, k.2, k.2) ∈ outs)) &&
   D'.pairs.all (fun p => decide (p ∈ outs) ||
@@ -70,20 +83,23 @@ def frameOK (D : Rel) (wo wn : List (Nat × Nat)) (outs : List (Nat × Nat × Na
   D'.oldConst.all (fun c => decide (c ∈ co) ||
     (decide (c ∈ D.oldConst) && !decide ((c.1, c.2.1) ∈ wo))) &&
   D'.newConst.all (fun c => decide (c ∈ cn) ||
-    (decide (c ∈ D.newConst) && !decide ((c.1, c.2.1) ∈ wn)))
+    (decide (c ∈ D.newConst) && !decide ((c.1, c.2.1) ∈ wn))) &&
+  D'.flips.all (fun p => decide (p ∈ fs) ||
+    (decide (p ∈ D.flips) && !decide ((1, p.1) ∈ wo) && !decide ((1, p.2) ∈ wn)))
 
 theorem Rel.Holds.frame {D D' : Rel} {so sn to tn : Regs} {wo wn : List (Nat × Nat)}
-    {outs co cn : List (Nat × Nat × Nat)} (h : D.Holds so sn)
-    (ok : frameOK D wo wn outs co cn D' = true)
+    {outs co cn : List (Nat × Nat × Nat)} {fs : List (Nat × Nat)} (h : D.Holds so sn)
+    (ok : frameOK D wo wn outs co cn D' fs = true)
     (keepO : ∀ w i, (w, i) ∉ wo → to w i = so w i)
     (keepN : ∀ w i, (w, i) ∉ wn → tn w i = sn w i)
     (hout : ∀ w a b, (w, a, b) ∈ outs → Refines (to w a) (tn w b))
     (hco : ∀ w i n, (w, i, n) ∈ co → to w i = constVal w n)
-    (hcn : ∀ w i n, (w, i, n) ∈ cn → tn w i = constVal w n) : D'.Holds to tn := by
+    (hcn : ∀ w i n, (w, i, n) ∈ cn → tn w i = constVal w n)
+    (hf : ∀ a b, (a, b) ∈ fs → Refines (flip (to 1 a)) (tn 1 b) := by simp) : D'.Holds to tn := by
   simp only [frameOK, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, decide_eq_true_eq,
     Bool.not_eq_true', decide_eq_false_iff_not, List.mem_append] at ok
-  obtain ⟨⟨⟨⟨hs, hk⟩, hp⟩, ho⟩, hn⟩ := ok
-  refine ⟨?_, ?_, ?_, ?_⟩
+  obtain ⟨⟨⟨⟨⟨hs, hk⟩, hp⟩, ho⟩, hn⟩, hfl⟩ := ok
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro w i nk
     by_cases o : (w, i, i) ∈ outs
     · exact hout w i i o
@@ -110,6 +126,11 @@ theorem Rel.Holds.frame {D D' : Rel} {so sn to tn : Regs} {wo wn : List (Nat × 
     · exact hcn w i n o
     · rw [keepN w i x]
       exact h.newConst w i n r
+  · intro a b m
+    rcases hfl (a, b) m with o | ⟨⟨r, x⟩, y⟩
+    · exact hf a b o
+    · rw [keepO 1 a x, keepN 1 b y]
+      exact h.flips a b r
 
 /-- `D` implies `D'`. -/
 def Rel.implies (D D' : Rel) : Bool := frameOK D [] [] [] [] [] D'
@@ -120,12 +141,12 @@ theorem Rel.Holds.weaken {D D' : Rel} {so sn : Regs} (h : D.Holds so sn)
 
 /-- The relation at the function entry. Both sides start from one register file. -/
 def Rel.entryOK (D : Rel) : Bool :=
-  D.pairs.all (fun p => p.2.1 == p.2.2) && D.oldConst.isEmpty && D.newConst.isEmpty
+  D.pairs.all (fun p => p.2.1 == p.2.2) && D.oldConst.isEmpty && D.newConst.isEmpty && D.flips.isEmpty
 
 theorem Rel.holds_entry {D : Rel} (ok : D.entryOK = true) (z : Regs) : D.Holds z z := by
   simp only [Rel.entryOK, Bool.and_eq_true, List.all_eq_true, beq_iff_eq, List.isEmpty_iff] at ok
-  obtain ⟨⟨p, o⟩, n⟩ := ok
-  refine ⟨fun _ _ _ => .refl _, ?_, ?_, ?_⟩
+  obtain ⟨⟨⟨p, o⟩, n⟩, f⟩ := ok
+  refine ⟨fun _ _ _ => .refl _, ?_, ?_, ?_, ?_⟩
   · intro w a b m
     have := p (w, a, b) m
     simp only at this
@@ -133,6 +154,7 @@ theorem Rel.holds_entry {D : Rel} (ok : D.entryOK = true) (z : Regs) : D.Holds z
     exact .refl _
   · intro w i n m; rw [o] at m; cases m
   · intro w i k m; rw [n] at m; cases m
+  · intro a b m; rw [f] at m; cases m
 
 /-! Instruction sequences -/
 
@@ -548,6 +570,45 @@ def regionOK (D : Rel) (A B : List Inst) (ins ca cb outs : List (Nat × Nat × N
     (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).monoOn (inputOK ins)) &&
   frameOK D (A.map Inst.def) (B.map Inst.def) outs (litsOf A) (litsOf B) D'
 
+/-- The environments of the local statement of a region: its inputs on the old and on the new side. -/
+def oldEnv (ins : List (Nat × Nat × Nat)) (so : Regs) : Env := plainEnv (initRead (ins.map fun x => (x.1, x.2.1)) so)
+def newEnv (ins : List (Nat × Nat × Nat)) (sn : Regs) : Env := plainEnv (initRead (ins.map fun x => (x.1, x.2.2)) sn)
+
+theorem newEnv_sound (ins : List (Nat × Nat × Nat)) (sn : Regs) : (newEnv ins sn).Sound := by
+  intro w i
+  refine ⟨by simp [newEnv, plainEnv], ?_⟩
+  cases (newEnv ins sn).read w i <;> simp [newEnv, plainEnv]
+
+theorem region_envs {D : Rel} {ins : List (Nat × Nat × Nat)} {so sn : Regs} (hd : D.Holds so sn)
+    (hin : ∀ x ∈ ins, D.related x.1 x.2.1 x.2.2 = true) :
+    EnvRefines (inputOK ins) (oldEnv ins so) (newEnv ins sn) := by
+  intro w j okj
+  simp only [inputOK] at okj
+  simp only [oldEnv, newEnv, plainEnv, initRead, List.getElem?_map]
+  cases g : ins[j]? with
+  | none => simp [g] at okj
+  | some x =>
+    simp only [g, beq_iff_eq] at okj
+    subst okj
+    simp only [Option.map_some]
+    exact hd.related (hin x (List.mem_of_getElem? g))
+
+/-- The values of a region in the new environment of its local statement. The new expressions
+    give the new values exactly. The old values are refined by the old expressions, because the
+    old region is monotone. -/
+theorem region_values {D : Rel} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)} {so sn : Regs}
+    (hd : D.Holds so sn) (hin : ∀ x ∈ ins, D.related x.1 x.2.1 x.2.2 = true)
+    (hca : ∀ x ∈ ca, x ∈ D.oldConst) (hcb : ∀ x ∈ cb, x ∈ D.newConst) :
+    (∀ w a, (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) w a).monoOn (inputOK ins) = true →
+      Refines (pureExec A so w a)
+        ((symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) w a).eval (newEnv ins sn))) ∧
+    ∀ w b, (symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) w b).eval (newEnv ins sn) = pureExec B sn w b := by
+  constructor
+  · intro w a mono
+    rw [← symExec_eval A _ so _ (initSym_eval _ ca so fun w i n c => hd.oldConst w i n (hca _ c)) w a]
+    exact Expr.eval_mono (region_envs hd hin) _ mono
+  · exact symExec_eval B _ sn _ (initSym_eval _ cb sn fun w i n c => hd.newConst w i n (hcb _ c))
+
 /-- A changed region. The local theorem is used at the new environment:
     `src(old) ⊑ src(new) ⊑ dst(new)`. The first step is monotonicity of the old
     region, the second is the local `Rule.Valid`. -/
@@ -563,33 +624,109 @@ theorem InstsSim.region {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (N
     fun w i n c => hd.newConst w i n (hcb _ c)) hB, ?_⟩
   refine hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_ (pureExec_lits A so) (pureExec_lits B sn)
   intro w a b m
-  let ro := ins.map fun x => (x.1, x.2.1)
-  let rn := ins.map fun x => (x.1, x.2.2)
-  have so_eval := symExec_eval A (initSym ro ca) so (initRead ro so)
-    (initSym_eval ro ca so fun w i n c => hd.oldConst w i n (hca _ c))
-  have sn_eval := symExec_eval B (initSym rn cb) sn (initRead rn sn)
-    (initSym_eval rn cb sn fun w i n c => hd.newConst w i n (hcb _ c))
-  rw [← so_eval w a, ← sn_eval w b]
-  have envs : EnvRefines (inputOK ins) (plainEnv (initRead ro so)) (plainEnv (initRead rn sn)) := by
-    intro w j okj
-    simp only [inputOK] at okj
-    simp only [plainEnv, initRead, ro, rn, List.getElem?_map]
-    cases g : ins[j]? with
-    | none => simp [g] at okj
-    | some x =>
-      simp only [g, beq_iff_eq] at okj
-      subst okj
-      simp only [Option.map_some]
-      exact hd.related (hin x (List.mem_of_getElem? g))
-  have step1 := Expr.eval_mono envs _ (hmono (w, a, b) m)
-  have sound : (plainEnv (initRead rn sn)).Sound := by
-    intro w i
-    refine ⟨by simp [plainEnv], ?_⟩
-    cases (plainEnv (initRead rn sn)).read w i <;> simp [plainEnv]
-  have step2 := valid (plainEnv (initRead rn sn)) sound rfl
-    ⟨w, symExec A (initSym ro ca) w a, symExec B (initSym rn cb) w b⟩
-    (List.mem_map.2 ⟨(w, a, b), m, rfl⟩)
-  exact step1.trans step2
+  obtain ⟨low, high⟩ := region_values (A := A) (B := B) hd hin hca hcb
+  rw [← high w b]
+  exact (low w a (hmono (w, a, b) m)).trans (valid _ (newEnv_sound ins sn) rfl
+    ⟨w, symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) w a,
+        symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) w b⟩ (List.mem_map.2 ⟨(w, a, b), m, rfl⟩))
+
+/-! A region can also give the complement of a branch condition. An output with the mark `true`
+    states that the new `i1` register refines the complement of the old one. -/
+
+def flipOutput (σo σn : Sym) (o : Bool × Nat × Nat × Nat) : Output :=
+  if o.1 then ⟨1, .bin .xor (σo 1 o.2.2.1) (.lit 1#1), σn 1 o.2.2.2⟩
+  else ⟨o.2.1, σo o.2.1 o.2.2.1, σn o.2.1 o.2.2.2⟩
+
+/-- `regionRule` with marked outputs. The order is the order of the local certificate. -/
+def flipRule (A B : List Inst) (ins : List (Nat × Nat × Nat))
+    (ca cb : List (Nat × Nat × Nat)) (outs : List (Bool × Nat × Nat × Nat)) : Rule where
+  inputs := ins.map (·.1)
+  guard := .always
+  outputs := outs.map (flipOutput (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca))
+    (symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb)))
+
+def plainOuts (outs : List (Bool × Nat × Nat × Nat)) : List (Nat × Nat × Nat) :=
+  outs.filterMap fun o => if o.1 then none else some o.2
+
+def flipOuts (outs : List (Bool × Nat × Nat × Nat)) : List (Nat × Nat) :=
+  outs.filterMap fun o => if o.1 then some o.2.2 else none
+
+def flipRegionOK (D : Rel) (A B : List Inst) (ins ca cb : List (Nat × Nat × Nat))
+    (outs : List (Bool × Nat × Nat × Nat)) (D' : Rel) : Bool :=
+  ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
+  subsetOf ca D.oldConst && subsetOf cb D.newConst &&
+  instsSafe B (initSym (ins.map fun x => (x.1, x.2.2)) cb) &&
+  outs.all (fun o => (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca)
+    (if o.1 then 1 else o.2.1) o.2.2.1).monoOn (inputOK ins)) &&
+  frameOK D (A.map Inst.def) (B.map Inst.def) (plainOuts outs) (litsOf A) (litsOf B) D' (flipOuts outs)
+
+/-- The marked outputs of a region step, from the outputs of its local statement in one environment. -/
+theorem flip_outputs {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
+    {outs : List (Bool × Nat × Nat × Nat)} {to tn : Regs} {e : Env}
+    (low : ∀ o ∈ outs, Refines (to (if o.1 then 1 else o.2.1) o.2.2.1)
+      ((symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) (if o.1 then 1 else o.2.1) o.2.2.1).eval e))
+    (high : ∀ w b, (symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) w b).eval e = tn w b)
+    (vals : ∀ o ∈ (flipRule A B ins ca cb outs).outputs, Refines (o.src.eval e) (o.dst.eval e)) :
+    (∀ w a b, (w, a, b) ∈ plainOuts outs → Refines (to w a) (tn w b)) ∧
+    ∀ a b, (a, b) ∈ flipOuts outs → Refines (flip (to 1 a)) (tn 1 b) := by
+  constructor
+  · intro w a b m
+    simp only [plainOuts, List.mem_filterMap] at m
+    obtain ⟨⟨c, x⟩, m, h⟩ := m
+    cases c with
+    | true => simp at h
+    | false =>
+      simp only [Bool.false_eq_true, ite_false, Option.some.injEq] at h
+      subst h
+      rw [← high w b]
+      exact (low _ m).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
+  · intro a b m
+    simp only [flipOuts, List.mem_filterMap] at m
+    obtain ⟨⟨c, v, x⟩, m, h⟩ := m
+    cases c with
+    | false => simp at h
+    | true =>
+      simp only [ite_true, Option.some.injEq] at h
+      subst h
+      rw [← high 1 b]
+      exact (flip_mono (low _ m)).trans (vals _ (List.mem_map.2 ⟨_, m, rfl⟩))
+
+theorem InstsSim.flipRegion {D D' : Rel} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
+    {outs : List (Bool × Nat × Nat × Nat)} (valid : (flipRule A B ins ca cb outs).Valid)
+    (ok : flipRegionOK D A B ins ca cb outs D' = true) : InstsSim D A B D' := by
+  simp only [flipRegionOK, Bool.and_eq_true, List.all_eq_true, subsetOf, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨⟨hin, hca⟩, hcb⟩, hB⟩, hmono⟩, hframe⟩ := ok
+  intro so sn hd to e
+  have eo := execInsts_pure e
+  subst eo
+  obtain ⟨low, high⟩ := region_values (A := A) (B := B) hd hin hca hcb
+  obtain ⟨plain, flipped⟩ := flip_outputs (fun o m => low _ _ (hmono o m)) high
+    (valid _ (newEnv_sound ins sn) rfl)
+  refine ⟨pureExec B sn, execInsts_of_safe (initSym_eval (ins.map fun x => (x.1, x.2.2)) cb sn
+    fun w i n c => hd.newConst w i n (hcb _ c)) hB, ?_⟩
+  exact hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) plain (pureExec_lits A so) (pureExec_lits B sn)
+    flipped
+
+/-- A region without a complement is the ordinary rule. -/
+theorem flipRule_plain (A B : List Inst) (ins ca cb outs : List (Nat × Nat × Nat)) :
+    flipRule A B ins ca cb (outs.map fun o => (false, o)) = regionRule A B ins ca cb outs := by
+  simp [flipRule, regionRule, flipOutput, Function.comp_def]
+
+/-- `regionRule_keep` for a rule with marked outputs. -/
+theorem flipRule_keep {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)} {o : Nat × Nat × Nat}
+    {os : List (Bool × Nat × Nat × Nat)}
+    (h : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1 =
+         symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2)
+    (v : (flipRule A B ins ca cb os).Valid) : (flipRule A B ins ca cb ((false, o) :: os)).Valid := by
+  intro e s g x hx
+  simp only [flipRule, List.map_cons, List.mem_cons] at hx
+  rcases hx with hx | hx
+  · subst hx
+    show Refines ((symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).eval e)
+      ((symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2).eval e)
+    rw [h]
+    exact .refl _
+  · exact v e s g x hx
 
 /-- A context instruction whose operands have different names on the two
     sides: both sides compute the same expression of the inputs. -/
@@ -713,14 +850,73 @@ theorem phisOK_defs {D : Rel} : ∀ {xs ys : List Inst}, phisOK D xs ys = true �
   | [], _ :: _, ok => by simp [phisOK] at ok
   | _ :: _, [], ok => by simp [phisOK] at ok
 
-/-- One edge: the parallel PHI assignment takes `D` to `D'`. -/
+/-- A parallel assignment gives each register the value of its own operand in the state before
+    the edge. The order of the PHIs does not count. -/
+theorem transfer_get {xs : List Inst} (s : Regs) (once : (xs.map Inst.def).Nodup) {i : Inst} (m : i ∈ xs) :
+    transfer xs s i.w i.dst = i.e.eval s.env := by
+  have keep : ∀ (ys : List Inst) (t : Regs) (w r : Nat), (w, r) ∉ ys.map Inst.def →
+      (ys.foldl (fun t i => t.set i.w i.dst (i.e.eval s.env)) t) w r = t w r := by
+    intro ys
+    induction ys with
+    | nil => intro t w r _; rfl
+    | cons y ys ih =>
+      intro t w r h
+      simp only [List.map_cons, List.mem_cons, not_or] at h
+      rw [List.foldl_cons, ih _ _ _ h.2, Regs.set_other]
+      rintro ⟨rfl, rfl⟩
+      exact h.1 rfl
+  have go : ∀ (ys : List Inst) (t : Regs), (ys.map Inst.def).Nodup → i ∈ ys →
+      (ys.foldl (fun t i => t.set i.w i.dst (i.e.eval s.env)) t) i.w i.dst = i.e.eval s.env := by
+    intro ys
+    induction ys with
+    | nil => intro t _ m; cases m
+    | cons y ys ih =>
+      intro t once m
+      simp only [List.map_cons, List.nodup_cons] at once
+      rw [List.foldl_cons]
+      rcases List.mem_cons.1 m with rfl | m
+      · rw [keep ys _ _ _ once.1, Regs.set_same]
+      · exact ih _ once.2 m
+  exact go xs s once m
+
+/-- The PHIs of one edge in any order, matched by their register. A PHI that has no partner
+    makes no claim, so `D'` must kill its register. -/
+def phiPartner (D : Rel) (pn : List Inst) (a : Inst) : Bool :=
+  pn.any fun b => a.w == b.w && a.dst == b.dst && phiValue D a b
+
+def edgeAnyOK (D : Rel) (po pn : List Inst) (D' : Rel) : Bool :=
+  decide (po.map Inst.def).Nodup && decide (pn.map Inst.def).Nodup &&
+  frameOK D (po.map Inst.def) (pn.map Inst.def)
+    ((po.filter (phiPartner D pn)).map fun i => (i.w, i.dst, i.dst)) [] [] D'
+
+theorem edgeAny_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds so sn)
+    (ok : edgeAnyOK D po pn D' = true) : D'.Holds (transfer po so) (transfer pn sn) := by
+  simp only [edgeAnyOK, Bool.and_eq_true, decide_eq_true_eq] at ok
+  refine h.frame ok.2 (transfer_keep po so) (transfer_keep pn sn) ?_ (by simp) (by simp)
+  intro w a b m
+  simp only [List.mem_map, List.mem_filter, Prod.mk.injEq] at m
+  obtain ⟨⟨iw, id, ie⟩, ⟨mi, partner⟩, rfl, rfl, rfl⟩ := m
+  simp only [phiPartner, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at partner
+  obtain ⟨⟨jw, jd, je⟩, mj, ⟨rfl, rfl⟩, v⟩ := partner
+  have x := transfer_get so ok.1.1 mi
+  have y := transfer_get sn ok.1.2 mj
+  simp only at x y
+  rw [x, y]
+  exact phiValue_spec h v
+
+/-- One edge: the parallel PHI assignment takes `D` to `D'`. The first test is linear and
+    covers PHI lists in one order. -/
 def edgeOK (D : Rel) (po pn : List Inst) (D' : Rel) : Bool :=
-  phisOK D po pn &&
-  frameOK D (po.map Inst.def) (po.map Inst.def) (po.map fun i => (i.w, i.dst, i.dst)) [] [] D'
+  (phisOK D po pn &&
+    frameOK D (po.map Inst.def) (po.map Inst.def) (po.map fun i => (i.w, i.dst, i.dst)) [] [] D') ||
+  edgeAnyOK D po pn D'
 
 theorem edge_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds so sn)
     (ok : edgeOK D po pn D' = true) : D'.Holds (transfer po so) (transfer pn sn) := by
-  simp only [edgeOK, Bool.and_eq_true] at ok
+  simp only [edgeOK, Bool.or_eq_true, Bool.and_eq_true] at ok
+  rcases ok with ok | ok
+  rotate_left
+  · exact edgeAny_sound h ok
   refine h.frame ok.2 (transfer_keep po so) ?_ ?_ (by simp) (by simp)
   · rw [← phisOK_defs ok.1]
     exact transfer_keep pn sn
@@ -737,11 +933,13 @@ def seenOK (D : Rel) : List (Nat × Nat) → List (Nat × Nat) → Bool
     a.1 == b.1 && place a.2 == place b.2 && D.related a.1 a.2 b.2 && seenOK D as bs
   | _, _ => false
 
-/-- `Γ` gives the relation at the entry of each block. -/
+/-- `Γ` gives the relation at the entry of each block. The successors of a conditional branch can
+    change places if the new condition is the complement of the old one. -/
 def termOK (Γ : Nat → Rel) (D : Rel) : Jump → Jump → Bool
   | .br t po, .br t' pn => t == t' && edgeOK D po pn (Γ t)
   | .brcond c t tp f fp, .brcond c' t' tp' f' fp' =>
-    D.related 1 c c' && t == t' && f == f' && edgeOK D tp tp' (Γ t) && edgeOK D fp fp' (Γ f)
+    (D.related 1 c c' && t == t' && f == f' && edgeOK D tp tp' (Γ t) && edgeOK D fp fp' (Γ f)) ||
+    (decide ((c, c') ∈ D.flips) && t == f' && f == t' && edgeOK D tp fp' (Γ t) && edgeOK D fp tp' (Γ f))
   | .ret tag obs, .ret tag' obs' =>
     tag == tag' && seenOK D obs obs'
   | _, _ => false
@@ -776,20 +974,31 @@ theorem term_sound {Γ : Nat → Rel} {D : Rel} {xo xn : Jump} {so sn : Regs} (h
     obtain ⟨rfl, e⟩ := ok
     exact ⟨_, rfl, rfl, edge_sound h e⟩
   · rename_i c t tp f fp c' t' tp' f' fp'
-    simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩ := ok
-    have r := h.related rc
+    simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at ok
     simp only [Jump.exec]
-    cases v : so 1 c with
-    | poison => trivial
-    | val x =>
-      rw [v] at r
-      rw [r.eq_of_val]
-      by_cases one : x = 1
-      · simp only [one, ite_true]
-        exact ⟨_, rfl, rfl, edge_sound h et⟩
-      · simp only [one, ite_false]
-        exact ⟨_, rfl, rfl, edge_sound h ef⟩
+    rcases ok with ⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩ | ⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩
+    · have r := h.related rc
+      cases v : so 1 c with
+      | poison => trivial
+      | val x =>
+        rw [v] at r
+        rw [r.eq_of_val]
+        by_cases one : x = 1
+        · simp only [one, ite_true]
+          exact ⟨_, rfl, rfl, edge_sound h et⟩
+        · simp only [one, ite_false]
+          exact ⟨_, rfl, rfl, edge_sound h ef⟩
+    · have r := h.flips c c' rc
+      cases v : so 1 c with
+      | poison => trivial
+      | val x =>
+        rw [v] at r
+        have r : Refines (.val (x ^^^ 1)) (sn 1 c') := r
+        rw [r.eq_of_val]
+        have two : ∀ y : BitVec 1, y = 1 ∨ y = 0 := by decide
+        rcases two x with rfl | rfl
+        · exact ⟨_, rfl, rfl, edge_sound h et⟩
+        · exact ⟨_, rfl, rfl, edge_sound h ef⟩
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨rfl, r⟩ := ok
     exact ⟨_, rfl, rfl, seenAll_of h _ _ r⟩

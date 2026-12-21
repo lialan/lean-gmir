@@ -94,8 +94,7 @@ def check_function(old, new, contract, plan, coverage, regions):
         own = r["exits"][0]["outputs"]
         nodes = [set(expand(r[k]["coveredIds"], len(g.instrs))) | set(expand(r[k]["readOnlyIds"], len(g.instrs)))
                  for g, k in zip(graphs, ("source", "target"))]
-        gaps, constraints = region_effects(graphs, nodes, [(old.lookup[o["old"]], new.lookup[o["new"]]) for o in own],
-                                           {listed[o["id"]][2] for o in own})
+        gaps, constraints = region_effects(graphs, nodes, [(old.lookup[o["old"]], new.lookup[o["new"]]) for o in own])
         demand(r["constraints"] == constraints, "regions[].constraints")
         demand([g for g in r["gaps"] if g["name"] != "verifier-limit"] == gaps, "regions[].gaps")
     ownership(graphs, context, coverage, regions)
@@ -229,7 +228,9 @@ def check_binding(old, new, contract, relation, region, instance, syntax, *, lim
     for o in outs:
         v, w = old.lookup[o["old"]], new.lookup[o["new"]]
         demand(old.types[v] == new.types[w] == o["type"], "exits[].outputs[].type")
-        roots.append((ref(0, v), ref(1, w)))
+        a = ref(0, v)
+        # The plan says that this branch exchanges its successors. The old side is then the complement.
+        roots.append((statement.complement(tables[0], a) if relation.views[o["id"]] == "not" else a, ref(1, w)))
     while todo:
         s, i = todo.pop()
         if i in reached[s]:
@@ -303,6 +304,7 @@ def relate(old, new, plan, coverage):
         if c["kind"] == "control" and c.get("phase", "sync") == "sync":
             steps.pair(steps.block(c, "old"), steps.block(c, "new"))
     relation.mates = relation.merges(steps)
+    relation.views = {p["id"]: p["view"] for c in plan["cuts"] for p in c["ports"]}
     left, right = {}, {}
     for p in relation.pairs:
         left.setdefault(p[0], []).append(p)

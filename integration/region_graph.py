@@ -63,6 +63,9 @@ class Syntax:
     @staticmethod
     def render(op, flags, args):
         name, _, extra = op.partition(":")
+        if name == "not":
+            # The complement of a branch condition. It is part of a statement and never an instruction.
+            return "G_XOR " + ", ".join([*args, "i1 true"])
         if name == "G_ICMP":
             args = [f"intpred({extra})", *args]
         elif name == "G_SEXT_INREG":

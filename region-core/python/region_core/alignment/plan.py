@@ -206,10 +206,6 @@ def finish(old, new, contract_hash, pairs, cuts, arcs, gaps, extra):
     ports = list_ports(old, new, pairs, steps)
     docs = [p for _, _, p in ports]
     gaps = list(gaps) + steps.gaps
-    for p in docs:
-        if p["view"] == "not":
-            gaps.append(dict(name="guard-inverted", old=p["evidence"][0]["old"], new=p["evidence"][0]["new"],
-                             blocks="guard"))
     for side, block in steps.complete():
         gaps.append(dict(name="uncovered-route", old=block if side == "old" else None,
                          new=block if side == "new" else None, blocks="coverage"))

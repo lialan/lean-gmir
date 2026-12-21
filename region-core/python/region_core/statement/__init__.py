@@ -72,6 +72,16 @@ def expression_digest(table, root, types, short=digest):
         [[types[x] for x in inputs], b.nodes, ref])
 
 
+def complement(table, root):
+    """The complement of an `i1` value, as one more node of the old side.
+
+    A branch with exchanged successors needs it. No instruction has the
+    operation `not`: the adapter prints it and evaluates it.
+    """
+    table["not", root] = ("not", [], ["i1"], [root])
+    return ("n", ("not", root), 0)
+
+
 def build(old, new, outputs, types, *, short=digest):
     """Return the DAG, the order of inputs and the map from outputs to slots.
 

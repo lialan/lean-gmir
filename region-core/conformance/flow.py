@@ -121,7 +121,7 @@ class Semantics:
     """Wrapping unsigned operations for the abstract graphs. Poison spreads."""
     TABLE = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "and": lambda a, b: a & b, "or": lambda a, b: a | b,
              "xor": lambda a, b: a ^ b, "mul": lambda a, b: a * b, "eq": lambda a, b: int(a == b),
-             "copy": lambda a: a, "const": lambda a: a, "shr": lambda a, b: a >> b if b < 32 else 0}
+             "not": lambda a: ~a, "copy": lambda a: a, "const": lambda a: a, "shr": lambda a, b: a >> b if b < 32 else 0}
 
     @classmethod
     def function(cls, op, flags, reads, defs):

@@ -173,12 +173,13 @@
     },
     "op": {
      "enum": [
-      "refines"
+      "refines",
+      "refines-complement"
      ]
     }
    }
   }
  },
- "revision": 5,
+ "revision": 6,
  "schema": "RelationSet/v1"
 }

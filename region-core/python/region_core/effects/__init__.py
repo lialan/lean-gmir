@@ -203,7 +203,7 @@ def summary_gaps(graph):
     return gaps
 
 
-def region_effects(graphs, nodes, outputs, views):
+def region_effects(graphs, nodes, outputs):
     """Gaps and constraints that the operations of one region imply.
 
     `nodes` holds the owned and copied operations of each side. `outputs`
@@ -233,8 +233,6 @@ def region_effects(graphs, nodes, outputs, views):
             effects = i is not None and g.instrs[i]["effects"]
             if effects and effects["unknowns"]:
                 gaps.append(dict(name=effects["unknowns"][0], blocks="statement", **at(s, i)))
-    if "not" in views:
-        gaps.append(dict(name="guard-inverted", old=None, new=None, blocks="statement"))
     return gaps, constraints
 
 

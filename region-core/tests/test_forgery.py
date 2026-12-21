@@ -2,7 +2,7 @@
 import copy
 import unittest
 
-from support import Graph, close, evidence, flow, contract, guards
+from support import Graph, Syntax, close, evidence, flow, contract, guards
 from region_core.alignment.plan import finish
 from region_core.binding import check_binding, check_function, relate
 from region_core.canon import RegionError, digest, loads, local_id
@@ -47,7 +47,7 @@ def forge(texts, blocks, routes, pairs, edit=lambda plan, done: None):
     for r in done.regions:
         row = dict(inputs=r["entry"]["inputs"], outputs=r["exits"][0]["outputs"], frame=r["frame"],
                    dag=done.statements[r["id"]]["dag"])
-        check_binding(old, new, made, relation, r, row, None)
+        check_binding(old, new, made, relation, r, row, Syntax)
     return done.coverage["status"], gaps
 
 
@@ -88,14 +88,26 @@ class Forged(unittest.TestCase):
         text = BRANCH + "L:\n  ret $y\nR:\n  ret $z\n"
         other = text.replace("? c L R", "? c R L")
 
-        def hide(plan, done):
-            plan["gaps"], plan["coverage"] = [], "complete"
-            for r in done.regions:
-                r["gaps"] = []
-            done.coverage["gaps"], done.coverage["status"] = [], "complete"
-        with self.assertRaisesRegex(RegionError, "regions.*gaps"):
-            forge((text, other), [(x, x) for x in "PLR"],
-                  [("P", "L", ["P@0"], ["P@1"]), ("P", "R", ["P@1"], ["P@0"])], ENTRY, hide)
+        def run(edit=lambda plan, done: None):
+            return forge((text, other), [(x, x) for x in "PLR"],
+                         [("P", "L", ["P@0"], ["P@1"]), ("P", "R", ["P@1"], ["P@0"])], ENTRY, edit)
+        seen = []
+        self.assertEqual(run(lambda plan, done: seen.extend(done.statements.values())), ("complete", []))
+        # The statement asks for the complement of the old condition.
+        self.assertEqual([sum(n[0] == "not" for n in x["dag"]["nodes"]) for x in seen], [1])
+
+        def relabel(plan, done):
+            for c in plan["cuts"]:
+                for p in c["ports"]:
+                    p["view"] = "same"
+        with self.assertRaisesRegex(RegionError, "cuts.*ports"):
+            run(relabel)
+
+        def omit(plan, done):
+            for x in done.statements.values():
+                x["dag"] = dict(x["dag"], nodes=[n for n in x["dag"]["nodes"] if n[0] != "not"])
+        with self.assertRaisesRegex(RegionError, "instances.*dag"):
+            run(omit)
 
     def test_unrelated_definitions(self):
         """Pairs (p,p), (q,p) and (q,q) do not relate the old p to the new q."""

@@ -73,8 +73,22 @@ def branch(shape, head):
     return conds[0][0], {c[1]: row for c, row in zip(conds, out, strict=True)}
 
 
-def lockstep(old, new, flips):
-    """Walk both shapes from entry. Report conflicts instead of guessing."""
+def exchanged(x, y):
+    """The positions say that the two branches have the same two targets in the opposite order.
+
+    A pass that inverts a condition keeps the block list, so this is a good guess and not more.
+    """
+    old, new = ([row[w][1] for w in (True, False)] for row in (x, y))
+    return old[0] != old[1] and old == new[::-1]
+
+
+def lockstep(old, new, flips, layout=False):
+    """Walk both shapes from entry. Report conflicts instead of guessing.
+
+    `flips` are branches whose first guess is reversed. `layout` lets the positions of the blocks decide
+    where the contents of the successors do not. The result has all reversed branches in `flips`.
+    """
+    flips = set(flips)
     pairs, routes, gaps, open_choices = {}, [], [], []
     back = {}
     todo = [(old.graph.entry, new.graph.entry)]
@@ -96,6 +110,8 @@ def lockstep(old, new, flips):
             flip = scores[1] > scores[0]
             if scores[0] == scores[1]:
                 open_choices.append(a)
+                if layout and exchanged(x[1], y[1]):
+                    flips.add(a)
             if a in flips:
                 flip = not flip
             for w in (True, False):
@@ -128,6 +144,11 @@ def candidates(old, new, limit):
     base = lockstep(*shapes, frozenset())
     found = [base]
     todo = [frozenset([b]) for b in base["choices"]]
+    if len(todo) > 1:
+        # Several branches can change together. One reversed branch at a time does not find that.
+        together = frozenset(lockstep(*shapes, frozenset(), layout=True)["flips"])
+        if len(together) > 1:
+            todo.insert(0, together)
     if base["gaps"]:
         todo += [frozenset([a]) for a in base["pairs"] if branch(shapes[0], a) and a not in base["choices"]]
     truncated = False

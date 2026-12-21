@@ -257,6 +257,8 @@ class Pairs:
     CASES = None
     SAMPLES = SAMPLES
     SHARDS = SHARDS
+    # The results of a correct pair that the tool does not prove.
+    UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
 
     @classmethod
     def setUpClass(cls):
@@ -296,7 +298,8 @@ class Pairs:
                     self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
                     self.assertFalse(again.get("function"))
                 elif expected == flag_cases.VALID:
-                    self.assertIn(row["status"], ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED"))
+                    self.assertIn(row["status"], self.UNDECIDED)
+                    self.assertNotEqual(function.get("status"), "REFUTED")
                 else:
                     self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row)
                     self.assertEqual((function["status"], again["function"]["status"]), (expected, expected))

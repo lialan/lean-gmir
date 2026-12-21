@@ -213,8 +213,9 @@ def boundary_rows(inputs, graphs, semantics=None):
     One input is the sign bit of a narrower type of the functions, or half of the signed limit. The other
     inputs are 2. If an operand has a limit, one more input goes through the values next to that limit.
 
-    The last rows have a signed limit with minus one, for the overflow of a signed division, and the signed
-    maximum with 2, for a sum that wraps.
+    The last rows have a signed limit with minus one, for the overflow of a signed division, and the largest
+    signed or unsigned value, for a sum that wraps. There, the other inputs are 2 or their largest value, so that
+    a comparison with the sum can take both branches.
     """
     types = {t for g in graphs for i in g.instrs for t in (*i["defs"], *(r["type"] for r in i["reads"]))}
     signs = {7, 15, 31, *(w - 1 for w in map(bits, types) if w)}
@@ -228,8 +229,9 @@ def boundary_rows(inputs, graphs, semantics=None):
              for n in near for x in dict.fromkeys((1, 1 << max(w - 2, 0))) if n < 1 << u]
     rows += [[1 << k if j == i else (1 << v) - 1 for j, v in enumerate(widths)]
              for i, w in first for k in sorted(signs) if k < w]
-    rows += [[(1 << w - 1) - 1 if j == i else rest for j, rest in enumerate(others)]
-             for i, w in first for others in ([2 % (1 << v) for v in widths], [(1 << v) - 1 for v in widths])]
+    rows += [[top if j == i else rest for j, rest in enumerate(others)]
+             for i, w in first for top in ((1 << w - 1) - 1, (1 << w) - 1)
+             for others in ([2 % (1 << v) for v in widths], [(1 << v) - 1 for v in widths])]
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
 
 

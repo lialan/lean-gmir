@@ -15,6 +15,8 @@ uses the condition for the composition of regions.
   target division traps.
 * `InstsSim.traps`  a changed region whose new side can trap. Each trap of the
   new side has a trap of the old side as its reason.
+* `InstsSim.flipTraps`  the same for a region that also gives the complement of a
+  branch condition.
 -/
 
 namespace GMIR
@@ -264,22 +266,34 @@ theorem guardRule_valid {cs ct : List (Expr 1)} {r : Rule} :
 theorem TrapValid.plain {cs : List (Expr 1)} {r : Rule} (v : r.Valid) : TrapValid cs [] r :=
   fun e sound guard _ => ⟨(fun _ m => by cases m), v e sound guard⟩
 
-/-- One more output that both sides compute by the same expression (`regionRule_keep`). -/
+/-- One more output that both sides compute by the same expression (`flipRule_keep`). -/
+theorem TrapValid.flipKeep {cs ct : List (Expr 1)} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
+    {o : Nat × Nat × Nat} {os : List (Bool × Nat × Nat × Nat)}
+    (h : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1 =
+         symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2)
+    (v : TrapValid cs ct (flipRule A B ins ca cb os)) :
+    TrapValid cs ct (flipRule A B ins ca cb ((false, o) :: os)) := by
+  intro e sound guard hs
+  obtain ⟨ht, vals⟩ := v e sound guard hs
+  refine ⟨ht, fun x hx => ?_⟩
+  simp only [flipRule, List.map_cons, List.mem_cons] at hx
+  rcases hx with hx | hx
+  · subst hx
+    show Refines ((symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).eval e)
+      ((symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2).eval e)
+    rw [h]
+    exact .refl _
+  · exact vals x hx
+
+/-- `flipKeep` for a region without a complement (`regionRule_keep`). -/
 theorem TrapValid.keep {cs ct : List (Expr 1)} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
     {o : Nat × Nat × Nat} {os : List (Nat × Nat × Nat)}
     (h : symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1 =
          symExec B (initSym (ins.map fun x => (x.1, x.2.2)) cb) o.1 o.2.2)
     (v : TrapValid cs ct (regionRule A B ins ca cb os)) :
     TrapValid cs ct (regionRule A B ins ca cb (o :: os)) := by
-  intro e sound guard hs
-  obtain ⟨ht, vals⟩ := v e sound guard hs
-  refine ⟨ht, fun x hx => ?_⟩
-  simp only [regionRule, List.map_cons, List.mem_cons] at hx
-  rcases hx with hx | hx
-  · subst hx
-    simp only [h]
-    exact .refl _
-  · exact vals x hx
+  rw [← flipRule_plain] at v ⊢
+  exact v.flipKeep h
 
 /-! ## Composition -/
 
@@ -298,73 +312,65 @@ def oldConds (A : List Inst) (ins ca : List (Nat × Nat × Nat)) : List (Expr 1)
 def newConds (B : List Inst) (ins cb : List (Nat × Nat × Nat)) : List (Expr 1) :=
   trapConds B (initSym (ins.map fun x => (x.1, x.2.2)) cb)
 
-/-- `regionOK` without the demand that the new side is safe. The old conditions
+/-- `flipRegionOK` without the demand that the new side is safe. The old conditions
     that the proof uses must keep their value on the new side. -/
-def trapRegionOK (D : Rel) (A B : List Inst) (ins ca cb outs : List (Nat × Nat × Nat))
-    (is us : List Nat) (D' : Rel) : Bool :=
+def flipTrapRegionOK (D : Rel) (A B : List Inst) (ins ca cb : List (Nat × Nat × Nat))
+    (outs : List (Bool × Nat × Nat × Nat)) (is us : List Nat) (D' : Rel) : Bool :=
   ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
   subsetOf ca D.oldConst && subsetOf cb D.newConst &&
   (pick (oldConds A ins ca) is ++ pick (oldConds A ins ca) us).all (Expr.monoOn (inputOK ins)) &&
-  outs.all (fun o =>
-    (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).monoOn (inputOK ins)) &&
-  frameOK D (A.map Inst.def) (B.map Inst.def) outs (litsOf A) (litsOf B) D'
+  outs.all (fun o => (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca)
+    (if o.1 then 1 else o.2.1) o.2.2.1).monoOn (inputOK ins)) &&
+  frameOK D (A.map Inst.def) (B.map Inst.def) (plainOuts outs) (litsOf A) (litsOf B) D' (flipOuts outs)
 
 /-- A changed region whose new side can trap. `is` names the old conditions that
     the local statement assumes. Each condition of the new side is a conclusion of
     that statement (`ct`) or an old condition itself (`us`): a division that both
     sides run with related operands needs no local proof. -/
-theorem InstsSim.traps {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (Nat × Nat × Nat)}
-    {is us ks : List Nat} {ct : List (Expr 1)}
-    (valid : TrapValid (pick (oldConds A ins ca) is) ct (regionRule A B ins ca cb outs))
+theorem InstsSim.flipTraps {D D' : Rel} {A B : List Inst} {ins ca cb : List (Nat × Nat × Nat)}
+    {outs : List (Bool × Nat × Nat × Nat)} {is us ks : List Nat} {ct : List (Expr 1)}
+    (valid : TrapValid (pick (oldConds A ins ca) is) ct (flipRule A B ins ca cb outs))
     (new : newConds B ins cb = pick (ct ++ pick (oldConds A ins ca) us) ks)
-    (ok : trapRegionOK D A B ins ca cb outs is us D' = true) : InstsSim D A B D' := by
-  simp only [trapRegionOK, Bool.and_eq_true, List.all_eq_true, subsetOf, decide_eq_true_eq] at ok
+    (ok : flipTrapRegionOK D A B ins ca cb outs is us D' = true) : InstsSim D A B D' := by
+  simp only [flipTrapRegionOK, Bool.and_eq_true, List.all_eq_true, subsetOf, decide_eq_true_eq] at ok
   obtain ⟨⟨⟨⟨⟨hin, hca⟩, hcb⟩, hconds⟩, hmono⟩, hframe⟩ := ok
   intro so sn hd to run
   have eo := execInsts_pure run
   subst eo
-  let ro := ins.map fun x => (x.1, x.2.1)
-  let rn := ins.map fun x => (x.1, x.2.2)
-  have so_init := initSym_eval ro ca so fun w i n c => hd.oldConst w i n (hca _ c)
-  have sn_init := initSym_eval rn cb sn fun w i n c => hd.newConst w i n (hcb _ c)
-  have envs : EnvRefines (inputOK ins) (plainEnv (initRead ro so)) (plainEnv (initRead rn sn)) := by
-    intro w j okj
-    simp only [inputOK] at okj
-    simp only [plainEnv, initRead, ro, rn, List.getElem?_map]
-    cases g : ins[j]? with
-    | none => simp [g] at okj
-    | some x =>
-      simp only [g, beq_iff_eq] at okj
-      subst okj
-      simp only [Option.map_some]
-      exact hd.related (hin x (List.mem_of_getElem? g))
-  have sound : (plainEnv (initRead rn sn)).Sound := by
-    intro w i
-    refine ⟨by simp [plainEnv], ?_⟩
-    cases (plainEnv (initRead rn sn)).read w i <;> simp [plainEnv]
+  have so_init := initSym_eval (ins.map fun x => (x.1, x.2.1)) ca so fun w i n c => hd.oldConst w i n (hca _ c)
+  have sn_init := initSym_eval (ins.map fun x => (x.1, x.2.2)) cb sn fun w i n c => hd.newConst w i n (hcb _ c)
   -- The old side ran, so its conditions hold. A defined bit has the same value on the new side.
-  have old := (execInsts_conds so_init).1 run
+  have old : Holds (oldEnv ins so) (oldConds A ins ca) := (execInsts_conds so_init).1 run
   have carry : ∀ qs, (∀ c ∈ pick (oldConds A ins ca) qs, c.monoOn (inputOK ins) = true) →
-      Holds (plainEnv (initRead rn sn)) (pick (oldConds A ins ca) qs) := by
+      Holds (newEnv ins sn) (pick (oldConds A ins ca) qs) := by
     intro qs mono c m
-    have r := Expr.eval_mono envs c (mono c m)
+    have r := Expr.eval_mono (region_envs hd hin) c (mono c m)
     rw [pick_holds old qs c m] at r
     exact r.eq_of_val
   have hs := carry is fun c m => hconds c (List.mem_append.2 (.inl m))
   have hu := carry us fun c m => hconds c (List.mem_append.2 (.inr m))
-  obtain ⟨ht, vals⟩ := valid _ sound rfl hs
+  obtain ⟨ht, vals⟩ := valid _ (newEnv_sound ins sn) rfl hs
   have runs : execInsts B sn = some (pureExec B sn) := by
     refine (execInsts_conds sn_init).2 ?_
     have all := pick_holds (ht.append hu) ks
     rw [← new] at all
     exact all
-  refine ⟨pureExec B sn, runs, ?_⟩
-  refine hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_ (pureExec_lits A so) (pureExec_lits B sn)
-  intro w a b m
-  rw [← symExec_eval A _ so (initRead ro so) so_init w a, ← symExec_eval B _ sn (initRead rn sn) sn_init w b]
-  exact (Expr.eval_mono envs _ (hmono (w, a, b) m)).trans
-    (vals ⟨w, symExec A (initSym ro ca) w a, symExec B (initSym rn cb) w b⟩
-      (List.mem_map.2 ⟨(w, a, b), m, rfl⟩))
+  obtain ⟨low, high⟩ := region_values (A := A) (B := B) hd hin hca hcb
+  obtain ⟨plain, flipped⟩ := flip_outputs (fun o m => low _ _ (hmono o m)) high vals
+  exact ⟨pureExec B sn, runs, hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) plain
+    (pureExec_lits A so) (pureExec_lits B sn) flipped⟩
+
+/-- `flipTraps` for a region without a complement. -/
+def trapRegionOK (D : Rel) (A B : List Inst) (ins ca cb outs : List (Nat × Nat × Nat))
+    (is us : List Nat) (D' : Rel) : Bool :=
+  flipTrapRegionOK D A B ins ca cb (outs.map fun o => (false, o)) is us D'
+
+theorem InstsSim.traps {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (Nat × Nat × Nat)}
+    {is us ks : List Nat} {ct : List (Expr 1)}
+    (valid : TrapValid (pick (oldConds A ins ca) is) ct (regionRule A B ins ca cb outs))
+    (new : newConds B ins cb = pick (ct ++ pick (oldConds A ins ca) us) ks)
+    (ok : trapRegionOK D A B ins ca cb outs is us D' = true) : InstsSim D A B D' :=
+  .flipTraps (by rw [flipRule_plain]; exact valid) new ok
 
 /-- An instruction of the new side only, whose divisor is a known safe literal. -/
 def safeOnlyOK (D : Rel) (i : Inst) (D' : Rel) : Bool :=
