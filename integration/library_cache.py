@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -19,7 +20,7 @@ import time
 from worker import LIBRARY_LIMIT, ROOT, canonical, digest
 
 VARIABLE = "GMIR_TEST_LIBRARY_CACHE"
-FORMAT = 2
+FORMAT = 3
 # Longer than one library check (LIBRARY_LIMIT). After it, a waiting process runs its own check.
 WAIT = LIBRARY_LIMIT + 60
 # The files that Lean and the loader read: module parts and shared libraries. Lean does not read Lake's
@@ -45,20 +46,26 @@ def directory():
 
 
 def listing(root):
-    """Map every folder and every input file below `root` to its real path. An unreadable folder is an error.
+    """Map every folder below `root` to its real path and entry names, and every input file to its real path.
 
     An empty folder matters: Lean takes a package from the first search root that has a folder or an
     .olean file with its name, also if the module is then missing there. The real path matters too:
     `leanchecker` gets the module name from it and ignores a file whose real path is outside the roots.
+
+    Lean reads the metadata of every entry before it looks at the name, and an error stops the check. So
+    each entry counts here, and each error is an error. `os.walk` hides such errors.
     """
-    def fail(exc):
-        raise exc
-    folders, files = {}, {}
-    for folder, _, names in os.walk(root, onerror=fail, followlinks=True):
-        real = folders[folder] = os.path.realpath(folder, strict=True)
-        for name in filter(INPUT.search, names):
+    folders, files, waiting = {}, {}, [str(root)]
+    while waiting:
+        folder = waiting.pop()
+        real, names = os.path.realpath(folder, strict=True), sorted(os.listdir(folder))
+        folders[folder] = [real, names]
+        for name in names:
             path = os.path.join(folder, name)
-            files[path] = os.path.realpath(path, strict=True) if os.path.islink(path) else os.path.join(real, name)
+            if stat.S_ISDIR(os.stat(path).st_mode):
+                waiting.append(path)
+            elif INPUT.search(name):
+                files[path] = os.path.realpath(path, strict=True) if os.path.islink(path) else os.path.join(real, name)
     return folders, files
 
 

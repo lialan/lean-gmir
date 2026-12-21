@@ -217,6 +217,40 @@ class Fake(unittest.TestCase):
         for _ in range(2):
             self.assertEqual(self.check(), (1, 0))
 
+    def test_an_entry_that_lean_cannot_read_is_checked(self):
+        # Lean reads the metadata of each entry on the search path, also if the name is not a module name.
+        # With one of these links the real `leanchecker` stops with an error.
+        loop, folder, closed = self.library / "GMIR/loop", self.library / "GMIR/Closed", self.root / "closed"
+        self.write(closed / "in/file", "")
+
+        def unreadable():
+            closed.chmod(0)
+            folder.symlink_to(closed / "in")
+        self.addCleanup(closed.chmod, 0o700)
+        for link, change in ((loop, lambda: loop.symlink_to(loop)), (folder, unreadable)):
+            with self.subTest(link.name):
+                self.check()
+                self.assertEqual(self.check(), (0, 1))
+                old = self.entries()
+                change()
+                with self.assertRaises(OSError):
+                    link.stat()
+                (self.root / "fail").touch()
+                with self.assertRaisesRegex(RuntimeError, "wrong declaration"):
+                    self.check()
+                (self.root / "fail").unlink()
+                for _ in range(2):
+                    self.assertEqual(self.check(), (1, 0))
+                self.assertEqual(self.entries(), old)
+                link.unlink()
+                self.assertEqual(self.check(), (0, 1))
+
+    def test_a_new_entry_of_another_type_is_checked(self):
+        self.check()
+        self.write(self.library / "GMIR/note", "")
+        self.assertEqual(self.check(), (1, 0))
+        self.assertEqual(self.check(), (0, 1))
+
     def test_a_changed_tool_or_command_is_checked(self):
         self.check()
         self.assertEqual(self.check("import AMDGCN\n"), (1, 0))

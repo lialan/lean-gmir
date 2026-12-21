@@ -51,6 +51,9 @@ library path and the tools.
 - Each folder below these paths, also an empty one, and the order and real
   location of the paths. Lean takes a package from the first path that has a
   folder or an `.olean` file with its name. An empty folder can thus hide a module.
+- The name of each entry in these folders, also of files that are not modules. Lean
+  reads the metadata of each entry, and an error there stops `leanchecker`. If the
+  metadata of an entry cannot be read, the check runs and nothing is stored.
 - The real path of each of these files and folders. `leanchecker` gets the module
   name from it and ignores a file whose real path is outside the search paths. If
   a link has no target, the check runs and nothing is stored.
@@ -115,24 +118,24 @@ a small stand-in for the toolchain (`Fake`) and runs the real commands
 three tests in three processes, without and with an empty cache. Both modes run at
 the same time under the same load.
 
-One run on 2026-12-21, on 32 cores with a load average of 50 at the end, mostly
+One run on 2026-12-21, on 32 cores with a load average of 84 at the end, mostly
 from other work:
 
 | | Without the cache | With the cache |
 | --- | --- | --- |
 | Runs of `leanchecker` | 6 | 3 |
-| CPU time | 501.9 s | 350.0 s |
-| Wall time of the group | 107.8 s | 107.8 s |
-| `test_regions` `test_counts` | 107.8 s | 107.8 s |
-| `test_cli_automatic` `test_search_failures` | 57.0 s | 53.3 s |
-| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 55.3 s | 62.3 s |
+| CPU time | 506.2 s | 352.4 s |
+| Wall time of the group | 116.4 s | 121.5 s |
+| `test_regions` `test_counts` | 116.4 s | 121.5 s |
+| `test_cli_automatic` `test_search_failures` | 61.1 s | 49.7 s |
+| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 58.1 s | 71.8 s |
 
 The three searches share one check. The two replays keep their own checks, and
-they are the other two runs. The cache saved CPU time and no wall time of the group.
+they are the other two runs. The cache saved CPU time, but it did not make the group faster.
 The slowest test decides the wall time, and the wall times of one run under load are
 not precise. A test with only one library check before its replay gains nothing if
 it waits for the check of another process. One read of all inputs (13,411 files,
-about 3 GB) took 2.8 s to 3.0 s with a load average of 63. A reuse and a
+about 3 GB) took 3.9 s to 4.1 s with a load average of 73. A reuse and a
 stored check each need two reads.
 
 Repeat it with this command:
