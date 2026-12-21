@@ -336,6 +336,11 @@ GMIR_ENTRY = [
     ("GMIR/Simulation.lean", "GMIR.", "Program.refines_of_blocks", "function theorem, default conclusion"),
     ("GMIR/Total.lean", "GMIR.", "Program.total_of_certificate", "function theorem, total conclusion"),
     ("GMIR/Refute.lean", "GMIR.", "Program.not_refines_of_refutes", "function refutation from one entry state"),
+    ("GMIR/Choice.lean", "GMIR.", "ChoiceProgram.refines_of_blocks",
+     "function theorem for nondeterministic values, default conclusion"),
+    ("GMIR/Choice.lean", "GMIR.", "ChoiceProgram.not_refines_of_refutes",
+     "function refutation: one execution of the new side against every execution of the old side"),
+    ("GMIR/ChoiceRegion.lean", "GMIR.", "ChoicesSim.planned", "step rule: a changed region with choices"),
     ("GMIR/Simulation.lean", "GMIR.", "regionRule_keep", "region rule: a kept register"),
     ("GMIR/Simulation.lean", "GMIR.", "regionRule_refl", "region rule: an equal register"),
 ]
@@ -377,7 +382,8 @@ def adapters():
     machine = line_of("GMIR/Program.lean", r"^def Program.machine")[0]
     adapter = line_of("integration/region_replay.py", r"^class Adapter")[0]
     render = line_of("integration/region_program.py", r"^def render\(")[0]
-    top = line_of("integration/region_program.py", r"Program.refines_of_blocks G")[0]
+    top = line_of("integration/region_program.py", r"\{kind\}\.refines_of_blocks G")[0]
+    choice = line_of("GMIR/Choice.lean", r"^theorem ChoiceProgram\.refines_of_blocks\b")[0]
     slots = line_of("tests/RegionMutableSlots.lean", r"^abbrev slotM")[0]
     theorem = line_of("tests/RegionMutableSlots.lean", r"^theorem count_mask_slots \(")[0]
     gmir_doc = f"""# Adapter (a): GMIR programs
@@ -386,7 +392,8 @@ Pointers:
 - `GMIR/Program.lean:{machine}` `Program.machine`: a GMIR program as a `RegionCore.Machine`. The state is a
   configuration of block number and register file (`Config`); the observation is `Obs`.
 - `integration/region_program.py:{render}` `render`: writes the two programs and the function theorem as Lean
-  source. Line {top} states `theorem top : old.Refines new := Program.refines_of_blocks ...`.
+  source. Line {top} applies `Program.refines_of_blocks`. If a side has a nondeterministic value, both sides
+  are a `ChoiceProgram`, and the line applies `ChoiceProgram.refines_of_blocks` (`GMIR/Choice.lean:{choice}`).
 - `integration/region_replay.py:{adapter}` `Adapter`: what strict replay needs to know about GMIR (syntax,
   capture check, semantic profile, checker and search digests).
 
@@ -418,7 +425,7 @@ Only the relation and the per-step lemmas are specific to this machine. The resu
 interface. It is not a machine-code correctness claim. Other abstract machines on the same core:
 `tests/RegionLoop.lean` (the loop rule `LoopProof`), `tests/RegionRelation.lean` (relations over slot readers).
 """
-    pointers = ["GMIR/Program.lean", "GMIR/Simulation.lean", "integration/region_program.py",
+    pointers = ["GMIR/Program.lean", "GMIR/Simulation.lean", "GMIR/Choice.lean", "integration/region_program.py",
                 "integration/region_replay.py", "tests/RegionMutableSlots.lean",
                 "region-core/lean/RegionCore/Simulation.lean", behavior]
     return gmir_doc, slot_doc, shared, pointers
