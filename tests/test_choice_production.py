@@ -5,8 +5,10 @@
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -14,11 +16,13 @@ import choice_cases
 import choice_flows
 import region_fixtures as fx
 import region_replay
-from region_core.canon import RegionError
+from region_core import proofplan
+from region_core.canon import RegionError, digest
 from test_flags import AXIOMS, environment, gmir, replay
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
+LLC = os.environ.get("LLC") or shutil.which("llc")
 SHARDS = 6
 # Correct pairs without a verdict. In c05 the target has fewer blocks. In c06 a freeze leaves a loop, and a
 # relation cannot say that the register before the loop is defined.
@@ -150,6 +154,44 @@ class Production(unittest.TestCase):
     def test_c16(self):
         """Each output alone has the same values on both sides. The pair of outputs does not."""
         self.decided(REFUTED, "c16_joint")
+        self.decided(PROVED, "c16_defined")
+
+    def documents(self, name):
+        return [json.loads((self.evidence(name) / (part + ".json")).read_text())
+                for part in ("proof-plan", "composition", "instances")]
+
+    def test_the_proof_plan_names_the_premises_of_the_theorem(self):
+        """The root rests on the certificates that the composition uses, and never on a refuted statement."""
+        planned = 0
+        for name in (n for n, r in self.rows.items() if r["status"] == PROVED):
+            with self.subTest(name):
+                plan, composition, records = self.documents(name)
+                nodes = {x["id"]: x for x in plan["nodes"]}
+                root, = (x for x in plan["nodes"] if x["kind"] == "root")
+                reached, todo = set(), [root["id"]]
+                while todo:
+                    if (at := todo.pop()) not in reached:
+                        reached.add(at)
+                        todo += nodes[at]["dependencies"]
+                self.assertEqual({nodes[k]["status"] for k in reached}, {"checked"})
+                premises = {nodes[k]["statementKey"] for k in reached if nodes[k]["kind"] in ("local", "planned")}
+                steps = [s for b in composition["blocks"] for s in b["steps"]]
+                used = {s["certificate"].removesuffix(".gmir") for s in steps if s["kind"] == "planned"}
+                status = {x["statementKey"]: x["status"] for x in records["instances"]}
+                self.assertEqual(premises, used or set(status))
+                if used:
+                    planned += 1
+                    self.assertTrue(all(x["status"] == "unresolved" for x in plan["nodes"] if x["kind"] == "apply"))
+                for x in plan["nodes"]:
+                    if x["kind"] == "local":
+                        self.assertEqual(x["status"], "checked" if status[x["statementKey"]] == PROVED else "unresolved")
+        self.assertGreater(planned, 20)
+
+    def test_c16_the_refuted_region_is_no_premise(self):
+        plan, composition, records = self.documents("c16_defined")
+        self.assertIn(REFUTED, [x["status"] for x in records["instances"]])
+        node, = (x for x in plan["nodes"] if x["kind"] == "composition")
+        self.assertEqual((node["coveredIds"], node["status"]), (digest(composition), "checked"))
 
     def steps(self, name):
         doc = json.loads((self.evidence(name) / "composition.json").read_text())
@@ -204,7 +246,7 @@ class Forgery(unittest.TestCase):
             shutil.copytree(out, copy)
             path = copy / source.relative_to(out)
             if change:
-                edit(path, file, change)
+                edit(path, file, (lambda doc: change(doc, path)) if file == "proof-plan.json" else change)
             reseal(path)
             try:
                 return region_replay.strict(path)["status"]
@@ -273,6 +315,48 @@ class Forgery(unittest.TestCase):
         def other_certificate(doc):
             planned(doc)["certificate"] = "0" * 64 + ".gmir"
         self.forged("c04_one_choice", "composition.json", other_value, no_claim, other_mask, no_coin, other_certificate)
+
+    def test_forged_proof_plan(self):
+        """The plan may not rest on the refuted statement of the region, or leave out the certificate of the step."""
+        def region_premises(doc, path):
+            """The plan of a composition that uses the certificates of the regions."""
+            files = [json.loads((path / (n + ".json")).read_text()) for n in (
+                "alignment", "contract", "coverage", "regions", "relations", "instances")]
+            files[3], files[5] = files[3]["regions"], files[5]["instances"]
+            doc.update(proofplan.build(*files, theorem=doc["theorem"]))
+
+        def refuted_is_checked(doc, path):
+            next(x for x in doc["nodes"] if x["kind"] == "local").update(status="checked")
+
+        def no_step(doc, path):
+            doc["nodes"] = [x for x in doc["nodes"] if x["kind"] != "planned"]
+        self.forged("c16_defined", "proof-plan.json", region_premises, refuted_is_checked, no_step)
+
+
+class Verifier(unittest.TestCase):
+    @unittest.skipUnless(LLC, "no llc: set LLC or PATH")
+    def test_the_snapshots_are_valid_mir(self):
+        """The machine verifier accepts both sides of each pair of choice_flows.py.
+
+        The model pin checks the liveness of physical registers by default. An older llc needs the explicit property.
+        """
+        tracked = "isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n"
+        cases = choice_flows.build()
+        with tempfile.TemporaryDirectory() as tmp:
+            def verify(text):
+                path = Path(tmp) / "input.mir"
+                path.write_text(text)
+                return subprocess.run([LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
+                                      capture_output=True, text=True)
+            for side in (0, 1):
+                text = fx.module({n: c[side] for n, c in cases.items()}).replace(*tracked)
+                self.assertEqual(text.count("tracksRegLiveness: true"), len(cases))
+                run = verify(text)
+                self.assertEqual(run.returncode, 0, run.stderr[:3000])
+            # Without the live-in registers the verifier must reject the function.
+            run = verify(text.replace("liveins: $vgpr0, $vgpr1\n", ""))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("undefined physical register", run.stderr)
 
 
 if __name__ == "__main__":

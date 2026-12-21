@@ -158,6 +158,21 @@ digest of the statement. The renderer makes `planRule` again from the two progra
 and Lean compares it with the rewrite of the certificate (`rfl`). Strict replay does
 the same from the snapshots, and it checks each certificate again.
 
+The statement of a region has no assumption about its inputs, so it can be wrong when
+the function is correct. An example is `G_XOR %f, %f` for `0`, where `%f` is the
+result of a `G_FREEZE`: only a poison `%f` is a counterexample. `instances.json`
+keeps this counterexample. It is no premise of the theorem. `proof-plan.json` thus has
+two parts if the composition has steps `planned`:
+
+- The nodes `planned`, `composition`, `loop` and `root` are `checked`. The root rests
+  on them only. A node `planned` names its certificate and the places of its steps.
+- The nodes of the regions (`local`, `apply`, `context`, `source`, `boundary`, `gap`)
+  have the status that they have without a theorem. A refuted statement is
+  `unresolved`.
+
+A composition without such a step uses the certificates of the regions, and its proof
+plan is as before. Strict replay makes the plan again from the composition.
+
 The rule needs the same blocks on both sides. A function with fewer blocks, or a
 freeze that moves out of a loop, has no proof.
 
@@ -165,10 +180,12 @@ freeze that moves out of a loop, has no proof.
 a loop and several changed regions. [test_choice_production.py](../../tests/test_choice_production.py)
 runs all pairs with `gmir diff` and strict replay. Its set `OPEN` lists each correct
 pair that has no verdict. The class `Forgery` changes the evidence of a refutation, a
-composition and a plan, and strict replay must reject each change.
+composition, a plan and a proof plan, and strict replay must reject each change. The
+class `Verifier` gives the snapshots of choice_flows.py to the machine verifier of
+LLVM. It needs `llc` on `PATH` or in `LLC`.
 
 ```sh
-python3 -S -m unittest discover -s tests -p test_choice_production.py
+LLC=/path/to/llc python3 -S -m unittest discover -s tests -p test_choice_production.py
 ```
 
 ## Acceptance cases

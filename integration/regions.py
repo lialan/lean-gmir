@@ -418,6 +418,9 @@ class Case:
                 names = [(x["certificate"], x["rewrite"]) for x in records]
             else:
                 names = [(name, evidence.statement_name(name)) for name in evidence.planned(doc)]
+                if not names and not self.ready():
+                    # Without a planned step, strict replay needs a certificate of each region.
+                    raise region_compose.Failure("a region has no certificate")
             if self.contract["conclusion"] == contract.TOTAL:
                 # The total conclusion also needs old-side termination. Without a rank the row stays as it is.
                 doc["conclusion"] = contract.TOTAL
@@ -471,7 +474,7 @@ class Case:
         self.files["relations.json"] = self.relations
         self.files["proof-plan.json"] = proofplan.build(
             self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations,
-            self.records, theorem=checked["theorem"])
+            self.records, theorem=checked["theorem"], composition=doc)
         self.composed = dict(status="PROVED", theorem=checked["theorem"], axioms=checked["axioms"],
                              leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]],
                              **{k: checked[k] for k in ("transport",) if k in checked})

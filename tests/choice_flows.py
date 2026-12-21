@@ -5,6 +5,9 @@ and the regions around them change. So each proof has a step for each choice, an
 regions, the blocks or the loop iterations. In the pairs of `changed` the choices themselves change, so the
 proof plans each source choice. In a REFUTED pair one target execution has a result that no source execution
 allows.
+
+Each function declares its live-in registers, so the machine verifier of LLVM accepts the snapshots
+(class `Verifier` in test_choice_production.py).
 """
 import region_fixtures as fx
 
@@ -15,6 +18,7 @@ PROVED, REFUTED, OPEN = "PROVED", "REFUTED", "OPEN"
 # One frozen value, read in both arms and after the merge. The poison input makes the choice visible.
 DIAMOND = """bb.0:
 successors: %bb.1, %bb.2
+liveins: $vgpr0, $vgpr1
 %x:_(i32) = COPY $vgpr0
 %y:_(i32) = COPY $vgpr1
 %zero:_(i32) = G_CONSTANT i32 0
@@ -41,6 +45,7 @@ HALF = "%b:_(i32) = G_UDIV %f, %two\n", "%b:_(i32) = G_LSHR %f, %one(i32)\n"
 # The body runs again, so each iteration has its own choice.
 LOOP = """bb.0:
 successors: %bb.1
+liveins: $vgpr0, $vgpr1
 %x:_(i32) = COPY $vgpr0
 %y:_(i32) = COPY $vgpr1
 %zero:_(i32) = G_CONSTANT i32 0
@@ -72,7 +77,7 @@ def loop(k, before="", inside=FREEZE):
 def block(code, *outputs):
     entry = ["%x:_(i32) = COPY $vgpr0", "%y:_(i32) = COPY $vgpr1", "%zero:_(i32) = G_CONSTANT i32 0",
              "%one:_(i32) = G_CONSTANT i32 1", "%two:_(i32) = G_CONSTANT i32 2"]
-    return fx.number(["bb.0:", *entry, *code.strip().splitlines(),
+    return fx.number(["bb.0:", "liveins: $vgpr0, $vgpr1", *entry, *code.strip().splitlines(),
                       *(f"$vgpr{k} = COPY {v}(i32)" for k, v in enumerate(outputs)),
                       "S_ENDPGM 0" + "".join(f", implicit $vgpr{k}" for k in range(len(outputs)))])
 
@@ -117,6 +122,9 @@ def changed():
         c13_narrow_wide=(block(undefined + each, "%a"), block("%a:_(i32) = COPY %y(i32)", "%a"), PROVED),
         c15_merge_wide=(block(FREEZE + second, "%f", "%g"), block(FREEZE, "%f", "%f"), PROVED),
         c15_each_use=(block(twice, "%f", "%g"), block(use + "%f:_(i32) = G_FREEZE %u\n", "%f", "%f"), PROVED),
+        # The region alone is wrong for a poison %f, and the freeze makes %f defined. So the region has a
+        # counterexample, and the theorem uses another statement.
+        c16_defined=(block(FREEZE, "%f", "%zero"), block(FREEZE + "%r:_(i32) = G_XOR %f, %f", "%f", "%r"), PROVED),
         # The choice changes in the first block, and two other blocks read it in changed regions.
         c17_changed=(diamond(0, anyext), diamond(1, sext), PROVED),
         # The changed choice and two changed regions, with an unchanged instruction between them. Both are observed.

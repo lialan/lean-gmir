@@ -54,12 +54,22 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
 
 
 def planned(composition):
-    """The certificates of the steps `planned`. No region record names them, so the composition does."""
-    names = {s.get("certificate") for b in (composition or {}).get("blocks", ()) for s in b["steps"]
-             if type(s) is dict and s.get("kind") == "planned"}
-    require(all(type(n) is str and re.fullmatch("[0-9a-f]{64}\\.gmir", n) for n in names),
-            "composition planned certificate name")
-    return sorted(names)
+    """The certificates of the steps `planned`, each with its places `[block, step]`.
+
+    No region record names them, so the composition does. A composition with such a step
+    uses no certificate of a region.
+    """
+    places, kinds = {}, set()
+    for b, block in enumerate((composition or {}).get("blocks", ())):
+        for k, s in enumerate(block["steps"]):
+            kinds.add(kind := s.get("kind") if type(s) is dict else None)
+            if kind == "planned":
+                name = s.get("certificate")
+                require(type(name) is str and re.fullmatch("[0-9a-f]{64}\\.gmir", name),
+                        "composition planned certificate name")
+                places.setdefault(name, []).append([b, k])
+    require(not {"planned", "region"} <= kinds, "composition mixes planned steps and region certificates")
+    return dict(sorted(places.items()))
 
 
 def statement_name(certificate):

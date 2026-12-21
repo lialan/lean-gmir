@@ -759,7 +759,8 @@ def entry_states(inputs, count, rng):
     else:
         def corner(w):
             top = (1 << w) - 1
-            return rng.choice((None, 0, 1, 2, top, top - 1, 1 << w - 1, (1 << w - 1) - 1, rng.getrandbits(w)))
+            value = rng.choice((None, 0, 1, 2, top, top - 1, 1 << w - 1, (1 << w - 1) - 1, rng.getrandbits(w)))
+            return value if value is None else value & top      # The value 2 does not fit in one bit.
         # A freeze and a flag need a poison input, a comparison needs a boundary value.
         fixed = [[None] * len(inputs), [0] * len(inputs), [1] * len(inputs), [(1 << w) - 1 for _, w in inputs]]
         rows = itertools.chain(fixed, ([corner(w) for _, w in inputs] for _ in range(count)))

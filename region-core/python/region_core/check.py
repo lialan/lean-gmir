@@ -180,9 +180,10 @@ def prepare(directory, adapter):
         demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
-    proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations)
+    composed = files.get("composition.json")
+    proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composed)
     again = proofplan.build(plan, contract, coverage, regions, relations, records,
-                            theorem=proved["theorem"] if proved else None)
+                            theorem=proved["theorem"] if proved else None, composition=composed)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
     # The function-level theorem. Its files and the trust note go together.
     function, composition = (files.get(name) for name in ("function.json", "composition.json"))

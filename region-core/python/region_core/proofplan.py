@@ -1,7 +1,7 @@
 """Share local statements while keeping every application and premise explicit."""
 from graphlib import CycleError, TopologicalSorter
 
-from . import schema
+from . import evidence, schema
 from .canon import digest, local_id, require
 
 
@@ -13,9 +13,15 @@ def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=
     return row
 
 
-def build(plan, contract, coverage, regions, relations, instances, theorem=None):
-    """`theorem` names the kernel-checked theorem about the whole function. With it every node is
-    checked: the theorem covers each application, context, boundary and loop. Ids ignore the status."""
+def build(plan, contract, coverage, regions, relations, instances, theorem=None, composition=None):
+    """`theorem` names the kernel-checked theorem about the whole function, and `composition` is its input.
+
+    If the composition uses the certificates of the regions, the theorem covers each application, context,
+    boundary and loop, so every node is checked. If it has steps `planned`, it uses only the certificates
+    of these steps. Then the root rests on them, and the statements of the regions, which can be refuted,
+    are no premise: their nodes keep the status that they have without a theorem. Ids ignore the status.
+    """
+    used = evidence.planned(composition) if theorem is not None else {}
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
@@ -73,31 +79,42 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None)
     for cut in plan["cuts"]:
         ports = [p["id"] for p in cut["ports"]]
         nodes.append(node("boundary", needs={ids[where[p]] for p in ports}, requires=ports, covered=cut["id"]))
+    aside = len(nodes) if used else 0   # The nodes before this one are no premise of the theorem.
+    if used:
+        for name, places in used.items():
+            nodes.append(node("planned", statement=name.removesuffix(".gmir"), covered=places))
+        nodes.append(node("composition", needs={x["id"] for x in nodes[aside:]}, covered=digest(composition)))
     loops = {}
     for x in relations["obligations"]:
         loops.setdefault(x["loop"], []).append(x)
+    whole = nodes[-1]["id"] if used else None
     for loop, rows in sorted(loops.items()):
-        nodes.append(node("loop", needs={ids["apply", r] for x in rows for r in x["regions"]},
+        nodes.append(node("loop", needs={whole} if used else {ids["apply", r] for x in rows for r in x["regions"]},
                           requires=[x["id"] for x in rows], covered=loop))
-    nodes.append(node("root", needs={x["id"] for x in nodes}, ensures=[
+    nodes.append(node("root", needs={x["id"] for x in nodes[aside:]}, ensures=[
         local_id(o) for o in contract["observations"]], covered=coverage["status"]))
     users = {x["id"]: [] for x in nodes}
     for x in nodes:
         for dep in x["dependencies"]:
             users[dep].append(x["id"])
     if theorem is not None:
-        for x in nodes:
+        for x in nodes[aside:]:
             x["status"] = "checked"
     return schema.stamp("ProofPlan/v1", alignmentHash=digest(plan), contractHash=digest(contract),
                         nodes=nodes, users=users, theorem=theorem)
 
 
-def validate(doc, regions, coverage, instances, relations=None):
+def validate(doc, regions, coverage, instances, relations=None, composition=None):
     """Check the saved DAG independently of reconstruction from the plan.
 
     With `relations`, each loop node must rest on each region that one of the
-    duties of that loop names.
+    duties of that loop names. If the `composition` of the theorem has steps
+    `planned`, the root and each loop rest on the certificates of these steps,
+    and on no statement of a region.
     """
+    used = evidence.planned(composition) if doc["theorem"] is not None else {}
+    proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"}
+    steps, whole, premises = {}, None, set()
     duties, apps, loops = {}, {}, set()
     for x in (relations or {}).get("obligations", ()):
         duties.setdefault(x["loop"], []).append(x)
@@ -109,8 +126,22 @@ def validate(doc, regions, coverage, instances, relations=None):
         key, kind, at = row["id"], row["kind"], row["coveredIds"]
         deps = set(row["dependencies"])
         require(key not in seen and deps <= seen.keys(), "proof-plan.nodes duplicate, cycle or dangling dependency")
-        require(row["status"] == "checked" if doc["theorem"] is not None else
+        premise = kind in ("planned", "composition", "loop", "root") if used else True
+        require(row["status"] == "checked" if doc["theorem"] is not None and premise else
                 kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
+        require(kind != "local" or row["status"] != "checked" or row["statementKey"] in proved,
+                "proof-plan.nodes a checked statement without a proof")
+        if used and premise:
+            require(deps <= premises, "proof-plan.nodes the theorem does not use this premise")
+            premises.add(key)
+        if kind == "planned":
+            name = str(row["statementKey"]) + ".gmir"
+            require(used.get(name) == at and name not in steps, "proof-plan.nodes planned step")
+            steps[name] = key
+        if kind == "composition":
+            require(used and whole is None and at == digest(composition) and steps.keys() == used.keys()
+                    and deps == set(steps.values()), "proof-plan.nodes composition")
+            whole = key
         if kind == "local":
             require(row["statementKey"] not in templates, "proof-plan.nodes duplicate template")
             templates[row["statementKey"]] = key
@@ -139,10 +170,12 @@ def validate(doc, regions, coverage, instances, relations=None):
                 owner[p] = key
         if kind == "loop" and relations is not None:
             require(at in duties and at not in loops and row["requires"] == [x["id"] for x in duties[at]]
-                    and {apps.get(r) for x in duties[at] for r in x["regions"]} <= deps, "proof-plan.nodes loop")
+                    and (deps == {whole} if used else {apps.get(r) for x in duties[at] for r in x["regions"]} <= deps),
+                    "proof-plan.nodes loop")
             loops.add(at)
         if kind == "root":
-            require(deps == seen.keys(), "proof-plan.nodes root")
+            require(deps == (premises - {key} if used else seen.keys()) and (whole is not None or not used),
+                    "proof-plan.nodes root")
         seen[key], uses[key] = row, []
         for d in deps:
             uses[d].append(key)
