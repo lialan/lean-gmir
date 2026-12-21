@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
 lake build
 export PATH="$PWD/.lake/build/bin:$PATH"
 lake env leanchecker GMIR

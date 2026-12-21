@@ -22,6 +22,11 @@ from region_core.graph.model import Graph
 from test_regions import gmir
 
 
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
+
 def edit(directory, name, change):
     """Apply one change to a JSON file and keep its canonical form."""
     path = directory / name

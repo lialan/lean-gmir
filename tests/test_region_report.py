@@ -4,6 +4,7 @@ Only a function theorem or refutation can decide a function claim.
 Rejected indexes include attempts to restore a retired rewrite basis.
 """
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,15 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-from slots import each
+from slots import HELD, each
 from test_region_replay import edit
 from test_regions import chain, gmir
+
+
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
 
 RETURNS = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"
@@ -89,7 +96,13 @@ class Basis(unittest.TestCase):
             assert (path / "run.json").read_bytes() != before, name
             cls.forged[name] = path
         jobs = {**{"ok-" + m: p for m, p in cls.outputs.items()}, **cls.forged}
-        cls.replays = dict(zip(jobs, each(replay, jobs.values())))
+        # Each replay can run a complete library check. So at most 8 replays run at the same time, and
+        # each one also holds a shared slot (tests/slots.py). A process that holds a slot runs them in order.
+        if HELD in os.environ:
+            cls.replays = dict(zip(jobs, each(replay, jobs.values())))
+        else:
+            with ThreadPoolExecutor(min(8, len(jobs))) as pool:
+                cls.replays = dict(zip(jobs, pool.map(lambda p: each(replay, [p])[0], jobs.values())))
 
     @classmethod
     def forgeries(cls):

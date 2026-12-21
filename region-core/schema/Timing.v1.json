@@ -98,6 +98,7 @@
    }
   },
   "optional": {
+   "library_replay_reuse_count": "int",
    "library_reuse_count": "int",
    "library_reuse_ms": "int"
   }

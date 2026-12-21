@@ -33,6 +33,7 @@ for _p in ("integration", "tests", "region-core/python"):
         sys.path.insert(0, str(ROOT / _p))
 
 import region_fixtures as fx  # noqa: E402
+import library_cache  # noqa: E402
 import proof  # noqa: E402
 import region_program  # noqa: E402
 import region_replay  # noqa: E402
@@ -622,6 +623,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory for the package")
     parser.add_argument("--log", type=Path, help="log file (default ~/gmir/p2-logs/handover-<time>.log)")
     args = parser.parse_args()
+    # The package is acceptance evidence, so each library check is a real one.
+    library_cache.disable()
     out = args.output.expanduser().resolve()
     if out.exists():
         parser.error(f"{out} exists; give a new directory")

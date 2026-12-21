@@ -1,10 +1,11 @@
-"""Compare one group of tests without and with the library cache of the tests.
+"""Compare one group of tests in the three modes of the library cache of the tests.
 
     python3 -B -S tests/bench_library_cache.py [module.Class.test ...]
 
-Both modes run at the same time, so they have the same machine load. In each mode every test has its own
-process, as in a stage gate. The cache is empty at the start. The output has one JSON line for each mode:
-the wall time, the CPU time of all processes and the number of `leanchecker` runs.
+The modes are: no cache (`off`), the first variable (`cache`) and both variables (`replay`). They run at the
+same time, so they have the same machine load. In each mode every test has its own process, as in a stage
+gate. The cache is empty at the start. The output has one JSON line for each mode: the wall time, the CPU
+time of all processes and the number of `leanchecker` runs.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -18,7 +19,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-VARIABLE = "GMIR_TEST_LIBRARY_CACHE"
+VARIABLE, REPLAY = "GMIR_TEST_LIBRARY_CACHE", "GMIR_TEST_LIBRARY_CACHE_REPLAY"
 # One function pair run and two proof searches. None of them has a time limit for a complete command.
 GROUP = ("test_regions.Batch.test_counts", "test_cli_automatic.Automatic.test_search_failures",
          "test_cli_automatic.Automatic.test_noisy_attempt_does_not_truncate_batch")
@@ -34,10 +35,12 @@ def one(mode, names):
         fake.write_text(f'#!/bin/sh\nfor x in "$@"; do\n  if [ "$x" = leanchecker ]; then echo "$@" >> "{calls}"; fi\n'
                         f'done\nexec "{shutil.which("lake")}" "$@"\n')
         fake.chmod(0o755)
-        env = {k: v for k, v in os.environ.items() if k not in (VARIABLE, "GMIR_CACHE")}
+        env = {k: v for k, v in os.environ.items() if k not in (VARIABLE, REPLAY, "GMIR_CACHE")}
         env.update(PATH=f"{tools}:{os.environ['PATH']}", PYTHONPATH=str(ROOT / "tests"))
-        if mode == "cache":
+        if mode != "off":
             env[VARIABLE] = str(Path(tmp) / "cache")
+        if mode == "replay":
+            env[REPLAY] = "1"
 
         def run(name):
             start = time.monotonic()
@@ -62,5 +65,5 @@ if __name__ == "__main__":
     else:
         names = sys.argv[1:] or GROUP
         runs = [subprocess.Popen([sys.executable, "-B", "-S", __file__, "--mode", mode, *names])
-                for mode in ("off", "cache")]
+                for mode in ("off", "cache", "replay")]
         sys.exit(max([run.wait() for run in runs], key=abs))

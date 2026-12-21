@@ -1279,8 +1279,9 @@ def kernel(source, *, replaying=False):
 
 
 # `library_reuse_*` counts the stored successes that replaced a library check. They are not checks.
+# `library_replay_reuse_count` is the part of them in the replay of new certificates.
 STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0,
-             library_reuse_count=0, library_reuse_ms=0)
+             library_reuse_count=0, library_reuse_ms=0, library_replay_reuse_count=0)
 
 
 def count(field, start):
@@ -1288,12 +1289,13 @@ def count(field, start):
     STATS[field] += round(1000 * (time.monotonic() - start))
 
 
-def check_library(source, *, replaying=False):
+def check_library(source, *, replaying=False, reuse=False):
     """Recheck the compiled library in the kernel. Nothing that uses a library that fails is accepted.
 
     `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
     the behavior semantics and the divergence theorems from the separate library RegionCore, so both
-    go to the same run. Tests can reuse a stored success (library_cache.py). Replay always runs the check.
+    go to the same run. Tests can reuse a stored success (library_cache.py). Replay runs the
+    check, unless `checked_results` asks for a reuse and both variables of the cache allow it.
     """
     modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
     command, env = ["lake","env","leanchecker",*modules], {"LEAN_NUM_THREADS": "4", **os.environ}
@@ -1309,12 +1311,14 @@ def check_library(source, *, replaying=False):
         STATS["library_check_count"] += 1
         count("library_check_ms", start)
 
-    if replaying or library_cache.directory() is None:
+    cached = (reuse and library_cache.replays()) if replaying else library_cache.directory() is not None
+    if not cached:
         recheck()
         return
     start = time.monotonic()
     if library_cache.reuse(command, env, recheck):
         STATS["library_reuse_count"] += 1
+        STATS["library_replay_reuse_count"] += replaying
         STATS["library_reuse_ms"] += round(1000 * (time.monotonic() - start))
 
 
@@ -1367,12 +1371,12 @@ def run_cases(sources, timeout=90):
     return results
 
 
-def check_sources(sources, *, replaying):
+def check_sources(sources, *, replaying, reuse=False):
     # Independent rewrites can share a Lean invocation. Keep a separate axiom
     # report for each theorem, in the same order as the input rewrites.
     for body in sources if len(sources) > 1 else ():
         demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
-    check_library("".join(sources), replaying=replaying)
+    check_library("".join(sources), replaying=replaying, reuse=reuse)
     return elaborate(sources, replaying=replaying)
 
 
@@ -1530,12 +1534,22 @@ def prove_batch(items, traces=None):
     return results
 
 
+# The option of the replay program for `checked_results`.
+REUSE = "--reuse-library-check"
+
+
 def checked_results(jobs):
-    """Replay canonical certificates in a fresh process before publishing them."""
+    """Replay canonical certificates in a fresh process before publishing them.
+
+    Only this replay can reuse a stored library check, and only in a test that sets both variables of
+    library_cache.py. The results then say so. Strict replay starts the same program without the option.
+    """
+    reuse = library_cache.replays()
     data = [canonical(package) + b"\n" for package, _, _ in jobs]
     paths = [path for _, path, _ in jobs]
-    run = run_tree([sys.executable, "-E", "-s", "-S", __file__, *paths], input=b"".join(data),
-                   stdout=subprocess.PIPE, timeout=replay_limit(len(jobs)))
+    run = run_tree([sys.executable, "-E", "-s", "-S", __file__, *([REUSE] if reuse else []), *paths],
+                   input=b"".join(data), stdout=subprocess.PIPE,
+                   timeout=replay_limit(len(jobs)) + (library_cache.WAIT if reuse else 0))
     run.check_returncode()
     reply = json.loads(run.stdout)
     for k, v in reply["stats"].items():
@@ -1543,6 +1557,8 @@ def checked_results(jobs):
     results = reply["results"]
     for (package, _, certificate), raw, result in zip(jobs, data, results, strict=True):
         demand(result["replay"] == "ACCEPTED" and result["status"] == package["body"]["status"])
+        if reply["stats"]["library_replay_reuse_count"]:
+            result["libraryCheck"] = "reused"
         if certificate:
             with certificate.open("xb") as out:
                 out.write(raw)
@@ -1747,10 +1763,10 @@ def reconstruct(data, original):
     return source, result
 
 
-def replay_many(items):
+def replay_many(items, *, reuse=False):
     jobs = [decode_certificate(data, original, allow_pair=True) for data, original in items]
     checks = [check for audits, _ in jobs for check in audits]
-    audits = check_sources([source for source, _ in checks], replaying=True)
+    audits = check_sources([source for source, _ in checks], replaying=True, reuse=reuse)
     for (_, expected), axioms in zip(checks, audits, strict=True):
         demand(axioms == expected)
     return [result for _, result in jobs]
@@ -1758,6 +1774,7 @@ def replay_many(items):
 
 if __name__ == "__main__":
     # One canonical JSON line per original MIR path. Replay never calls search.
-    answers = replay_many((data, Path(path).read_bytes())
-                          for data, path in zip(sys.stdin.buffer, sys.argv[1:], strict=True))
+    allowed = sys.argv[1:2] == [REUSE]
+    answers = replay_many(((data, Path(path).read_bytes())
+                           for data, path in zip(sys.stdin.buffer, sys.argv[1 + allowed:], strict=True)), reuse=allowed)
     print(json.dumps(dict(results=answers, stats=STATS)))

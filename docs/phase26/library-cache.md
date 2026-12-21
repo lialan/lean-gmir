@@ -4,38 +4,67 @@
 and before each replay. The run checks the complete compiled library in the
 kernel. A test suite repeats it for the same files. The cache in
 [library_cache.py](../../integration/library_cache.py) lets tests reuse one
-success of the run before the search.
+success of the run. It has two modes. Each mode needs its own variable.
 
-**The Release gate and the formal acceptance replay must run with
-`GMIR_TEST_LIBRARY_CACHE` unset.** The cache is for tests only.
-`integration/check.sh` removes the variable.
+| Mode | `GMIR_TEST_LIBRARY_CACHE` | `GMIR_TEST_LIBRARY_CACHE_REPLAY` | A stored success can replace |
+| --- | --- | --- | --- |
+| Off | Unset | Any value | Nothing |
+| First | Cache directory | Unset | The check before the search |
+| Second | Cache directory | `1` | Also the check in the replay of new certificates |
+
+**The gates of stage D, Integration and Release, and the formal acceptance, must
+run with both variables unset.** The cache is for ordinary tests only. Each check
+script of these gates must contain this line before its first check:
+
+```sh
+unset GMIR_TEST_LIBRARY_CACHE GMIR_TEST_LIBRARY_CACHE_REPLAY
+```
+
+`integration/check.sh` and `tests/accept_wordsym.sh` contain it.
+`region-core/scripts/handover.py` and `no_hardware_build.py` remove both variables.
 
 ## Use
 
 ```sh
 export GMIR_TEST_LIBRARY_CACHE=/tmp/gmir-library-cache
+export GMIR_TEST_LIBRARY_CACHE_REPLAY=1    # only for the second mode
 python3 -B -S -m unittest discover -s tests -p test_cli.py
 ```
 
-The value is the absolute path of the cache directory. The directory must be
+The first value is the absolute path of the cache directory. The directory must be
 outside the checkout or below its `.build` directory, which Git ignores. Another
 value is an error. If the variable is unset or empty, the cache is off and each
 check runs. To clear the cache, delete the directory when no test uses it. Use a
 directory that only you can write, because an entry has no signature.
 
+The second variable has an effect only if the first one is set. Then its value must
+be `1`, empty or unset. Another value is an error.
+
 ## Where a reuse is possible
 
-| Caller | Uses the cache |
-| --- | --- |
-| Check before the proof search (`prove_batch`, `kernel`), for example in `gmir diff`, `pass`, `offline`, `prove` and `export-lean` | Yes |
-| Replay of new certificates in a fresh process (`checked_results`) | No |
-| `gmir replay`, with a certificate or with `--evidence --strict` | No |
-| `gmir verify`, also its check before the search | No |
-| `worker.py`, `logic_audit.py` and the direct `leanchecker` commands of the gates | No |
+| Caller | First mode | Second mode |
+| --- | --- | --- |
+| Check before the proof search (`prove_batch`, `kernel`), for example in `gmir diff`, `pass`, `offline`, `prove` and `export-lean` | Yes | Yes |
+| Replay of new certificates in a fresh process (`checked_results`) | No | Yes |
+| Second replay that `gmir prove` without `--equiv` runs in the process of the command | No | No |
+| `gmir replay`, with a certificate or with `--evidence --strict` | No | No |
+| `gmir verify`, also its check before the search | No | No |
+| `worker.py`, `logic_audit.py` and the direct `leanchecker` commands of the gates | No | No |
 
-`check_library(replaying=True)` does not call the cache module. Each published
-certificate thus still needs a real library check in the replay process, also if
-the check before the search was a reuse.
+`checked_results` and strict replay start the same program, `proof.py`. Only
+`checked_results` gives it the option `--reuse-library-check`, and only in the
+second mode. The program looks at both variables again. Without the option,
+`check_library(replaying=True)` does not call the cache module.
+
+A reuse replaces only the run of `leanchecker`. The replay still decodes each
+certificate, compares its hashes and its dependencies, elaborates each proof with
+Lean and compares the axioms.
+
+Some test modules have strict replay, tampering or the library audit as their
+subject: `test_region_replay`, `test_region_report`, `test_region_hardening`,
+`test_region_mutants`, `test_region_loop_mutants` and `test_refinement`. Their
+`setUpModule` removes both variables, so also their other commands run each check.
+A strict replay in another test module is a real check in each mode.
 
 ## Key
 
@@ -105,8 +134,18 @@ A reuse is not a library check.
 | `report.json` | `libraryChecks` | `libraryReuses` |
 | `timing.jsonl` | `library_check_count`, `library_check_ms` | `library_reuse_count`, `library_reuse_ms` |
 
-`libraryReuses` and the two fields in `timing.jsonl` are present only after a
-reuse. Strict replay reports only real checks in `libraryChecks`.
+These fields count all reuses of the command. Three more fields show a reuse in
+the replay of new certificates:
+
+- `libraryReplayReuses` in `report.json`
+- `library_replay_reuse_count` in `timing.jsonl` and in `proof.STATS`
+- `"libraryCheck": "reused"` in each answer of that replay. The output of
+  `gmir prove --equiv` has it too.
+
+All reuse fields in reports are present only after a reuse. Thus
+`"replay": "ACCEPTED"` together with `libraryReplayReuses` means that the replay did
+not check the library itself. Strict replay of such evidence does not read these
+fields. It makes its own check and reports only real checks in `libraryChecks`.
 
 ## Tests and measurement
 
@@ -115,28 +154,29 @@ a small stand-in for the toolchain (`Fake`) and runs the real commands
 (`Production`).
 
 [bench_library_cache.py](../../tests/bench_library_cache.py) runs one group of
-three tests in three processes, without and with an empty cache. Both modes run at
-the same time under the same load.
+three tests in three processes in each of the three modes. The cache is empty at the
+start. All modes run at the same time under the same load.
 
-One run on 2026-12-21, on 32 cores with a load average of 84 at the end, mostly
-from other work:
+One run on 2026-12-21, on 32 cores with a load average of 125 to 135 at the end,
+mostly from other work:
 
-| | Without the cache | With the cache |
-| --- | --- | --- |
-| Runs of `leanchecker` | 6 | 3 |
-| CPU time | 506.2 s | 352.4 s |
-| Wall time of the group | 116.4 s | 121.5 s |
-| `test_regions` `test_counts` | 116.4 s | 121.5 s |
-| `test_cli_automatic` `test_search_failures` | 61.1 s | 49.7 s |
-| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 58.1 s | 71.8 s |
+| | No cache | First variable | Both variables |
+| --- | --- | --- | --- |
+| Runs of `leanchecker` | 6 | 3 | 1 |
+| CPU time | 571.4 s | 379.2 s | 250.3 s |
+| Wall time of the group | 177.7 s | 179.2 s | 152.4 s |
+| `test_regions` `test_counts` | 177.7 s | 179.2 s | 152.4 s |
+| `test_cli_automatic` `test_search_failures` | 108.1 s | 84.2 s | 82.5 s |
+| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 111.2 s | 115.7 s | 77.4 s |
 
-The three searches share one check. The two replays keep their own checks, and
-they are the other two runs. The cache saved CPU time, but it did not make the group faster.
-The slowest test decides the wall time, and the wall times of one run under load are
-not precise. A test with only one library check before its replay gains nothing if
-it waits for the check of another process. One read of all inputs (13,411 files,
-about 3 GB) took 3.9 s to 4.1 s with a load average of 73. A reuse and a
-stored check each need two reads.
+The three searches share one check. With the first variable, the two replays keep
+their own checks, and they are the other two runs. With both variables, the replays
+use the same check too. The number of checks and the CPU time show the effect. The
+slowest test decides the wall time, and the wall times of one run under load are not
+precise. A test with only one library check before its replay gains nothing in the
+first mode if it waits for the check of another process. One read of all inputs
+(13,411 files, about 3 GB) took 3.9 s to 4.1 s with a load average of 73. A reuse and
+a stored check each need two reads.
 
 Repeat it with this command:
 

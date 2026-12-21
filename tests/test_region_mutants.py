@@ -12,6 +12,12 @@ from region_core.alignment import matching, plan
 from region_core.keys import Classes
 import region_core.keys as keys
 
+
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
+
 SMALL = fx.pairs()
 
 

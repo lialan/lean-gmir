@@ -312,6 +312,9 @@ def record_answer(item, answer, key, cert):
         require(answer["replay"] == "ACCEPTED" and answer["rewriteSHA256"] == key,
                 "certificate replay failed")
         item.update(certificate=cert.name, replay=answer["replay"], axioms=answer["axioms"])
+        if "libraryCheck" in answer:
+            # The replay used a stored library check of a test run (library_cache.py).
+            item["libraryCheck"] = answer["libraryCheck"]
         if model := answer["proof"].get("model"):
             item["proofModel"] = model
     elif "reason" in answer:

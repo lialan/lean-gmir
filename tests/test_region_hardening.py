@@ -28,6 +28,12 @@ from test_region_replay import edit, reseal
 from test_regions import chain, gmir
 from worker import BIN
 
+
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
+
 BRANCHES = fx.ROOT / "tests/gmir/fixtures/23.1.4/branches"
 
 

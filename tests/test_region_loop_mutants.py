@@ -18,6 +18,12 @@ from region_semantics import Semantics
 from slots import each
 from test_regions import gmir
 
+
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
+
 PAIR = fx.ROOT / "tests/gmir/fixtures/24.0.0git/count-mask"
 NAME = "count_mask"
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]

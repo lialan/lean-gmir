@@ -560,7 +560,7 @@ def variant(name, repo, work, info, plan):
     log(f"[{name}] removed modules: {' '.join(removed)}")
     for file, diff in patches.items():
         log(f"[{name}] patch {file}\n{diff}")
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "GMIR_TEST_LIBRARY_CACHE"))}
     env["TMPDIR"] = str(tmp)
     env["GMIR_WORKER"] = "gmir-core"
     p, secs = run(["lake", "build"], tree, env, scratch / "build.log", timeout=7200)

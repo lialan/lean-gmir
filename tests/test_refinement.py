@@ -34,6 +34,12 @@ from test_region_repairs import case_of
 from test_region_report import environment, replay
 from test_regions import gmir
 
+
+def setUpModule():
+    # The subject is strict replay, tampering or the library audit.
+    fx.real_library_checks()
+
+
 RETIRED = "source_returns_implies_target_returns"
 PROVED = ("PROVED", "function-theorem")
 REFUTED = ("REFUTED", "function-refutation")

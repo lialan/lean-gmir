@@ -2,12 +2,14 @@
 
 `Fake` runs `proof.check_library` with a small stand-in for the toolchain, so each input of the check can
 change. `Production` runs the real commands and needs the compiled library.
+GMIR_TEST_LIBRARY_CACHE alone is the first mode. GMIR_TEST_LIBRARY_CACHE_REPLAY=1 with it is the second.
 """
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -20,7 +22,7 @@ import region_fixtures as fx
 import library_cache
 import proof
 import region_replay
-from library_cache import VARIABLE
+from library_cache import REPLAY, VARIABLE
 
 ROOT = fx.ROOT
 CHECK = """import json, sys
@@ -29,6 +31,9 @@ import proof
 proof.check_library("")
 print(json.dumps(proof.STATS))
 """
+# The subject of these modules is strict replay, tampering or the library audit.
+STRICT = ("region_replay", "region_report", "region_hardening", "refinement", "region_mutants",
+          "region_loop_mutants")
 
 
 class Fake(unittest.TestCase):
@@ -91,6 +96,8 @@ class Fake(unittest.TestCase):
         self.assertEqual(delta["lean_processes"], delta["library_check_count"])
         if delta["library_reuse_count"]:
             self.assertEqual(delta["library_check_ms"], 0)
+        self.assertEqual(delta["library_replay_reuse_count"],
+                         delta["library_reuse_count"] if kw.get("replaying") else 0)
         return delta["library_check_count"], delta["library_reuse_count"]
 
     def process(self):
@@ -281,7 +288,7 @@ class Fake(unittest.TestCase):
 
         def slow(command, **kw):
             if "leanchecker" in command:
-                raise subprocess.TimeoutExpired(command, 180)
+                raise subprocess.TimeoutExpired(command, kw["timeout"])
             return run(command, **kw)
         with mock.patch.object(proof, "run_tree", side_effect=slow), \
                 self.assertRaises(subprocess.TimeoutExpired):
@@ -441,6 +448,115 @@ class Fake(unittest.TestCase):
         with self.assertRaisesRegex(region_replay.BindingError, "wrong declaration"):
             region_replay.Adapter().audit()
 
+    def replay(self):
+        """The library check in the fresh process of `checked_results`."""
+        return self.check(replaying=True, reuse=True)
+
+    def test_a_replay_of_new_certificates_needs_both_variables(self):
+        with mock.patch.dict(os.environ, {REPLAY: "1"}):
+            self.assertEqual(self.check(), (1, 0))
+            self.assertEqual(self.replay(), (0, 1))
+        # With the first variable alone the replay is a check, also with a stored success.
+        for setting in (None, ""):
+            with self.subTest(setting), mock.patch.dict(os.environ), \
+                    mock.patch.object(library_cache, "reuse", side_effect=AssertionError):
+                if setting is not None:
+                    os.environ[REPLAY] = setting
+                self.assertEqual(self.replay(), (1, 0))
+        # The second variable alone has no effect, whatever its value is.
+        entries = self.entries()
+        for setting in ("1", "yes"):
+            for first in (None, ""):
+                with self.subTest((first, setting)), mock.patch.dict(os.environ, {REPLAY: setting}), \
+                        mock.patch.object(library_cache, "reuse", side_effect=AssertionError):
+                    os.environ.pop(VARIABLE)
+                    if first is not None:
+                        os.environ[VARIABLE] = first
+                    self.assertEqual(self.check(), (1, 0))
+                    self.assertEqual(self.replay(), (1, 0))
+        self.assertEqual(self.entries(), entries)
+        with mock.patch.dict(os.environ, {REPLAY: "yes"}):
+            with self.assertRaisesRegex(ValueError, REPLAY):
+                self.replay()
+
+    def test_a_replay_follows_the_rules_of_the_cache(self):
+        with mock.patch.dict(os.environ, {REPLAY: "1"}):
+            self.assertEqual(self.replay(), (1, 0))
+            self.assertEqual(self.replay(), (0, 1))
+            self.assertEqual(self.check(), (0, 1))
+            path, = self.entries()
+            path.write_bytes(path.read_bytes()[:-20])
+            self.assertEqual(self.replay(), (1, 0))
+            # A damaged library fails in each mode. The failure is not stored.
+            self.replace(self.library / "GMIR/Rule.olean")
+            (self.root / "fail").touch()
+            for _ in range(2):
+                with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
+                    self.replay()
+                with self.assertRaisesRegex(RuntimeError, "wrong declaration"):
+                    self.check()
+            self.assertEqual(self.entries(), [path])
+            (self.root / "fail").unlink()
+            self.assertEqual(self.replay(), (1, 0))
+            self.write(self.root / "change", str(self.library / "GMIR.olean"))
+            self.write(self.library / "GMIR.olean", "another library")
+            entries = self.entries()
+            self.assertEqual(self.replay(), (1, 0))
+            self.assertEqual(self.entries(), entries)
+        self.replace(self.library / "GMIR/Rule.olean")
+        (self.root / "fail").touch()
+        with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
+            self.replay()
+
+    def test_strict_replay_ignores_both_variables(self):
+        with mock.patch.dict(os.environ, {REPLAY: "1"}):
+            self.check()
+            self.assertEqual(self.replay(), (0, 1))
+            (self.root / "fail").touch()
+            self.assertEqual(self.replay(), (0, 1))
+            with mock.patch.object(library_cache, "reuse", side_effect=AssertionError):
+                with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
+                    proof.check_library("", replaying=True)
+                with self.assertRaisesRegex(proof.Rejected, "wrong declaration"):
+                    proof.replay_many([])
+                with self.assertRaisesRegex(region_replay.BindingError, "wrong declaration"):
+                    region_replay.Adapter().audit()
+
+    def test_only_the_replay_of_new_certificates_asks_for_a_reuse(self):
+        reply = dict(results=[], stats=dict.fromkeys(proof.STATS, 0))
+        commands = []
+
+        def answer(command, **kw):
+            commands.append((command, kw["timeout"]))
+            return subprocess.CompletedProcess(command, 0, json.dumps(reply).encode(), b"")
+        with mock.patch.object(proof, "run_tree", side_effect=answer), \
+                mock.patch.object(region_replay, "run_tree", side_effect=answer):
+            for setting, expected in (("", False), ("1", True)):
+                with self.subTest(setting), mock.patch.dict(os.environ, {REPLAY: setting}):
+                    proof.checked_results([])
+                    region_replay.Adapter().replay([])
+                    (new, limit), (strict, base) = commands
+                    self.assertEqual(new[5:], [proof.REUSE] if expected else [])
+                    self.assertEqual(strict[5:], [])
+                    # A replay can wait for the check of another process before its own check.
+                    self.assertEqual(limit - base, library_cache.WAIT if expected else 0)
+                    self.assertGreater(base, proof.LIBRARY_LIMIT)
+                    commands.clear()
+
+    def test_the_strict_modules_and_the_gates_turn_the_cache_off(self):
+        with mock.patch.dict(os.environ, {REPLAY: "1"}):
+            for name in STRICT:
+                module = __import__("test_" + name)
+                with self.subTest(name), mock.patch.object(unittest, "addModuleCleanup") as cleanup:
+                    module.setUpModule()
+                    self.assertFalse({VARIABLE, REPLAY} & set(os.environ))
+                    cleanup.call_args.args[0]()
+                    self.assertEqual(os.environ[REPLAY], "1")
+        for name in ("integration/check.sh", "tests/accept_wordsym.sh"):
+            with self.subTest(name):
+                rows = [row.split() for row in (ROOT / name).read_text().splitlines() if row.startswith("unset ")]
+                self.assertLessEqual({VARIABLE, REPLAY}, {word for row in rows for word in row})
+
     def test_processes_share_one_check(self):
         self.write(self.root / "slow", "3")
         answers = [self.answer(child) for child in [self.process() for _ in range(4)]]
@@ -505,48 +621,102 @@ class Production(unittest.TestCase):
         for side, body in zip(("before", "after"), fx.pairs()["two_adjacent"], strict=True):
             (self.root / (side + ".mir")).write_text(fx.module(dict(neutral=body)))
 
-    def gmir(self, *args, cache=True):
-        env = {k: v for k, v in os.environ.items() if k not in (VARIABLE, "GMIR_CACHE")}
-        if cache:
+    def environment(self, first=True, second=False, **extra):
+        env = {k: v for k, v in os.environ.items() if k not in (VARIABLE, REPLAY, "GMIR_CACHE")}
+        if first:
             env[VARIABLE] = str(self.root / "cache")
-        run = subprocess.run([ROOT / ".lake/build/bin/gmir", *map(str, args)], cwd=ROOT, env=env,
-                             capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, run.stderr or run.stdout)
-        return json.loads(run.stdout)
+        if second:
+            env[REPLAY] = "1"
+        return {**env, **extra}
+
+    def gmir(self, *args, env=None, code=0):
+        run = subprocess.run([ROOT / ".lake/build/bin/gmir", *map(str, args)], cwd=ROOT,
+                             env=env or self.environment(), capture_output=True, text=True)
+        self.assertEqual(run.returncode, code, run.stderr or run.stdout)
+        return json.loads(run.stdout) if code == 0 else run.stderr
 
     def diff(self, name, **kw):
+        """Return (checks, all reuses, reuses of the replay) of one `gmir diff`. The two reports agree."""
         out = self.root / name
         self.gmir("diff", self.root / "before.mir", self.root / "after.mir", "--output", out, **kw)
         report = json.loads((out / "report.json").read_text())
         self.assertEqual(report["functions"]["neutral"]["status"], "PROVED")
-        return report["libraryChecks"], report.get("libraryReuses"), self.timing(out)
+        counts = tuple(map(report.get, ("libraryChecks", "libraryReuses", "libraryReplayReuses")))
+        self.assertEqual(self.timing(out), counts)
+        return counts
 
     @staticmethod
     def timing(out):
         row, = map(json.loads, (out / "timing.jsonl").read_text().splitlines())
-        return row["library_check_count"], row.get("library_reuse_count")
+        return tuple(map(row.get, ("library_check_count", "library_reuse_count", "library_replay_reuse_count")))
 
-    def test_diff_without_the_variable(self):
+    def test_diff_without_the_first_variable(self):
         # One check before the search and one in the fresh process that replays the certificates.
-        self.assertEqual(self.diff("off", cache=False), (2, None, (2, None)))
+        with ThreadPoolExecutor() as pool:
+            for row in pool.map(lambda second: self.diff(f"off{second}", env=self.environment(False, second)),
+                                (False, True)):
+                self.assertEqual(row, (2, None, None))
         self.assertFalse((self.root / "cache").exists())
 
     def test_diff_reuses_and_replay_does_not(self):
-        self.assertEqual(self.diff("first"), (2, None, (2, None)))
+        self.assertEqual(self.diff("first"), (2, None, None))
         entry, = (self.root / "cache").glob("*.json")
         with ThreadPoolExecutor() as pool:
             second = pool.submit(self.diff, "second")
             replay = pool.submit(self.gmir, "replay", "--evidence", self.root / "first", "--strict")
             # The replay of the certificates in `diff` is a check, also after a reuse.
-            self.assertEqual(second.result(), (1, 1, (1, 1)))
+            self.assertEqual(second.result(), (1, 1, None))
             answer = replay.result()
         self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
         self.assertEqual(list((self.root / "cache").glob("*.json")), [entry])
 
+    def test_both_variables(self):
+        # This `lake` records each library check. It fails for a library check while the file `fail` exists.
+        # The file is not an input of the key, so a stored success stays valid.
+        tools, calls, fail = self.root / "tools", self.root / "calls", self.root / "fail"
+        tools.mkdir()
+        fake = tools / "lake"
+        fake.write_text("\n".join([
+            "#!/bin/sh", 'for x in "$@"; do', '  if [ "$x" = leanchecker ]; then', f'    echo "$@" >> "{calls}"',
+            f'    if [ -e "{fail}" ]; then echo "wrong declaration" >&2; exit 1; fi', "  fi", "done",
+            f'exec "{shutil.which("lake")}" "$@"', ""]))
+        fake.chmod(0o755)
+        both = self.environment(second=True, PATH=f"{tools}:{os.environ['PATH']}")
+        ran = lambda: len(calls.read_text().splitlines())  # noqa: E731
+        # The check before the search is real. The replay uses it, and the evidence says so.
+        self.assertEqual(self.diff("cold", env=both), (1, 1, 1))
+        self.assertEqual(ran(), 1)
+        fail.touch()
+        self.assertEqual(self.diff("warm", env=both), (0, 2, 1))
+        example = ROOT / "examples/add-zero.mir"
+        row = self.gmir("prove", example, "--equiv", "--certificate", self.root / "equiv.gmir", env=both)
+        self.assertEqual((row["status"], row["libraryCheck"]), ("PROVED", "reused"))
+        self.assertEqual(ran(), 1)
+        # Each of these commands runs the check itself, so each one sees the failure.
+        strict = [("replay", "--evidence", self.root / "warm", "--strict"),
+                  ("replay", self.root / "equiv.gmir", "--rewrite", example),
+                  ("verify", example, "--output", self.root / "failed"), ("prove", example)]
+        with ThreadPoolExecutor() as pool:
+            for args, err in zip(strict, pool.map(lambda args: self.gmir(*args, env=both, code=1), strict)):
+                with self.subTest(args[0]):
+                    self.assertIn("the kernel recheck returned 1: wrong declaration", err)
+        audit = subprocess.run([sys.executable, "-B", "-S", "integration/logic_audit.py", "--check"], cwd=ROOT,
+                               env=both, capture_output=True, text=True)
+        self.assertNotEqual(audit.returncode, 0)
+        self.assertIn("wrong declaration", audit.stderr)
+        self.assertEqual(ran(), 6)
+        # Evidence of a run with a reuse is not a problem for strict replay. It makes its own check.
+        fail.unlink()
+        answer = self.gmir("replay", "--evidence", self.root / "warm", "--strict", env=both)
+        self.assertEqual((answer["status"], answer["libraryChecks"], ran()), ("ACCEPTED", 1, 7))
+
     def test_verify_does_not_use_the_cache(self):
-        self.gmir("verify", ROOT / "examples/add-zero.mir", "--output", self.root / "verify")
-        self.assertEqual(self.timing(self.root / "verify"), (2, None))
+        self.gmir("verify", ROOT / "examples/add-zero.mir", "--output", self.root / "verify",
+                  env=self.environment(second=True))
+        self.assertEqual(self.timing(self.root / "verify"), (2, None, None))
         self.assertFalse((self.root / "cache").exists())
+        report, = json.loads((self.root / "verify/report.json").read_text())["results"]
+        self.assertNotIn("libraryCheck", report)
 
 
 if __name__ == "__main__":
