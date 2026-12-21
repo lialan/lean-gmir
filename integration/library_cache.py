@@ -1,6 +1,8 @@
 """Reuse one successful `leanchecker` run of the compiled library between tests.
 
-The cache is off unless GMIR_TEST_LIBRARY_CACHE names a directory. Strict replay never calls this module.
+The cache is off unless GMIR_TEST_LIBRARY_CACHE names a directory. It then serves the check before the proof
+search. GMIR_TEST_LIBRARY_CACHE_REPLAY=1 also lets it serve the replay of new certificates that a command
+makes itself (proof.checked_results). Strict replay never calls this module.
 The key is the content of every input of the check, so a changed library, tool, module list or Lean
 setting gives a different key. Only a success is stored. If anything about the inputs or the entry is
 unclear, the caller's full check runs. See docs/phase26/library-cache.md.
@@ -17,12 +19,13 @@ import subprocess
 import tempfile
 import time
 
-from worker import ROOT, canonical, digest
+from worker import LIBRARY_LIMIT, ROOT, canonical, digest
 
 VARIABLE = "GMIR_TEST_LIBRARY_CACHE"
+REPLAY = "GMIR_TEST_LIBRARY_CACHE_REPLAY"
 FORMAT = 3
-# Longer than one library check (180 s). After it, a waiting process runs its own check.
-WAIT = 240
+# Longer than one library check (LIBRARY_LIMIT). After it, a waiting process runs its own check.
+WAIT = LIBRARY_LIMIT + 60
 # The files that Lean and the loader read: module parts and shared libraries. Lean does not read Lake's
 # .hash and .trace files.
 INPUT = re.compile(r"\.(olean(\.(server|private))?|ir(\.sig)?|so(\.[0-9.]+)?|dylib)$")
@@ -43,6 +46,22 @@ def directory():
     if real.is_relative_to(root) and real.relative_to(root).parts[:1] != (".build",):
         raise ValueError(f"{VARIABLE} must be outside the checkout or below its .build directory: {setting}")
     return path
+
+
+def replays():
+    """True if the replay of new certificates can use the cache. The second variable alone has no effect."""
+    if directory() is None:
+        return False
+    setting = os.environ.get(REPLAY)
+    if setting not in (None, "", "1"):
+        raise ValueError(f"{REPLAY} must be 1 or unset: {setting}")
+    return setting == "1"
+
+
+def disable():
+    """Remove both variables from this process and its later child processes."""
+    for name in (VARIABLE, REPLAY):
+        os.environ.pop(name, None)
 
 
 def listing(root):

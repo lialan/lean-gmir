@@ -428,7 +428,7 @@ class Builder:
 
     def operation(self, record, left, flags, op, args, memory, ident):
         """Model a pure integer operation or mark exactly why it is not one."""
-        reads, extra, problems, undefs = [], [], [], []
+        reads, extra, problems, slots = [], [], [], []
         # The declared types of the registers, as LLVM spells them. G_BITCAST must change the type.
         spelled = []
         for d in left:
@@ -449,6 +449,7 @@ class Builder:
                 extra.append(self.undef(a, slots) or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
+                slots.append((x[1], False))
                 spelled.append(self.spelled.get(x[1]))
             elif a.startswith("implicit %"):
                 reads.append(self.read(a.removeprefix("implicit "), ident))

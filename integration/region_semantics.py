@@ -8,6 +8,7 @@ import re
 
 from mir import Invalid
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
+import region_pointer
 from region_core.exec import POISON, Unsupported
 
 

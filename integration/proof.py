@@ -1324,8 +1324,9 @@ def kernel(source, *, replaying=False):
 
 
 # `library_reuse_*` counts the stored successes that replaced a library check. They are not checks.
+# `library_replay_reuse_count` is the part of them in the replay of new certificates.
 STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0,
-             library_reuse_count=0, library_reuse_ms=0)
+             library_reuse_count=0, library_reuse_ms=0, library_replay_reuse_count=0)
 
 
 def count(field, start):
@@ -1338,15 +1339,16 @@ def check_library(source, *, replaying=False, reuse=False):
 
     `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
     the behavior semantics and the divergence theorems from the separate library RegionCore, so both
-    go to the same run. Tests can reuse a stored success (library_cache.py). Replay always runs the check.
+    go to the same run. Tests can reuse a stored success (library_cache.py). Replay runs the
+    check, unless `checked_results` asks for a reuse and both variables of the cache allow it.
     """
     modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
     command, env = ["lake","env","leanchecker",*modules], {"LEAN_NUM_THREADS": "4", **os.environ}
 
     def recheck():
         start = time.monotonic()
-        run = subprocess.run(command, cwd=ROOT, text=True, timeout=180,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        run = run_tree(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
         if run.returncode:
             detail = " ".join(run.stderr.split())[-600:]
             raise (Rejected if replaying else RuntimeError)(
@@ -1354,12 +1356,14 @@ def check_library(source, *, replaying=False, reuse=False):
         STATS["library_check_count"] += 1
         count("library_check_ms", start)
 
-    if replaying or library_cache.directory() is None:
+    cached = (reuse and library_cache.replays()) if replaying else library_cache.directory() is not None
+    if not cached:
         recheck()
         return
     start = time.monotonic()
     if library_cache.reuse(command, env, recheck):
         STATS["library_reuse_count"] += 1
+        STATS["library_replay_reuse_count"] += replaying
         STATS["library_reuse_ms"] += round(1000 * (time.monotonic() - start))
 
 
@@ -1564,7 +1568,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "pairs", "bitwise", "facts", "fields", "semantics"}:
+            elif not proof.keys() & {"division", "pairs", "enumerate", "premises", "bitwise", "facts", "fields", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",
