@@ -566,6 +566,7 @@ def run_one(inst, regs, number):
     if kind == "call":
         # `GMIR.fpSite`: region_float.py gives the function of the operand and the number.
         v, w, coins, dst, src, tmp, run = rest
+        number %= 1 << coins
         value = regs.get((v, src), POISON)
         return {**regs, (coins, tmp): number, (w, dst): POISON if value == POISON else run(value, number)}
     v, w, dst, src = rest

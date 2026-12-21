@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import proof
+import region_float
 import verdict
 from mir import Invalid, Unsupported, read_rewrite
 from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, opcode_table, read_functions
@@ -42,14 +43,17 @@ def raw_record(function, graph):
 
 
 def project(text, name, side, compiler=None):
-    """Parse one snapshot and build the profile and the graph of one function."""
+    """Parse one snapshot and build the profile and the graph of one function.
+
+    Generation and strict replay start here, so both read a floating-point bit operation in one way.
+    """
     functions = read_functions(text)
     if name not in functions:
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
-    return function, profile, Graph(
-        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text)))
+    return function, profile, Graph(region_float.projected(
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text))))
 
 
 def semantic_profile(old, new):

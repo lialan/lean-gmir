@@ -56,8 +56,73 @@ CASES = {
     "zero_sign": (zero("0.000000e+00"), zero("-0.000000e+00"), False, 0),
 }
 
-# 29A08. The pair from corpus5/prelegalizer-combiner-fptrunc_fpext, function
-# fptrunc_fpext_v2s16_to_v2s32_to_v2s16, without a change. `s16` names no format, so it has no meaning.
-HISTORY = (["%src:_(<2 x s16>) = COPY $vgpr0", "%fpext:_(<2 x s32>) = G_FPEXT %src:_(<2 x s16>)",
-            "%fptrunc:_(<2 x s16>) = G_FPTRUNC %fpext:_(<2 x s32>)", "$vgpr0 = COPY %fptrunc:_(<2 x s16>)"],
-           ["%src:_(<2 x s16>) = COPY $vgpr0", "$vgpr0 = COPY %src:_(<2 x s16>)"])
+# 29A07: the bits of two executions of G_FCANONICALIZE. With one canonical NaN they are equal. Without one,
+# each execution has its own sign. No verdict holds for all targets, so this is not a pair of CASES.
+CANON_TWICE = narrow("f16", "%2:_(f16) = G_FCANONICALIZE %1", "%3:_(f16) = G_FCANONICALIZE %1",
+                     "%4:_(i16) = G_BITCAST %2(f16)", "%5:_(i16) = G_BITCAST %3(f16)", "%6:_(i16) = G_XOR %4, %5",
+                     "%7:_(i32) = G_ZEXT %6(i16)", result=None, wide="%7")
+
+
+def wide(ty, reg, *code, result, out=None):
+    """A function from `reg` to `reg`. `%0` is the operand of type `ty`, and `result` has type `out` or `ty`."""
+    return [f"%0:_({ty}) = COPY {reg}", *code, f"{reg} = COPY {result}({out or ty})"]
+
+
+def constant(ty, text):
+    return [f"%0:_({ty}) = G_FCONSTANT {text}", f"%1:_(i16) = G_BITCAST %0({ty})", "%2:_(i32) = G_ZEXT %1(i16)",
+            "$vgpr0 = COPY %2(i32)"]
+
+
+def chosen(first, second, last):
+    """A select between two f32 values. `first` and `second` change the arms, and `last` the result."""
+    lines, arms = ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(i32) = COPY $vgpr2",
+                   "%3:_(i1) = G_TRUNC %2(i32)"], ["%0", "%1"]
+    for k, op in enumerate((first, second)):
+        if op:
+            lines.append(f"%{4 + k}:_(f32) = {op} %{k}")
+            arms[k] = f"%{4 + k}"
+    lines.append(f"%6:_(f32) = G_SELECT %3(i1), {arms[0]}, {arms[1]}")
+    if last:
+        lines.append(f"%7:_(f32) = {last} %6")
+    return [*lines, f"$vgpr0 = COPY {'%7' if last else '%6'}(f32)"]
+
+
+F32, F64 = ("f32", "$vgpr0"), ("f64", "$vgpr0_vgpr1")
+# Functions with bit operations only. They have no choice, so the production path gives a function verdict.
+BITS = {
+    # LegalizerHelper::lowerFNeg and lowerFAbs.
+    "lower_neg_f32": (wide(*F32, "%1:_(f32) = G_FNEG %0", result="%1"),
+                      wide(*F32, "%1:_(i32) = G_BITCAST %0(f32)", "%2:_(i32) = G_CONSTANT i32 -2147483648",
+                           "%3:_(i32) = G_XOR %1, %2", "%4:_(f32) = G_BITCAST %3(i32)", result="%4"), True),
+    "lower_abs_f64": (wide(*F64, "%1:_(f64) = G_FABS %0", result="%1"),
+                      wide(*F64, "%1:_(i64) = G_BITCAST %0(f64)", "%2:_(i64) = G_CONSTANT i64 9223372036854775807",
+                           "%3:_(i64) = G_AND %1, %2", "%4:_(f64) = G_BITCAST %3(i64)", result="%4"), True),
+    "wrong_mask_f64": (wide(*F64, "%1:_(f64) = G_FNEG %0", result="%1"),
+                       wide(*F64, "%1:_(i64) = G_BITCAST %0(f64)", "%2:_(i64) = G_CONSTANT i64 2147483648",
+                            "%3:_(i64) = G_XOR %1, %2", "%4:_(f64) = G_BITCAST %3(i64)", result="%4"), False),
+    "abs_of_neg": (wide(*F32, "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FABS %1", result="%2"),
+                   wide(*F32, "%1:_(f32) = G_FABS %0", result="%1"), True),
+    "neg_of_abs": (wide(*F32, "%1:_(f32) = G_FABS %0", "%2:_(f32) = G_FNEG %1", result="%2"),
+                   wide(*F32, "%1:_(f32) = G_FABS %0", result="%1"), False),
+    "neg_through_select": (chosen("", "", "G_FNEG"), chosen("G_FNEG", "G_FNEG", ""), True),
+    "neg_one_arm": (chosen("", "", "G_FNEG"), chosen("G_FNEG", "", ""), False),
+    # 29A02: one constant, two formats, two patterns.
+    "one_in_two_formats": (constant("f16", "half 1.0"), constant("bf16", "bfloat 1.0"), False),
+    "one_pattern": (constant("f16", "half 1.0"), constant("bf16", "bfloat 7.812500e-03"), None),
+    # The quiet bit of a constant is a bit of the function.
+    "quiet_constant": (constant("f16", "half +snan(0x1)"), constant("f16", "half +nan(0x1)"), False),
+}
+# No format, a flag, or an operation of a later stage. Each one must block the function verdict.
+GAPS = {
+    "neg_s16": (narrow("s16", "%2:_(s16) = G_FNEG %1", "%3:_(s16) = G_FNEG %2", result="%3"), keep("s16")),
+    "neg_nnan": (wide(*F32, "%1:_(f32) = nnan G_FNEG %0", "%2:_(f32) = nnan G_FNEG %1", result="%2"),
+                 wide(*F32, result="%0")),
+    "double_add": (wide(*F32, "%1:_(f32) = G_FNEG %0", "%2:_(f32) = G_FNEG %1", "%3:_(f32) = G_FADD %2, %2", result="%3"),
+                   wide(*F32, "%1:_(f32) = G_FADD %0, %0", result="%1")),
+}
+
+# 29A08. The bodies of the pair from corpus5/prelegalizer-combiner-fptrunc_fpext, function
+# fptrunc_fpext_v2s16_to_v2s32_to_v2s16. `s16` names no format, so the pair has no meaning here.
+HISTORY = (["%src:_(<2 x s16>) = COPY $vgpr0", "%fpext:_(<2 x s32>) = G_FPEXT %src(<2 x s16>)",
+            "%fptrunc:_(<2 x s16>) = G_FPTRUNC %fpext(<2 x s32>)", "$vgpr0 = COPY %fptrunc(<2 x s16>)"],
+           ["%src:_(<2 x s16>) = COPY $vgpr0", "$vgpr0 = COPY %src(<2 x s16>)"])

@@ -9,7 +9,9 @@ only: `compile` gives the meaning with `ChoiceInst`, so there is one contract,
 not give the "extra" NaN payloads of a target. A refutation also holds for each.
 
 WAITS FOR 2.6 C2: automatic composition, refutation search and strict replay for
-programs with choices. Until then `integration/region_float.py` gives no verdict.
+programs with choices. Until then a function with one of the two sites gets no
+verdict. A function with bit operations only is a `Program`, and the production
+path decides it. `Program.Refines` states the same claim: `fpProgram_det`.
 -/
 
 namespace GMIR
@@ -53,7 +55,7 @@ def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refi
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
-  fun r => h ⟨fun _ _ _ => false, false⟩ (r _)
+  fun r => h ⟨fun _ _ _ => false, fun _ => none⟩ (r _)
 
 /-! ## Execution with listed choices -/
 
@@ -193,6 +195,48 @@ theorem FPSim.cast {D D' : Rel} {a b : FPFormat} {d d' x y t u : Nat} (rel : D.r
   simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
   simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
   exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
+
+/-! ## Programs without a choice
+
+A function whose floating-point operations are bit operations has no site. The
+import writes it as a `Program`. These theorems state that the claim of the
+production path about that program is the claim of this file. -/
+
+def _root_.GMIR.Program.withFP (p : Program) : FPProgram where
+  blocks := p.blocks.map fun b => ⟨b.insts.map fun i => .base (.det i), b.term⟩
+  closed := by
+    have h := p.closed
+    rw [List.map_map]
+    simpa [closedTerms, closedBlocks, Function.comp_def] using h
+
+theorem Program.withFP_at (p : Program) (env : FPEnv) : p.withFP.at env = p.withChoices := by
+  have e : p.withFP.at env = ⟨p.blocks.map Block.withChoices, p.withChoices.closed⟩ := by
+    simp only [FPProgram.at, Program.withFP, List.map_map]
+    congr 1
+    refine List.map_congr_left fun b _ => ?_
+    show (⟨compileAll env (b.insts.map fun i => .base (.det i)), b.term⟩ : ChoiceBlock) = b.withChoices
+    have s := compileAll_base env (b.insts.map ChoiceInst.det)
+    rw [List.map_map] at s
+    exact congrArg (ChoiceBlock.mk · b.term) s
+  exact e
+
+theorem fpProgram_det {old new : Program} : old.withFP.Refines new.withFP ↔ old.Refines new := by
+  constructor
+  · intro h
+    have x := h ⟨fun _ _ _ => false, fun _ => none⟩
+    rw [Program.withFP_at, Program.withFP_at] at x
+    exact Program.withChoices_refines.1 x
+  · intro h env
+    rw [Program.withFP_at, Program.withFP_at]
+    exact Program.withChoices_refines.2 h
+
+/-- A refutation of the `Program` claim holds for each environment. -/
+theorem fpProgram_det_refuted {old new : Program} : old.withFP.Refuted new.withFP ↔ ¬ old.Refines new := by
+  constructor
+  · exact fun h r => h.not_refines (fpProgram_det.2 r)
+  · intro h env r
+    rw [Program.withFP_at, Program.withFP_at] at r
+    exact h (Program.withChoices_refines.1 r)
 
 /-- The local claim of a changed region: it holds for each environment. -/
 def FPValid (A B : List FPInst) (ins outs : List (Nat × Nat × Nat)) : Prop :=

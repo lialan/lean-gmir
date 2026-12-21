@@ -18,8 +18,14 @@ Rules of this module:
   mode, `strictfp` or a missing IR function is a gap. Bit operations need no environment.
 * An instruction flag on an FP operation is a gap.
 
-WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. This
-module gives no verdict. WAITS FOR 2.9 A3: other denormal modes, and f64 to bf16. WAITS FOR 2.9 C2:
+Production path: `projected` rewrites the graph of one function. Generation and strict replay both
+call it, in `region_replay.project`. The sign operations, G_FCONSTANT and G_BITCAST become integer
+instructions, so a function without another FP operation gets a normal function verdict. The claim
+about that `Program` is the claim of GMIR/FPProgram.lean (`fpProgram_det`).
+
+WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. A
+conversion or G_FCANONICALIZE stays an unmodeled operation there, and it blocks each function
+verdict. WAITS FOR 2.9 A3: other denormal modes, and f64 to bf16. WAITS FOR 2.9 C2:
 flags. WAITS FOR 2.9 D1: vectors.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
@@ -28,11 +34,13 @@ from fractions import Fraction
 import re
 from typing import NamedTuple
 
-import region_choice
-from region_choice import UNDEF, ChoiceProgram, lean_site
+from mir import Invalid
+# region_graph puts region_core on the path, so it comes before region_choice.
 from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
-from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
+import region_choice
+from region_choice import UNDEF, ChoiceProgram, lean_site
+from region_program import Program, Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 from target import Unknown, describe
 
 
@@ -273,7 +281,7 @@ def imported(graph):
                 raise Unsupported("fp-undef-operand: " + key)
             if not plain_form(ins) or len(ins["defs"]) != 1 or ins["writes"]:
                 raise Unsupported("unmodeled-opcode")
-            found[name] = operation(key, extra, ins["defs"][0], [r["type"] for r in reads])
+            found[name] = operation(key, extra, ins["defs"][0], [r["type"] for r in reads], ins["origin"]["types"])
             new.update(opKey="fp", effects=None, valueIdentity="structural")
         elif any(t in FORMATS for t in types) or any(
                 m[2] in FORMATS for m in map(UNDEF.fullmatch, extra) if m):
@@ -301,8 +309,59 @@ def imported(graph):
     return dict(whole, instrs=instrs, unknowns=unknowns), found
 
 
-def operation(key, extra, out, types):
-    """(operation, formats, constant). It rejects each form without a stated meaning."""
+def lowered(ins, op, formats, value):
+    """The integer instruction with the meaning of a bit operation. `ins` has integer types.
+
+    `neg_xor`, `abs_and` and `sign_masks` in GMIR/FPProgram.lean state the meaning.
+    """
+    ty, = ins["defs"]
+    if op == "G_BITCAST":
+        key, literals = "COPY", []
+    elif op == "G_FCONSTANT":
+        key, literals = "const", [value]
+    elif op == "G_FNEG":
+        key, literals = "G_XOR", [formats[0].signbit]
+    else:
+        key, literals = "G_AND", [formats[0].signbit - 1]
+    more = [dict(imm=format(x, f"0{(width(ty) + 3) // 4}x"), type=ty) for x in literals]
+    return dict(ins, opKey=key, reads=[*ins["reads"], *more], effects=None, valueIdentity="structural")
+
+
+def has_float(ins):
+    """The instruction is an operation of this module, or a value of it has an FP type."""
+    types = [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
+    return ins["opKey"].split(" ")[0] in OPERATIONS or any(t in FORMATS for t in types)
+
+
+def projected(doc):
+    """The graph of the production path. A graph with an FP form that this module cannot read is unchanged.
+
+    A conversion and G_FCANONICALIZE keep the effect `unmodeled-opcode`. Their keys name the formats,
+    because the types do not.
+    """
+    if not any(map(has_float, doc["instrs"])):
+        return doc
+    try:
+        whole, found = imported(doc)
+    except (Unsupported, Invalid):
+        return doc
+    instrs = []
+    for old, ins in zip(doc["instrs"], whole["instrs"], strict=True):
+        op, formats, value = found.get(ins["id"], (None, (), None))
+        if op in ARITHMETIC:
+            ins = dict(ins, opKey=":".join([op, *(f.name for f in formats)]), valueIdentity="unique",
+                       effects=dict(old["effects"], unknowns=["unmodeled-opcode"]))
+        elif op:
+            ins = lowered(ins, op, formats, value)
+        instrs.append(ins)
+    return dict(whole, instrs=instrs)
+
+
+def operation(key, extra, out, types, printed=()):
+    """(operation, formats, constant). It rejects each form without a stated meaning.
+
+    `printed` has the types as the text gives them. There `s32` and `i32` are different.
+    """
     if key == "G_FCONSTANT":
         word, _, text = " ".join(extra).partition(" ")
         f = next((f for f in FORMATS.values() if f.keyword == word), None)
@@ -317,6 +376,9 @@ def operation(key, extra, out, types):
     if key == "G_BITCAST":
         if not all(integer(bits(t)) for t in (out, types[0])) or bits(out) != bits(types[0]):
             raise Unsupported("unmodeled-type")
+        # MachineVerifier.cpp: "bitcast must change the type".
+        if out == types[0] and (len(printed) != 2 or printed[0] == printed[1]):
+            raise Unsupported("fp-bitcast: the type does not change")
         return key, (), None
     # The operand is first: `<2 x s16>` has no format, and that is a stronger reason than its shape.
     a, b = format_of(types[0]), format_of(out)
@@ -344,24 +406,15 @@ class FPProgram(ChoiceProgram):
         if ins["id"] not in self.floating:
             return super().instructions(ins)
         op, formats, value = self.floating[ins["id"]]
-        w, dst = width(ins["defs"][0]), self.names[ins["id"] + "#0"]
-        if op == "G_FCONSTANT":
-            return [(w, dst, ("lit", w, format(value, f"0{w // 4}x")))]
         sites, reads = self.uses(ins["id"], ins["reads"])
-        atom = self.atom(reads[0])
-        if op == "G_BITCAST":
-            return [*sites, (w, dst, atom)]
-        f = formats[0]
-        if op in ("G_FNEG", "G_FABS"):
-            # `neg_xor` and `abs_and` in GMIR/FPProgram.lean.
-            mask = f.signbit if op == "G_FNEG" else f.signbit - 1
-            key = "G_XOR" if op == "G_FNEG" else "G_AND"
-            return [*sites, (w, dst, ("op", key, w, [atom, ("lit", w, format(mask, f"0{w // 4}x"))]))]
+        if op not in ARITHMETIC:
+            return [*sites, Program.instruction(self, lowered(dict(ins, reads=reads), op, formats, value))]
+        dst, atom = self.names[ins["id"] + "#0"], self.atom(reads[0])
         if atom[0] != "in":
             raise Unsupported("unmodeled-opcode")
         tmp = self.fresh(ins["id"] + "!nan", formats[-1].coins)
         if op == "G_FCANONICALIZE":
-            return [*sites, ("canon", f, dst, atom[1], tmp)]
+            return [*sites, ("canon", *formats, dst, atom[1], tmp)]
         return [*sites, ("cast", *formats, dst, atom[1], tmp)]
 
     def echo(self):
@@ -413,9 +466,10 @@ def program_of(text, name, side="old"):
 
 
 class Env(NamedTuple):
-    """`GMIR.FPEnv` with a finite table: (operation key, operand) to its extra payloads."""
+    """`GMIR.FPEnv` with finite tables: (operation key, operand) to its extra payloads, and the name of a
+    format to the (sign, payload) of its only canonical NaN."""
     extra: dict = {}
-    single_nan: bool = False
+    canonical: dict = {}
 
 
 def nan_result(f, extra, ins, n):
@@ -478,10 +532,14 @@ class Canon(NamedTuple):
     def __call__(self, x, n):
         if not self.f.is_nan(x):
             return x
-        return self.f.nan(n & 1, 1, 0 if self.env.single_nan else self.f.payload(x))
+        if self.f.name in self.env.canonical:
+            # One constant of the target: the choice has no effect.
+            s, p = self.env.canonical[self.f.name]
+            return self.f.nan(s & 1, 1, self.f.payload(p))
+        return self.f.nan(n & 1, 1, self.f.payload(x))
 
     def numbers(self, x):
-        return (0, 1) if self.f.is_nan(x) else (0,)
+        return (0, 1) if self.f.is_nan(x) and self.f.name not in self.env.canonical else (0,)
 
 
 def compiled(inst, env):
@@ -501,4 +559,4 @@ def permitted(a, b, x, env=Env()):
     return {site(x, n) for n in site.numbers(x)}
 
 
-__all__ = ["FORMATS", "Env", "FPProgram", "Format", "constant", "environment", "format_of", "program_of"]
+__all__ = ["FORMATS", "Env", "FPProgram", "Format", "constant", "environment", "format_of", "program_of", "projected"]

@@ -11,10 +11,23 @@ results in the GMIR program model (Phase 2.9, A1 and A2, 29A01 to 29A08).
 | Exact conversions, extend then truncate | FPExact, FPTrip, FPSubnormal and [FPRoundTrip.lean](../../GMIR/FPRoundTrip.lean) |
 | Import and executor | [region_float.py](../../integration/region_float.py) |
 
-**Status.** This is the model, the import, the executor and the proof rules. The
-production pipeline gives no function verdict for a function with these
-operations. The connection needs the choice semantics in the production path
-(WAITS FOR 2.6 C2).
+**Status.**
+
+| Function | `gmir diff` and strict replay |
+| --- | --- |
+| It has only `G_FCONSTANT`, `G_BITCAST`, `G_FNEG`, `G_FABS` and integer operations | `PROVED` or `REFUTED`, by the function theorem |
+| It has `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` | no function verdict: WAITS FOR 2.6 C2 |
+| It has a form of the section Limits, a flag, or `s16` as an FP type | no function verdict |
+
+`region_replay.project` calls `region_float.projected`. Generation and strict
+replay both start there, so each bit operation has one meaning in the pipeline.
+The operations become integer instructions. `fpProgram_det` and
+`fpProgram_det_refuted` prove that the claim about the integer program is the
+claim of `FPProgram`, for each target.
+
+A graph stores the width of a type and not its spelling. A change of only the
+spelling, for example `G_FCONSTANT half 1.0` to the `bf16` constant with the same
+bits, thus has the status `NO_GMIR_CHANGE`.
 
 ## Formats
 
@@ -49,7 +62,8 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The source is
 | `COPY`, `G_BITCAST` | same | same | same |
 | `G_FNEG` | inverted | same | same |
 | `G_FABS` | 0 | same | same |
-| `G_FCANONICALIZE` | free | 1 | same, or 0 if the target has one canonical NaN |
+| `G_FCANONICALIZE`, the target keeps payloads | free | 1 | same |
+| `G_FCANONICALIZE`, the target has one canonical NaN | one constant | 1 | one constant |
 | `G_FPEXT`, `G_FPTRUNC` | free | see the next list | see the next list |
 
 A conversion of a NaN has these permitted results. The payload moves at its high
@@ -61,7 +75,12 @@ end.
    0, because that pattern is an infinity.
 4. Extra: the quiet bit is 1 and the payload is from a set of the target.
 
-The pin does not give the set of item 4 for AMDGPU. It is the parameter `FPEnv`.
+`LangRef.md` line 20217 requires that a target with one canonical NaN uses it.
+`FPEnv.canonical` is that NaN for each format. It is a constant, so two executions
+of `G_FCANONICALIZE` give the same bits (`canon_single`, `canon_twice_single`).
+Without it, the sign of each execution is free (`canon_twice_free`).
+
+The pin does not give the set of item 4 for AMDGPU. It is `FPEnv.extra`.
 A proof and a refutation must hold for each `FPEnv`. `castRun_nan_iff` proves that
 the executable site gives exactly this set.
 
@@ -95,6 +114,10 @@ each case, about the imported program, for each `FPEnv`.
 | 29A07 | `drop_canonicalize`, `add_canonicalize` | remove or add `G_FCANONICALIZE` | refuted at `0x7c01` |
 | 29A07 | `drop_abs` | remove `G_FABS` | refuted at `0xfc01` |
 
+The production test also has the pairs of `BITS` and `GAPS` in the same file: the
+lowering of `G_FNEG` and `G_FABS` to masks for `f32` and `f64`, a select, constants
+in two formats, and pairs that must stay without a verdict.
+
 A refutation excludes every source choice. The proofs of `trip_f16` and
 `trip_bf16` hold for all 65536 patterns.
 
@@ -115,18 +138,23 @@ is `fp-format-unknown`, and there is no verdict.
 
 Expected results if there is evidence for a format, for each lane:
 
-- Extend and truncate to the value: permitted. `0x7c01` and `0x7e01` are each a
-  permitted result of the source for the same operand, as "Unchanged". The source
-  also permits other results, so one execution with a different NaN is not a
-  refutation.
-- The value to extend and truncate: not permitted. The target can return the
-  preferred NaN `0x7e00`.
+| Evidence | Extend and truncate to the value | The value to extend and truncate |
+| --- | --- | --- |
+| `f16` | permitted | not permitted: `0x7c01` and `0x7e01` can give the preferred NaN `0x7e00` |
+| `bf16` | permitted | not permitted: `0x7f81` can give the preferred NaN `0x7fc0` |
+
+In `f16`, `0x7c01` and `0x7e01` are NaNs, and each one is a permitted result for
+itself, as "Unchanged". The source also permits other results, so one execution
+with a different NaN is not a refutation. In `bf16`, the same two patterns are
+finite, and each conversion of them has one result.
 
 29D04 replays the pair as a vector function. This document is not a verdict for
 the historical pair.
 
 ## Limits
 
+- Function verdicts and strict replay for conversions and `G_FCANONICALIZE`:
+  WAITS FOR 2.6 C2.
 - `f64` to `bf16`, and other denormal modes: WAITS FOR 2.9 A3.
 - Extend and truncate for all `f32` patterns through `f64`: WAITS FOR 2.9 C1.
 - FP flags: WAITS FOR 2.9 C2.

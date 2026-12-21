@@ -180,8 +180,10 @@ theorem classBit_not_bfloat :
 structure FPEnv where
   /-- The "extra" payloads. They can depend on the operation and on the operands. -/
   extra : String → List Nat → Nat → Bool
-  /-- The target has one canonical NaN, so `canonicalize` does not keep a payload. -/
-  singleNaN : Bool
+  /-- The sign and the payload of the only canonical NaN of a format, or `none` if the
+      target keeps payloads. The encoding is one constant of the target, so two
+      executions of `canonicalize` cannot give two NaNs. The pin does not name it. -/
+  canonical : FPFormat → Option (Nat × Nat)
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/
@@ -304,9 +306,28 @@ def castRun (env : FPEnv) (a b : FPFormat) (x n : Nat) : Nat :=
   else castValue a b x
 
 /-- G_FCANONICALIZE. A NaN result is quiet and keeps the payload, or is the only
-    canonical NaN of the target. "Unchanged" is not permitted. -/
+    canonical NaN of the target. The choice has no effect on that NaN. "Unchanged"
+    is not permitted. -/
 def canonRun (env : FPEnv) (f : FPFormat) (x n : Nat) : Nat :=
-  if f.isNaN x then f.nan (n % 2) 1 (if env.singleNaN then 0 else f.payload x) else x
+  if f.isNaN x then
+    match env.canonical f with
+    | some (s, p) => f.nan (s % 2) 1 (p % 2 ^ (f.frac - 1))
+    | none => f.nan (n % 2) 1 (f.payload x)
+  else x
+
+/-- 29A07: each NaN result of G_FCANONICALIZE is quiet, for each target. -/
+theorem canon_quiet {env : FPEnv} {f : FPFormat} {x n : Nat} (nan : f.isNaN x = true) :
+    ∃ s < 2, ∃ p, canonRun env f x n = f.nan s 1 p := by
+  cases c : env.canonical f with
+  | none => exact ⟨n % 2, Nat.mod_lt _ (by decide), f.payload x, by simp only [canonRun, nan, c, ite_true]⟩
+  | some e => exact ⟨e.1 % 2, Nat.mod_lt _ (by decide), e.2 % 2 ^ (f.frac - 1), by
+      simp only [canonRun, nan, c, ite_true]⟩
+
+/-- 29A07: a target with one canonical NaN has one result, for all operands and choices. -/
+theorem canon_single {env : FPEnv} {f : FPFormat} {e : Nat × Nat} (c : env.canonical f = some e)
+    {x y : Nat} (nx : f.isNaN x = true) (ny : f.isNaN y = true) (n m : Nat) :
+    canonRun env f x n = canonRun env f y m := by
+  simp only [canonRun, nx, ny, c, ite_true]
 
 /-- The choice bits of a result format: the sign, the case and a payload. -/
 def FPFormat.coins (f : FPFormat) : Nat := f.frac + 2

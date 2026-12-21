@@ -14,16 +14,18 @@ import random
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
 import region_fixtures as fx
 import dependencies
 import region_float as rf
-from float_cases import CASES, HISTORY, keep, narrow, trip
-from region_choice import behaviors, paths, refines
+from float_cases import BITS, CANON_TWICE, CASES, GAPS, HISTORY, keep, narrow, trip, wide
+from region_choice import behaviors, paths, refines, run_one
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program, location
+from region_replay import project
 from test_regions import gmir
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,7 +33,11 @@ AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 CODES = {"f16": "<e", "f32": "<f", "f64": "<d"}
 # Extra payloads of an imaginary target, to show that a result does not depend on their absence.
 EXTRA = Env({("G_FPEXT:f16:f32", 0x7C01): (5, 1 << 21), ("G_FPTRUNC:f32:f16", 0x7FC00000): (3,)})
-ENVS = (Env(), Env(single_nan=True), EXTRA)
+# Two imaginary targets with one canonical NaN: a positive one without a payload, and a negative one with a payload.
+SINGLE_NAN = Env(canonical={"f16": (0, 0), "bf16": (0, 0)}), Env(canonical={"f16": (1, 0x1FF), "bf16": (1, 0x3F)})
+ENVS = (Env(), *SINGLE_NAN, EXTRA)
+# The cases without a conversion and without G_FCANONICALIZE.
+DETERMINISTIC = ("double_neg", "drop_abs", "bitcasts", "zero_sign")
 
 
 def program(lines, **kw):
@@ -131,9 +137,21 @@ class Import(unittest.TestCase):
         """The production path has no verdict for these functions until 2.6 C2 connects the choices."""
         for name, (old, new, *_) in CASES.items():
             for lines in (old, new):
-                if any(op in s for s in lines for op in rf.OPERATIONS):
+                if any(op in s for s in lines for op in rf.ARITHMETIC):
                     with self.subTest(name=name), self.assertRaises(Unsupported):
-                        Program(rf.graph_of(fx.module({"f": lines}), "f", "old"))
+                        Program(project(fx.module({"f": lines}), "f", "old")[2].doc)
+
+    def test_a_graph_with_an_unread_form_is_unchanged(self):
+        """The projection is for complete functions. An integer function has the same graph as before."""
+        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], GAPS["double_add"][0], HISTORY[0], fx.LOOP):
+            doc = rf.graph_of(fx.module({"f": lines}), "f", "old")
+            self.assertIs(rf.projected(doc), doc)
+
+    def test_a_bitcast_changes_the_type(self):
+        """MachineVerifier.cpp rejects a G_BITCAST with one type. `s32` and `i32` are two types."""
+        self.gap(wide("f32", "$vgpr0", "%1:_(f32) = G_BITCAST %0(f32)", result="%1"), "fp-bitcast")
+        self.gap(wide("i32", "$vgpr0", "%1:_(i32) = G_BITCAST %0", result="%1"), "fp-bitcast")
+        program(wide("s32", "$vgpr0", "%1:_(i32) = G_BITCAST %0(s32)", result="%1", out="i32"))
 
     def test_formats_must_agree(self):
         self.gap(narrow("f16", "%2:_(bf16) = COPY %1(f16)", "%3:_(f32) = G_FPEXT %2(bf16)", "%4:_(i32) = G_BITCAST %3(f32)",
@@ -271,13 +289,51 @@ class Execution(unittest.TestCase):
         self.assertEqual(fields("G_FNEG"), {(1, 0, 1)})
         self.assertEqual(fields("G_FABS"), {(0, 0, 1)})
         self.assertEqual(fields("G_FCANONICALIZE"), {(0, 1, 1), (1, 1, 1)})
-        self.assertEqual(rf.Canon(Env(single_nan=True), HALF)(0x7C01, 0), 0x7E00)
+
+    def test_one_canonical_nan(self):
+        """29A07: LangRef.md, "llvm.canonicalize". A target with one canonical NaN has one result for each NaN."""
+        def seen(env, x):
+            return {v for _, end in paths(program(CANON_TWICE).at(env), entry(x)) for _, _, v in end[2]}
+        for env, want in zip(SINGLE_NAN, (0x7E00, 0xFFFF)):
+            self.assertEqual({rf.Canon(env, HALF)(x, n) for x in (0x7C01, 0xFE01, 0x7DFF) for n in range(16)}, {want})
+            self.assertEqual(seen(env, 0x7C01), {0})
+        # Without a canonical NaN each execution has a free sign.
+        self.assertEqual(seen(Env(), 0x7C01), {0, 0x8000})
+        self.assertEqual(seen(Env(), 0x3C00), {0})
+
+    def test_a_large_choice_number(self):
+        """A choice number counts modulo the size of its register, as in GMIR.FPInst.step."""
+        site, = [i for i in program(trip("f16")).at(Env()).blocks[0][0] if i[0] == "call" and i[1] == 16]
+        results = [run_one(site, {(16, 1): 0x7C01}, n) for n in (4, 4 + (1 << SINGLE.coins))]
+        self.assertEqual(results[0], results[1])
 
 
 class Production(unittest.TestCase):
-    def test_no_function_verdict_before_the_choice_semantics_is_connected(self):
-        """`gmir diff` reads each pair and the historical pair, and claims nothing about a function."""
-        pairs = {name: (old, new) for name, (old, new, *_) in CASES.items()} | {"history": HISTORY}
+    def test_one_reading_of_the_bits(self):
+        """The production graph and the FP program have the same instructions for a function without a choice."""
+        for name, pair in {**BITS, **{n: CASES[n] for n in DETERMINISTIC}}.items():
+            for lines in pair[:2]:
+                text = fx.module({"f": lines})
+                with self.subTest(name=name):
+                    graph = project(text, "f", "old")[2].doc
+                    self.assertEqual(Program(graph).echo()["blocks"], rf.program_of(text, "f").echo()["blocks"])
+
+    def test_each_module_starts_alone(self):
+        """Strict replay imports region_replay first, before another module sets the path."""
+        for name in ("region_replay", "region_float"):
+            run = subprocess.run([sys.executable, "-B", "-S", "-c", "import " + name], cwd=ROOT / "integration",
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_function_verdicts_and_strict_replay(self):
+        """`gmir diff` decides each function without a choice, and strict replay accepts the evidence.
+
+        A function with a conversion or G_FCANONICALIZE has a choice (WAITS FOR 2.6 C2). It gets no verdict,
+        and neither do the historical pair and the pairs of GAPS. The two commands recheck the library in the
+        kernel, so one test uses one run for all pairs.
+        """
+        pairs = {**CASES, **BITS, **GAPS, "history": HISTORY}
+        expected = {**{n: CASES[n][2] for n in DETERMINISTIC}, **{n: x[2] for n, x in BITS.items()}}
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             for k, name in enumerate(("before", "after")):
@@ -285,10 +341,21 @@ class Production(unittest.TestCase):
             run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
             self.assertTrue((d / "out/report.json").is_file(), run.stdout + run.stderr)
             rows = json.loads((d / "out/report.json").read_text())["functions"]
-        self.assertEqual(rows.keys(), pairs.keys())
-        for name, row in rows.items():
-            with self.subTest(name=name):
-                self.assertNotIn((row["function"] or {}).get("status"), ("PROVED", "REFUTED"), row)
+            self.assertEqual(rows.keys(), pairs.keys())
+            for name, row in rows.items():
+                with self.subTest(name=name):
+                    found = (row["function"] or {}).get("status")
+                    if name not in expected:
+                        self.assertNotIn(found, ("PROVED", "REFUTED"), row)
+                        self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"), row)
+                    elif expected[name] is None:
+                        # Both sides are one program of bits.
+                        self.assertEqual(row["status"], "NO_GMIR_CHANGE", row)
+                    else:
+                        self.assertEqual((row["status"], found), ("PROVED",) * 2 if expected[name] else ("REFUTED",) * 2, row)
+            replay = gmir("replay", "--evidence", d / "out", "--strict")
+            self.assertEqual(replay.returncode, 0, replay.stdout[-3000:] + replay.stderr[-3000:])
+            self.assertEqual(json.loads(replay.stdout)["status"], "ACCEPTED")
 
 
 class Lean(unittest.TestCase):
@@ -307,10 +374,11 @@ class Lean(unittest.TestCase):
         audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", output))
         for name, axioms in audits.items():
             self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
-        self.assertGreaterEqual(len(audits), 41)
+        self.assertGreaterEqual(len(audits), 46)
         self.assertLessEqual({"RegionFloatTest." + name for name in CASES}, audits.keys())
         table, = [json.loads(x) for x in output.splitlines() if x.startswith("{")]
-        self.assertEqual(table, {name: [program(old).echo(), program(new).echo()] for name, (old, new, *_) in CASES.items()})
+        want = {name: [program(old).echo(), program(new).echo()] for name, (old, new, *_) in CASES.items()}
+        self.assertEqual(table, {**want, "canon_twice": [program(CANON_TWICE).echo()]})
 
     def test_the_lean_functions_give_the_same_results(self):
         rng, rows, want = random.Random(5), [], []
@@ -332,10 +400,11 @@ class Lean(unittest.TestCase):
                     want.append(rf.Cast(Env({(rf.cast_key(a, b), x): (5,)}), a, b)(x, n))
             for _ in range(20):
                 x, n = rng.getrandbits(a.width) | rng.choice((0, a.top << a.frac)), rng.getrandbits(4)
-                rows += [f"canonRun env {names[a]} {x} {n}", f"{names[a]}.classBit {x}"]
-                want += [rf.Canon(Env(), a)(x, n), a.class_bit(x)]
+                rows += [f"canonRun env {names[a]} {x} {n}", f"canonRun one {names[a]} {x} {n}", f"{names[a]}.classBit {x}"]
+                want += [rf.Canon(Env(), a)(x, n), rf.Canon(Env(canonical={a.name: (1, 5)}), a)(x, n), a.class_bit(x)]
         text = ("import GMIR.FPSemantics\nopen GMIR Lean\n"
-                "def env : FPEnv := ⟨fun _ _ p => p == 5, false⟩\n"
+                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none⟩\n"
+                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5)⟩\n"
                 f"#eval IO.println (toJson ([{', '.join(rows)}] : List Nat)).compress\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

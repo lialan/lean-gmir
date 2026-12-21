@@ -264,13 +264,6 @@ theorem merge_choice : (function split_choice_new).Refines (function split_choic
 
 /-! ## 29A07: sign operations and G_FCANONICALIZE -/
 
-/-- Each NaN result of G_FCANONICALIZE is quiet, for each target. -/
-theorem canon_quiet {env : FPEnv} {f : FPFormat} {x n : Nat} (nan : f.isNaN x = true) :
-    ∃ s < 2, ∃ p, canonRun env f x n = f.nan s 1 p ∧ (p = 0 ∨ p = f.payload x) := by
-  refine ⟨n % 2, Nat.mod_lt _ (by decide), if env.singleNaN then 0 else f.payload x, ?_, ?_⟩
-  · simp [canonRun, nan]
-  · cases env.singleNaN <;> simp
-
 theorem double_neg_valid : FPValid (([⟨16, 2, .bin .xor (.input 1) (.lit 0x8000#16)⟩,
     ⟨16, 3, .bin .xor (.input 2) (.lit 0x8000#16)⟩] : List Inst).map fun i => .base (.det i)) []
     [(16, 1, 1)] [(16, 3, 1)] := by
@@ -293,20 +286,78 @@ theorem double_neg : (function double_neg_old).Refines (function trip_f16_new) :
     (moved (A := write 3 4) (B := write 1 2) (ins := [(16, 3, 1)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel))))
     (by decide +kernel)
 
+/-- The result for a NaN of `f16`, as one value. `s` and `p` are the choice or the constant of the target. -/
+theorem canon_half (env : FPEnv) (n : Nat) : ∃ s p, s < 2 ∧ p < 512 ∧
+    canonRun env .half 0x7c01 n = s * 32768 + 32256 + p := by
+  have nan : FPFormat.half.isNaN 0x7c01 = true := by decide
+  have form : ∀ s p, FPFormat.half.nan s 1 p = s * 32768 + 32256 + p := by
+    intro s p
+    show s * 32768 + 31 * 1024 + (1 * 512 + p) = _
+    omega
+  cases c : env.canonical .half with
+  | none => exact ⟨n % 2, 1, Nat.mod_lt _ (by decide), by decide, by simp only [canonRun, nan, c, ite_true]; exact form _ _⟩
+  | some e => exact ⟨e.1 % 2, e.2 % 512, Nat.mod_lt _ (by decide), Nat.mod_lt _ (by decide), by
+      simp only [canonRun, nan, c, ite_true]; exact form _ _⟩
+
+/-- The word that `G_ZEXT` makes from a result of G_FCANONICALIZE is not the signaling operand. -/
+theorem canon_changes (env : FPEnv) (n : Nat) :
+    BitVec.setWidth 32 (BitVec.ofNat 16 (canonRun env .half 0x7c01 n)) ≠ 0x7c01#32 := by
+  obtain ⟨s, p, hs, hp, e⟩ := canon_half env n
+  rw [e]
+  intro h
+  have t := congrArg BitVec.toNat h
+  simp only [BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.reducePow] at t
+  omega
+
 /-- The source has only quiet results, and the target keeps a signaling NaN. -/
 theorem drop_canonicalize : (function drop_canonicalize_old).Refuted (function trip_f16_new) :=
-  refuted (entry 0x7c01) [] (fun _ => 0x7c01) (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns => by
-    have low : ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins % 2 < 2 := Nat.mod_lt _ (by decide)
-    refine ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (FPFormat.half.nan
-      (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins % 2) 1 (if env.singleNaN then 0 else 1))), rfl, by kernel_rfl, ?_⟩
-    generalize ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins % 2 = s at low
-    have c : s = 0 ∨ s = 1 := by omega
-    cases env.singleNaN <;> rcases c with rfl | rfl <;> decide
+  refuted (entry 0x7c01) [] (fun _ => 0x7c01) (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩) fun env ns =>
+    ⟨_, BitVec.setWidth 32 (BitVec.ofNat 16 (canonRun env .half 0x7c01 (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))),
+      rfl, by kernel_rfl, canon_changes env _⟩
 
 theorem add_canonicalize : (function trip_f16_new).Refuted (function drop_canonicalize_old) :=
-  refuted (entry 0x7c01) [] (fun env => if env.singleNaN then 0x7e00 else 0x7e01) (by decide) (by decide)
-    (fun ⟨_, s⟩ => ⟨_, rfl, by cases s <;> kernel_rfl⟩)
-    fun ⟨_, s⟩ _ => ⟨_, 0x7c01, rfl, by kernel_rfl, by cases s <;> simp⟩
+  refuted (entry 0x7c01) [] (fun env => BitVec.setWidth 32 (BitVec.ofNat 16 (canonRun env .half 0x7c01 0)))
+    (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
+    fun env _ => ⟨_, 0x7c01, rfl, by kernel_rfl, (canon_changes env 0).symm⟩
+
+/-! Two executions of G_FCANONICALIZE, and the XOR of their bits. -/
+
+def canon_twice : List FPInst :=
+  [.base (.det ⟨32, 0, (.input vgpr0 : Expr 32)⟩),
+   .base (.det ⟨16, 1, .resize false (.input 0 : Expr 32)⟩),
+   .canon .half 2 1 9,
+   .canon .half 3 1 10,
+   .base (.det ⟨16, 4, (.input 2 : Expr 16)⟩),
+   .base (.det ⟨16, 5, (.input 3 : Expr 16)⟩),
+   .base (.det ⟨16, 6, .bin .xor (.input 4 : Expr 16) (.input 5 : Expr 16)⟩),
+   .base (.det ⟨32, 7, .resize false (.input 6 : Expr 16)⟩),
+   .base (.det ⟨32, vgpr0, (.input 7 : Expr 32)⟩)]
+
+/-- With one canonical NaN the two results are equal, for each list of choices. -/
+theorem canon_twice_single {env : FPEnv} {e : Nat × Nat} (c : env.canonical .half = some e) (ns : List Nat) :
+    ∃ to, fpRun env canon_twice ns (entry 0x7c01) = some to ∧ to 32 vgpr0 = .val 0 := by
+  refine ⟨_, rfl, ?_⟩
+  have nan : FPFormat.half.isNaN 0x7c01 = true := by decide
+  have same : ∀ a b : Nat, BitVec.setWidth 32 (BitVec.ofNat 16 (canonRun env .half 0x7c01 a) ^^^
+      BitVec.ofNat 16 (canonRun env .half 0x7c01 b)) = 0#32 := by
+    intro a b
+    rw [canon_single c nan nan a b, BitVec.xor_self]
+    rfl
+  have s := congrArg Value.val (same (ns.tail.tail.headD 0 % 2 ^ FPFormat.half.coins)
+    (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.half.coins))
+  kernel_exact s
+
+/-- Without one, the sign of each execution is free. -/
+theorem canon_twice_free {env : FPEnv} (c : env.canonical .half = none) :
+    ∃ to, fpRun env canon_twice [0, 0, 0, 1] (entry 0x7c01) = some to ∧ to 32 vgpr0 = .val 0x8000 := by
+  refine ⟨_, rfl, ?_⟩
+  have nan : FPFormat.half.isNaN 0x7c01 = true := by decide
+  have a : canonRun env .half 0x7c01 0 = 0x7e01 := by simp only [canonRun, nan, c, ite_true]; rfl
+  have b : canonRun env .half 0x7c01 1 = 0xfe01 := by simp only [canonRun, nan, c, ite_true]; rfl
+  have s : BitVec.setWidth 32 (BitVec.ofNat 16 (canonRun env .half 0x7c01 0) ^^^
+      BitVec.ofNat 16 (canonRun env .half 0x7c01 1)) = 0x8000#32 := by rw [a, b]; rfl
+  have s' := congrArg Value.val s
+  kernel_exact s'
 
 theorem drop_abs : (function drop_abs_old).Refuted (function trip_f16_new) :=
   refuted (entry 0xfc01) [] (fun _ => 0xfc01) (by decide) (by decide) (fun _ => ⟨_, rfl, by kernel_rfl⟩)
@@ -340,6 +391,11 @@ theorem zero_sign : (function zero_sign_old).Refuted (function zero_sign_new) :=
 #print axioms bitcasts
 #print axioms zero_sign
 #print axioms canon_quiet
+#print axioms canon_single
+#print axioms fpProgram_det
+#print axioms fpProgram_det_refuted
+#print axioms canon_twice_single
+#print axioms canon_twice_free
 #print axioms FPFormat.boundary_classes
 #print axioms FPFormat.single_patterns
 #print axioms FPFormat.half_3c00
@@ -369,7 +425,8 @@ theorem zero_sign : (function zero_sign_old).Refuted (function zero_sign_new) :=
 #print axioms trip_valid
 
 open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, a, b) =>
-  (n, toJson [(function a).json, (function b).json]))).compress
+#eval IO.println (Json.mkObj ((cases.map fun (n, a, b) =>
+  (n, toJson [(function a).json, (function b).json])) ++
+  [("canon_twice", toJson [(function canon_twice).json])])).compress
 
 end RegionFloatTest
