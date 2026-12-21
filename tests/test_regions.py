@@ -171,14 +171,18 @@ class Batch(unittest.TestCase):
     def test_effects(self):
         # E06
         for name, gap in (("extra_store", "memory-effect"), ("volatile_op", "volatile-effect"),
-                          ("unknown_implicit_write", "unknown-implicit-write"), ("irreducible_loop", "irreducible-loop"),
-                          ("nondeterministic_value", "nondeterministic-value")):
+                          ("unknown_implicit_write", "unknown-implicit-write"), ("irreducible_loop", "irreducible-loop")):
             row = self.rows[name]
             with self.subTest(name=name):
                 self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
                 self.assertIn(gap, [g["name"] for g in row["gaps"]])
                 self.assertEqual(row["coverage"], "partial")
         self.assertEqual(self.region("extra_store")["status"], "REGION_PROVED")
+        # Phase 2.6: both sides have the same undefined value, with one use. The theorem includes it, and the gap stays listed.
+        row = self.rows["nondeterministic_value"]
+        self.assertEqual((row["status"], row["coverage"], row["scope"]), ("PROVED", "partial", "Function"))
+        self.assertEqual(row["function"]["theorem"], "GMIR.ChoiceProgram.Refines Composition.old Composition.new")
+        self.assertIn("nondeterministic-value", [g["name"] for g in row["gaps"]])
         # Matching volatile accesses still leave a function-level gap.
         row = self.rows["volatile_same"]
         self.assertEqual((row["status"], row["coverage"]), ("UNSUPPORTED", "partial"))
@@ -223,7 +227,9 @@ class Batch(unittest.TestCase):
         for name, row in self.rows.items():
             if row["status"] in ("PROVED", "REGIONS_PROVED"):
                 with self.subTest(name=name):
-                    self.assertGreaterEqual(row["sampledInputs"], 64)
+                    # The sampler runs deterministic functions only.
+                    choice = name == "nondeterministic_value"
+                    self.assertGreaterEqual(row["sampledInputs"], 0 if choice else 64)
                     self.assertEqual(row["witnesses"], [])
         self.assertTrue(self.rows["chain_n100_mask14"]["witnesses"])
         self.assertTrue(all("legacy" not in row for row in self.rows.values()))

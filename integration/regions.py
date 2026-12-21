@@ -10,6 +10,7 @@ import time
 
 import proof
 import region_capture
+import region_choice
 import region_chunks
 import region_compose
 import region_cycle
@@ -315,9 +316,48 @@ class Case:
             return
         if not self.planner:
             return
+        if self.nondeterministic() and not self.unchanged:
+            self.compose_choices(batch)
+            return
+        self.compose_regions(batch)
+
+    def nondeterministic(self):
+        return any(region_choice.nondeterministic(g.doc) for g in (self.old, self.new))
+
+    def compose_choices(self, batch):
+        """A function with choices: the theorem if each region has a certificate, else a search for a counterexample.
+
+        The regions, the certificates, the composition and the evidence are the same as for other functions.
+        """
+        if all(r["status"] == "REGION_PROVED" for r in self.rows) and \
+                set(self.blocking()) <= {region_choice.REASON}:
+            self.compose_regions(batch, ready=True)
+            if self.composed:
+                return
+        failed = self.function
+        try:
+            sides = region_program.programs({"old": self.old.doc, "new": self.new.doc})
+            inputs = [(x["location"], region_program.width(x["type"])) for x in self.contract["entry"]["inputs"]]
+            found = region_choice.find_refutation(sides["old"], sides["new"], inputs)
+        except (region_program.Unsupported, RegionError) as exc:
+            self.function = failed or dict(status="UNSUPPORTED", reason=str(exc)[:400])
+            return
+        if found:
+            given, ends = found
+            self.witness = dict(inputs=given, slot=None, old="every execution returns another result",
+                                new=ends["new"]["kind"], ends=ends)
+            self.refute()
+            if self.refuted:
+                return
+            # The kernel did not confirm the candidate, so it is no witness.
+            self.witness, failed = None, self.function
+        self.function = failed
+
+    def compose_regions(self, batch, ready=False):
+        """Compose the certificates. `ready` means that only nondeterministic values block the function claim."""
         # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
         status, reason = self.summary()
-        if status != "REGIONS_PROVED" and reason != "no changed region":
+        if status != "REGIONS_PROVED" and reason != "no changed region" and not ready:
             return
         records = self.files["instances.json"]["instances"]
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}

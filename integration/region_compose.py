@@ -21,7 +21,8 @@ from region_core.canon import digest, expand
 
 import region_program
 import region_traps
-from region_program import CHUNK, CONCLUSION, DIVISIONS, Unsupported, program
+from region_choice import site_reads
+from region_program import CHUNK, CONCLUSION, DIVISIONS, Unsupported, is_site, target
 
 
 class Failure(Exception):
@@ -39,6 +40,8 @@ def fail(name, detail, release=()):
 
 
 def reads(inst):
+    if is_site(inst):
+        return site_reads(inst)
     expr = inst[2]
     atoms = expr[3] if expr[0] == "op" else [expr]
     return [(a[2], a[1]) for a in atoms if a[0] == "in"]
@@ -46,10 +49,12 @@ def reads(inst):
 
 def operation(inst):
     """The opcode without its flags. A flag does not change when a division traps."""
-    return inst[2][1].partition("+")[0] if inst[2][0] == "op" else None
+    return inst[2][1].partition("+")[0] if not is_site(inst) and inst[2][0] == "op" else None
 
 
 def literal(inst):
+    if is_site(inst):
+        return None
     expr = inst[2]
     return int(expr[2], 16) if expr[0] == "lit" else None
 
@@ -106,7 +111,9 @@ class Composer:
     def __init__(self, graphs, coverage, instances):
         self.graphs, self.instances = graphs, instances
         self.kinds = {s: classify(graphs, coverage, instances, s) for s in ("old", "new")}
-        old = self.old = program(graphs["old"])
+        # `programs` also rejects a function whose choices have no agreed meaning.
+        real = region_program.programs(graphs)
+        old = self.old = real["old"]
         partner = {}
         for index, role in self.kinds["old"].items():
             if role[0] == "context":
@@ -124,12 +131,16 @@ class Composer:
         if len(graphs["old"]["blocks"]) != len(graphs["new"]["blocks"]):
             fail("try-other-cut", "the block counts differ")
         self.block_order = self.block_map()
-        new = self.new = program(graphs["new"], names, self.block_order)
+        new = self.new = type(old)(graphs["new"], names, self.block_order)
         self.order = {}
         for side, prog in (("old", old), ("new", new)):
             rows = [[] for _ in prog.blocks]
             for index, (b, _) in sorted(prog.where.items(), key=lambda item: item[1]):
                 rows[b].append(index)
+            if prog.CHOICES and (sorted(prog.where.values()) != [
+                    (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
+                # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction.
+                fail("need-stronger-fact", "an instruction has an undefined operand")
             self.order[side] = rows
         # A constant that the alignment pairs across two blocks is loaded once on each side,
         # each in its own block. Its readers take it as a known literal.
@@ -208,7 +219,7 @@ class Composer:
                 live = set(ends[b]).union(*(entry[t] for t in targets if 0 <= t < count))
                 row = [live]
                 for inst in reversed(insts):
-                    live = (live - {(inst[0], inst[1])}) | set(reads(inst))
+                    live = (live - {target(inst)}) | set(reads(inst))
                     row.append(live)
                 rows.append(row[::-1])
                 if live != entry[b]:
@@ -268,7 +279,7 @@ class Composer:
             for key in reads(inst):
                 if key not in known and self.constant(side, *key) is None and key not in missing:
                     missing.append(key)
-            known.add((inst[0], inst[1]))
+            known.add(target(inst))
         return missing
 
     def region_unit(self, k, olds, news, keep=()):
@@ -276,6 +287,8 @@ class Composer:
         if row["status"] != "PROVED" or not row["certificate"]:
             fail("need-stronger-fact", f"region {row['regionId']} has no local proof")
         lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
+        if any(map(is_site, [*lists["old"], *lists["new"]])):
+            fail("need-stronger-fact", f"region {row['regionId']} contains a nondeterministic value")
         ins = [self.port(p) for p in sorted(row["inputs"], key=lambda p: p["slot"])]
         exits = sorted(row["outputs"], key=lambda p: p["slot"])
         outs = [*keep, *map(self.port, exits)]
@@ -323,6 +336,15 @@ class Composer:
         value = self.constant("new", atom[2], atom[1]) if atom[0] == "in" else None
         return (atom[2], atom[1], value) if region_traps.traps.safe(operation(inst), inst[0], value) else None
 
+    def site_unit(self, a, b):
+        """One choice on each side. The old choice follows the new one (`ChoicesSim.freeze` and the other lemmas)."""
+        same = is_site(a) and is_site(b) and (a[0] == b[0] or (a[0], b[0]) == ("pick", "freeze"))
+        if not same or target(a) != target(b) or a[0] == b[0] == "anyext" and a[1:3] != b[1:3]:
+            fail("need-stronger-fact", "a nondeterministic value has another form on the new side")
+        ins = [(w, r, n) for (w, r), (_, n) in zip(reads(a), reads(b))] if a[0] == b[0] else []
+        return dict(kind="site", old=1, new=1, ins=ins, outs=[(*target(a), target(b)[1])], ca=[], cb=[],
+                    wo=[target(a)], wn=[target(b)])
+
     def congruent_unit(self, a, b):
         if a[0] != b[0] or a[2][0] != b[2][0] or (a[2][0] == "op" and a[2][1] != b[2][1]):
             fail("try-other-cut", "paired context instructions have different operations")
@@ -359,7 +381,11 @@ class Composer:
             kn = self.kinds["new"].get(news[j]) if j < len(news) else None
             if i < len(olds) and ko is None or j < len(news) and kn is None:
                 fail("needs-expansion", f"block {b} has an instruction without coverage")
-            if i < len(olds) and olds[i] in self.split["old"]:
+            if ko and kn and ko[0] == kn[0] == "context" and self.partner.get(news[j]) == olds[i] and (
+                    is_site(self.inst("old", olds[i])) or is_site(self.inst("new", news[j]))):
+                units.append(self.site_unit(self.inst("old", olds[i]), self.inst("new", news[j])))
+                i, j = i + 1, j + 1
+            elif i < len(olds) and olds[i] in self.split["old"]:
                 a = self.inst("old", olds[i])
                 units.append(dict(kind="oldOnly", old=1, new=0, inst=a, wo=[(a[0], a[1])], wn=[]))
                 i += 1
@@ -376,14 +402,14 @@ class Composer:
                 i, j = i + 1, j + 1
             elif ko and ko[0] == "delete":
                 a = self.inst("old", olds[i])
-                units.append(dict(kind="oldOnly", old=1, new=0, inst=a, wo=[(a[0], a[1])], wn=[]))
+                units.append(dict(kind="oldOnly", old=1, new=0, inst=a, wo=[target(a)], wn=[]))
                 i += 1
             elif kn and kn[0] == "delete":
                 a = self.inst("new", news[j])
                 divisor = self.safe_divisor(a) if operation(a) in DIVISIONS else None
                 if operation(a) in DIVISIONS and divisor is None:
                     fail("need-stronger-fact", "the new side adds an instruction that can trap")
-                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])], divisor=divisor))
+                units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[target(a)], divisor=divisor))
                 j += 1
             elif ko and ko[0] == "context" and literal(self.inst("old", olds[i])) is not None:
                 # The other side loads this constant at another place: each side loads it alone.
@@ -526,7 +552,8 @@ class Composer:
                 if (w, dst) in self.needed["new"]:
                     cn.add((w, dst, value))
         elif kind in ("oldOnly", "newOnly"):
-            w, dst, _ = inst = unit["inst"]
+            inst = unit["inst"]
+            w, dst = target(inst)
             value = literal(inst)
             if kind == "oldOnly":
                 pairs = {p for p in pairs if (p[0], p[1]) != (w, dst)}
@@ -677,6 +704,8 @@ class Composer:
                         steps.append(dict(kind="same" if after == facts else "step", old=1, new=1, to=rel(after)))
                 elif kind in ("oldOnly", "newOnly"):
                     steps.append(dict(kind=kind, old=unit["old"], new=unit["new"], to=rel(after)))
+                elif kind == "site":
+                    steps.append(dict(kind=kind, old=1, new=1, to=rel(after)))
                 else:
                     steps.append(dict(
                         kind=kind, old=unit["old"], new=unit["new"], to=rel(after),

@@ -1,0 +1,230 @@
+"""Nondeterministic values in the function pipeline (C01): `gmir diff`, evidence and strict replay.
+
+`Production` runs the pairs of choice_cases.py (2 bits) and choice_flows.py (32 bits). A method
+`test_cNN` exists only if the pipeline satisfies the complete acceptance case CNN. The case has no
+method while a required verdict is missing, and `OPEN` lists each correct pair without a verdict.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+
+import choice_cases
+import choice_flows
+import region_fixtures as fx
+import region_replay
+from region_core.canon import RegionError
+from test_flags import AXIOMS, environment, gmir, replay
+from test_region_replay import edit, reseal
+
+PROVED, REFUTED = "PROVED", "REFUTED"
+SHARDS = 6
+# Correct pairs with a site in a changed region, or with blocks that are not paired. They have no verdict yet.
+OPEN = {
+    "c01_defined", "c01_defined_back", "c02_copy_to_freeze", "c03_shared", "c03_shared_back", "c04_independent_back",
+    "c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted", "c07_low_bits", "c08_truncated", "c08_truncated_back",
+    "c09_zext", "c11_masked", "c11_masked_back", "c12_uses_back", "c13_narrow", "c13_sign_extension", "c14_divisor_back",
+    "c14_flag_dropped", "c14_freeze", "c14_from_poison", "c15_merge", "c15_operand_copy", "c15_operand_shared",
+    "c15_use_frozen", "c15_use_frozen_back", "c15_use_one_instruction", "c15_use_twice_back"}
+
+
+def run_pairs(here, cases):
+    """`gmir diff` and strict replay of the pairs: the report rows and the replayed manifests."""
+    # Each process checks the library first, so few processes with several threads are the fastest.
+    env = environment({"GMIR_COMPOSERS": "4", "LEAN_NUM_THREADS": "4"})
+    here.mkdir()
+    for side, which in enumerate(("before", "after")):
+        (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
+    run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=env)
+    if run.returncode:
+        raise AssertionError(run.stdout + run.stderr)
+    code, answer, err = replay(here / "out")
+    if code:
+        raise AssertionError(err)
+    return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
+
+
+class Production(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.cases = {**choice_cases.build(), **choice_flows.build()}
+        assert len(cls.cases) == len(choice_cases.build()) + len(choice_flows.build())
+        names = list(cls.cases)
+
+        def shard(k):
+            return run_pairs(cls.root / str(k), {n: cls.cases[n] for n in names[k::SHARDS]})
+        with ThreadPoolExecutor(SHARDS) as pool:
+            parts = list(pool.map(shard, range(SHARDS)))
+        cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
+        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+
+    def decided(self, want, *names):
+        """The function verdict, its scope, its axioms and the same verdict from strict replay."""
+        for name in names:
+            with self.subTest(name):
+                row, again = self.rows[name], self.replays[name]
+                self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
+                self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
+                                 ("ACCEPTED", want, want))
+                self.assertEqual(row["function"]["axioms"], AXIOMS)
+                claim = "GMIR.ChoiceProgram.Refines {0}.old {0}.new".format("Composition" if want == PROVED else "Refutation")
+                self.assertEqual(row["function"]["theorem"], claim if want == PROVED else "¬ " + claim)
+
+    def evidence(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        return path
+
+    def test_no_wrong_verdict(self):
+        """Each pair has its expected verdict or none. Only the listed pairs have none."""
+        self.assertEqual(set(self.rows), set(self.cases))
+        for name, (_, _, expected) in self.cases.items():
+            with self.subTest(name):
+                want = {True: PROVED, False: REFUTED}.get(expected, expected)
+                status = self.rows[name]["status"]
+                self.assertEqual(self.replays[name]["claim"]["status"], status)
+                if status == "NO_GMIR_CHANGE":
+                    self.assertEqual(want, PROVED)
+                elif name in OPEN or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
+                    self.assertEqual(status, "UNSUPPORTED")
+                    self.assertFalse(self.replays[name].get("function"))
+                else:
+                    self.decided(want, name)
+
+    def test_c02(self):
+        self.decided(REFUTED, "c02_no_poison")
+        self.decided(PROVED, "c02_frozen_poison")
+
+    def test_c05(self):
+        self.decided(PROVED, "c05_branches", "c05_branches_back")
+        self.decided(REFUTED, "c05_split")
+
+    def test_c06(self):
+        self.decided(PROVED, "c06_each_iteration", "c06_before_the_loop")
+        self.decided(REFUTED, "c06_sunk", "c06_use_sunk")
+
+    def test_c10(self):
+        self.decided(REFUTED, "c10_zext_to_anyext", "c10_high_bits")
+
+    def test_c12(self):
+        self.decided(REFUTED, "c12_uses", "c12_two_extensions")
+
+    def test_c13(self):
+        self.decided(REFUTED, "c13_not_zero", "c13_not_zero_wide", "c13_sign_extension_back")
+        self.decided(PROVED, "c13_undefined")
+
+    def test_c14(self):
+        self.decided(REFUTED, "c14_not_poison", "c14_flag_added", "c14_divisor")
+
+    def test_c16(self):
+        """Each output alone has the same values on both sides. The pair of outputs does not."""
+        self.decided(REFUTED, "c16_joint")
+
+    def steps(self, name):
+        doc = json.loads((self.evidence(name) / "composition.json").read_text())
+        return [[s["kind"] for s in b["steps"]] for b in doc["blocks"]]
+
+    def test_c17(self):
+        """The choice is in the first block. The changed regions are in two other blocks and read it."""
+        self.decided(PROVED, "c17_multi_block")
+        kinds = self.steps("c17_multi_block")
+        self.assertEqual(len(kinds), 4)
+        self.assertEqual([("site" in k, "region" in k) for k in kinds], [(True, False), (False, True), (False, True), (False, False)])
+
+    def test_c18(self):
+        """One choice, two changed regions that read it, and an observation of each region."""
+        self.decided(PROVED, "c18_multi_region", "c18_multi_region_back", "c18_extended")
+        for name in ("c18_multi_region", "c18_extended"):
+            (kinds,) = self.steps(name)
+            self.assertEqual((kinds.count("site"), kinds.count("region")), (1, 2))
+            self.assertLess(kinds.index("site"), kinds.index("region"))
+
+    def test_c19(self):
+        """The evidence has one target execution, and a bound for every source execution."""
+        self.decided(REFUTED, "c19_frozen_input", "c04_independent", "c15_split")
+        doc = json.loads((self.evidence("c15_split") / "refutation.json").read_text())
+        self.assertEqual(doc["ends"]["old"], dict(kind="returns", fuel=1, every=True))
+        self.assertEqual(doc["ends"]["new"].keys(), {"kind", "coins"})
+
+    def test_refuted_directions(self):
+        """The wrong directions of cases that still need a proof of the other direction."""
+        self.decided(REFUTED, "c04_independent", "c04_two_choices", "c15_split", "c15_operand_apart", "c15_use_twice")
+
+    def test_ambiguous_programs_have_a_reason(self):
+        for name in choice_cases.AMBIGUOUS:
+            with self.subTest(name):
+                self.assertRegex(self.rows[name]["function"]["reason"], "^(ambiguous-undefined-value|implicit-def-copy): ")
+
+
+class Forgery(unittest.TestCase):
+    """Changed evidence of one refutation and one composition. Each test makes its own pair, so they are independent."""
+
+    def forged(self, name, file, *changes):
+        """Strict replay rejects the evidence after each change, also with new digests. Each replay has its own copy."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        run_pairs(root / "0", {name: {**choice_cases.build(), **choice_flows.build()}[name]})
+        out = root / "0/out"
+        source, = out.glob(f"evidence/*-{name}")
+
+        def attempt(change):
+            copy = Path(tempfile.mkdtemp(dir=root)) / "out"
+            shutil.copytree(out, copy)
+            path = copy / source.relative_to(out)
+            if change:
+                edit(path, file, change)
+            reseal(path)
+            try:
+                return region_replay.strict(path)["status"]
+            except (RegionError, region_replay.proof.Rejected):
+                return "REJECTED"
+        with ThreadPoolExecutor(5) as pool:
+            results = list(pool.map(attempt, (None, *changes)))
+        for change, result in zip((None, *changes), results, strict=True):
+            with self.subTest(change.__name__ if change else "unchanged"):
+                self.assertEqual(result, "REJECTED" if change else "ACCEPTED")
+
+    def test_forged_refutation(self):
+        def no_fuel(doc):
+            doc["ends"]["old"]["fuel"] = 0
+
+        def one_source_execution(doc):
+            doc["ends"]["old"]["every"] = False
+
+        def deterministic_evidence(doc):
+            doc["ends"] = {s: dict(kind="returns", fuel=10) for s in ("old", "new")}
+
+        def allowed_execution(doc):
+            # Equal choices give a pair that the source permits.
+            doc["ends"]["new"]["coins"] = [[0] * len(row) for row in doc["ends"]["new"]["coins"]]
+
+        def other_end(doc):
+            doc["ends"]["new"]["kind"] = "undefined"
+        self.forged("c15_split", "refutation.json", no_fuel, one_source_execution, deterministic_evidence, allowed_execution,
+                    other_end)
+
+    def test_forged_composition(self):
+        def as_region(doc):
+            step = next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "site")
+            step["kind"] = "same"
+
+        def one_side(doc):
+            step = next(s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "site")
+            step.update(kind="oldOnly", new=0)
+
+        def split(doc):
+            """Each side alone: the result must not stay related."""
+            steps = next(b["steps"] for b in doc["blocks"] if any(s["kind"] == "site" for s in b["steps"]))
+            k = next(k for k, s in enumerate(steps) if s["kind"] == "site")
+            to = steps[k]["to"]
+            steps[k:k + 1] = [dict(kind="oldOnly", old=1, new=0, to=to), dict(kind="newOnly", old=0, new=1, to=to)]
+        self.forged("c18_multi_region", "composition.json", as_region, one_side, split)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -130,7 +130,7 @@ theorem defined_of_owed {w : Nat} {x : Expr w} {e : Env}
   | poison => rw [v] at h; exact h.elim
 
 /-- The choice that gives an extension the value `x`, if the low bits agree. -/
-theorem anyext_of_low {v w : Nat} (le : v ≤ w) (x : BitVec w) :
+theorem anyext_of_low {v w : Nat} (_ : v ≤ w) (x : BitVec w) :
     GMIR.anyext (.val (x.setWidth v)) x = .val x := by
   simp only [GMIR.anyext, Value.val.injEq]
   apply BitVec.eq_of_getLsbD_eq
@@ -323,6 +323,7 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
   subst run
   cases i with
   | det i =>
+    have def_free : (i.w, i.dst) ∉ C := def_free
     refine ⟨c0, fun _ _ _ => rfl, fun c' _ => ⟨?_, fun _ _ _ h => by cases h⟩⟩
     have a := over_env (C := C) (c := c') (s := s)
     have tr : i.e.traps (over C c' s).env = i.e.traps s.env := by
@@ -336,12 +337,14 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
     · simp [t]
     · simp only [t, Bool.false_eq_true, ite_false, Option.map_some, over_set def_free]
   | pick w d =>
+    have def_free : (w, d) ∉ C := def_free
     refine ⟨put w (BitVec.ofNat w n), put_other w _, fun c' same => ⟨?_, fun _ _ _ h => by cases h⟩⟩
     have e : c' w k = BitVec.ofNat w n := (same w k (by simp [coinOf])).trans (put_same w _)
     have m : (w, k) ∈ C := sub _ (by simp [coinOf])
     show some ((over C c' s).set w d (over C c' s w k)) = some (over C c' _)
     rw [over_coin m, e, over_set def_free]
   | freeze w d a =>
+    have def_free : (w, d) ∉ C := def_free
     have ra := notCoin_iff.1 reads
     obtain ⟨b, eb⟩ : ∃ b, GMIR.freeze (s w a) (BitVec.ofNat w n) = .val b := by
       cases s w a <;> exact ⟨_, rfl⟩
@@ -356,6 +359,7 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
       rw [over_free ra, e, ← eb]
       cases s w a <;> simp [GMIR.freeze, Refines]
   | anyext v w d a =>
+    have def_free : (w, d) ∉ C := def_free
     have ra := notCoin_iff.1 reads
     refine ⟨put w (BitVec.ofNat w n), put_other w _, fun c' same => ⟨?_, fun _ _ _ h => by cases h⟩⟩
     have e : c' w k = BitVec.ofNat w n := (same w k (by simp [coinOf])).trans (put_same w _)
@@ -363,9 +367,10 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
     show some ((over C c' s).set w d (bor (resizeVal false (over C c' s v a))
       (band (over C c' s w k) (.val _)))) = some (over C c' _)
     rw [over_coin m, over_free ra, e, over_set def_free]
-    congr 2
+    refine congrArg (fun z => some ((over C c' s).set w d z)) ?_
     cases s v a <;> simp [bor, band, strict, resizeVal, GMIR.anyext]
   | use w d a f =>
+    have def_free : (w, d) ∉ C := def_free
     simp only [Bool.and_eq_true] at reads
     have ra := notCoin_iff.1 reads.1
     have rf := notCoin_iff.1 reads.2
@@ -375,7 +380,7 @@ theorem coined_run {C : List (Nat × Nat)} {i : ChoiceInst} {k n : Nat} {s : Reg
     show some ((over C c' s).set w d (choose (over C c' s 1 f) (over C c' s w k) (over C c' s w a)))
       = some (over C c' _)
     rw [over_coin m, over_free ra, over_free rf, e, over_set def_free]
-    congr 2
+    refine congrArg (fun z => some ((over C c' s).set w d z)) ?_
     cases s 1 f with
     | poison => rfl
     | val b =>
@@ -455,6 +460,20 @@ theorem tracks_sound {read : (w i : Nat) → Value w} {c : (w : Nat) → Nat →
     · have ex : (coined b).exec s = some (s.set (coined b).w (coined b).dst ((coined b).e.eval s.env)) := by
         simp [Inst.exec, Expr.safeAt_spec h _ safe.1]
       exact tracks_sound (h.set (coined b)) safe.2 (tr.2 _ ex) t m
+
+/-- The coin of a track is a coin of the list. -/
+theorem mem_tracks : ∀ {bs : List (ChoiceInst × Nat)} {σ : Sym} {t : Track}, t ∈ tracks bs σ →
+    (t.w, t.coin) ∈ bs.flatMap coinOf
+  | [], _, _, m => by cases m
+  | b :: bs, σ, t, m => by
+    simp only [tracks, List.mem_append] at m
+    simp only [List.flatMap_cons, List.mem_append]
+    rcases m with m | m
+    · obtain ⟨i, k⟩ := b
+      cases i <;> simp only [List.mem_singleton, List.not_mem_nil] at m
+      subst m
+      exact .inl (by simp [coinOf])
+    · exact .inr (mem_tracks m)
 
 /-- The tracks that the bits of `m` select. -/
 def chosen : Nat → List Track → List Track
@@ -591,7 +610,8 @@ theorem Runs.lits {A : List ChoiceInst} {s t : Regs} (h : Runs A s (some t)) :
           | det j =>
             have m : (w, r, n) ∈ j.lit := m
             have d := j.lit_def m
-            rw [rest.keep (by rw [show (w, r) = j.def from d.symm]; exact c)]
+            have no : (w, r) ∉ A.map ChoiceInst.def := fun q => c (by rw [d] at q; exact q)
+            rw [rest.keep no]
             simp only [ChoiceInst.run, Inst.exec] at e
             split at e
             · cases e
@@ -695,20 +715,7 @@ theorem ChoicesSim.planned {D D' : Rel} {ps : List Planned} {bs : List (ChoiceIn
       have mt := mem_chosen mt
       refine ⟨follows t mt, over_coin ?_⟩
       rw [← hC]
-      clear follows v mo m
-      generalize initSym (newRegs ins) cb = σ at mt
-      clear describes safe pure high hC valid guard fresh nodup run ex tracked final frame plan hout mono hin
-      induction bs generalizing σ with
-      | nil => cases mt
-      | cons b bs ih =>
-        simp only [tracks, List.mem_append] at mt
-        simp only [List.flatMap_cons, List.mem_append]
-        rcases mt with mt | mt
-        · obtain ⟨i, k⟩ := b
-          cases i <;> simp only [List.mem_singleton, List.not_mem_nil] at mt
-          subst mt
-          exact .inl (by simp [coinOf])
-        · exact .inr (ih _ mt)
+      exact mem_tracks mt
   have start : Below (inputOK ins) C (initSym (oldRegs ins) ca) so e := by
     intro w a p
     simp only [visible, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not] at p

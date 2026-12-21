@@ -5,10 +5,11 @@ in the GMIR program model. The definitions are in
 [Choice.lean](../../GMIR/Choice.lean). The import and the executor are in
 [region_choice.py](../../integration/region_choice.py).
 
-**Status.** This is the model, the import, the executor and the proof rules.
-The production pipeline does not use them yet: it still reports
-`nondeterministic-value` and gives no function verdict. Stage C2 connects them
-and adds the end-to-end cases C17, C18 and C19.
+**Status.** `gmir diff` and strict replay use this model. A proof is possible if
+each choice site is in unchanged code. A refutation is possible if the source
+choices are few enough to examine. A changed region that contains a site has no
+local certificate yet, so a correct change there stays `UNSUPPORTED` with the
+reason `nondeterministic-value`. See [Production](#production).
 
 ## Model
 
@@ -71,14 +72,16 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 | A use of an `IMPLICIT_DEF` register becomes an `undef` operand. A `COPY` or PHI that reads only `undef` operands becomes `IMPLICIT_DEF`. | `ProcessImplicitDefs.cpp` |
 
 `ProcessImplicitDefs.cpp` was read in an LLVM work tree that is not at the pin.
-Compare it with the pin before C2 uses the `COPY` and PHI rule for a verdict.
+A function that needs the `COPY` and PHI rule has no verdict (`implicit-def-copy`)
+until that comparison is done.
 
 **Open point.** The pin does not state that two uses of one `G_IMPLICIT_DEF`
 read the same value. LLVM IR `undef` permits a new value for each use. The model
 gives one value to each execution of a `G_IMPLICIT_DEF`. `region_choice.sharing`
 lists the definitions for which the two readings can give different behaviors.
-A function with such a definition must not get a function verdict. C2 must apply
-this test before it composes a proof or a refutation.
+A function with such a definition gets no function verdict: the renderer calls
+`ChoiceProgram.require_supported`, for a proof and for a refutation. Strict replay
+uses the same renderer.
 
 ## Proof rules
 
@@ -111,6 +114,42 @@ has no fixed value, because its operand can be poison or have no value.
 - The simulation has one source block for each target block. It does not prove a
   freeze that moves from one block to a later block.
 - Vector, pointer and floating-point sites are not modeled.
+
+## Production
+
+`region_program.programs` selects `ChoiceProgram` for both sides if one side has a
+choice site. Other functions use `Program` as before.
+
+- **Proof.** The composition has a step `site` for one site on each side. A step
+  without a site has the same theorem as before, and `ChoicesSim.det` carries it
+  over. The theorem is `ChoiceProgram.Refines Composition.old Composition.new`.
+- **Refutation.** `refutation.json` has the choices of one target execution, and a
+  bound for every source execution. The kernel examines each source execution from
+  the same entry state. It also checks the recorded kind of the target end.
+- **Strict replay** builds both programs again from the snapshots, renders the
+  theorem again and gives it to the kernel.
+
+A correct pair without a verdict has one of these reasons:
+
+| Reason | Meaning |
+| --- | --- |
+| `nondeterministic-value` | a changed region contains a site |
+| `ambiguous-undefined-value` | the pin permits two readings of an undefined value |
+| `implicit-def-copy`, `implicit-def-undef-operand` | a rule of `IMPLICIT_DEF` that is not confirmed at the pin |
+
+[ChoiceRegion.lean](../../GMIR/ChoiceRegion.lean) has the rule for a changed region
+with sites (`ChoicesSim.planned`). It reduces the claim to one ordinary local
+statement: each target choice is an input, and the proof plans each source choice.
+The composer does not use this rule yet.
+
+[choice_flows.py](../../tests/choice_flows.py) has 32-bit pairs with several blocks,
+a loop and several changed regions. [test_choice_production.py](../../tests/test_choice_production.py)
+runs all pairs with `gmir diff` and strict replay. Its set `OPEN` lists each correct
+pair that has no verdict yet.
+
+```sh
+PYTHONPATH=tests:region-core/tests python3 -S -m unittest test_choice_production
+```
 
 ## Acceptance cases
 

@@ -36,17 +36,19 @@ G_IMPLICIT_DEF and IMPLICIT_DEF thus have different rules:
   definition. `sharing` lists the definitions for which the two readings can give different
   behaviors. A function with such a definition must not get a function verdict.
 
-C2 connects this module to the production proof, refutation and replay. Until then the
-production path reports `nondeterministic-value` for these functions. The flags, the poison
-rules and the traps come from region_program.py and region_semantics.py, not from here.
+`region_program.programs` selects this class for both sides if one of them has a choice. The proof,
+the refutation and strict replay then use it. The flags, the poison rules and the traps come from
+region_program.py and region_semantics.py, not from here.
 """
+import itertools
+import random
 import re
 
 from region_core.canon import require
 from region_core.exec import POISON
 from region_graph import check_operands, integer, opcode_table
-from region_program import (LOCATIONS, Program, Unsupported, echo_inst, echo_term, lean_inst, lean_list, lean_term,
-                            width)
+from region_program import (FUEL, LOCATIONS, Program, Unsupported, echo_inst, echo_term, lean_inst, lean_list, lean_term,
+                            location, width)
 from region_semantics import function, traps
 
 SITES = ("G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT")
@@ -62,6 +64,11 @@ def pure_choice(ins):
     """The only gap of the instruction is its nondeterministic value."""
     effects = ins["effects"] or {}
     return effects.get("unknowns") == [REASON] and not any(v for k, v in effects.items() if k != "unknowns")
+
+
+def nondeterministic(graph):
+    """The function has an instruction whose only gap is its nondeterministic value."""
+    return any(ins["valueIdentity"] != "structural" and pure_choice(ins) for ins in graph["instrs"])
 
 
 def source(read):
@@ -98,12 +105,19 @@ class ChoiceProgram(Program):
     """One side as `GMIR.ChoiceProgram`. `where` gives the first Lean instruction of a MIR instruction.
 
     `ambiguous` is the result of `sharing`. If it is not empty, no claim about this program is a claim
-    about the function: use `require_unambiguous` before a function verdict.
+    about the function: use `require_supported` before a function verdict.
     """
+    CHOICES = True
 
     def __init__(self, graph, names=None, order=None):
         self.ambiguous = sharing(graph)
         self.always, self.sometimes = undefined_values(graph)
+        # The values that only the COPY and PHI rule of IMPLICIT_DEF leaves without a value.
+        self.moved = sorted((self.always | self.sometimes) - {
+            ins["id"] + "#0" for ins in graph["instrs"] if ins["opKey"] == "IMPLICIT_DEF"})
+        # Instructions that read one register as an undef operand and possibly also as an ordinary one.
+        self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
+                      and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
         self.flags, self.tails = {}, {}
         super().__init__(graph, names, order)
         for b, sites in self.tails.items():
@@ -120,6 +134,16 @@ class ChoiceProgram(Program):
     def require_unambiguous(self):
         if self.ambiguous:
             raise Unsupported("ambiguous-undefined-value: {} has {}".format(*self.ambiguous[0]))
+
+    def require_supported(self):
+        """Each condition for a function verdict, proved or refuted. The renderer calls this, so strict replay does too."""
+        self.require_unambiguous()
+        if self.moved:
+            # ProcessImplicitDefs.cpp was not compared with the pin for COPY, PHI and physical locations.
+            raise Unsupported("implicit-def-copy: " + self.moved[0])
+        if self.mixed:
+            # The graph does not say if the undef operand names the same register as the other operand.
+            raise Unsupported("implicit-def-undef-operand: " + self.mixed[0])
 
     def fresh(self, name, w):
         """The number of a register that MIR does not have."""
@@ -257,6 +281,38 @@ def lean_site(inst):
     return f".det {lean_inst(inst)}"
 
 
+def site_reads(inst):
+    """The registers `(width, number)` that a site reads."""
+    kind, *rest = inst
+    return [] if kind == "pick" else [(rest[0], rest[2])] if kind == "freeze" else [
+        (rest[0], rest[3])] if kind == "anyext" else [(rest[0], rest[2]), (1, rest[3])]
+
+
+def written_value(inst):
+    """The value that a site writes as a Lean function of the registers and the choice number (`ChoiceInst.Writes`)."""
+    kind, *rest = inst
+    if kind == "pick":
+        return f"fun _ n => .val (BitVec.ofNat {rest[0]} n)"
+    if kind == "freeze":
+        return f"fun s n => GMIR.freeze (s {rest[0]} {rest[2]}) (BitVec.ofNat {rest[0]} n)"
+    if kind == "anyext":
+        return f"fun s n => GMIR.anyext (s {rest[0]} {rest[3]}) (BitVec.ofNat {rest[1]} n)"
+    return f"fun s n => useValue (s 1 {rest[3]}) (s {rest[0]} {rest[2]}) (BitVec.ofNat {rest[0]} n)"
+
+
+def lean_site_step(old, new):
+    """The proof of a step with a site: one site on both sides, or a site of one side alone."""
+    test = "(by decide +kernel)"
+    if new is None:
+        return f".oldOnly (i := {lean_site(old)}) (f := {written_value(old)}) (fun _ _ => rfl) {test}"
+    if old is None:
+        return f".newOnly (j := {lean_site(new)}) (g := {written_value(new)}) (fun _ _ => rfl) {test}"
+    kinds = old[0], new[0]
+    lemma = "pickFreeze" if kinds == ("pick", "freeze") else old[0]
+    require(kinds[0] == kinds[1] or lemma == "pickFreeze", "composition site step kinds")
+    return f".{lemma} " + " ".join([test] * dict(pick=1, pickFreeze=1, freeze=2, anyext=2, use=3)[lemma])
+
+
 # Definitions with an ambiguous reading
 
 
@@ -299,21 +355,23 @@ def sharing(graph):
     lacking = frozenset().union(*undefined_values(graph))
     uses, places, home = {}, {}, {i: b["id"] for b in graph["blocks"] for i in b["instrs"]}
 
-    def use(read, kind, block, result=None):
+    last = len(graph["instrs"])
+
+    def use(read, kind, block, result=None, position=last):
         if "def" in read:
-            uses.setdefault(read["def"], []).append((kind, block, result))
+            uses.setdefault(read["def"], []).append((kind, block, result, position))
         elif "loc" in read:
-            places.setdefault(read["loc"], []).append(kind)
+            places.setdefault(read["loc"], []).append((kind, block, position))
     instrs = {ins["id"]: ins for ins in graph["instrs"]}
-    for ins in graph["instrs"]:
+    for k, ins in enumerate(graph["instrs"]):
         block = home[ins["id"]]
         if ins["opKey"] == "brcond":
             continue
         for r in ins["reads"]:
             kind = "freeze" if ins["opKey"].split(" ")[0] == "G_FREEZE" else "value"
-            use(r, kind, block, f"{ins['id']}#0" if ins["defs"] else None)
+            use(r, kind, block, f"{ins['id']}#0" if ins["defs"] else None, k)
         for w in ins["writes"]:
-            use(w["value"], "place", block, w["location"])
+            use(w["value"], "place", block, w["location"], k)
     conditions = set()
     for e in graph["edges"]:
         if e["condition"] and (e["from"], canonical_read(e["condition"]["read"])) not in conditions:
@@ -341,16 +399,18 @@ def sharing(graph):
             reads = uses.get(value, [])
             if not reads:
                 break
-            (kind, at, result), reason = reads[0], None
+            (kind, at, result, position), reason = reads[0], None
+            # A read before the write in the same block sees the old value, if no block runs again.
+            seen_by = [k for k, b, p in places.get(result, ()) if loops or b != at or p > position] if kind == "place" else []
             if len(reads) > 1:
                 reason = "several uses"
             elif loops and at != block:
                 reason = "a use in another block of a function with a loop"
             elif kind == "branch":
                 reason = "a branch condition"
-            elif kind == "place" and len(places.get(result, ())) > 1:
+            elif kind == "place" and len(seen_by) > 1:
                 reason = "several uses of " + result
-            elif kind == "place" and set(places.get(result, ())) - {"observe"}:
+            elif kind == "place" and set(seen_by) - {"observe"}:
                 reason = "a use of " + result
             if reason:
                 found.append((name, reason))
@@ -557,6 +617,87 @@ def refutation(source, target, entry, limit=200000):
         return None
     return next(((fuel, coins) for coins, end in paths(target, entry, limit)
                  if not any(allows(s, end) for s in ends)), None)
+
+
+def lean_choice_ends(ends):
+    """The evidence of `ChoiceProgram.refutes`: a bound for every source execution, and the choices of one target execution."""
+    old, new = ends["old"], ends["new"]
+    require(old.keys() == {"kind", "fuel", "every"} and old["kind"] == "returns" and old["every"] is True
+            and type(old["fuel"]) is int and 1 <= old["fuel"] <= FUEL, "refutation source executions")
+    require(new.keys() == {"kind", "coins"} and new["kind"] in ("returns", "undefined"), "refutation target execution")
+    coins = new["coins"]
+    require(type(coins) is list and 1 <= len(coins) <= FUEL and all(
+        type(row) is list and all(type(n) is int and n >= 0 for n in row) for row in coins), "refutation target choices")
+    return old["fuel"], lean_list(lean_list(map(str, row)) for row in coins)
+
+
+def sampled(program, entry, choose, steps):
+    """One execution that `choose` controls, or None if it needs more than `steps` instructions."""
+    at, regs, coins = 0, dict(entry), []
+    while True:
+        insts, term = program.blocks[at]
+        steps -= 1 + len(insts)
+        if steps < 0:
+            return None
+        coins.append([])
+        for inst in insts:
+            n = choose(inst) if is_site(inst) else 0
+            coins[-1].append(n)
+            regs = run_one(inst, regs, n)
+            if regs is None:
+                return coins, ("undefined",)
+        end = jump(term, regs)
+        if end[0] != "next":
+            return coins, end
+        _, at, regs = end
+
+
+def entry_states(inputs, count, rng):
+    """Assignments of the inputs `(location, width)`. A missing input is poison."""
+    if sum(w for _, w in inputs) <= 8:
+        tables = [[None, *range(1 << w)] for _, w in inputs]
+        rows = itertools.islice(itertools.product(*tables), 4 * count)
+    else:
+        def corner(w):
+            top = (1 << w) - 1
+            return rng.choice((None, 0, 1, 2, top, top - 1, 1 << w - 1, (1 << w - 1) - 1, rng.getrandbits(w)))
+        # A freeze and a flag need a poison input, a comparison needs a boundary value.
+        fixed = [[None] * len(inputs), [0] * len(inputs), [1] * len(inputs), [(1 << w) - 1 for _, w in inputs]]
+        rows = itertools.chain(fixed, ([corner(w) for _, w in inputs] for _ in range(count)))
+    for row in rows:
+        yield {name: value for (name, _), value in zip(inputs, row) if value is not None}
+
+
+def find_refutation(source, target, inputs, *, count=64, limit=2000):
+    """Search `inputs` and `ends` for `render_choice_refutation`, or return None. The result is a candidate.
+
+    The source is examined completely, so a state with more than `limit` source steps gives no answer.
+    The target choices are the corner values and random values: any one of them is sufficient.
+    """
+    rng, widths = random.Random(1), dict(inputs)
+    for given in entry_states(sorted(inputs), count, rng):
+        entry = {(widths[name], location(name)): value for name, value in given.items()}
+        try:
+            found = list(paths(source, entry, limit))
+        except Exhausted:
+            continue
+        if any(end[0] != "returns" for _, end in found):
+            continue
+        ends, fuel = {end for _, end in found}, max(len(coins) for coins, _ in found)
+
+        def corner(inst):
+            w = inst[2 if inst[0] == "anyext" else 1]
+            return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
+
+        def runs():
+            for fixed in (lambda inst: 0, lambda inst: 1, lambda inst: (1 << inst[2 if inst[0] == "anyext" else 1]) - 1):
+                yield sampled(target, entry, fixed, limit)
+            for _ in range(24):
+                yield sampled(target, entry, corner, limit)
+        for run in runs():
+            if run and not any(allows(s, run[1]) for s in ends):
+                return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=run[1][0], coins=run[0]))
+    return None
 
 
 def allows(source, target):
