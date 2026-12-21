@@ -1,0 +1,333 @@
+"""Arithmetic flags in the function theorem (I01): acceptance cases B01 to B08.
+
+`Meaning` compares three independent statements of each flagged instruction: the
+Lean evaluator on the rendered text, the untrusted executor, and `value` below,
+which is written from LangRef in unbounded integers. `Production` runs the pairs
+of flag_cases.py through `gmir diff` and strict replay.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import flag_cases
+import region_program
+import region_replay
+from region_core.canon import RegionError
+from region_core.exec import POISON
+from region_semantics import Semantics
+from test_region_compose import AXIOMS
+from test_region_replay import edit, reseal
+from test_region_report import environment, replay
+from test_regions import gmir
+
+# The flags of section 5.2, by operation. The names are the definitions of GMIR/Flags.lean.
+DEFINITIONS = {
+    "G_ADD+nuw": "addNUW", "G_ADD+nsw": "addNSW", "G_ADD+nuw+nsw": "addBoth",
+    "G_SUB+nuw": "subNUW", "G_SUB+nsw": "subNSW", "G_SUB+nuw+nsw": "subBoth",
+    "G_MUL+nuw": "mulNUW", "G_MUL+nsw": "mulNSW", "G_MUL+nuw+nsw": "mulBoth",
+    "G_UDIV+exact": "udivExact", "G_SDIV+exact": "sdivExact", "G_OR+disjoint": "orDisjoint",
+    "G_TRUNC+nuw": "truncNUW", "G_TRUNC+nsw": "truncNSW", "G_TRUNC+nuw+nsw": "truncBoth", "G_ZEXT+nneg": "zextNNEG"}
+RESIZES = ("G_TRUNC", "G_ZEXT")
+SHIFTS = ("G_SHL", "G_LSHR", "G_ASHR")
+TRAP = "trap"
+
+
+def signed(x, w):
+    return x - (1 << w) if x >> (w - 1) else x
+
+
+def value(op, flags, w, args, widths):
+    """One instruction, from LangRef. The answer is a number, None for poison, or TRAP."""
+    iw, (a, b) = widths[0], (args[0], args[-1])
+    if op in ("G_UDIV", "G_SDIV"):
+        # Immediate undefined behavior. A poison operand can be each value.
+        if b in (None, 0) or op == "G_SDIV" and signed(b, w) == -1 and (a is None or signed(a, w) == -(1 << (w - 1))):
+            return TRAP
+    if None in args:
+        return None
+    s, t = signed(a, iw), signed(b, widths[-1])
+    low, high = -(1 << (w - 1)), (1 << (w - 1)) - 1
+    if op in ("G_ADD", "G_SUB", "G_MUL"):
+        f = dict(G_ADD=int.__add__, G_SUB=int.__sub__, G_MUL=int.__mul__)[op]
+        bad = "nuw" in flags and not 0 <= f(a, b) < 1 << w or "nsw" in flags and not low <= f(s, t) <= high
+        return None if bad else f(a, b) % (1 << w)
+    if op == "G_UDIV":
+        return None if "exact" in flags and a % b else a // b
+    if op == "G_SDIV":
+        q = abs(s) // abs(t) * (1 if (s < 0) == (t < 0) else -1)
+        return None if "exact" in flags and q * t != s else q % (1 << w)
+    if op == "G_TRUNC":
+        return None if "nuw" in flags and a >= 1 << w or "nsw" in flags and not low <= s <= high else a % (1 << w)
+    if op == "G_ZEXT":
+        return None if "nneg" in flags and s < 0 else a
+    if op == "G_SEXT":
+        return s % (1 << w)
+    if op == "G_ASHR":
+        return None if b >= w else (s >> b) % (1 << w)
+    if op in ("G_SHL", "G_LSHR"):
+        return None if b >= w else (a << b) % (1 << w) if op == "G_SHL" else a >> b
+    if op == "G_ICMP":
+        return int(a < b)
+    if op == "G_OR":
+        return None if "disjoint" in flags and any(a >> k & b >> k & 1 for k in range(w)) else a | b
+    return dict(G_AND=a & b, G_XOR=a ^ b)[op]
+
+
+def run(lines, inputs):
+    """Run MIR text without PHIs and loops. Return TRAP or the outputs by location."""
+    regs, types, out = dict(inputs), {x: 32 for x in inputs}, {}
+    at = 0
+    while at < len(lines):
+        line = lines[at]
+        at += 1
+        if line.startswith("S_ENDPGM"):
+            break
+        if line.startswith("G_BR"):
+            if line.startswith("G_BRCOND"):
+                taken = regs[re.search(r"%\d+", line)[0]]
+                if taken is None:
+                    return TRAP
+                if not taken:
+                    continue
+            at = lines.index(line.split("%")[-1] + ":")
+            continue
+        target, _, code = line.rpartition(" = ")
+        if not target:
+            continue
+        place, _, typ = target.partition(":")
+        w = int(re.search(r"i(\d+)\)", typ)[1]) if typ else 32
+        assert "G_ICMP" not in code or "intpred(ult)" in code, code
+        *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_0-9a-z]+", code)[0].split()
+        names = re.findall(r"%\d+|\$\w+", code)
+        if op == "G_CONSTANT":
+            regs[place] = int(code.split()[-1]) % (1 << w)
+        elif op == "COPY":
+            regs[place] = regs[names[0]]
+        else:
+            regs[place] = value(op, flags, w, [regs[x] for x in names], [types[x] for x in names])
+            if regs[place] == TRAP:
+                return TRAP
+        types[place] = w
+        if place[0] == "$":
+            out[place] = regs[place]
+    return out
+
+
+def allowed(source, target):
+    return source == TRAP or target != TRAP and all(v is None or v == target[k] for k, v in source.items())
+
+
+class Meaning(unittest.TestCase):
+    # (result, operand) widths.
+    WIDTHS = {"G_TRUNC": ((1, 2), (1, 32), (7, 33), (8, 16), (16, 32), (32, 64), (64, 96)),
+              "G_ZEXT": ((2, 1), (32, 1), (33, 7), (16, 8), (32, 16), (64, 32), (96, 64))}
+    SAME = tuple((w, w) for w in (1, 7, 8, 16, 32, 64, 96))
+
+    def lean(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Flags.lean"
+            path.write_text("import GMIR\nopen GMIR\nset_option maxRecDepth 4096\n" + body)
+            run = subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT, capture_output=True, text=True,
+                                 env={"LEAN_NUM_THREADS": "4", **os.environ})
+        self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
+        return run.stdout.splitlines()
+
+    def test_the_model_has_each_legal_combination(self):
+        """No legal flag of section 5.2 is missing, and no illegal one is present."""
+        combinations = set()
+        for op in region_program.FLAGGED - set(SHIFTS):
+            flags = region_program.legal_flags(op)
+            combinations |= {"+".join((op, *some)) for n in range(1, len(flags) + 1)
+                             for some in itertools.combinations(flags, n)}
+        self.assertEqual(combinations, set(DEFINITIONS))
+        for op in ("G_AND", "G_XOR", "G_UREM", "G_SREM", "G_SEXT", "G_ICMP:ult"):
+            self.assertEqual(region_program.legal_flags(op), [])
+        for key in ("G_ADD+exact", "G_ADD+disjoint", "G_ZEXT+nuw", "G_UREM+exact", "G_OR+nuw"):
+            with self.subTest(key), self.assertRaises(RegionError):
+                region_program.lean_expr(("op", key, 32, [("in", 0, 32), ("in", 1, 32)]))
+
+    def test_the_rendered_text_is_the_definition(self):
+        """Lean accepts `rfl` between each rendered instruction and GMIR/Flags.lean."""
+        body = []
+        for key, name in DEFINITIONS.items():
+            op = key.partition("+")[0]
+            for w, iw in self.WIDTHS.get(op, self.SAME):
+                second = ("lit", iw, format((1 << iw) - 1, f"0{(iw + 3) // 4}x"))
+                for args in ([("in", 3, iw)],) if op in RESIZES else ([("in", 3, iw), ("in", 5, iw)], [("in", 3, iw), second]):
+                    given = " ".join(region_program.lean_atom(a) for a in args)
+                    head = f"Flags.{name} {w}" if op in RESIZES else f"Flags.{name}"
+                    text = region_program.lean_expr(("op", key, w, args))
+                    body.append(f"example : ({text} : Expr {w}) = {head} {given} := rfl")
+        self.assertGreater(len(body), 100)
+        self.lean("\n".join(body))
+
+    def test_lean_the_executor_and_langref_agree(self):
+        """Each operand pair at the widths 1 to 3, with poison, for each combination and for no flag."""
+        jobs = []
+        for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)}):
+            op = key.partition("+")[0]
+            sizes = [(w, iw) for w in (1, 2, 3) for iw in (1, 2, 3, 4)
+                     if (iw > w if op == "G_TRUNC" else iw < w if op == "G_ZEXT" else iw == w)]
+            jobs += [(key, w, iw, (None, *range(1 << iw))) for w, iw in sizes]
+        self.agree(jobs)
+
+    def test_they_agree_at_the_limits_of_each_width(self):
+        """The values next to each unsigned and signed limit, at the widths of section 10."""
+        jobs = []
+        for key in sorted({*DEFINITIONS, *(k.partition("+")[0] for k in DEFINITIONS)}):
+            for w, iw in self.WIDTHS.get(key.partition("+")[0], self.SAME):
+                limits = {0, 1 << w, 1 << w - 1, 1 << iw - 1, 1 << iw // 2, (1 << iw) - (1 << w - 1), 12}
+                jobs.append((key, w, iw, (None, *sorted({(x + d) % (1 << iw) for x in limits for d in (-1, 0, 1)}))))
+        self.agree(jobs)
+
+    def agree(self, jobs):
+        """Each job is a key, the result and operand widths, and the values of each operand."""
+        jobs = [(key, key.partition("+")[0], key.split("+")[1:], *rest) for key, *rest in jobs]
+        body = ["def shown {w : Nat} (x : Expr w) (e : Env) : String :=",
+                '  if x.traps e then "t" else match x.eval e with | .poison => "p" | .val y => toString y.toNat',
+                "def values (w : Nat) (xs : List Nat) : List (Value w) := .poison :: xs.map (.val <| BitVec.ofNat w ·)",
+                "def file {w : Nat} (x y : Value w) : Env :=",
+                "  Regs.env (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) w 1 y)"]
+        for key, op, _, w, iw, values in jobs:
+            args = [("in", 0, iw)] if op in RESIZES else [("in", 0, iw), ("in", 1, iw)]
+            text = region_program.lean_expr(("op", key, w, args))
+            given = f"(values {iw} {list(values[1:])})"
+            body.append(f"run_cmd Lean.logInfo (\" \".intercalate ({given}.flatMap fun x => {given}.map fun y => "
+                        f"shown ({text} : Expr {w}) (file x y)))")
+        lines = self.lean("\n".join(body))
+        rows = [x.partition("info: ")[2] or x for x in lines if x.strip()]
+        self.assertEqual(len(rows), len(jobs))
+        for (key, op, flags, w, iw, values), row in zip(jobs, rows, strict=True):
+            points = list(itertools.product(values, repeat=2))
+            unary = op in RESIZES
+            execute = Semantics.function(op, tuple(flags), (f"i{iw}",) * (1 if unary else 2), (f"i{w}",))
+            for (a, b), seen in zip(points, row.split(), strict=True):
+                args = [a] if unary else [a, b]
+                want = value(op, flags, w, args, [iw] * len(args))
+                self.assertEqual(seen, {None: "p", TRAP: "t"}.get(want, str(want)), (key, w, iw, a, b))
+                given = [POISON if x is None else x for x in args]
+                self.assertEqual(Semantics.traps(op, (f"i{iw}",) * 2, given) if not unary else False, want == TRAP)
+                if want != TRAP:
+                    self.assertEqual(execute(*given), (POISON if want is None else want,), (key, w, iw, a, b))
+
+
+SHARDS = 10
+SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 16, (1 << 31) - 1, 1 << 31, (1 << 32) - 2,
+           (1 << 32) - 1)
+
+
+class Production(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root = Path(cls.tmp.name)
+        cls.cases = flag_cases.build()
+
+        def shard(k):
+            part = dict(list(cls.cases.items())[k::SHARDS])
+            here = cls.root / str(k)
+            here.mkdir()
+            for side, which in enumerate(("before", "after")):
+                (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in part.items()}))
+            run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
+                       env=environment({}))
+            if run.returncode:
+                raise AssertionError(run.stdout + run.stderr)
+            code, answer, err = replay(here / "out")
+            if code:
+                raise AssertionError(err)
+            return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
+        with ThreadPoolExecutor(SHARDS) as pool:
+            parts = list(pool.map(shard, range(SHARDS)))
+        cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
+        cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+
+    def test_verdicts_and_strict_replay(self):
+        self.assertEqual(set(self.rows), set(self.cases))
+        for name, (_, _, expected) in self.cases.items():
+            with self.subTest(name):
+                row, again = self.rows[name], self.replays[name]
+                self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
+                function = row.get("function") or {}
+                if expected == flag_cases.OPEN:
+                    self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
+                    self.assertNotIn(function.get("status"), ("PROVED", "REFUTED"))
+                    self.assertFalse(again.get("function"))
+                elif expected == flag_cases.VALID:
+                    self.assertIn(row["status"], ("PROVED", "UNKNOWN", "UNSUPPORTED"))
+                else:
+                    self.assertEqual((row["status"], row["scope"]), (expected, "Function"), row)
+                    self.assertEqual((function["status"], again["function"]["status"]), (expected, expected))
+                    self.assertEqual(function["axioms"], AXIOMS)
+
+    def test_the_verdicts_agree_with_langref(self):
+        """`run` interprets the MIR text and uses nothing of the pipeline."""
+        rng = random.Random(5)
+        points = [*itertools.product(SAMPLES, SAMPLES), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(300))]
+        for name, (source, target, expected) in self.cases.items():
+            if expected == flag_cases.OPEN:
+                continue
+            with self.subTest(name):
+                bad = [p for p in points
+                       if not allowed(*(run(x, dict(zip(("$vgpr0", "$vgpr1"), p))) for x in (source, target)))]
+                self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:3])
+                if expected == flag_cases.REFUTED:
+                    # The input of the kernel theorem is a counterexample here too.
+                    given = {"$vgpr0": None, "$vgpr1": None} | self.rows[name]["function"]["inputs"]
+                    self.assertFalse(allowed(run(source, given), run(target, given)), given)
+
+    def test_an_overflowing_input_refutes_a_new_flag(self):
+        """B02 and B03: the counterexample overflows, in the sense of the flag that the target adds."""
+        for op, f in dict(add=int.__add__, sub=int.__sub__, mul=int.__mul__).items():
+            for name in (f"{op}_nuw_add", f"{op}_nsw_add", f"{op}_nuw_to_nsw", f"{op}_nsw_to_nuw"):
+                a, b = (self.rows[name]["function"]["inputs"][f"$vgpr{k}"] for k in (0, 1))
+                wraps = dict(nuw=not 0 <= f(a, b) < 1 << 32,
+                             nsw=not -(1 << 31) <= f(signed(a, 32), signed(b, 32)) < 1 << 31)
+                with self.subTest(name):
+                    if "_to_" in name:
+                        old, new = name.split("_")[1], name.split("_")[3]
+                        self.assertEqual((wraps[old], wraps[new]), (False, True))
+                    else:
+                        self.assertTrue(wraps[name.split("_")[1]])
+
+    def test_the_flag_is_in_the_theorem(self):
+        """The Lean text of each function theorem has the condition of each flag."""
+        for name, want in dict(add_both_drop=2, mul_nsw_drop=1, trunc_both_drop=2, zext_nneg_drop=1, or_disjoint_drop=1,
+                               sdiv_exact_drop=1).items():
+            path, = self.root.glob(f"*/out/evidence/*-{name}")
+            graph = json.loads((path / "graph.old.json").read_bytes())
+            text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))
+            self.assertEqual(text.count("requireBit"), want, name)
+
+    def test_evidence_without_the_flag_is_rejected(self):
+        """A graph that omits a flag, with correct digests, is not a graph of the captured MIR."""
+        for name, side in (("add_nuw_add", "new"), ("or_disjoint_is_add", "old"), ("trunc_nsw_drop", "old")):
+            path, = self.root.glob(f"*/out/evidence/*-{name}")
+
+            def omit(doc):
+                flagged = [x for x in doc["instrs"] if x["flags"]]
+                self.assertTrue(flagged)
+                for x in flagged:
+                    x["flags"] = []
+            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
+            try:
+                edit(path, f"graph.{side}.json", omit)
+                reseal(path)
+                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
+                    region_replay.strict(path)
+            finally:
+                for p, data in before.items():
+                    p.write_bytes(data)
+
+
+if __name__ == "__main__":
+    unittest.main()

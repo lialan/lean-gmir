@@ -145,8 +145,8 @@ class Batch(unittest.TestCase):
         for name in ("two_consumers_ok", "swapped_outputs_same", "chain_i16"):
             self.expect(name, "PROVED", 1)
         self.expect("dup_input", "PROVED", 1)
-        self.expect("drop_nuw", "REGIONS_PROVED", 1)
-        self.expect("add_nuw", "REGIONS_REFUTED", 1, "REGION_REFUTED")
+        self.expect("drop_nuw", "PROVED", 1)
+        self.expect("add_nuw", "REFUTED", 1, "REGION_REFUTED")
         for name in ("swapped_outputs_crossed", "same_name_different_source"):
             self.expect(name, "REFUTED", 1, "REGION_REFUTED")
         regions = self.document("swapped_outputs_same", "regions.json")["regions"]

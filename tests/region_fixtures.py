@@ -99,6 +99,10 @@ def pairs():
         "%b = G_AND %x, #15\n%a = G_AND %x, #255\n%r = G_XOR %b, %y\n%s = G_XOR %a, %y", "%r %s")
     add("add_nuw", "%a = G_ADD %x, #1\n%r = G_XOR %a, %y", "%a = nuw G_ADD %x, #1\n%r = G_XOR %a, %y")
     add("drop_nuw", "%a = nuw G_ADD %x, #1\n%r = G_XOR %a, %y", "%a = G_ADD %x, #1\n%r = G_XOR %a, %y")
+    # The local rules state `samesign`. The function model does not, so these pairs stay open.
+    less = "%c:_(i1) = {}G_ICMP intpred(ult), %x(i32), %y\n%a = G_ZEXT %c(i1)\n%r = G_XOR %a, %y"
+    add("add_samesign", less.format(""), less.format("samesign "))
+    add("drop_samesign", less.format("samesign "), less.format(""))
     add("dup_input", "%a = G_ADD %x, %x\n%r = G_XOR %a, %y", "%a = G_SHL %x, #1\n%r = G_XOR %a, %y")
     swap = "%t = G_ADD %x, #0\n%a = G_AND %t, #255\n%b = G_AND %t, #15\n%r = G_SUB %b, %a"
     add("swapped_outputs_same", swap, "%a = G_AND %x, #255\n%b = G_AND %x, #15\n%r = G_SUB %b, %a")

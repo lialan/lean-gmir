@@ -291,9 +291,11 @@ pair),
                                            [*head, "%9:_(i32) = exact G_LSHR %0, %1", *tail]))
         self.assertNotEqual(row["status"], "PROVED")
         self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
-        # A flag that the model does not know stops the composition.
-        row, _ = self.diff("nsw_add", ([*head, *low, "%9:_(i32) = nsw G_ADD %3, %1", *tail],
-                                       [*head, *low, "%4:_(i32) = COPY %3", "%9:_(i32) = nsw G_ADD %4, %1", *tail]))
+        # A flag that the model does not know stops the composition, also if both sides have it.
+        less = ["%5:_(i1) = samesign G_ICMP intpred(ult), %4(i32), %1", "%9:_(i32) = G_ZEXT %5(i1)"]
+        row, _ = self.diff("samesign", ([*head, *low, "%4:_(i32) = COPY %0", *less, *tail],
+                                        [*head, *low, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in less],
+                                         *tail]))
         self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
 
     def source(self, path):

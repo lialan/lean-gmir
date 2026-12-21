@@ -242,11 +242,17 @@ theorem InstsSim.same {D : Rel} {c : List Inst} (ok : chunkOK D c = true) : Inst
 /-- Only an instruction that can trap needs the old side as a witness. -/
 def Expr.canTrap : {w : Nat} → Expr w → Bool
   | _, .division .. => true
+  | _, .requireBit _ a => a.canTrap
   | _, _ => false
 
 theorem Expr.traps_of_not_canTrap {w : Nat} (x : Expr w) (e : Env) (h : x.canTrap = false) :
     x.traps e = false := by
-  cases x <;> first | rfl | simp [Expr.canTrap] at h
+  cases x
+  case requireBit c a =>
+    simp only [Expr.canTrap] at h
+    simp only [Expr.traps]
+    exact Expr.traps_of_not_canTrap a e h
+  all_goals first | rfl | simp [Expr.canTrap] at h
 
 /-- An instruction of the old side only. The new side waits. -/
 def oldOnlyOK (D : Rel) (i : Inst) (D' : Rel) : Bool :=
@@ -354,29 +360,86 @@ theorem pureExec_lits (A : List Inst) (s : Regs) :
 /-- The environment whose facts carry no information. -/
 def plainEnv (read : (w i : Nat) → Value w) : Env := ⟨read, fun _ _ => ⟨0, 0⟩⟩
 
+/-- `σ` describes the register file `s` over the inputs `read`. -/
+def Sym.Describes (σ : Sym) (read : (w i : Nat) → Value w) (s : Regs) : Prop :=
+  ∀ w i, (σ w i).eval (plainEnv read) = s w i
+
+theorem Sym.Describes.env {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
+    (h : σ.Describes read s) : Sym.env σ (plainEnv read) = s.env := by
+  simp only [Sym.env, Regs.env, plainEnv]
+  congr
+  funext w i
+  exact h w i
+
+theorem Sym.Describes.set {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
+    (h : σ.Describes read s) (x : Inst) :
+    (σ.set x.w x.dst (x.e.subst σ)).Describes read (s.set x.w x.dst (x.e.eval s.env)) := by
+  intro w i
+  unfold Sym.set Regs.set
+  by_cases hw : w = x.w
+  · subst hw
+    by_cases hi : i = x.dst
+    · simp only [hi, dite_true, ite_true]
+      rw [Expr.eval_subst, h.env]
+    · simp only [hi, dite_true, ite_false]
+      exact h _ i
+  · simp only [hw, dite_false]
+    exact h w i
+
 theorem symExec_eval (A : List Inst) (σ : Sym) (s : Regs) (read : (w i : Nat) → Value w)
     (h : ∀ w i, (σ w i).eval (plainEnv read) = s w i) :
     ∀ w i, ((symExec A σ) w i).eval (plainEnv read) = pureExec A s w i := by
   induction A generalizing σ s with
   | nil => exact h
-  | cons x A ih =>
-    apply ih
-    intro w i
-    have env : Sym.env σ (plainEnv read) = s.env := by
-      simp only [Sym.env, Regs.env, plainEnv]
-      congr
-      funext w i
-      exact h w i
-    unfold Sym.set Regs.set
-    by_cases hw : w = x.w
-    · subst hw
-      by_cases hi : i = x.dst
-      · simp only [hi, dite_true, ite_true]
-        rw [Expr.eval_subst, env]
-      · simp only [hi, dite_true, ite_false]
-        exact h _ i
-    · simp only [hw, dite_false]
-      exact h w i
+  | cons x A ih => exact ih _ _ (Sym.Describes.set h x)
+
+/-- The instruction traps for no input. Its divisor, if it has one, is a known
+    literal that is not zero, and not minus one for a signed division. A `false`
+    says nothing: a divisor that is not a literal needs the old side as a witness. -/
+def Expr.safeAt (σ : Sym) : {w : Nat} → Expr w → Bool
+  | w, .division signed _ _ _ b =>
+    match b.subst σ with
+    | .lit y => y != 0 && !(signed && y == BitVec.allOnes w)
+    | _ => false
+  | _, .requireBit _ a => a.safeAt σ
+  | _, _ => true
+
+theorem Expr.safeAt_spec {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
+    (h : σ.Describes read s) {w : Nat} (x : Expr w) (ok : x.safeAt σ = true) :
+    x.traps s.env = false := by
+  cases x
+  case requireBit c a =>
+    simp only [Expr.safeAt] at ok
+    simp only [Expr.traps]
+    exact Expr.safeAt_spec h a ok
+  case division signed paired rem a b =>
+    have v := Expr.eval_subst σ (plainEnv read) b
+    rw [h.env] at v
+    simp only [Expr.safeAt] at ok
+    split at ok
+    · rename_i y e
+      rw [e] at v
+      simp only [Expr.eval] at v
+      simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true'] at ok
+      have nz : (y == 0) = false := by simpa using ok.1
+      simp only [Expr.traps, ← v, nz, ok.2, Bool.false_and, Bool.or_false]
+    · cases ok
+  all_goals rfl
+
+/-- No instruction of the list traps, from the symbolic state `σ`. -/
+def instsSafe : List Inst → Sym → Bool
+  | [], _ => true
+  | i :: rest, σ => i.e.safeAt σ && instsSafe rest (σ.set i.w i.dst (i.e.subst σ))
+
+theorem execInsts_of_safe {A : List Inst} {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
+    (h : σ.Describes read s) (ok : instsSafe A σ = true) : execInsts A s = some (pureExec A s) := by
+  induction A generalizing σ s with
+  | nil => rfl
+  | cons i A ih =>
+    simp only [instsSafe, Bool.and_eq_true] at ok
+    simp only [execInsts, Inst.exec, Expr.safeAt_spec h i.e ok.1, Bool.false_eq_true, ite_false,
+      pureExec]
+    exact ih (h.set i) ok.2
 
 /-- The position of a register among the region inputs. -/
 def findSlot (key : Nat × Nat) : List (Nat × Nat) → Nat → Option Nat
@@ -480,7 +543,7 @@ def regionOK (D : Rel) (A B : List Inst) (ins ca cb outs : List (Nat × Nat × N
     (D' : Rel) : Bool :=
   ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
   subsetOf ca D.oldConst && subsetOf cb D.newConst &&
-  B.all (fun i => !i.e.canTrap) &&
+  instsSafe B (initSym (ins.map fun x => (x.1, x.2.2)) cb) &&
   outs.all (fun o =>
     (symExec A (initSym (ins.map fun x => (x.1, x.2.1)) ca) o.1 o.2.1).monoOn (inputOK ins)) &&
   frameOK D (A.map Inst.def) (B.map Inst.def) outs (litsOf A) (litsOf B) D'
@@ -496,7 +559,8 @@ theorem InstsSim.region {D D' : Rel} {A B : List Inst} {ins ca cb outs : List (N
   intro so sn hd to e
   have eo := execInsts_pure e
   subst eo
-  refine ⟨pureExec B sn, execInsts_of_noTrap sn (by simpa [List.all_eq_true] using hB), ?_⟩
+  refine ⟨pureExec B sn, execInsts_of_safe (initSym_eval (ins.map fun x => (x.1, x.2.2)) cb sn
+    fun w i n c => hd.newConst w i n (hcb _ c)) hB, ?_⟩
   refine hd.frame hframe (pureExec_keep A so) (pureExec_keep B sn) ?_ (pureExec_lits A so) (pureExec_lits B sn)
   intro w a b m
   let ro := ins.map fun x => (x.1, x.2.1)

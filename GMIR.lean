@@ -37,6 +37,7 @@ import GMIR.Integer
 import GMIR.Tuples
 import GMIR.Fixed
 import GMIR.Flagged
+import GMIR.Flags
 import GMIR.Shifts
 import GMIR.Compare
 import GMIR.Float

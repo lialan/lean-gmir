@@ -175,8 +175,9 @@ selects an engine, and no fallback when the pipeline gives no answer.
 Changes that can affect a consumer:
 
 - A straight function that the old path proved as one rewrite can now be
-  `REGIONS_PROVED`, for example when an instruction carries `nuw`. The program
-  renderer does not model that flag.
+  `REGIONS_PROVED`, for example when an instruction carries `samesign`. The program
+  renderer does not model that flag. Phase 2.6 added the other integer flags
+  ([Arithmetic flags](../phase26/flags.md)).
 - `diff` and `review` report complete functions. They no longer return `CFG_`,
   `SLICE_` or `MEMORY_OPERAND_CHANGE` rows. A function with memory accesses is
   `UNSUPPORTED` or keeps only local results.

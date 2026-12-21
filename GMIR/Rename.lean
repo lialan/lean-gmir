@@ -55,25 +55,31 @@ def Program.rename (p : Program) (f : Nat → Nat) : Program :=
 /-- The register file that the first program has when the renamed one has `t`. -/
 def Regs.pull (f : Nat → Nat) (t : Regs) : Regs := fun w i => t w (f i)
 
-theorem Expr.traps_subst (σ : Sym) (e : Env) {w : Nat} (x : Expr w) :
-    (x.subst σ).traps e = x.traps (σ.env e) ∨ ∃ i, x = .input i := by
-  cases x
-  case input i => exact .inr ⟨i, rfl⟩
-  all_goals
-    refine .inl ?_
-    first
-      | rfl
-      | simp only [Expr.subst, Expr.traps, Expr.eval_subst]
+theorem Expr.traps_subst (σ : Sym) (inputs : ∀ w i, ∃ j, σ w i = .input j) (e : Env) :
+    {w : Nat} → (x : Expr w) → (x.subst σ).traps e = x.traps (σ.env e)
+  | w, .input i => by
+    obtain ⟨j, h⟩ := inputs w i
+    simp only [Expr.subst, h, Expr.traps]
+  | _, .requireBit _ a => by
+    simp only [Expr.subst, Expr.traps]
+    exact Expr.traps_subst σ inputs e a
+  | _, .division _ _ _ _ _ => by simp only [Expr.subst, Expr.traps, Expr.eval_subst]
+  | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
+  | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
+  | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
+  | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
+  | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp .. | _, .abs ..
+  | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .merge ..
+  | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift .. | _, .carryLow ..
+  | _, .carryOut .. | _, .wrapped .. | _, .overflow .. => rfl
 
 theorem Expr.eval_rename (f : Nat → Nat) (t : Regs) {w : Nat} (x : Expr w) :
     (x.subst fun _ r => .input (f r)).eval t.env = x.eval (t.pull f).env :=
   Expr.eval_subst _ _ x
 
 theorem Expr.traps_rename (f : Nat → Nat) (t : Regs) {w : Nat} (x : Expr w) :
-    (x.subst fun _ r => .input (f r)).traps t.env = x.traps (t.pull f).env := by
-  rcases Expr.traps_subst (fun _ r => .input (f r)) t.env x with h | ⟨i, rfl⟩
-  · exact h
-  · rfl
+    (x.subst fun _ r => .input (f r)).traps t.env = x.traps (t.pull f).env :=
+  Expr.traps_subst (fun _ r => .input (f r)) (fun _ r => ⟨f r, rfl⟩) t.env x
 
 section
 variable {f : Nat → Nat} (inj : ∀ i j, f i = f j → i = j)

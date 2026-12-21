@@ -205,10 +205,11 @@ class Case:
                     continue
                 self.texts_of[r["id"]] = text
 
-    def sample(self, count):
+    def sample(self, count, boundary=False):
         """Run both functions on shared inputs. The result is never trusted."""
         try:
-            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000)
+            found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000,
+                                 boundary=boundary)
         except NotExecutable:
             return []
         self.witness, self.sampled = found["witness"], found["completed"]
@@ -238,7 +239,7 @@ class Case:
         refuted = any(answers[t]["status"] == "REFUTED" for t in self.texts_of.values())
         if refuted and not self.witness:
             # Try to lift a local counterexample to inputs of the function.
-            self.sample(4 * self.budget["differentialInputs"])
+            self.sample(4 * self.budget["differentialInputs"], boundary=True)
             self.planner.witness = self.witness
             self.planner.log("lift", source="data", detail="found" if self.witness else "not found")
         with self.clock("binding_ms"):

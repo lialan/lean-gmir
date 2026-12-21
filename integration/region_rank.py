@@ -59,7 +59,7 @@ def run(insts, facts):
             env[(w, dst)] = read(expr)
             continue
         _, key, _, args = expr
-        if key in TRAPS:
+        if key.partition("+")[0] in TRAPS:
             fail("the old side can trap")
         values = [read(a) for a in args]
         if key in BINARY or key.startswith("G_ICMP:"):

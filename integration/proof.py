@@ -131,6 +131,8 @@ def refine_expr(nodes, src, dst):
                     return f"refineCheck _ ({inner})"
         if inner := refine_expr(nodes, args[1], dst):
             return f"dropCheck _ ({inner})"
+        if name := disjoint_sum(nodes, args, dst):
+            return f"Flags.{name} _ _"
     if op in (*AC_OPS, "G_SUB") and dst[0] == "n" and nodes[dst[1]][0] == op:
         left, right = nodes[dst[1]][2]
         if op in AC_OPS and args == [right, left]:
@@ -140,6 +142,19 @@ def refine_expr(nodes, src, dst):
         if a and b:
             return f"refineBin .{op[2:].lower()} ({a}) ({b})"
     return None
+
+
+def disjoint_sum(nodes, args, dst):
+    """`disjoint G_OR a b` refines `G_ADD a b` and `G_XOR a b`. Return the theorem of GMIR/Flags.lean."""
+    check, value = args
+    if any(r[0] != "n" for r in (check, value, dst)):
+        return None
+    (test, _, sides), (op, _, pair), (target, _, other) = (nodes[r[1]] for r in (check, value, dst))
+    if op != "G_OR" or other != pair or test != "G_ICMP:eq" or sides[0][0] != "n" or sides[1][0] != "lit":
+        return None
+    if int(sides[1][2], 16) or nodes[sides[0][1]][0] != "G_AND" or nodes[sides[0][1]][2] != pair:
+        return None
+    return {"G_ADD": "disjointAdd", "G_XOR": "disjointXor"}.get(target)
 
 
 def bit_equality(nodes, src, dst):

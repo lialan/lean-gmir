@@ -195,20 +195,41 @@ def sample_rows(inputs, count, seed=0):
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
 
 
+def boundary_rows(inputs, graphs):
+    """Rows between the unsigned and the signed limit of a width.
+
+    One input is the sign bit of a narrower type of the functions, or half of the signed limit. The other
+    inputs are 2.
+    """
+    types = {t for g in graphs for i in g.instrs for t in (*i["defs"], *(r["type"] for r in i["reads"]))}
+    signs = {7, 15, 31, *(w - 1 for w in map(bits, types) if w)}
+    widths = [bits(x["type"]) for x in inputs]
+    rows = [[1 << k if j == i else 2 % (1 << v) for j, v in enumerate(widths)]
+            for i, w in list(enumerate(widths))[:3] for k in sorted({*signs, w - 2}) if 0 <= k < w - 1]
+    return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
+
+
 def refines(old, new):
     return old == POISON or old == new
 
 
-def differential(old, new, contract, semantics, count, *, keep=8, limit=20000):
+def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, boundary=False):
     """Run both graphs on one input set. Return witness, banks and counts.
+
+    Straight code also gets the boundary rows. Other code gets them if `boundary` is set.
 
     `stalled` lists the rows on which exactly one side used all its steps.
     Such a row is no witness. It only says where to look for a cycle.
     """
     inputs = contract["entry"]["inputs"]
     rows = sample_rows(inputs, count)
+    line = straight(old) and straight(new)
+    if line or boundary:
+        # After the corner rows, which give the simplest witness. The last rows fill the banks.
+        at = len(rows) - count
+        rows[at:at] = boundary_rows(inputs, (old, new))
     result = dict(status="done", inputs=len(rows), completed=0, witness=None, stalled=[], banks=[])
-    if straight(old) and straight(new):
+    if line:
         a, left, u = sweep(old, rows, semantics, keep)
         b, right, v = sweep(new, rows, semantics, keep)
         outcomes = [tuple(dict(status="undefined" if bad else "done", observed=seen) for seen, bad in pair)

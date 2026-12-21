@@ -19,7 +19,7 @@ from test_regions import chain, gmir
 RETURNS = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"
 DECISIVE_BASES = ("function-theorem", "function-refutation")
-NAMES = ("drop_nuw", "two_adjacent", "add_nuw", "two_consumers_wrong")
+NAMES = ("drop_samesign", "two_adjacent", "add_samesign", "two_consumers_wrong")
 # GMIR_LEAN_SECONDS lowers the Lean budget of the function-level theorem (region_program.run_lean).
 # distinct_32 needs about 2.4 s of Lean and changed_48 about 1.1 s, so 1 s stops at least distinct_32.
 LIMIT_SECONDS = "1"
@@ -100,15 +100,15 @@ class Basis(unittest.TestCase):
             x.update(status="PROVED", basis="legacy-rewrite")
 
         return {
-            "status-total": ("total", "drop_nuw", lambda x: x.update(status="PROVED")),
+            "status-total": ("total", "drop_samesign", lambda x: x.update(status="PROVED")),
             "status-compiled": ("compiled", "two_adjacent", lambda x: x.update(status="PROVED")),
-            "theorem-default": ("default", "drop_nuw", lambda x: x.update(basis="function-theorem")),
-            "theorem-total": ("total", "drop_nuw", lambda x: x.update(basis="function-theorem")),
-            "theorem-total-proved": ("total", "drop_nuw", lambda x: x.update(basis="function-theorem",
+            "theorem-default": ("default", "drop_samesign", lambda x: x.update(basis="function-theorem")),
+            "theorem-total": ("total", "drop_samesign", lambda x: x.update(basis="function-theorem")),
+            "theorem-total-proved": ("total", "drop_samesign", lambda x: x.update(basis="function-theorem",
                                                                                status="PROVED")),
             "conclusion-default": ("default", "two_adjacent", lambda x: x.update(conclusion=TOTAL)),
             "conclusion-total": ("total", "two_adjacent", lambda x: x.update(conclusion=RETURNS)),
-            "legacy-on-total": ("total", "drop_nuw", legacy_on_total),
+            "legacy-on-total": ("total", "drop_samesign", legacy_on_total),
             "direction": ("default", "two_adjacent", lambda x: x.update(direction="reverse")),
             "identity": ("default", "two_adjacent", lambda x: x.update(semanticKey="0" * 64)),
         }
@@ -149,7 +149,7 @@ class Basis(unittest.TestCase):
 
     def test_missing_semantics(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL), ("compiled", RETURNS)):
-            row, _, _ = self.agree(mode, "drop_nuw", "REGIONS_PROVED", "regions", conclusion)
+            row, _, _ = self.agree(mode, "drop_samesign", "REGIONS_PROVED", "regions", conclusion)
             self.assertEqual(row["scope"], "ValueSlice")
             if mode != "compiled":
                 self.assertEqual(row["function"]["reason"], "composition: instruction-flags")
@@ -165,10 +165,10 @@ class Basis(unittest.TestCase):
                 self.assertEqual("GMIR.Program.Total" in row["function"]["theorem"], mode == "total")
 
     def test_compiled_never_proves(self):
-        for name in ("drop_nuw", "two_adjacent"):
+        for name in ("drop_samesign", "two_adjacent"):
             row, _, _ = self.agree("compiled", name, "REGIONS_PROVED", "regions", RETURNS)
             self.assertTrue(row["function"]["reason"].startswith("compiled-transport"), row["function"])
-        for name in ("add_nuw", "two_consumers_wrong"):
+        for name in ("add_samesign", "two_consumers_wrong"):
             self.agree("compiled", name, "REGIONS_REFUTED", "regions", RETURNS)
 
     def test_time_limit(self):
@@ -191,7 +191,7 @@ class Basis(unittest.TestCase):
 
     def test_local_refutation_is_not_a_function_refutation(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL)):
-            row, _, _ = self.agree(mode, "add_nuw", "REGIONS_REFUTED", "regions", conclusion)
+            row, _, _ = self.agree(mode, "add_samesign", "REGIONS_REFUTED", "regions", conclusion)
             self.assertEqual(row["scope"], "ValueSlice")
             self.assertTrue(row["function"]["reason"].startswith("refutation:"), row["function"])
             self.agree(mode, "two_consumers_wrong", "REFUTED", "function-refutation", conclusion)

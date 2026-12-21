@@ -83,6 +83,12 @@ theorem Op.eval_left (op : Op) (y : Value a) : op.eval .poison y = .poison := by
 theorem Op.eval_right (op : Op) (x : Value a) : op.eval x .poison = .poison := by
   cases op <;> cases x <;> rfl
 
+theorem Overflow.flag_left (op : Overflow) (y : Value a) : (op.eval .poison y).2 = .poison := by
+  rw [(op.poison y).1]
+
+theorem Overflow.flag_right (op : Overflow) (x : Value a) : (op.eval x .poison).2 = .poison := by
+  rw [(op.poison x).2]
+
 mutual
 /-- `ok w i` says that register `i` of width `w` may be read. -/
 def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
@@ -109,6 +115,7 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .count _ x => x.monoOn ok
   | _, .reverse _ x => x.monoOn ok
   | _, .funnelShift _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .overflow _ x y => x.monoOn ok && y.monoOn ok
   | _, _ => false
 
 def Pieces.monoOn (ok : Nat → Nat → Bool) : {v : Nat} → Pieces v → Bool
@@ -223,12 +230,17 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono3 (fun _ _ => rfl) (fun u _ => by cases u <;> rfl)
       (fun u v => by cases u <;> cases v <;> rfl)
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .overflow op x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono2 (f := fun u v => (op.eval u v).2) op.flag_left op.flag_right
+      (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpSign .., m | _, .copySign .., m | _, .fpClass .., m | _, .fcmp .., m
   | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m
   | _, .extract .., m | _, .insert .., m | _, .part .., m | _, .carryLow .., m
-  | _, .carryOut .., m | _, .wrapped .., m | _, .overflow .., m => by
+  | _, .carryOut .., m | _, .wrapped .., m => by
     simp [Expr.monoOn] at m
 
 theorem Pieces.eval_mono : {v w : Nat} → (xs : Pieces v) → xs.monoOn ok = true →
@@ -270,19 +282,23 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
         rw [ex] at hx t
         rw [hx.eq_of_val]
         exact t
+  | _, .requireBit _ x, m, t => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.traps] at t ⊢
+    exact Expr.traps_mono x m.2 t
   | _, .input _, _, _ | _, .lit _, _, _ | _, .bin .., _, _ | _, .orc _, _, _
   | _, .rotateBy .., _, _ | _, .shlSat .., _, _ | _, .cmp3 .., _, _ | _, .shl .., _, _
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
   | _, .cmp .., _, _ | _, .abs _, _, _ | _, .select .., _, _ | _, .truncSat .., _, _
   | _, .bfx .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
-  | _, .funnelShift .., _, _ | _, .requireBit .., _, _ => rfl
+  | _, .funnelShift .., _, _ | _, .overflow .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
   | _, .copySign .., m, _ | _, .fpClass .., m, _ | _, .fcmp .., m, _
   | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _
   | _, .extract .., m, _ | _, .insert .., m, _ | _, .part .., m, _ | _, .carryLow .., m, _
-  | _, .carryOut .., m, _ | _, .wrapped .., m, _ | _, .overflow .., m, _ => by
+  | _, .carryOut .., m, _ | _, .wrapped .., m, _ => by
     simp [Expr.monoOn] at m
 end
 

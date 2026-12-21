@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import proof
+from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
 
@@ -54,10 +55,16 @@ SHAPES = {
     **{k: (2, f".bin .{v} {{0}} {{1}}") for k, v in BINARY.items()},
     **{k: (1, f".count .{v} {{0}}") for k, v in COUNT.items()},
     **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}}
-# A flagged shift. The value is poison when the inverse shift does not give the first operand back.
-# Phase 1 states a flag in the same way (`flagged` in `integration/fixed.py`). The key of a flagged
-# instruction is the opcode, then `+flag` for each flag: the first flag is the inner condition.
-INVERSE = {"G_LSHR": {"exact": "G_SHL"}, "G_ASHR": {"exact": "G_SHL"}, "G_SHL": {"nuw": "G_LSHR", "nsw": "G_ASHR"}}
+# The operations with a flag that this model states. A flag makes the value poison when its condition
+# fails: `requireBit condition value`. `flagged` in `integration/fixed.py` states the same condition for a
+# local statement, node for node, and Lean compares the two expressions. GMIR/Flags.lean proves what each
+# condition means. The legal flags of an operation are in `mir.FLAGS`. The key of a flagged instruction is
+# the opcode, then `+flag` for each flag in that order: the first flag is the inner condition.
+FLAGGED = frozenset(("G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_LSHR", "G_ASHR", "G_UDIV", "G_SDIV", "G_TRUNC",
+                     "G_ZEXT", "G_OR"))
+OVERFLOW = {f"G_{sign}{op}O": f".overflow .{sign.lower()}{op.lower()} {{0}} {{1}}"
+            for sign in "US" for op in ("ADD", "SUB", "MUL")}
+DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
 PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
 CONTROL = ("phi", "br", "brcond")
 
@@ -83,18 +90,64 @@ def lean_atom(atom):
     return f"(.lit 0x{atom[2]}#{atom[1]} : Expr {atom[1]})"
 
 
+def legal_flags(key):
+    """The flags of an operation that this model states, in the order of the statement."""
+    return [flag for flag, keys in FLAGS.items() if key in FLAGGED and key in keys]
+
+
+def flag_tree(key, w, args):
+    """A flagged instruction as nested nodes `(op, widths, slot, operands)` over its operand atoms."""
+    op, *flags = key.split("+")
+    a, b = args[0], args[-1]
+    iw = a[2] if a[0] == "in" else a[1]
+    zero = ("lit", iw, "0" * ((iw + 3) // 4))
+
+    def node(name, width, *operands):
+        return ("node", name, [width], 0, list(operands))
+
+    def condition(flag):
+        if op in ("G_ADD", "G_SUB", "G_MUL"):
+            name = f"G_{'U' if flag == 'nuw' else 'S'}{op[2:]}O"
+            return node("G_ICMP:eq", 1, ("node", name, [w, 1], 1, args), ("lit", 1, "0"))
+        if op == "G_SHL":
+            return node("G_ICMP:eq", 1, a, node("G_LSHR" if flag == "nuw" else "G_ASHR", w, value, b))
+        if op in ("G_LSHR", "G_ASHR"):
+            return node("G_ICMP:eq", 1, a, node("G_SHL", w, value, b))
+        if op == "G_TRUNC":
+            return node("G_ICMP:eq", 1, a, node("G_ZEXT" if flag == "nuw" else "G_SEXT", iw, value))
+        if op in ("G_UDIV", "G_SDIV"):
+            return node("G_ICMP:eq", 1, node(op[:3] + "REM", w, a, b), zero)
+        if op == "G_ZEXT":
+            return node("G_ICMP:sge", 1, a, zero)
+        return node("G_ICMP:eq", 1, node("G_AND", w, a, b), zero)
+    value = result = node(op, w, *args)
+    for flag in flags:
+        require(flag in legal_flags(op), "instruction flag " + key)
+        result = node("require", w, condition(flag), result)
+    return result
+
+
+def lean_tree(tree):
+    if tree[0] != "node":
+        return lean_atom(tree)
+    _, op, widths, slot, operands = tree
+    texts = [lean_tree(x) for x in operands]
+    if op == "require":
+        text = ".requireBit {0} {1}"
+    elif op.startswith("G_ICMP:"):
+        text = f".cmp .{op[7:]} {{0}} {{1}}"
+    else:
+        text = OVERFLOW[op] if op in OVERFLOW else SHAPES[op][1]
+    return f"({text.format(*texts)} : Expr {widths[slot]})"
+
+
 def lean_expr(expr):
     if expr[0] != "op":
         return lean_atom(expr)
     _, key, w, args = expr
-    texts = [lean_atom(a) for a in args]
     if "+" in key:
-        key, *flags = key.split("+")
-        value = result = f"({SHAPES[key][1].format(*texts)} : Expr {w})"
-        for flag in flags:
-            back = SHAPES[INVERSE[key][flag]][1].format(value, texts[1])
-            result = f"(.requireBit (.cmp .eq {texts[0]} ({back} : Expr {w})) {result} : Expr {w})"
-        return result
+        return lean_tree(flag_tree(key, w, args))
+    texts = [lean_atom(a) for a in args]
     if key.startswith("G_ICMP:"):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
     if key.startswith("G_SEXT_INREG:"):
@@ -119,24 +172,20 @@ def echo_inst(inst):
     w, dst, expr = inst
     if expr[0] != "op":
         return [w, dst, list(expr), []]
-    key, *flags = expr[1].split("+")
-    args, nodes = [list(x) for x in expr[3]], []
+    nodes = []
 
-    def node(*item):
-        # `Expr.emit` gives a node that it has seen before its first number.
-        item = list(item)
+    def emit(tree):
+        # `Expr.emit` prints the operands from left to right, then the node. It gives a node that it
+        # has seen before its first number.
+        if tree[0] != "node":
+            return list(tree)
+        _, op, widths, slot, operands = tree
+        item = [op, widths, [emit(x) for x in operands]]
         if item not in nodes:
             nodes.append(item)
-        return ["n", nodes.index(item), 0]
-
-    def emit(count):
-        # `Expr.emit` prints the condition of a `require` node first, then the guarded value.
-        if not count:
-            return node(key, [w], args)
-        back = node(INVERSE[key][flags[count - 1]], [w], [node(key, [w], args), args[1]])
-        test = node("G_ICMP:eq", [1], [args[0], back])
-        return node("require", [w], [test, emit(count - 1)])
-    return [w, dst, emit(len(flags)), nodes]
+        return ["n", nodes.index(item), slot]
+    tree = flag_tree(expr[1], w, expr[3]) if "+" in expr[1] else ("node", expr[1], [w], 0, expr[3])
+    return [w, dst, emit(tree), nodes]
 
 
 def lean_list(items):
@@ -224,8 +273,9 @@ class Program:
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
-        flags = [f for f in ("exact", "nuw", "nsw") if f in ins["flags"]]
-        if len(flags) != len(ins["flags"]) or any(f not in INVERSE.get(ins["opKey"], ()) for f in flags):
+        # A flag that is not legal here, or that this model does not state, is a gap. It is never dropped.
+        flags = [f for f in legal_flags(ins["opKey"]) if f in ins["flags"]]
+        if len(flags) != len(ins["flags"]):
             raise Unsupported("instruction-flags")
         if any(v for k, v in effects.items() if k != "mayTrap"):
             raise Unsupported("unmodeled-effect")

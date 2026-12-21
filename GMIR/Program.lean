@@ -50,7 +50,10 @@ theorem Regs.set_other (s : Regs) (w id : Nat) (x : Value w) (w' i : Nat)
 /-- A division traps on a zero or poison divisor and on signed overflow. Only
     the operation of the instruction itself is examined: `Expr.eval` gives an
     arbitrary value to a division that traps. The step does not use it if the
-    division is the top operation, which is the only place the renderer puts one. -/
+    division is the top operation, which is the only place the renderer puts one.
+    An `exact` division is a `requireBit` node on the division. The flag adds a
+    poison condition and removes no trap. The remainder in that condition has the
+    operands of the division, so it traps only if the division does. -/
 def Expr.traps (e : Env) : {w : Nat} → Expr w → Bool
   | w, .division signed _ _ a b =>
     match b.eval e with
@@ -60,6 +63,7 @@ def Expr.traps (e : Env) : {w : Nat} → Expr w → Bool
         match a.eval e with
         | .poison => true
         | .val x => x == BitVec.intMin w)
+  | _, .requireBit _ a => a.traps e
   | _, _ => false
 
 /-- `dst := e`, read in the state before the instruction. -/

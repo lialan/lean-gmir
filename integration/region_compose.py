@@ -18,7 +18,7 @@ is the invariant.
 from region_core.canon import digest, expand
 
 import region_program
-from region_program import CHUNK, CONCLUSION, Unsupported, program
+from region_program import CHUNK, CONCLUSION, DIVISIONS, Unsupported, program
 
 
 class Failure(Exception):
@@ -39,6 +39,11 @@ def reads(inst):
     expr = inst[2]
     atoms = expr[3] if expr[0] == "op" else [expr]
     return [(a[2], a[1]) for a in atoms if a[0] == "in"]
+
+
+def operation(inst):
+    """The opcode without its flags. A flag does not change when a division traps."""
+    return inst[2][1].partition("+")[0] if inst[2][0] == "op" else None
 
 
 def literal(inst):
@@ -263,8 +268,16 @@ class Composer:
                     lo=lits["old"], ln=lits["new"],
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
-                    trap=any(i[2][0] == "op" and i[2][1] in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
-                             for i in lists["new"]))
+                    trap=any(self.can_trap(i) for i in lists["new"]))
+
+    def can_trap(self, inst):
+        """`Expr.safeAt` accepts a division of the new side only for a known divisor that never traps."""
+        op = operation(inst)
+        if op not in DIVISIONS:
+            return False
+        atom = inst[2][3][1]
+        value = int(atom[2], 16) if atom[0] == "lit" else self.constant("new", atom[2], atom[1])
+        return value is None or value == 0 or op[2] == "S" and value == (1 << inst[0]) - 1
 
     def congruent_unit(self, a, b):
         if a[0] != b[0] or a[2][0] != b[2][0] or (a[2][0] == "op" and a[2][1] != b[2][1]):
@@ -315,7 +328,7 @@ class Composer:
                 i += 1
             elif kn and kn[0] == "delete":
                 a = self.inst("new", news[j])
-                if a[2][0] == "op" and a[2][1] in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM"):
+                if operation(a) in DIVISIONS:
                     fail("need-stronger-fact", "the new side adds an instruction that can trap")
                 units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[(a[0], a[1])]))
                 j += 1

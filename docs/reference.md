@@ -389,6 +389,8 @@ rewrite may give a counterexample. Duplicate or misplaced flags are invalid.
 The same operand restrictions apply as for unflagged instructions.
 The trusted reader lowers flags into ordinary scalar operations and
 `require` nodes. Lean checks each condition and result in the expanded DAG.
+[Arithmetic flags](phase26/flags.md) defines the integer flags in the theorem
+about a whole function.
 
 ### Integral pointer addresses
 
