@@ -327,9 +327,26 @@ class Builder:
             return record
         return None
 
+    def undef(self, text, defined, undefs):
+        """Name an undef use of a virtual register as `undef:SLOT:TYPE:SHARE`, or return None.
+
+        SLOT is the position among the value operands. The use does not read its register, so it is
+        not a read of the graph. SHARE is the first slot with the same register: MachineOperand.h
+        permits an instruction to rely on one value for all its undef uses of one register.
+        """
+        m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
+        if not m:
+            return None
+        slot, ty = defined + len(undefs), scalar(m[3]) or self.types.get(m[1], "untyped")
+        if m[3] and self.types.get(m[1], ty) != ty:
+            raise Unsupported("inconsistent type for " + m[1])
+        share = next((s for name, s in undefs if name == m[1]), slot)
+        undefs.append((m[1], slot))
+        return f"undef:{slot}:{ty}:{share}"
+
     def operation(self, record, left, flags, op, args, memory, ident):
         """Model a pure integer operation or mark exactly why it is not one."""
-        reads, extra, problems = [], [], []
+        reads, extra, problems, undefs = [], [], [], []
         for d in left:
             m = re.fullmatch(rf"(?:dead )?(%\w+):(\w+)(?:\(({TYPE})\))?", d)
             if m:
@@ -344,7 +361,7 @@ class Builder:
                 extra.append(a)
             elif "undef " in a:
                 problems.append("nondeterministic-value")
-                extra.append(re.sub(r"%\w+", "%", a))
+                extra.append(self.undef(a, len(reads), undefs) or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
             elif a.startswith("implicit %"):
@@ -359,8 +376,9 @@ class Builder:
         key = op
         if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
             key, extra = "G_ICMP:" + m[1], extra[1:]
-        elif op == "G_SEXT_INREG" and len(extra) == 1 and re.fullmatch("[1-9][0-9]{0,2}", extra[0]):
-            key, extra = "G_SEXT_INREG:" + extra[0], []
+        elif op == "G_SEXT_INREG" and extra and re.fullmatch("[1-9][0-9]{0,2}", extra[-1]) and all(
+                x.startswith("undef:") for x in extra[:-1]):
+            key, extra = "G_SEXT_INREG:" + extra[-1], extra[:-1]
         modeled = opcode_table()["operations"]
         name = key if op != "G_SEXT_INREG" else op
         if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (

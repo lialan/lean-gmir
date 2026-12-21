@@ -254,7 +254,7 @@ class Program:
                 if ins["opKey"] in CONTROL or name in final:
                     continue
                 self.where[self.index[name]] = (b, len(insts))
-                insts.append(self.instruction(ins))
+                insts.extend(self.instructions(ins))
             self.blocks.append((insts, self.terminator(block["id"], edges.get(block["id"], []), exits, blocks)))
 
     def atom(self, operand, expect=None):
@@ -271,6 +271,10 @@ class Program:
         if value >> w:
             raise Unsupported("operand-type")
         return ("lit", w, format(value, f"0{(w + 3) // 4}x"))
+
+    def instructions(self, ins):
+        """The Lean instructions of one MIR instruction. `region_choice.py` adds the choice sites here."""
+        return [self.instruction(ins)]
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
