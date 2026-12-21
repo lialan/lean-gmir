@@ -15,6 +15,7 @@ if str(ROOT / "region-core/python") not in sys.path:
     sys.path.insert(0, str(ROOT / "region-core/python"))
 
 import analysis  # noqa: E402
+import region_pointer  # noqa: E402
 import traps  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
 from mir import FLAGS, Invalid, Unsupported  # noqa: E402
@@ -149,6 +150,9 @@ def units(reg, fp=True):
         return frozenset(["z" + m[1]]) if fp else None
     if re.fullmatch(r"(scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
         return frozenset(["m0"] if name == "m0" else [name.partition("_")[0]])
+    if m := re.fullmatch(r"(src_(?:shared|private)_base)(_lo|_hi)?", name):
+        # AMDGPU aperture registers (SIRegisterInfo.td). They are read-only.
+        return frozenset([m[1]])
     return None
 
 
@@ -597,7 +601,8 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
-def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None):
+def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, machine=None):
+    """`machine` is the result of `pointers`. Without it no pointer has a meaning."""
     stage = flags_of(function)
     for k in ("isSSA", "failedISel"):
         if stage[k] is None:
@@ -606,7 +611,7 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None):
         raise Unsupported("expected SSA machine code")
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
-    return Builder(function, side, raw_digest, profile_ref, arch).build()
+    return region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), function, machine)
 
 
 @lru_cache(maxsize=8)
@@ -621,6 +626,11 @@ def embedded_target(text):
 def architecture(text):
     machine = embedded_target(text)[0]
     return (machine["triple"] if machine else "").partition("-")[0]
+
+
+def pointers(text):
+    machine = embedded_target(text)[0]
+    return region_pointer.Machine(architecture(text), machine["layout"], text) if machine else None
 
 
 def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
@@ -682,4 +692,4 @@ def graph_of(text, name, side, profile=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             architecture(text)))
+                             architecture(text), pointers(text)))

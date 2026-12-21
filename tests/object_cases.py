@@ -1,0 +1,222 @@
+"""MIR pairs for objects, alignment facts and casts as the legalizer writes them (28A01, 28A04, 28A07, 28A08).
+
+Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means
+that the function must get no verdict. A line `stack: ...` declares a frame object of its function, and
+`GLOBALS` are the declarations of each module. The outputs are address bits. No pair reads memory.
+"""
+import re
+
+import region_fixtures as fx
+from flag_cases import OPEN, PROVED, REFUTED
+
+PLACE = {0: "$vgpr0_vgpr1", 1: "$vgpr0_vgpr1", 3: "$vgpr0", 4: "$vgpr0_vgpr1", 5: "$vgpr0"}
+GLOBALS = """@a = protected addrspace(1) global [16 x i32] zeroinitializer, align 16
+@b = internal addrspace(1) global i64 0, align 8
+@w = weak addrspace(1) global i64 0, align 8
+@e = external addrspace(1) global i64, align 8
+@m = private unnamed_addr addrspace(4) constant i64 7, align 8
+@n = private unnamed_addr addrspace(4) constant i64 7, align 8
+@c = internal addrspace(4) constant [4 x i64] zeroinitializer, align 32
+@l = internal addrspace(3) global i32 undef, align 4
+@s = internal addrspace(1) global i64 0, align 8, !absolute_symbol !0
+@al = alias i64, ptr addrspace(1) @b
+!0 = !{i64 0, i64 256}
+"""
+# The declaration of @h is different in the two captures.
+CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n", "@h = internal addrspace(1) global i64 0, align 16\n")
+
+
+class Side(list):
+    """The lines of one function. `side` selects the declaration of @h."""
+    side = 0
+
+
+def module(functions):
+    """fx.module with the frame objects of each function and the globals."""
+    side = next(iter(functions.values())).side
+    bodies = {n: [x for x in lines if not x.startswith("stack: ")] for n, lines in functions.items()}
+    text = fx.module(bodies)
+    at = text.index('  target triple')
+    at = text.index("\n", at) + 1
+    text = text[:at] + "".join(f"  {x}\n" for x in (GLOBALS + CHANGED[side]).splitlines()) + text[at:]
+    for name, lines in functions.items():
+        rows = [x.removeprefix("stack: ") for x in lines if x.startswith("stack: ")]
+        if rows:
+            start = text.index(f"\nname:            {name}\n")
+            at = text.index("\nbody:", start) + 1
+            text = text[:at] + "stack:\n" + "".join(f"  - {{ {x} }}\n" for x in rows) + text[at:]
+    return text
+
+
+def frame(k, size, align, extra=""):
+    return f"stack: id: {k}, name: '', type: default, offset: 0, size: {size}, alignment: {align}{extra}"
+
+
+def numbered(text):
+    ids = {}
+    return [re.sub(r"%(?!bb\b|stack\b|fixed-stack\b)\w+", lambda m: ids.setdefault(m[0], f"%{len(ids)}"), x.strip())
+            if not x.startswith("stack: ") else x for x in text.strip("\n").splitlines() if x.strip()]
+
+
+def code(space, text, result="%r", ty=None):
+    """One block. The word %p is the input pointer, P its type and N the type of an index. `%x + 4` is a G_PTR_ADD."""
+    place, index = PLACE[space], "i64" if space in (0, 1, 4) else "i32"
+    # A result of another width has its own register, so that no register has two views.
+    other = {"p0": "$vgpr4_vgpr5", "p3": "$vgpr4"}.get(ty) if {space, ty} in ({0, "p3"}, {3, "p0"}) else None
+    target = other or place
+    out, count = [], 0
+    for line in text.strip().splitlines():
+        line = line.strip()
+        if m := re.fullmatch(r"(%\w+) = (%\w+) \+ (-?\d+)", line):
+            count += 1
+            out += [f"%k{count}:_(N) = G_CONSTANT N {m[3]}", f"{m[1]}:_(P) = G_PTR_ADD {m[2]}, %k{count}(N)"]
+        elif m := re.fullmatch(r"(%\w+) = (%\w+) & (-?\d+)", line):
+            count += 1
+            out += [f"%k{count}:_(N) = G_CONSTANT N {m[3]}", f"{m[1]}:_(P) = G_PTRMASK {m[2]}, %k{count}(N)"]
+        elif line:
+            out.append(line)
+    body = "\n".join(x if x.startswith("stack: ") else re.sub(r"\b[NP]\b", lambda m: index if m[0] == "N" else f"p{space}", x)
+                     for x in (*[x for x in out if x.startswith("stack: ")],
+                               *([f"%p:_(P) = COPY {place}"] if re.search(r"%p\b", text) or result == "%p" else []),
+                               *[x for x in out if not x.startswith("stack: ")],
+                               f"{target} = COPY {result}({ty or 'P'})", f"S_ENDPGM 0, implicit {target}"))
+    return numbered(body)
+
+
+def paths(one, two):
+    """The entry promises an alignment of %p. Block 1 returns `one` and block 2 returns `two`. $vgpr2 selects."""
+    return numbered(f"""bb.0:
+%p:_(p1) = COPY $vgpr0_vgpr1
+%s:_(i32) = COPY $vgpr2
+%z:_(i32) = G_CONSTANT i32 0
+%m:_(i64) = G_CONSTANT i64 -16
+%c:_(i1) = G_ICMP intpred(eq), %s(i32), %z
+G_BRCOND %c(i1), %bb.2
+G_BR %bb.1
+bb.1:
+{one}
+G_BR %bb.3
+bb.2:
+{two}
+G_BR %bb.3
+bb.3:
+%r:_(p1) = G_PHI %a(p1), %bb.1, %b(p1), %bb.2
+$vgpr0_vgpr1 = COPY %r(p1)
+S_ENDPGM 0, implicit $vgpr0_vgpr1""")
+
+
+def legalized(x, y):
+    """The input and the output of the legalizer for one cast that keeps the bits, as in legalize-addrspacecast.mir."""
+    return [Side(code(x, f"%r:_(p{y}) = {op} %p(P)", ty=f"p{y}")) for op in ("G_ADDRSPACE_CAST", "G_BITCAST")]
+
+
+def build():
+    out = {}
+
+    def add(name, source, target, expected):
+        source, target = Side(source), Side(target)
+        target.side = 1
+        out[name] = source, target, expected
+    first, second = frame(0, 16, 16), frame(1, 8, 4)
+    zero = "%f:_(P) = G_FRAME_INDEX %stack.0\n"
+    one = "%g:_(P) = G_FRAME_INDEX %stack.1\n"
+
+    def stack(text, result="%r", **kw):
+        return code(5, f"{first}\n{second}\n{text}", result, **kw)
+    # 28A04: frame objects.
+    add("frame_chain", stack(zero + "%q = %f + 4\n%r = %q + 4"), stack(zero + "%r = %f + 8"), PROVED)
+    add("frame_offsets", stack(zero + "%r = %f + 4"), stack(zero + "%r = %f + 8"), REFUTED)
+    add("frame_objects", stack(zero, "%f"), stack(one, "%g"), REFUTED)
+    # The names say that the objects are apart, but the claim has no such premise. It is not a counterexample either.
+    compare = "%c:_(i1) = G_ICMP intpred(eq), %f(P), %g\n%r:_(N) = G_ZEXT %c(i1)"
+    add("frame_apart", stack(zero + one + compare, ty="N"), stack("%r:_(N) = G_CONSTANT N 0", ty="N"), OPEN)
+    # One name, and another declaration in the other capture.
+    add("frame_declared_twice", code(5, first + "\n" + zero, "%f"), code(5, frame(0, 8, 8) + "\n" + zero, "%f"), OPEN)
+    add("frame_undeclared", code(5, zero, "%f"), code(5, zero + "%r = %f + 0"), OPEN)
+    add("frame_sgpr_spill", code(5, frame(0, 8, 8, ", stack-id: sgpr-spill") + "\n" + zero, "%f"),
+        code(5, frame(0, 8, 8, ", stack-id: sgpr-spill") + "\n" + zero + "%r = %f + 4"), OPEN)
+    # 28A04: globals.
+    a, b, w, e, h = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "abweh")
+    add("global_chain", code(1, a + "%q = %a + 4\n%r = %q + 8"), code(1, a + "%r = %a + 12"), PROVED)
+    add("global_offsets", code(1, a + "%r = %a + 12"), code(1, a + "%r = %a + 11"), REFUTED)
+    add("global_objects", code(1, a, "%a"), code(1, b, "%b"), REFUTED)
+    add("global_weak_chain", code(1, w + "%q = %w + 4\n%r = %q + 8"), code(1, w + "%r = %w + 12"), PROVED)
+    add("global_weak", code(1, a, "%a"), code(1, w, "%w"), OPEN)
+    add("global_external", code(1, b, "%b"), code(1, e, "%e"), OPEN)
+    m, n, c = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "mnc")
+    add("global_mergeable", code(4, m, "%m"), code(4, n, "%n"), OPEN)
+    add("global_alias", code(1, b, "%b"), code(1, "%x:_(P) = G_GLOBAL_VALUE @al", "%x"), OPEN)
+    add("global_declared_twice", code(1, h, "%h"), code(1, h, "%h"), OPEN)
+    add("global_constant", code(4, c + "%q = %c + 16\n%r = %q & -16"), code(4, c + "%r = %c + 16"), PROVED)
+    # The compiler places these objects, so a constant can be the correct address.
+    local = "%l:_(P) = G_GLOBAL_VALUE @l\n"
+    add("global_local", code(3, local, "%l"), code(3, "%r:_(P) = G_CONSTANT i32 0"), OPEN)
+    add("global_local_chain", code(3, local + "%q = %l + 4\n%r = %q + 4"), code(3, local + "%r = %l + 8"), PROVED)
+    add("global_absolute", code(1, "%s:_(P) = G_GLOBAL_VALUE @s", "%s"),
+        code(1, "%s:_(P) = G_GLOBAL_VALUE @s\n%r = %s + 8"), OPEN)
+    # 28A08: the alignment of an object.
+    add("frame_mask", stack(zero + "%r = %f & -16"), stack(zero, "%f"), PROVED)
+    add("frame_mask_after_add", stack(zero + "%q = %f + 4\n%r = %q & -16"), stack(zero + "%r = %f + 4"), REFUTED)
+    add("frame_mask_weak", stack(one + "%r = %g & -16"), stack(one, "%g"), REFUTED)
+    add("global_mask", code(1, a + "%r = %a & -16"), code(1, a, "%a"), PROVED)
+    add("global_mask_weak", code(1, b + "%r = %b & -16"), code(1, b, "%b"), REFUTED)
+    # 28A08: G_ASSERT_ALIGN. Only its result is aligned.
+    for space in (1, 5):
+        promise = "%q:_(P) = G_ASSERT_ALIGN %p, 16\n"
+        plain = code(space, "", "%p")
+        add(f"assert_mask_p{space}", code(space, promise + "%r = %q & -16"), code(space, promise, "%q"), PROVED)
+        add(f"assert_mask_after_add_p{space}", code(space, promise + "%o = %q + 4\n%r = %o & -16"),
+            code(space, promise + "%r = %o + 0".replace("%o", "%q").replace("+ 0", "+ 4")), REFUTED)
+        add(f"assert_weak_p{space}", code(space, "%q:_(P) = G_ASSERT_ALIGN %p, 4\n%r = %q & -16"),
+            code(space, "%q:_(P) = G_ASSERT_ALIGN %p, 4", "%q"), REFUTED)
+        add(f"assert_operand_p{space}", code(space, promise + "%r = %p & -16"), code(space, promise, "%p"), REFUTED)
+        add(f"assert_drop_p{space}", code(space, promise, "%q"), plain, PROVED)
+        add(f"assert_add_p{space}", plain, code(space, promise, "%q"), REFUTED)
+        add(f"assert_one_p{space}", plain, code(space, "%q:_(P) = G_ASSERT_ALIGN %p, 1", "%q"), PROVED)
+    # 28A08: a promise on one path says nothing on the other path.
+    promise, mask = "{0}:_(p1) = G_ASSERT_ALIGN %p, 16", "{0}:_(p1) = G_PTRMASK %p, %m(i64)"
+    copy = "{0}:_(p1) = COPY %p(p1)"
+    add("assert_same_path", paths(promise.format("%q") + "\n%a:_(p1) = G_PTRMASK %q, %m(i64)", mask.format("%b")),
+        paths(promise.format("%a"), mask.format("%b")), PROVED)
+    add("assert_other_path", paths(promise.format("%a"), mask.format("%b")),
+        paths(promise.format("%a"), copy.format("%b")), REFUTED)
+    # 28A07: the legalizer writes the casts that keep the bits as G_BITCAST. Null is 0 in these spaces.
+    for x, y in ((0, 1), (1, 0), (0, 4), (4, 0), (1, 4), (4, 1)):
+        # The two casts alone are one model graph (`legalized` below), so each side also has offsets.
+        end = f"\n%k:_(i64) = G_CONSTANT i64 {{}}\n%r:_(p{y}) = G_PTR_ADD %x, %k(i64)"
+        add(f"legalized_{x}_{y}", code(x, f"%q = %p + 4\n%x:_(p{y}) = G_ADDRSPACE_CAST %q(P)" + end.format(8), ty=f"p{y}"),
+            code(x, f"%x:_(p{y}) = G_BITCAST %p(P)" + end.format(12), ty=f"p{y}"), PROVED)
+        add(f"null_{x}_{y}", code(x, f"%n:_(P) = G_CONSTANT i64 0\n%r:_(p{y}) = G_ADDRSPACE_CAST %n(P)", ty=f"p{y}"),
+            code(x, f"%r:_(p{y}) = G_CONSTANT i64 0", ty=f"p{y}"), PROVED)
+    # 28A07: flat and local. Null is 0 in flat and -1 in local.
+    to_local, to_flat = "%r:_(p3) = G_ADDRSPACE_CAST %p(P)", "%r:_(p0) = G_ADDRSPACE_CAST %p(P)"
+    low = "%i:_(i64) = G_PTRTOINT %p(P)\n%t:_(i32) = G_TRUNC %i(i64)\n%l:_(p3) = G_INTTOPTR %t(i32)\n"
+    # The instructions of legalize-addrspacecast.mir, test_addrspacecast_p0_to_p3.
+    legal = ("%n:_(p3) = G_CONSTANT i32 -1\n%z:_(P) = G_CONSTANT i64 0\n" + low +
+             "%c:_(i1) = G_ICMP intpred(ne), %p(P), %z\n%r:_(p3) = G_SELECT %c(i1), %l, %n")
+    add("local_from_flat_legalized", code(0, to_local, ty="p3"), code(0, legal, ty="p3"), PROVED)
+    add("local_from_flat_lifted", code(0, legal, ty="p3"), code(0, to_local, ty="p3"), PROVED)
+    add("local_from_flat_unchecked", code(0, to_local, ty="p3"), code(0, low, "%l", ty="p3"), REFUTED)
+    null = "%n:_(P) = G_CONSTANT i64 0\n%r:_(p3) = G_ADDRSPACE_CAST %n(P)"
+    add("local_from_flat_null", code(0, null, ty="p3"), code(0, "%r:_(p3) = G_CONSTANT i32 -1", ty="p3"), PROVED)
+    add("local_from_flat_null_zero", code(0, null, ty="p3"), code(0, "%r:_(p3) = G_CONSTANT i32 0", ty="p3"), REFUTED)
+    # The same rule with the aperture. A shift reads the high half of the register.
+    high = ("%b:_(i64) = COPY $src_shared_base\n%k:_(i64) = G_CONSTANT i64 32\n%h:_(i64) = G_LSHR %b, %k(i64)\n"
+            "%a:_(i32) = G_TRUNC %h(i64)\n%i:_(i32) = G_PTRTOINT %p(P)\n%m:_(p0) = G_MERGE_VALUES %i(i32), %a(i32)\n")
+    legal = (high + "%n:_(P) = G_CONSTANT i32 -1\n%z:_(p0) = G_CONSTANT i64 0\n%c:_(i1) = G_ICMP intpred(ne), %p(P), %n\n"
+             "%r:_(p0) = G_SELECT %c(i1), %m, %z")
+    add("local_to_flat_legalized", code(3, to_flat, ty="p0"), code(3, legal, ty="p0"), PROVED)
+    null = "%n:_(P) = G_CONSTANT i32 -1\n%r:_(p0) = G_ADDRSPACE_CAST %n(P)"
+    add("local_to_flat_null", code(3, null, ty="p0"), code(3, "%r:_(p0) = G_CONSTANT i64 0", ty="p0"), PROVED)
+    # The aperture is fixed by the hardware and is not in the module, so these pairs have no verdict.
+    add("local_to_flat_unchecked", code(3, to_flat, ty="p0"), code(3, high, "%m", ty="p0"), OPEN)
+    add("local_flat_local", code(3, "%x:_(p0) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p0)"),
+        code(3, "", "%p"), OPEN)
+    add("flat_local_flat", code(0, "%x:_(p3) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p3)"),
+        code(0, "", "%p"), OPEN)
+    # A bitcast between the 32-bit spaces is no cast that the target defines.
+    add("bitcast_3_5", code(3, "%x:_(p5) = G_BITCAST %p(P)\n%r:_(P) = G_BITCAST %x(p5)"), code(3, "", "%p"), OPEN)
+    # Null of the private space is -1. The address 0 is another address.
+    test = "%z:_(P) = G_CONSTANT i32 {}\n%c:_(i1) = G_ICMP intpred(eq), %p(P), %z\n%r:_(N) = G_ZEXT %c(i1)"
+    add("private_null", code(5, test.format(-1), ty="N"), code(5, test.format(0), ty="N"), REFUTED)
+    return out

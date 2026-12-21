@@ -1,0 +1,92 @@
+"""MIR pairs for addresses, conversions and masks (28A01, 28A02, 28A05 to 28A08).
+
+Each entry is (source, target, expectation). The expectations were written before the first run.
+OPEN means that the function must get no verdict: the pair needs a rule that the model does not have.
+The outputs are address bits. No pair reads memory.
+"""
+import re
+
+from flag_cases import OPEN, PROVED, REFUTED
+
+# Address space -> (input register, integer type of an address and of an index).
+PLACES = {0: ("$vgpr0_vgpr1", "i64"), 1: ("$vgpr0_vgpr1", "i64"), 3: ("$vgpr0", "i32"), 4: ("$vgpr0_vgpr1", "i64"),
+          5: ("$vgpr0", "i32")}
+
+
+def body(space, lines, result, ty=None):
+    """The word %p is the input pointer, P its type and N the index type."""
+    place, index = PLACES[space]
+    words = {"%p": "%0", "N": index, "P": f"p{space}"}
+    code = [f"%p:_(P) = COPY {place}", *lines, f"{place} = COPY {result}({ty or 'P'})", f"S_ENDPGM 0, implicit {place}"]
+    return [re.sub(r"%p\b|\b[NP]\b", lambda m: words[m[0]], x) for x in code]
+
+
+def const(reg, value):
+    return f"{reg}:_(N) = G_CONSTANT N {value}"
+
+
+def step(out, base, offset, flags=""):
+    return f"{out}:_(P) = {flags}G_PTR_ADD {base}, {offset}(N)"
+
+
+def build():
+    out = {}
+
+    def add(name, source, target, expected):
+        out[name] = source, target, expected
+    for space in (1, 5):
+        two = body(space, [const("%1", 4), step("%2", "%p", "%1"), const("%3", 8), step("%4", "%2", "%3")], "%4")
+
+        def one(k, flags=""):
+            return body(space, [const("%1", k), step("%2", "%p", "%1", flags)], "%2")
+        # 28A01: p + 4 + 8 against p + 12 and p + 11.
+        add(f"chain_p{space}", two, one(12), PROVED)
+        add(f"chain_p{space}_back", one(12), two, PROVED)
+        add(f"chain_p{space}_wrong", two, one(11), REFUTED)
+        # 28A02: zero and negative offsets. An address outside each object is formed without undefined behavior.
+        same = body(space, [], "%p")
+        add(f"zero_p{space}", one(0), same, PROVED)
+        add(f"negative_p{space}", body(space, [const("%1", 4), step("%2", "%p", "%1"), const("%3", -4),
+                                               step("%4", "%2", "%3")], "%4"), same, PROVED)
+        largest = (1 << (63 if space == 1 else 31)) - 1
+        around = body(space, [const("%1", largest), step("%2", "%p", "%1"), step("%3", "%2", "%1"), const("%4", 2),
+                              step("%5", "%3", "%4")], "%5")
+        add(f"wraps_p{space}", around, same, PROVED)
+        # `nuw` gives poison if the address wraps, so the target can drop it and cannot add it.
+        add(f"nuw_drop_p{space}", one(12, "nuw "), one(12), PROVED)
+        add(f"nuw_add_p{space}", one(12), one(12, "nuw "), REFUTED)
+        add(f"nuw_wraps_p{space}", around, body(space, [const("%1", -1), step("%2", "%p", "%1", "nuw ")], "%2"), REFUTED)
+        # `inbounds` and `nusw` need the object and the signed rule.
+        add(f"inbounds_p{space}", one(12), one(12, "inbounds "), OPEN)
+        add(f"nusw_p{space}", one(12), one(12, "nusw "), OPEN)
+        # 28A08: a mask on a known multiple of 16, and on that address plus 4.
+        clear = [const("%1", -16), "%2:_(P) = G_PTRMASK %p, %1(N)"]
+        add(f"mask_twice_p{space}", body(space, [*clear, "%3:_(P) = G_PTRMASK %2, %1(N)"], "%3"), body(space, clear, "%2"), PROVED)
+        moved = [*clear, const("%3", 4), step("%4", "%2", "%3")]
+        add(f"mask_after_add_p{space}", body(space, [*moved, "%5:_(P) = G_PTRMASK %4, %1(N)"], "%5"),
+            body(space, moved, "%4"), REFUTED)
+        add(f"mask_unknown_p{space}", body(space, clear, "%2"), same, REFUTED)
+    for space, (_, index) in PLACES.items():
+        # 28A05: the round trip keeps the bits at equal width.
+        same = body(space, [], "%p")
+        trip = body(space, ["%1:_(N) = G_PTRTOINT %p(P)", "%2:_(P) = G_INTTOPTR %1(N)"], "%2")
+        add(f"round_trip_p{space}", trip, same, PROVED)
+        half = "i32" if index == "i64" else "i16"
+        cut = body(space, ["%1:_(N) = G_PTRTOINT %p(P)", f"%2:_({half}) = G_TRUNC %1(N)", f"%3:_(N) = G_ZEXT %2({half})",
+                           "%4:_(P) = G_INTTOPTR %3(N)"], "%4")
+        add(f"round_trip_cut_p{space}", same, cut, REFUTED)
+        # 28A06: the opcode text does not define a cast between different widths.
+        add(f"narrow_cast_p{space}", same, body(space, [f"%1:_({half}) = G_PTRTOINT %p(P)", f"%2:_(P) = G_INTTOPTR %1({half})"],
+                                               "%2"), OPEN)
+    # 28A07: the casts between 0, 1 and 4 keep each bit, so null stays null. The private space reads state, and
+    # object_cases.py has the local space.
+    for a, b in ((0, 1), (1, 0), (0, 4), (4, 0), (1, 4), (4, 1)):
+        there = body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)"], "%1", f"p{b}")
+        add(f"cast_{a}_{b}_round", body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", f"%2:_(P) = G_ADDRSPACE_CAST %1(p{b})"], "%2"),
+            body(a, [], "%p"), PROVED)
+        add(f"cast_{a}_{b}_wrong", there, body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", "%2:_(i64) = G_CONSTANT i64 1",
+                                                   f"%3:_(p{b}) = G_PTR_ADD %1, %2(i64)"], "%3", f"p{b}"), REFUTED)
+    for a, b in ((5, 0),):
+        add(f"cast_{a}_{b}_state", body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", f"%2:_(P) = G_ADDRSPACE_CAST %1(p{b})"], "%2"),
+            body(a, [], "%p"), OPEN)
+    return out

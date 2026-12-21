@@ -1,0 +1,127 @@
+# Pointers: addresses, objects, casts and alignment
+
+This document gives the meaning of AMDGPU pointers in the theorem about a whole
+function. [Pointer.lean](../../GMIR/Pointer.lean) has the proofs.
+[region_pointer.py](../../integration/region_pointer.py) is the trusted reader.
+All entry points use it, because they share one graph builder.
+
+## What a verdict states
+
+The reader replaces a supported pointer operation by integer operations on the
+address. Then the existing function theorem applies. A verdict compares address
+bits and poison. It does not state that a pointer can be dereferenced or which
+object it can access. Two pointers with equal bits can have different
+permissions (`address_is_not_permission`). A function with a memory access gets
+no verdict.
+
+## Address spaces
+
+| Space | Pointer and index width | Null |
+| --- | --- | --- |
+| 0 flat, 1 global, 4 constant | 64 | 0 |
+| 3 local, 5 private | 32 | -1 |
+
+The data layout of the module must state these widths. A space that the layout
+omits, changes or lists as non-integral has no model. Other spaces and other
+architectures have no model.
+
+No supported space has an index that is narrower than the pointer. The theorem
+`ptrAdd_chain` covers that case, and `full_width_add_is_wrong` shows the error
+of a full-width addition. This evidence is abstract. There is no production
+support for such a space.
+
+## Operations
+
+| MIR | Meaning | No verdict |
+| --- | --- | --- |
+| `G_PTR_ADD` | Addition modulo the width. `nuw` gives poison if the unsigned addition wraps. | `nusw`, `inbounds` |
+| `G_PTRMASK` | Bitwise AND | Mask of another width |
+| `G_PTRTOINT`, `G_INTTOPTR` | The same bits | Another width |
+| `G_ADDRSPACE_CAST` between 0, 1 and 4, and `G_BITCAST` between them | The same bits | `nonnull` |
+| `G_ADDRSPACE_CAST` 0 to 3 | The low half. Null 0 becomes -1. | `nonnull` |
+| `G_ADDRSPACE_CAST` 3 to 0 | The aperture and the address. Null -1 becomes 0. | `nonnull` |
+| Other `G_ADDRSPACE_CAST` | None | All |
+| `G_CONSTANT` with a pointer type | The bits | Another width |
+| `G_MERGE_VALUES` with a pointer result | The integer parts, low part first | Pointer parts |
+| `COPY`, `G_SELECT`, `G_ICMP`, PHI, return | The address | |
+| `G_FRAME_INDEX`, `G_GLOBAL_VALUE` | The address of an object | See below |
+| `G_ASSERT_ALIGN` | The operand, or poison if it is not a multiple | |
+| `G_CONSTANT_POOL` | None. The AMDGPU legalizer of the model pin has no rule for it. | All |
+
+To form an address outside an object is defined. Only an access needs the object
+(`form_outside_object`).
+
+### Aperture
+
+The aperture is the high half of `$src_shared_base`. The hardware fixes it and
+the module does not state it. It is an input of the function, so a proof covers
+each aperture. A refutation cannot select one: a pair that needs an aperture is
+never `REFUTED`. The round trip from local to flat to local needs an aperture
+that is not zero (`local_round_trip`). The tool has no such premise, so it gives
+no verdict for this round trip. The round trip from flat to local to flat is not
+the identity (`flat_round_trip_is_wrong`).
+
+## Objects
+
+The address of a frame object or a global is an unknown input. Its name in the
+evidence holds the declaration:
+
+```text
+$object.frame.0.size16.align16.strong
+$object.global.a.<digest of the declaration>.size64.align16.strong
+```
+
+- One name with two declarations gives two inputs.
+- The address is a multiple of the declared alignment. A proof uses nothing else.
+  Thus it holds if two names have one address.
+- A refutation needs a possible place of the objects. `require_layout` checks the
+  alignment, the size, the overlap and the range. The strict replay repeats the check.
+- `weak` marks an object that can share its address: a weak or external symbol, or
+  a constant that can merge. A refutation cannot compare it with another object.
+- `fixed` marks an object whose address the compiler can select, for example local
+  memory. It is never part of a refutation.
+
+These forms have no model: a fixed or dead frame object, an object on another
+stack, an alias, a thread-local variable and a symbol with an offset.
+
+## Alignment
+
+The alignment of an object comes from its declaration. `G_ASSERT_ALIGN` gives it to
+its result only. Another use of the operand, or a use on another path, gets no
+alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
+
+## Cases
+
+| Item | Cases | Theorems |
+| --- | --- | --- |
+| 28A01 | `chain_*`, `frame_chain`, `global_chain` | `ptrAdd_chain`, `read_chain`, `read_adjacent_differs` |
+| 28A02 | `zero_*`, `negative_*`, `wraps_*`, `nuw_*` | `ptrAdd_back`, `form_outside_object` |
+| 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
+| 28A04 | `frame_*`, `global_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
+| 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
+| 28A06 | `narrow_cast_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces` | |
+| 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |
+| 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `assertAlign_shifts` |
+
+The pairs are in [pointer_cases.py](../../tests/pointer_cases.py) and
+[object_cases.py](../../tests/object_cases.py). Each pair goes through `gmir diff`
+and strict replay. An interpreter of the MIR text that shares no code with the
+pipeline checks each verdict. The difference of the bytes at `p + 12` and `p + 11`
+is a theorem (`read_adjacent_differs`). The function pair `chain_*_wrong` compares
+the addresses, because a load has no function semantics yet.
+
+```sh
+lake build
+python3 tests/test_pointers.py
+python3 tests/test_objects.py
+```
+
+## Sources
+
+The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The head of
+`region_pointer.py` lists the files and lines. `MIRPrinter.cpp:471-473` counts dead
+frame objects, so the number of a frame object does not change if another object
+dies.
+
+The LLVM text on `G_PTR_ADD` does not define `nuw`. The rule here is the one of
+`getelementptr` in LangRef.

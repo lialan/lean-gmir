@@ -24,6 +24,7 @@ from pathlib import Path
 
 import proof
 import region_context
+import region_pointer
 import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
@@ -927,6 +928,7 @@ def render_refutation(graphs, inputs, ends, contract):
     sides = programs(graphs)
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
+    region_pointer.require_layout(graphs, inputs)
     choices = sides["old"].CHOICES
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.

@@ -1,0 +1,432 @@
+"""Pointer operations of AMDGPU as address operations of FlowGraph/v1. Trusted part.
+
+`lower` gives a pointer of a supported address space the integer type of its
+width, and replaces each pointer operation that has an exact address meaning by
+integer operations. The function theorem then covers it without a second
+semantics. Everything else stays an opaque instruction with a named gap, so the
+function gets no verdict. GMIR/Pointer.lean proves what the replacements mean.
+
+What a claim about a lowered function states: the address bits. It does not
+state that a pointer can be dereferenced, which object it belongs to, or that
+two pointers with equal bits can replace each other in a memory access. Memory
+instructions keep their effect, so no function with one gets a verdict here.
+
+Objects. The address of a frame object or a global is an unknown input of the
+function, `$object.CLASS.NAME.sizeN.alignN.KIND`. The name holds the
+declaration, so one name with two declarations is two inputs. The address is the
+input with its low bits cleared to the declared alignment, and nothing else is
+known. Thus a proof holds for each place of each object, and two names never
+count as two addresses. A refutation also needs a possible place of the objects:
+`require_layout` checks this.
+
+`G_ASSERT_ALIGN` gives poison if the promise is false. It says nothing about its
+operand, so another use of the operand on another path gets no alignment.
+
+Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
+
+* TargetDataLayout.cpp:249-253: the widths, the index widths and `ni:7:8:9`.
+* MachineVerifier.cpp:1366-1441: the operand rules. The offset of G_PTR_ADD has the
+  index width, and G_ADDRSPACE_CAST changes the address space.
+* AMDGPUTargetMachine.cpp:1003: casts between the spaces 0, 1 and 4 keep the bits.
+* AMDGPULegalizerInfo.cpp:2628-2734: the casts between 0 and 3. From flat to local, the low half stays and
+  null 0 becomes -1. From local to flat, the high half is the aperture and null -1 becomes 0. The aperture is
+  the high half of $src_shared_base, which is an input here.
+* AMDGPULegalizerInfo.cpp:2628-2763: each other cast reads the scratch base, the lane number or function
+  information, or has no defined result.
+* legalize-addrspacecast.mir: the legalizer writes the casts that keep the bits as G_BITCAST.
+* GISelValueTracking.cpp:61-68, 422-427, 849-858: the immediate of G_ASSERT_ALIGN is the alignment in
+  bytes, and a frame index has the alignment of its object.
+* SIISelLowering.cpp:20605-20613: a frame address is below the scratch limit of one lane.
+"""
+from functools import lru_cache
+import hashlib
+import re
+
+from mir import Invalid
+from region_core.canon import RegionError
+import target
+
+# Pointer width and index width of the integral spaces that this model accepts.
+SPACES = {0: (64, 64), 1: (64, 64), 3: (32, 32), 4: (64, 64), 5: (32, 32)}
+# A cast between two of these spaces keeps each bit, so it also keeps null (0 in each of them).
+SAME_BITS = frozenset((0, 1, 4))
+ARCHITECTURES = ("amdgcn", "amdgpu")
+# State of the machine that the hardware fixes. A proof covers each value. A refutation cannot select one.
+APERTURE = "$src_shared_base"
+FIXED = (APERTURE, "$src_private_base", "$src_flat_scratch_base")
+POINTER = re.compile(r"p(0|[1-9][0-9]*)")
+OPERATIONS = ("G_PTR_ADD", "G_PTRMASK", "G_PTRTOINT", "G_INTTOPTR", "G_ADDRSPACE_CAST", "G_BITCAST")
+# These operations read a pointer as its address, or pass it on.
+RETYPED = re.compile(r"COPY|G_SELECT|G_ICMP:(eq|ne|ugt|uge|ult|ule|sgt|sge|slt|sle)")
+NAMED = re.compile(r"(G_FRAME_INDEX|G_GLOBAL_VALUE|G_ASSERT_ALIGN|G_CONSTANT [is][1-9][0-9]*) (\S+)")
+# The gaps that a pointer type alone causes. Any other gap of an instruction stays.
+CAUSED = (["unmodeled-type"], ["unmodeled-opcode"], ["unmodeled-flag"])
+
+FRAME = re.compile(r"%stack\.(0|[1-9][0-9]*)(?:\.[-\w$.]+)?")
+OBJECT = re.compile(r"\$object\.(frame|global)\.([-\w$.]+)\.size([0-9]+)\.align([0-9]+)\.(strong|weak|fixed)")
+GLOBAL = re.compile(r"(@[-\w$.]+) = ((?:[a-z_]+(?:\([^()]*\))? )*?)(global|constant) (.*)")
+# The witness of a refutation places each object below this address. It is less than the scratch limit of a lane
+# of each subtarget (GCNSubtarget.h:185-202), so the high bits that LLVM knows to be zero are zero.
+LIMIT = 1 << 16
+# With one of these words, the definition is the one of this module.
+OWN = {"internal", "private", "dso_local", "hidden", "protected"}
+
+
+def spaces(arch, layout):
+    """The address spaces that the data layout states as this model needs them: space -> (width, index width).
+
+    A space that the layout omits, changes or lists as non-integral is not supported. No other
+    architecture has a model.
+    """
+    if not (arch or "").startswith(ARCHITECTURES):
+        return {}
+    stated, opaque = {}, set()
+    for part in (layout or "").split("-"):
+        if m := re.fullmatch(r"p([0-9]*):([0-9]+):([0-9]+)(?::([0-9]+)(?::([0-9]+))?)?", part):
+            space = int(m[1] or 0)
+            row = int(m[2]), int(m[5] or m[2])
+            if stated.setdefault(space, row) != row:
+                opaque.add(space)
+        elif part.startswith("p") or part.startswith("ni"):
+            numbers = part.split(":")[1:] if part.startswith("ni:") else None
+            if not numbers or not all(x.isdecimal() for x in numbers):
+                return {}
+            opaque.update(map(int, numbers))
+    return {k: v for k, v in SPACES.items() if stated.get(k) == v and k not in opaque}
+
+
+def size_of(ty):
+    """(bytes, rest of the text) of the first type of a text. The size is None for a type that is not listed."""
+    if m := re.match(r"\[(\d+) x ", ty):
+        size, rest = size_of(ty[m.end():])
+        return (None if size is None else int(m[1]) * size), rest.removeprefix("]")
+    if m := re.match(r"i(8|16|32|64)\b", ty):
+        return int(m[1]) // 8, ty[m.end():]
+    if m := re.match(r"(half|bfloat|float|double)\b", ty):
+        return dict(half=2, bfloat=2, float=4, double=8)[m[1]], ty[m.end():]
+    return None, ty
+
+
+@lru_cache(maxsize=16)
+def globals_of(text):
+    """The global variables of the printed module of a snapshot: `@name` -> space, size, align, kind and digest.
+
+    An alias, a quoted name and a thread-local variable have no row.
+    """
+    try:
+        found = set(target.modules(text))
+        printed = target.canonical(found.pop()) if len(found) == 1 else ""
+    except target.Unknown:
+        return {}
+    rows = {}
+    for line in printed.split("\n"):
+        m = GLOBAL.fullmatch(line)
+        if not m or "thread_local" in m[2]:
+            continue
+        words, rest = m[2].split(), re.sub(r'"[^"]*"', '""', m[4])
+        space = next((int(w[10:-1]) for w in words if re.fullmatch(r"addrspace\(\d+\)", w)), 0)
+        others = {w for w in words if not w.startswith("addrspace(")}
+        aligns = re.findall(r", align (\d+)(?=,| |$)", rest)
+        # Another module can define a weak or external symbol, and constants without a significant address can merge.
+        kind = "strong" if others & OWN and others <= OWN | {"externally_initialized"} else "weak"
+        if "absolute_symbol" in rest:
+            kind = "fixed"
+        rows[m[1]] = dict(space=space, size=size_of(rest)[0], align=int(aligns[0]) if len(aligns) == 1 else None,
+                          kind=kind, digest=hashlib.sha256(line.encode()).hexdigest()[:12])
+    return rows
+
+
+class Machine:
+    """What one snapshot says about pointers: the supported spaces and the declarations of the globals."""
+
+    def __init__(self, arch, layout, text):
+        self.spaces, self.text = spaces(arch, layout), text
+
+    @staticmethod
+    def frame(function, operand, space):
+        """The input name of a frame object, or None. A fixed object can overlap another one, so it has no model."""
+        m, stated = FRAME.fullmatch(operand), function.get("properties")
+        # Only the YAML form comes with the IR module that states the machine.
+        rows = stated.get("stack") or () if isinstance(stated, dict) else ()
+        found = [x for x in rows if m and space == 5 and isinstance(x, dict) and x.get("id") == m[1]]
+        if len(found) != 1 or found[0].get("type", "default") not in ("default", "spill-slot") or \
+                found[0].get("stack-id", "default") != "default":
+            return None
+        size, align = (str(found[0].get(k, "")) for k in ("size", "alignment"))
+        if not all(re.fullmatch("[1-9][0-9]{0,9}", x) for x in (size, align)) or int(align) & (int(align) - 1):
+            return None
+        return f"$object.frame.{m[1]}.size{size}.align{align}.strong"
+
+    def symbol(self, operand, space):
+        """The input name of a global variable, or None. An offset in the operand has no model."""
+        row = globals_of(self.text).get(operand)
+        if not row or row["space"] != space:
+            return None
+        # The compiler places local memory itself and can then use each address as a constant.
+        kind = "fixed" if space == 3 or not row["align"] or not row["size"] else row["kind"]
+        plain = re.sub(r"[^-\w$]", "_", operand[1:])
+        return f"$object.global.{plain}.{row['digest']}.size{row['size'] or 0}.align{row['align'] or 1}.{kind}"
+
+
+def described(name):
+    """(class, name in MIR, size, align, kind) of an object input, or None for another location."""
+    m = OBJECT.fullmatch(name)
+    if not m:
+        return None
+    # The digest of the declaration follows the name of a global.
+    return m[1], m[2] if m[1] == "frame" else m[2].rpartition(".")[0], int(m[3]), int(m[4]), m[5]
+
+
+def place(row):
+    """Give the object inputs of one sample possible addresses. The other inputs stay. Not trusted."""
+    names = sorted(filter(described, row))
+    if not names:
+        return row
+    row, at = dict(row), 4096
+    for x in names:
+        _, _, size, align, _ = described(x)
+        at = -(-at // align) * align + row[x] % 4 * align
+        row[x], at = at, at + size + 16
+    return row
+
+
+def require_layout(graphs, inputs):
+    """Reject a counterexample that needs a place of the objects which the declarations do not permit.
+
+    A proof covers each place. A refutation shows one place, so this place must be possible.
+    """
+    def demand(condition, message):
+        if not condition:
+            raise RegionError("object layout: " + message)
+    names = {r["loc"] for g in graphs.values() for i in g["instrs"] for r in i["reads"] if "loc" in r}
+    demand(not any(x.startswith(FIXED) for x in names), "a refutation cannot select an aperture")
+    spans = []
+    for x in sorted(filter(described, names)):
+        cls, name, size, align, kind = described(x)
+        label = f"{cls} object {name}"
+        demand(kind != "fixed", f"the compiler can know the address of {label}")
+        raw = inputs.get(x)
+        demand(type(raw) is int, f"no address for {label}")
+        base = raw & -align
+        demand(0 < base and base + size <= LIMIT, f"address of {label}")
+        for other, known, low, high, strong in spans:
+            if other != cls:
+                continue
+            demand(known != name, f"two declarations of {label}")
+            demand(kind == strong == "strong", f"{label} and {known} can have one address")
+            demand(high <= base or base + size <= low, f"{label} and {known} overlap")
+        spans.append((cls, name, base, base + size, kind))
+    for x, value in inputs.items():
+        demand(described(x) or not any(low <= value <= high for _, _, low, high, _ in spans),
+               f"the input {x} is an address of an object")
+
+
+def space_of(ty):
+    m = POINTER.fullmatch(ty)
+    return int(m[1]) if m else None
+
+
+def bits(ty):
+    return int(ty[1:]) if re.fullmatch(r"i[1-9][0-9]*", ty) else None
+
+
+def meaning(op, flags, defs, reads, known):
+    """(integer operation, flags) of one pointer operation, or the name of its gap.
+
+    `defs` and `reads` are the types of the MIR. Raises Invalid for a form that the machine verifier rejects.
+    """
+    if len(defs) != 1 or len(reads) != (2 if op in ("G_PTR_ADD", "G_PTRMASK") else 1):
+        raise Invalid(f"{op} operand count")
+    out, given = space_of(defs[0]), [space_of(t) for t in reads]
+    if op == "G_PTRTOINT":
+        good = given[0] is not None and out is None
+    elif op == "G_INTTOPTR":
+        good = given[0] is None and out is not None
+    elif op in ("G_ADDRSPACE_CAST", "G_BITCAST"):
+        good = None not in (out, given[0]) and out != given[0]
+    else:
+        good = out is not None and defs[0] == reads[0] and given[1] is None
+    if not good:
+        raise Invalid(f"{op} operand types {', '.join([*defs, *reads])}")
+    if any(s is not None and s not in known for s in (out, *given)):
+        return "unmodeled-address-space"
+    if any(s is None and bits(t) is None for s, t in zip((out, *given), (*defs, *reads))):
+        return "unmodeled-type"
+    if op in ("G_ADDRSPACE_CAST", "G_BITCAST"):
+        # Also `nonnull`: the pin does not define its result for null.
+        if op == "G_ADDRSPACE_CAST" and {out, given[0]} == {0, 3} and not flags:
+            return "local-cast"
+        return ("COPY", []) if {out, given[0]} <= SAME_BITS and not flags else "unmodeled-address-space-cast"
+    if op in ("G_PTRTOINT", "G_INTTOPTR"):
+        # The opcode text does not define another width.
+        same = known[given[0] if out is None else out][0] == bits(defs[0] if out is None else reads[0])
+        return ("COPY", []) if same and not flags else "unmodeled-pointer-width"
+    width, index = known[out]
+    if bits(reads[1]) != index:
+        if op == "G_PTR_ADD":
+            raise Invalid(f"G_PTR_ADD offset {reads[1]} is not the {index}-bit index of {defs[0]}")
+        return "unmodeled-pointer-width"
+    if index != width:
+        return "unmodeled-pointer-width"
+    if op == "G_PTRMASK":
+        return ("G_AND", []) if not flags else "unmodeled-pointer-flag"
+    # `nusw` and `inbounds` need the signed offset rule and the object. They are a gap and are never dropped.
+    return ("G_ADD", list(flags)) if set(flags) <= {"nuw"} else "unmodeled-pointer-flag"
+
+
+def constant(value, ty):
+    w = int(ty[1:])
+    return "const", [], [dict(imm=format(value % (1 << w), f"0{(w + 3) // 4}x"), type=ty)]
+
+
+def address(name, ty):
+    """The address of an object: an unknown value with the low bits cleared (`object_address_exact`)."""
+    align, read = described(name)[3], dict(loc=name, type=ty)
+    if align == 1:
+        return [("COPY", [], [read])]
+    return [("COPY", [], [read]), constant(-align, ty), ("G_AND", [], [0, 1])]
+
+
+def assertion(imm, read, ty):
+    """The operand if it is a multiple of the immediate, or else poison (`assertAlign_shifts`). None is a gap."""
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", imm) or int(imm) & (int(imm) - 1):
+        raise Invalid("G_ASSERT_ALIGN alignment " + imm)
+    k = int(imm).bit_length() - 1
+    if k == 0:
+        return [("COPY", [], [read])]
+    return None if k >= int(ty[1:]) else [constant(k, ty), ("G_LSHR", ["exact"], [read, 0]), ("G_SHL", [], [1, 0])]
+
+
+def local_cast(read):
+    """The rows of a cast between the spaces 0 and 3 (`flatToLocal_rows`, `localToFlat_rows`)."""
+    if read["type"] == "i64":
+        return [("G_TRUNC", [], [read], "i32"), constant(0, "i64"), ("G_ICMP:ne", [], [read, 1], "i1"),
+                constant(-1, "i32"), ("G_SELECT", [], [2, 0, 3], "i32")]
+    return [("COPY", [], [dict(loc=APERTURE, type="i64")], "i64"), constant(32, "i64"), ("G_LSHR", [], [0, 1], "i64"),
+            ("G_TRUNC", [], [2], "i32"), ("G_MERGE_VALUES", [], [read, 3], "i64"), constant(-1, "i32"),
+            ("G_ICMP:ne", [], [read, 5], "i1"), constant(0, "i64"), ("G_SELECT", [], [6, 4, 7], "i64")]
+
+
+def expand(ins, ty, rows):
+    """Turn `ins` into the last row and return the instructions before it.
+
+    A row is (operation, flags, reads) and its type, which is `ty` by default. A number as a read is the result
+    of that row.
+    """
+    made = []
+    for k, (op, flags, reads, *own) in enumerate(rows):
+        reads = [dict({"def": f"{made[r]['id']}#0"}, type=made[r]["defs"][0]) if type(r) is int else dict(r)
+                 for r in reads]
+        own = own or ([reads[0]["type"]] if op == "const" else [ty])
+        made.append(dict(ins, id=f"{ins['id']}.{k}", opKey=op, flags=flags, valueIdentity="structural", defs=own,
+                         writes=[], effects=None, reads=reads))
+    ins.update(made.pop(), id=ins["id"])
+    return made
+
+
+def lower(doc, function, machine):
+    """Rewrite one graph document in place and return it. `machine` is None if the snapshot has none."""
+    known = machine.spaces if machine else {}
+    if not known:
+        return doc
+
+    def plain(ty):
+        s = space_of(ty)
+        return f"i{known[s][0]}" if s in known else ty
+
+    def retype(read):
+        read["type"] = plain(read["type"])
+    settled, before = set(), {}
+    for ins in doc["instrs"]:
+        defs, reads = list(ins["defs"]), [r["type"] for r in ins["reads"]]
+        carried = [w["value"]["type"] for w in ins["writes"]]
+        used = [t for t in (*defs, *reads, *carried) if space_of(t) is not None]
+        if not used:
+            continue
+        supported = all(space_of(t) in known for t in used)
+        if supported:
+            settled.add(ins["id"])
+        op, effects = ins["opKey"], ins["effects"]
+        gap = effects["unknowns"] if effects and not effects["events"] and not effects.get("mayTrap") else None
+        done = None
+        if op in OPERATIONS and gap in CAUSED:
+            try:
+                done = meaning(op, ins["flags"], defs, reads, known)
+            except Invalid as exc:
+                raise Invalid(f"{exc} at {ins['id']}") from exc
+            if done == "local-cast":
+                before[ins["id"]] = expand(ins, plain(defs[0]), local_cast(dict(ins["reads"][0], type=plain(reads[0]))))
+                continue
+            if type(done) is str:
+                effects["unknowns"] = [done]
+        elif gap == ["unmodeled-opcode"] and supported and len(defs) == 1 and not ins["flags"] and (
+                m := NAMED.fullmatch(op)):
+            ty, space = plain(defs[0]), space_of(defs[0])
+            if m[1] == "G_ASSERT_ALIGN":
+                if reads != defs:
+                    raise Invalid(f"G_ASSERT_ALIGN operand types {', '.join([*defs, *reads])} at {ins['id']}")
+                rows, missing = assertion(m[2], dict(ins["reads"][0], type=ty), ty), "unmodeled-alignment"
+            elif m[1].startswith("G_CONSTANT"):
+                # A null or another fixed address. The bits of null depend on the space, and the operand states them.
+                w, missing = int(ty[1:]), "unmodeled-pointer-width"
+                fits = re.fullmatch(r"-?[0-9]+", m[2]) and -(1 << (w - 1)) <= int(m[2]) < 1 << w
+                rows = [constant(int(m[2]), ty)] if fits and int(m[1][12:]) == w else None
+            else:
+                if space is None or reads:
+                    raise Invalid(f"{m[1]} operand types {', '.join([*defs, *reads])} at {ins['id']}")
+                name = machine.frame(function, m[2], space) if m[1] == "G_FRAME_INDEX" else machine.symbol(m[2], space)
+                rows, missing = name and address(name, ty), "unmodeled-object"
+            if rows:
+                before[ins["id"]] = expand(ins, ty, rows)
+                continue
+            effects["unknowns"] = [missing]
+        elif RETYPED.fullmatch(op) and gap == ["unmodeled-type"] and supported and not ins["flags"]:
+            # One type on both sides of a comparison, a copy and a select: the reader has not checked it.
+            same = [*defs, *reads] if op == "COPY" else reads if op.startswith("G_ICMP") else [*defs, *reads[1:]]
+            count = 1 if op == "COPY" else 3 if op == "G_SELECT" else 2
+            result = {"COPY": None, "G_SELECT": None}.get(op, "i1")
+            condition = op != "G_SELECT" or reads[:1] == ["i1"]
+            if len(defs) != 1 or len(reads) != count or len(set(same)) != 1 or not condition or \
+                    result and defs != [result]:
+                raise Invalid(f"{op} operand types {', '.join([*defs, *reads])} at {ins['id']}")
+            done = op, []
+        elif op == "G_MERGE_VALUES" and gap == ["unmodeled-type"] and supported and not ins["flags"] and len(defs) == 1 \
+                and all(bits(t) for t in reads):
+            # An address from integer parts, as the legalizer writes it.
+            if len(reads) < 2 or len(set(reads)) != 1 or sum(map(bits, reads)) != int(plain(defs[0])[1:]):
+                raise Invalid(f"G_MERGE_VALUES operand types {', '.join([*defs, *reads])} at {ins['id']}")
+            done = op, []
+        if type(done) is tuple:
+            ins.update(opKey=done[0], flags=sorted(done[1]), effects=None, valueIdentity="structural")
+        elif effects:
+            # The integer types no longer show the address spaces, so the key of an opaque instruction does.
+            ins["opKey"] = f"{op} [{', '.join(defs)} <- {', '.join(reads)}]"
+        ins["defs"] = [plain(t) for t in defs]
+        for read in (*ins["reads"], *(w["value"] for w in ins["writes"])):
+            retype(read)
+    for edge in doc["edges"]:
+        for t in edge["transfer"]:
+            retype(t["value"])
+        if edge["condition"]:
+            retype(edge["condition"]["read"])
+    for leave in doc["exits"]:
+        for o in leave["observes"]:
+            o["type"] = plain(o["type"])
+            retype(o["read"])
+    if before:
+        doc["instrs"] = [x for ins in doc["instrs"] for x in (*before.get(ins["id"], ()), ins)]
+        for b in doc["blocks"]:
+            b["instrs"] = [x for i in b["instrs"] for x in (*(y["id"] for y in before.get(i, ())), i)]
+    # A location with a pointer of one space and a pointer of another space, or an integer, holds the same bits
+    # if each use has one type now. Another difference between two uses stays a gap.
+    views = {}
+    for ins in doc["instrs"]:
+        for r in ins["reads"]:
+            if "loc" in r:
+                views.setdefault(r["loc"], set()).add(r["type"])
+        for w in ins["writes"]:
+            views.setdefault(w["location"], set()).add(w["value"]["type"])
+    doc["unknowns"] = [u for u in doc["unknowns"]
+                       if not (u["kind"] == "unmodeled-type" and u["at"] in settled)
+                       and not (u["kind"] == "register-view" and len(views.get(u["detail"], ())) == 1)]
+    return doc

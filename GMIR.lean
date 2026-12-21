@@ -23,6 +23,7 @@ import GMIR.Med3
 import GMIR.Legalizer
 import GMIR.FixedDivision
 import GMIR.BitFieldBounds
+import GMIR.Pointer
 import GMIR.PtrMask
 import GMIR.Division
 import GMIR.Quote

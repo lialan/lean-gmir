@@ -255,6 +255,7 @@ SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 1
 class Pairs:
     """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
     CASES = None
+    MODULE = staticmethod(fx.module)
     SAMPLES = SAMPLES
     SHARDS = SHARDS
     # The results of a correct pair that the tool does not prove.
@@ -272,7 +273,7 @@ class Pairs:
             here = cls.root / str(k)
             here.mkdir()
             for side, which in enumerate(("before", "after")):
-                (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in part.items()}))
+                (here / (which + ".mir")).write_text(cls.MODULE({n: c[side] for n, c in part.items()}))
             run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                        env=environment({}))
             if run.returncode:
@@ -281,7 +282,9 @@ class Pairs:
             if code:
                 raise AssertionError(err)
             return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
-        with ThreadPoolExecutor(cls.SHARDS) as pool:
+        # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
+        busy = os.getloadavg()[0] > (os.cpu_count() or 1)
+        with ThreadPoolExecutor(min(cls.SHARDS, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))) as pool:
             parts = list(pool.map(shard, range(cls.SHARDS)))
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}

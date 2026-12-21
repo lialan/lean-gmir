@@ -8,6 +8,7 @@ import re
 
 from mir import Invalid
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands
+import region_pointer
 from region_core.exec import POISON, Unsupported
 
 
@@ -275,4 +276,5 @@ def limit(op, outs):
 class Semantics:
     function = staticmethod(function)
     limit = staticmethod(limit)
+    place = staticmethod(region_pointer.place)
     traps = staticmethod(traps)

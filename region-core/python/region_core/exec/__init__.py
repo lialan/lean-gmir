@@ -254,6 +254,9 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
         # After the corner rows, which give the simplest witness. The last rows fill the banks.
         at = len(rows) - count
         rows[at:at] = boundary_rows(inputs, (old, new), semantics)
+    # An adapter can have inputs that do not take each value, for example the address of an object.
+    place = getattr(semantics, "place", None) or (lambda row: row)
+    rows = [place(row) for row in rows]
     result = dict(status="done", inputs=len(rows), completed=0, witness=None, stalled=[], banks=[])
     if line:
         a, left, u = sweep(old, rows, semantics, keep)
@@ -282,7 +285,7 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
         for _ in range(4 * count):
             if short <= 0:
                 break
-            row = {i["location"]: rng.randrange(min(64, 1 << bits(i["type"]))) for i in inputs}
+            row = place({i["location"]: rng.randrange(min(64, 1 << bits(i["type"]))) for i in inputs})
             x, y = (run(g, row, semantics, limit=min(limit, 2000)) for g in (old, new))
             rows.append(row)
             outcomes.append((x, y))
