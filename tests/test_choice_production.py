@@ -223,6 +223,18 @@ class Production(unittest.TestCase):
         self.assertEqual(doc["ends"]["old"], dict(kind="returns", fuel=1, every=True))
         self.assertEqual(doc["ends"]["new"].keys(), {"kind", "coins"})
 
+    def test_d03(self):
+        """The sum and the carry of one instruction read one choice, and they stay together."""
+        self.decided(PROVED, "d03_shared", "d03_shared_back", "d03_other_carry_back", "d03_extended", "d03_undef_sum",
+                     "d03_implicit_sum", "d03_choice", "d03_choice_compared", "d03_choice_extended",
+                     "d03_choice_mixed", "d03_choice_merged", "d03_choice_joined")
+        self.decided(REFUTED, "d03_other_carry", "d03_extended_back", "d03_undef_sum_back", "d03_choice_wrong")
+
+    def test_d07(self):
+        """An undefined divisor can be zero."""
+        self.decided(REFUTED, "d07_undef_divisor")
+        self.decided(PROVED, "d07_undef_divisor_back")
+
     def test_ambiguous_programs_have_a_reason(self):
         for name in choice_cases.AMBIGUOUS:
             with self.subTest(name):

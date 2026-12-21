@@ -14,8 +14,8 @@ CHECKER = (
     "GMIR/**/*.lean", "GMIR.lean", "Main.lean", "AMDGCN.lean", "region-core/lean/**/*.lean",
     "lean-toolchain", "lakefile.toml", "lake-manifest.json",
     *(f"integration/{n}" for n in (
-        "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "frozen.py", "ir.py", "library_cache.py", "mir.py", "models.py",
-        "opcodes.txt", "policies.py", "proof.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_float.py", "region_graph.py", "region_opcodes.json", "region_program.py", "region_replay.py", "verdict.py",
+        "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "frozen.py", "ir.py", "mir.py", "models.py",
+        "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_graph.py", "region_opcodes.json", "region_program.py", "region_replay.py", "verdict.py",
         "selection.py", "target.py", "traps.py", "worker.py")),
     "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")

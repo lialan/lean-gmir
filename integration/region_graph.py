@@ -16,6 +16,7 @@ if str(ROOT / "region-core/python") not in sys.path:
 
 import analysis  # noqa: E402
 import traps  # noqa: E402
+from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
 from mir import FLAGS, Invalid, Unsupported  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
@@ -27,7 +28,7 @@ RETURNS = ("S_ENDPGM", "SI_RETURN", "SI_RETURN_TO_EPILOG", "RET_ReallyLR", "Pseu
 TYPE = r"(?:<[^<>]+>|[\w]+)"
 VREG = re.compile(rf"(?:(?:killed|dead|renamable) )*(%[\w]+)(?::([\w]+))?(?:\(({TYPE})\))?")
 PREG = re.compile(r"(?:(?:killed|dead|renamable) )*(\$\w+)")
-TRAPS = {"G_SDIV", "G_UDIV", "G_SREM", "G_UREM"}
+TRAPS = frozenset(traps.DIVISIONS)
 CHOICES = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT", "IMPLICIT_DEF"}
 # Architectures whose triple this reader recognizes. Being on this list gives
 # no operation a machine meaning. Every modeled operation is generic.
@@ -95,11 +96,16 @@ def check_operands(key, defs, reads):
     and the proof statement rely on this shape.
     """
     op, _, extra = key.partition(":")
-    want = 1 if op in UNARY else 3 if op in TERNARY else 2
+    if len(defs) != (2 if op in PAIRS else 1):
+        raise Invalid(f"{op} needs {2 if op in PAIRS else 1} results, found {len(defs)}")
+    want = 1 if op in UNARY else 3 if op in TERNARY or op in CARRY else 2
     if len(reads) < want or len(reads) > want and op != "G_MERGE_VALUES":
         raise Invalid(f"{op} needs {want} operands, found {len(reads)}")
     out, ins = int(defs[0][1:]), [int(t[1:]) for t in reads]
-    if op in ("G_SEXT", "G_ZEXT"):
+    if op in PAIRS:
+        second = out if op in DIVREM else 1
+        good = ins[:2] == [out, out] and int(defs[1][1:]) == second and ins[2:] == [1] * (op in CARRY)
+    elif op in ("G_SEXT", "G_ZEXT"):
         good = ins[0] < out
     elif op.startswith("G_TRUNC"):
         good = ins[0] > out
@@ -390,13 +396,17 @@ class Builder:
             record["effects"] = effects(unknowns=["nondeterministic-value"])
         elif op.startswith("G_AMDGPU_"):
             record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
-        elif len(left) > 1:
+        elif len(left) > 1 and op not in PAIRS:
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
         elif name not in modeled or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
             record["effects"] = effects(unknowns=["unmodeled-flag"])
         elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]):
+            record["effects"] = effects(unknowns=["unmodeled-type"])
+        elif op in OVERFLOW | CARRY and any(t != "i1" for t in [*record["defs"][1:], *(r["type"] for r in reads[2:])]):
+            # AMDGPU register banks can hold a carry in 32 bits. That MIR is valid, but the generic opcode does not
+            # say what the high bits are, so this model has no value for it.
             record["effects"] = effects(unknowns=["unmodeled-type"])
         else:
             try:

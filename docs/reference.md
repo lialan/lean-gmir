@@ -415,10 +415,12 @@ ret %r
 ret %r
 ```
 
-The line is for scalar integers and not for `G_SDIVREM`, `G_UDIVREM`, `G_FREEZE`,
-vectors or pointers. The checker rejects it if no division can trap.
+The line is for scalar integers and not for `G_FREEZE`, vectors or pointers. The
+checker rejects it if no division can trap.
 [Division and remainder](phase26/divisions.md) has the exceptional operands and
-the rules for a whole function.
+the rules for a whole function. [Instructions with two
+results](phase26/multi-result.md) defines overflow, carry and combined division
+there.
 
 ### Integral pointer addresses
 

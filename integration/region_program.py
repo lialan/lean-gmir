@@ -63,9 +63,20 @@ SHAPES = {
 # the opcode, then `+flag` for each flag in that order: the first flag is the inner condition.
 FLAGGED = frozenset(("G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_LSHR", "G_ASHR", "G_UDIV", "G_SDIV", "G_TRUNC",
                      "G_ZEXT", "G_OR"))
-OVERFLOW = {f"G_{sign}{op}O": f".overflow .{sign.lower()}{op.lower()} {{0}} {{1}}"
-            for sign in "US" for op in ("ADD", "SUB", "MUL")}
-DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
+# An operation with two results is two instructions of the Lean program, one for each result (M01). Both read the
+# same operands and stand next to each other, so both values come from one evaluation: `Overflow.eval`, `Carry.eval`
+# or `divRem`. This is correct because these operations are deterministic: an operation with a choice (Package C)
+# must not be split in this way, because the two instructions would choose independently. The key of a result is the
+# opcode, then `#` and the slot. No flag is legal on these operations, so a key has `+` or `#` and never both.
+RESULTS = {
+    **{f"G_{s}{k}O": (2, tuple(f".{f} .{s.lower()}{k.lower()} {{0}} {{1}}" for f in ("wrapped", "overflow")))
+       for s in "US" for k in ("ADD", "SUB", "MUL")},
+    **{f"G_{s}{k}E": (3, tuple(f".{f} .{s.lower()}{k.lower()} {{0}} {{1}} {{2}}" for f in ("carryLow", "carryOut")))
+       for s in "US" for k in ("ADD", "SUB")},
+    **{f"G_{s}DIVREM": (2, tuple(f".division {str(s == 'S').lower()} true {rem} {{0}} {{1}}"
+                                 for rem in ("false", "true"))) for s in "US"}}
+# The operations with immediate undefined behavior.
+DIVISIONS = traps.DIVISIONS
 PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
 CONTROL = ("phi", "br", "brcond")
 
@@ -79,6 +90,38 @@ def width(kind):
     if not match:
         raise Unsupported("unmodeled-type")
     return int(match[1])
+
+
+def opcode(expr):
+    """The generic opcode of one program expression, without flags and result slot. None for a copy or a literal."""
+    return re.split("[+#]", expr[1])[0] if expr[0] == "op" else None
+
+
+def can_trap(inst):
+    return not is_site(inst) and opcode(inst[2]) in DIVISIONS
+
+
+def signature(key, w, first):
+    """The operation of an instruction with result width `w` and first operand width `first`, for the executor.
+
+    Return (opcode, flags, result types, slot).
+    """
+    name, _, slot = key.partition("#")
+    op, *flags = name.split("+")
+    if not slot:
+        return op, tuple(flags), (f"i{w}",), 0
+    return op, tuple(flags), (f"i{first}", f"i{first if op in DIVISIONS else 1}"), int(slot)
+
+
+def numbering(instrs):
+    """The register number of each definition: the position of its instruction. A second result comes after
+    all instructions, so a function without such results has the numbers of the earlier model."""
+    names, extra = {}, len(instrs)
+    for k, ins in enumerate(instrs):
+        for slot in range(len(ins["defs"])):
+            names[f"{ins['id']}#{slot}"] = extra if slot else k
+            extra += bool(slot)
+    return names, extra
 
 
 def location(name):
@@ -128,6 +171,15 @@ def flag_tree(key, w, args):
     return result
 
 
+def result_tree(key, w, args):
+    """One result of an operation with two results. The node has both, and the slot selects one."""
+    name, slot = key.split("#")
+    first = args[0][2] if args[0][0] == "in" else args[0][1]
+    widths = [first, first if name in DIVISIONS else 1]
+    require(name in RESULTS and slot in ("0", "1") and widths[int(slot)] == w, "instruction result " + key)
+    return ("node", name, widths, int(slot), args)
+
+
 def lean_tree(tree):
     if tree[0] != "node":
         return lean_atom(tree)
@@ -138,7 +190,7 @@ def lean_tree(tree):
     elif op.startswith("G_ICMP:"):
         text = f".cmp .{op[7:]} {{0}} {{1}}"
     else:
-        text = OVERFLOW[op] if op in OVERFLOW else SHAPES[op][1]
+        text = RESULTS[op][1][slot] if op in RESULTS else SHAPES[op][1]
     return f"({text.format(*texts)} : Expr {widths[slot]})"
 
 
@@ -148,6 +200,8 @@ def lean_expr(expr):
     _, key, w, args = expr
     if "+" in key:
         return lean_tree(flag_tree(key, w, args))
+    if "#" in key:
+        return lean_tree(result_tree(key, w, args))
     texts = [lean_atom(a) for a in args]
     if key.startswith("G_ICMP:"):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
@@ -185,7 +239,8 @@ def echo_inst(inst):
         if item not in nodes:
             nodes.append(item)
         return ["n", nodes.index(item), slot]
-    tree = flag_tree(expr[1], w, expr[3]) if "+" in expr[1] else ("node", expr[1], [w], 0, expr[3])
+    tree = (flag_tree if "+" in expr[1] else result_tree if "#" in expr[1] else
+            lambda key, w, args: ("node", key, [w], 0, args))(expr[1], w, expr[3])
     return [w, dst, emit(tree), nodes]
 
 
@@ -224,11 +279,11 @@ class Program:
                          and "imm" in ins["reads"][0]}
         self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
         self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
-        defined = {f"{ins['id']}#0": ins["defs"][0] for ins in instrs if ins["defs"]}
-        if any(len(ins["defs"]) > 1 for ins in instrs):
+        if any(len(ins["defs"]) > 1 and ins["opKey"].split(" ")[0] not in RESULTS for ins in instrs):
             raise Unsupported("unmodeled-multi-result")
-        if names is None:
-            names = {f"{ins['id']}#0": k for k, ins in enumerate(instrs) if ins["defs"]}
+        defined = {f"{ins['id']}#{k}": t for ins in instrs for k, t in enumerate(ins["defs"])}
+        plain, self.size = numbering(instrs)
+        names = plain if names is None else names
         require(type(names) is dict and names.keys() == defined.keys(), "composition.names definitions")
         numbers = list(names.values())
         require(all(type(n) is int and 0 <= n < LOCATIONS for n in numbers) and
@@ -247,6 +302,8 @@ class Program:
         edges = {}
         for edge in graph["edges"]:
             edges.setdefault(edge["from"], []).append(edge)
+        # `where` maps (instruction, result slot) to a block and a position: slot 0 to the first Lean instruction
+        # of the MIR instruction, and slot 1 to the second result, which is the last one. A write has slot 0.
         self.blocks, self.where = [], {}
         for b, block in enumerate(graph["blocks"][i] for i in layout):
             insts = []
@@ -254,8 +311,10 @@ class Program:
                 ins = instrs[self.index[name]]
                 if ins["opKey"] in CONTROL or name in final:
                     continue
-                self.where[self.index[name]] = (b, len(insts))
+                self.where[self.index[name], 0] = (b, len(insts))
                 insts.extend(self.instructions(ins))
+                if len(ins["defs"]) == 2:
+                    self.where[self.index[name], 1] = (b, len(insts) - 1)
             self.blocks.append((insts, self.terminator(block["id"], edges.get(block["id"], []), exits, blocks)))
 
     def atom(self, operand, expect=None):
@@ -274,8 +333,25 @@ class Program:
         return ("lit", w, format(value, f"0{(w + 3) // 4}x"))
 
     def instructions(self, ins):
-        """The Lean instructions of one MIR instruction. `region_choice.py` adds the choice sites here."""
-        return [self.instruction(ins)]
+        """The Lean instructions of one MIR instruction: one for each result. `region_choice.py` adds the choice sites."""
+        key = ins["opKey"]
+        if key not in RESULTS:
+            return [self.instruction(ins)]
+        if ins["flags"]:
+            raise Unsupported("instruction-flags")
+        if ins["writes"] or any(v for k, v in (ins["effects"] or {}).items() if k != "mayTrap"):
+            raise Unsupported("unmodeled-effect")
+        args, results = [self.atom(r) for r in ins["reads"]], [width(t) for t in ins["defs"]]
+        widths = [a[2] if a[0] == "in" else a[1] for a in args]
+        w = results[0] if results else 0
+        if ins["valueIdentity"] != "structural" or results != [w, w if key in DIVISIONS else 1] or \
+                widths != [w, w, 1][:RESULTS[key][0]]:
+            raise Unsupported("unmodeled-opcode")
+        # The second instruction runs after the first one, and both must read the same values.
+        targets = [self.names[f"{ins['id']}#{slot}"] for slot in (0, 1)]
+        if any(a[0] == "in" and a[1] in targets for a in args):
+            raise Unsupported("operand-type")
+        return [(r, targets[slot], ("op", f"{key}#{slot}", r, args)) for slot, r in enumerate(results)]
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
@@ -515,7 +591,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         raise Unsupported("nondeterministic-value: total correctness")
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
-    size = sum(len(graphs[s]["instrs"]) for s in ("old", "new"))
+    size = sum(real[s].size for s in ("old", "new"))
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
@@ -635,8 +711,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             elif kind == "newOnly":
                 require(take == dict(old=0, new=1), "composition newOnly size")
                 # A division of the new side alone needs a known divisor that never traps.
-                expr = lists["new"][0][2]
-                lemma = "safeOnly" if expr[0] == "op" and expr[1].partition("+")[0] in DIVISIONS else "newOnly"
+                lemma = "safeOnly" if can_trap(lists["new"][0]) else "newOnly"
                 out.append(f"{head} .{lemma} (by decide +kernel)")
             else:
                 # `flips` marks the outputs that are the complement of the old value, in the order of `outs`.

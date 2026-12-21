@@ -60,6 +60,9 @@ class Reference:
     BINARY = dict(G_XOR=lambda a, b, w: a ^ b, G_AND=lambda a, b, w: a & b, G_SUB=lambda a, b, w: a - b,
                   G_ADD=lambda a, b, w: a + b, G_UDIV=lambda a, b, w: a // b,
                   G_SHL=lambda a, b, w: a << b if b < w else None, G_ICMP=lambda a, b, w: a == b)
+    # The two results of one instruction. The carry says that the exact value is outside 0 to 2^w - 1.
+    PAIRS = dict(G_UADDO=lambda a, b, w: (a + b, a + b >= 1 << w), G_USUBO=lambda a, b, w: (a - b, a < b),
+                 G_UDIVREM=lambda a, b, w: divmod(a, b))
 
     def __init__(self, lines):
         self.blocks, name = {}, None
@@ -69,7 +72,7 @@ class Reference:
                 self.blocks[name] = []
             elif not s.startswith("successors"):
                 self.blocks[name].append(s)
-        self.width = {m[1]: int(m[2]) for s in lines if (m := re.match(r"(%\w+):\w+\(i(\d+)\) =", s))}
+        self.width = {name: int(w) for s in lines for name, w in re.findall(r"(%\w+):\w+\(i(\d+)\)", s.partition(" = ")[0])}
         self.width |= {m[1]: int(m[2]) for s in lines if (m := re.match(r"(\$\w+) = COPY %\w+\(i(\d+)\)", s))}
 
     def path(self, entry, choices):
@@ -113,6 +116,15 @@ class Reference:
                     break
                 target = left.split(":")[0]
                 w = self.width[target]
+                if (op := code.split()[0]) in self.PAIRS:
+                    seen = used(names)
+                    a, b = (seen[x] for x in names)
+                    if op == "G_UDIVREM" and b in (None, 0):
+                        return ("undefined",)
+                    for result, value in zip(re.findall(r"(%\w+):", left),
+                                             (None, None) if None in (a, b) else self.PAIRS[op](a, b, w), strict=True):
+                        regs[result] = value if value is None else int(value) % (1 << self.width[result])
+                    continue
                 if code.startswith("G_PHI"):
                     phis[target] = regs[names[names.index("%" + came) - 1]]
                     continue
@@ -421,6 +433,12 @@ class Sharing(unittest.TestCase):
                 (u + "%a:_(i2) = COPY %u(i2)\n%r:_(i2) = G_XOR %a, %a", [r], "several uses"),
                 (u + "%r:_(i2) = G_AND %u, %x", [r, ("%u", 2)], "several uses"),
                 ("%a:_(i2) = G_XOR %x, undef %x\n%r:_(i2) = G_XOR %a, %a", [r], "several uses"),
+                # The two results of one instruction are two uses of its undefined operand.
+                (u + "%r:_(i2), %c:_(i1) = G_UADDO %u, %x", [r], None),
+                (u + "%s:_(i2), %c:_(i1) = G_UADDO %u, %x", [("%c", 1)], None),
+                (u + "%r:_(i2), %c:_(i1) = G_UADDO %u, %x", [r, ("%c", 1)], "several uses"),
+                (u + "%s:_(i2), %c:_(i1) = G_UADDO %u, %x\n%r:_(i2) = G_ZEXT %c(i1)", [r, ("%c", 1)], "several uses"),
+                ("%r:_(i2), %q:_(i2) = G_UDIVREM undef %x, %x", [r, ("%q", 2)], "several uses"),
                 (u, [("%u", 2)], None)):
             with self.subTest(code=code):
                 found = sharing(graph(choice_cases.block(code, *outputs)))

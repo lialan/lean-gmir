@@ -47,8 +47,8 @@ import re
 from region_core.canon import require
 from region_core.exec import POISON
 from region_graph import check_operands, integer, opcode_table
-from region_program import (FUEL, LOCATIONS, PREDICATES, SHAPES, Program, Unsupported, echo_inst, echo_term, lean_atom,
-                            lean_inst, lean_list, lean_term, location, triples, width)
+from region_program import (FUEL, LOCATIONS, PREDICATES, RESULTS, SHAPES, Program, Unsupported, echo_inst, echo_term,
+                            lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
 from region_semantics import function, traps
 
 SITES = ("G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT")
@@ -237,7 +237,7 @@ class ChoiceProgram(Program):
         if plain:
             return [*sites, *super().instructions(dict(ins, reads=reads))]
         uses, temporary = [UNDEF.fullmatch(x) for x in extra], {}
-        if None in uses or len(ins["defs"]) != 1 or ins["writes"]:
+        if None in uses or len(ins["defs"]) != (2 if key in RESULTS else 1) or ins["writes"]:
             raise Unsupported("unmodeled-opcode")
         for use in uses:
             slot, ty, share = int(use[1]), use[2], int(use[3])
@@ -274,8 +274,10 @@ class ChoiceProgram(Program):
         operation = key.partition(":")[0]
         if (operation if operation == "G_SEXT_INREG" else key) not in opcode_table()["operations"]:
             raise Unsupported("unmodeled-opcode")
-        check_operands(key, ins["defs"], types)
-        return [*sites, self.instruction(dict(ins, opKey=key, reads=reads, valueIdentity="structural", effects=None))]
+        if key not in RESULTS:      # `Program.instructions` checks the shape of these operations.
+            check_operands(key, ins["defs"], types)
+        # Both results of one instruction read the same choice, because the site stands before the two of them.
+        return [*sites, *super().instructions(dict(ins, opKey=key, reads=reads, valueIdentity="structural", effects=None))]
 
     def echo(self):
         """The value that `ChoiceProgram.json` prints."""
@@ -340,7 +342,7 @@ def high_bits(v, w):
 
 def plannable(key):
     """A plan can have this operation. Its Lean form needs only the operands."""
-    return key in SHAPES or key.startswith(("G_ICMP:", "G_SEXT_INREG:"))
+    return key in SHAPES or key.partition("#")[0] in RESULTS or key.startswith(("G_ICMP:", "G_SEXT_INREG:"))
 
 
 def lean_plan(expr, w):
@@ -369,7 +371,12 @@ def lean_plan(expr, w):
     if key.startswith("G_SEXT_INREG:"):
         require(re.fullmatch("[1-9][0-9]{0,2}", key[13:]) and len(texts) == 1, "composition plan operation")
         return f"(.sextInReg {key[13:]} {texts[0]} : Expr {w})"
-    count, text = SHAPES[key]
+    if "#" in key:
+        op, slot = key.split("#")
+        require(slot in ("0", "1"), "composition plan operation")
+        count, text = RESULTS[op][0], RESULTS[op][1][int(slot)]
+    else:
+        count, text = SHAPES[key]
     require(len(texts) == count, "composition plan operation")
     return f"({text.format(*texts)} : Expr {w})"
 
@@ -448,6 +455,9 @@ def sharing(graph):
     use that runs once for each definition, until a freeze or an observation. An undefined branch
     condition is also listed: LLVM IR makes it undefined behavior.
 
+    The two results of one instruction count together: with a value for each use, a reader of the sum and
+    a reader of the carry can see different values of one undefined operand.
+
     An IMPLICIT_DEF register has a value for each use in the model, so its uses are not ambiguous.
     The result of an operation that uses it is one value, as for an undef operand.
     """
@@ -495,7 +505,9 @@ def sharing(graph):
         value, block, seen = name + "#0", home[name], set()
         while value is not None and value not in seen:
             seen.add(value)
-            reads = uses.get(value, [])
+            owner = value.partition("#")[0]
+            slots = range(len(instrs[owner]["defs"])) if owner in instrs else ()
+            reads = [u for v in ([f"{owner}#{k}" for k in slots] or [value]) for u in uses.get(v, [])]
             if not reads:
                 break
             (kind, at, result, position), reason = reads[0], None
@@ -537,12 +549,13 @@ def evaluate(inst, regs):
     if expr[0] != "op":
         return read(regs, expr)
     _, key, _, args = expr
-    op, *flags = key.split("+")
-    types = tuple(f"i{a[2] if a[0] == 'in' else a[1]}" for a in args)
+    widths = [a[2] if a[0] == "in" else a[1] for a in args]
+    op, flags, outs, slot = signature(key, w, widths[0])
+    types = tuple(f"i{v}" for v in widths)
     values = [read(regs, a) for a in args]
     if traps(op, types, values):
         return None
-    return function(op, tuple(flags), types, (f"i{w}",))(*values)[0]
+    return function(op, flags, types, outs)(*values)[slot]
 
 
 def run_one(inst, regs, number):

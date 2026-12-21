@@ -158,8 +158,8 @@ The audit read these files at the model pin
 
 ## Limits
 
-- `G_SDIVREM` and `G_UDIVREM` have no function verdict. Local statements accept them
-  if the divisor cannot trap.
+- `G_SDIVREM` and `G_UDIVREM` have the same exceptional operands.
+  [Integer instructions with two results](multi-result.md) has their cases.
 - Vector divisions have no function verdict.
 - A division that moves to another block is not proved, also if it is correct. The
   result is not `REFUTED`.

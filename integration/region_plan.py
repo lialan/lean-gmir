@@ -27,9 +27,9 @@ from region_core.statement import limit_gap, render
 import region_compose
 import region_traps
 from region_choice import high_bits, is_site, plannable
-from region_compose import Failure, fail, literal, operation, reads
+from region_compose import Failure, fail, literal, reads
 from region_graph import Syntax
-from region_program import DIVISIONS, LOCATIONS, target
+from region_program import LOCATIONS, can_trap, opcode, signature, target
 from region_semantics import function, traps
 
 VECTORS = 192       # Random assignments of the inputs for one window.
@@ -76,11 +76,11 @@ class Terms:
         if key[0] == "lit":
             return [key[1]] * VECTORS
         _, name, args = key
-        op, *flags = name.split("+")
+        op, flags, outs, slot = signature(name, w, self.widths[args[0]])
         types = tuple(f"i{self.widths[a]}" for a in args)
-        run = function(op, tuple(flags), types, (f"i{w}",))
+        run = function(op, flags, types, outs)
         rows = zip(*(self.values[a] for a in args))
-        return [POISON if traps(op, types, row) else run(*row)[0] for row in rows]
+        return [POISON if traps(op, types, row) else run(*row)[slot] for row in rows]
 
     def atom(self, state, a):
         if a[0] == "lit":
@@ -167,11 +167,10 @@ class Window:
         read = self.reader("new", state)
         for inst in self.news:
             if not is_site(inst):
-                name = operation(inst)
                 value = t.apply(read, inst)
-                if name in DIVISIONS:
+                if can_trap(inst):
                     divisor = t.rows[t.rows[value][2][1]]
-                    if divisor[0] != "lit" or not region_traps.traps.safe(name, inst[0], divisor[1]):
+                    if divisor[0] != "lit" or not region_traps.traps.safe(opcode(inst[2]), inst[0], divisor[1]):
                         fail("need-stronger-fact", "the new side of a region with a choice can trap")
                 coins.append(0)
                 state[target(inst)] = value
@@ -343,12 +342,14 @@ class Window:
                 if x not in inputs:
                     inputs.append(x)
                 return ["in", inputs.index(x)]
-            if x not in index:
-                op, *flags = row[1].split("+")
+            # The two results of one operation are one node.
+            op, flags, outs, slot = signature(row[1], w, t.widths[row[2][0]])
+            key = x if len(outs) == 1 else (op, row[2])
+            if key not in index:
                 args = [ref(a) for a in row[2]]
-                index[x] = len(nodes)
-                nodes.append([op, flags, [f"i{w}"], args])
-            return ["n", index[x], 0]
+                index[key] = len(nodes)
+                nodes.append([op, list(flags), list(outs), args])
+            return ["n", index[key], slot]
         outputs = [[ref(a), ref(b)] for _, a, b in claims]
         for plan in plans:
             if plan and "coin" in plan:
@@ -547,10 +548,10 @@ class PlannedComposer(region_compose.Composer):
         olds, news = self.lists(b, start, end)
         wo, wn = [target(i) for i in olds], [target(i) for i in news]
         outs = {n for n in needs if (n[0], n[1]) in wo or (n[0], n[2]) in wn}
-        if not outs and all(operation(i) not in DIVISIONS or self.safe_divisor(i) for i in news):
+        if not outs and all(not can_trap(i) or self.safe_divisor(i) for i in news):
             return [*(dict(kind="oldOnly", old=1, new=0, inst=i, wo=[target(i)], wn=[]) for i in olds),
                     *(dict(kind="newOnly", old=0, new=1, inst=i, wo=[], wn=[target(i)],
-                           divisor=self.safe_divisor(i) if operation(i) in DIVISIONS else None) for i in news)]
+                           divisor=self.safe_divisor(i) if can_trap(i) else None) for i in news)]
         key = b, start, end, frozenset(outs)
         if key not in self.solved:
             numbers = [n for p in (self.old, self.new) for n in p.names.values() if n < LOCATIONS]

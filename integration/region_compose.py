@@ -22,7 +22,7 @@ from region_core.canon import digest, expand
 import region_program
 import region_traps
 from region_choice import site_reads
-from region_program import CHUNK, CONCLUSION, DIVISIONS, Unsupported, is_site, target
+from region_program import CHUNK, CONCLUSION, Unsupported, can_trap, is_site, numbering, opcode, target
 
 
 class Failure(Exception):
@@ -45,11 +45,6 @@ def reads(inst):
     expr = inst[2]
     atoms = expr[3] if expr[0] == "op" else [expr]
     return [(a[2], a[1]) for a in atoms if a[0] == "in"]
-
-
-def operation(inst):
-    """The opcode without its flags. A flag does not change when a division traps."""
-    return inst[2][1].partition("+")[0] if not is_site(inst) and inst[2][0] == "op" else None
 
 
 def literal(inst):
@@ -112,23 +107,26 @@ class Composer:
 
     def __init__(self, graphs, coverage, instances):
         self.graphs, self.instances = graphs, instances
-        self.kinds = {s: classify(graphs, coverage, instances, s) for s in ("old", "new")}
+        # The unit of the alignment is one result: (instruction index, result slot). An instruction
+        # without a result has slot 0.
+        self.kinds = {s: {item: role for index, role in classify(graphs, coverage, instances, s).items()
+                          for item in self.items(s, index)} for s in ("old", "new")}
         # `programs` also rejects a function whose choices have no agreed meaning.
         real = region_program.programs(graphs)
         old = self.old = real["old"]
         partner = {}
-        for index, role in self.kinds["old"].items():
+        for item, role in self.kinds["old"].items():
             if role[0] == "context":
-                partner[role[1:]] = index
-        self.partner = {index: partner.get(role[1:]) for index, role in self.kinds["new"].items()
+                partner[role[1:], item[1]] = item
+        self.partner = {item: partner.get((role[1:], item[1])) for item, role in self.kinds["new"].items()
                         if role[0] == "context"}
-        base = len(graphs["old"]["instrs"])
-        names = {}
+        plain, names = numbering(graphs["new"]["instrs"])[0], {}
         for index, ins in enumerate(graphs["new"]["instrs"]):
-            if ins["defs"]:
-                mate = self.partner.get(index)
-                paired = mate is not None and graphs["old"]["instrs"][mate]["defs"] == ins["defs"]
-                names[ins["id"] + "#0"] = mate if paired else base + index
+            for slot in range(len(ins["defs"])):
+                mate, name = self.partner.get((index, slot)), f"{ins['id']}#{slot}"
+                source = None if mate is None else graphs["old"]["instrs"][mate[0]]
+                paired = source is not None and source["defs"] == ins["defs"]
+                names[name] = old.names[f"{source['id']}#{slot}"] if paired else old.size + plain[name]
         self.names = names
         if len(graphs["old"]["blocks"]) != len(graphs["new"]["blocks"]):
             fail("try-other-cut", "the block counts differ")
@@ -137,8 +135,8 @@ class Composer:
         self.order = {}
         for side, prog in (("old", old), ("new", new)):
             rows = [[] for _ in prog.blocks]
-            for index, (b, _) in sorted(prog.where.items(), key=lambda item: item[1]):
-                rows[b].append(index)
+            for item, (b, _) in sorted(prog.where.items(), key=lambda entry: entry[1]):
+                rows[b].append(item)
             if prog.CHOICES and not self.PLANS and (sorted(prog.where.values()) != [
                     (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
                 # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction.
@@ -202,6 +200,10 @@ class Composer:
                 for side in ("old", "new"):
                     at[side] += unit[side]
                 unit["live"] = {side: self.after[side][b][at[side]] for side in ("old", "new")}
+
+    def items(self, side, index):
+        """The results of one instruction as alignment units."""
+        return [(index, slot) for slot in range(max(1, len(self.graphs[side]["instrs"][index]["defs"])))]
 
     def liveness(self, side):
         """Backward data flow. Return the live set at each block entry and keep it after each instruction."""
@@ -343,7 +345,7 @@ class Composer:
         """The constant fact `(width, register, value)` that makes a division of the new side safe, or None."""
         atom = inst[2][3][1]
         value = self.constant("new", atom[2], atom[1]) if atom[0] == "in" else None
-        return (atom[2], atom[1], value) if region_traps.traps.safe(operation(inst), inst[0], value) else None
+        return (atom[2], atom[1], value) if region_traps.traps.safe(opcode(inst[2]), inst[0], value) else None
 
     def site_unit(self, a, b):
         """One choice on each side. The old choice follows the new one (`ChoicesSim.freeze` and the other lemmas)."""
@@ -415,8 +417,8 @@ class Composer:
                 i += 1
             elif kn and kn[0] == "delete":
                 a = self.inst("new", news[j])
-                divisor = self.safe_divisor(a) if operation(a) in DIVISIONS else None
-                if operation(a) in DIVISIONS and divisor is None:
+                divisor = self.safe_divisor(a) if can_trap(a) else None
+                if can_trap(a) and divisor is None:
                     fail("need-stronger-fact", "the new side adds an instruction that can trap")
                 units.append(dict(kind="newOnly", old=0, new=1, inst=a, wo=[], wn=[target(a)], divisor=divisor))
                 j += 1
@@ -443,7 +445,7 @@ class Composer:
                 k = ko[1] if ko and ko[0] == "region" else kn[1]
                 row = self.instances[k]
                 limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
-                want = {s: [x for x in expand(row["coveredIds"][s], limit[s])
+                want = {s: [x for index in expand(row["coveredIds"][s], limit[s]) for x in self.items(s, index)
                             if x in (self.old if s == "old" else self.new).where] for s in ("old", "new")}
                 span = {}
                 for side, order, at in (("old", olds, i), ("new", news, j)):
@@ -477,7 +479,7 @@ class Composer:
                                     more.append(order[after + len(more)])
                                 if after + len(more) >= len(order) or order[after + len(more)] != y:
                                     fail("try-other-cut", f"region {row['regionId']} is interleaved with other code",
-                                         [(x, y) if side == "old" else (y, x)])
+                                         [(x[0], y[0]) if side == "old" else (y[0], x[0])])
                                 span[other] = span[other] + more + [y]
                                 changed = True
                             pair = (x, y) if side == "old" else (y, x)
@@ -487,7 +489,8 @@ class Composer:
                 for x, y in moved:
                     a, c = self.inst("old", x), self.inst("new", y)
                     if a != c:
-                        fail("try-other-cut", f"region {row['regionId']} is interleaved with changed code", [(x, y)])
+                        fail("try-other-cut", f"region {row['regionId']} is interleaved with changed code",
+                             [(x[0], y[0])])
                     shared.append((a[0], a[1], c[1]))
                 # The local statement can hold a producer that other code also uses. That producer
                 # is a shared instruction just before the region. It joins the region on both sides
@@ -605,9 +608,9 @@ class Composer:
         at = {s: block_of(self.graphs[s]) for s in ("old", "new")}
         count = len(self.graphs["old"]["blocks"])
         votes = {}
-        for index, mate in self.partner.items():
-            if mate is not None and index in at["new"] and mate in at["old"]:
-                votes.setdefault(at["new"][index], set()).add(at["old"][mate])
+        for item, mate in self.partner.items():
+            if mate is not None and item[0] in at["new"] and mate[0] in at["old"]:
+                votes.setdefault(at["new"][item[0]], set()).add(at["old"][mate[0]])
         limit = {s: len(self.graphs[s]["instrs"]) for s in ("old", "new")}
         for row in self.instances:
             here = {s: {at[s][i] for i in expand(row["coveredIds"][s], limit[s]) if i in at[s]} for s in ("old", "new")}

@@ -7,7 +7,7 @@ from functools import cache
 import re
 
 from mir import Invalid
-from region_graph import check_operands
+from region_graph import DIVREM, PAIRS, TRAPS, check_operands
 from region_core.exec import POISON, Unsupported
 
 
@@ -130,17 +130,54 @@ def unary(op, w, out):
     }.get(op)
 
 
+def pair(op, w):
+    """The two results of one operation. Both come from the same exact value.
+
+    This is `Overflow.eval`, `Carry.eval` and `divRem` of the Lean model. A
+    borrow input is subtracted. The carry input is unsigned for each operation.
+    """
+    m, signed_op = (1 << w) - 1, op[2] == "S"
+
+    def read(x):
+        return signed(x, w) if signed_op else x
+    if op in DIVREM:
+        def divide(a, b):
+            x, y = read(a), read(b)
+            if not y or signed_op and x == -(1 << (w - 1)) and y == -1:
+                return None  # A trap. `traps` decides it before the values are used.
+            q = truncated(x, y)
+            return q & m, x - q * y & m
+        return divide
+    kind = op[3:6]
+
+    def compute(a, b, c=0):
+        x, y = read(a), read(b)
+        exact = x + y + c if kind == "ADD" else x - y - c if kind == "SUB" else x * y
+        low = exact & m
+        return low, int(read(low) != exact)
+    return compute
+
+
 @cache
 def function(op, flags, ins, outs):
     """Compile one operation to a Python function that returns a tuple."""
     if op == "not":
         return lambda a: (POISON if a == POISON else a ^ 1,)
-    if len(outs) != 1 or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
+    if len(outs) != (2 if op in PAIRS else 1) or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
         raise Unsupported(op)
     try:
         check_operands(op, outs, ins)
     except Invalid as exc:
         raise Unsupported(str(exc)) from exc
+    if op in PAIRS:
+        if flags:
+            raise Unsupported(op)
+        both = pair(op, int(outs[0][1:]))
+
+        def results(*xs):
+            # A poison operand makes both results poison. The poison operands of a division that traps are in `traps`.
+            return (None if POISON in xs else both(*xs)) or (POISON, POISON)
+        return results
     widths = [int(t[1:]) for t in ins]
     out = int(outs[0][1:])
     m = (1 << out) - 1
@@ -224,7 +261,7 @@ def traps(op, types, values):
     This is `Expr.traps` of GMIR/Program.lean. A poison divisor can be zero, and
     a poison dividend can be the signed minimum.
     """
-    if op not in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM"):
+    if op not in TRAPS:
         return False
     (a, b), w = values, int(types[1][1:])
     return b in (POISON, 0) or op[2] == "S" and b == (1 << w) - 1 and a in (POISON, 1 << (w - 1))

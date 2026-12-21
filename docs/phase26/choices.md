@@ -176,6 +176,11 @@ plan is as before. Strict replay makes the plan again from the composition.
 The rule needs the same blocks on both sides. A function with fewer blocks, or a
 freeze that moves out of a loop, has no proof.
 
+A changed region cannot contain a write of a physical register. If the changed code
+ends at the copies to several output registers, the function can have the gap
+`kill-set-id`. The pair `d03_choice_merged` has an unchanged instruction before the
+copies for this reason.
+
 [choice_flows.py](../../tests/choice_flows.py) has 32-bit pairs with several blocks,
 a loop and several changed regions. [test_choice_production.py](../../tests/test_choice_production.py)
 runs all pairs with `gmir diff` and strict replay. Its set `OPEN` lists each correct

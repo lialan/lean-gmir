@@ -140,7 +140,28 @@ def build():
     second = "%g:_(i32) = G_FREEZE %x\n"
     each = block(undefined + TWICE[0], "%a"), block(undefined + TWICE[1], "%a")
     apart = "%g:_(i32) = G_ANYEXT %n(i16)\n"
+    # Both results of one instruction read the choice (M01). The two changed regions stand after it.
+    pair = "%s:_(i32), %c:_(i1) = G_UADDO %f, %y\n"
+    after = ("%a:_(i32) = G_MUL %s, %two\n%e:_(i32) = G_ZEXT %c(i1)\n%b:_(i32) = G_MUL %e, %two",
+             "%a:_(i32) = G_SHL %s, %one(i32)\n%e:_(i32) = G_ZEXT %c(i1)\n%b:_(i32) = G_SHL %e, %one(i32)")
+    carry = "%b:_(i32) = G_ZEXT %c(i1)"
+    compare = "%s:_(i32) = G_ADD %f, %y\n%c:_(i1) = G_ICMP intpred(ult), %s(i32), %y\n"
+    use, mixed = "\n%e:_(i32) = G_ADD %d, %y", "\n%r:_(i32) = G_XOR %s, %b"
+    borrow = "%s:_(i32), %c:_(i1) = G_USUBO %f, {}\n"
     return changed() | dict(
+        d03_choice=(block(FREEZE + pair + after[0], "%a", "%b"), block(FREEZE + pair + after[1], "%a", "%b"), PROVED),
+        d03_choice_compared=(block(FREEZE + pair + carry, "%s", "%b"), block(FREEZE + compare + carry, "%s", "%b"), PROVED),
+        d03_choice_extended=(block(anyext + pair + carry, "%s", "%b"), block(zext + pair + carry, "%s", "%b"), PROVED),
+        # The choice and the instruction change together, so one statement has both.
+        d03_choice_mixed=(block(anyext + pair + carry, "%s", "%b"), block(zext + compare + carry, "%s", "%b"), PROVED),
+        # The unchanged addition stands between the changed code and the outputs (docs/phase26/choices.md, "Limits").
+        d03_choice_merged=(block(FREEZE + second + pair + carry + "\n%d:_(i32) = G_SUB %f, %g" + use, "%s", "%b", "%e"),
+                           block(FREEZE + compare + carry + "\n%d:_(i32) = COPY %zero(i32)" + use, "%s", "%b", "%e"), PROVED),
+        # The operands are two choices in the old code and one choice in the new code.
+        d03_choice_joined=(block(FREEZE + second + borrow.format("%g") + carry + mixed, "%r"),
+                           block(FREEZE + borrow.format("%f") + carry + mixed, "%r"), PROVED),
+        d03_choice_wrong=(block(FREEZE + pair + carry, "%s", "%b"),
+                          block(FREEZE + pair.replace("ADDO", "SUBO") + carry, "%s", "%b"), REFUTED),
         c02_frozen_poison=(block(FREEZE + TWICE[0], "%a"), block(FREEZE + TWICE[1], "%a"), PROVED),
         c05_branches=(diamond(0), diamond(1), PROVED),
         c05_branches_back=(diamond(1), diamond(0), PROVED),

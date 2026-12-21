@@ -1,4 +1,4 @@
-"""MIR pairs for the acceptance cases C01 to C16 of nondeterministic values.
+"""MIR pairs for the acceptance cases C01 to C16 of nondeterministic values, and with instructions of two results.
 
 Each entry is (source, target, expected). `expected` is the result of the contract over
 every entry state. The widths are small, so a test can examine every choice. The text
@@ -100,7 +100,8 @@ def merge(undefined):
 # value (docs/phase26/choices.md, "Open point"). The expected result of these pairs is a result of the
 # model and not a fact about LLVM, and `ChoiceProgram.require_unambiguous` rejects each of them.
 AMBIGUOUS = ("c06_use_carried", "c06_use_carried_back", "c15_def_to_use", "c15_use_outputs", "c15_use_outputs_back",
-             "c15_use_phi", "c15_use_phi_back", "c15_use_place", "c15_use_place_back", "c15_use_to_def")
+             "c15_use_phi", "c15_use_phi_back", "c15_use_place", "c15_use_place_back", "c15_use_to_def",
+             "d03_undef_outputs", "d03_implicit_outputs")
 
 
 def build():
@@ -135,6 +136,22 @@ def build():
     copied = "%a:_(i2) = COPY %u(i2)"
     placed = "$vgpr2 = COPY %u(i2)\n%a:_(i2) = COPY $vgpr2\n%b:_(i2) = COPY $vgpr2\n"
     each, single = block(EACH_USE + twice, r), block(ONE_VALUE + twice, r)
+    # Both results of one instruction (M01) read one choice.
+    pair, both = "%s:_(i2), %c:_(i1) = ", (("%s", W), ("%c", 1))
+    null = "%z:_(i2) = G_CONSTANT i2 0\n"
+    frozen = one + "%f:_(i2) = G_FREEZE %x\n"
+    single_add = block(frozen + pair + "G_UADDO %f, %k", *both)
+    compared = block(null + frozen + "%s:_(i2) = G_ADD %f, %k\n%c:_(i1) = G_ICMP intpred(eq), %s(i2), %z", *both)
+    # The sum has the value 0 only together with the carry 1.
+    other_carry = block(frozen + "%g:_(i2) = G_FREEZE %x\n%s:_(i2), %d:_(i1) = G_UADDO %f, %k\n"
+                        "%t:_(i2), %c:_(i1) = G_UADDO %g, %k", *both)
+    extended = [block(f"%a:_(i2) = {op} %n(i1)\n" + pair + "G_USUBO %a, %x", *both) for op in ("G_ANYEXT", "G_ZEXT")]
+    add_undef, add_zero = ([block(head + pair + f"G_UADDO %x, {y}", *outs) for outs in (both[:1], both)]
+                           for head, y in ((one_undef, "undef %u"), (null, "%z")))
+    results = "%q:_(i2), %r:_(i2) = "
+    divide_one, divide_undef = (block(one + one_undef + results + f"G_UDIVREM %x, {d}", r)
+                                for d in ("%k", "undef %u"))
+    add_use = [block(EACH_USE + pair + "G_UADDO %u, %u", *outs) for outs in (both[:1], both)]
     pair_each, pair_single = (block(u + copied, ("%u", W), ("%a", W)) for u in (EACH_USE, ONE_VALUE))
     placed_each, placed_single = (block(u + placed, ("%a", W), ("%b", W), ("$vgpr2", W)) for u in (EACH_USE, ONE_VALUE))
     return dict(
@@ -198,6 +215,20 @@ def build():
         c06_use_sunk=(loop(EACH_USE + FREEZE_UNDEFINED), loop(EACH_USE, FREEZE_UNDEFINED), False),
         c06_use_carried=(loop(EACH_USE, CARRIED), loop(ONE_VALUE, CARRIED), True),
         c06_use_carried_back=(loop(ONE_VALUE, CARRIED), loop(EACH_USE, CARRIED), False),
+        d03_shared=(single_add, compared, True),
+        d03_shared_back=(compared, single_add, True),
+        d03_other_carry=(single_add, other_carry, False),
+        d03_other_carry_back=(other_carry, single_add, True),
+        d03_extended=(*extended, True),
+        d03_extended_back=(*extended[::-1], False),
+        d03_undef_sum=(add_undef[0], add_zero[0], True),
+        d03_undef_sum_back=(add_zero[0], add_undef[0], False),
+        # With a value for each use, the sum and the carry can come from different values.
+        d03_undef_outputs=(add_undef[1], add_zero[1], True),
+        d03_implicit_sum=(add_use[0], zero, True),
+        d03_implicit_outputs=(add_use[1], block(null + "%c:_(i1) = G_CONSTANT i1 0", ("%z", W), ("%c", 1)), True),
+        d07_undef_divisor=(divide_one, divide_undef, False),
+        d07_undef_divisor_back=(divide_undef, divide_one, True),
         c16_joint=(block(f"%a:_(i{W}) = G_FREEZE %x\n" + one + f"%b:_(i{W}) = G_XOR %a, %k", ("%a", W), ("%b", W)),
                    pair_same, False),
     )

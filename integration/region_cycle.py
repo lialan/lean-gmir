@@ -9,16 +9,11 @@ rejected there.
 """
 from region_compose import reads
 from region_core.exec import POISON, run
-from region_program import LOCATIONS, Program, Unsupported, location, stop
+from region_program import LOCATIONS, Program, Unsupported, can_trap, location, stop
 
-TRAPS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
 ROWS = 4  # Entry states to examine for one function.
 SPAN = 64  # Visits to the header within one cycle.
 LIMIT = 2000
-
-
-def can_trap(inst):
-    return inst[2][0] == "op" and inst[2][1].partition("+")[0] in TRAPS
 
 
 def control_slice(blocks, visited):

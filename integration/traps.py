@@ -13,7 +13,8 @@ The Lean decoder rejects a division that can trap in any other statement
 """
 from mir import UNDEFINED as HEADER, Unsupported, expect
 
-DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
+# The two results of a combined operation have the condition of the separate ones: `rem_traps` in Traps.lean.
+DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM")
 
 
 def safe(op, width, divisor):
@@ -43,8 +44,6 @@ class Side:
         for row in statements:
             self.rows.append(row)
             _, op, widths, args = row
-            if op in ("G_SDIVREM", "G_UDIVREM"):
-                raise Unsupported("paired division that can trap")
             if op not in DIVISIONS:
                 continue
             (a, b), w, signed = args, widths[0], op[2] == "S"

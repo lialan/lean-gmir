@@ -128,9 +128,11 @@ class Evaluator(unittest.TestCase):
                         for k, (t, c) in enumerate(zip(types, fixed))]
                 free = [k for k, c in enumerate(fixed) if c is None]
                 line = region_graph.Syntax.render(key, flags, args)
-                side = f"%{{0}}:_({result}) = {line}\nret %{{0}}\n"
+                outs = tuple(result.split())  # An operation with two results names both types.
+                results = [f"%{{0}}{k}" for k in range(len(outs))]
+                side = f"{', '.join(f'{n}:_({t})' for n, t in zip(results, outs))} = {line}\nret {', '.join(results)}\n"
                 try:
-                    f = Semantics.function(key, flags, types, (result,))
+                    f = Semantics.function(key, flags, types, outs)
                     names, dag, _ = read_rewrite("inputs " + ", ".join(f"{args[k]}:_({types[k]})" for k in free) +
                                                  "\n\n" + side.format("a") + "=>\n" + side.format("b"))
                 except NotExecutable:
@@ -155,10 +157,9 @@ class Evaluator(unittest.TestCase):
                 continue
             checked.add(op)
             for row, out in zip(rows, answer["rows"], strict=True):
-                mine, = f(*row)
-                lean = out["outputs"][0][0]
+                lean = [old for old, _ in out["outputs"]]
                 with self.subTest(op=op, types=types, flags=flags, row=row):
-                    self.assertEqual(mine, POISON if lean == POISON else int(lean, 16))
+                    self.assertEqual(list(f(*row)), [POISON if x == POISON else int(x, 16) for x in lean])
         missing = set(region_graph.opcode_table()["operations"]) - checked
         self.assertEqual(missing, closed - checked)
         self.assertEqual(missing, set())
@@ -173,6 +174,12 @@ class Evaluator(unittest.TestCase):
             return [(("i8",), "i32"), (("i16",), "i64"), (("i1",), "i32")]
         if op in ("G_UDIV", "G_SDIV", "G_UREM", "G_SREM"):
             return [((w, f"{w}={c}"), w) for w in ("i16", "i32") for c in (1, 7, 8)]
+        if op in region_graph.DIVREM:
+            return [((w, f"{w}={c}"), f"{w} {w}") for w in ("i16", "i32") for c in (1, 7, 8)]
+        if op in region_graph.OVERFLOW:
+            return [((w, w), f"{w} i1") for w in ("i8", "i32")]
+        if op in region_graph.CARRY:
+            return [((w, w, "i1"), f"{w} i1") for w in ("i8", "i32")]
         if op in ("G_UBFX", "G_SBFX"):
             return [(("i32", "i32=3", "i32=9"), "i32")]
         if op in ("G_UCMP", "G_SCMP"):

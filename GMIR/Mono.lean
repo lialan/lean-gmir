@@ -89,6 +89,16 @@ theorem Overflow.flag_left (op : Overflow) (y : Value a) : (op.eval .poison y).2
 theorem Overflow.flag_right (op : Overflow) (x : Value a) : (op.eval x .poison).2 = .poison := by
   rw [(op.poison x).2]
 
+/-- A poison operand makes both results of a carry operation poison. -/
+theorem Carry.eval_poison1 (op : Carry) (y : Value a) (z : Value 1) :
+    op.eval .poison y z = (.poison, .poison) := by cases y <;> cases z <;> rfl
+
+theorem Carry.eval_poison2 (op : Carry) (x : Value a) (z : Value 1) :
+    op.eval x .poison z = (.poison, .poison) := by cases x <;> cases z <;> rfl
+
+theorem Carry.eval_poison3 (op : Carry) (x y : Value a) :
+    op.eval x y .poison = (.poison, .poison) := by cases x <;> cases y <;> rfl
+
 mutual
 /-- `ok w i` says that register `i` of width `w` may be read. -/
 def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
@@ -116,6 +126,9 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .reverse _ x => x.monoOn ok
   | _, .funnelShift _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .overflow _ x y => x.monoOn ok && y.monoOn ok
+  | _, .wrapped _ x y => x.monoOn ok && y.monoOn ok
+  | _, .carryLow _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .carryOut _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, _ => false
 
 def Pieces.monoOn (ok : Nat → Nat → Bool) : {v : Nat} → Pieces v → Bool
@@ -235,12 +248,28 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.eval]
     exact mono2 (f := fun u v => (op.eval u v).2) op.flag_left op.flag_right
       (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .wrapped op x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono2 (f := fun u v => (op.eval u v).1) (fun v => by simp only [(op.poison v).1])
+      (fun u => by simp only [(op.poison u).2]) (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .carryLow op x y z, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono3 (f := fun u v c => (op.eval u v c).1) (fun v c => by simp only [Carry.eval_poison1])
+      (fun u c => by simp only [Carry.eval_poison2]) (fun u v => by simp only [Carry.eval_poison3])
+      (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .carryOut op x y z, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono3 (f := fun u v c => (op.eval u v c).2) (fun v c => by simp only [Carry.eval_poison1])
+      (fun u c => by simp only [Carry.eval_poison2]) (fun u v => by simp only [Carry.eval_poison3])
+      (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpSign .., m | _, .copySign .., m | _, .fpClass .., m | _, .fcmp .., m
   | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m
-  | _, .extract .., m | _, .insert .., m | _, .part .., m | _, .carryLow .., m
-  | _, .carryOut .., m | _, .wrapped .., m => by
+  | _, .extract .., m | _, .insert .., m | _, .part .., m => by
     simp [Expr.monoOn] at m
 
 theorem Pieces.eval_mono : {v w : Nat} → (xs : Pieces v) → xs.monoOn ok = true →
@@ -291,14 +320,14 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
   | _, .cmp .., _, _ | _, .abs _, _, _ | _, .select .., _, _ | _, .truncSat .., _, _
   | _, .bfx .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
-  | _, .funnelShift .., _, _ | _, .overflow .., _, _ => rfl
+  | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
+  | _, .carryLow .., _, _ | _, .carryOut .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
   | _, .copySign .., m, _ | _, .fpClass .., m, _ | _, .fcmp .., m, _
   | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _
-  | _, .extract .., m, _ | _, .insert .., m, _ | _, .part .., m, _ | _, .carryLow .., m, _
-  | _, .carryOut .., m, _ | _, .wrapped .., m, _ => by
+  | _, .extract .., m, _ | _, .insert .., m, _ | _, .part .., m, _ => by
     simp [Expr.monoOn] at m
 end
 

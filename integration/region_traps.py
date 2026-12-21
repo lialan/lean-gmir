@@ -29,6 +29,10 @@ class Terms:
         row = self.rows[term]
         return row[2] if row[0] == "lit" else None
 
+    def result(self, term, slot):
+        """One result of an operation. The first result stands for the operation."""
+        return self.node("result", term, slot) if slot else term
+
     def trap(self, op, width, args):
         """The condition key of a division, or None if it never traps."""
         if op not in traps.DIVISIONS or traps.safe(op, width, self.literal(args[1])):
@@ -45,7 +49,7 @@ def of_statement(terms, dag, side):
             return terms.node("in", a[1])
         if a[0] == "lit":
             return terms.node("lit", a[1], int(a[2], 16))
-        return ids[a[1]]
+        return terms.result(ids[a[1]], a[2])
     for n in postorder(dag, side):
         op, flags, types, args = dag["nodes"][n]
         refs = [ref(a) for a in args]
@@ -72,11 +76,15 @@ def of_instructions(terms, insts, inputs, consts):
         return state[key] if key in state else terms.node("free", *key)
     for w, dst, expr in insts:
         if expr[0] == "op":
-            op, *flags = expr[1].split("+")
+            # An operation with two results is two instructions here. Each one has the condition.
+            name, _, slot = expr[1].partition("#")
+            op, *flags = name.split("+")
             args = [atom(a) for a in expr[3]]
             if key := terms.trap(op, w, args):
                 found.append(key)
-            state[w, dst] = terms.node("op", op, frozenset(flags), f"i{w}", *args)
+            # The type in the statement is the one of the first result, which is the type of the first operand.
+            first = (expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]) if slot else w
+            state[w, dst] = terms.result(terms.node("op", op, frozenset(flags), f"i{first}", *args), int(slot or 0))
         else:
             state[w, dst] = atom(expr)
     return found

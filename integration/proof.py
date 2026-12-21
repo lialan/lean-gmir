@@ -14,6 +14,7 @@ import bitwise
 import frozen
 import library_cache
 import models
+import pairs
 import traps
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
@@ -791,6 +792,8 @@ def tactics(dag, layout, trace):
         event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
     if division_candidate(dag, layout):
         yield dict(division=True)
+    if pairs.candidate(dag, layout):
+        yield dict(pairs=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -1003,6 +1006,9 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"division"}:
         demand(proof["division"] is True and division_candidate(dag, layout))
         source += division_theorem(dag)
+    elif proof.keys() == {"pairs"}:
+        demand(proof["pairs"] is True and pairs.candidate(dag, layout))
+        source += pairs.theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -1143,11 +1149,11 @@ theorem verified : rewrite.Valid := by
 """
         def bits(value):
             return "none" if value == "poison" else f"some 0x{value}"
-        pairs = ", ".join(f"({bits(x)}, {bits(y)})" for x, y in observed["outputs"])
+        rows = ", ".join(f"({bits(x)}, {bits(y)})" for x, y in observed["outputs"])
         source += f"""  return a
 
 theorem counterexample : ¬rewrite.Valid ∧
-    rewrite.observations witness = [{pairs}] :=
+    rewrite.observations witness = [{rows}] :=
   ⟨witness.refute rewrite {i} (by decide) (by decide) (by decide), by decide⟩
 
 theorem verified : ¬rewrite.Valid := counterexample.1
@@ -1423,7 +1429,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "bitwise", "facts", "semantics"}:
+            elif not proof.keys() & {"division", "pairs", "bitwise", "facts", "semantics"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",
@@ -1543,12 +1549,12 @@ def describe(item, record):
 
 def equivalences(jobs, *, explain=False):
     """Search both directions together and replay only the available evidence."""
-    pairs = [list(obligations(item)) for item, _, _ in jobs]
-    items = [o for pair in pairs for o in pair if not isinstance(o, Unsupported)]
+    split = [list(obligations(item)) for item, _, _ in jobs]
+    items = [o for pair in split for o in pair if not isinstance(o, Unsupported)]
     traces = [[] for _ in items]
     attempts = iter(zip(prove_many(items, traces), traces, strict=True))
     answers, checks, indices = [], [], []
-    for i, ((item, path, cert), pair) in enumerate(zip(jobs, pairs, strict=True)):
+    for i, ((item, path, cert), pair) in enumerate(zip(jobs, split, strict=True)):
         records, details = {}, {}
         for direction, obligation in zip(DIRECTIONS, pair, strict=True):
             evidence, trace = None, []

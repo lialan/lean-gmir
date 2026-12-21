@@ -6,9 +6,7 @@ registers that hold a defined value, known literals, registers that are not zero
 and a rank `(stage, counter, pos)` that decreases on each edge. The Lean function
 `Program.countdownOK` decides the proposal. A wrong proposal fails there.
 """
-from region_program import BINARY, Unsupported
-
-TRAPS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM")
+from region_program import BINARY, Unsupported, can_trap
 
 
 class NoRank(Exception):
@@ -59,7 +57,7 @@ def run(insts, facts):
             env[(w, dst)] = read(expr)
             continue
         _, key, _, args = expr
-        if key.partition("+")[0] in TRAPS:
+        if can_trap((w, dst, expr)):
             fail("the old side can trap")
         values = [read(a) for a in args]
         if key in BINARY or key.startswith("G_ICMP:"):
