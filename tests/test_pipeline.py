@@ -236,8 +236,8 @@ class Pipeline(unittest.TestCase):
         run = json.loads((out / "run.json").read_text())
         row, = run["manifests"]
         self.assertEqual((row["status"], row["basis"]), ("UNKNOWN", None))
-        # The theorem exists, but the capture may not print what the compiler did.
-        self.assertTrue((out / row["path"] / "function.json").is_file())
+        # The capture may not print what the compiler did, so no function theorem or refutation is made.
+        self.assertFalse({"function.json", "refutation.json"} & {p.name for p in (out / row["path"]).iterdir()})
         self.assertEqual(region_replay.strict(out)["summary"]["verdict"], "UNKNOWN")
         row.update(status="PROVED", basis="function-theorem")
         (out / "run.json").write_text(json.dumps(run))

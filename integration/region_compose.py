@@ -600,7 +600,7 @@ class Composer:
             for phis in self.edges(b):
                 self.edge(phis, facts, True)
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=2, conclusion=CONCLUSION,
+        return dict(schema="Composition/v1", revision=3, conclusion=CONCLUSION,
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,

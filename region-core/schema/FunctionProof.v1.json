@@ -5,7 +5,12 @@
     "list": "str"
    },
    "composition": "str",
-   "conclusion": "str",
+   "conclusion": {
+    "enum": [
+     "behavioral_refinement",
+     "total_on_admissible_inputs"
+    ]
+   },
    "contractHash": "str",
    "graphs": {
     "object": {
@@ -24,6 +29,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "FunctionProof/v1"
 }

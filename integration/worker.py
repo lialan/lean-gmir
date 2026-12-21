@@ -8,6 +8,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+# The Lean libraries under GMIR (lakefile.toml): GMIR imports RegionCore. `leanchecker` rechecks only the
+# module prefixes that it gets, so each kernel recheck of the library names each one.
+LIBRARIES = ("GMIR", "RegionCore")
 # GMIR_WORKER names the executable. `gmir-core` is built without a hardware library.
 WORKER = os.environ.get("GMIR_WORKER", "gmir")
 if WORKER not in ("gmir", "gmir-core"):
@@ -132,9 +135,9 @@ def identity():
 
 def checked_registry():
     toolchain()
-    # Replay every GMIR module in the kernel. Interpret the registry separately
-    # so a compiled worker cannot introduce its own positive statements.
-    subprocess.run(["lake", "env", "leanchecker", "GMIR"], cwd=ROOT, check=True, timeout=180)
+    # Replay every GMIR module and the RegionCore modules that it imports in the kernel. Interpret the
+    # registry separately so a compiled worker cannot introduce its own positive statements.
+    subprocess.run(["lake", "env", "leanchecker", *LIBRARIES], cwd=ROOT, check=True, timeout=180)
     report = subprocess.check_output(["lake", "env", "lean", "tests/Trust.lean"],
                                      cwd=ROOT, timeout=90)
     (ROOT / ".build/trust.log").write_bytes(report)

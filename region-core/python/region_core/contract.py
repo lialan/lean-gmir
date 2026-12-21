@@ -4,7 +4,9 @@ from .canon import digest, require
 from .graph.relate import exit_form
 
 DIRECTION = "new_refines_old"
-RETURNS = "source_returns_implies_target_returns"
+# The theorem `BehaviorRefines` (docs/phase26/refinement.md). Evidence of the retired label
+# `source_returns_implies_target_returns` does not state it, and the schema rejects that label.
+REFINES = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"
 
 
@@ -20,7 +22,10 @@ def target(profiles):
     """
     old, new = profiles
     differs = [k for k in MACHINE if old.get(k) != new.get(k)]
-    differs += ["provenance." + k for k in ("layout", "opcodeTable")
+    # `provenance.machine` is the complete description that the pinned llvm-dis prints: the triple, the
+    # data layout, each module flag and the function header with each attribute. Strict replay builds
+    # each profile again from the raw snapshot.
+    differs += ["provenance." + k for k in ("layout", "opcodeTable", "machine")
                 if old.get("provenance", {}).get(k) != new.get("provenance", {}).get(k)]
     gaps = sorted({x for p in profiles for x in p.get("gaps", ())})
     return dict(status="different" if differs else "open" if gaps else "same", differs=differs, gaps=gaps,
@@ -28,14 +33,72 @@ def target(profiles):
 
 
 def target_gaps(contract):
-    """Coverage gaps that follow from the two machines."""
+    """Coverage gaps that follow from the two machines.
+
+    Each one blocks each function claim, a proof and a refutation alike: the
+    contract compares two functions on one machine. A local statement has no
+    machine, so its certificate stays valid. A side without a known machine has
+    no profile and no contract: build_profile raises `target-unknown`.
+    """
     found = contract["target"]
     names = (["target-mismatch"] if found["status"] == "different" else []) + (
         ["contradictory-target"] if any(x.startswith("contradictory ") for x in found["gaps"]) else [])
     return [dict(name=x, old=None, new=None, blocks="instance") for x in names]
 
 
-def build(old, new, profiles, semantic_profile, *, conclusion=RETURNS):
+# Capture trust of a patch that changes how a dump reads (MIRPrinter, MIParser, opcode tables).
+UNTRUSTED_CAPTURE = "pr-modified-format-or-opcodes"
+TRUSTED_CAPTURE = "local-files"
+# A change to a file whose path has one of these parts can change how every later snapshot reads.
+SENSITIVE = ("MIRPrinter", "MIParser", "MachineVerifier", "LowLevelType", "GenericOpcodes.td", "TargetOpcodes.def")
+# Stands for the paths of a patch that the reader cannot list. It counts as a sensitive path.
+UNREADABLE_PATCH = "(the paths of the patch are not readable)"
+
+
+def sensitive(paths):
+    """The paths of a patch that can change the printed form or the opcode set, sorted."""
+    return sorted({p for p in paths if p == UNREADABLE_PATCH or any(s in p for s in SENSITIVE)})
+
+
+def capture_trust(paths):
+    """The trust record of a capture. The sensitive paths are its only source.
+
+    Generation writes this record, and strict replay computes it again from the
+    recorded paths and rejects a capture whose record differs.
+    """
+    paths = sensitive(paths)
+    return dict(capture=UNTRUSTED_CAPTURE if paths else TRUSTED_CAPTURE, **(dict(paths=paths) if paths else {}))
+
+
+def trust_problem(capture):
+    """None if the trust record of `capture` is the one that its paths give, else the difference."""
+    trust = capture["trust"]
+    recorded = dict(capture=trust.get("capture"), **({"paths": trust["paths"]} if "paths" in trust else {}))
+    expected = capture_trust(trust.get("paths", ()))
+    return None if recorded == expected else f"trust {recorded} is not {expected}"
+
+
+# Compiler options that replace a target setting of the IR module (AMDGPUOptions.td: amdgpu-xnack and
+# amdgpu-sramecc win over the module flags in GCNTargetMachine::getTargetIDSettingFromModuleFlag).
+TARGET_OVERRIDES = ("amdgpu-xnack", "amdgpu-sramecc")
+
+
+def capture_gaps(capture):
+    """Reasons that a capture supports no function claim, proved or refuted.
+
+    The snapshots of a capture whose dump format may have changed do not show
+    the compiled functions. A recorded command that overrides a target setting
+    makes the machine of a snapshot differ from the machine that its IR states.
+    Generation and strict replay read this one rule.
+    """
+    overridden = any(word.lstrip("-").partition("=")[0] in TARGET_OVERRIDES
+                     for run in capture.get("argv", ()) for word in run if word.startswith("-"))
+    trust = capture["trust"]
+    untrusted = trust_problem(capture) or capture_trust(trust.get("paths", ()))["capture"] != TRUSTED_CAPTURE
+    return (["untrusted-capture"] if untrusted else []) + (["target-override"] if overridden else [])
+
+
+def build(old, new, profiles, semantic_profile, *, conclusion=REFINES):
     """Derive inputs and ordered observations from both graphs."""
     inputs = []
     for loc, ty in sorted({**new.locations, **old.locations}.items()):
@@ -54,15 +117,25 @@ def build(old, new, profiles, semantic_profile, *, conclusion=RETURNS):
         observations += [dict(exit=k, slot=o["slot"], type=o["type"], old=o["read"], new=p["read"])
                          for o, p in zip(x["observes"], y["observes"])]
     require(observations, "no observable output")
-    require(conclusion in (RETURNS, TOTAL), "contract.conclusion")
+    require(conclusion in (REFINES, TOTAL), "contract.conclusion")
     # `admissible` is a conjunction of conditions on the entry state. The empty one admits each
     # state. The total conclusion holds on the entry states where each input is defined.
-    admissible = {"and": [] if conclusion == RETURNS else [dict(defined=x["slot"]) for x in inputs]}
+    admissible = {"and": [] if conclusion == REFINES else [dict(defined=x["slot"]) for x in inputs]}
     return schema.stamp("ComparisonContract/v1", direction=DIRECTION, conclusion=conclusion,
                         semanticProfile=semantic_profile, admissible=admissible, entry=dict(inputs=inputs),
                         observations=observations, events=[],
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
                         target=target(profiles), graphs=dict(old=old.digest, new=new.digest))
+
+
+def assumptions(ends):
+    """What a refutation needs in addition to the contract. `ends` names the ending of each side.
+
+    LLVM may treat silent divergence as undefined behavior (`mustprogress`).
+    The contract keeps it defined. Only a refutation from a source that
+    diverges depends on this choice.
+    """
+    return ["source-divergence-is-defined"] if ends["old"]["kind"] == "diverges" else []
 
 
 def uses_entry(g, loc):

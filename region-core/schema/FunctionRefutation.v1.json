@@ -4,9 +4,59 @@
    "axioms": {
     "list": "str"
    },
-   "conclusion": "str",
+   "conclusion": {
+    "enum": [
+     "behavioral_refinement",
+     "total_on_admissible_inputs"
+    ]
+   },
    "contractHash": "str",
-   "fuel": "int",
+   "ends": {
+    "object": {
+     "new": {
+      "object": {
+       "kind": {
+        "enum": [
+         "returns",
+         "undefined",
+         "diverges"
+        ]
+       }
+      },
+      "optional": {
+       "fuel": "int",
+       "keep": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "lead": "int",
+       "period": "int"
+      }
+     },
+     "old": {
+      "object": {
+       "kind": {
+        "enum": [
+         "returns",
+         "undefined",
+         "diverges"
+        ]
+       }
+      },
+      "optional": {
+       "fuel": "int",
+       "keep": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "lead": "int",
+       "period": "int"
+      }
+     }
+    }
+   },
    "graphs": {
     "object": {
      "new": "str",
@@ -27,6 +77,6 @@
   }
  },
  "defs": {},
- "revision": 1,
+ "revision": 2,
  "schema": "FunctionRefutation/v1"
 }

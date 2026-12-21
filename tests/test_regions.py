@@ -204,10 +204,10 @@ class Batch(unittest.TestCase):
         # E35
         row = self.rows["no_observation"]
         self.assertEqual((row["status"], row["reason"], row["regions"]), ("UNSUPPORTED", "no observable output", []))
-        # The observed value is a virtual register with a different name on each side. The program
-        # model observes locations, so the function theorem is not stated and the row stays here.
-        row = self.expect("virtual_output", "REGIONS_PROVED", 1)
-        self.assertIn("composition", row["function"]["reason"])
+        # The observed value is a virtual register with a different name on each side. The name is
+        # not part of the observation. `dead_refuted` in refinement_cases.py returns a wrong value.
+        row = self.expect("virtual_output", "PROVED", 1)
+        self.assertEqual((row["scope"], row["function"]["status"]), ("Function", "PROVED"))
 
     def test_counts(self):
         # E09 and E24

@@ -183,27 +183,26 @@ class LoopMutants(unittest.TestCase):
                     self.replayed(row, answer)
                     self.assertIn("refutation", answer["rechecked"])
 
-    def test_a_target_that_does_not_stop_is_not_a_counterexample(self):
-        """E: the target loop runs until the step limit. A time-out is not a counterexample.
+    def test_a_proof_of_divergence_is_a_counterexample(self):
+        """E: the target loop never stops. The step limit alone refutes nothing. The recorded cycle does.
 
-        The changed step is refuted as a region only. No function theorem is stated in either
-        direction, and the loop-induction gaps stay open.
+        The sampled run only shows that the target uses all its steps. The evidence names a cycle,
+        and the kernel proves from it that the target diverges where the source returns.
         """
         for mode in MODES:
             with self.subTest(mode):
                 row, evidence, answer = self.result("E", mode)
-                self.assertEqual((row["status"], row["scope"], row["basis"], row["function"]),
-                                 ("REGIONS_REFUTED", "ValueSlice", "regions", None))
+                self.assertEqual((row["status"], row["scope"], row["basis"]), ("REFUTED", "Function", "function-refutation"))
                 self.assertEqual(row["conclusion"], CONCLUSIONS[mode])
-                # The row has no reason field. The open gaps are the reason that no function result exists.
-                self.assertIsNone(row.get("reason"))
-                self.assertEqual([g["name"] for g in row["gaps"]], ["loop-induction", "loop-induction"])
+                function = row["function"]
+                self.assertEqual((function["ends"], function["inputs"], function["axioms"], function["assumptions"]),
+                                 (dict(old="returns", new="diverges"), {"$sgpr0": 1}, AXIOMS, []))
                 self.assertEqual(row["regionCounts"], {"REGION_PROVED": 2, "REGION_REFUTED": 1})
-                # The sampled run of the target reaches the step limit. That is not recorded as a witness.
-                self.assertEqual(row["witnesses"], [])
-                self.assertFalse((evidence / "refutation.json").exists())
+                end = json.loads((evidence / "refutation.json").read_bytes())["ends"]["new"]
+                self.assertEqual(end["kind"], "diverges")
                 self.assertFalse((evidence / "function.json").exists())
                 self.replayed(row, answer)
+                self.assertEqual(answer["function"]["ends"], function["ends"])
 
 
 if __name__ == "__main__":

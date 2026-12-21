@@ -41,7 +41,8 @@ SIZE = 1 << 19  # bytes of step text in a chunk module, about. GMIR_CHUNK_BYTES 
 STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : InstsSim (R\w+) (\S+) (\S+) (R\w+) :=")
 BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( \(by decide \+kernel\))$")
 OPTIONS = "open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n"
-TAIL = ("def G ", "def old ", "def new ", "theorem blk_", "theorem top ", "def T ", "theorem total ")
+TAIL = ("def G ", "def old ", "def new ", "def newAligned ", "def numbers ", "theorem blk_", "theorem topAligned ",
+        "theorem top ", "def T ", "theorem total ")
 LOCAL = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
 
 

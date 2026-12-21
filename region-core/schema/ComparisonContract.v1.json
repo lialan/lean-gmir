@@ -14,7 +14,7 @@
    },
    "conclusion": {
     "enum": [
-     "source_returns_implies_target_returns",
+     "behavioral_refinement",
      "total_on_admissible_inputs"
     ]
    },
@@ -124,6 +124,6 @@
   }
  },
  "defs": {},
- "revision": 3,
+ "revision": 4,
  "schema": "ComparisonContract/v1"
 }

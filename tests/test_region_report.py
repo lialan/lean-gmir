@@ -16,7 +16,7 @@ import region_fixtures as fx
 from test_region_replay import edit
 from test_regions import chain, gmir
 
-RETURNS = "source_returns_implies_target_returns"
+RETURNS = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"
 DECISIVE_BASES = ("function-theorem", "function-refutation")
 NAMES = ("drop_nuw", "two_adjacent", "add_nuw", "two_consumers_wrong")

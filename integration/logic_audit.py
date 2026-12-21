@@ -4,7 +4,7 @@ import json
 import subprocess
 
 from catalog import PIN, obligations
-from worker import ROOT, call, canonical, digest, load, require, toolchain
+from worker import LIBRARIES, ROOT, call, canonical, digest, load, require, toolchain
 
 
 def cohort():
@@ -52,7 +52,7 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     lean = toolchain()
-    subprocess.run(["lake", "env", "leanchecker", "GMIR"], cwd=ROOT, check=True, timeout=180)
+    subprocess.run(["lake", "env", "leanchecker", *LIBRARIES], cwd=ROOT, check=True, timeout=180)
     source, proofs = audit(cohort())
     report = dict(consumer=PIN, lean=lean, source=digest(source), proofs=proofs)
     out = ROOT/".build"

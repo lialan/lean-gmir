@@ -12,6 +12,17 @@ def inert(ins):
     return not ins["defs"] and not ins["writes"] and ins["effects"] is None
 
 
+def removable(ins, side):
+    """An unread result is all that the program loses without this instruction.
+
+    The source (side 0) can also lose a trap: source UB allows each target. The
+    target cannot have a trap that the source does not have.
+    """
+    effects = ins["effects"]
+    only_trap = effects is not None and side == 0 and not any(v for k, v in effects.items() if k != "mayTrap")
+    return (effects is None or only_trap) and not ins["writes"] and ins["valueIdentity"] == "structural"
+
+
 def pairs_of(blocks, old, new):
     """Expand contextBlocks[] to instruction pairs and check every index."""
     result = []

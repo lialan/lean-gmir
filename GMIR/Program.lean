@@ -110,7 +110,14 @@ structure Program where
   blocks : List Block
   closed : closedBlocks blocks = true
 
-/-- One observed location with its value. -/
+/-- The numbers from here name physical locations. Smaller numbers are virtual registers. -/
+def firstLocation : Nat := 2 ^ 40
+
+/-- What an observer knows about the source of an observed value: the physical
+    location, or nothing. The number of a virtual register is not visible. -/
+def place (r : Nat) : Option Nat := if r < firstLocation then none else some r
+
+/-- One observed register with its value. -/
 structure Seen where
   w : Nat
   loc : Nat
@@ -216,9 +223,11 @@ theorem Program.undefined_cause {p : Program} {z : Regs}
       · assumption
       · split at st <;> cases st
 
-/-- Same return kind, same locations, and each new value refines the old one. -/
+/-- Same return kind, same places, and each new value refines the old one. A
+    virtual register has no name outside the function, so only its position in
+    the list of observed values counts. -/
 def SeenRefines (a b : Seen) : Prop :=
-  a.loc = b.loc ∧ ∃ h : a.w = b.w, Refines (h ▸ a.value) b.value
+  place a.loc = place b.loc ∧ ∃ h : a.w = b.w, Refines (h ▸ a.value) b.value
 
 def SeenAll : List Seen → List Seen → Prop
   | [], [] => True
@@ -241,8 +250,8 @@ theorem SeenRefines.trans {a b c : Seen} (h : SeenRefines a b) (g : SeenRefines 
   obtain ⟨e, e', r⟩ := h
   obtain ⟨f, f', r'⟩ := g
   dsimp only at e e' r f f' r'
-  subst e e' f f'
-  refine ⟨rfl, rfl, ?_⟩
+  subst e' f'
+  refine ⟨e.trans f, rfl, ?_⟩
   dsimp only at r r' ⊢
   cases x <;> cases y <;> cases z <;> simp_all [GMIR.Refines]
 
@@ -306,6 +315,40 @@ theorem Program.Refines.trans {a b c : Program} (h : a.Refines b) (g : b.Refines
   BehaviorRefines.trans (Ma := a.machine.nondet) (Mb := b.machine.nondet)
     (Mc := c.machine.nondet) (R := ObsRefines) (R' := ObsRefines) (Q := ObsRefines)
     (fun _ _ _ => ObsRefines.trans) h g
+
+/-! ## Local statements
+
+A region or value-slice claim states `Rule.Valid`. It is the same contract, for
+two machines that return all outputs of the rule in one step. Thus local and
+function claims have one definition of refinement. -/
+
+/-- The machine of one side. The state is the environment of the inputs. The
+    observation is the joint value of all outputs. -/
+def Rule.machine (r : Rule) (side : (o : Output) → Expr o.width) : Machine where
+  State := Env
+  Obs := (o : Output) → o ∈ r.outputs → Value o.width
+  step e := .done fun o _ => (side o).eval e
+
+theorem Rule.returns {r : Rule} {side : (o : Output) → Expr o.width} (e : Env) :
+    (r.machine side).Returns e fun o _ => (side o).eval e :=
+  Machine.Returns.of_step (M := r.machine side) rfl
+
+/-- The local claim is the contract on each input that satisfies the guard. -/
+theorem Rule.valid_iff (r : Rule) :
+    r.Valid ↔ BehaviorRefines (r.machine Output.src).nondet (r.machine Output.dst).nondet
+      (fun e : Env => e) (fun e => e) (fun e => e.Sound ∧ r.guard.holds e)
+      (fun a b => ∀ o h, GMIR.Refines (a o h) (b o h)) := by
+  constructor
+  · intro valid
+    refine FunctionRefines.behavior (Mo := r.machine Output.src) (Mn := r.machine Output.dst)
+      (fun e ⟨sound, guard⟩ x hx => ?_) fun e _ d =>
+        Machine.not_returns_of_diverges d (Rule.returns e)
+    cases Machine.Returns.unique hx (Rule.returns e)
+    exact ⟨_, Rule.returns e, fun o h => valid e sound guard o h⟩
+  · intro h e sound guard o m
+    obtain ⟨x, hx, rel⟩ := (behaviorRefines_iff.mp h).1 e ⟨sound, guard⟩ _ (Rule.returns e)
+    cases Machine.Returns.unique hx (Rule.returns e)
+    exact rel o m
 
 /-! Canonical JSON of a program. Strict replay compares it with the projection
     that the checker computes from the bound `FlowGraph/v1` files. -/

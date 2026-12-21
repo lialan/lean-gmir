@@ -7,10 +7,12 @@ certificates. The search proposes the document. It writes no Lean text.
 
 Lean checks every relation, every step and the final theorem in the kernel.
 Lean also prints both programs back, and `check` compares them with the
-projection. Two facts stay outside Lean: the reader that made the graphs, and
-the rule that a function does not depend on the numbers of its registers.
-The new side uses the register numbers that the document gives; `Program`
-only requires that they are distinct.
+projection. The reader that made the graphs stays outside Lean.
+
+A claim names two programs: `Program(graph)` for each side. A proof and a
+refutation use the same two. A composition can number the new side in another
+way, and only its inner steps do: `GMIR/Rename.lean` carries the result to the
+numbers of the claim.
 """
 import json
 import os
@@ -22,11 +24,10 @@ from pathlib import Path
 
 import proof
 from region_core.canon import RegionError, canonical, digest, require
+from region_core.contract import REFINES as CONCLUSION, TOTAL
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCATIONS = 1 << 40
-CONCLUSION = "source_returns_implies_target_returns"
-TOTAL = "total_on_admissible_inputs"
 CHUNK = 1000
 
 BINARY = {
@@ -321,6 +322,46 @@ program = Program
 STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent")
 
 
+def table(pairs, bits):
+    """A permutation of the `2^bits` first numbers that holds `pairs`, and its inverse, as two bit tables."""
+    there = dict(pairs)
+    require(len(set(there.values())) == len(there), "composition.names must be distinct")
+    free, taken = [i for i in range(1 << bits) if i not in there], set(there.values())
+    there.update(zip(free, (i for i in range(1 << bits) if i not in taken), strict=True))
+
+    def pack(rows):
+        return hex(int("".join(format(rows[i], f"0{bits}b") for i in reversed(range(1 << bits))), 2))
+    return pack(there), pack({b: a for a, b in there.items()})
+
+
+def written(prog):
+    """Virtual registers as bit sets: for each width, and at the entry of each block on every path."""
+    def mask(insts):
+        return sum(1 << d for d in {i[1] for i in insts if i[1] < LOCATIONS})
+    widths, arrive = {}, {}
+    for b, (insts, term) in enumerate(prog.blocks):
+        edges = [(term[1], term[2])] if term[0] == "br" else [(term[2], term[3]), (term[4], term[5])] \
+            if term[0] == "brcond" else []
+        for w, d, _ in [*insts, *(i for _, phis in edges for i in phis)]:
+            if d < LOCATIONS:
+                widths[w] = widths.get(w, 0) | 1 << d
+        for target, phis in edges:
+            arrive.setdefault(target, []).append((b, mask(insts) | mask(phis)))
+    full = 0
+    for m in widths.values():
+        full |= m
+    entry, changed = [0] + [full] * (len(prog.blocks) - 1), True
+    while changed:
+        changed = False
+        for b in range(1, len(entry)):
+            now = full
+            for a, m in arrive.get(b, ()):
+                now &= entry[a] | m
+            if now != entry[b]:
+                entry[b], changed = now, True
+    return sorted(widths.items()), entry
+
+
 def triples(rows, size, name):
     require(type(rows) is list and all(
         type(r) is list and len(r) == size and all(type(x) is int and x >= 0 for x in r) for r in rows), name)
@@ -373,12 +414,20 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     total = doc["conclusion"] == TOTAL
     require(total == ("termination" in doc), "composition.termination")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "composition.graphs")
-    real = dict(old=program(graphs["old"]), new=program(graphs["new"], doc["names"]["new"]))
-    # The proof reads the new side in the block order of the old side. `Program.relabel` goes back.
+    real = dict(old=program(graphs["old"]), new=program(graphs["new"]))
+    # A step numbers the new side by an instruction of the old side or by a position after all of them.
+    # The rename step writes tables as long as the largest number, so a larger one is rejected here.
+    size = sum(len(graphs[s]["instrs"]) for s in ("old", "new"))
+    aligned = doc["names"]["new"]
+    require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
+            "composition.names range")
+    # The steps read the new side in the block order of the old side and with the register numbers of the
+    # document. `Program.relabel` and `Program.rename` go back to the program of the claim.
     order = doc.get("blockOrder")
     require(order is None or order != sorted(order), "composition.blockOrder is the identity")
-    sides = real if order is None else dict(
-        old=real["old"], new=program(graphs["new"], doc["names"]["new"], order))
+    sides = dict(old=real["old"], new=program(graphs["new"], aligned, order))
+    numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
+    renamed = any(a != b for a, b in numbers.items())
     count = len(sides["old"].blocks)
     require(len(sides["new"].blocks) == count and len(doc["blocks"]) == count and len(doc["gamma"]) == count,
             "composition block count")
@@ -489,22 +538,34 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                       f"{bodies['new'][-1]} := .mk {term} (by decide +kernel)")
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
     out.append(f"def old : Program := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
-    out.append(f"def {'new' if order is None else 'newAligned'} : Program := "
-               f"⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
+    # Each stage has a name for its program and for its theorem. The last one is the claim.
+    stages = ["Aligned"] * (order is not None or renamed) + ["Placed"] * (order is not None and renamed) + [""]
+    out.append(f"def new{stages[0]} : Program := ⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
     if order is not None:
         back = [order.index(k) for k in range(count)]
-        out.append(f"def new : Program := newAligned.relabel {lean_list(map(str, back))} {lean_list(map(str, order))}")
+        out.append(f"def new{stages[1]} : Program := newAligned.relabel "
+                   f"{lean_list(map(str, back))} {lean_list(map(str, order))}")
+    if renamed:
+        bits = max([*numbers, *numbers.values(), *real["old"].names.values()]).bit_length()
+        there, again = table(numbers, bits)
+        widths, entry = written(real["old"])
+        out.append(f"def numbers : Nat := {there}")
+        out.append(f"def new : Program := new{stages[-2]}.rename (tableMap {bits} numbers)")
     out.extend(proofs)
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
-    if order is None:
-        out.append(f"theorem top : old.Refines new := Program.refines_of_blocks G (by decide +kernel) {spine}")
-    else:
-        out.append("theorem topAligned : old.Refines newAligned := "
-                   f"Program.refines_of_blocks G (by decide +kernel) {spine}")
+    out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := "
+               f"Program.refines_of_blocks G (by decide +kernel) {spine}")
+    if order is not None:
         # The kernel checks that the two lists are inverse and keep the entry block first.
-        out.append("theorem top : old.Refines new := Program.Refines.relabel topAligned (by decide +kernel)")
+        out.append(f"theorem top{stages[1]} : old.Refines new{stages[1]} := "
+                   "Program.Refines.relabel topAligned (by decide +kernel)")
+    if renamed:
+        # The kernel checks that the table is a permutation, and that the old side reads no unwritten register.
+        out.append(f"theorem top : old.Refines new := Program.Refines.rename top{stages[-2]} (U := {again}) "
+                   f"(W := {lean_list(f'({w}, {hex(m)})' for w, m in widths)}) "
+                   f"(G := {lean_list(map(hex, entry))}) (by decide +kernel) (by decide +kernel)")
     statement, proved = "Program.Refines Composition.old Composition.new", "top"
     if total:
         # The old side returns on each admissible input. The kernel decides the rank certificate.
@@ -559,24 +620,43 @@ REFUTATION = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
 FUEL = 100000
 
 
-def render_refutation(graphs, inputs, fuel=FUEL, contract=None):
-    """Lean text that runs both programs from one entry state. `inputs` maps a location to a number.
+def stop(kind):
+    """The ending of a run that stops: `returns` or `undefined`."""
+    return dict(kind=kind, fuel=FUEL)
 
+
+def lean_ending(end):
+    """The Lean evidence `Ending` for one side of a refutation."""
+    require(type(end) is dict and end.get("kind") in ("returns", "undefined", "diverges"), "refutation ending kind")
+
+    def count(key, low):
+        require(type(end[key]) is int and low <= end[key] <= FUEL, "refutation ending " + key)
+        return end[key]
+    if end["kind"] != "diverges":
+        require(end.keys() == {"kind", "fuel"}, "refutation ending fields")
+        return f"(.stop {count('fuel', 1)})"
+    require(end.keys() == {"kind", "lead", "period", "keep"}, "refutation ending fields")
+    return f"(.cycle {count('lead', 0)} {count('period', 1)} {triples(end['keep'], 2, 'refutation ending keep')})"
+
+
+def render_refutation(graphs, inputs, ends, contract):
+    """Lean text that refutes the claim on one entry state. `inputs` maps a location to a number.
+
+    The contract gives the type of each input. An instruction need not read an
+    input: a return or a merge can observe its entry value.
+    `ends` says for each side how its run ends and gives the evidence. The
+    kernel checks the evidence, the kinds and the difference.
     With the total conclusion in `contract` the theorem refutes that conclusion:
     the kernel also checks that the entry state is an admissible input.
     """
     sides = {s: Program(graphs[s]) for s in ("old", "new")}
-    widths = {}
-    for graph in graphs.values():
-        for ins in graph["instrs"]:
-            for operand in ins["reads"]:
-                if "loc" in operand:
-                    widths.setdefault(operand["loc"], set()).add(width(operand["type"]))
-    require(type(inputs) is dict and type(fuel) is int and 0 < fuel <= FUEL, "refutation inputs")
+    types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
+    require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
+    evidence = {s: lean_ending(ends[s]) for s in ("old", "new")}
     entry = []
     for name, value in sorted(inputs.items()):
-        require(type(name) is str and type(value) is int and len(widths.get(name, ())) == 1, "refutation input " + str(name))
-        w, = widths[name]
+        require(type(name) is str and type(value) is int and name in types, "refutation input " + str(name))
+        w = width(types[name])
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0",
@@ -584,15 +664,19 @@ def render_refutation(graphs, inputs, fuel=FUEL, contract=None):
     for side in ("old", "new"):
         blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
         out.append(f"def {side} : Program := ⟨{lean_list(blocks)}, by decide +kernel⟩")
+    out.append(f"theorem ends : (old.endsAs (entryRegs {lean_list(entry)}) {evidence['old']} .{ends['old']['kind']} && "
+               f"new.endsAs (entryRegs {lean_list(entry)}) {evidence['new']} .{ends['new']['kind']}) = true := "
+               "by decide +kernel")
+    given_ends = f"(eo := {evidence['old']}) (en := {evidence['new']})"
     statement = "Program.Refines Refutation.old Refutation.new"
-    if contract is not None and contract["conclusion"] == TOTAL:
+    if contract["conclusion"] == TOTAL:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
         statement = f"Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
-                   f"(xs := {lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel) (by decide +kernel)")
+                   f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)")
     else:
         out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
-                   f"{lean_list(entry)}) (n := {fuel}) (m := {fuel}) (by decide +kernel)")
+                   f"{lean_list(entry)}) {given_ends} (by decide +kernel)")
     out.append("end Refutation")
     out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
                                f"¬ _root_.GMIR.{statement.replace('(GMIR.', '(_root_.GMIR.')} := Refutation.top")
@@ -600,9 +684,9 @@ def render_refutation(graphs, inputs, fuel=FUEL, contract=None):
     return "\n".join(out) + "\n", sides, "¬ GMIR." + statement
 
 
-def check_refutation(graphs, inputs, *, fuel=FUEL, timeout=300, contract=None):
+def check_refutation(graphs, inputs, ends, contract, *, timeout=300):
     """Let the kernel confirm that one entry state separates the two functions."""
-    source, sides, theorem = render_refutation(graphs, inputs, fuel, contract)
+    source, sides, theorem = render_refutation(graphs, inputs, ends, contract)
     return audited(source, sides, timeout, theorem, "Lean did not confirm the counterexample: ")
 
 

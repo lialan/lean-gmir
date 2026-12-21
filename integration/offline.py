@@ -3,7 +3,9 @@
 The directory holds capture.json (`Capture/v1`) and the files that it names.
 Each entry of `snapshots` gives a file and its digest, or a missing reason.
 `pairing.log` names the pass log by digest, and `pairing.logFile` its path.
-An optional patch.diff is the change under test.
+An optional patch.diff is the change under test, a Git patch with any path prefix. The trust of each capture
+that this command writes follows from the sensitive paths of capture.json and
+of patch.diff together (contract.capture_trust).
 """
 import hashlib
 import json
@@ -11,7 +13,7 @@ import json
 import region_capture
 from gisel import finish, forward_row, functions, output_dir, region_batch, save, snapshot, subtargets
 from mir import Invalid, Unsupported
-from region_core import schema
+from region_core import contract, schema
 from worker import require
 
 
@@ -29,11 +31,14 @@ def load(directory, entry):
 def run(args):
     source = args.directory
     capture = schema.check(json.loads((source / "capture.json").read_bytes()), "Capture/v1")
+    if problem := contract.trust_problem(capture):
+        raise Invalid("capture.json: " + problem)
     directory = output_dir(args)
     batch = region_batch(directory, args)
     report, cache = dict(source=capture["source"], runs=[], functions={}), {}
     diff = source / "patch.diff"
-    paths = region_capture.touched(diff.read_text()) if diff.is_file() else []
+    paths = contract.sensitive([*capture["trust"].get("paths", ()),
+                                *(region_capture.touched(diff.read_bytes().decode(errors="replace")) if diff.is_file() else ())])
     if paths:
         report["sensitivePaths"] = paths
     logs = capture["pairing"].get("logFiles") or {}
@@ -72,7 +77,7 @@ def one_side(batch, source, capture, side, entries, comparison, log_entry, row, 
     pairing = capture["pairing"]
     passes = (pairing.get("pass") or "").split(",")
     hashes = [region_capture.store(batch.directory, t.encode()) for t in texts]
-    trust = region_capture.UNTRUSTED if paths else capture["trust"]["capture"]
+    trust = contract.capture_trust(paths)["capture"]
     source_kind = "paired-replay" if log is not None else "supplied"
     row["captureSource"] = source_kind
     for name in sorted(left.keys() | right.keys()):
@@ -86,11 +91,11 @@ def one_side(batch, source, capture, side, entries, comparison, log_entry, row, 
         own = region_capture.document(
             pairing=dict(pairing, function=name, log=log and region_capture.store(batch.directory, log.encode())),
             source=source_kind, argv=capture["argv"], compiler=capture["captureCompiler"],
-            manager=capture["passManager"], pair=pair, trust=trust, paths=paths,
+            manager=capture["passManager"], pair=pair, paths=paths,
             snapshots={f"{side}.{k}": dict(sha256=h) for k, h in zip(("before", "after"), hashes)},
             structural=region_capture.structural_checks(*texts, name))
         forward_row(batch, name, left.get(name), right.get(name), a, b, texts, row["functions"], source=pairing["input"],
                     diff_only=False, capture=own, comparison=comparison,
-                    limit=region_capture.UNTRUSTED if paths else None)
+                    limit=trust if trust == region_capture.UNTRUSTED else None)
     if row["functions"] and all(r and r["status"] == "PAIR_UNVERIFIED" for r in row["functions"].values()):
         row.update(status="PAIR_UNVERIFIED", reason=next(iter(row["functions"].values()))["reason"], functions={})

@@ -12,6 +12,7 @@ import proof
 import region_capture
 import region_chunks
 import region_compose
+import region_cycle
 import region_program
 import region_rank
 from dependencies import search_digest
@@ -21,7 +22,7 @@ from region_replay import function_key, identity, project, raw_record, semantic_
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
-from region_core.canon import RegionError, canonical, digest, sha256
+from region_core.canon import InvalidProgram, RegionError, canonical, digest, sha256
 from region_core.discovery import discover
 from region_core.exec import Unsupported as NotExecutable
 from region_core.exec import check_statement, differential
@@ -47,8 +48,8 @@ def transport():
 
 def conclusion():
     """The default conclusion unless the command asked for `total_on_admissible_inputs`."""
-    name = os.environ.get("GMIR_CONCLUSION", contract.RETURNS)
-    if name not in (contract.RETURNS, contract.TOTAL):
+    name = os.environ.get("GMIR_CONCLUSION", contract.REFINES)
+    if name not in (contract.REFINES, contract.TOTAL):
         raise RuntimeError("unknown GMIR_CONCLUSION " + name)
     return name
 
@@ -134,7 +135,7 @@ class Case:
         self.unchanged = False
         try:
             self.prepare()
-        except Invalid as exc:
+        except (Invalid, InvalidProgram) as exc:
             # One malformed function ends its own row and no other.
             self.planner, self.reason, self.problem = None, str(exc), "INVALID_INPUT"
         except (Unsupported, RegionError) as exc:
@@ -211,6 +212,13 @@ class Case:
         except NotExecutable:
             return []
         self.witness, self.sampled = found["witness"], found["completed"]
+        if self.witness:
+            # A missing slot means that the target did not return.
+            ends = "undefined" if self.witness["slot"] is None else "returns"
+            self.witness["ends"] = dict(old=region_program.stop("returns"), new=region_program.stop(ends))
+        elif found["stalled"]:
+            # A run that used all its steps is no witness. A cycle in it is one, if the kernel confirms it.
+            self.witness = region_cycle.witness((self.old, self.new), found["stalled"], Semantics)
         return found["banks"]
 
     def goals(self):
@@ -297,10 +305,18 @@ class Case:
         """
         self.function = self.composed = self.refuted = None
         self.release = []
+        if self.planner and contract.target_gaps(self.contract):
+            return  # Two machines: the contract allows no function claim, proved or refuted.
+        if self.planner and contract.capture_gaps(self.capture):
+            return  # The dump format may have changed. Strict replay rejects each function claim here.
         if self.planner and self.witness and not self.unchanged:
             self.refute()
             return
-        if not self.planner or self.summary()[0] != "REGIONS_PROVED":
+        if not self.planner:
+            return
+        # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
+        status, reason = self.summary()
+        if status != "REGIONS_PROVED" and reason != "no changed region":
             return
         records = self.files["instances.json"]["instances"]
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
@@ -320,7 +336,7 @@ class Case:
             if compiled:
                 # Screening only. Compiled code is in its trusted base, so the row is never PROVED.
                 seen = region_program.check_compiled(doc, graphs, jobs, contract=self.contract)
-                self.function = dict(status="REGIONS_PROVED", reason="compiled-transport", compiledCheck="pass",
+                self.function = dict(status=status, reason="compiled-transport", compiledCheck="pass",
                                      leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
                 self.planner.log("compose", detail="compiled-transport")
                 return
@@ -333,7 +349,7 @@ class Case:
             limit = str(exc).startswith("verifier-limit")
             self.release = list(getattr(exc, "release", ()))
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
-            self.function = dict(status="UNKNOWN" if limit and not compiled else "REGIONS_PROVED",
+            self.function = dict(status="UNKNOWN" if limit and not compiled else status,
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
                                  + str(exc)[:400])
             # The composer names the kind of its failure. Anything else asks for a stronger fact.
@@ -343,7 +359,7 @@ class Case:
                              source="structure", detail=str(exc)[:400])
             return
         except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
-            self.function = dict(status="REGIONS_PROVED", reason=f"composition: internal: {type(exc).__name__}: {exc}"[:400])
+            self.function = dict(status=status, reason=f"composition: internal: {type(exc).__name__}: {exc}"[:400])
             self.planner.log("compose", failure="verifier-limit", detail=self.function["reason"])
             return
         self.planner.log("compose", detail=checked["theorem"])
@@ -431,7 +447,8 @@ class Case:
         if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
             return
         try:
-            checked = region_program.check_refutation(graphs, self.witness["inputs"], contract=self.contract)
+            checked = region_program.check_refutation(
+                graphs, self.witness["inputs"], self.witness["ends"], self.contract)
         except Exception as exc:  # Not confirmed: the row stays UNKNOWN with `unconfirmed-witness`.
             self.function = dict(status="UNKNOWN", reason=f"refutation: {exc}"[:400])
             self.planner.log("refute", source="data", failure="need-stronger-fact", detail=str(exc)[:400])
@@ -439,11 +456,13 @@ class Case:
         self.planner.log("refute", source="data", detail=checked["theorem"])
         self.files["refutation.json"] = schema.check(schema.stamp(
             "FunctionRefutation/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
-            programs=checked["programs"], inputs=self.witness["inputs"], fuel=region_program.FUEL,
+            programs=checked["programs"], inputs=self.witness["inputs"], ends=self.witness["ends"],
             graphs={s: digest(graphs[s]) for s in graphs}, contractHash=digest(self.contract),
             conclusion=self.contract["conclusion"]), "FunctionRefutation/v1")
         self.refuted = dict(status="REFUTED", theorem=checked["theorem"], axioms=checked["axioms"],
-                            leanMs=checked["leanMs"], inputs=self.witness["inputs"])
+                            leanMs=checked["leanMs"], inputs=self.witness["inputs"],
+                            ends={s: e["kind"] for s, e in self.witness["ends"].items()},
+                            assumptions=contract.assumptions(self.witness["ends"]))
         self.function = self.refuted
 
     def summary(self):
@@ -466,6 +485,8 @@ class Case:
             # counterexample to the sampled difference of the whole function.
             return "REGIONS_REFUTED", None
         if self.witness:
+            if blocked := contract.target_gaps(self.contract):
+                return "UNSUPPORTED", blocked[0]["name"]
             return "UNKNOWN", "unconfirmed-witness"
         for status in ("UNSUPPORTED", "UNKNOWN"):
             if bad := next((r for r in self.rows if r["status"] == status), None):
@@ -679,6 +700,11 @@ class Batch:
         self.realign()
         for k, (case, put, limit) in enumerate(self.cases):
             row = case.report()
+            # The capture written as evidence decides the restriction, as in strict replay
+            # (region_replay.check_index). A caller cannot leave it out.
+            gaps = contract.capture_gaps(case.capture)
+            if gaps:
+                limit = limit or (case.capture["trust"]["capture"] if "untrusted-capture" in gaps else ", ".join(gaps))
             if limit and row["status"] not in ("NO_GMIR_CHANGE", "UNSUPPORTED"):
                 row.update(status="UNKNOWN", reason=limit, basis=None)
             put(row)

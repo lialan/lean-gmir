@@ -10,7 +10,7 @@ import tempfile
 import proof
 import verdict
 from mir import Invalid, Unsupported, read_rewrite
-from region_graph import Syntax, build_graph, build_profile, embedded_target, flags_of, opcode_table, read_functions
+from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, opcode_table, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -49,8 +49,7 @@ def project(text, name, side, compiler=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(
-        build_graph(function, side, sha256(text.encode()), digest(profile),
-                    (embedded_target(text)[0]["triple"] or "").partition("-")[0]))
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text)))
 
 
 def semantic_profile(old, new):
@@ -75,11 +74,26 @@ def statement_failure(dag, text, capture, budget):
 
 
 class Adapter:
-    """What the strict checker needs to know about GMIR."""
+    """What the strict checker needs to know about GMIR. One instance serves one replay run.
+
+    Each accepted certificate and function claim uses the compiled library, so
+    the kernel rechecks the library once before the first of them.
+    """
     syntax = Syntax
     statement_failure = staticmethod(statement_failure)
     checker_digest = staticmethod(proof.checker_digest)
     semantic_profile = staticmethod(semantic_profile)
+
+    def __init__(self):
+        self.audited = False
+
+    def audit(self):
+        if not self.audited:
+            try:
+                proof.check_library("", replaying=True)
+            except proof.Rejected as exc:
+                raise BindingError(str(exc)) from exc
+            self.audited = True
 
     @staticmethod
     def search_digest():
@@ -124,21 +138,23 @@ class Adapter:
     def function_check(self, composition, graphs, jobs, contract):
         """Render the function-level theorem again and let Lean check it."""
         import region_program
+        self.audit()
         try:
             return region_program.check(composition, graphs, jobs, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc
 
-    def refutation_check(self, graphs, inputs, fuel, contract=None):
-        """Let the kernel run both functions on the recorded entry state again."""
+    def refutation_check(self, graphs, inputs, ends, contract):
+        """Let the kernel check the recorded ending of both functions again."""
         import region_program
+        self.audit()
         try:
-            return region_program.check_refutation(graphs, inputs, fuel=fuel, contract=contract)
+            return region_program.check_refutation(graphs, inputs, ends, contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("refutation.json: " + str(exc)[:600]) from exc
 
     def replay(self, jobs):
-        """Replay every certificate in one fresh process."""
+        """Replay every certificate in one fresh process. That process checks the library first."""
         with tempfile.TemporaryDirectory() as tmp:
             paths = []
             for k, (_, text) in enumerate(jobs):
@@ -154,6 +170,7 @@ class Adapter:
         reply = json.loads(run.stdout)
         for k, v in reply["stats"].items():
             proof.STATS[k] += v
+        self.audited = True
         return reply["results"]
 
 
@@ -172,7 +189,6 @@ def function_key(request, graphs):
 
 def check_index(directory):
     """Bind every indexed claim to exactly one manifest."""
-    from region_capture import UNTRUSTED
     if (directory / "manifest.json").is_file():
         demand(not (directory / "run.json").exists(), "ambiguous evidence root")
         return {}
@@ -209,7 +225,7 @@ def check_index(directory):
             demand((x["status"] == "NO_GMIR_CHANGE") == same, where + ".status")
             decided = [s for s, k in (("PROVED", "functionHash"), ("REFUTED", "refutationHash")) if manifest.get(k)]
             capture = json.loads((path / "capture.json").read_bytes())
-            if not same and capture["trust"]["capture"] == UNTRUSTED:
+            if not same and contract.capture_gaps(capture):
                 # The dump format itself may have changed, so no verdict may rest on this capture.
                 demand(x["status"] in ("UNKNOWN", "UNSUPPORTED"), where + ".status")
             elif decided:
@@ -285,6 +301,8 @@ def strict(directory):
 
 def replay_directory(directory):
     adapter = Adapter()
+    # The counter belongs to the process. The answer reports the checks of this replay only.
+    checks_before = proof.STATS["library_check_count"]
     rows, work, statements = [], [], []
     for path in find(directory):
         try:
@@ -331,7 +349,7 @@ def replay_directory(directory):
     # The verdict comes from the replayed claims. Nothing here reads report.json.
     extra = dict(summary=verdict.summary(claims.values(), "indexed claims")) if claims else {}
     return dict(status="ACCEPTED", **extra, manifests=rows, checkerDeps=proof.checker_digest(),
-                libraryChecks=proof.STATS["library_check_count"])
+                libraryChecks=proof.STATS["library_check_count"] - checks_before)
 
 
 __all__ = ["Adapter", "check", "flags_of", "identity", "project", "raw_record", "semantic_profile", "strict"]

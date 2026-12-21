@@ -24,6 +24,9 @@ theorem refines_iff {x y : Value a} : Refines x y ↔ x = .poison ∨ x = y := b
 theorem Refines.trans {x y z : Value a} (h : Refines x y) (g : Refines y z) : Refines x z := by
   cases x <;> cases y <;> cases z <;> simp_all [Refines]
 
+theorem Refines.antisymm {x y : Value a} (h : Refines x y) (g : Refines y x) : x = y := by
+  cases x <;> cases y <;> simp_all [Refines]
+
 /-- A defined old value fixes the new value. -/
 theorem Refines.eq_of_val {x : BitVec a} {y : Value a} (h : Refines (.val x) y) : y = .val x := by
   cases y <;> simp_all [Refines]

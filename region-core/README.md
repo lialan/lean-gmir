@@ -131,8 +131,7 @@ from each shared entry state, the old function allows each behavior of the new
 one. If the old function returns, the new function returns and each observed
 value refines the old one. If the old function does not end, the new function
 does not end. An old run that branches on poison or traps is undefined and
-allows each new run. Evidence still names this conclusion
-`source_returns_implies_target_returns`, which is its return part.
+allows each new run. Evidence names this conclusion `behavioral_refinement`.
 The theorem is about the captured GMIR. It says nothing about later passes.
 
 The Lean side has three layers.
@@ -154,7 +153,10 @@ The pipeline has an untrusted and a trusted half.
    certificates and the proposal as Lean. Lean prints both programs back and
    the renderer compares them with the graphs. The kernel checks the proof.
    The axiom audit allows only `propext`, `Classical.choice` and `Quot.sound`.
-   This file is in `CHECKER`.
+   This file is in `CHECKER`. The two programs of a claim depend only on the two
+   graphs: each side numbers its registers by instruction position. A proposal
+   can use other numbers for its steps, and `GMIR/Rename.lean` carries the result
+   back. Thus a proof and a refutation of one pair are about the same programs.
 
 A relation has a kill set, pairs `old ⊑ new` and constants. The kill set is a
 bit set held in one number, so a check does not grow with the function. Each
@@ -198,12 +200,11 @@ Known limits of this phase:
   but no program rendering yet. Such a function keeps its region-level status
   with the reason `unmodeled-opcode` or `instruction-flags`.
 * A region whose new side can trap is rejected, and so is a new-only division.
+  An old-only division without a reader is dead code: source UB allows each target.
 * The pipeline proves the default conclusion only. `FunctionTotal` and the
   phased alignments are proved in the Lean tests on abstract machines.
-* A function-level difference found by sampling is still `unconfirmed-witness`.
-* The program model observes locations. A function whose only observed value
-  is a virtual register with a different name on each side keeps its
-  region-level status.
+* A difference found by sampling is `unconfirmed-witness` until the kernel confirms
+  it. `region_cycle.py` proposes the cycle for a side that diverges.
 
 Commands, in addition to the Phase 1 list:
 

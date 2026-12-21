@@ -16,7 +16,7 @@ import models
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from verdict import equivalence
-from worker import HEADER, ROOT, call, canonical, digest, toolchain
+from worker import HEADER, LIBRARIES, ROOT, call, canonical, digest, toolchain
 
 
 def dependencies():
@@ -1144,13 +1144,22 @@ def count(field, start):
     STATS[field] += round(1000 * (time.monotonic() - start))
 
 
-def check_library(source):
-    """Recheck the compiled library in the kernel."""
-    modules = ["GMIR", "AMDGCN"] if "import AMDGCN" in source else ["GMIR"]
+def check_library(source, *, replaying=False):
+    """Recheck the compiled library in the kernel. Nothing that uses a library that fails is accepted.
+
+    `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
+    the behavior semantics and the divergence theorems from the separate library RegionCore, so both
+    go to the same run.
+    """
+    modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
     start = time.monotonic()
-    subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, check=True,
-                   stdout=subprocess.DEVNULL, timeout=180,
-                   env={"LEAN_NUM_THREADS": "4", **os.environ})
+    run = subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, text=True, timeout=180,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                         env={"LEAN_NUM_THREADS": "4", **os.environ})
+    if run.returncode:
+        detail = " ".join(run.stderr.split())[-600:]
+        raise (Rejected if replaying else RuntimeError)(
+            f"library: the kernel recheck returned {run.returncode}: {detail}")
     STATS["library_check_count"] += 1
     count("library_check_ms", start)
 
@@ -1209,7 +1218,7 @@ def check_sources(sources, *, replaying):
     # report for each theorem, in the same order as the input rewrites.
     for body in sources if len(sources) > 1 else ():
         demand(body.startswith("import GMIR\n") and body.endswith(AUDIT))
-    check_library("".join(sources))
+    check_library("".join(sources), replaying=replaying)
     return elaborate(sources, replaying=replaying)
 
 

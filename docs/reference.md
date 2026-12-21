@@ -681,6 +681,15 @@ gmir replay --evidence "$work/regions" --strict
 Each function row lists its regions in `regions` and names the evidence for
 its status in `basis`. Only `function-theorem` and `function-refutation` decide
 a function. The [architecture](phase25/architecture.md) describes the pipeline.
+The `conclusion` is `behavioral_refinement`, the
+[refinement contract](phase26/refinement.md), or `total_on_admissible_inputs`
+with `--total`.
+
+In a `REFUTED` row, `function.ends` says how each side ends on the entry state:
+`returns`, `undefined` or `diverges`. Lean checks both. A run that only uses all
+its steps refutes nothing. If `function.assumptions` contains
+`source-divergence-is-defined`, the result does not apply to a function that is
+`mustprogress`.
 
 | Status | Meaning |
 | --- | --- |
@@ -692,13 +701,26 @@ a function. The [architecture](phase25/architecture.md) describes the pipeline.
 | `REGIONS_REFUTED` | At least one region is refuted. This is not a counterexample of the function. |
 | `PAIR_UNVERIFIED` | The log does not show that both snapshots come from one pass instance. |
 | `CAPTURE_LIMIT` | The compiler reached a resource limit. |
-| `INVALID_INPUT` | The MIR of this function is malformed, such as an operation with a missing operand. Other functions of the run continue. |
+| `INVALID_INPUT` | The MIR of this function is malformed, such as an operation with a missing operand, a jump to a missing block or a register that is read before its definition. Other functions of the run continue. |
 
 `target` compares the machines of both snapshots. A local rewrite is pure
-integer arithmetic and holds on every target. `different` means that CPU, wave
-size, features or tables differ, so no result applies to one machine. `open`
+integer arithmetic and holds on every target. The machine of a function
+(`provenance.machine`) is what the pinned `llvm-as` reads from the IR module of
+the MIR file and the pinned `llvm-dis` prints: the triple, the data layout,
+each module flag and the function header with each attribute. Build the two
+tools with `integration/ir_tools.sh LLVM_CHECKOUT`, or set `GMIR_IR_TOOLS` or
+`LLVM_BUILD_DIR` to a pinned build that has them. `different` means that any
+part of the machine or the tables differ, so no result applies to one machine.
+Such a function is never `PROVED` or `REFUTED`: its row has the reason
+`target-mismatch` or keeps `REGIONS_REFUTED`, and strict replay rejects a
+function claim for it. A file without an IR module, a module that the tools do
+not accept, or missing tools give `UNSUPPORTED` with the reason
+`target-unknown: ...`. `open`
 means that a profile is incomplete or contradicts itself. `gaps` names each
-reason, such as `unknown architecture`. The tool never assumes a GPU model.
+reason, such as `unknown architecture`. A contradictory profile also blocks each
+function claim (`contradictory-target`). A capture whose command has
+`-amdgpu-xnack` or `-amdgpu-sramecc` gets `UNKNOWN` with the reason
+`target-override`. The tool never assumes a GPU model.
 
 A region that is never sent to Lean keeps its reason in
 `instances.json`, and strict replay lists it in `skipped`. `ACCEPTED` means
@@ -712,7 +734,8 @@ they have `trusted: false`. A function with such a witness is never
 `REGIONS_PROVED`.
 
 `--strict` parses the raw snapshots again. It rebuilds every graph, rewrite
-and instance binding, and then replays each certificate. It never searches.
+and instance binding, rechecks the Lean library, and then replays each
+certificate and function claim. It never searches.
 A failure names the rejected field. Keep the complete output directory.
 The MIR reader and the return convention are trusted Python code. Lean checks
 the local rewrites, and it checks the function claims of `PROVED` and `REFUTED`
@@ -1205,7 +1228,7 @@ It reconstructs the DAG from the bundled rewrite, checks names, mappings,
 versions and source hashes, then reconstructs a proof from data. It never
 runs certificate-supplied code or repeats search. A fresh Lean process
 checks the specified theorem or assignment, guard and failing output.
-The CLI also runs leanchecker on GMIR and audits transitive axioms. The reply
+The CLI also runs leanchecker on GMIR and RegionCore and audits transitive axioms. The reply
 includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
 of the canonical typed DAG. For scalable vectors the statement hash also
 includes the scalable factor. Hashes do not authenticate the producer.
@@ -1333,7 +1356,7 @@ The kernel also checks both sides of every reported output, including
 poison and unchanged values, against that same assignment. Standalone
 certificates use the same observation function. The feedback check runs
 again on resume. Registry replay uses
-`leanchecker GMIR` and a separately interpreted registry. Other supported
+`leanchecker GMIR RegionCore` and a separately interpreted registry. Other supported
 statements are reconstructed in fresh Lean processes by
 [Batch.lean](../integration/Batch.lean). The axiom allowlist contains
 `propext`, `Classical.choice` and `Quot.sound`. The Lean kernel, toolchain,
@@ -1427,7 +1450,7 @@ index with its transitive axioms. The import step above is still needed
 to check correspondence to the consumer rules.
 
 ```sh
-lake env leanchecker GMIR
+lake env leanchecker GMIR RegionCore
 lake env lean results/b155276/Logic.lean
 ```
 

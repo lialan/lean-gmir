@@ -1,15 +1,18 @@
 """Capture pairs, the saved directory entry and the profile rules."""
 import copy
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 
 import region_fixtures as fx
 import region_capture as rc
 from mir import Invalid, Unsupported
+from region_core import contract
 from region_core.graph.model import content_digest
 from region_graph import build_graph, build_profile, read_functions
 from test_regions import gmir
@@ -117,13 +120,59 @@ class Profiles(unittest.TestCase):
         self.assertEqual((bare["targetId"], bare["gaps"]), ("amdgcn-amd-amdhsa/unspecified", ["target-cpu not set"]))
         self.assertEqual(self.profile(cpu="generic", triple="aarch64--")["decoder"], "not_applicable")
 
+    def test_function_headers(self):
+        """The pinned llvm-as reads the header, and the machine is what it reads.
+
+        Each header form that LLVM accepts gives the CPU of its attributes. A module that LLVM does not
+        accept gives no profile (`target-unknown`). Where LLVM picks one of two values, the profile has
+        the value that LLVM picks, as llc does when it reads the same module.
+        """
+        text = fx.module(dict(f=self.BODY)).replace("  attributes #0", "  attributes #1 = { cold }\n  attributes #0")
+        text = text.replace("  attributes #1", "  declare void @g()\n  !7 = !{}\n  attributes #1")
+        start = "define void @f() #0 {"
+        self.assertIn(start, text)
+        for head in ("define void @f() #0 prefalign(16) {", "define void @f() unnamed_addr #0 align 4 {",
+                     'define void @f() #0 section "a) #1 {" {', "define void @f() #0 prefix { i32 } { i32 1 } {",
+                     "define void @f() #0 personality ptr @g {", "define void @f() #0 !dbg !7 {",
+                     'define void @f() #0 "target-cpu"="gfx1200" {', "define void @f() /* #1 { */ #0 {",
+                     "define void @f() #1 #0 {", 'define void @"f"() #0 {',
+                     'define noundef "k"="@g(" i32 @f(ptr byval({ i32 }) %p, i32 "k"=")" %q) #0 {',
+                     'define void @f() "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" {',
+                     'define void @f() "target\\2Dcpu" = "gfx1250" "target-features"="+wavefrontsize32" prefalign(16) {'):
+            with self.subTest(head):
+                found = self.profile(text.replace(start, head))
+                self.assertEqual((found["targetId"], found["waveSize"], found["gaps"]),
+                                 ("amdgcn-amd-amdhsa/gfx1250", 32, []))
+        for new in ("  attributes #0 = {\n    ", '  attributes #0 = { "target-cpu"="gfx1200" }\n  attributes #0 = { '):
+            with self.subTest(new):
+                found = self.profile(text.replace("  attributes #0 = { ", new))
+                self.assertEqual((found["targetId"], found["waveSize"], found["gaps"]),
+                                 ("amdgcn-amd-amdhsa/gfx1250", 32, []))
+        # LLVM reads an undefined group as no attribute: the function has no CPU.
+        bare = self.profile(text.replace(start, "define void @f() #2 {"))
+        self.assertEqual((bare["targetId"], bare["provenance"]["machine"]["function"]),
+                         ("amdgcn-amd-amdhsa/unspecified", "void @ ( )"))
+        for head in ("define void @f() #0", "define void @f() ; #0 {", "define void @f() @ #0 {",
+                     "define void @f() #0 {\n    unreachable\n  }\n  define void @f() #1 {",
+                     "define void @f() #0 !dbg !8 {"):
+            with self.subTest(head), self.assertRaisesRegex(Unsupported, "target-unknown: llvm-as: "):
+                self.profile(text.replace(start, head))
+        with self.assertRaisesRegex(Unsupported, "target-unknown: llvm-as: "):
+            self.profile(text.replace("  attributes #0 = { ", "  attributes #0 = { } "))
+        # A second IR module, a YAML form other than `--- |` and a missing IR function hide the machine too.
+        for bad, reason in ((text + fx.module(dict(h=self.BODY), cpu="gfx1200"), "two different IR modules"),
+                            (text.replace("--- |", "--- |2", 1), "YAML block form"),
+                            (text.replace("define void @f()", "define void @g2()"), "no IR definition")):
+            with self.subTest(reason), self.assertRaisesRegex(Unsupported, "target-unknown: " + reason):
+                self.profile(bad)
+
     def test_missing_fields(self):
         text = fx.module(dict(f=self.BODY))
         for old, new, field in (('  target triple = "amdgcn-amd-amdhsa"\n', "", "triple"),
                                 (f'  target datalayout = "{fx.LAYOUT}"\n', "", "datalayout"),
-                                ("define void @f()", "define void @g()", "target-cpu")):
+                                ("define void @f()", "define void @g()", "target-unknown: no IR definition")):
             self.assertIn(old, text)
-            with self.assertRaisesRegex(Unsupported, "missing field " + field):
+            with self.assertRaisesRegex(Unsupported, field if " " in field else "missing field " + field):
                 self.profile(text.replace(old, new))
 
     def test_parallel_edges(self):
@@ -211,6 +260,56 @@ class Directory(unittest.TestCase):
         trust = json.loads(capture.read_text())["trust"]
         self.assertEqual((trust["capture"], trust["paths"]), ("pr-modified-format-or-opcodes", [path]))
 
+    def test_patch_paths(self):
+        """Each form that Git gives a patch names its paths. An unreadable patch counts as a sensitive one."""
+        repo, unreadable = self.root / "repo", [contract.UNREADABLE_PATCH]
+        names = ["lib/CodeGen/MIRPrinter.cpp", "lib/a file \u00e9.cpp", "lib/Other.cpp"]
+
+        def git(*argv):
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *argv], cwd=repo, check=True,
+                                  capture_output=True, env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                                                                GIT_CONFIG_NOSYSTEM="1")).stdout.decode()
+
+        def write(name, *lines):
+            path = repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(x + "\n" for x in lines))
+
+        repo.mkdir()
+        git("init", "-q")
+        for name in names:
+            write(name, *map(str, range(20)))
+        git("add", ".")
+        git("commit", "-q", "-m", "one")
+        for name in names:  # A removed or added line can look like a file header.
+            write(name, "++ b/MIRPrinter.cpp", *map(str, range(1, 19)), "-- a/MIRPrinter.cpp")
+        forms = {"default": (), "no prefix": ("--no-prefix",), "other prefix": ("--src-prefix=i/", "--dst-prefix=w/"),
+                 "stat": ("--stat", "-p"), "no context": ("-U0",), "binary": ("--binary",)}
+        for config in ("diff.noprefix", "diff.mnemonicPrefix"):
+            forms[config] = ("-c", config + "=true")
+        for form, options in forms.items():
+            with self.subTest(form):
+                command = [*options, "diff"] if options[:1] == ("-c",) else ["diff", *options]
+                self.assertEqual(sorted(set(rc.patch_files(git(*command)))), sorted(names))
+                self.assertEqual(rc.touched(git(*command)), names[:1])
+                self.assertEqual(rc.touched(git(*command, "--", *names[1:])), [])
+        custom = rc.touched(git("diff", "--src-prefix=x/y/", "--dst-prefix=x/z/"))
+        self.assertEqual(custom, ["x/y/" + names[0], "x/z/" + names[0]])
+        for form in (["--color"], ["--stat"], ["--name-only"], ["--line-prefix=> "], ["--word-diff"]):
+            with self.subTest(form):
+                self.assertEqual(rc.touched(git("diff", *form)), unreadable)
+        git("commit", "-q", "-a", "-m", "two\n\n- a list in the message")
+        self.assertEqual(rc.touched(git("format-patch", "--stdout", "--no-prefix", "-1")), names[:1])
+        git("mv", names[0], "lib/Moved.cpp")
+        self.assertEqual(rc.touched(git("diff", "--cached", "-M", "--no-prefix")), names[:1])
+        self.assertEqual(rc.touched(git("diff", "--cached", "--no-renames", "--no-prefix")), names[:1])
+        good = git("diff", "--cached", "--no-renames", "--", "lib/Moved.cpp")
+        for bad in ("diff --cc lib/x.cpp\n", "Submodule llvm 1..2:\n", "@@@ -1 -1 +1 @@@\n", "--- lib/x.cpp\n"):
+            with self.subTest(bad):
+                self.assertEqual((rc.touched(good), rc.touched(good + bad)), ([], unreadable))
+        self.assertEqual(rc.touched(good[:good.rindex("\n")][:good.rindex("\n+")]), unreadable)
+        self.assertEqual(rc.touched(""), [])
+
     def test_three_functions(self):
         # E26
         body = fx.pairs()["two_adjacent"]
@@ -262,7 +361,7 @@ class Compiler(unittest.TestCase):
         # The frozen pair is a decided function proof, not only a set of proved regions.
         self.assertEqual({k: claim[k] for k in fields if k != "semanticKey"}, dict(
             comparison="base.after_refines_base.before", direction="new_refines_old",
-            conclusion="source_returns_implies_target_returns", basis="function-theorem", status="PROVED"))
+            conclusion="behavioral_refinement", basis="function-theorem", status="PROVED"))
         self.assertEqual(row["scope"], "Function")
         proof = json.loads((evidence / "function.json").read_text())
         self.assertEqual((proof["theorem"], proof["conclusion"]), (row["function"]["theorem"], claim["conclusion"]))

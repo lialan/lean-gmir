@@ -11,7 +11,7 @@ from ..graph.ports import interfaces
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import Groups
-from ..graph.relate import Correspondence, Steps, inert, pairs_of, trap_gaps
+from ..graph.relate import Correspondence, Steps, inert, pairs_of, removable, trap_gaps
 from ..relations import frame_of
 from .audit import Audit
 
@@ -144,8 +144,7 @@ def ownership(graphs, context, coverage, regions):
                 owner[i] += 1
                 ins = g.instrs[i]
                 ok = {"unreachable": i not in g.reach_instr, "constant": ins["opKey"] == "const",
-                      "control": inert(ins), "dead": ins["effects"] is None and not ins["writes"]
-                      and ins["valueIdentity"] == "structural"}.get(row["kind"], False)
+                      "control": inert(ins), "dead": removable(ins, s)}.get(row["kind"], False)
                 demand(ok, "coverage.deletions[]." + row["kind"], ins["id"])
                 if row["kind"] == "dead":
                     dead.add(i)

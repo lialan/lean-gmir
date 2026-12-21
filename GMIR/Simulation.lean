@@ -666,13 +666,20 @@ theorem edge_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds 
     exact transfer_related h po pn ok.1 so sn (fun _ _ => False) (fun _ _ f => f.elim) _ _
       (.inr (List.mem_map.2 ⟨i, mi, rfl⟩))
 
+/-- The observed registers agree in width and place, and the old one is refined by the new one. -/
+def seenOK (D : Rel) : List (Nat × Nat) → List (Nat × Nat) → Bool
+  | [], [] => true
+  | a :: as, b :: bs =>
+    a.1 == b.1 && place a.2 == place b.2 && D.related a.1 a.2 b.2 && seenOK D as bs
+  | _, _ => false
+
 /-- `Γ` gives the relation at the entry of each block. -/
 def termOK (Γ : Nat → Rel) (D : Rel) : Jump → Jump → Bool
   | .br t po, .br t' pn => t == t' && edgeOK D po pn (Γ t)
   | .brcond c t tp f fp, .brcond c' t' tp' f' fp' =>
     D.related 1 c c' && t == t' && f == f' && edgeOK D tp tp' (Γ t) && edgeOK D fp fp' (Γ f)
   | .ret tag obs, .ret tag' obs' =>
-    tag == tag' && obs == obs' && obs.all (fun o => D.related o.1 o.2 o.2)
+    tag == tag' && seenOK D obs obs'
   | _, _ => false
 
 /-- One block: the old result is matched by the new block. -/
@@ -684,12 +691,15 @@ def BlockSim (Γ : Nat → Rel) (D : Rel) (bo bn : Block) : Prop :=
     | .next c => ∃ c', bn.exec sn = .next c' ∧ c'.pc = c.pc ∧ (Γ c.pc).Holds c.regs c'.regs
 
 theorem seenAll_of {D : Rel} {so sn : Regs} (h : D.Holds so sn) :
-    ∀ obs : List (Nat × Nat), obs.all (fun o => D.related o.1 o.2 o.2) = true →
-      SeenAll (obs.map fun (w, r) => ⟨w, r, so w r⟩) (obs.map fun (w, r) => ⟨w, r, sn w r⟩)
-  | [], _ => trivial
-  | o :: obs, ok => by
-    simp only [List.all_cons, Bool.and_eq_true] at ok
-    exact ⟨⟨rfl, rfl, h.related ok.1⟩, seenAll_of h obs ok.2⟩
+    ∀ as bs : List (Nat × Nat), seenOK D as bs = true →
+      SeenAll (as.map fun (w, r) => ⟨w, r, so w r⟩) (bs.map fun (w, r) => ⟨w, r, sn w r⟩)
+  | [], [], _ => trivial
+  | (w, a) :: as, (w', b) :: bs, ok => by
+    simp only [seenOK, Bool.and_eq_true, beq_iff_eq] at ok
+    obtain ⟨⟨⟨rfl, p⟩, r⟩, rest⟩ := ok
+    exact ⟨⟨p, rfl, h.related r⟩, seenAll_of h as bs rest⟩
+  | [], _ :: _, ok => by simp [seenOK] at ok
+  | _ :: _, [], ok => by simp [seenOK] at ok
 
 theorem term_sound {Γ : Nat → Rel} {D : Rel} {xo xn : Jump} {so sn : Regs} (h : D.Holds so sn)
     (ok : termOK Γ D xo xn = true) :
@@ -717,8 +727,8 @@ theorem term_sound {Γ : Nat → Rel} {D : Rel} {xo xn : Jump} {so sn : Regs} (h
       · simp only [one, ite_false]
         exact ⟨_, rfl, rfl, edge_sound h ef⟩
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨rfl, rfl⟩, r⟩ := ok
-    exact ⟨_, rfl, rfl, seenAll_of h _ r⟩
+    obtain ⟨rfl, r⟩ := ok
+    exact ⟨_, rfl, rfl, seenAll_of h _ _ r⟩
 
 theorem BlockSim.mk {Γ : Nat → Rel} {D D' : Rel} {io inw : List Inst} {xo xn : Jump}
     (insts : InstsSim D io inw D') (term : termOK Γ D' xo xn = true) :

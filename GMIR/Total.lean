@@ -693,22 +693,8 @@ theorem DefinedOn.of_entryRegs {ins : List (Nat × Nat)} {xs : List (Nat × Nat 
 /-- An admissible entry state that separates the two programs refutes the total
     conclusion: its second part is the refinement on the admissible inputs. -/
 theorem Program.not_total_of_refutes {old new : Program} {ins : List (Nat × Nat)}
-    {xs : List (Nat × Nat × Nat)} {n m : Nat} (d : definedOnB ins xs = true)
-    (h : old.refutes new (entryRegs xs) n m = true) : ¬ old.Total new (DefinedOn ins) := by
-  intro t
-  have r := t.2.returns
-  unfold Program.refutes at h
-  cases ho : old.machine.run n (Program.init (entryRegs xs)) with
-  | next _ => simp [ho] at h
-  | undef => simp [ho] at h
-  | done o =>
-    obtain ⟨o', ret, rel⟩ := r (entryRegs xs) (DefinedOn.of_entryRegs d) o ⟨n, ho⟩
-    cases hn : new.machine.run m (Program.init (entryRegs xs)) with
-    | next _ => simp [ho, hn] at h
-    | undef => exact Machine.not_returns_of_undefined ⟨m, hn⟩ ret
-    | done o'' =>
-      have := Machine.Returns.unique ret ⟨m, hn⟩
-      subst this
-      simp [ho, hn, Obs.refinesB_of rel] at h
+    {xs : List (Nat × Nat × Nat)} {eo en : Ending} (d : definedOnB ins xs = true)
+    (h : old.refutes new (entryRegs xs) eo en = true) : ¬ old.Total new (DefinedOn ins) :=
+  fun t => Program.not_refinesOn_of_refutes (DefinedOn.of_entryRegs d) h t.2
 
 end GMIR

@@ -230,8 +230,8 @@ FROZEN = ROOT / "tests/gmir/fixtures/24.0.0git"
 PASS = "amdgpu-postlegalizer-combiner"
 
 
-def offline(directory, sides, *, patch=None, trust="local-files", occurrence=0, head=None, name=PASS):
-    """Write a saved directory. `sides` maps base or patched to raw texts."""
+def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, name=PASS):
+    """Write a saved directory. `sides` maps base or patched to raw texts, `paths` are recorded sensitive paths."""
     import hashlib
     import json
     import region_capture
@@ -255,7 +255,7 @@ def offline(directory, sides, *, patch=None, trust="local-files", occurrence=0, 
                    logFiles=logs)
     capture = region_capture.document(
         pairing=pairing, source="paired-replay" if logs else "supplied", snapshots=snapshots, compiler=identity,
-        pair=dict(status="not-run", checks={}), manager="legacy", trust=trust)
+        pair=dict(status="not-run", checks={}), manager="legacy", paths=paths)
     (directory / "capture.json").write_text(json.dumps(capture))
     if patch is not None:
         (directory / "patch.diff").write_text(patch)

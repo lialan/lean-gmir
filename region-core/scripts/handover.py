@@ -525,10 +525,10 @@ so no digest check catches it. Strict replay renders the composition again, and 
 
 - A function row is `PROVED` only if the Lean kernel checked `GMIR.Program.Refines old new` or
   `GMIR.Program.Total old new (DefinedOn inputs)`. The theorem depends on `propext`, `Classical.choice` and
-  `Quot.sound` only. `GMIR.Program.Refines` is the contract `RegionCore.BehaviorRefines`. The conclusion
-  label `source_returns_implies_target_returns` names only its return clause.
+  `Quot.sound` only. `GMIR.Program.Refines` is the contract `RegionCore.BehaviorRefines`. Its conclusion
+  label is `behavioral_refinement`.
 - A function row is `REFUTED` at function level only if the kernel checked `¬ GMIR.Program.Refines old new`
-  from one concrete entry state.
+  from one concrete entry state. A step limit refutes nothing: divergence needs a cycle that the kernel checks.
 - Trusted Python: the MIR reader, the capture, the graph projection, `integration/region_program.py` (it
   renders the two programs and the theorem statement), and strict replay. Lean prints both programs again
   and replay compares them with the graphs.

@@ -216,5 +216,18 @@ def function(op, flags, ins, outs):
     return apply
 
 
+def traps(op, types, values):
+    """Undefined behavior of a division: a zero or poison divisor, or signed overflow.
+
+    This is `Expr.traps` of GMIR/Program.lean. A poison divisor can be zero, and
+    a poison dividend can be the signed minimum.
+    """
+    if op not in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM"):
+        return False
+    (a, b), w = values, int(types[1][1:])
+    return b in (POISON, 0) or op[2] == "S" and b == (1 << w) - 1 and a in (POISON, 1 << (w - 1))
+
+
 class Semantics:
     function = staticmethod(function)
+    traps = staticmethod(traps)

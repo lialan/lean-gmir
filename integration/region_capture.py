@@ -8,17 +8,15 @@ import subprocess
 
 from mir import Invalid, Unsupported
 from region_graph import build_graph, read_functions
-from region_core import schema
+from region_core import contract, schema
 from region_core.graph.model import content_digest
 from worker import HEADER
 
 SNAPSHOTS = ("base.before", "base.after", "patched.before", "patched.after")
 SAFE = re.compile(r"[-\w.$]+")
-# Capture trust of a patch that touches one of the files below.
-UNTRUSTED = "pr-modified-format-or-opcodes"
+# Capture trust of a patch that touches a sensitive file (contract.SENSITIVE). One rule for generation and replay.
+UNTRUSTED = contract.UNTRUSTED_CAPTURE
 LIMITS = dict(wallSeconds=30, addressSpaceBytes=32 << 30, outputBytes=512 << 20, testFiles=256, functions=4096)
-# A change to one of these files can change how every later snapshot reads.
-SENSITIVE = ("MIRPrinter", "MIParser", "MachineVerifier", "LowLevelType", "GenericOpcodes.td", "TargetOpcodes.def")
 
 
 class CaptureLimit(ValueError):
@@ -184,10 +182,58 @@ def compiler_identity(path):
                 build=[s.strip() for s in text.splitlines() if "build" in s.lower()])
 
 
+def patch_name(text):
+    """A file name of a patch header without quotes, time stamp and the usual one-character prefix."""
+    text = text.partition("\t")[0]
+    if len(text) > 1 and text[0] == text[-1] == '"':
+        text = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8) & 255]), text[1:-1].encode()).decode(errors="replace")
+    return re.sub(r"^[abciow12]/", "", text)  # a b, or diff.mnemonicPrefix. Another prefix stays in the name.
+
+
+def patch_files(diff):
+    """Each file name in the headers of a Git patch, with any path prefix or none.
+
+    The line counts of a hunk separate its content from the headers. A part
+    that this reader cannot follow, for example a combined diff, a submodule or
+    a text without a file header, raises `Invalid`: a path could be missing.
+    """
+    lines, names, k, open_file = diff.split("\n"), [], 0, False
+    while k < len(lines):
+        line = lines[k].rstrip("\r")
+        k += 1
+        if line.startswith("diff --git "):
+            rest, open_file = line[len("diff --git "):], False
+            words, half = re.findall(r'"(?:[^"\\]|\\.)*"|\S+', rest), len(rest) // 2
+            if len(words) != 2:  # A name with a space. The two names are equal, or the complete text stays.
+                words = [rest[:half], rest[half + 1:]] if patch_name(rest[:half]) == patch_name(rest[half + 1:]) else [rest]
+            names += map(patch_name, words)
+        elif line.startswith("--- ") and k < len(lines) and lines[k].startswith("+++ "):
+            names += [patch_name(line[4:]), patch_name(lines[k].rstrip("\r")[4:])]
+            k, open_file = k + 1, True
+        elif m := re.fullmatch(r"(?:rename|copy) (?:from|to) (.+)", line):
+            names.append(patch_name(m[1]))
+        elif (m := re.match(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)) and open_file:
+            old, new = (int(x or 1) for x in m.groups())
+            while old or new:
+                kind = lines[k][:1] if k < len(lines) else "end"
+                if kind not in ("", " ", "\r", "-", "+", "\\"):
+                    raise Invalid("hunk content")
+                old, new, k = old - (kind not in ("+", "\\")), new - (kind not in ("-", "\\")), k + 1
+                if old < 0 or new < 0:
+                    raise Invalid("hunk line count")
+        elif re.match(r"--- |\+\+\+ |@@|diff -|Submodule |index \S+ 160000$|(?:\w+ )+mode 160000$", line):
+            raise Invalid("patch header " + line[:40])
+    if diff.strip() and not names:
+        raise Invalid("no file header")
+    return names
+
+
 def touched(diff):
-    """Paths of a patch that can change the printed form or the opcode set."""
-    paths = re.findall(r"^(?:\+\+\+ b/|--- a/|rename (?:from|to) )(.+)$", diff, re.M)
-    return sorted({p for p in paths if any(s in p for s in SENSITIVE)})
+    """Paths of a patch that can change the printed form or the opcode set. An unreadable patch counts as one."""
+    try:
+        return contract.sensitive(patch_files(diff))
+    except Invalid:
+        return [contract.UNREADABLE_PATCH]
 
 
 def store(directory, data):
@@ -213,14 +259,14 @@ def fetch(directory, sha):
 
 
 def document(*, pairing, source, snapshots, pair, argv=(), compiler=None, manager="unknown", changed=(), structural=None,
-             trust="local-files", paths=None, limits=LIMITS):
-    extra = dict(paths=paths) if paths else {}
+             paths=(), limits=LIMITS):
+    """A `Capture/v1` record. Its trust follows from the sensitive paths only (contract.capture_trust)."""
     return schema.stamp(
         "Capture/v1", pairing=pairing, source=source, argv=[list(map(str, a)) for a in argv], captureCompiler=compiler,
         modelPin=HEADER["llvm"], passManager=manager,
         snapshots={k: snapshots.get(k) or dict(missing="not captured") for k in SNAPSHOTS}, pairCheck=pair,
         structuralChecks=structural or {}, changedList=list(changed), limits=dict(limits),
-        trust=dict(capture=trust, **extra))
+        trust=contract.capture_trust(paths))
 
 
 def outside_body(text, name):

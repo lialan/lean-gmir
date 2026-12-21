@@ -6,7 +6,7 @@ Derived facts stay in this object and never enter the document digest.
 """
 from functools import cached_property
 
-from ..canon import RegionError, digest, require
+from ..canon import InvalidProgram, RegionError, digest, require
 from .. import schema
 from . import cfg
 
@@ -215,6 +215,8 @@ class Graph:
                         self.merges[b][loc] = self.add("merge", b, loc, ty, f"merge/{self.blocks[b]}/{loc}")
         self.operands = [None] * len(instrs)
         self.write_info = {}
+        # What the writes of each instruction read, also for a full write, which has no value of its own.
+        self.write_reads = {}
         self.out_state = [None] * len(self.blocks)
         pending = {}
         self.in_state = [None] * len(self.blocks)
@@ -235,11 +237,14 @@ class Graph:
                 self.operands[i] = [self.read(r, state, pending) for r in ins["reads"]]
                 for k, w in enumerate(ins["writes"]):
                     value = self.read(w["value"], state, pending)
+                    self.write_reads.setdefault(i, []).append(value)
                     loc = w["location"]
                     if full_write(w):
                         state[loc] = value
                         continue
                     guard = None if w["guard"] is None else self.read(w["guard"], state, pending)
+                    if guard is not None:
+                        self.write_reads[i].append(guard)
                     v = self.add("write", i, k, locations[loc], f"{ins['id']}!{k}")
                     self.write_info[v] = (value, guard, state[loc] if keeps_old(w) else None)
                     state[loc] = v
@@ -324,6 +329,7 @@ class Graph:
                 self.operands[i] = [find(v) for v in row]
         self.write_info = {v: tuple(None if x is None else find(x) for x in t)
                            for v, t in self.write_info.items()}
+        self.write_reads = {i: [find(v) for v in row] for i, row in self.write_reads.items()}
         self.incoming = {v: {e: find(x) for e, x in t.items()}
                          for v, t in self.incoming.items() if v not in replace}
         self.conditions = [c and (find(c[0]), c[1]) for c in self.conditions]
@@ -366,8 +372,16 @@ class Graph:
         self.reach_instr = {i for b in self.order for i in range(*self.ranges[b])}
 
     def check_dominance(self):
-        """Each definition must come before its use on every path."""
+        """Each definition must come before its use on every path.
+
+        This covers each read of a reachable instruction, edge and exit. The
+        executor and the proofs rely on it: without it a value has no meaning.
+        """
         known = set()
+
+        def ordered(condition, message, v):
+            if not condition:
+                raise InvalidProgram(f"{message} {self.name(v)}")
 
         def before(v, b, i):
             kind, a, _ = self.value[v]
@@ -375,14 +389,21 @@ class Graph:
                 return
             d = self.home_of(v)
             if d == b:
-                require(kind == "merge" or a < i, "definition after its use " + self.name(v))
+                ordered(kind == "merge" or a < i, "definition after its use", v)
             elif (d, b) not in known:
-                require(d in self.reachable and cfg.dominates(self.idom, d, b),
-                        "definition does not dominate its use " + self.name(v))
+                ordered(d in self.reachable and cfg.dominates(self.idom, d, b),
+                        "definition does not dominate its use", v)
                 known.add((d, b))
+        for v in self.phis[self.entry]:
+            # The first run of the entry block comes from no predecessor, also if a loop leads back to it.
+            ordered(False, "phi without a value at the function entry", v)
         for i, row in enumerate(self.operands):
             for v in row or ():
                 before(v, self.home[i], i)
+        for i, row in self.write_reads.items():
+            for v in row:
+                # A write can store a result of its own instruction.
+                before(v, self.home[i], i + 1)
         end = len(self.instrs)
         for v, table in self.incoming.items():
             for e, x in table.items():

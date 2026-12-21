@@ -5,7 +5,7 @@ from unittest import mock
 from support import bind, flow, load, observe, setup, verdict
 from region_core.alignment import matching, plan
 from region_core.binding.audit import erased
-from region_core.canon import RegionError
+from region_core.canon import InvalidProgram, RegionError
 from region_core.effects import demand, observed_entries
 from region_core.graph import relate
 from region_core.graph.relate import pairs_of
@@ -94,6 +94,25 @@ class ConditionalWrites(unittest.TestCase):
         for form in ("[0:0] := 7", "[30:16] := 7"):
             with self.assertRaisesRegex(RegionError, "bitRange"):
                 flow.graph(write(form, "  $A := $X\n"))
+
+    def test_each_write_reads_an_earlier_definition(self):
+        """A full write leaves no value of its own, so its reads need their own check."""
+        late = "  v = and $X, 255\n"
+        for form in (" := v", " := 7 if v", " := v lanes 3", "[0:32] := v"):
+            with self.subTest(form):
+                flow.graph(write(form, late))
+                # A later write can hide the value. The program is still malformed.
+                for rest in ("", "  $A := 1\n"):
+                    with self.assertRaisesRegex(InvalidProgram, "definition after its use"):
+                        flow.graph(write(form, after=late + rest))
+
+    def test_the_entry_block_has_no_phi(self):
+        """The function start is no predecessor, so a phi has no value there, also if a loop gives it one later."""
+        text = "{}P:\n  v = phi {}\n  c:i1 = eq $x, 0\n  ? c X P\nX:\n  ret {}\n"
+        flow.graph(text.format("E:\n  -> P\n", "E:1 P:v", "v"))
+        for seen in ("v", "$x"):
+            with self.subTest(seen), self.assertRaisesRegex(InvalidProgram, "phi without a value at the function entry"):
+                flow.graph(text.format("", "P:v", seen))
 
     def test_checker_alone(self):
         """A plan that pairs the two writes fails, whoever wrote it."""

@@ -721,24 +721,29 @@ theorem nondet_diverges {s : M.State} {d : List Empty → Prop} :
         exact ⟨t, ht⟩) s h
     exact ⟨f, ⟨f0, fs⟩, fun l => (hd l).trans (seen f l).symm⟩
 
+/-- A set of states diverges if a nonempty run leads from each state back to the set. -/
+theorem diverges_of_legs (P : M.State → Prop)
+    (H : ∀ s, P s → ∃ k t, 0 < k ∧ M.run k s = .next t ∧ P t) :
+    ∀ s, P s → M.Diverges s := by
+  intro s ps n
+  induction n using Nat.strongRecOn generalizing s with
+  | _ n ih =>
+    obtain ⟨k, t, pos, hk, pt⟩ := H s ps
+    by_cases le : n ≤ k
+    · cases e : M.run n s with
+      | next u => exact ⟨u, rfl⟩
+      | done o => have := run_done_mono e le; rw [hk] at this; cases this
+      | undef => have := run_undef_mono e le; rw [hk] at this; cases this
+    · obtain ⟨u, hu⟩ := ih (n - k) (by omega) t pt
+      refine ⟨u, ?_⟩
+      rw [show n = k + (n - k) by omega, run_add, hk]
+      exact hu
+
 /-- A state that a nonempty run reaches again diverges. This is checked
     evidence of divergence. A run that only exceeds its fuel is not. -/
 theorem diverges_of_cycle {s : M.State} {k : Nat} (pos : 0 < k) (h : M.run k s = .next s) :
-    M.Diverges s := by
-  have far : ∀ n, M.run (n*k) s = .next s := by
-    intro n
-    induction n with
-    | zero => simp
-    | succ n ih => rw [Nat.succ_mul, run_add, ih]; exact h
-  intro n
-  cases e : M.run n s with
-  | next t => exact ⟨t, rfl⟩
-  | done o =>
-    have := run_done_mono e (Nat.le_mul_of_pos_right n pos)
-    rw [far n] at this; cases this
-  | undef =>
-    have := run_undef_mono e (Nat.le_mul_of_pos_right n pos)
-    rw [far n] at this; cases this
+    M.Diverges s :=
+  diverges_of_legs (· = s) (fun _ e => ⟨k, s, pos, e ▸ h, rfl⟩) s rfl
 
 theorem Diverges.of_reaches {s t : M.State} (a : M.Reaches s t) (h : M.Diverges t) :
     M.Diverges s := by

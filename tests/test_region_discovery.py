@@ -247,7 +247,7 @@ class RD02(unittest.TestCase):
     def test_RD02_default_conclusion_is_proved(self):
         row = report("default")["cm"]
         self.assertEqual((row["status"], row["scope"], row["conclusion"]),
-                         ("PROVED", "Function", "source_returns_implies_target_returns"))
+                         ("PROVED", "Function", "behavioral_refinement"))
         self.assertEqual(row["function"]["theorem"], "GMIR.Program.Refines Composition.old Composition.new")
         self.assertNotIn("legacy", row)
         composition = loads((evidence_of("default", "cm") / "composition.json").read_bytes())

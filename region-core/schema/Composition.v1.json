@@ -10,7 +10,12 @@
      }
     }
    },
-   "conclusion": "str",
+   "conclusion": {
+    "enum": [
+     "behavioral_refinement",
+     "total_on_admissible_inputs"
+    ]
+   },
    "gamma": {
     "list": "any"
    },
@@ -49,6 +54,6 @@
   }
  },
  "defs": {},
- "revision": 2,
+ "revision": 3,
  "schema": "Composition/v1"
 }

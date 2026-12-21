@@ -47,7 +47,7 @@ uses it, because `prove_batch` has no command-specific branch.
 | --- | --- | --- |
 | Input | Two complete snapshots and a function name | One rewrite with its guard |
 | Contract | `ComparisonContract/v1`: entry inputs, ordered observations, admissible domain, target, conclusion | Typed DAG, guard, layout and conclusion |
-| Conclusions | `source_returns_implies_target_returns`, `total_on_admissible_inputs` | `rewrite_refinement`, `equivalence` |
+| Conclusions | `behavioral_refinement` ([Phase 2.6](../phase26/refinement.md)), `total_on_admissible_inputs` | `rewrite_refinement`, `equivalence` |
 | Deciding basis | `function-theorem`, `function-refutation` | `region-certificate` |
 | Scope | `Function` | `ValueSlice` |
 
@@ -109,7 +109,8 @@ Strict replay performs these checks.
 2. Comparison, function, input, pass, direction, conclusion and semantic key
    are recomputed from the stored inputs.
 3. Snapshots are parsed again. Graphs, contract, regions and bindings must agree.
-4. Every local certificate is checked in one fresh process.
+4. `leanchecker` rechecks the compiled libraries `GMIR` and `RegionCore` once. Every local certificate is
+   checked in one fresh process.
 5. The function theorem or refutation is rendered again and checked by Lean.
 6. The status must match the evidence. A decided function cannot be reported as
    open, a changed function cannot be reported as unchanged, and an untrusted

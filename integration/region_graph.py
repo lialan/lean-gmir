@@ -18,7 +18,7 @@ import analysis  # noqa: E402
 from mir import FLAGS, Invalid, Unsupported  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
-from target import byte_order, subtargets, target_fields  # noqa: E402
+from target import Unknown, byte_order, describe  # noqa: E402
 from worker import HEADER  # noqa: E402
 
 TABLE = Path(__file__).with_name("region_opcodes.json")
@@ -191,7 +191,7 @@ class Builder:
         spans = [b["start"] for b in blocks] + [len(f["body"])]
         ids = {"%" + b["name"]: k for k, b in enumerate(blocks)}
         if len(ids) != len(blocks):
-            raise Unsupported("duplicate block")
+            raise Invalid("duplicate block")
         table, rows = [], []
         # Register names resolve in a first pass, since phis read forward.
         for k, b in enumerate(blocks):
@@ -377,6 +377,16 @@ class Builder:
         record["opKey"] = key
         return record
 
+    @staticmethod
+    def target(text, ids, message, pattern=analysis.BLOCK_REF):
+        """The index of a block that the function has. A missing block is invalid MIR, not undefined behavior."""
+        m = re.fullmatch(pattern, text)
+        if not m:
+            raise Unsupported(message)
+        if m[1] not in ids:
+            raise Invalid(f"missing block {m[1][1:]}: {message}")
+        return ids[m[1]]
+
     def control(self, k, here, ids, blocks, edges, exits):
         """Build identified edges. Unknown control stays an explicit gap."""
         block = blocks[k]
@@ -389,10 +399,8 @@ class Builder:
                 raise Unsupported("instruction after terminator " + row[4])
         listed = []
         for s in block.get("successors", []):
-            m = re.fullmatch(analysis.BLOCK_REF + r"(?:\((?:0x[\da-fA-F]+|\d+)\))?", s)
-            if not m or m[1] not in ids:
-                raise Unsupported("unknown CFG destination")
-            listed.append(ids[m[1]])
+            listed.append(self.target(s, ids, "unknown CFG destination",
+                                      analysis.BLOCK_REF + r"(?:\((?:0x[\da-fA-F]+|\d+)\))?"))
         if len(set(listed)) != len(listed):
             raise Unsupported("duplicate successor of " + name)
         if block.get("successorSource") == "partial" and not (tail and tail[-1][4] in RETURNS):
@@ -426,19 +434,13 @@ class Builder:
             conds = []
         condition = None
         if conds:
-            m = re.fullmatch(analysis.BLOCK_REF, conds[0][5][1])
             condition = self.read(conds[0][5][0], conds[0][0])
             if condition["type"] != "i1":
                 self.unknown("branch-condition-type", name, condition["type"])
-            if not m or m[1] not in ids:
-                raise Unsupported("unknown conditional destination")
-            outcomes.append((ids[m[1]], True))
+            outcomes.append((self.target(conds[0][5][1], ids, "unknown conditional destination"), True))
         last = None
         if jumps:
-            m = re.fullmatch(analysis.BLOCK_REF, jumps[0][5][0])
-            if not m or m[1] not in ids:
-                raise Unsupported("unknown branch destination")
-            last = ids[m[1]]
+            last = self.target(jumps[0][5][0], ids, "unknown branch destination")
         elif listed and k + 1 < len(blocks) and (conds or len(listed) == 1):
             last = k + 1
         if last is not None:
@@ -480,9 +482,8 @@ class Builder:
                     raise Unsupported("malformed phi")
                 seen = set()
                 for value, block in zip(args[::2], args[1::2]):
-                    m = re.fullmatch(analysis.BLOCK_REF, block)
-                    p = ids.get(m[1]) if m else None
-                    if p is None or p in seen or p not in into.get(k, {}):
+                    p = self.target(block, ids, "phi with a repeated or foreign predecessor")
+                    if p in seen or p not in into.get(k, {}):
                         raise Unsupported("phi with a repeated or foreign predecessor")
                     seen.add(p)
                     # A phi names each predecessor once, for all of its edges.
@@ -566,23 +567,41 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None):
 
 @lru_cache(maxsize=8)
 def embedded_target(text):
-    return target_fields(text), subtargets(text)
+    """The machine description of the snapshot (target.describe), or None and the reason."""
+    try:
+        return describe(text), None
+    except Unknown as exc:
+        return None, str(exc)
+
+
+def architecture(text):
+    machine = embedded_target(text)[0]
+    return (machine["triple"] if machine else "").partition("-")[0]
 
 
 def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
     """Describe one side. Missing required fields are errors, never defaults.
 
-    A dump without its IR function hides the CPU and the features. An IR
-    function without these attributes states that no CPU was selected.
+    The machine is the description that target.describe reads from the module
+    text of the pinned LLVM tools. A dump without its IR function, or a module
+    that the tools do not accept, has no machine: `target-unknown`, and no
+    profile. An IR function without target attributes states that no CPU was
+    selected.
     """
     stage = flags_of(function)
-    target, attributes = embedded_target(snapshot_text)
-    attributes = attributes.get(name)
-    for k, ok in (("triple", target["triple"]), ("datalayout", byte_order(target["layout"]) is not None),
-                  ("target-cpu", attributes is not None)):
+    target, problem = embedded_target(snapshot_text)
+    if target is None:
+        raise Unsupported("target-unknown: " + problem)
+    if name not in target["functions"]:
+        raise Unsupported("target-unknown: no IR definition of the function")
+    attributes = target["functions"][name]["attributes"]
+    for k, ok in (("triple", target["triple"]), ("datalayout", byte_order(target["layout"]) is not None)):
         if not ok:
             raise Unsupported("missing field " + k)
-    features = sorted(x for x in attributes.get("target-features", "").split(",") if x)
+    # LLVM applies the features in order: a later entry can clear an earlier one and each feature
+    # that implies it (MCSubtargetInfo ApplyFeatureFlag). The identity is the ordered list, so two
+    # orders compare as different machines even when their effective sets could agree.
+    features = [x for x in attributes.get("target-features", "").split(",") if x]
     waves = [n for n in (16, 32, 64) if f"+wavefrontsize{n}" in features]
     wave = waves[0] if len(waves) == 1 else "contradictory" if waves else "unspecified"
     both = sorted({x[1:] for x in features if x[0] == "+"} & {x[1:] for x in features if x[0] == "-"})
@@ -601,7 +620,10 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
         semantics=dict(profile=HEADER["profile"], llvm=HEADER["llvm"], protocol=HEADER["protocol"]), decoder=na,
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],
         gaps=[k + " not set" for k in ("target-cpu", "target-features") if k not in attributes] + problems,
-        provenance=dict(layout=target["layout"], opcodeTable=hashlib.sha256(TABLE.read_bytes()).hexdigest()),
+        # The complete machine: the contract compares it, and each difference blocks each function claim.
+        provenance=dict(layout=target["layout"], opcodeTable=hashlib.sha256(TABLE.read_bytes()).hexdigest(),
+                        machine=dict(triple=target["triple"], datalayout=target["layout"],
+                                     moduleFlags=target["moduleFlags"], function=target["functions"][name]["header"])),
         observationRule=dict(version=1, inputs="entry physical copies",
                              outputs="reaching definitions of the registers used by a return, or trailing output copies",
                              terminators=sorted(RETURNS)),
@@ -616,4 +638,4 @@ def graph_of(text, name, side, profile=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             (embedded_target(text)[0]["triple"] or "").partition("-")[0]))
+                             architecture(text)))

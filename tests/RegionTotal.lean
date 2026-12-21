@@ -473,9 +473,63 @@ example : definedOnB [(32, 1)] [(1, 1, 0)] = false := by decide
 
 example : DefinedOn [(32, 1)] (entryRegs [(32, 1, 5)]) := DefinedOn.of_entryRegs (by decide)
 
+/-! ### The endings of a refutation
+
+`climb` adds 1 to register 2 in each pass of a loop without an exit. The first
+branch can skip the loop. -/
+
+def climb : Program :=
+  ⟨[⟨[], .brcond 9 2 [] 1 []⟩,
+    ⟨[⟨32, 2, .bin .add (.input 2) (.lit 1)⟩], .br 1 []⟩,
+    ⟨[], .ret "ret" [(32, 2)]⟩], by decide⟩
+
+/-- The first branch reads the defined value 0, so the run enters the loop. -/
+def enter : List (Nat × Nat × Nat) := [(1, 9, 0), (32, 2, 0)]
+
+def give : Program := ⟨[⟨[], .ret "ret" [(32, 2)]⟩], by decide⟩
+def trapping : Program :=
+  ⟨[⟨[⟨32, 3, .division false false false (.input 2) (.lit 0)⟩], .ret "ret" [(32, 2)]⟩], by decide⟩
+
+/-- Register 2 takes a new value in each pass. No register controls the run, so it is a cycle. -/
+theorem climbs : climb.machine.Diverges (Program.init (entryRegs enter)) :=
+  Program.fate_sound (e := .cycle 1 1 []) (f := .diverges) rfl
+
+/-- A target that diverges is refuted, and so is a source that diverges. -/
+theorem new_divergence : ¬ give.Refines climb :=
+  Program.not_refines_of_refutes (z := entryRegs enter) (eo := .stop 1) (en := .cycle 1 1 []) (by decide +kernel)
+theorem lost_divergence : ¬ climb.Refines give :=
+  Program.not_refines_of_refutes (z := entryRegs enter) (eo := .cycle 1 1 []) (en := .stop 1) (by decide +kernel)
+
+/-- Two runs that diverge refute nothing. -/
+example : climb.refutes climb (entryRegs enter) (.cycle 1 1 []) (.cycle 1 1 []) = false := by decide +kernel
+/-- A run that uses all its steps has no ending. -/
+example : give.refutes climb (entryRegs enter) (.stop 1) (.stop 50) = false := by decide +kernel
+/-- The first block is not part of the cycle. -/
+example : give.refutes climb (entryRegs enter) (.stop 1) (.cycle 0 1 []) = false := by decide +kernel
+/-- A period of 0 shows nothing. -/
+example : give.refutes climb (entryRegs enter) (.stop 1) (.cycle 1 0 []) = false := by decide +kernel
+/-- If the evidence claims that register 2 is kept, its values must agree. They do not. -/
+example : give.refutes climb (entryRegs enter) (.stop 1) (.cycle 1 1 [(32, 2)]) = false := by decide +kernel
+/-- A branch on a register that the evidence does not name is rejected. -/
+example : give.refutes ⟨[⟨[], .brcond 9 0 [] 0 []⟩], by decide⟩ (entryRegs enter) (.stop 1) (.cycle 0 1 []) = false ∧
+    give.refutes ⟨[⟨[], .brcond 9 0 [] 0 []⟩], by decide⟩ (entryRegs enter) (.stop 1) (.cycle 0 1 [(1, 9)]) = true := by
+  decide +kernel
+/-- Source UB refutes nothing, whatever the target does. -/
+example : trapping.refutes give (entryRegs enter) (.stop 1) (.stop 1) = false ∧
+    trapping.refutes climb (entryRegs enter) (.stop 1) (.cycle 1 1 []) = false := by decide +kernel
+/-- Target UB refutes, also if the source diverges. -/
+example : give.refutes trapping (entryRegs enter) (.stop 1) (.stop 1) = true ∧
+    climb.refutes trapping (entryRegs enter) (.cycle 1 1 []) (.stop 1) = true := by decide +kernel
+
 end RefuteTotal
 
 #print axioms GMIR.Program.not_total_of_refutes
+#print axioms GMIR.Program.diverges_of_cycles
+#print axioms GMIR.Program.fate_sound
+#print axioms GMIR.Rule.valid_iff
+#print axioms RefuteTotal.climbs
+#print axioms RefuteTotal.new_divergence
+#print axioms RefuteTotal.lost_divergence
 #print axioms GMIR.DefinedOn.of_entryRegs
 #print axioms RegionTotalTest.give_not_spin
 #print axioms RegionTotalTest.spin_not_give

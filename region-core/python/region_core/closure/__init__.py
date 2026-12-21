@@ -13,7 +13,7 @@ from ..graph.ports import interfaces
 from ..graph.gate import check_plan
 from ..graph.loopdoc import Membership, loop_records, unaligned_loops
 from ..graph.partition import partition
-from ..graph.relate import Steps, inert, pairs_of, trap_gaps
+from ..graph.relate import Steps, inert, pairs_of, removable, trap_gaps
 from ..relations import frame_of
 
 @dataclass
@@ -253,8 +253,7 @@ def own_nodes(result, plan, contract, graphs, pairs, owned, dead):
     for s, g in enumerate(graphs):
         # Ports are not the only live roots. A value can also be used by
         # an unpaired guard, an edge transfer or an observation.
-        discard = {i for i in dead[s] if not g.instrs[i]["effects"] and not g.instrs[i]["writes"]
-                   and g.instrs[i]["valueIdentity"] == "structural"}
+        discard = {i for i in dead[s] if removable(g.instrs[i], s)}
         roots = live_roots(g) if discard else ()
         pending = [i for i in discard if any(v in roots or any(u not in discard for u, _ in g.uses[v])
                                              for v in g.results[i])]

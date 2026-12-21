@@ -46,11 +46,19 @@ def bits(ty):
     return int(ty[1:]) if ty[:1] == "i" and ty[1:].isdecimal() else None
 
 
-def run(graph, inputs, semantics, *, limit=20000, record=None):
+def trap_test(semantics):
+    """`traps(op, types, values)` of the adapter, if it has one. A trap is undefined behavior, not poison."""
+    return getattr(semantics, "traps", None) or (lambda op, types, values: False)
+
+
+def run(graph, inputs, semantics, *, limit=20000, record=None, visit=None):
     """Execute from entry. Return status, observations and edge counts.
 
-    `record` maps a DefId to a list of the values it took, in order.
+    `record` maps a DefId to a list of the values it took, in order. `visit`
+    receives the block index, the definitions and the locations at each block
+    entry, after the phis.
     """
+    traps = trap_test(semantics)
     env, state = {}, dict(inputs)
     hits = {}
     steps, block = 0, graph.entry
@@ -65,6 +73,8 @@ def run(graph, inputs, semantics, *, limit=20000, record=None):
             return state[r["loc"]]
         return int(r["imm"], 16)
     while True:
+        if visit is not None:
+            visit(block, env, state)
         for i in range(*graph.ranges[block]):
             ins = graph.instrs[i]
             if graph.is_phi[i]:
@@ -80,7 +90,10 @@ def run(graph, inputs, semantics, *, limit=20000, record=None):
                 else:
                     f = semantics.function(ins["opKey"], tuple(ins["flags"]),
                                            tuple(r["type"] for r in ins["reads"]), tuple(ins["defs"]))
-                    values = f(*[read(r) for r in ins["reads"]])
+                    xs = [read(r) for r in ins["reads"]]
+                    if traps(ins["opKey"], tuple(r["type"] for r in ins["reads"]), xs):
+                        return dict(status="undefined", observed=None, edges=hits, steps=steps)
+                    values = f(*xs)
                 for k, v in enumerate(values):
                     env[f"{ins['id']}#{k}"] = v
                     if record is not None:
@@ -128,7 +141,11 @@ def straight(graph):
 
 
 def sweep(graph, rows, semantics, keep=0):
-    """Evaluate a straight line for many inputs, one operation at a time."""
+    """Evaluate a straight line for many inputs, one operation at a time.
+
+    Return the observations, the sample bank and one flag for each row that traps.
+    """
+    traps, trapped = trap_test(semantics), [False] * len(rows)
     table = [None] * len(graph.value)
     for v, (kind, a, _) in enumerate(graph.value):
         if v in graph.const:
@@ -143,12 +160,16 @@ def sweep(graph, rows, semantics, keep=0):
             continue
         f = semantics.function(ins["opKey"], tuple(ins["flags"]), tuple(r["type"] for r in ins["reads"]),
                                tuple(ins["defs"]))
-        answers = [f(*xs) for xs in zip(*[table[v] for v in graph.operands[i]])]
+        columns = list(zip(*[table[v] for v in graph.operands[i]]))
+        types = tuple(r["type"] for r in ins["reads"])
+        for r, xs in enumerate(columns):
+            trapped[r] = trapped[r] or traps(ins["opKey"], types, xs)
+        answers = [f(*xs) for xs in columns]
         for k, v in enumerate(graph.results[i]):
             table[v] = [a[k] for a in answers]
     observed = [{(0, slot): table[v][r] for slot, v in graph.observed[0]} for r in range(len(rows))]
     bank = {graph.name(v): tuple(column[-keep:]) for v, column in enumerate(table) if column} if keep else {}
-    return observed, bank
+    return observed, bank, trapped
 
 
 def sample_rows(inputs, count, seed=0):
@@ -179,14 +200,19 @@ def refines(old, new):
 
 
 def differential(old, new, contract, semantics, count, *, keep=8, limit=20000):
-    """Run both graphs on one input set. Return witness, banks and counts."""
+    """Run both graphs on one input set. Return witness, banks and counts.
+
+    `stalled` lists the rows on which exactly one side used all its steps.
+    Such a row is no witness. It only says where to look for a cycle.
+    """
     inputs = contract["entry"]["inputs"]
     rows = sample_rows(inputs, count)
-    result = dict(status="done", inputs=len(rows), completed=0, witness=None, banks=[])
+    result = dict(status="done", inputs=len(rows), completed=0, witness=None, stalled=[], banks=[])
     if straight(old) and straight(new):
-        a, left = sweep(old, rows, semantics, keep)
-        b, right = sweep(new, rows, semantics, keep)
-        outcomes = [(dict(status="done", observed=x), dict(status="done", observed=y)) for x, y in zip(a, b)]
+        a, left, u = sweep(old, rows, semantics, keep)
+        b, right, v = sweep(new, rows, semantics, keep)
+        outcomes = [tuple(dict(status="undefined" if bad else "done", observed=seen) for seen, bad in pair)
+                    for pair in zip(zip(a, u), zip(b, v))]
         result["banks"] = [dict(source="data", old=left, new=right)]
     else:
         outcomes = []
@@ -219,9 +245,9 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000):
         if any(both):
             result["banks"] = [dict(source="data", old=both[0], new=both[1])]
     for row, (x, y) in zip(rows, outcomes, strict=True):
-        if x["status"] != "done":
-            continue
-        if y["status"] == "limit":
+        if (x["status"], y["status"]) in (("done", "limit"), ("limit", "done"), ("limit", "undefined")):
+            result["stalled"].append((row, x, y))
+        if x["status"] != "done" or y["status"] == "limit":
             continue
         result["completed"] += 1
         if y["status"] != "done":

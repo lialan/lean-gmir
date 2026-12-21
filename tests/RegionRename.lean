@@ -1,0 +1,111 @@
+import GMIR.Rename
+import GMIR.Refute
+
+/-!
+The numbers of virtual registers carry no meaning (`GMIR/Rename.lean`).
+
+`old` and `new` are one function. Only `new` has a dead constant, so its return
+register has another number. Before the observation hid that number, the kernel
+accepted a proof for `aligned` (the numbers of a composed proof) and a
+refutation for `new` (the numbers of the claim).
+-/
+
+namespace RegionRename
+open GMIR RegionCore
+
+def loc : Nat := firstLocation + 7
+
+def old : Program := ⟨[⟨[⟨32, 0, .input loc⟩, ⟨32, 1, .bin .and (.input 0) (.lit 15)⟩],
+  .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
+
+/-- The target with the numbers of the proof: each shared instruction has the number of its partner. -/
+def aligned : Program := ⟨[⟨[⟨32, 0, .input loc⟩, ⟨32, 3, .lit 77⟩,
+  ⟨32, 1, .bin .and (.input 0) (.lit 15)⟩], .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
+
+/-- The target with the numbers of the claim: its instruction positions. -/
+def new : Program := ⟨[⟨[⟨32, 0, .input loc⟩, ⟨32, 1, .lit 77⟩,
+  ⟨32, 2, .bin .and (.input 0) (.lit 15)⟩], .ret "ret" [(32, 2)]⟩], by decide +kernel⟩
+
+def D : Rel := { kill := 8 }
+
+theorem proof_aligned : old.Refines aligned :=
+  Program.refines_of_blocks (fun _ => D) (by decide +kernel)
+    (.cons (.mk (D' := D)
+      (InstsSim.append (D₁ := D) (A := [⟨32, 0, .input loc⟩]) (B := [⟨32, 0, .input loc⟩])
+        (.same (by decide +kernel))
+        (InstsSim.append (D₁ := D) (A := []) (B := [⟨32, 3, .lit 77⟩]) (.newOnly (by decide +kernel))
+          (.same (by decide +kernel)))) (by decide +kernel)) (.nil _))
+
+/-- The table sends 0, 1, 2, 3 to 0, 2, 3, 1. Two bits hold one entry. -/
+def table : Nat := 0b01111000
+def inverse : Nat := 0b10011100
+
+theorem table_ok : renamingOK 2 table inverse = true := by decide +kernel
+theorem reads_ok : old.readsOK ⟨4, [(32, 3)]⟩ [0] = true := by decide +kernel
+
+theorem same_program : aligned.rename (tableMap 2 table) = new := rfl
+
+/-- The proof is about the program of the claim. -/
+theorem proof_new : old.Refines new := same_program ▸ proof_aligned.rename table_ok reads_ok
+
+/-- The refutation check is false on the same two programs, for each entry value of a small sample. -/
+theorem no_refutation : ([0, 1, 15, 16, 77, 4294967295].all fun n =>
+    !old.refutes new (entryRegs [(32, loc, n)]) (.stop 1) (.stop 1)) = true := by decide +kernel
+
+/-- Together: no evidence refutes the pair at all. -/
+theorem exclusive (z : Regs) (eo en : Ending) : old.refutes new z eo en = false := by
+  cases h : old.refutes new z eo en
+  · rfl
+  · exact absurd proof_new (Program.not_refines_of_refutes h)
+
+/-! A physical location is visible, so a return from another location is refuted. -/
+
+def left : Program := ⟨[⟨[], .ret "ret" [(32, loc)]⟩], by decide +kernel⟩
+def right : Program := ⟨[⟨[], .ret "ret" [(32, loc + 1)]⟩], by decide +kernel⟩
+def virt : Program := ⟨[⟨[⟨32, 0, .input loc⟩], .ret "ret" [(32, 0)]⟩], by decide +kernel⟩
+
+theorem places_differ : ¬ left.Refines right ∧ ¬ left.Refines virt :=
+  ⟨Program.not_refines_of_refutes (z := entryRegs [(32, loc, 5), (32, loc + 1, 5)]) (eo := .stop 1)
+    (en := .stop 1) (by decide +kernel),
+   Program.not_refines_of_refutes (z := entryRegs [(32, loc, 5)]) (eo := .stop 1) (en := .stop 1)
+    (by decide +kernel)⟩
+
+/-! ## Rejected tables and programs -/
+
+/-- Two registers get one number. -/
+theorem not_injective : renamingOK 2 0b01011000 inverse = false := by decide +kernel
+/-- The second table is not the inverse. -/
+theorem wrong_inverse : renamingOK 2 table table = false := by decide +kernel
+/-- The table would reach the numbers of the physical locations. -/
+theorem too_wide : renamingOK 41 0 0 = false := by decide +kernel
+
+/-- The source reads register 1, and nothing wrote it. -/
+def unwritten : Program := ⟨[⟨[], .ret "ret" [(32, 1)]⟩], by decide⟩
+theorem unwritten_read : unwritten.readsOK ⟨4, [(32, 2)]⟩ [0] = false := by decide +kernel
+
+/-- Why that check is there: the claim holds, and it does not hold after a renaming. -/
+theorem check_needed : unwritten.Refines unwritten ∧
+    ¬ unwritten.Refines (unwritten.rename (tableMap 2 table)) :=
+  ⟨.refl _, Program.not_refines_of_refutes (z := entryRegs [(32, 1, 5), (32, 2, 6)]) (eo := .stop 1)
+    (en := .stop 1) (by decide +kernel)⟩
+
+/-- A register that only one of two paths writes is not written at the join. -/
+def oneSided : Program := ⟨[⟨[⟨1, 0, .input loc⟩], .brcond 0 1 [] 2 []⟩, ⟨[⟨32, 1, .lit 3⟩], .br 2 []⟩,
+  ⟨[], .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
+theorem one_sided_read : oneSided.readsOK ⟨4, [(1, 1), (32, 2)]⟩ [0, 1, 3] = false ∧
+    oneSided.readsOK ⟨4, [(1, 1), (32, 2)]⟩ [0, 1, 1] = false := by decide +kernel
+
+/-- A write of width 1 does not define the register of width 32 with the same number. -/
+def otherWidth : Program := ⟨[⟨[⟨1, 1, .input loc⟩], .ret "ret" [(32, 1)]⟩], by decide +kernel⟩
+theorem other_width : otherWidth.readsOK ⟨4, [(1, 2), (32, 2)]⟩ [0] = false ∧
+    otherWidth.readsOK ⟨4, [(1, 2)]⟩ [0] = false := by decide +kernel
+
+end RegionRename
+
+#print axioms GMIR.Program.Refines.rename
+#print axioms GMIR.Program.rename_refines
+#print axioms GMIR.Program.entry_irrelevant
+#print axioms RegionRename.proof_new
+#print axioms RegionRename.exclusive
+#print axioms RegionRename.places_differ
+#print axioms RegionRename.check_needed

@@ -45,6 +45,12 @@ def check_manifest(files, manifest, certificates):
         identity=manifest["identity"])
     for k in expected:
         demand(expected[k] == manifest[k], "manifest." + k)
+    # The trust of a capture follows from its recorded sensitive paths. A record that says otherwise is rejected.
+    demand(not contracts.trust_problem(files["capture.json"]), "capture.json.trust",
+           contracts.trust_problem(files["capture.json"]) or "")
+    # The trust note repeats the capture. Both say the same, so no reader can see one and the checks the other.
+    demand(manifest["trust"]["capture"] == files["capture.json"]["trust"]["capture"], "manifest.trust.capture",
+           "differs from capture.json")
 
 
 @guarded
@@ -80,7 +86,7 @@ def prepare(directory, adapter):
         profiles.append(profile)
     old, new = graphs
     # Lean decides which conclusion holds: each one has its own theorem statement.
-    demand(contract["conclusion"] in (contracts.RETURNS, contracts.TOTAL), "contract.conclusion")
+    demand(contract["conclusion"] in (contracts.REFINES, contracts.TOTAL), "contract.conclusion")
     again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new),
                             conclusion=contract["conclusion"])
     for k in again:
@@ -174,6 +180,12 @@ def prepare(directory, adapter):
     demand(function is None or refutation is None, "refutation.json", "a function is not proved and refuted")
     demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None or refutation is not None),
            "manifest.trust.binding")
+    blocked = [g["name"] for g in contracts.target_gaps(contract)]
+    for name, claim in (("function.json", function), ("refutation.json", refutation)):
+        demand(not (claim and blocked), name, "a function claim needs one machine: " + ", ".join(blocked))
+        demand(not (claim and contracts.capture_gaps(capture)), name,
+               "a function claim needs a trusted capture: "
+               + ", ".join(contracts.capture_gaps(capture)) + " (trust " + capture["trust"]["capture"] + ")")
     if refutation:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
         for k, v in dict(graphs=manifest["graphs"], contractHash=digest(contract),
@@ -181,7 +193,8 @@ def prepare(directory, adapter):
             demand(refutation[k] == v, "refutation." + k)
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
-        demand(records and all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
+        # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
+        demand(all(x["status"] == "PROVED" for x in records) and len(seen) == len(regions),
                "function.json", "a region is not proved")
         want = dict(composition=digest(composition), graphs=manifest["graphs"], contractHash=digest(contract),
                     conclusion=contract["conclusion"])
@@ -204,7 +217,7 @@ def prepare(directory, adapter):
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
             checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
-                                               refutation["fuel"], contract)
+                                               refutation["ends"], contract)
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
@@ -219,18 +232,22 @@ def check(directory, adapter):
 
 
 def report(regions, records, jobs, gaps, results, stale, function=None, refutation=None):
+    # The adapter rechecks the library before its first certificate or function theorem, and only then.
+    proofs = [*(["certificates"] if jobs else []), *(["library"] if jobs or function or refutation else [])]
     axioms = {a for r in results.values() for a in r["axioms"]} | set((function or refutation or {}).get("axioms", ()))
     return dict(
         status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
                                          conclusion=function["conclusion"]) if function else dict(
             status="REFUTED", theorem=refutation["theorem"], scope="Function", inputs=refutation["inputs"],
+            ends={s: e["kind"] for s, e in refutation["ends"].items()},
+            assumptions=contracts.assumptions(refutation["ends"]),
             conclusion=refutation["conclusion"]) if refutation else None,
         regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
         gaps=gaps, searchDepsChanged=stale,
         skipped=[dict(regionId=x["regionId"], **x["failure"]) for x in records if x["failure"]],
         rechecked=["snapshots", "profiles", "graphs", "contract", "alignment", "coverage", "regions", "relations",
-                   "instances", "proof-plan", "certificates", "library", *(["composition"] if function else []),
+                   "instances", "proof-plan", *proofs, *(["composition"] if function else []),
                    *(["refutation"] if refutation else [])],
         trusted=["MIR text parser", "operation table", "Python binding check", "capture by the compiler",
                  *(["GMIR program renderer"] if function or refutation else []), "kernel and axioms " + ", ".join(sorted(axioms))])

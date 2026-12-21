@@ -157,14 +157,13 @@ class LeanBinding(unittest.TestCase):
         for name in self.wrong:
             with self.subTest(name):
                 row = self.wrong_rows[name]
-                if name == "F6_trap_moved_up":
-                    # The moved division can trap where the old function returns. The model stops here.
-                    self.assertEqual((row["status"], row["reason"]), ("UNSUPPORTED", "may-trap"))
-                else:
-                    # The kernel runs both functions on one entry state and proves the difference.
-                    self.assertEqual((row["status"], row["function"]["status"], row["function"]["axioms"]),
-                                     ("REFUTED", "REFUTED", AXIOMS))
-                    self.assertTrue(row["function"]["theorem"].startswith("¬ GMIR.Program.Refines"))
+                # The kernel runs both functions on one entry state and proves the difference.
+                self.assertEqual((row["status"], row["function"]["status"], row["function"]["axioms"]),
+                                 ("REFUTED", "REFUTED", AXIOMS))
+                self.assertTrue(row["function"]["theorem"].startswith("¬ GMIR.Program.Refines"))
+                # The moved division traps where the old function returns.
+                self.assertEqual(row["function"]["ends"], dict(
+                    old="returns", new="undefined" if name == "F6_trap_moved_up" else "returns"))
 
     def test_a_wrong_proposal_for_a_correct_program(self):
         """F1, F5, F12: certificates, relations and the order of the steps come from the proposal."""

@@ -253,7 +253,8 @@ pair),
         edit(forged, "refutation.json", lambda d: d["inputs"].update({"$sgpr0": 0}))
         reseal(forged)
         self.rejected(forged, "refutation.json")
-        for field, value in dict(theorem="True", fuel=1, contractHash="0" * 64).items():
+        short = dict(old=dict(kind="returns", fuel=1), new=dict(kind="returns", fuel=1))
+        for field, value in dict(theorem="True", ends=short, contractHash="0" * 64).items():
             with self.subTest(field):
                 forged = self.clone(path)
                 edit(forged, "refutation.json", lambda d: d.update({field: value}))
@@ -393,10 +394,11 @@ pair),
         graphs, _, _, jobs = self.load(path)
         source, sides, _ = region_program.render(composition, graphs, jobs,
                                                  contract=loads((path / "contract.json").read_bytes()))
-        self.assertIn("def new : Program := newAligned.relabel [0, 1, 3, 2] [0, 1, 3, 2]", source)
+        self.assertIn("def newPlaced : Program := newAligned.relabel [0, 1, 3, 2] [0, 1, 3, 2]", source)
+        self.assertRegex(source, r"def new : Program := newPlaced\.rename \(tableMap \d+ numbers\)")
         self.assertIn("Program.Refines.relabel topAligned (by decide +kernel)", source)
-        # The program that Lean echoes is the new side in the block order of its snapshot.
-        self.assertEqual(sides["new"].echo(), region_program.program(graphs["new"], composition["names"]["new"]).echo())
+        # The program that Lean echoes is the new side in the block order and with the numbers of its snapshot.
+        self.assertEqual(sides["new"].echo(), region_program.program(graphs["new"]).echo())
         answer, = region_replay.strict(self.clone(path))["manifests"]
         self.assertEqual((answer["function"]["status"], answer["function"]["conclusion"]), ("PROVED", TOTAL))
         faults = dict(

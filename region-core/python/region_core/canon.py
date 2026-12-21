@@ -10,6 +10,10 @@ class RegionError(ValueError):
     """An input breaks a protocol rule. The message names the field."""
 
 
+class InvalidProgram(RegionError):
+    """The program itself is malformed, so it has no behavior to compare."""
+
+
 def require(condition, message):
     if not condition:
         raise RegionError(message)
