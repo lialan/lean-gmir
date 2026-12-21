@@ -16,6 +16,10 @@ from region_core import contract
 from region_core.graph.model import content_digest
 from region_graph import build_graph, build_profile, read_functions
 from test_regions import gmir
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 LLC = shutil.which("llc")
 NAMES = ("chain-n10", "chain-n100", "count-mask")
@@ -78,6 +82,7 @@ class Frames(unittest.TestCase):
         one = "AMDGPUPostLegalizerCombiner"
         self.assertEqual(self.check(texts=dict(s, log=log), first=one, last=one)["status"], "pass")
 
+    @real_library_check
     def test_forged_names(self):
         for text in ('name: "f\\n# *** IR Dump"\n', "name: 'a b'\n", 'define void @"x\ny"()\n', "  bb.0.a b:\n"):
             with self.assertRaises(Invalid):
@@ -236,6 +241,7 @@ class Directory(unittest.TestCase):
         for r in (report, ):
             self.assertEqual((r["regionInstances"], r["uniqueGoals"]), (0, 0))
 
+    @real_library_check
     def test_forged_function_name(self):
         s = fx.saved("chain-n10")
         forged = {k: v.replace("name:            long_chain", 'name: "long_chain\\n# Machine code"') for k, v in s.items()}

@@ -4,6 +4,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from opcheck import compare, fold_jobs
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class FoldSamples(unittest.TestCase):
@@ -122,6 +126,7 @@ class FoldSamples(unittest.TestCase):
             self.assertEqual(a["outputs"][1], [result,result])
             self.assertEqual(b["outputs"], [["poison","poison"]]*2)
 
+    @real_library_check
     def test_strict_status(self):
         from worker import call
         a = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
@@ -173,6 +178,7 @@ class FoldSamples(unittest.TestCase):
             with self.assertRaises(ValueError):
                 unary_jobs("G_FPTOSI",[bad])
 
+    @real_library_check
     def test_non_strict_results(self):
         from opcheck import floating_jobs, check_observations
 
@@ -195,6 +201,7 @@ class FoldSamples(unittest.TestCase):
             with self.assertRaises(ValueError):
                 floating_jobs("G_FMAD",[bad])
 
+    @real_library_check
     def test_strict_proofs(self):
         from opcheck import check_strict, floating_jobs
         div = dict(w=16,ops=["16:3c00","16:0000"],out="7c00",status=2,rm=1)
@@ -215,6 +222,7 @@ class FoldSamples(unittest.TestCase):
             with self.assertRaises(ValueError):
                 floating_jobs("G_STRICT_FDIV",[dict(div,**change)])
 
+    @real_library_check
     def test_strict_value_only(self):
         from opcheck import check_strict, floating_jobs
         scale = dict(w=16,rm=1,ops=["16:3c00","32:ffffffff"],out="3800")

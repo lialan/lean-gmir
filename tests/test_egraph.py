@@ -10,6 +10,10 @@ from egraph import byte_casts, cast_evidence, integer_trips, trip_evidence
 from egraph import ROUNDTRIP, roundtrip_jobs, check_roundtrip, LAWS, laws, annotation, cast_instances, cast_patterns, fold_patterns, validate, match, patterns, statements
 from egraph import remainder_patterns, division_patterns, divrem_patterns, fact_patterns, range_patterns, computed_patterns, permutation_instances, permutation_patterns, piece_instances, piece_patterns
 from worker import call, issue, replay
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class EGraph(unittest.TestCase):
@@ -582,6 +586,7 @@ class EGraph(unittest.TestCase):
                 self.assertEqual([r["outputs"] for r in rows],[[[want,want]],[["poison","poison"]]])
         self.assertFalse(cases)
 
+    @real_library_check
     def test_resume_requires_replay_before_publication(self):
         import sqlite3
         import subprocess
@@ -939,6 +944,7 @@ class Materialization(unittest.TestCase):
                     after.replace("liveins: []","liveins: [$vgpr1]"),after+"more"):
             self.assertNotEqual(frame(before),frame(bad))
 
+    @real_library_check
     def test_replay_captures(self):
         import tempfile
         from materialize import compare_captures

@@ -203,6 +203,7 @@ class Legacy(unittest.TestCase):
             run = gmir("verify", path)
             return json.loads(run.stdout or run.stderr)
 
+    @fx.real_library_check
     def test_limits(self):
         body = "inputs %x:_(i32)\n\n" + "".join(f"%a{k}:_(i32) = G_ADD %{'x' if not k else f'a{k-1}'}, i32 1\n" for k in range(65))
         row = json.dumps(self.verify(body + "ret %a64\n=>\nret %x\n"))

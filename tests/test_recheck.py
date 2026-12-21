@@ -6,6 +6,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from recheck import TOOL, recheck
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class Recheck(unittest.TestCase):
@@ -31,6 +35,7 @@ class Recheck(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("unsupported catalog for Lean replay", p.stderr)
 
+    @real_library_check
     @patch("recheck.candidates")
     @patch("recheck.inventory")
     def test_replay_only(self, inventory, candidates):

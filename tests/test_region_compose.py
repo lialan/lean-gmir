@@ -14,6 +14,10 @@ import region_replay
 from region_core.canon import canonical, digest, loads
 from test_region_replay import edit, reseal
 from test_regions import gmir
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
 
@@ -74,6 +78,7 @@ def spin(new, down):
 TOTAL = "total_on_admissible_inputs"
 
 
+@real_library_check
 class Composition(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

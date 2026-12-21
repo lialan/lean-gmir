@@ -6,6 +6,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from projections import projections, verify
 from replay import sample
 from worker import call
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 E, X, Y, F = [("var",i) for i in range(4)]
@@ -15,6 +19,7 @@ ZERO = ("lit",8,"0")
 
 
 class Projections(unittest.TestCase):
+    @real_library_check
     def test_replay(self):
         src = ("G_XOR",8,("G_PHI",8,E,X,X,X),Y)
         dst = ("G_XOR",8,X,Y)

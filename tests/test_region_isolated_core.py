@@ -5,6 +5,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "region-core/scripts/isolated_core_build.py"
@@ -19,6 +23,7 @@ def isolated(tmp, *extra):
 
 
 class IsolatedCore(unittest.TestCase):
+    @real_library_check
     def test_builds_and_passes_audit_alone(self):
         with tempfile.TemporaryDirectory() as tmp:
             run, record = isolated(tmp)

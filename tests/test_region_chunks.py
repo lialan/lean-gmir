@@ -24,6 +24,11 @@ from test_regions import gmir
 SIZE = "1500"  # bytes of step text per chunk module: small inputs give several chunks
 
 
+def setUpModule():
+    # The subject is tampering and strict replay. ChunkRun.setUpClass copies the environment.
+    fx.real_library_checks()
+
+
 def renumber(lines, shift):
     """The same function with every virtual register number moved by `shift`."""
     return [re.sub(r"%(\d+)\b", lambda m: f"%{int(m[1]) + shift}", x) for x in lines]

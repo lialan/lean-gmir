@@ -5,9 +5,14 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from access import executables
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class Access(unittest.TestCase):
+    @real_library_check
     def test_interleaved_executions(self):
         lines = [
             '10 execve("/tmp/leanchecker", ["leanchecker"], 0x0 <unfinished ...>\n',

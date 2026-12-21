@@ -60,6 +60,7 @@ class RealInputs(unittest.TestCase):
         for r in (first, second):
             self.assertRegex(head, rf"(?m)^name: +{r['function']}$")
 
+    @fx.real_library_check
     def test_real_changes(self):
         base = fx.FROZEN / "combine-binop"
         with tempfile.TemporaryDirectory() as tmp:

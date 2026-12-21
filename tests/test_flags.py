@@ -27,6 +27,10 @@ from test_region_compose import AXIOMS
 from test_region_replay import edit, reseal
 from test_region_report import environment, replay
 from test_regions import gmir
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 # The flags of section 5.2, by operation. The names are the definitions of GMIR/Flags.lean.
 DEFINITIONS = {
@@ -305,6 +309,7 @@ SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 1
            (1 << 32) - 1)
 
 
+@real_library_check
 class Pairs:
     """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
     CASES = None

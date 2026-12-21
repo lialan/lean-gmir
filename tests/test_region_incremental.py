@@ -68,6 +68,7 @@ def instruction(value):
     return value.partition("#")[0]
 
 
+@fx.real_library_check
 class Incremental(ChunkRun):
     def run_pair(self, pair, proofs, cache):
         report = {}

@@ -5,8 +5,13 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from borrow import CASES, bind, extract, search
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
+@real_library_check
 class Borrow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -39,6 +44,7 @@ class Borrow(unittest.TestCase):
             search(self.source,report)
 
 
+@real_library_check
 class VectorBorrow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

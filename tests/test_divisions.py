@@ -95,6 +95,7 @@ class Statement(unittest.TestCase):
 LIMITS = ((1 << 31) + 1, 5, 7, (1 << 32) - 3, (1 << 32) - 7, 0x80, 0xff80, 0xffff8000)
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = division_cases
     SHARDS = 14

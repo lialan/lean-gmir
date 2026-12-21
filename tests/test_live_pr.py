@@ -10,6 +10,10 @@ import gisel
 import live_pr
 import mir
 from tests.live_repo import verify
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 MIR = """# RUN: llc -mtriple=aarch64 -run-pass=legalizer %s -o - | FileCheck %s
 ---
@@ -69,6 +73,7 @@ FPR8 = (FPR.replace("<8 x i8>", "i32").replace("$d0", "$s0").replace("fpr64", "f
 
 
 class FPRSelection(unittest.TestCase):
+    @real_library_check
     def test_live_slice_direction(self):
         with tempfile.TemporaryDirectory() as tmp:
             data = verify(gisel.BIN, Path(tmp), [{FILE["filename"]: FPR}])

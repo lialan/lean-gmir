@@ -5,6 +5,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
@@ -18,6 +22,7 @@ name: @test
 """
 
 
+@real_library_check
 class Analysis(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -445,6 +450,7 @@ ret %r
         self.path.write_text("ret %x(f32)\n=>\n%r:_(f32) = nsz G_FABS %x\nret %r")
         self.cli("check", self.path, code=3)
 
+    @real_library_check
     def test_replay(self):
         self.path.write_text(REPORT)
         text = self.cli("analyze", self.path, "--rewrite", CTLZ, raw=True)

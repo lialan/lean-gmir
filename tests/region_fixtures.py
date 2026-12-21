@@ -3,8 +3,8 @@ from pathlib import Path
 import random
 import re
 import sys
-import unittest
-from unittest import mock
+
+from library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
 
 ROOT = Path(__file__).resolve().parents[1]
 for p in ("integration", "region-core/python"):
@@ -12,15 +12,6 @@ for p in ("integration", "region-core/python"):
         sys.path.insert(0, str(ROOT / p))
 
 LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
-
-
-def real_library_checks():
-    """Turn the library cache off for one test module. Its `setUpModule` calls this function."""
-    import library_cache
-    patch = mock.patch.dict("os.environ")
-    patch.start()
-    unittest.addModuleCleanup(patch.stop)
-    library_cache.disable()
 
 
 def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amdgcn-amd-amdhsa", banked=False):

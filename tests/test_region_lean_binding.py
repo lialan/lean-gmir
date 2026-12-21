@@ -86,6 +86,7 @@ def wrong_programs():
         F7_return_register=([two_outputs(False), two_outputs(True)], two_outputs(True, swapped=True)))
 
 
+@fx.real_library_check
 class LeanBinding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

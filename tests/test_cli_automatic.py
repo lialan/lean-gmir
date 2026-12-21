@@ -6,6 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
@@ -57,6 +61,7 @@ class Automatic(unittest.TestCase):
                 self.assertNotIn("proof", result)
                 self.assertNotIn("replay", result)
 
+    @real_library_check
     def test_standalone_directions(self):
         for path in (EX/"add-zero.mir", self.write("swap", SWAP)):
             row = self.cli("prove", path, "--equiv")
@@ -77,6 +82,7 @@ class Automatic(unittest.TestCase):
         self.assertTrue(witness["observed"]["guard"])
         self.assertEqual(witness["observed"]["outputs"], [["00", "poison"]])
 
+    @real_library_check
     def test_compositions(self):
         text = SWAP.replace("%x", "%alpha").replace("%y", "%beta").replace(
             "ret %r", "%z:_(i8) = G_ZEXT %r\n%v:_(i8) = G_XOR %z, i8 29\nret %r, %v")
@@ -107,6 +113,7 @@ class Automatic(unittest.TestCase):
                 expected = ["1d", "1f"] if d == "forward" else ["1f", "1d"]
                 self.assertEqual(proof["observed"]["outputs"], [["0", "0"], expected])
 
+    @real_library_check
     def test_guard_and_poison(self):
         text = """inputs %lhs:_(i13), %rhs:_(i13)
 %a:_(i13) = G_MUL %lhs, i13 0
@@ -127,6 +134,7 @@ ret %b
             self.assertEqual(no[d]["proof"]["witness"][poisoned][0], "poison")
             self.assertEqual(no[d]["proof"]["observed"]["outputs"], [["0000", "poison"]])
 
+    @real_library_check
     def test_predicates(self):
         renamed = SWAP.replace("ogt", "uge").replace("olt", "ule").replace("%y", "%rhs")
         bad = SWAP.replace("olt", "ole")
@@ -139,6 +147,7 @@ ret %b
         self.assertEqual(w["witness"]["%x"][0], w["witness"]["%y"][0])
         self.assertEqual(w["observed"]["outputs"], [["0", "1"]])
 
+    @real_library_check
     def test_envelope(self):
         vector = SWAP.replace("f32", "<vscale x 4 x f32>").replace("i1", "<vscale x 4 x i1>")
         path = self.write("vector", vector)
@@ -165,6 +174,7 @@ ret %b
         body["reverse"]["proof"]["witness"]["%x"][0] = "00"
         self.reject(body)
 
+    @real_library_check
     def test_partial_and_budget(self):
         text = (EX/"drop-nuw.mir").read_text().replace(
             "%r:", "%a:_(i8) = G_XOR %x, i8 42\n%r:").replace("G_ADD %x", "G_ADD %a")
@@ -187,6 +197,7 @@ ret %b
         self.assertEqual(one["status"], "UNKNOWN")
         self.checked(self.cli("replay", out/one["certificate"], "--rewrite", partial), "PROVED", "UNKNOWN")
 
+    @real_library_check
     def test_matrix(self):
         paths = []
         for width in (16, 32, 64):
@@ -204,6 +215,7 @@ ret %b
                 self.assertEqual(row[d]["assumptions"]["guard"], ["true"])
                 self.assertEqual(row[d]["strategy"], "semantics")
 
+    @real_library_check
     def test_unavailable(self):
         bad = self.write("unsupported", (EX/"xor.mir").read_text().replace("G_XOR", "G_LOAD"))
         result = self.cli("prove", bad, "--equiv", "--explain", code=3)
@@ -214,6 +226,7 @@ ret %b
         row = self.cli("prove", EX/"policy-wave.mir", "--equiv", code=3)
         self.checked(row, "PROVED", "UNSUPPORTED")
 
+    @real_library_check
     def test_directional_choices(self):
         # Two independent source choices can both match one target value. The
         # reverse would need one source choice to match two different values.

@@ -56,6 +56,7 @@ class Realign(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
 
+    @fx.real_library_check
     def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
         row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
         rounds = row["alignmentRounds"]
@@ -103,6 +104,7 @@ class Realign(unittest.TestCase):
             raise failure
         return compose, seen
 
+    @fx.real_library_check
     def test_after_a_refused_plan_the_next_plan_gives_the_theorem(self):
         pair = tuple(ended(t, "%s") for t in PLAIN)
         base, base_path, _ = run(self.root, "f", pair)
@@ -132,6 +134,7 @@ class Realign(unittest.TestCase):
         answer, = region_replay.strict(out)["manifests"]
         self.assertEqual((answer["function"]["status"], answer["claim"]["basis"]), ("PROVED", "function-theorem"))
 
+    @fx.real_library_check
     def test_the_round_budget_ends_the_search_and_keeps_the_local_evidence(self):
         pair = tuple(ended(t, "%s") for t in PLAIN)
         compose, seen = self.veto(99)

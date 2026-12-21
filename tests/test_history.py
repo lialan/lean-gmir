@@ -10,8 +10,13 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"integration"))
 from history import run
 from worker import call, canonical
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
+@real_library_check
 class History(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -55,6 +60,7 @@ class History(unittest.TestCase):
         self.assertEqual(recovered,expected)
         self.assertEqual((counts["attempts"],counts["timeouts"],counts["hits"]),(2,1,1))
 
+    @real_library_check
     def test_slow_verification_requires_replay(self):
         timeout = subprocess.TimeoutExpired("gmir", 15)
         with patch("history.call",side_effect=[timeout,[dict(diagnostic="malformed")]]):
@@ -89,6 +95,7 @@ class History(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"changed replay"):
                 measure(self.db.parent,jobs,{},policy)
 
+    @real_library_check
     def test_benchmark_replay(self):
         from copy import deepcopy
         from history_timing import measure, validate

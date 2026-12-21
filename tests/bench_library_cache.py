@@ -20,8 +20,10 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 VARIABLE, REPLAY = "GMIR_TEST_LIBRARY_CACHE", "GMIR_TEST_LIBRARY_CACHE_REPLAY"
-# One function pair run and two proof searches. None of them has a time limit for a complete command.
-GROUP = ("test_regions.Batch.test_counts", "test_cli_automatic.Automatic.test_search_failures",
+# Two `gmir prove --equiv` runs, a proof search and a direct replay of new certificates. None of them is about
+# strict replay, tampering or the audit: the scan of test_library_cache.Isolation does not protect them
+# (tests/library_isolation.py), so they run with the variables of the mode.
+GROUP = ("test_pipeline.Pipeline.test_guarded_division_alone", "test_cli_automatic.Automatic.test_search_failures",
          "test_cli_automatic.Automatic.test_noisy_attempt_does_not_truncate_batch")
 
 

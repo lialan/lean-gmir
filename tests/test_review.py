@@ -7,14 +7,20 @@ import unittest
 from unittest.mock import patch
 
 from bot import review
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class Review(unittest.TestCase):
+    @real_library_check
     def test_live_dispatch(self):
         with patch.object(review, "run", return_value="{}") as run, redirect_stdout(io.StringIO()):
             review.review(77)
         run.assert_called_once_with(review.GMIR, "verify", "--pr", "77")
 
+    @real_library_check
     def test_no_catalog(self):
         for name in ("bot/catalog.json", "bot/rules", "integration/pr_snapshots.py"):
             self.assertFalse((review.ROOT/name).exists(), name)

@@ -7,6 +7,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from worker import BIN, HEADER, call, canonical, digest, exchange, issue, replay
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 def xor(w=8):
@@ -48,6 +52,7 @@ class Protocol(unittest.TestCase):
         job["samples"] = []
         self.assertEqual(call("verifyBatch", [job]), [dict(status="unknown")])
 
+    @real_library_check
     def test_replay_checks_the_recorded_witness(self):
         job = xor()
         job["dag"]["guard"] = ["required",8,1,"fe"]
@@ -233,6 +238,7 @@ class Protocol(unittest.TestCase):
         self.assertEqual([r["outputs"][0][0] for r in rows],
                          ["6800","6802","7bff","7bff","7c00","fc00"])
 
+    @real_library_check
     def test_tamper(self):
         jobs = [xor()]
         clean = issue(jobs)

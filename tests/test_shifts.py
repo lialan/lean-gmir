@@ -78,6 +78,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
 AMOUNTS = (6, 7, 8, 9, 31, 32, 33, 63, 65, 95, 97, 256)
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = shift_cases
     SHARDS = 16

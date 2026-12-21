@@ -6,8 +6,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from catalog import TOOL, obligations, pinned
 from joint_check import checked_rules
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
+@real_library_check
 class JointCheck(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

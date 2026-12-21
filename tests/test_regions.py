@@ -9,6 +9,10 @@ import unittest
 import region_fixtures as fx
 from region_core.canon import loads
 from worker import BIN
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 FIXTURES = fx.ROOT / "tests/gmir/fixtures/24.0.0git"
 RETURN = "S_ENDPGM 0, implicit $vgpr0"
@@ -66,6 +70,7 @@ def gmir(*args, **kw):
     return subprocess.run([str(BIN), *map(str, args)], capture_output=True, text=True, **kw)
 
 
+@real_library_check
 class Batch(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -9,6 +9,10 @@ from replay import sample
 from vectors import feedback, lower, lower_pairs, synthesize, verify
 from worker import call
 from girs import ops
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 V2, V4 = ops.vec(2,8), ops.vec(4,8)
@@ -20,6 +24,7 @@ BUILD = ("G_BUILD_VECTOR",V4,("G_EXTRACT_VECTOR_ELT:3",8,X),
 
 
 class Vectors(unittest.TestCase):
+    @real_library_check
     def test_joint_replay(self):
         saved = verify([V4,V4], BUILD, MIX)
         self.assertEqual(saved["dag"]["outputs"],
@@ -283,6 +288,7 @@ class Vectors(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"index domain"):
                     lower([V4,raw,8],expr,expr)
 
+    @real_library_check
     def test_damaged_scalarization(self):
         from unittest.mock import patch
         from girs import vector
@@ -302,6 +308,7 @@ class Vectors(unittest.TestCase):
                 with self.subTest(root=root), self.assertRaisesRegex(ValueError,"lane expansion"):
                     lower([V4,V4,1],root,root)
 
+    @real_library_check
     def test_damaged_inputs(self):
         from unittest.mock import patch
         from girs import vector
@@ -358,6 +365,7 @@ class Vectors(unittest.TestCase):
                 jobs.append(lower([ty,ty],src,dst)[0])
         self.assertEqual(len(prove(jobs)),60)
 
+    @real_library_check
     def test_damaged_compress(self):
         from unittest.mock import patch
         from girs import vector
@@ -369,6 +377,7 @@ class Vectors(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"compression"):
                 lower([V2,ops.vec(2,1),V2],expr,expr)
 
+    @real_library_check
     def test_damaged_extract(self):
         from unittest.mock import patch
         from girs import vector
@@ -380,6 +389,7 @@ class Vectors(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"lane expansion"):
                 lower([V2,1],expr,expr)
 
+    @real_library_check
     def test_damaged_insert(self):
         from unittest.mock import patch
         from girs import vector
@@ -406,6 +416,7 @@ class Vectors(unittest.TestCase):
         self.assertEqual(len(proofs),5)
         self.assertEqual(prove(jobs),proofs)
 
+    @real_library_check
     def test_damaged_routing(self):
         from unittest.mock import patch
         from girs import vector
@@ -462,6 +473,7 @@ class Vectors(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"scalar result budget"):
             lower([ops.vec(2,128)],part(1,0),part(1,0))
 
+    @real_library_check
     def test_damaged_unmerge(self):
         from unittest.mock import patch
         from girs import vector

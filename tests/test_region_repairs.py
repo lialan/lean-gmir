@@ -16,6 +16,10 @@ from region_core.canon import sha256
 from test_region_replay import edit, reseal
 from test_regions import chain, gmir
 from worker import BIN
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 def case_of(texts, name="f", **limits):
@@ -115,6 +119,7 @@ class Evidence(unittest.TestCase):
         case.write(directory / "result", directory)
         return directory / "result"
 
+    @real_library_check
     def test_skipped_replay(self):
         unstable = [fx.module(dict(f=fx.block("%r = " + op, "%r"))) for op in
                     ("G_ABDU %x, %x", "G_SUB %x, %x")]
@@ -138,6 +143,7 @@ class Evidence(unittest.TestCase):
                     with self.assertRaises(proof.Rejected):
                         region_replay.strict(path)
 
+    @real_library_check
     def test_structural_limit_replay(self):
         for name in ("changed_70", "seventeen_live_ins"):
             c = case_of([fx.module({"f": b}) for b in fx.pairs()[name]])
@@ -165,6 +171,7 @@ class Evidence(unittest.TestCase):
                 self.assertEqual(len([n for n in plan["nodes"] if n["kind"] == "local"]), 1)
             self.assertEqual(plan["nodes"][-1]["status"], "unresolved")
 
+    @real_library_check
     def test_dropped_context_output(self):
         c = case_of([fx.module({"f": b}) for b in fx.pairs()["two_sequential"]], bytes=1)
         with tempfile.TemporaryDirectory() as tmp:
@@ -193,6 +200,7 @@ class Evidence(unittest.TestCase):
             self.assertEqual(stats["bytes"], 2 * stats["maxBytes"])
             self.assertNotIn("legacy", batch.rewrites)
 
+    @real_library_check
     @unittest.skipUnless(BIN.is_file(), "requires a built GMIR worker and Lean")
     def test_mixed_strict_cli(self):
         # A real checked certificate is required in the first directory.

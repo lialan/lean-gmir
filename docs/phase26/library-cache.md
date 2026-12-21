@@ -60,11 +60,49 @@ A reuse replaces only the run of `leanchecker`. The replay still decodes each
 certificate, compares its hashes and its dependencies, elaborates each proof with
 Lean and compares the axioms.
 
-Some test modules have strict replay, tampering or the library audit as their
-subject: `test_region_replay`, `test_region_report`, `test_region_hardening`,
-`test_region_mutants`, `test_region_loop_mutants` and `test_refinement`. Their
-`setUpModule` removes both variables, so also their other commands run each check.
-A strict replay in another test module is a real check in each mode.
+A test about strict replay, tampering, forgery, damaged evidence or the library
+audit runs without both variables, from the first command that makes the evidence
+that it checks. [library_isolation.py](../../tests/library_isolation.py) defines
+which tests are protected. A test is protected if one of these is true:
+
+- Its name matches `PROTECTED`.
+- Its source, or a function of its module that it calls (also through other
+  functions), matches `CONTENT`: a strict replay, a `replay` or `verify` command, a
+  rejection (`Rejected`, `REPLAY_REJECTED`), the library audit or a direct
+  `leanchecker` command.
+- The `setUpClass` of its class, or the `setUpModule` of its module, matches
+  `CONTENT`.
+- The table of tampering tests (U07) in
+  [acceptance.md](../phase25/acceptance.md) names it, for example
+  `test_pipeline` `test_directions_and_adapters` and `test_cli` `test_binding`.
+
+The scan can protect more tests than necessary. That costs time, but it cannot let
+a protected test use the cache. The module gives three kinds of isolation:
+
+- `real_library_checks()` as the first statement of `setUpModule` covers a module:
+  `test_region_replay`, `test_region_report`, `test_region_hardening`,
+  `test_region_mutants`, `test_region_loop_mutants`, `test_refinement`,
+  `test_region_chunks` and `test_region_discovery`.
+- `@real_library_check` on a class covers its `setUpClass` and its tests, for
+  example `test_regions.Batch`, `test_region_compose.Composition` and
+  `test_flags.Pairs`.
+- `@real_library_check` on a test method covers one method of a class without
+  `setUpClass`, for example `test_region_repairs` `test_mixed_strict_cli`. A
+  `setUp` of the class can only make a temporary folder (`TemporaryDirectory`,
+  `addCleanup`, `Path`).
+
+`test_library_cache.Isolation` reads each test module and fails for a protected
+test without one of them, for a method isolation where a `setUpClass`, another
+`setUp`, a `setUpModule` or a base class of another module can make the evidence
+first, and for a copy of the environment when the module is imported. It also
+makes sure that each test of the U07 table exists, that the measured group below
+is not protected, and that a test module that imports `library_isolation` loads as
+`tests.<module>` and with `unittest discover -s tests`. `Fake` shows with a stored
+success in the second mode that each kind of isolation gives a real check, also for
+the first command of `test_mixed_strict_cli`, `test_directions_and_adapters`,
+`test_binding` and `test_export_and_kernel`, and for the environment of
+`test_region_chunks.ChunkRun`. A strict replay in another test is a real check in
+each mode.
 
 ## Key
 
@@ -157,26 +195,30 @@ a small stand-in for the toolchain (`Fake`) and runs the real commands
 three tests in three processes in each of the three modes. The cache is empty at the
 start. All modes run at the same time under the same load.
 
-One run on 2026-12-21, on 32 cores with a load average of 125 to 135 at the end,
+The group is `test_pipeline` `test_directions_and_adapters` (three function pair runs
+and strict replays in its process) and two proof searches of `test_cli_automatic`.
+One run on 2026-12-21, on 32 cores with a load average of 66 to 76 at the end,
 mostly from other work:
 
 | | No cache | First variable | Both variables |
 | --- | --- | --- | --- |
-| Runs of `leanchecker` | 6 | 3 | 1 |
-| CPU time | 571.4 s | 379.2 s | 250.3 s |
-| Wall time of the group | 177.7 s | 179.2 s | 152.4 s |
-| `test_regions` `test_counts` | 177.7 s | 179.2 s | 152.4 s |
-| `test_cli_automatic` `test_search_failures` | 108.1 s | 84.2 s | 82.5 s |
-| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 111.2 s | 115.7 s | 77.4 s |
+| Runs of `leanchecker` | 11 | 6 | 2 |
+| CPU time | 755.1 s | 473.6 s | 249.5 s |
+| Wall time of the group | 203.2 s | 187.2 s | 135.8 s |
+| `test_pipeline` `test_directions_and_adapters` | 203.2 s | 187.2 s | 135.8 s |
+| `test_cli_automatic` `test_search_failures` | 64.9 s | 51.7 s | 57.0 s |
+| `test_cli_automatic` `test_noisy_attempt_does_not_truncate_batch` | 62.2 s | 72.5 s | 50.5 s |
 
-The three searches share one check. With the first variable, the two replays keep
-their own checks, and they are the other two runs. With both variables, the replays
-use the same check too. The number of checks and the CPU time show the effect. The
-slowest test decides the wall time, and the wall times of one run under load are not
-precise. A test with only one library check before its replay gains nothing in the
-first mode if it waits for the check of another process. One read of all inputs
-(13,411 files, about 3 GB) took 3.9 s to 4.1 s with a load average of 73. A reuse and
-a stored check each need two reads.
+With the first variable, the checks before the search share one stored check. With
+both variables, the replays of new certificates use it too. The two runs that remain
+are the one stored check and the check of the strict replays in the process of
+`test_pipeline`, which is real in each mode (this split is a reading of the counts,
+not a separate measurement). The number of checks and the CPU time show the effect. The slowest test
+decides the wall time, and the wall times of one run under load are not precise. A
+test with only one library check before its replay gains nothing in the first mode if
+it waits for the check of another process. One read of all inputs (13,411 files, about
+3 GB) took 3.9 s to 4.1 s with a load average of 73. A reuse and a stored check each
+need two reads.
 
 Repeat it with this command:
 

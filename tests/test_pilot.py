@@ -8,6 +8,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from pilot import INC, check_build, check_sources, files, selection
 from catalog import XOR, JOINT, obligations
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class Pilot(unittest.TestCase):
@@ -69,6 +73,7 @@ class Pilot(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "missing pilot replay"):
                     selection(certs[:i] + [dict(status="unknown")] + certs[i+1:])
 
+    @real_library_check
     def test_replay_before_generation(self):
         from pilot import build
         with TemporaryDirectory() as tmp:
@@ -97,6 +102,7 @@ class Pilot(unittest.TestCase):
                 with patch("pilot.load", return_value=bad), self.assertRaisesRegex(ValueError, "stale"):
                     check_build([])
 
+    @real_library_check
     def test_capture_replay(self):
         import json
         from applications import capture
@@ -123,6 +129,7 @@ class Pilot(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"changed capture identity"):
                         run(True)
 
+    @real_library_check
     def test_measurement_requires_replay(self):
         import codegen
         with TemporaryDirectory() as tmp, patch("codegen.RESULTS", Path(tmp)), \

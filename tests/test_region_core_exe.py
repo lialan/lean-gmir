@@ -10,13 +10,19 @@ import unittest
 
 import region_fixtures as fx
 from worker import ROOT
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 CORE = ROOT / ".lake/build/bin/gmir-core"
-ENV = {**os.environ, "GMIR_WORKER": "gmir-core"}
+def env():
+    # Read at the call, so that the isolation of the library cache applies.
+    return {**os.environ, "GMIR_WORKER": "gmir-core"}
 
 
 def core(*args):
-    return subprocess.run([str(CORE), *map(str, args)], capture_output=True, text=True, env=ENV)
+    return subprocess.run([str(CORE), *map(str, args)], capture_output=True, text=True, env=env())
 
 
 class CoreExecutable(unittest.TestCase):
@@ -39,9 +45,10 @@ class CoreExecutable(unittest.TestCase):
     def test_capabilities_have_no_intrinsic(self):
         code = ("import sys; sys.path.insert(0, 'integration'); import worker; "
                 "print(worker.BIN.name, worker.exchange([('capabilities', [])])[0]['gfx1100IEEE'])")
-        run = subprocess.run([sys.executable, "-S", "-c", code], cwd=ROOT, capture_output=True, text=True, env=ENV)
+        run = subprocess.run([sys.executable, "-S", "-c", code], cwd=ROOT, capture_output=True, text=True, env=env())
         self.assertEqual(run.stdout.strip(), "gmir-core []", run.stderr)
 
+    @real_library_check
     def test_main_flow_and_strict_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

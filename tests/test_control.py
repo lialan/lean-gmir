@@ -21,6 +21,10 @@ from flag_cases import OPEN, PROVED, REFUTED
 from region_core.canon import RegionError
 from test_flags import TRAP, allowed, observed, registers, seen, signed
 from test_region_replay import edit, reseal
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 SOURCE = (fx.ROOT / "tests/RegionControl.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
@@ -121,6 +125,8 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
         self.assertEqual(observed(run(cases["loop_parallel_phis"][0], registers((2, 9)))), {"$vgpr0": 9})
 
 
+# test_flags.Pairs makes the evidence in setUpClass.
+@real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = control_cases
     SHARDS = 16

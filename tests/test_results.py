@@ -9,6 +9,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "integration"))
 from codegen import ARMS, CASES
 from results import cohorts, measurements, parallel_runs, probes
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
 class Measurements(unittest.TestCase):
@@ -155,6 +159,7 @@ class Measurements(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "disabled"):
             check_trace("xor", "off", trace(after), log)
 
+    @real_library_check
     def test_compiler_replay(self):
         from codegen import replay_output, command
         from tempfile import TemporaryDirectory
@@ -248,6 +253,7 @@ class Measurements(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"historical result"):
             list(classify([dict(rule,proofs=[dict(proof,result="unknown")])],{"a"},statements))
 
+    @real_library_check
     def test_historical_replay(self):
         from results import historical_replay
         def row(name, coverage):

@@ -136,6 +136,8 @@ def run_diff(name, functions, *flags, env=None):
 
 
 def setUpModule():
+    # RD07 and RD08 check the evidence that this function makes.
+    fx.real_library_checks()
     tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(tmp.cleanup)
     STATE["root"] = Path(tmp.name)

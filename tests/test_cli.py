@@ -3,6 +3,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 if __package__:
     from .bench_wordsym import cases as wordsym_inputs
@@ -46,6 +50,7 @@ class Commands(unittest.TestCase):
             if valid:
                 self.assertEqual(result["outputs"], [[f"{v:016x}"]*2 for v in divmod(x,y)])
 
+    @real_library_check
     def test_buffer_mask(self):
         text = (EX/"ptrmask-index.mir").read_text()
         for bad in [text.split("\n",1)[1], text.replace("-281474976710656","0"),
@@ -60,6 +65,7 @@ class Commands(unittest.TestCase):
         self.package(body)
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
+    @real_library_check
     def test_narrowing_and_masks_replay(self):
         for name in ("narrow-sdivrem","narrow-udivrem","ptrmask-index","ptrmask-p8",
                      "bfe-width","ubfx-mask"):
@@ -146,6 +152,7 @@ ret %1, %2 ; keep both
             self.path.write_text(f"%r:_(i8) = {op} %x(i8), i8 1\nret %r\n=>\nret %x\n")
             self.cli("check", self.path, code=2)
 
+    @real_library_check
     def test_flag_direction(self):
         plain = "%r:_(i8) = G_MUL %x(i8), i8 2\nret %r\n"
         flagged = plain.replace("G_MUL", "nuw nsw G_MUL")
@@ -231,6 +238,7 @@ ret %y
             self.assertEqual(self.cli("eval",path,"--inputs",self.path,code=2)["status"],
                              "INVALID_INPUT")
 
+    @real_library_check
     def test_known_proof(self):
         path = EX/"knownbits.mir"
         weak = path.read_text().replace("01??10??","0???10??")
@@ -243,6 +251,7 @@ ret %y
             body["rewrite"] = text.replace("0???10??","01??10??") if text == weak else weak
             self.reject(body)
 
+    @real_library_check
     def test_known_tuple(self):
         self.path.write_text("""pre %0 defined
 %r:_(s8) = G_AND i8 0xcc, %0(s8) KnownBits:01??10??
@@ -264,6 +273,7 @@ ret i8 0x48, %0
         self.assertEqual(reply["dag"]["outputs"], [
             [["n",0,0],["n",1,0]], [["n",2,0],["n",1,1]]])
 
+    @real_library_check
     def test_split_limits(self):
         stmt = ["%parts","G_UNMERGE_VALUES",[1]*64,[["lit",64,"8000000000000001"]]]
         pairs = [[f"%parts.{i}",["lit",1,str(int(i in (0,63)))]] for i in range(64)]
@@ -361,6 +371,7 @@ ret i8 0x48, %0
                 count += 1
         self.assertEqual(count, 89)
 
+    @real_library_check
     def test_vector(self):
         case = EX/"vector.mir"
         result = self.cli("eval", case, "--inputs", EX/"vector-inputs.json")
@@ -381,6 +392,7 @@ ret i8 0x48, %0
             self.assertEqual(self.cli("eval", case, "--inputs", self.path, code=2)["status"],
                              "INVALID_INPUT")
 
+    @real_library_check
     def test_scalable(self):
         case = EX/"scalable.mir"
         result = self.cli("eval", case, "--inputs", EX/"scalable-inputs.json")
@@ -397,6 +409,7 @@ ret i8 0x48, %0
         exported.write_text(source + "\nexample : rewrite.ScalableValid 2 := verified\n")
         subprocess.run(["lake", "env", "lean", exported], cwd=ROOT, check=True, timeout=90)
 
+    @real_library_check
     def test_scalable_witness(self):
         self.path.write_text("""%r:_(<vscale x 2 x i8>) = G_ADD %a(<vscale x 2 x i8>), %b(<vscale x 2 x i8>)
 ret %a, %r
@@ -469,6 +482,7 @@ ret %x
         self.assertTrue(self.cli("eval", self.path, "--inputs", sample)["guard"])
         self.assertEqual(self.cli("prove", self.path)["status"], "PROVED")
 
+    @real_library_check
     def test_vector_routing(self):
         case = EX/"shuffle.mir"
         text = case.read_text()
@@ -519,6 +533,7 @@ ret %x
                 self.assertEqual(self.cli("eval", self.path, "--inputs", sample)["outputs"],
                                  [["poison" if poison else value, value]])
 
+    @real_library_check
     def test_pointer_lanes(self):
         path = EX/"ptr.mir"
         result = self.cli("eval", path, "--inputs", EX/"ptr-inputs.json")
@@ -677,6 +692,7 @@ ret i8 0, %x
                                  .replace("ret %r, %v", "ret %r, %x"))
             self.cli("check", self.path, code=3 if width == 3 else 0)
 
+    @real_library_check
     def test_vector_guard(self):
         self.path.write_text((EX/"xor.mir").read_text().replace("i8","<4 x i8>"))
         data = self.work/"inputs.json"
@@ -692,6 +708,7 @@ ret i8 0, %x
         body["proof"]["steps"][1][1] = 0
         self.reject(body)
 
+    @real_library_check
     def test_intrinsic_profile(self):
         text = (EX/"mulhi.mir").read_text()
         result = self.cli("prove", EX/"mulhi.mir")
@@ -712,6 +729,7 @@ ret i8 0, %x
             self.path.write_text(bad)
             self.assertEqual(self.cli("check", self.path, code=2)["status"], "INVALID_INPUT")
 
+    @real_library_check
     def test_intrinsic_signedness(self):
         text = (EX/"amdgcn.mir").read_text()
         self.path.write_text(text.replace(".i24",".u24"))
@@ -723,6 +741,7 @@ ret i8 0, %x
         self.package(result["certificate"]["body"])
         self.assertEqual(self.cli("replay", self.path)["status"], "REFUTED")
 
+    @real_library_check
     def test_divrem(self):
         original = (EX/"divrem.mir").read_text()
         self.path.write_text(original)
@@ -739,6 +758,7 @@ ret i8 0, %x
             self.path.write_text(original.replace(old,new))
             self.assertEqual(self.cli("check",self.path,code=2)["status"],"INVALID_INPUT")
 
+    @real_library_check
     def test_extended_conversion(self):
         data = (EX/"convert.mir").read_text()
         for status in ("PROVED", "REFUTED"):
@@ -752,6 +772,7 @@ ret i8 0, %x
                 self.assertEqual(reply["proof"]["observed"]["outputs"][1], ["5bf8","bc00"])
             data = data.replace("ret %signed, %unsigned,", "ret %signed, %signed,")
 
+    @real_library_check
     def test_sign_bits(self):
         path = EX/"sign.mir"
         for x, absolute in [("80000000","00000000"),("ff800123","7f800123"),("poison","poison")]:
@@ -762,6 +783,7 @@ ret i8 0, %x
         self.assertEqual(reply["status"], "PROVED")
         self.assertEqual(self.cli("replay", self.path.with_suffix(".gmir"))["status"], "PROVED")
 
+    @real_library_check
     def test_signaling_nan(self):
         path = EX/"nan.mir"
         cert = self.work/"nan.gmir"
@@ -806,6 +828,7 @@ ret i8 0, %x
             self.path.write_text(original.replace("G_ADD %x, %y", statement))
             self.assertEqual(self.cli("check", self.path, code=code)["status"], status)
 
+    @real_library_check
     def test_specializations(self):
         for example, old, width in [("xor",8,24), ("carry",32,13)]:
             with self.subTest(example=example):
@@ -820,6 +843,7 @@ ret i8 0, %x
                 proof["specialization"][0] = -1
                 self.reject(body)
 
+    @real_library_check
     def test_required_mask(self):
         original = (EX/"xor.mir").read_text()
         for mask, expected in [("fb","REFUTED"), ("ff","PROVED")]:
@@ -837,6 +861,7 @@ ret i8 0, %x
                     body["proof"]["premise"] = -1
                     self.reject(body)
 
+    @real_library_check
     def test_combined_guards(self):
         case = dict(inputs=[["%x",8],["%y",8]], source=[["%r","G_XOR",[8],["%x","%y"]]],
                     target=[], outputs=[["%r","%x"]])
@@ -868,6 +893,7 @@ ret i8 0, %x
         self.assertEqual(result["status"], "PROVED")
         self.assertIn("specialization", result["proof"])
 
+    @real_library_check
     def test_constant_outputs(self):
         original = (EX/"fold.mir").read_text()
         for carry, expected in [("1","PROVED"), ("0","REFUTED")]:
@@ -881,6 +907,7 @@ ret i8 0, %x
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path)["status"], expected)
 
+    @real_library_check
     def test_nested_commutation(self):
         path = EX/"commute.mir"
         result = self.cli("prove", path)
@@ -892,6 +919,7 @@ ret i8 0, %x
         self.assertEqual(bad["status"], "REFUTED")
         self.assertEqual(bad["proof"]["output"], 0)
 
+    @real_library_check
     def test_reassociation(self):
         case = dict(inputs=[["%x",13],["%y",13]], guard=["true"], source=[], target=[], outputs=[])
         for i, op in enumerate(("G_ADD", "G_MUL", "G_AND", "G_OR", "G_XOR")):
@@ -910,6 +938,7 @@ ret i8 0, %x
         self.assertEqual(bad["status"], "REFUTED")
         self.assertEqual(bad["proof"]["output"], 4)
 
+    @real_library_check
     def test_product_congruence(self):
         path = EX/"products.mir"
         result = self.cli("prove", path)
@@ -933,6 +962,7 @@ ret i8 0, %x
         self.path.write_text(json.dumps(case))
         self.assertEqual(self.cli("prove", self.path)["strategy"], "semantics")
 
+    @real_library_check
     def test_boolean_compare(self):
         rewrite = """inputs %lhs:_(i1), %rhs:_(i1)
 %dst:_(i1) = G_ICMP intpred(sgt), %lhs, %rhs
@@ -950,6 +980,7 @@ ret %dst
             replay = self.cli("replay", cert, "--rewrite", self.path)
             self.assertEqual((replay["status"], replay["replay"]), (status, "ACCEPTED"))
 
+    @real_library_check
     def test_legalizer_controls(self):
         for name, old, new in [("narrow-shl", "nuw G_SHL", "nuw nsw G_SHL"),
                                ("orc-b", "?????1", "??????"),
@@ -964,6 +995,7 @@ ret %dst
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path)["replay"], "ACCEPTED")
 
+    @real_library_check
     def test_orc_byte_mask(self):
         self.path.write_text("""inputs %x:_(i32)
 %a:_(i32) = G_OR %x, i32 1
@@ -990,6 +1022,7 @@ ret i32 255
         case.write_text((EX/"min3-known.mir").read_text().replace("%x, %y, %z", "%x, %y"))
         self.assertEqual(self.cli("check", case, code=2)["status"], "INVALID_INPUT")
 
+    @real_library_check
     def test_wordsym_batch(self):
         pair = EX/"wordsym-pair.mir"
         text = pair.read_text()
@@ -1045,6 +1078,7 @@ ret i32 255
             first = "poison" if name in ("%x", "%y") else "0001"
             self.assertEqual(result["outputs"], [[first]*2, ["poison"]*2])
 
+    @real_library_check
     def test_wordsym_certificate(self):
         import copy
         import sys
@@ -1145,6 +1179,7 @@ ret i32 255
             with self.assertRaisesRegex(proof.Rejected, "Lean rejected proof"):
                 proof.replay_many([(self.path.read_bytes(), bad.encode())])
 
+    @real_library_check
     def test_wordsym_refine(self):
         tag = "refine-v1"
         texts = self.wordsym_cases(["wordsym-refine", "zero-and-left", "zero-and-right",
@@ -1163,6 +1198,7 @@ ret i32 255
         self.wordsym_rejections(texts["wordsym-refine"], tag, "GMIR/WordSymRefineSound.lean",
                                 [(texts[k], tag) for k in ("wrong-output", "swapped", "reverse")])
 
+    @real_library_check
     def test_wordsym_guard(self):
         tag = "guard-v1"
         texts = self.wordsym_cases(["wordsym-guard", "guard-8", "guard-32", "guard-64",
@@ -1173,6 +1209,7 @@ ret i32 255
             (g.replace("ret %r, %q", "ret %q, %r"), tag),
             (texts["polarity"], tag), (texts["missing"], tag), (g, "eq-v1")])
 
+    @real_library_check
     def test_wordsym_guard_witnesses(self):
         texts = dict(wordsym_inputs())
         paths = []
@@ -1247,6 +1284,7 @@ ret i32 255
             with self.assertRaisesRegex(RuntimeError, "unexpected axiom propext"):
                 proof.prove_many([item])
 
+    @real_library_check
     def test_inconclusive_bitwise(self):
         # The trial inputs miss x = 8. An open goal must never produce a certificate.
         self.path.write_text("""inputs %x:_(i8)
@@ -1279,6 +1317,7 @@ ret i16 0
             self.assertEqual(ok[direction]["status"], "PROVED")
             self.assertEqual(ok[direction]["replay"], "ACCEPTED")
 
+    @real_library_check
     def test_legalizer_proofs(self):
         for name in ("split-trunc", "narrow-shl", "min3-known", "max3-sign", "orc-b", "widen-rotr",
                      "normal-bits", "f16-to-i8", "f16-to-u8",
@@ -1290,6 +1329,7 @@ ret i16 0
                 self.package(result["certificate"]["body"])
                 self.assertEqual(self.cli("replay", self.path, "--rewrite", case)["replay"], "ACCEPTED")
 
+    @real_library_check
     def test_quantified_rewrites(self):
         for name in ("mask-insert", "slide-insert", "freeze-lanes",
                      "freeze-shuffle", "sdivfix", "sdivfix16", "udivfixsat",
@@ -1331,6 +1371,7 @@ ret i16 0
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_wave_users_replay(self):
         self.check_replay((EX/"phi-users.mir").read_text(), "PROVED")
         self.check_replay((EX/"wave-temporal.mir").read_text(), "PROVED")
@@ -1345,6 +1386,7 @@ ret i16 0
             self.path.write_text(text.replace(old, new))
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_mips_replay(self):
         self.check_replay((EX/"mips-load.mir").read_text(), "PROVED")
 
@@ -1365,6 +1407,7 @@ ret i16 0
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_ds_replay(self):
         self.check_replay((EX/"ds-gds.mir").read_text(), "PROVED")
 
@@ -1385,6 +1428,7 @@ ret i16 0
             self.path.write_text(text)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_x86_replay(self):
         self.check_replay((EX/"x86-mulh.mir").read_text(), "PROVED")
 
@@ -1414,6 +1458,7 @@ ret i16 0
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
 
+    @real_library_check
     def test_asm_replay(self):
         self.check_replay((EX/"asm-half.mir").read_text(), "PROVED")
 
@@ -1432,6 +1477,7 @@ ret i16 0
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
 
+    @real_library_check
     def test_interleave_replay(self):
         self.check_replay((EX/"st2.mir").read_text(), "PROVED")
 
@@ -1448,9 +1494,11 @@ ret i16 0
                 self.path.write_text(text.replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_pack_three(self):
         self.check_replay((EX/"pack-bf16.mir").read_text(), "PROVED")
 
+    @real_library_check
     def test_pack_five(self):
         self.check_replay((EX/"pack-f16.mir").read_text(), "PROVED")
 
@@ -1465,6 +1513,7 @@ ret i16 0
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
         self.assertEqual(self.cli("check", EX/"bitcast-bf16.mir")["status"], "CHECKED")
 
+    @real_library_check
     def test_legalizer_replay(self):
         for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
                      "si64-bf16", "ui64-bf16", "sdivfix-sext", "sdivfix-constant",
@@ -1553,6 +1602,7 @@ ret i16 0
                 self.path.write_text(text.replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_fixed_widths(self):
         text = (EX/"sdivfix16.mir").read_text()
         # Signed saturated division at scale zero omits the shift.
@@ -1571,6 +1621,7 @@ ret i16 0
             self.path.write_text(bad)
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_freeze_routing(self):
         text = (EX/"freeze-shuffle.mir").read_text()
         self.check_replay(text.replace("G_FREEZE %a", "G_FREEZE %x"), "REFUTED")
@@ -1580,6 +1631,7 @@ ret i16 0
         self.path.write_text(text.replace("%v, i32 1", "%v, i32 2"))
         self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_split_freeze(self):
         text = (EX/"freeze-lanes.mir").read_text()
         self.path.write_text(text.replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
@@ -1591,6 +1643,7 @@ ret i16 0
         body["proof"]["witness"] = [0, 0]
         self.reject(body)
 
+    @real_library_check
     def test_wave_exit(self):
         case = EX/"wave-exit.mir"
         body = self.cli("prove", case)["certificate"]["body"]
@@ -1640,6 +1693,7 @@ ret i16 0
                 self.path.write_text((EX/(name+".mir")).read_text().replace(old, new))
                 self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
 
+    @real_library_check
     def test_verify_files(self):
         out = self.work/"checks"
         original = (EX/"unknown.mir").read_text()
@@ -1660,6 +1714,7 @@ ret i16 0
         self.assertNotIn("replay", rows[3])
         self.assertEqual(json.loads((out/"report.json").read_text())["results"], rows)
 
+    @real_library_check
     def test_verify_invalid(self):
         for text, code, status in [("missing", 2, "INVALID_INPUT"),
                                    ((EX/"xor.mir").read_text().replace("G_XOR", "G_LOAD"),
@@ -1668,6 +1723,7 @@ ret i16 0
             answer = self.cli("verify", self.path, "--output", self.work/status, code=code)
             self.assertEqual(answer["status"], status)
 
+    @real_library_check
     def test_shared_bitwise_proof(self):
         case = EX/"unknown.mir"
         cert = self.work/"proof.gmir"
@@ -1685,6 +1741,7 @@ ret i16 0
         body["proof"]["bitwise"] = 1
         self.reject(body)
 
+    @real_library_check
     def test_unknown(self):
         original = (EX/"unknown.mir").read_text()
         self.path.write_text(original.replace("\n", ", %a0:_(i8), %a1:_(i8), %a2:_(i8)\npre %x defined\n", 1))
@@ -1695,6 +1752,7 @@ ret i16 0
         self.assertFalse(path.exists())
         self.assertEqual(self.cli("replay", path, code=1)["diagnostic"], "TOOL_ERROR")
 
+    @real_library_check
     def test_refutation(self):
         reply = self.cli("prove", EX/"weak.mir")
         self.assertEqual(reply["status"], "REFUTED")
@@ -1710,6 +1768,7 @@ ret i16 0
         body["proof"]["witness"]["%y"] = ["00","ff","00"]
         self.reject(body)
 
+    @real_library_check
     def test_forged_observation(self):
         import sys
         from unittest.mock import patch
@@ -1739,6 +1798,7 @@ ret i16 0
         self.package(body)
         self.assertEqual(self.cli("replay", self.path, code=1)["diagnostic"], "REPLAY_REJECTED")
 
+    @real_library_check
     def test_expected_rewrite(self):
         import hashlib
         for name, other in [("xor", "weak"), ("weak", "xor")]:
@@ -1758,6 +1818,7 @@ ret i16 0
                 self.assertEqual(error["diagnostic"], "REPLAY_REJECTED")
                 self.assertIn("rewrite", error["reason"])
 
+    @real_library_check
     def test_binding(self):
         result = self.cli("prove", EX/"carry.mir", "--certificate", self.path)
         self.assertEqual(result["status"], "PROVED")
@@ -1780,6 +1841,7 @@ ret i16 0
         body["dag"] = self.cli("check", EX/"weak.mir")["dag"]
         self.reject(body)
 
+    @real_library_check
     def test_export_and_kernel(self):
         import hashlib
         case = EX/"neutral.mir"

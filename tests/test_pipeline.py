@@ -24,6 +24,10 @@ import regions
 import verdict
 from region_core.canon import digest
 from test_regions import gmir
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 FORWARD, REVERSE = "base.after_refines_base.before", "base.before_refines_base.after"
 
@@ -43,6 +47,7 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    @real_library_check
     def test_entry_points(self):
         # Trace acquisition adapters up to the shared Batch rather than matching CLI help.
         routes = {
@@ -72,6 +77,7 @@ class Pipeline(unittest.TestCase):
                 callers.add(path.name)
         self.assertEqual(callers, {"cli.py", "proof.py", "regions.py", "verify.py"})
 
+    @real_library_check
     def test_strict_scope(self):
         for states, code in [((), 7), (("PROVED",), 0), (("REFUTED",), 4), (("UNKNOWN",), 5),
                              (("REGIONS_PROVED",), 5), (("REGIONS_REFUTED",), 5),
@@ -84,6 +90,7 @@ class Pipeline(unittest.TestCase):
             row = verdict.summary([dict(status=s) for s in states], "test")
             self.assertEqual(verdict.EXIT[row["verdict"]], code, states)
 
+    @real_library_check
     def test_missing_arguments(self):
         # No request was made, so there is no report and no scope.
         for args in (("verify", "--strict-ci"), ("verify",), ("diff", "--strict-ci"), ("prove", "--strict-ci")):
@@ -117,6 +124,7 @@ class Pipeline(unittest.TestCase):
         gisel.finish(batch, report, {})
         self.assertEqual((report["summary"]["verdict"], report["summary"]["unsupported"]), ("PARTIAL", 1))
 
+    @real_library_check
     def test_guarded_division_batch(self):
         source = (ROOT / "examples/narrow-udivrem.mir").read_text()
         broken = self.root / "unguarded.mir"
@@ -159,6 +167,7 @@ class Pipeline(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 proof.specialize([(0, 1, "")], {}, [[]])
 
+    @real_library_check
     def test_replay_time_limit_splits(self):
         sources = []
         for name in ("add-zero", "xor"):
@@ -180,6 +189,7 @@ class Pipeline(unittest.TestCase):
             with self.assertRaises(proof.Rejected):
                 proof.check_sources([sources[0], broken], replaying=True)
 
+    @real_library_check
     def test_directions_and_adapters(self):
         old, new = fx.pairs()["two_adjacent"]
         wrong = fx.pairs()["two_consumers_wrong"]
@@ -227,6 +237,7 @@ class Pipeline(unittest.TestCase):
                 with self.assertRaisesRegex(proof.Rejected, "run.json manifests"):
                     region_replay.strict(path)
 
+    @real_library_check
     def test_untrusted_capture_cannot_decide(self):
         path = "llvm/lib/CodeGen/MIRPrinter.cpp"
         source = fx.offline(self.root / "in", dict(base=fx.saved("chain-n10")),
@@ -253,6 +264,7 @@ class Pipeline(unittest.TestCase):
         self.assertIsNotNone(layout)
         self.assertEqual(*keys)
 
+    @real_library_check
     def test_forward_statement_and_reverse_diagnostics(self):
         text = (ROOT / "examples/add-zero.mir").read_text()
         source = self.root / "a.mir"
