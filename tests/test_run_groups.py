@@ -31,8 +31,10 @@ class T(unittest.TestCase):
 # Run the module argv[1]. Print each file that it opens and each program that it starts.
 WATCH = """import os, sys, unittest
 def hook(event, args):
-    if event in ("open", "subprocess.Popen") and isinstance(args[0], (str, bytes, os.PathLike)):
-        print("READS", os.path.realpath(os.fsdecode(args[0])) if event == "open" else args[0], file=sys.__stderr__)
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        print("READS", os.path.realpath(os.fsdecode(args[0])), file=sys.__stderr__)
+    if event in ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn", "os.fork", "os.forkpty"):
+        print("STARTS", event, args and args[0], file=sys.__stderr__)
 sys.addaudithook(hook)
 unittest.main(None, argv=["watch", sys.argv[1]])
 """
@@ -261,7 +263,11 @@ class Always(Project):
         self.assertEqual(self.go(code=1), dict(a="FAIL"))
 
     def test_the_listed_modules_read_no_file_outside_the_state(self):
-        """Run the real modules. Look at the files and programs only: a slow machine can make test_cfg fail."""
+        """Run the real modules. They must pass, open only files in the state and start no program.
+
+        A started program can read files that this hook does not see. For example, leanchecker reads each directory
+        in LEAN_PATH, and an inherited LEAN_PATH can name a directory outside the state.
+        """
         env = dict(os.environ, PYTHONPATH="tests:region-core/tests", PYTHONDONTWRITEBYTECODE="1")
         lean = subprocess.run(["lean", "--print-prefix"], cwd=HERE.parent, capture_output=True, text=True, check=True)
         known = tuple(os.path.realpath(x) + "/" for x in (
@@ -270,14 +276,25 @@ class Always(Project):
             with self.subTest(module):
                 run = subprocess.run([sys.executable, "-B", "-S", "-c", WATCH, module], cwd=HERE.parent, env=env,
                                      capture_output=True, text=True)
-                self.assertRegex(run.stderr, r"(?m)^Ran [1-9]\d* tests? in ")
+                self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+                self.assertRegex(run.stderr, r"(?m)^Ran [1-9]\d* tests? in [^\n]*\n\nOK\s*\Z")
+                self.assertEqual(re.findall(r"STARTS .+", run.stderr), [])
                 reads = set(re.findall(r"READS (.+)", run.stderr))
                 self.assertTrue(reads)
-                self.assertEqual({x for x in reads - {*run_groups.TOOLS, sys.executable} if not x.startswith(known)}, set())
+                self.assertEqual({x for x in reads if not x.startswith(known)}, set())
+
+    def test_the_watch_sees_a_started_program(self):
+        """The check of the listed modules sees a program that a module starts, also through a helper module."""
+        self.put("project/tests/helper.py", "import subprocess\ndef check():\n    subprocess.run(['true'])\n")
+        self.put("project/tests/test_starts.py", ONE.format("import helper; helper.check()"))
+        run = subprocess.run([sys.executable, "-B", "-S", "-c", WATCH, "test_starts"], cwd=self.root,
+                             env=dict(self.env, PYTHONPATH="tests"), capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertRegex(run.stderr, r"(?m)^STARTS subprocess\.Popen true$")
 
     def test_the_list_has_no_test_of_replay_tampering_or_the_audit(self):
         about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict|refuse)|tamper|forge|corrupt|audit|\baxioms\b"
-                           r"|leanchecker", re.I)
+                           r"|leanchecker|mutant|mock\.patch", re.I)
         texts = {p.stem: p.read_text() for d in ("tests", "region-core/tests") for p in (HERE.parent / d).glob("test_*.py")}
         for module in run_groups.REUSABLE:
             with self.subTest(module):
@@ -287,7 +304,7 @@ class Always(Project):
                        "test_region_chunks", "test_region_loop_mutants", "test_region_lean_binding", "test_forgery",
                        "test_region_isolated_core", "test_region_choice", "test_shifts", "test_divisions", "test_flags",
                        "test_control", "test_regions", "test_region_baseline", "test_pipeline", "test_cli",
-                       "test_autoalign"):
+                       "test_autoalign", "test_region_mutants"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
         # One test of test_region_loop_mutants has only this sign.

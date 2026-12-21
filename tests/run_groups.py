@@ -27,9 +27,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 # Only groups of these test modules can be reused. All other groups always run. A reviewer read each module: it has no
-# test of strict replay, tampering or a library or axiom audit, and it reads no file outside the state. A module that
-# uses integration/target.py for LLVM IR reads its tools from a cache in the home directory, so it is not in the list.
-REUSABLE = {"test_cfg", "test_fuzz", "test_graph"}
+# test of strict replay, tampering or a library or axiom audit, it reads no file outside the state, and it starts no
+# program. A module that uses integration/target.py for LLVM IR reads its tools from a cache in the home directory. A
+# module that starts lean, lake or leanchecker reads all directories in LEAN_PATH, also directories outside the state.
+# These modules are not in the list.
+REUSABLE = {"test_fuzz", "test_graph"}
 # The full names of the tests that can skip themselves in a complete pass. No test of these modules does that.
 EXPECTED_SKIPS = set()
 # These variables change in each process or service. The groups do not get them.
