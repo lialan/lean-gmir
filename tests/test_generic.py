@@ -172,7 +172,7 @@ class GenericIntegers(unittest.TestCase):
             ("G_EXTRACT:5", [8], [4]), ("G_INSERT:5", [8, 4], [8]),
             ("G_INSERT:-1", [8, 4], [8]), ("G_EXTRACT:01", [8], [4]),
             ("G_TRUNC_SSAT_U", [8], [8]), ("G_TRUNC_USAT_U", [8], [16]),
-            ("G_SBFX", [8, 8, 8], [8]), ("G_SCMP", [8, 8], [1]), ("G_UCMP", [8, 4], [2]),
+            ("G_SBFX", [8, 8, 4], [8]), ("G_SCMP", [8, 8], [1]), ("G_UCMP", [8, 4], [2]),
             ("G_BSWAP", [24], [24]), ("G_BITREVERSE", [8], [16]), ("G_CTLZ", [8], [3]),
             ("G_FSHL", [8, 16, 8], [8]), ("G_SADDE", [8, 8, 1], [8]),
             ("G_USUBE", [8, 8, 8], [8, 1]), ("G_SSUBE", [8, 8, 1], [8, 8]))]

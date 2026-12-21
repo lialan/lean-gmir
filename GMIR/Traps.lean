@@ -71,6 +71,7 @@ def Expr.runs : {w : Nat} → Expr w → Option (Expr 1)
     some (if signed then
       .select (.cmp .eq b (.lit (BitVec.allOnes w))) (.cmp .ne a (.lit (BitVec.intMin w))) nonzero
     else nonzero)
+  | w, .fix op _ _ _ b _ => if op.div then some (.cmp .ne b (.lit (0 : BitVec w))) else none
   | _, .requireBit _ a => a.runs
   | _, _ => none
 
@@ -120,6 +121,15 @@ theorem Expr.runs_iff (e : Env) : {w : Nat} → (x : Expr w) →
           · have z' : ¬y = 0#w := z
             simp only [choose]
             simp [z', ofBool_iff, m]
+  | _, .fix op _ _ _ b _ => by
+    simp only [Expr.runs, Expr.traps]
+    cases d : op.div with
+    | false => simp
+    | true =>
+      simp only [ite_true, Option.some.injEq, forall_eq', Bool.true_and, Expr.eval, compareVal]
+      cases b.eval e with
+      | poison => simp
+      | val y => simp [ofBool_iff]
   | _, .requireBit _ a => by
     simp only [Expr.runs, Expr.traps]
     exact Expr.runs_iff e a
@@ -128,7 +138,7 @@ theorem Expr.runs_iff (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .rotateBy .. | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr ..
   | _, .fpSign .. | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize ..
   | _, .fromFPSat .. | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp ..
-  | _, .abs .. | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx ..
+  | _, .abs .. | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .field ..
   | _, .merge .. | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift ..
   | _, .carryLow .. | _, .carryOut .. | _, .wrapped .. | _, .overflow .. => by
     simp [Expr.runs, Expr.traps]

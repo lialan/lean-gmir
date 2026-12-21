@@ -6,6 +6,7 @@ Poison propagates through every operand except the arm that a select skips.
 from functools import cache
 import re
 
+import fixed_point
 from mir import Invalid
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
 import region_pointer
@@ -166,6 +167,16 @@ def function(op, flags, ins, outs):
         return lambda a: (POISON if a == POISON else a ^ 1,)
     if len(outs) != result_count(op, outs) or any(not re.fullmatch("i[1-9][0-9]*", t) for t in (*ins, *outs)):
         raise Unsupported(op)
+    if fixed_point.parse(op) and len(ins) == 3:
+        # The program model has the rounding direction as an operand.
+        w = int(outs[0][1:])
+        if flags or ins != (outs[0], outs[0], "i1") or not fixed_point.legal(op, w):
+            raise Unsupported(op)
+
+        def rounded(*xs):
+            y = None if POISON in xs else fixed_point.value(op, w, *xs)
+            return (POISON if y is None else y,)
+        return rounded
     try:
         check_operands(op, outs, ins)
     except Invalid as exc:
@@ -240,14 +251,16 @@ def function(op, flags, ins, outs):
             f = lambda a, n: a << n % w | a >> (w - n % w)  # noqa: E731
         else:
             f = lambda a, n: a >> n % w | a << (w - n % w)  # noqa: E731
+    elif fixed_point.exact(op):
+        f = lambda a, b: fixed_point.value(op, out, a, b)  # noqa: E731
     elif name in ("G_UBFX", "G_SBFX"):
         w = out
 
         def f(a, lo, size):
-            if lo + size > w:
+            if not 0 < size <= w - lo:
                 return None
             x = a >> lo & ((1 << size) - 1)
-            return signed(x, size) if name == "G_SBFX" and size else x
+            return signed(x, size) if name == "G_SBFX" else x
     elif name in ("G_UCMP", "G_SCMP") and widths[0] == widths[1]:
         less, w = PREDICATES["ult" if name == "G_UCMP" else "slt"], widths[0]
         f = lambda a, b: less(b, a, w) - less(a, b, w)  # noqa: E731
@@ -275,6 +288,8 @@ def traps(op, types, values):
     This is `Expr.traps` of GMIR/Program.lean. A poison divisor can be zero, and
     a poison dividend can be the signed minimum.
     """
+    if fixed_point.parse(op):
+        return fixed_point.traps(op, None if values[1] == POISON else values[1])
     if op not in TRAPS:
         return False
     (a, b), w = values, int(types[1][1:])

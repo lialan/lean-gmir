@@ -1,0 +1,158 @@
+"""MIR pairs for the scalar opcodes that the function model already had (Phase 2.7, 27B01 and 27B16).
+
+For each opcode `PAIRS` has a correct rewrite to other operations and a wrong variant. A name is the opcode without
+`G_` and an optional suffix. The other families have their own files: field_cases.py, fixed_cases.py, flag_cases.py,
+shift_cases.py and division_cases.py.
+"""
+from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add
+
+NOT = "%nx = G_XOR %x, #-1\n%ny = G_XOR %y, #-1\n"
+SIGN = "%q:_(i1) = G_ICMP intpred(slt), %x(i32), #0\n"
+
+
+def order(pred, a="%x", b="%y"):
+    return f"%c:_(i1) = G_ICMP intpred({pred}), %x(i32), %y\n%r = G_SELECT %c(i1), {a}, {b}"
+
+
+def compare(pred, a="%x", b="%y"):
+    return f"%c:_(i1) = G_ICMP intpred({pred}), {a}(i32), {b}\n%r = G_ZEXT %c(i1)"
+
+
+def three(kind):
+    return (f"%c:_(i1) = G_ICMP intpred({kind}gt), %x(i32), %y\n%d:_(i1) = G_ICMP intpred({kind}lt), %x(i32), %y\n"
+            "%e = G_ZEXT %c(i1)\n%f = G_ZEXT %d(i1)\n%r = G_SUB %e, %f")
+
+
+def narrow(op, v, ext="Z"):
+    return f"%h:_(i{v}) = {op} %x(i32)\n%r = G_{ext}EXT %h(i{v})"
+
+
+def average(ext, up):
+    """The average in 64 bits. The sum keeps its carry there."""
+    shift = "ASHR" if ext == "S" else "LSHR"
+    add_up = "%t:_(i64) = G_ADD %u, %i\n" if up else "%t:_(i64) = COPY %u(i64)\n"
+    return (f"%a:_(i64) = G_{ext}EXT %x(i32)\n%b:_(i64) = G_{ext}EXT %y(i32)\n%i:_(i64) = G_CONSTANT i64 1\n"
+            f"%u:_(i64) = G_ADD %a, %b\n{add_up}%h:_(i64) = G_{shift} %t, %i(i64)\n%r = G_TRUNC %h(i64)")
+
+
+def high(ext, shift=32):
+    return (f"%a:_(i64) = G_{ext}EXT %x(i32)\n%b:_(i64) = G_{ext}EXT %y(i32)\n%m:_(i64) = G_MUL %a, %b\n"
+            f"%h:_(i64) = G_LSHR %m, #{shift}\n%r = G_TRUNC %h(i64)")
+
+
+SWAPPED = dict(eq="eq", ne="ne", slt="sgt", sgt="slt", ult="ugt", ugt="ult", sle="sge", sge="sle", ule="uge", uge="ule")
+WRONG = dict(eq="ule", ne="ugt", slt="ult", sgt="ugt", ult="slt", ugt="sgt", sle="slt", sge="sgt", ule="ult", uge="ugt")
+
+# name: (code, correct rewrite, wrong variant)
+PAIRS = {
+    "CONSTANT": ("%c = G_ADD #3, #4\n%r = G_XOR %x, %c", "%r = G_XOR %x, #7", "%r = G_XOR %x, #8"),
+    "ADD": ("%r = G_ADD %x, %x", "%r = G_SHL %x, #1", "%r = G_SHL %x, #2"),
+    "SUB": ("%r = G_SUB %x, %y", "%n = G_SUB #0, %y\n%r = G_ADD %x, %n", "%r = G_SUB %y, %x"),
+    "MUL": ("%r = G_MUL %x, #5", "%a = G_SHL %x, #2\n%r = G_ADD %a, %x", "%a = G_SHL %x, #3\n%r = G_ADD %a, %x"),
+    "ABS": ("%r = G_ABS %x", "%n = G_SUB #0, %x\n%r = G_SMAX %x, %n", "%n = G_SUB #0, %x\n%r = G_UMAX %x, %n"),
+    "AND": ("%r = G_AND %x, %y", NOT + "%o = G_OR %nx, %ny\n%r = G_XOR %o, #-1", "%r = G_OR %x, %y"),
+    "OR": ("%r = G_OR %x, %y", NOT + "%o = G_AND %nx, %ny\n%r = G_XOR %o, #-1", "%r = G_ADD %x, %y"),
+    "XOR": ("%r = G_XOR %x, %y", NOT + "%r = G_XOR %nx, %ny", "%r = G_SUB %x, %y"),
+    "ABDS": ("%r = G_ABDS %x, %y", "%a = G_SMAX %x, %y\n%b = G_SMIN %x, %y\n%r = G_SUB %a, %b", "%r = G_ABDU %x, %y"),
+    "ABDU": ("%r = G_ABDU %x, %y", "%a = G_UMAX %x, %y\n%b = G_UMIN %x, %y\n%r = G_SUB %a, %b", "%r = G_ABDS %x, %y"),
+    "SMIN": ("%r = G_SMIN %x, %y", order("slt"), order("ult")),
+    "SMAX": ("%r = G_SMAX %x, %y", order("sgt"), order("ugt")),
+    "UMIN": ("%r = G_UMIN %x, %y", order("ult"), order("slt")),
+    "UMAX": ("%r = G_UMAX %x, %y", order("ugt"), order("sgt")),
+    "SAVGFLOOR": ("%r = G_SAVGFLOOR %x, %y", average("S", False), "%r = G_SAVGCEIL %x, %y"),
+    "SAVGCEIL": ("%r = G_SAVGCEIL %x, %y", average("S", True), "%r = G_SAVGFLOOR %x, %y"),
+    # The sum of the operands can lose its carry.
+    "UAVGFLOOR": ("%r = G_UAVGFLOOR %x, %y", average("Z", False), "%a = G_ADD %x, %y\n%r = G_LSHR %a, #1"),
+    "UAVGCEIL": ("%r = G_UAVGCEIL %x, %y", average("Z", True), "%r = G_UAVGFLOOR %x, %y"),
+    "SCMP": ("%r = G_SCMP %x(i32), %y", three("s"), three("u")),
+    "UCMP": ("%r = G_UCMP %x(i32), %y", three("u"), three("s")),
+    "UCMP_i2": ("%u:_(i2) = G_UCMP %x(i32), %y\n%r = G_SEXT %u(i2)", three("u"),
+                "%u:_(i2) = G_UCMP %x(i32), %y\n%r = G_ZEXT %u(i2)"),
+    "SELECT": (order("ult"), order("uge", "%y", "%x"), order("ule", "%y", "%x")),
+    "UDIV": ("%r = G_UDIV %x, #8", "%r = G_LSHR %x, #3", "%r = G_ASHR %x, #3"),
+    "UREM": ("%r = G_UREM %x, #8", "%r = G_AND %x, #7", "%r = G_SREM %x, #8"),
+    "TRUNC": (narrow("G_TRUNC", 16), "%r = G_AND %x, #65535", "%r = G_AND %x, #32767"),
+    "TRUNC_i7": (narrow("G_TRUNC", 7), "%r = G_AND %x, #127", "%r = G_AND %x, #255"),
+    "ZEXT": (narrow("G_TRUNC", 24), "%a = G_SHL %x, #8\n%r = G_LSHR %a, #8", "%a = G_SHL %x, #8\n%r = G_ASHR %a, #8"),
+    "SEXT": (narrow("G_TRUNC", 24, "S"), "%a = G_SHL %x, #8\n%r = G_ASHR %a, #8", "%a = G_SHL %x, #8\n%r = G_LSHR %a, #8"),
+    "SEXT_INREG": ("%r = G_SEXT_INREG %x, 8", "%a = G_SHL %x, #24\n%r = G_ASHR %a, #24", "%r = G_AND %x, #255"),
+    "TRUNC_SSAT_S": (narrow("G_TRUNC_SSAT_S", 8), "%a = G_SMAX %x, #-128\n%b = G_SMIN %a, #127\n%r = G_AND %b, #255",
+                     narrow("G_TRUNC", 8)),
+    "TRUNC_SSAT_U": (narrow("G_TRUNC_SSAT_U", 8), "%a = G_SMAX %x, #0\n%r = G_UMIN %a, #255", "%r = G_UMIN %x, #255"),
+    "TRUNC_USAT_U": (narrow("G_TRUNC_USAT_U", 8), "%r = G_UMIN %x, #255", "%a = G_SMAX %x, #0\n%r = G_UMIN %a, #255"),
+    "SHL": ("%r = G_SHL %x, #3", "%r = G_MUL %x, #8", "%r = G_MUL %x, #4"),
+    "LSHR": ("%r = G_LSHR %x, #31", SIGN + "%r = G_ZEXT %q(i1)", SIGN + "%r = G_SEXT %q(i1)"),
+    "ASHR": ("%r = G_ASHR %x, #31", SIGN + "%r = G_SEXT %q(i1)", SIGN + "%r = G_ZEXT %q(i1)"),
+    "FSHL": ("%r = G_FSHL %x, %y, #8", "%a = G_SHL %x, #8\n%b = G_LSHR %y, #24\n%r = G_OR %a, %b", "%r = G_FSHL %y, %x, #8"),
+    "FSHR": ("%r = G_FSHR %x, %y, #8", "%a = G_SHL %x, #24\n%b = G_LSHR %y, #8\n%r = G_OR %a, %b", "%r = G_FSHR %y, %x, #8"),
+    "ROTL": ("%r = G_ROTL %x, #8", "%r = G_FSHL %x, %x, #8", "%r = G_ROTR %x, #8"),
+    "ROTR": ("%r = G_ROTR %x, #8", "%r = G_ROTL %x, #24", "%r = G_ROTL %x, #8"),
+    "CTPOP": ("%r = G_CTPOP %x(i32)", "%b = G_BITREVERSE %x\n%r = G_CTPOP %b(i32)",
+              "%b = G_SHL %x, #1\n%r = G_CTPOP %b(i32)"),
+    "CTLZ": ("%r = G_CTLZ %x(i32)", "%b = G_BITREVERSE %x\n%r = G_CTTZ %b(i32)", "%r = G_CTTZ %x(i32)"),
+    "CTTZ": ("%r = G_CTTZ %x(i32)", "%b = G_BITREVERSE %x\n%r = G_CTLZ %b(i32)", "%r = G_CTLZ %x(i32)"),
+    "CTLS": ("%r = G_CTLS %x(i32)", "%g = G_ASHR %x, #31\n%b = G_XOR %x, %g\n%c = G_CTLZ %b(i32)\n%r = G_SUB %c, #1",
+             "%g = G_ASHR %x, #31\n%b = G_XOR %x, %g\n%r = G_CTLZ %b(i32)"),
+    "CTLZ_ZERO_POISON": ("%r = G_CTLZ_ZERO_POISON %x(i32)", "%r = G_CTLZ %x(i32)", "%r = G_CTTZ %x(i32)"),
+    "CTTZ_ZERO_POISON": ("%r = G_CTTZ_ZERO_POISON %x(i32)", "%r = G_CTTZ %x(i32)", "%r = G_CTLZ %x(i32)"),
+    "BITREVERSE": ("%a = G_BITREVERSE %x\n%r = G_LSHR %a, #31", "%r = G_AND %x, #1", "%r = G_LSHR %x, #31"),
+    "BSWAP": ("%a = G_BSWAP %x\n%r = G_AND %a, #255", "%r = G_LSHR %x, #24", "%r = G_AND %x, #255"),
+    "UMULH": ("%r = G_UMULH %x, %y", high("Z"), high("S")),
+    "SMULH": ("%r = G_SMULH %x, %y", high("S"), high("Z")),
+    "UMULH_shift": ("%r = G_UMULH %x, #16", "%r = G_LSHR %x, #28", "%r = G_LSHR %x, #27"),
+    "UADDSAT": ("%r = G_UADDSAT %x, %y", "%a = G_ADD %x, %y\n%c:_(i1) = G_ICMP intpred(ult), %a(i32), %x\n"
+                "%r = G_SELECT %c(i1), #-1, %a", "%r = G_ADD %x, %y"),
+    "SADDSAT": ("%r = G_SADDSAT %x, #1", "%m = G_SMIN %x, #2147483646\n%r = G_ADD %m, #1", "%r = G_ADD %x, #1"),
+    "USUBSAT": ("%r = G_USUBSAT %x, %y", "%m = G_UMAX %x, %y\n%r = G_SUB %m, %y", "%r = G_SUB %x, %y"),
+    "SSUBSAT": ("%r = G_SSUBSAT %x, #1", "%r = G_SADDSAT %x, #-1", "%r = G_SUB %x, #1"),
+    "USHLSAT": ("%r = G_USHLSAT %x, #1", "%r = G_UADDSAT %x, %x", "%r = G_SHL %x, #1"),
+    "SSHLSAT": ("%r = G_SSHLSAT %x, #1", "%r = G_SADDSAT %x, %x", "%r = G_SHL %x, #1"),
+    "CLMUL": ("%r = G_CLMUL %x, #3", "%a = G_SHL %x, #1\n%r = G_XOR %a, %x", "%r = G_MUL %x, #3"),
+    "CLMULH": ("%r = G_CLMULH %x, #2", "%r = G_LSHR %x, #31", "%r = G_LSHR %x, #30"),
+    "CLMULR": ("%r = G_CLMULR %x, #2", "%r = G_LSHR %x, #30", "%r = G_LSHR %x, #31"),
+    # Both sides read both inputs, so the poison of an unused half does not count.
+    "MERGE_VALUES": ("%w:_(i64) = G_MERGE_VALUES %x(i32), %y(i32)\n%h:_(i64) = G_LSHR %w, #16\n%r = G_TRUNC %h(i64)",
+                     "%r = G_FSHR %y, %x, #16", "%r = G_FSHR %x, %y, #16"),
+}
+PAIRS |= {f"ICMP_{p}": (compare(p), compare(SWAPPED[p], "%y", "%x"), compare(WRONG[p])) for p in SWAPPED}
+# The meaning of these opcodes can depend on the LLVM revision (`stable` in region_opcodes.json). `gmir diff` on two
+# supplied files does not know the revision that wrote them, so it gives no proof. The correct pairs are VALID.
+# A proof WAITS FOR B4: it needs a capture that the pinned compiler wrote.
+NEWER = set("""ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S
+TRUNC_SSAT_U TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP""".split())
+# LLVM gives no result for zero, so the correct rewrite has one direction only.
+ONE_WAY = {"CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON"}
+# Widths from one bit to more than 64 bits, on opcodes with a carry, a sign or an order (27B16).
+WIDTHS = (1, 7, 8, 24, 64, 96, 128)
+
+
+def sized(w, *code):
+    """`code` on the operands %a and %b of `w` bits. The result has 32 bits."""
+    cast = (lambda n, x: f"%{n} = G_XOR {x}, #0") if w == 32 else (
+        lambda n, x: f"%{n}:_(i{w}) = G_{'TRUNC' if w < 32 else 'SEXT'} {x}(i32)")
+    return "\n".join([cast("a", "%x"), cast("b", "%y"), *(c.replace("$w", str(w)) for c in code),
+                      f"%r = G_{'ZEXT' if w < 32 else 'TRUNC'} %q(i{w})"])
+
+
+def build():
+    out = {}
+    for name, (code, good, bad) in PAIRS.items():
+        key, correct = name.lower(), VALID if name.removesuffix("_i2") in NEWER else PROVED
+        add(out, key, code + TAIL, good + TAIL, correct)
+        add(out, key + "_back", good + TAIL, code + TAIL, REFUTED if name in ONE_WAY else correct)
+        add(out, key + "_wrong", code + TAIL, bad + TAIL, REFUTED)
+    for w in WIDTHS:
+        plain = "%q:_(i$w) = G_{} %a, %b"
+        add(out, f"sub_i{w}", sized(w, plain.format("SUB")) + TAIL,
+            sized(w, "%z:_(i$w) = G_XOR %a, %a", "%n:_(i$w) = G_SUB %z, %b", "%q:_(i$w) = G_ADD %a, %n") + TAIL, PROVED)
+        add(out, f"or_i{w}", sized(w, plain.format("OR")) + TAIL,
+            sized(w, "%m:_(i$w) = G_AND %a, %b", "%e:_(i$w) = G_XOR %a, %b", "%q:_(i$w) = G_OR %m, %e") + TAIL, PROVED)
+        add(out, f"or_i{w}_wrong", sized(w, plain.format("OR")) + TAIL, sized(w, plain.format("AND")) + TAIL, REFUTED)
+        add(out, f"smax_i{w}", sized(w, plain.format("SMAX")) + TAIL,
+            sized(w, "%c:_(i1) = G_ICMP intpred(sgt), %a(i$w), %b", "%q:_(i$w) = G_SELECT %c(i1), %a, %b") + TAIL, PROVED)
+        add(out, f"smax_i{w}_wrong", sized(w, plain.format("SMAX")) + TAIL, sized(w, plain.format("UMAX")) + TAIL, REFUTED)
+    # Choices of each execution. The search finds a plan for the high bits of the extension only.
+    for op, code, expected in (("IMPLICIT_DEF", "%r = G_IMPLICIT_DEF", OPEN), ("FREEZE", "%r = G_FREEZE %x", OPEN),
+                               ("ANYEXT", "%h:_(i16) = G_TRUNC %x(i32)\n%r = G_ANYEXT %h(i16)", PROVED)):
+        add(out, op.lower(), code + TAIL, "%r = G_XOR %x, #0" + TAIL, expected)
+    return out

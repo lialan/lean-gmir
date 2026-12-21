@@ -63,6 +63,8 @@ import GMIR.Traps
 import GMIR.Facts
 import GMIR.DivisionFolds
 import GMIR.FactFolds
+import GMIR.RangeFolds
+import GMIR.ScalarFolds
 import GMIR.Refute
 import GMIR.Choice
 import GMIR.Total

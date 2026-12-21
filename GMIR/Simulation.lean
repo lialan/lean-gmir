@@ -264,6 +264,7 @@ theorem InstsSim.same {D : Rel} {c : List Inst} (ok : chunkOK D c = true) : Inst
 /-- Only an instruction that can trap needs the old side as a witness. -/
 def Expr.canTrap : {w : Nat} → Expr w → Bool
   | _, .division .. => true
+  | _, .fix op .. => op.div
   | _, .requireBit _ a => a.canTrap
   | _, _ => false
 
@@ -274,6 +275,9 @@ theorem Expr.traps_of_not_canTrap {w : Nat} (x : Expr w) (e : Env) (h : x.canTra
     simp only [Expr.canTrap] at h
     simp only [Expr.traps]
     exact Expr.traps_of_not_canTrap a e h
+  case fix =>
+    simp only [Expr.canTrap] at h
+    simp only [Expr.traps, h, Bool.false_and]
   all_goals first | rfl | simp [Expr.canTrap] at h
 
 /-- An instruction of the old side only. The new side waits. -/
@@ -423,6 +427,9 @@ def Expr.safeAt (σ : Sym) : {w : Nat} → Expr w → Bool
     match b.subst σ with
     | .lit y => y != 0 && !(signed && y == BitVec.allOnes w)
     | _ => false
+  | _, .fix op _ _ _ b _ => !op.div || match b.subst σ with
+    | .lit y => y != 0
+    | _ => false
   | _, .requireBit _ a => a.safeAt σ
   | _, _ => true
 
@@ -434,6 +441,21 @@ theorem Expr.safeAt_spec {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
     simp only [Expr.safeAt] at ok
     simp only [Expr.traps]
     exact Expr.safeAt_spec h a ok
+  case fix op scale edge up a b =>
+    have v := Expr.eval_subst σ (plainEnv read) b
+    rw [h.env] at v
+    simp only [Expr.safeAt] at ok
+    cases d : op.div with
+    | false => simp [Expr.traps, d]
+    | true =>
+      simp only [d, Bool.not_true, Bool.false_or] at ok
+      split at ok
+      · rename_i y e
+        rw [e] at v
+        simp only [Expr.eval] at v
+        have nz : (y == 0) = false := by simpa using ok
+        simp only [Expr.traps, ← v, nz, Bool.and_false]
+      · cases ok
   case division signed paired rem a b =>
     have v := Expr.eval_subst σ (plainEnv read) b
     rw [h.env] at v

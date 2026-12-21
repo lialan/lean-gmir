@@ -1,0 +1,287 @@
+"""The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
+
+`Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares all behaviors of the
+choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production`
+runs the pairs of `fixed_cases.build` through `gmir diff` and strict replay.
+"""
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import fixed_cases
+import fixed_point
+import flag_cases
+import region_choice
+import region_program
+import region_replay
+import test_bcore_semantics as oracle
+import test_fields
+import test_flags
+from mir import Invalid
+from region_choice import ChoiceProgram, behaviors, refines
+from region_core.exec import POISON
+from region_semantics import Semantics
+from test_region_choice import AXIOMS, entries, entry_text, graph, plain, registers, shared_entries
+
+WORKERS = min(8, os.cpu_count() or 1)
+CHOICES = fixed_cases.choices()
+
+
+def rounded(name, directions=None, edge=False):
+    """The oracle as an operation of `test_fields.run`. `directions` gives the rounding of each execution."""
+    signed, div, sat = name[2] == "S", "DIV" in name, name.endswith("SAT")
+
+    def value(w, given, sizes, code):
+        scale = int(code.rpartition(", ")[2])
+        if div and given[1] in (None, 0):
+            return test_flags.TRAP
+        if None in given:
+            return None if sat else test_fields.OUTSIDE
+        up = next(directions) if directions else False
+        r = oracle.value((signed, div, sat), w, scale, edge, up, *given)
+        return test_fields.OUTSIDE if r is None else r
+    return value
+
+
+test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
+
+
+class Meaning(unittest.TestCase):
+    def test_the_executor_and_the_oracle_agree(self):
+        """Each operand, scale, direction and reading at the widths 1 to 4, with poison and the zero divisor."""
+        for w, name in itertools.product(range(1, 5), fixed_point.NAMES):
+            signed, div, sat = op = name[2] == "S", "DIV" in name, name.endswith("SAT")
+            values = [POISON, *range(1 << w)]
+            for scale, edge in itertools.product(oracle.scales(w, signed), (False, True)):
+                key = f"{name}:{scale}" + ":edge" * edge
+                execute = Semantics.function(key, (), (f"i{w}", f"i{w}", "i1"), (f"i{w}",))
+                for a, b, up in itertools.product(values, values, (0, 1)):
+                    trap = div and b in (POISON, 0)
+                    self.assertEqual(Semantics.traps(key, (f"i{w}", f"i{w}", "i1"), [a, b, up]), trap)
+                    if not trap:
+                        want = None if POISON in (a, b) else oracle.value(op, w, scale, edge, bool(up), a, b)
+                        self.assertEqual(execute(a, b, up), (POISON if want is None else want,), (key, w, a, b, up))
+
+    def test_the_examples_of_the_assignment(self):
+        for sign in "SU":
+            self.assertEqual({fixed_point.value(f"G_{sign}MULFIX:2", 32, 12, 8, up) for up in (0, 1)}, {24})
+            self.assertEqual({fixed_point.value(f"G_{sign}DIVFIX:2", 32, 12, 8, up) for up in (0, 1)}, {6})
+        minus = (1 << 32) - 12
+        self.assertEqual(fixed_point.value("G_SMULFIX:2", 32, minus, 8), (1 << 32) - 24)
+        self.assertEqual(fixed_point.value("G_SDIVFIX:2", 32, minus, 8), (1 << 32) - 6)
+
+
+class Forms(unittest.TestCase):
+    def test_illegal_forms(self):
+        def one(code):
+            return graph(fx.block(code, "%r"))
+        for name in fixed_point.NAMES:
+            limit = 31 if name[2] == "S" else 32
+            for scale in (0, 1, limit):
+                self.assertTrue(ChoiceProgram(one(f"%r = {name} %x, %y, {scale}")).blocks)
+            for scale in (limit + 1, 999):
+                with self.subTest(name=name, scale=scale), self.assertRaises(region_program.Unsupported):
+                    ChoiceProgram(one(f"%r = {name} %x, %y, {scale}"))
+            with self.subTest(name), self.assertRaises(Invalid):
+                one(f"%n:_(i8) = G_TRUNC %y(i32)\n%r = {name} %x, %n, 1")
+            # The production model has no rounding direction, so it accepts the exact products only.
+            for scale in (0, 1):
+                doc = one(f"%r = {name} %x, %y, {scale}")
+                if "MUL" in name and not scale:
+                    self.assertTrue(region_program.program(doc).blocks)
+                else:
+                    with self.assertRaisesRegex(region_program.Unsupported, "nondeterministic-value|unmodeled-effect"):
+                        region_program.program(doc)
+
+    def test_a_rounding_direction_gives_no_function_verdict(self):
+        """`programs` is the gate of each proof and each refutation, also in strict replay."""
+        def one(code):
+            return graph(fx.block(code, "%r"))
+        for name in fixed_point.NAMES:
+            for scale in (0, 1):
+                sides = dict(old=one("%z = G_FREEZE %x\n%r = G_XOR %z, %y"), new=one(f"%r = {name} %x, %y, {scale}"))
+                for graphs in (sides, dict(old=sides["new"], new=sides["old"])):
+                    with self.subTest(name=name, scale=scale):
+                        if "MUL" in name and not scale:
+                            self.assertTrue(all(p.CHOICES for p in region_program.programs(graphs).values()))
+                        else:
+                            with self.assertRaisesRegex(region_program.Unsupported, "^fixed-point-rounding: "):
+                                region_program.programs(graphs)
+
+
+def results(lines, given, edge):
+    """All results of the MIR text: one direction for each execution of an inexact operation."""
+    count = sum(name in line for line in lines for name in ("FIX %", "FIXSAT %"))
+    found, saved = set(), dict(test_fields.REFERENCES)
+    try:
+        for ups in itertools.product((False, True), repeat=count):
+            directions = iter(ups)
+            test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
+            out = test_fields.run(lines, {"$vgpr1": None, **given})
+            found.add(out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"])
+    finally:
+        test_fields.REFERENCES.update(saved)
+    return found
+
+
+def compare(name):
+    """Errors of one entry of `CHOICES`, on each entry state and in both readings of `edge`."""
+    source, target, expected = CHOICES[name]
+    errors = []
+    for edge in (False, True):
+        a, b = (ChoiceProgram(graph(x), edge=edge) for x in (source, target))
+        mine = theirs = True
+        for entry in shared_entries(source, target):
+            regs, given = registers(entry), {n: v for n, (_, v) in entry.items()}
+            ends = [behaviors(p, regs) for p in (a, b)]
+            want = [results(x, given, edge) for x in (source, target)]
+            for end, values in zip(ends, want):
+                got = {test_flags.TRAP if r[0] == "undefined" else r[1][0] for r in plain(end)}
+                if got != values:
+                    errors.append(f"{name} edge={edge} {given}: {got} is not {values}")
+            mine = mine and refines(*ends)
+            theirs = theirs and all(any(s in (test_flags.TRAP, t) or s is None and t != test_flags.TRAP for s in want[0])
+                                    for t in want[1])
+        if (mine, theirs) != (expected, expected):
+            errors.append(f"{name} edge={edge}: refines {mine}, oracle {theirs}, expected {expected}")
+    return errors[:3]
+
+
+class Choices(unittest.TestCase):
+    def test_the_choice_programs_and_the_oracle_agree(self):
+        with ProcessPoolExecutor(WORKERS) as pool:
+            errors = [e for found in pool.map(compare, CHOICES, chunksize=4) for e in found]
+        self.assertEqual(errors, [])
+
+    def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
+        for name in fixed_point.NAMES:
+            found = {expected for source, target, expected in CHOICES.values()
+                     if any(re.search(name + " %", x) for x in source)}
+            self.assertEqual(found, {True, False}, name)
+
+
+def refute(name):
+    """The Lean text of the refutation of one wrong pair in each reading."""
+    source, target, _ = CHOICES[name]
+    text = []
+    for edge in (False, True):
+        a, b = (ChoiceProgram(graph(x), edge=edge) for x in (source, target))
+        entry, (fuel, coins) = next((e, found) for e in shared_entries(source, target)
+                                    if (found := region_choice.refutation(a, b, registers(e))))
+        here = name + "_edge" * edge
+        text += [f"def {here}_old : ChoiceProgram := {a.lean()}", f"def {here}_new : ChoiceProgram := {b.lean()}",
+                 f"theorem {here} : ¬ {here}_old.Refines {here}_new :=",
+                 f"  ChoiceProgram.not_refines_of_refutes (z := {entry_text(entry)}) (fuel := {fuel})",
+                 f"    (coins := {coins}) (by decide +kernel)", f"#print axioms {here}",
+                 f"#guard !{here}_old.refutes {here}_old {entry_text(entry)} {fuel} {coins}"]
+    return text
+
+
+class Lean(unittest.TestCase):
+    """These tests run `lake env lean`, so they need the built library."""
+
+    def lean(self, texts):
+        """Run some files at the same time. Return their output lines."""
+        def one(path):
+            return subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT, capture_output=True, text=True,
+                                  env={"LEAN_NUM_THREADS": "2", **os.environ})
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / f"Fixed{k}.lean" for k in range(len(texts))]
+            for path, text in zip(paths, texts):
+                path.write_text("\n".join(["import GMIR.Choice", "open GMIR Lean", *text]) + "\n")
+            with ThreadPoolExecutor(WORKERS) as pool:
+                runs = list(pool.map(one, paths))
+        for run in runs:
+            self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
+        return [run.stdout for run in runs]
+
+    def test_refutations(self):
+        names = [n for n, (_, _, expected) in CHOICES.items() if not expected]
+        with ProcessPoolExecutor(WORKERS) as pool:
+            texts = list(pool.map(refute, names, chunksize=2))
+        output = "".join(self.lean([[x for text in texts[k::WORKERS] for x in text] for k in range(WORKERS)]))
+        audits = dict(re.findall(r"'(\w+)' depends on axioms: \[([^\]]*)\]", output))
+        self.assertEqual(sorted(audits), sorted(n + s for n in names for s in ("", "_edge")))
+        for name, axioms in audits.items():
+            self.assertLessEqual({a.strip() for a in axioms.split(",")}, AXIOMS, name)
+
+    def test_programs_and_executions_agree(self):
+        """Lean prints each program and the end of sampled executions. Python computes both again."""
+        rng, parts = random.Random(5), [([], []) for _ in range(WORKERS)]
+        for k, (lines, edge) in enumerate((x, e) for *sides, _ in CHOICES.values() for x in sides for e in (False, True)):
+            text, want = parts[k % WORKERS]
+            p = ChoiceProgram(graph(lines), edge=edge)
+            text += [f"def p{k} : ChoiceProgram := {p.lean()}", f"#eval IO.println p{k}.json.compress"]
+            want.append(p.echo())
+            for entry in rng.sample(list(entries(lines)), 4):
+                coins = [[rng.randrange(8) for _ in range(12)] for _ in range(2)]
+                text.append(f"#eval IO.println (p{k}.traceEnd {coins} {entry_text(entry)}).compress")
+                end = region_choice.execute(p, coins, registers(entry))
+                want.append(list(end) if end[0] != "returns" else
+                            ["returns", end[1], [None if v == POISON else v for *_, v in end[2]]])
+        for output, (_, want) in zip(self.lean([text for text, _ in parts]), parts, strict=True):
+            self.assertEqual([json.loads(s) for s in output.splitlines()], json.loads(json.dumps(want)))
+
+
+class Readings(test_flags.Pairs):
+    """`Pairs` for operations with operands without a result. `test_fields.run` decides in both readings."""
+    SHARDS = test_fields.SHARDS
+    # Pairs whose source has a choice. `test_fields.run` has one result for each input, so another test decides them.
+    CHOSEN = ()
+
+    def test_the_verdicts_agree_with_langref(self):
+        rng = random.Random(5)
+        samples = (*self.SAMPLES, 46341, 65535, 65537)
+        points = [*itertools.product(samples, samples), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
+        for name, (source, target, expected) in self.cases.items():
+            if expected == flag_cases.OPEN or name in self.CHOSEN:
+                continue
+            with self.subTest(name):
+                given = [test_flags.registers(p) for p in points]
+                if expected == flag_cases.REFUTED:
+                    # The input of the kernel theorem is a counterexample here too.
+                    given = [test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]]
+                for reading in (None, test_flags.TRAP):
+                    bad = [g for g in given if not test_flags.allowed(*(test_fields.run(x, g, reading)
+                                                                        for x in (source, target)))]
+                    self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
+
+
+class Production(Readings, unittest.TestCase):
+    CASES = fixed_cases
+
+    def test_the_operation_is_in_the_theorem(self):
+        for name, want in dict(smulfix_is_mul=".fix ⟨true, false, false⟩ 0", umulfixsat_commutes=".fix ⟨false, false, true⟩ 0").items():
+            path, = self.root.glob(f"*/out/evidence/*-{name}")
+            doc = json.loads((path / "graph.old.json").read_bytes())
+            text = "".join(map(region_program.lean_inst, region_program.program(doc).blocks[0][0]))
+            self.assertEqual(text.count(want), 1, name)
+
+    def test_evidence_with_another_operation_is_rejected(self):
+        """A graph without the saturation, with correct digests, is not a graph of the captured MIR."""
+        path, = self.root.glob("*/out/evidence/*-smulfixsat_is_not_mul")
+        before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
+
+        def change(doc):
+            ins, = [x for x in doc["instrs"] if x["opKey"] == "G_SMULFIXSAT:0"]
+            ins["opKey"] = "G_SMULFIX:0"
+        try:
+            test_fields.edit(path, "graph.old.json", change)
+            test_fields.reseal(path)
+            with self.assertRaises((region_replay.RegionError, region_replay.proof.Rejected)):
+                region_replay.strict(path)
+        finally:
+            for p, data in before.items():
+                p.write_bytes(data)
+
+
+if __name__ == "__main__":
+    unittest.main()

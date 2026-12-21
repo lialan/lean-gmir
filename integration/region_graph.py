@@ -15,10 +15,11 @@ if str(ROOT / "region-core/python") not in sys.path:
     sys.path.insert(0, str(ROOT / "region-core/python"))
 
 import analysis  # noqa: E402
+import fixed_point  # noqa: E402
 import region_pointer  # noqa: E402
 import traps  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
-from mir import FLAGS, Invalid, Unsupported  # noqa: E402
+from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
 from target import Unknown, byte_order, describe  # noqa: E402
@@ -40,11 +41,19 @@ CHOICES = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT", "IMPLICIT_DEF"}
 ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64", "i386", "i686", "mips", "powerpc", "ppc",
                  "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
+# An operation with an immediate has the key `OPCODE:IMMEDIATE`. The table lists the opcode only.
+IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,2}", "G_INSERT": "0|[1-9][0-9]{0,2}"}
 
 
 @cache
 def opcode_table():
     return json.loads(TABLE.read_text())
+
+
+def table_name(key):
+    """The name of an operation key in the opcode table."""
+    op, colon, extra = key.partition(":")
+    return op if colon and op in IMMEDIATE and re.fullmatch(IMMEDIATE[op], extra) else key
 
 
 def scalar(ty):
@@ -87,7 +96,7 @@ class Syntax:
             return "G_XOR " + ", ".join([*args, "i1 true"])
         if name == "G_ICMP":
             args = [f"intpred({extra})", *args]
-        elif name in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT"):
+        elif name in IMMEDIATE or name in fixed_point.NAMES:
             args = [*args, extra]
         elif name == "G_BITCAST":
             # A legal scalar G_BITCAST changes the type and keeps each bit. Both types of the statement have the
@@ -97,8 +106,9 @@ class Syntax:
 
     @staticmethod
     def header(dag):
-        """The first lines of a statement. They say how it treats a division that can trap."""
-        return [traps.HEADER] if traps.needs_header(dag) else []
+        """The first lines of a statement: how it treats a division that can trap and an operation without a result."""
+        partial = any(is_partial(op, args) for op, _, _, args in dag["nodes"])
+        return [traps.HEADER] * traps.needs_header(dag) + [PARTIAL] * partial
 
 
 UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_EXTRACT", "G_UNMERGE_VALUES", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
@@ -153,6 +163,9 @@ def check_operands(key, defs, reads):
     elif op == "G_BITCAST":
         # The sizes match. `Builder.operation` checks that the declared types differ.
         good = ins[0] == out
+    elif op in ("G_UBFX", "G_SBFX"):
+        # GenericOpcodes.td gives one type to the offset and the size.
+        good = ins[0] == out and ins[1] == ins[2]
     elif op == "G_BSWAP":
         good = ins[0] == out and out % 16 == 0
     else:
@@ -468,15 +481,15 @@ class Builder:
         key = op
         if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
             key, extra = "G_ICMP:" + m[1], extra[1:]
-        elif op == "G_SEXT_INREG" and extra and re.fullmatch("[1-9][0-9]{0,2}", extra[-1]) and all(
+        elif op in IMMEDIATE and extra and re.fullmatch(IMMEDIATE[op], extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
-            key, extra = "G_SEXT_INREG:" + extra[-1], extra[:-1]
-        elif op in ("G_EXTRACT", "G_INSERT") and extra and re.fullmatch("0|[1-9][0-9]{0,3}", extra[-1]) and all(
+            # The offset of G_EXTRACT and G_INSERT is an immediate (MachineVerifier: "offset must be a constant").
+            key, extra = op + ":" + extra[-1], extra[:-1]
+        elif op in fixed_point.NAMES and extra and re.fullmatch(fixed_point.SCALE, extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
-            # The bit offset is the last operand, an immediate (MachineVerifier: "offset must be a constant").
-            key, extra = f"{op}:{extra[-1]}", extra[:-1]
+            key, extra = op + ":" + extra[-1], extra[:-1]
         modeled = opcode_table()["operations"]
-        name = key if op not in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else op
+        name = table_name(key)
         # A register of a floating-point type holds bits whose meaning only G_BITCAST, COPY and phis keep.
         formatted = any(s in FLOATS for s in spelled)
         if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
@@ -490,6 +503,8 @@ class Builder:
             record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
         elif len(left) > 1 and op not in PAIRS and op != "G_UNMERGE_VALUES":
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
+        elif not formatted and self.rounded(record, left, flags, key, extra, ident):
+            pass
         elif name not in modeled or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
@@ -515,6 +530,23 @@ class Builder:
             key = " ".join([key, *extra, *(["::", memory] if memory else [])])
         record["opKey"] = key
         return record
+
+    @staticmethod
+    def rounded(record, left, flags, key, extra, ident):
+        """Mark a fixed-point operation that the deterministic model does not have. Say if it is one."""
+        types = [*record["defs"], *(r["type"] for r in record["reads"])]
+        if not fixed_point.parse(key) or extra or flags or len(left) != 1 or not all(map(integer, types)):
+            return False
+        legal = fixed_point.legal(key, int(types[0][1:]))
+        if legal and fixed_point.exact(key):
+            return False
+        try:
+            check_operands(key, types[:1], types[1:])
+        except Invalid as exc:
+            raise Invalid(f"{exc} at {ident}") from exc
+        # The rounding direction is a choice of each execution.
+        record["effects"] = effects(unknowns=["nondeterministic-value" if legal else "fixed-point-scale"])
+        return True
 
     @staticmethod
     def target(text, ids, message, pattern=analysis.BLOCK_REF):

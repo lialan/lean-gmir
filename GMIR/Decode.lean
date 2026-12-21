@@ -119,6 +119,18 @@ def coversTraps (needS needT : List (Expr 1)) (outputs : List Output) : Bool :=
     | _, _ => false
   | _ => false
 
+/-- The key of a fixed-point operation: `NAME:SCALE` or `NAME:SCALE:edge`. -/
+def fixOf (op : String) : Option (FixOp × Nat × Bool) := do
+  let name :: scale :: rest := op.splitOn ":" | none
+  let f ← FixOp.all.find? (·.name == name)
+  if scale.length > 3 then none
+  let n ← scale.toNat?
+  if toString n != scale then none
+  match rest with
+  | [] => some (f, n, false)
+  | ["edge"] => some (f, n, true)
+  | _ => none
+
 def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : Result (List Term) := do
   let cost := 1 + (args.map Term.cost).sum
   if cost > 256 then throw "expression budget"
@@ -238,7 +250,18 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
          (op == "G_ZEXT" || op == "G_SEXT") && w > a.w) then throw "cast"
     return [⟨w,.resize (op == "G_SEXT") a.term,cost⟩]
   | [w], [c,a,b] =>
+    -- `b` is the rounding direction. A division can trap, and `Guard.trapNeed` does not cover it.
+    if let some (f, scale, edge) := fixOf op then
+      if f.div then throw "unsupported"
+      if !f.scaleOK w scale then throw "fixed-point scale"
+      return [⟨w,.fix f scale edge (← c.atWidth w) (← a.atWidth w) (← b.atWidth 1),cost⟩]
     if op == "G_SBFX" || op == "G_UBFX" then
+      let size ← b.atWidth a.w
+      let literals := match a.term, size with
+        | .lit _, .lit _ => true
+        | _, _ => false
+      if !literals then
+        return [⟨w,.field (op == "G_SBFX") (← c.atWidth w) a.term size,cost⟩]
       -- The LLVM operand contract requires an in-bounds, nonempty range.
       let .lit i := a.term | throw "unsupported"
       let .lit k := (← b.atWidth a.w) | throw "unsupported"

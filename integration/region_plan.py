@@ -24,6 +24,7 @@ from region_core.exec import POISON
 from region_core.exec import Unsupported as NotExecutable
 from region_core.statement import limit_gap, render
 
+import fixed_point
 import region_compose
 import region_traps
 from region_choice import high_bits, is_site, plannable
@@ -346,7 +347,7 @@ class Window:
             op, flags, outs, slot = signature(row[1], w, t.widths[row[2][0]])
             key = x if len(outs) == 1 else (op, row[2])
             if key not in index:
-                args = [ref(a) for a in row[2]]
+                args = [ref(a) for a in fixed_point.written(op, row[2])]
                 index[key] = len(nodes)
                 nodes.append([op, list(flags), list(outs), args])
             return ["n", index[key], slot]

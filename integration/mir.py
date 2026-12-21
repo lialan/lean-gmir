@@ -355,6 +355,9 @@ def check_types(op, defs, args, types):
         same(results + args)
     elif op in SAME_FIRST:
         same(results + args[:1])
+    elif op in MULFIX:
+        expect(not dst.startswith("<"), "vector fixed-point multiplication")
+        same(results + args)
     elif op in ("G_FSHL","G_FSHR") or op in DIVFIX:
         same(results + args[:2])
     elif op == "G_FFREXP":
@@ -511,6 +514,14 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 expect(len(args) == 3, "expected fixed division operands and scale")
                 if re.fullmatch("[0-9]+", args[2]):
                     args[2] = "i32 " + args[2]
+            elif op in MULFIX:
+                expect(len(args) == 3 and re.fullmatch("0|[1-9][0-9]{0,2}", args[2]),
+                       "expected fixed multiplication operands and scale")
+                op += ":" + args.pop()
+                if not op.endswith(":0"):
+                    raise Unsupported("rounding direction of " + op)
+            elif op.partition(":")[0] in MULFIX:
+                raise Invalid("expected a separate scale")
             elif op == "G_SHUFFLE_VECTOR":
                 mask = re.fullmatch(r"shufflemask\(([0-9, ]+)\)", ",".join(args[2:]))
                 expect(mask, "expected constant shufflemask")
@@ -565,7 +576,9 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
             op = " ".join([*(f for f in FLAGS if f in flags), op])
             if bank:
                 op = bank + " " + op
-            statements.append([base, op, widths, [r for r,_ in operands]])
+            # The scale zero gives an exact product, so the rounding direction is not a choice.
+            up = [["lit", 1, "0"]] if op.partition(":")[0] in MULFIX else []
+            statements.append([base, op, widths, [r for r,_ in operands] + up])
             refs = [base if i == 0 else f"{base}.{i}" for i in range(len(defs))]
         unused.add(base)
         for (x, t), ref in zip(defs, refs, strict=True):
@@ -590,6 +603,18 @@ def trapping_text(text):
     return lines[:1] == [UNDEFINED]
 
 
+# The next line of a statement with an operation that has no result for some operands. The statement gives
+# poison there. LLVM does not say that, so only `integration/region_partial.py` can use such a statement
+# for a verdict, and a text without this line is unsupported.
+PARTIAL = "partial results"
+
+
+def is_partial(op, args):
+    """A bit field with an operand from a register, or a fixed-point product without saturation."""
+    return op in ("G_SBFX", "G_UBFX") and any(type(a) is not list or a[0] != "lit" for a in args[1:]) or \
+        op in ("G_SMULFIX:0", "G_UMULFIX:0")
+
+
 def parse_text(text, *, input_types=None):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
     lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
@@ -604,6 +629,9 @@ def parse_text(text, *, input_types=None):
         lines.popleft()
     given = GIVEN.fullmatch(lines[0][1]) if lines else None
     if given:
+        lines.popleft()
+    partial = bool(lines) and lines[0][1] == PARTIAL
+    if partial:
         lines.popleft()
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
@@ -633,6 +661,8 @@ def parse_text(text, *, input_types=None):
         obj["trapping"] = True
     if given:
         obj["given"] = int(given[1])
+    if partial:
+        obj["partial"] = True
     return obj
 
 
@@ -714,6 +744,7 @@ def guard(g, inputs, limit=MAX_GUARDS, expanded=False):
 
 
 DIVFIX = {"G_SDIVFIX", "G_UDIVFIX", "G_SDIVFIXSAT", "G_UDIVFIXSAT"}
+MULFIX = {"G_SMULFIX", "G_UMULFIX", "G_SMULFIXSAT", "G_UMULFIXSAT"}
 MINMAX3 = {"G_AMDGPU_"+op+"3": "G_"+op for op in ("SMIN", "SMAX", "UMIN", "UMAX")}
 OPS = {"G_" + op for op in """
 AND OR XOR ADD SUB MUL SDIV UDIV SREM UREM SDIVREM UDIVREM SMAX SMIN UMAX UMIN ABS SHL ASHR LSHR ROTL ROTR
@@ -725,6 +756,7 @@ UADDO SADDO USUBO SSUBO UMULO SMULO UADDE SADDE USUBE SSUBE
 CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON
 FNEG FABS FCOPYSIGN ORC_B
 """.split()}
+OPS.update(op + ":0" for op in MULFIX)
 OPS.update("G_ICMP:" + p for p in "eq ne slt sgt ult ugt sle sge ule uge".split())
 
 
@@ -753,7 +785,7 @@ def lower(text):
 
 def read_rewrite(text):
     expect(len(text.encode()) <= 65536, "rewrite too large")
-    layout = None
+    layout, partial = None, False
     if text.lstrip().startswith("{"):
         obj = parse(text)
     else:
@@ -784,6 +816,7 @@ def read_rewrite(text):
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
         trapping, given = obj.pop("trapping", False), obj.pop("given", 0)
+        partial = obj.pop("partial", False)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         if any(isinstance(t, tuple) and t[1] == "bf16" for t in types):
@@ -880,9 +913,8 @@ def read_rewrite(text):
                 if type(a) is not list:
                     expect(type(a) is str and (a in inputs or a.partition(".")[0] in definitions),
                            "undefined or forward reference")
-            if op in ("G_SBFX", "G_UBFX") and len(args) == 3 and any(
-                    type(a) is not list for a in args[1:]):
-                raise Unsupported("variable bitfield range")
+            if is_partial(op, args) and not partial:
+                raise Unsupported("variable bitfield range" if op in ("G_SBFX", "G_UBFX") else "range of " + op)
             definitions[x] = (op, ws, args)
 
         def ref(a):

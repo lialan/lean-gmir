@@ -198,7 +198,7 @@ theorem Expr.defd_eval {ok : Nat → Nat → Bool} {e : Env}
   | _, .copySign .., d | _, .fpClass .., d | _, .fcmp .., d | _, .fpResize .., d
   | _, .fromFPSat .., d | _, .fromFP .., d | _, .toFP .., d | _, .sextInReg .., d
   | _, .resize .., d | _, .abs .., d | _, .select .., d | _, .truncSat .., d
-  | _, .extract .., d | _, .insert .., d | _, .bfx .., d | _, .merge .., d | _, .part .., d
+  | _, .field .., d | _, .fix .., d | _, .extract .., d | _, .insert .., d | _, .bfx .., d | _, .merge .., d | _, .part .., d
   | _, .count .., d | _, .reverse .., d | _, .funnelShift .., d | _, .carryLow .., d
   | _, .carryOut .., d | _, .wrapped .., d | _, .overflow .., d => by
     simp [Expr.defd] at d

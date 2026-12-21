@@ -12,7 +12,7 @@ import region_float
 import verdict
 from mir import Invalid, Unsupported, read_rewrite
 from region_graph import (Syntax, architecture, build_graph, build_profile, flags_of, opcode_table, pointers,
-                          read_functions)
+                          read_functions, table_name)
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -68,13 +68,9 @@ def statement_failure(dag, text, capture, budget):
     if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
         stable = set(opcode_table()["stable"])
         for op, *_ in dag["nodes"]:
-            if re.fullmatch(r"G_SEXT_INREG:[1-9][0-9]{0,2}", op) and "G_SEXT_INREG" in stable:
-                continue
-            if re.fullmatch(r"G_(EXTRACT|INSERT):(0|[1-9][0-9]{0,3})", op) and op.partition(":")[0] in stable:
-                continue
             if op == "not":
                 op = "G_XOR"
-            if op not in stable:
+            if table_name(op) not in stable:
                 return dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=op)
     size, limit = len(text.encode()), budget["limits"]["bytes"]
     if size > limit:

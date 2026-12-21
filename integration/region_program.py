@@ -22,9 +22,11 @@ import tempfile
 import time
 from pathlib import Path
 
+import fixed_point
 import proof
 import region_context
 import region_pointer
+import region_partial
 import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
@@ -237,6 +239,10 @@ def lean_expr(expr):
         return f".extract {int(key[10:])} {texts[0]}"
     if key.startswith("G_INSERT:"):
         return f".insert {int(key[9:])} {texts[0]} {texts[1]}"
+    if fixed_point.parse(key):
+        return fixed_point.lean(key, texts)
+    if region_partial.is_field(expr):
+        return f".field {str(key == 'G_SBFX').lower()} {' '.join(texts)}"
     if key in ("G_UBFX", "G_SBFX"):
         offset, size = (f"0x{a[2]}#{a[1]}" for a in args[1:])
         return f".bfx {str(key == 'G_SBFX').lower()} {texts[0]} {offset} {size}"
@@ -434,11 +440,15 @@ class Program:
                 raise Unsupported("unmodeled-opcode")
             return (w, dst, self.atom(reads[0], w))
         if key in ("G_UBFX", "G_SBFX"):
-            # Lean takes the offset and the size as literals. Each must be a constant of the function.
-            if len(reads) != 3 or any(r.get("def") not in self.literals for r in reads[1:]):
+            # `bfx` takes two constants of the function as literals. `field` reads registers.
+            if len(reads) != 3:
                 raise Unsupported("unmodeled-opcode")
-            reads = [reads[0], *(self.literals[r["def"]] for r in reads[1:])]
+            if all(r.get("def") in self.literals for r in reads[1:]):
+                reads = [reads[0], *(self.literals[r["def"]] for r in reads[1:])]
         args = [self.atom(r) for r in reads]
+        if fixed_point.exact(key):
+            # The result is exact, so the rounding direction does not count (`FixOp.value_scale_zero`).
+            args.append(("lit", 1, "0"))
         widths = [a[2] if a[0] == "in" else a[1] for a in args]
         if key.startswith("G_ICMP:"):
             ok = key[7:] in PREDICATES and w == 1 and len(args) == 2 and widths[0] == widths[1]
@@ -449,11 +459,18 @@ class Program:
         elif key.startswith(("G_EXTRACT:", "G_INSERT:")):
             # The same limits as `check_operands` and `Decode.instruction`: a smaller part inside the whole.
             at = key.partition(":")[2]
-            whole, part = (widths[0], w) if key[2] == "E" else (w, widths[-1])
-            ok = (re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(args) == (1 if key[2] == "E" else 2)
-                  and part < whole and int(at) + part <= whole and (key[2] == "E" or widths[0] == w))
+            ok = re.fullmatch("0|[1-9][0-9]{0,2}", at) and len(args) == (1 if key[2] == "E" else 2)
+            if ok:
+                whole, part = (widths[0], w) if key[2] == "E" else (w, widths[-1])
+                ok = part < whole and int(at) + part <= whole and (key[2] == "E" or widths[0] == w)
         elif key in ("G_UBFX", "G_SBFX"):
             ok = args[0][0] == "in" and widths[0] == w and widths[1] == widths[2]
+            offset, size = (int(a[2], 16) if a[0] == "lit" else None for a in args[1:])
+            if None not in (offset, size) and not 0 < size <= w - offset:
+                # LLVM gives the range of the operands and no result outside it. `bitField` would give one.
+                raise Unsupported("bitfield-range")
+        elif fixed_point.parse(key):
+            ok = len(args) == 3 and widths == [w, w, 1] and fixed_point.legal(key, w)
         elif key in SHAPES:
             ok = len(args) == SHAPES[key][0]
             if key in BINARY or key in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_ABS", "G_ORC_B", "G_BSWAP",
@@ -532,6 +549,11 @@ def programs(graphs):
 
 def is_site(inst):
     return type(inst[0]) is str
+
+
+def partial_ops(insts):
+    """An instruction that is not a choice site has an operation of region_partial.py."""
+    return any(not is_site(i) and region_partial.partial(i[2]) for i in insts)
 
 
 def target(inst):
@@ -725,6 +747,15 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 require(len(insts) == take[side], "composition step range")
                 at[side] += take[side]
                 lists[side] = insts
+            if any(map(is_site, [*lists["old"], *lists["new"]])):
+                # region_partial.py reads no choice site, so it cannot check this step.
+                if partial_ops([*lists["old"], *lists["new"]]):
+                    raise Unsupported("unspecified-result: a choice step with an operation without a result for some operands")
+            else:
+                try:
+                    region_partial.check_step(kind, lists, step)
+                except LookupError as exc:
+                    raise Unsupported(f"unspecified-result: {exc}") from exc
             if kind == "planned":
                 # A changed region that can have choices. Its certificate is about `planRule`, which has none.
                 require(choices, "composition planned step without a choice")
@@ -993,6 +1024,31 @@ def lean_ending(end):
     return f"(.cycle {count('lead', 0)} {count('period', 1)} {triples(end['keep'], 2, 'refutation ending keep')})"
 
 
+def decisive(graphs, contract):
+    """Return a test of the inputs of a counterexample: do the readings of region_partial.py agree there?
+
+    It only helps the search. `render_refutation` decides. The programs are built at the first use.
+    """
+    found = []
+
+    def test(inputs):
+        if not found:
+            try:
+                sides = {s: Program(graphs[s]) for s in ("old", "new")}
+                found.append(sides if region_partial.needs_check(*sides.values()) else None)
+            except (Unsupported, RegionError):
+                found.append(None)
+        if found[0] is None:
+            return True
+        types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
+        try:
+            region_partial.check_runs(found[0], {(width(types[n]), location(n)): v for n, v in inputs.items()})
+        except (LookupError, Unsupported):
+            return False
+        return True
+    return test
+
+
 def render_refutation(graphs, inputs, ends, contract):
     """Lean text that refutes the claim on one entry state. `inputs` maps a location to a number.
 
@@ -1016,12 +1072,22 @@ def render_refutation(graphs, inputs, ends, contract):
         fuel, coins = lean_choice_ends(ends)
     else:
         evidence = {s: lean_ending(ends[s]) for s in ("old", "new")}
-    entry = []
+    entry, state = [], {}
     for name, value in sorted(inputs.items()):
         require(type(name) is str and type(value) is int and name in types, "refutation input " + str(name))
         w = width(types[name])
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
+        state[w, location(name)] = value
+    if choices:
+        # region_partial.py reads no choice site, so it cannot check this refutation.
+        if any(partial_ops(insts) for side in sides.values() for insts, _ in side.blocks):
+            raise Unsupported("unspecified-result: a choice program with an operation without a result for some operands")
+    elif region_partial.needs_check(*sides.values()):
+        try:
+            region_partial.check_runs(sides, state)
+        except LookupError as exc:
+            raise Unsupported(f"unspecified-result: {exc}") from exc
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0",
            "namespace Refutation"]
     if choices:

@@ -14,9 +14,11 @@ All facts are about the old side, so the new side can justify nothing. This modu
 from region_core import statement
 from region_core.canon import expand
 
+import fixed_point
 import region_compose
 import traps
 from region_compose import Failure, fail, literal, reads
+from mir import PARTIAL
 from region_graph import Syntax
 from region_program import opcode, signature
 
@@ -150,7 +152,10 @@ class ContextSyntax(Syntax):
         self.given = given
 
     def header(self, dag):
-        return [*Syntax.header(dag), *([f"given {self.given}"] if self.given else [])]
+        # `mir.parse_text` reads the premises before the line `partial results`.
+        lines = Syntax.header(dag)
+        at = lines.index(PARTIAL) if PARTIAL in lines else len(lines)
+        return [*lines[:at], *([f"given {self.given}"] if self.given else []), *lines[at:]]
 
 
 class Expressions:
@@ -186,7 +191,7 @@ class Expressions:
             # An operation with two results is two instructions here. Both are results of one node.
             first = expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]
             op, flags, kinds, slot = signature(expr[1], w, first)
-            ref = state[w, dst] = self.node(op, flags, kinds, [atom(a) for a in expr[3]], slot)
+            ref = state[w, dst] = self.node(op, flags, kinds, [atom(a) for a in fixed_point.written(op, expr[3])], slot)
             if condition := self.condition(ref[1]):
                 found.append(condition)
         return found

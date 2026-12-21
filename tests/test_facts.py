@@ -16,6 +16,7 @@ import shutil
 import unittest
 
 import fact_cases
+import region_facts
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -101,6 +102,25 @@ class Statements(unittest.TestCase):
         with self.assertRaisesRegex(Unsupported, "divisor"):
             self.read(value="G_UDIV %x, %y")
         self.read(head="undefined division\ngiven 1\n", value="G_UDIV %x, %y")
+
+    def test_a_contextual_statement_can_have_an_operation_of_the_fields_and_the_fixed_point(self):
+        """The text that region_facts.py writes is a text that the reader accepts, with one scale and one order of the lines."""
+        def atom(n):
+            return "in", n, 8
+        given = [(("in", (1, 9)), ("lit", "i1", "1"))]
+        for key, args in (("G_UBFX", [atom(0), atom(1), atom(2)]), ("G_SMULFIX:0", [atom(0), atom(1), ("lit", 1, "0")]),
+                          ("G_UMULFIXSAT:0", [atom(0), atom(1), ("lit", 1, "0")])):
+            for divide in (False, True):
+                with self.subTest(key=key, divide=divide):
+                    terms, state = region_facts.Expressions(), {}
+                    code = [(8, 3, ("op", key, 8, args))]
+                    code += [(8, 4, ("op", "G_UDIV", 8, [atom(3), atom(1)]))] * divide
+                    terms.run(code, state)
+                    value = state[8, 3 + divide]
+                    text, _ = terms.render([*given, (value, value)], 1)
+                    head = ["undefined division"] * divide + ["given 1"] + ["partial results"] * ("SAT" not in key)
+                    self.assertEqual(text.split("\ninputs")[0].split("\n"), head)
+                    read_rewrite(text)
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):

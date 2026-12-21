@@ -7,6 +7,7 @@ deriving instance ToExpr for GMIR.Carry
 deriving instance ToExpr for GMIR.Op
 deriving instance ToExpr for GMIR.Pred
 deriving instance ToExpr for GMIR.SaturatingTrunc
+deriving instance ToExpr for GMIR.FixOp
 deriving instance ToExpr for GMIR.Expr, GMIR.Pieces
 deriving instance ToExpr for GMIR.ValueFact
 deriving instance ToExpr for GMIR.Guard

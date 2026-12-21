@@ -44,9 +44,10 @@ import itertools
 import random
 import re
 
+import fixed_point
 from region_core.canon import require
 from region_core.exec import POISON
-from region_graph import check_operands, integer, opcode_table, results
+from region_graph import check_operands, integer, opcode_table, results, table_name
 from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, Program, Unsupported, echo_inst, echo_term,
                             lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
 from region_semantics import function, traps
@@ -127,7 +128,9 @@ class ChoiceProgram(Program):
     """
     CHOICES = True
 
-    def __init__(self, graph, names=None, order=None):
+    def __init__(self, graph, names=None, order=None, edge=False):
+        # `edge` selects one of two readings of a fixed-point result. A verdict needs both.
+        self.edge = edge
         self.ambiguous = sharing(graph)
         self.always, self.sometimes = undefined_values(graph)
         # The locations, and the PHIs that ProcessImplicitDefs.cpp does not change to IMPLICIT_DEF.
@@ -135,6 +138,9 @@ class ChoiceProgram(Program):
         # Instructions that read one register as an undef operand and possibly also as an ordinary one.
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
+        # Instructions with a rounding direction. This program has one reading of `edge` only.
+        self.rounded = [ins["id"] for ins in graph["instrs"] if fixed_point.parse(key := ins["opKey"].split(" ")[0])
+                        and not fixed_point.exact(key)]
         self.flags, self.tails = {}, {}
         super().__init__(graph, names, order)
         for b, sites in self.tails.items():
@@ -161,6 +167,9 @@ class ChoiceProgram(Program):
         if self.mixed:
             # The graph does not say if the undef operand names the same register as the other operand.
             raise Unsupported("implicit-def-undef-operand: " + self.mixed[0])
+        if self.rounded:
+            # No theorem covers the two readings of `edge`, so there is no verdict for a rounding direction.
+            raise Unsupported("fixed-point-rounding: " + self.rounded[0])
 
     def fresh(self, name, w):
         """The number of a register that MIR does not have."""
@@ -282,8 +291,14 @@ class ChoiceProgram(Program):
             if key == "G_ANYEXT" and v < w:
                 return [*sites, ("anyext", v, w, dst, src)]
             raise Unsupported("operand-type")
-        operation = key.partition(":")[0]
-        if (operation if operation in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else key) not in opcode_table()["operations"]:
+        if fixed_point.parse(key) and not fixed_point.exact(key):
+            if ins["flags"] or types != ins["defs"] * 2 or not fixed_point.legal(key, w):
+                raise Unsupported("unmodeled-opcode")
+            # One direction for each execution. All uses of the result read the same value.
+            up = self.fresh(f"{ins['id']}!up", 1)
+            args = [*map(self.atom, reads), ("in", up, 1)]
+            return [*sites, ("pick", 1, up), (w, dst, ("op", key + ":edge" * self.edge, w, args))]
+        if table_name(key) not in opcode_table()["operations"]:
             raise Unsupported("unmodeled-opcode")
         if key not in RESULTS and key != UNMERGE:      # `Program.instructions` checks the shape of these operations.
             check_operands(key, ins["defs"], types)
@@ -385,7 +400,7 @@ def lean_plan(expr, w):
         return f"(.sextInReg {key[13:]} {texts[0]} : Expr {w})"
     if key.startswith(("G_EXTRACT:", "G_INSERT:")):
         name, at = key.split(":")
-        require(re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(texts) == (1 if name == "G_EXTRACT" else 2),
+        require(re.fullmatch("0|[1-9][0-9]{0,2}", at) and len(texts) == (1 if name == "G_EXTRACT" else 2),
                 "composition plan operation")
         return f"(.{name[2:].lower()} {at} {' '.join(texts)} : Expr {w})"
     if key.partition("#")[0] == UNMERGE:

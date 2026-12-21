@@ -61,8 +61,11 @@ def of_statement(terms, dag, side):
     return found
 
 
-def of_instructions(terms, insts, inputs, consts):
-    """`trapConds` of one side: one key for each division of the list that can trap."""
+def of_instructions(terms, insts, inputs, consts, condition=None):
+    """`trapConds` of one side: one key for each division of the list that can trap.
+
+    `condition` gives another key for an instruction, or None (region_partial.py).
+    """
     state, found = {}, []
     for w, r, value in consts:
         state.setdefault((w, r), terms.node("lit", f"i{w}", value))
@@ -80,7 +83,7 @@ def of_instructions(terms, insts, inputs, consts):
             name, _, slot = expr[1].partition("#")
             op, *flags = name.split("+")
             args = [atom(a) for a in expr[3]]
-            if key := terms.trap(op, w, args):
+            if key := condition(w, expr, args) if condition else terms.trap(op, w, args):
                 found.append(key)
             # The type in the statement is the one of the first result, which is the type of the first operand.
             first = (expr[3][0][2] if expr[3][0][0] == "in" else expr[3][0][1]) if slot and op != "G_UNMERGE_VALUES" else w

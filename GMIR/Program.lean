@@ -63,6 +63,11 @@ def Expr.traps (e : Env) : {w : Nat} → Expr w → Bool
         match a.eval e with
         | .poison => true
         | .val x => x == BitVec.intMin w)
+  -- A zero divisor of a fixed-point division is undefined behavior, also with saturation.
+  | _, .fix op _ _ _ b _ =>
+    op.div && match b.eval e with
+      | .poison => true
+      | .val y => y == 0
   | _, .requireBit _ a => a.traps e
   | _, _ => false
 

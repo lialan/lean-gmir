@@ -1,6 +1,8 @@
 import GMIR.Conversion
 import GMIR.FloatingFold
 import GMIR.BitOps
+import GMIR.BitRange
+import GMIR.FixedPoint
 import Lean.Data.Json
 
 namespace GMIR
@@ -133,6 +135,10 @@ inductive Expr : Nat → Type where
   | extract (offset : Nat) (a : Expr m) : Expr n
   | insert (offset : Nat) (a : Expr n) (b : Expr m) : Expr n
   | bfx (signed : Bool) (a : Expr n) (offset size : BitVec m) : Expr n
+  -- The offset and the size come from registers. `bfx` is the form with two literals.
+  | field (signed : Bool) (a : Expr n) (offset size : Expr m) : Expr n
+  -- `up` is the rounding direction of this execution.
+  | fix (op : FixOp) (scale : Nat) (edge : Bool) (a b : Expr n) (up : Expr 1) : Expr n
   | merge (xs : Pieces m) : Expr n
   | part (a : Expr m) (slot : Nat) : Expr n
   | count (op : Count) (a : Expr m) : Expr n
@@ -285,6 +291,8 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .extract i a => extractBits i (a.eval e)
   | _, .insert i a b => insertBits i (a.eval e) (b.eval e)
   | _, .bfx signed a i k => bitField signed i.toNat k.toNat (a.eval e)
+  | _, .field signed a o k => dynamicField signed (a.eval e) (o.eval e) (k.eval e)
+  | _, .fix op scale edge a b up => op.value scale edge (a.eval e) (b.eval e) (up.eval e)
   | _, .merge xs => xs.eval e
   | w, .part a i => extractBits (i * w) (a.eval e)
   | _, .count op a => op.eval (a.eval e)
@@ -357,6 +365,10 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .insert i a b => do node ("G_INSERT:" ++ toString i) [w] [← a.emit, ← b.emit]
   | w, .bfx signed a i k => do
     node (if signed then "G_SBFX" else "G_UBFX") [w] [← a.emit, ← (Expr.lit i).emit, ← (Expr.lit k).emit]
+  | w, .field signed a o k => do
+    node (if signed then "G_SBFX" else "G_UBFX") [w] [← a.emit, ← o.emit, ← k.emit]
+  | w, .fix op scale edge a b up => do
+    node (op.name ++ ":" ++ toString scale ++ (if edge then ":edge" else "")) [w] [← a.emit, ← b.emit, ← up.emit]
   | w, .merge xs => do node "G_MERGE_VALUES" [w] (← xs.emit)
   | w, @Expr.part v _ a i => do
     node "G_UNMERGE_VALUES" (List.replicate (v / w) w) [← a.emit] i

@@ -122,7 +122,7 @@ class Evaluator(unittest.TestCase):
                 # `i32=7` is a constant operand.
                 fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
                 types = tuple(t.partition("=")[0] for t in shape)
-                key = op + ":8" if op in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT") else op
+                key = op + ":8" if op in region_graph.IMMEDIATE else op
                 flags = rng.choice([(), ("nuw",), ("nsw",)]) if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else ()
                 args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
                         for k, (t, c) in enumerate(zip(types, fixed))]
@@ -133,7 +133,9 @@ class Evaluator(unittest.TestCase):
                 side = f"{', '.join(f'{n}:_({t})' for n, t in zip(results, outs))} = {line}\nret {', '.join(results)}\n"
                 try:
                     f = Semantics.function(key, flags, types, outs)
-                    names, dag, _ = read_rewrite("inputs " + ", ".join(f"{args[k]}:_({types[k]})" for k in free) +
+                    # A product without saturation has no result for some operands.
+                    head = "partial results\n" if op in ("G_SMULFIX:0", "G_UMULFIX:0") else ""
+                    names, dag, _ = read_rewrite(head + "inputs " + ", ".join(f"{args[k]}:_({types[k]})" for k in free) +
                                                  "\n\n" + side.format("a") + "=>\n" + side.format("b"))
                 except NotExecutable:
                     closed.add(op)
@@ -194,9 +196,10 @@ class Evaluator(unittest.TestCase):
         if op == "G_UNMERGE_VALUES":
             return [(("i32",), "i16 i16"), (("i64",), "i16 i16 i16 i16"), (("i24",), "i8 i8 i8")]
         if op == "G_EXTRACT":
-            return [(("i32",), "i16"), (("i64",), "i32"), (("i16",), "i8")]
+            return [(("i32",), "i16"), (("i64",), "i32"), (("i16",), "i8"), (("i32",), "i8"), (("i96",), "i7")]
         if op == "G_INSERT":
-            return [(("i32", "i16"), "i32"), (("i64", "i32"), "i64"), (("i16", "i8"), "i16")]
+            return [(("i32", "i16"), "i32"), (("i64", "i32"), "i64"), (("i16", "i8"), "i16"), (("i32", "i8"), "i32"),
+                    (("i96", "i7"), "i96")]
         return [((w,) * n, w) for w in ("i16", "i32") for n in (1, 2, 3)]
 
 

@@ -63,13 +63,13 @@ theorem Expr.traps_subst (σ : Sym) (inputs : ∀ w i, ∃ j, σ w i = .input j)
   | _, .requireBit _ a => by
     simp only [Expr.subst, Expr.traps]
     exact Expr.traps_subst σ inputs e a
-  | _, .division _ _ _ _ _ => by simp only [Expr.subst, Expr.traps, Expr.eval_subst]
+  | _, .division _ _ _ _ _ | _, .fix .. => by simp only [Expr.subst, Expr.traps, Expr.eval_subst]
   | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
   | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
   | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp .. | _, .abs ..
-  | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .merge ..
+  | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .field .. | _, .merge ..
   | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift .. | _, .carryLow ..
   | _, .carryOut .. | _, .wrapped .. | _, .overflow .. => rfl
 

@@ -14,15 +14,17 @@ CHECKER = (
     "GMIR/**/*.lean", "GMIR.lean", "Main.lean", "AMDGCN.lean", "region-core/lean/**/*.lean",
     "lean-toolchain", "lakefile.toml", "lake-manifest.json",
     *(f"integration/{n}" for n in (
-        "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "frozen.py", "ir.py", "library_cache.py", "mir.py", "models.py",
-        "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_context.py", "region_float.py", "region_graph.py", "region_opcodes.json", "region_pointer.py", "region_program.py", "region_replay.py", "verdict.py",
+        "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "fixed_point.py", "frozen.py", "ir.py", "library_cache.py", "mir.py", "models.py",
+        "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_context.py", "region_float.py", "region_graph.py", "region_opcodes.json", "region_partial.py", "region_pointer.py", "region_program.py", "region_replay.py",
+        # region_partial.py runs these two in strict replay.
+        "region_semantics.py", "region_traps.py", "verdict.py",
         "selection.py", "target.py", "traps.py", "worker.py")),
     "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")
 SEARCH = (
     *(f"integration/{n}" for n in (
         "cfg.py", "cli.py", "compilers.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
-        "region_compose.py", "region_cycle.py", "region_facts.py", "region_plan.py", "region_rank.py", "region_semantics.py", "region_traps.py", "regions.py", "slices.py", "verify.py")),
+        "region_compose.py", "region_cycle.py", "region_facts.py", "region_plan.py", "region_rank.py", "regions.py", "slices.py", "verify.py")),
     *(f"{CORE}/{n}/*.py" for n in ("alignment", "closure", "discovery", "exec", "keys", "planner", "store")))
 OTHER = (
     "region-core/tests/**/*", "region-core/conformance/**/*", "region-core/scripts/*", "region-core/README.md",

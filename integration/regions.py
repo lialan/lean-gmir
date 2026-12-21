@@ -217,7 +217,8 @@ class Case:
         """Run both functions on shared inputs. The result is never trusted."""
         try:
             found = differential(self.old, self.new, self.contract, Semantics, count, limit=4000,
-                                 boundary=boundary)
+                                 boundary=boundary, prefer=region_program.decisive(
+                                     {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}, self.contract))
         except NotExecutable:
             return []
         self.witness, self.sampled = found["witness"], found["completed"]
@@ -628,7 +629,7 @@ class Case:
             if blocked := contract.target_gaps(self.contract):
                 return "UNSUPPORTED", blocked[0]["name"]
             return "UNKNOWN", "unconfirmed-witness"
-        for status in ("UNSUPPORTED", "UNKNOWN"):
+        for status in ("INVALID_INPUT", "UNSUPPORTED", "UNKNOWN"):
             if bad := next((r for r in self.rows if r["status"] == status), None):
                 return status, bad["reason"]
         if blocked := self.blocking():

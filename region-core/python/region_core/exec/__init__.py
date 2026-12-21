@@ -300,8 +300,10 @@ def refines(old, new):
     return old == POISON or old == new
 
 
-def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, boundary=False):
+def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, boundary=False, prefer=None):
     """Run both graphs on one input set. Return witness, banks and counts.
+
+    The witness is the first difference for which `prefer(inputs)` is true, or else the first difference.
 
     Straight code also gets the boundary rows. Other code gets them if `boundary` is set.
 
@@ -359,6 +361,7 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
         both = [{n: tuple(map(t.get, kept)) for n, t in bank.items()} for bank in (left, right)]
         if any(both):
             result["banks"] = [dict(source="data", old=both[0], new=both[1])]
+    first = None
     for row, (x, y) in zip(rows, outcomes, strict=True):
         if (x["status"], y["status"]) in (("done", "limit"), ("limit", "done"), ("limit", "undefined")):
             result["stalled"].append((row, x, y))
@@ -366,13 +369,21 @@ def differential(old, new, contract, semantics, count, *, keep=8, limit=20000, b
             continue
         result["completed"] += 1
         if y["status"] != "done":
-            result["witness"] = dict(inputs=row, old=str(x["observed"]), new=y["status"], slot=None)
-            break
+            found = dict(inputs=row, old=str(x["observed"]), new=y["status"], slot=None)
+            if prefer is None or prefer(row):
+                result["witness"] = found
+                break
+            first = first or found
+            continue
         bad = next((s for s, v in x["observed"].items() if s not in y["observed"] or
                     not refines(v, y["observed"][s])), None)
         if bad is not None:
-            result["witness"] = dict(inputs=row, slot=bad[1], old=x["observed"][bad], new=y["observed"].get(bad))
-            break
+            found = dict(inputs=row, slot=bad[1], old=x["observed"][bad], new=y["observed"].get(bad))
+            if prefer is None or prefer(row):
+                result["witness"] = found
+                break
+            first = first or found
+    result["witness"] = result["witness"] or first
     return result
 
 
