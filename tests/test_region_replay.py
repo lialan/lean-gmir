@@ -1,4 +1,5 @@
 """Strict replay rejects each injected fault, even with fresh manifest digests."""
+from concurrent.futures import ThreadPoolExecutor
 import copy
 import json
 from pathlib import Path
@@ -102,30 +103,25 @@ class Replay(unittest.TestCase):
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
         cls.outputs = {}
+        commands = []
         for name in ("chain-n10", "count-mask"):
             source = fx.offline(cls.root / ("in-" + name), dict(base=fx.saved(name)), head="1" * 40)
             cls.outputs[name] = cls.root / name
-            run = gmir("offline", source, "--output", cls.root / name)
-            if run.returncode:
-                raise AssertionError(run.stdout + run.stderr)
-        pair = fx.pairs()["two_consumers_wrong"]
-        for k, which in enumerate(("before", "after")):
-            (cls.root / (which + ".mir")).write_text(fx.module(dict(f=pair[k])))
-        cls.outputs["two"] = cls.root / "two"
-        run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "two")
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
-
+            commands.append(("offline", source, "--output", cls.root / name))
         old = """%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %x
             %d = G_AND %y, #255\n%e = G_AND %d, #15\n%s = G_XOR %e, %y"""
         new = "%b = G_AND %x, #15\n%r = G_XOR %b, %x\n%e = G_AND %y, #14\n%s = G_XOR %e, %y"
-        wrong = [fx.block(x, "%r %s") for x in (old, new)]
-        for k, which in enumerate(("before", "after")):
-            (cls.root / (which + ".mir")).write_text(fx.module(dict(f=wrong[k])))
-        cls.outputs["mixed"] = cls.root / "mixed"
-        run = gmir("diff", cls.root / "before.mir", cls.root / "after.mir", "--forward", "--output", cls.root / "mixed")
-        if run.returncode:
-            raise AssertionError(run.stdout + run.stderr)
+        for name, pair in (("two", fx.pairs()["two_consumers_wrong"]), ("mixed", [fx.block(x, "%r %s") for x in (old, new)])):
+            paths = [cls.root / f"{name}-{which}.mir" for which in ("before", "after")]
+            for path, body in zip(paths, pair):
+                path.write_text(fx.module(dict(f=body)))
+            cls.outputs[name] = cls.root / name
+            commands.append(("diff", *paths, "--forward", "--output", cls.root / name))
+        # Each command rechecks the library in the kernel more than once. The commands are independent.
+        with ThreadPoolExecutor(len(commands)) as pool:
+            for run in pool.map(lambda command: gmir(*command), commands):
+                if run.returncode:
+                    raise AssertionError(run.stdout + run.stderr)
 
     def copy(self, name):
         target = Path(tempfile.mkdtemp(dir=self.root)) / "run"

@@ -17,7 +17,7 @@ import traps
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample
 from verdict import equivalence
-from worker import HEADER, LIBRARIES, ROOT, call, canonical, digest, toolchain
+from worker import HEADER, LIBRARIES, LIBRARY_LIMIT, ROOT, call, canonical, digest, toolchain
 
 
 def dependencies():
@@ -1198,7 +1198,7 @@ def check_library(source, *, replaying=False):
     """
     modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
     start = time.monotonic()
-    run = subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, text=True, timeout=180,
+    run = subprocess.run(["lake","env","leanchecker",*modules], cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                          env={"LEAN_NUM_THREADS": "4", **os.environ})
     if run.returncode:
@@ -1307,7 +1307,7 @@ def elaborate(sources, *, replaying):
 
 def replay_limit(count):
     """Seconds for one replay process: the library check, then 90 s per proof at worst."""
-    return 300 + 90 * count
+    return LIBRARY_LIMIT + 120 + 90 * count
 
 
 def certify(text, names, dag, proof, layout=None):
