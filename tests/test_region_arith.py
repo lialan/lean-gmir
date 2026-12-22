@@ -213,8 +213,8 @@ class Import(unittest.TestCase):
         for ty in ("s16", "i16"):
             for line in (fcmp(ty, "oeq"), fpclass(ty, 3)):
                 self.gap([x.replace("f16", ty) for x in test("f16", line)], "fp-format-unknown")
-        self.gap(test("f32", "%9:_(i1) = nnan G_FCMP floatpred(oeq), %2(f32), %3"), "fp-flags")
-        self.gap(wide(*F32, "%1:_(f32) = nsz G_FADD %0, %0", result="%1"), "fp-flags")
+        self.gap(test("f32", "%9:_(i1) = reassoc G_FCMP floatpred(oeq), %2(f32), %3"), "fp-flags")
+        self.gap(wide(*F32, "%1:_(f32) = nofpexcept G_FADD %0, %0", result="%1"), "fp-flags")
         self.gap(wide(*F32, "%1:_(f32) = G_FADD %0, undef %0:_(f32)", result="%1"), "fp-undef-operand|unmodeled")
         self.gap(["%0:_(f32) = COPY $vgpr0", "%1:_(i32) = G_FCMP floatpred(oeq), %0(f32), %0", "$vgpr0 = COPY %1(i32)"],
                  "fp-comparison-result")

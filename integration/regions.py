@@ -8,6 +8,7 @@ import resource
 import sys
 import time
 
+import float_boundary
 import proof
 import region_capture
 import region_choice
@@ -674,6 +675,9 @@ class Case:
             item["reason"] = reason
         if len(self.rounds) > 1:
             item["alignmentRounds"] = self.rounds
+        graphs = [self.files[k] for k in ("graph.old.json", "graph.new.json") if k in self.files]
+        if boundary := float_boundary.found(*graphs):
+            item["floatBoundary"] = boundary
         item.update(
             comparison=self.comparison, direction=contract.DIRECTION,
             conclusion=self.contract["conclusion"] if self.planner else conclusion(),

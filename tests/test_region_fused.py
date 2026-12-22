@@ -227,11 +227,11 @@ class Import(unittest.TestCase):
 
     def test_forms(self):
         for op in EXTREMA:
-            self.gap(function(f"%4:_(f32) = nnan {op} %0, %1"), "fp-flags")
+            self.gap(function(f"%4:_(f32) = nsz {op} %0, %1"), "fp-flags")
             self.gap(["%0:_(s32) = COPY $vgpr0", "%1:_(s16) = G_TRUNC %0(s32)", f"%2:_(s16) = {op} %1, %1",
                       "%3:_(s32) = G_ANYEXT %2(s16)", "$vgpr0 = COPY %3(s32)"], "fp-format-unknown")
         for op in FUSED:
-            self.gap(function(f"%4:_(f32) = contract {op} %0, %1, %2"), "fp-flags")
+            self.gap(function(f"%4:_(f32) = nofpexcept {op} %0, %1, %2"), "fp-flags")
             for ty, reason in (("bf16", "fp-rounding-unknown"), ("s16", "fp-format-unknown")):
                 self.gap(["%0:_(i32) = COPY $vgpr0", f"%1:_({ty}) = G_TRUNC %0(i32)", f"%2:_({ty}) = {op} %1, %1, %1",
                           f"%3:_(i32) = G_ANYEXT %2({ty})", "$vgpr0 = COPY %3(i32)"], reason)

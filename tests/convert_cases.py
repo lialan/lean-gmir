@@ -224,6 +224,9 @@ PAIRS = {
     "trip_si_i32_f32": (round_trip("G_SITOFP", "f32", "G_FPTOSI", "i32"), same("i32"), False),
     "trip_si_i16_f16": (round_trip("G_SITOFP", "f16", "G_FPTOSI", "i16"), same("i16"), False),
     "trip_masked_wide": (*masked(False, 33554431), False),
+    # With `nneg` a negative operand gives poison. Without the flag it is the pair `si_or_ui`.
+    "ui_nneg": (function("i32", "%1:_(f32) = nneg G_UITOFP %0(i32)", result="%1", ty="f32"),
+                conversion("G_SITOFP", "i32", "f32"), True),
     # bf16, 29C04. 0x3C00 is 2^-7 here, and it is 1 in f16.
     "bf16_si": (*fold("G_FPTOSI", "bf16", 0xBFE0, "i32", -1), True),
     "bf16_si_floor": (*fold("G_FPTOSI", "bf16", 0xBFE0, "i32", -2), False),
@@ -302,14 +305,14 @@ CASES = {
 
 OPEN = {
     # 29C07: the bound comes from another block. WAITS FOR 2.7 A: the integer fact of an edge.
+    # tests/RegionTripFact.lean proves it with the fact, and refutes the limit 2^25.
     "guarded_trip": guarded(1 << 24),
+    "guarded_trip_wide": guarded(1 << 25),
     # The type `i16` does not name the format of an FP value.
     "si_s16": (conversion("G_SITOFP", "i32", "f32"), function(
         "i32", "%1:_(s16) = G_SITOFP %0(i32)", "%2:_(f32) = G_SITOFP %0(i32)", result="%2", ty="f32")),
     # Two roundings through binary32 are not one. WAITS FOR 2.9 A3.
     "si_wide_bf16": (conversion("G_SITOFP", "i32", "bf16"), conversion("G_UITOFP", "i32", "bf16")),
-    # A flag. WAITS FOR 2.9 C2.
-    "ui_nneg": (function("i32", "%1:_(f32) = nneg G_UITOFP %0(i32)", result="%1", ty="f32"), conversion("G_SITOFP", "i32", "f32")),
     # The next operation is a choice site. WAITS FOR 2.6 C2.
     "si_through_f64": (conversion("G_FPTOSI", "f32", "i32"), function(
         "f32", "%1:_(f64) = G_FPEXT %0(f32)", "%2:_(i32) = G_FPTOSI %1(f64)", result="%2", ty="i32")),

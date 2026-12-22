@@ -1,4 +1,5 @@
 import GMIR.FPFusedSite
+import GMIR.FPFlip
 
 /-!
 Programs with floating-point sites that Lean can print (Phase 2.9, A2).
@@ -38,6 +39,8 @@ inductive FPInst where
   | fused (k : FPFused) (f : FPFormat) (dst a b c tmp : Nat)
   /-- One of the eight minimum and maximum operations on registers `a` and `b`. -/
   | extreme (op : FPExtreme) (f : FPFormat) (dst a b tmp : Nat)
+  /-- The choice of `nsz` for one operand: a zero can have the other sign (GMIR/FPFlags.lean). -/
+  | flip (f : FPFormat) (dst src tmp : Nat)
 
 def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .base i => [i]
@@ -49,6 +52,7 @@ def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .canonIn i o f dst src tmp => canonInSite env i o f dst src tmp
   | .fused k f dst a b c tmp => fusedSite env k f dst a b c tmp
   | .extreme op f dst a b tmp => extremeSite env op f dst a b tmp
+  | .flip f dst src tmp => flipSite f dst src tmp
 
 /-- The two forms of the default mode have one meaning. The importer writes the short one. -/
 theorem FPInst.compile_ieee (env : FPEnv) (a b : FPFormat) (dst src tmp : Nat) :
@@ -94,6 +98,7 @@ def FPInst.separate : FPInst → Bool
   | .canonIn _ _ f _ src tmp => !(f.width == f.coins && src == tmp)
   | .fused k f _ a b c tmp => !(f.width == k.coins f && (a == tmp || b == tmp || c == tmp))
   | .extreme _ f _ a b tmp => !(f.width == FPExtreme.coins f && (a == tmp || b == tmp))
+  | .flip f _ src tmp => !(f.width == 1 && src == tmp)
 
 def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .base i => i.run s n
@@ -113,6 +118,7 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
     some (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) dst a b c tmp s (n % 2 ^ k.coins f))
   | .extreme op f dst a b tmp =>
     some (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) dst a b tmp s (n % 2 ^ FPExtreme.coins f))
+  | .flip f dst src tmp => some (siteRegs f.width f.width 1 (flipRun f) dst src tmp s (n % 2 ^ 1))
 
 /-- One choice number for each instruction. A missing number is 0. -/
 def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
@@ -202,6 +208,15 @@ theorem FPInst.runs_iff {env : FPEnv} {i : FPInst} (sep : i.separate = true) {s 
       exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
     · rintro ⟨n, e⟩
       exact ⟨n % 2 ^ FPExtreme.coins f, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | flip f dst src tmp =>
+    have ne : ¬ (f.width = 1 ∧ src = tmp) := by
+      rintro ⟨p, q⟩
+      simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ 1, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
 
 /-- The lists of choice numbers give all results of the instructions and no others. -/
 theorem runs_fpRun {env : FPEnv} : ∀ {A : List FPInst}, A.all FPInst.separate = true → ∀ {s : Regs}
@@ -425,6 +440,7 @@ def FPInst.defs : FPInst → List (Nat × Nat)
   | .canonIn _ _ f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
   | .fused k f dst _ _ _ tmp => [(k.coins f, tmp), (f.width, dst)]
   | .extreme _ f dst _ _ tmp => [(FPExtreme.coins f, tmp), (f.width, dst)]
+  | .flip f dst _ tmp => [(1, tmp), (f.width, dst)]
 
 theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
     (compileAll env A).map ChoiceInst.def = A.flatMap FPInst.defs := by
@@ -545,6 +561,7 @@ def FPInst.json : FPInst → Json
     toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c, toJson tmp]
   | .extreme op f dst a b tmp =>
     toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
+  | .flip f dst src tmp => toJson [toJson "flip", toJson f.name, toJson dst, toJson src, toJson tmp]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

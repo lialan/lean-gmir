@@ -794,7 +794,10 @@ function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict. `G_FPEXT`
 `G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic are gaps.
 [Fused operations, minimum and maximum](phase29/fused.md) defines `G_FMA`,
 `G_FMAD` and the eight minimum and maximum operations. They are gaps too. [The environment](phase29/environment.md) defines the
-rounding, the denormal modes and the reasons for strict operations. Entries in `witnesses` come from a Python interpreter, so
+rounding, the denormal modes and the reasons for strict operations.
+[Fast-math flags](phase29/fast-math.md) defines the seven flags and `nneg`, and the class of
+each floating-point operation without a model (`floatBoundary` in a report).
+Entries in `witnesses` come from a Python interpreter, so
 they have `trusted: false`. A function with such a witness is never
 `REGIONS_PROVED`.
 

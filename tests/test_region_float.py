@@ -146,7 +146,7 @@ class Import(unittest.TestCase):
 
     def test_a_graph_with_an_unread_form_is_unchanged(self):
         """The projection is for complete functions. An integer function has the same graph as before."""
-        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], REMAINDER, HISTORY[0], fx.LOOP):
+        for lines in (GAPS["neg_s16"][0], GAPS["neg_nofpexcept"][0], REMAINDER, HISTORY[0], fx.LOOP):
             doc = rf.graph_of(fx.module({"f": lines}), "f", "old")
             self.assertIs(rf.projected(doc), doc)
 
@@ -173,12 +173,13 @@ class Import(unittest.TestCase):
                  "operand-type")
 
     def test_a_flag_or_an_undefined_operand_is_a_gap(self):
-        self.gap(narrow("f16", "%2:_(f32) = nnan G_FPEXT %1(f16)", "%3:_(i32) = G_BITCAST %2(f32)", result=None, wide="%3"),
+        """The flags with a meaning are in test_region_fastmath.py."""
+        self.gap(narrow("f16", "%2:_(f32) = nofpexcept G_FPEXT %1(f16)", "%3:_(i32) = G_BITCAST %2(f32)", result=None, wide="%3"),
                  "fp-flags")
-        self.gap(narrow("f16", "%2:_(f16) = nsz G_FNEG %1", result="%2"), "fp-flags")
+        self.gap(narrow("f16", "%2:_(f16) = nneg G_FNEG %1", result="%2"), "fp-flags")
         self.gap(narrow("f16", "%2:_(f16) = G_FNEG undef %1(f16)", result="%2"), "fp-undef-operand")
         self.gap(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_ADD %0, %0", "$vgpr0 = COPY %1(f32)"], "fp-operand")
-        self.gap(REMAINDER, "fp-operand")
+        self.gap(REMAINDER, r"fp-boundary: G_FREM \(exact\)")
 
     def test_the_environment_must_be_shown(self):
         text = fx.module({"f": trip("f16")})

@@ -238,7 +238,6 @@ class Import(unittest.TestCase):
 
     def test_open_pairs(self):
         self.gap("si_s16", "fp-format-unknown")
-        self.gap("ui_nneg", "fp-flags")
         self.gap("si_wide_bf16", "integer to bf16")
         # The FP program has a meaning for a choice before a conversion. The production path has not.
         for lines in OPEN["si_through_f64"]:

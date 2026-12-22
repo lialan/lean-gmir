@@ -127,7 +127,7 @@ subnormal range.
   verdict from `gmir diff`: WAITS FOR 2.6 C2.
 - The exception flags, a dynamic rounding mode and a dynamic denormal mode have no
   semantics here.
-- FP flags: WAITS FOR 2.9 C2. Vectors: WAITS FOR 2.9 D1.
+- FP flags: [fast-math.md](fast-math.md). Vectors: WAITS FOR 2.9 D1.
 
 ## Commands
 

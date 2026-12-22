@@ -155,7 +155,7 @@ the historical pair.
 
 - Function verdicts and strict replay for `G_FPEXT`, `G_FPTRUNC` and
   `G_FCANONICALIZE`: WAITS FOR 2.6 C2.
-- FP flags: WAITS FOR 2.9 C2.
+- FP flags: [fast-math.md](fast-math.md).
 - Vectors: WAITS FOR 2.9 D1.
 
 ## Commands

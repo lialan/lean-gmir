@@ -10,6 +10,7 @@
     ("canonIn", i, o, f, dst, src, tmp)     if one of the two is not `ieee`
     ("fused", k, f, dst, a, b, c, tmp)   G_FMA or G_FMAD
     ("extreme", op, f, dst, a, b, tmp)   one of the eight minimum and maximum operations
+    ("flip", f, dst, src, tmp)        the choice of `nsz`: a zero can have the other sign
 
 `tmp` is a register that MIR does not have. It holds the choice number. The sign operations, the
 constants and G_BITCAST are bit operations: they have the instructions of region_program.py.
@@ -28,7 +29,9 @@ Rules of this module:
   zero. G_IS_FPCLASS, G_FCOPYSIGN and the other bit operations need no environment (LangRef.md,
   `llvm.is.fpclass` and "Behavior of Floating-Point NaN values").
 * An instruction that reads or changes the environment is a gap, also if nothing uses its result.
-* An instruction flag on an FP operation is a gap.
+* float_flags.py writes a value flag (`nnan`, `ninf`, `nsz`, `nneg`) as instructions of this model. A function with
+  a rewrite flag (`contract`, `reassoc`, `arcp`, `afn`) has a licence, and the production path gives no verdict.
+  The choice of `nsz` is in `DEFAULT_ONLY` too.
 
 Production path: `projected` rewrites the graph of one function. Generation and strict replay both
 call it, in `region_replay.project`. The sign operations, G_FCONSTANT and G_BITCAST become integer
@@ -41,8 +44,7 @@ a sequence.
 WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. G_FPEXT,
 G_FPTRUNC, G_FCANONICALIZE or another operation of ARITHMETIC stays an unmodeled operation there, and it
 blocks each function verdict. WAITS FOR 2.9 A3: denormal modes of arithmetic and G_FCMP, and a wide integer to
-bf16. WAITS FOR 2.9 C2: flags. WAITS FOR 2.9 D1: vectors. WAITS FOR 29G: a source for the rounding of G_FMA and
-G_FMAD in bf16.
+bf16. WAITS FOR 2.9 D1: vectors. WAITS FOR 29G: a source for the rounding of G_FMA and G_FMAD in bf16.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
@@ -51,12 +53,14 @@ from math import isqrt
 import re
 from typing import NamedTuple
 
+import float_boundary
+import float_flags
 import float_fused
 import float_ops
 from float_fused import EXTREMA, FUSED
 from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
-from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
+from region_graph import check_operands, effects as effects_of, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
 import float_env
 import region_choice
@@ -142,15 +146,16 @@ UNIQUE = {"i32": SINGLE, "i64": DOUBLE}
 
 # G_FADD and the others: the name in `GMIR.FPOp`.
 BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
-# The operations that have a choice, because they can make a NaN.
-ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
+# The operations that have a choice: a NaN result, or the sign of a zero.
+ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT", *FUSED, *EXTREMA, float_flags.FLIP)
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
-DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP")
+DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP", float_flags.FLIP)
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
               *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
 TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
+NO_EFFECTS = effects_of()
 
 
 # Formats and constants
@@ -303,9 +308,20 @@ def declared(graph):
     return dict(graph, instrs=instrs)
 
 
+def without_flags(graph):
+    """(graph with the declared formats, licence) of float_flags.py. A flag without a stated meaning is a gap.
+
+    The formats come first: float_flags.py writes a class test or a choice with the type of the operand."""
+    try:
+        return float_flags.expanded(declared(graph))
+    except float_flags.Gap as exc:
+        raise Unsupported(str(exc)) from exc
+
+
 def imported(graph):
-    """The graph with integer types, and (operation, formats, constant) for each FP instruction."""
-    graph = declared(graph)
+    """The graph with integer types, and (operation, formats, constant) for each FP instruction.
+
+    `graph` is a result of `without_flags`, so it has the declared formats."""
     found, instrs, views, helpers = {}, [], {}, {}
     order = {ins["id"]: k for k, ins in enumerate(graph["instrs"])}
     for ins in graph["instrs"]:
@@ -344,7 +360,7 @@ def imported(graph):
         elif any(t in FORMATS for t in types) or any(
                 m[2] in FORMATS for m in map(UNDEF.fullmatch, extra) if m):
             if key not in TRANSPARENT or ins["flags"]:
-                raise Unsupported("fp-operand: " + key)
+                raise Unsupported(float_boundary.reason(ins["opKey"]))
             if key == "COPY" and len(set(types)) != 1:
                 raise Unsupported("fp-format-change: COPY")
             if key == "G_SELECT" and len(set(types) - {"i1"}) != 1:
@@ -415,7 +431,7 @@ def has_float(ins):
     """The instruction is an operation of this module, or a value of it has an FP type."""
     types = [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     key = ins["opKey"].split(" ")[0]
-    return key in OPERATIONS or float_env.limit(key) is not None or any(t in FORMATS for t in types)
+    return float_flags.flagged(ins) or key in OPERATIONS or float_env.limit(key) is not None or any(t in FORMATS for t in types)
 
 
 def unknown_environment():
@@ -434,14 +450,20 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
     """
     if not any(map(has_float, declared(doc)["instrs"])):
         return doc
+    source = doc
     try:
+        doc, licence = without_flags(doc)
         whole, found = imported(doc)
     except (Unsupported, Invalid):
-        return doc
-    if any(op == "G_FCMP" for op, *_ in found.values()) and gap():
-        return doc
-    blocked = any(op in region_convert.KEYS for op, *_ in found.values()) and conversion_gap()
-    instrs, effects = [], {i["id"]: i["effects"] for i in doc["instrs"]}
+        return source
+    if licence:
+        # The claim of GMIR/FPLicence.lean is not the claim about two programs.
+        return source
+    kinds = {op for op, *_ in found.values()}
+    if "G_FCMP" in kinds and gap():
+        return source
+    blocked = not kinds.isdisjoint(region_convert.KEYS) and conversion_gap()
+    instrs, effects = [], {i["id"]: i["effects"] or NO_EFFECTS for i in doc["instrs"]}
     for ins in whole["instrs"]:
         op, formats, value = found.get(ins["id"], (None, (), None))
         if op in region_convert.KEYS and not blocked:
@@ -504,7 +526,7 @@ def operation(key, extra, out, types, printed=()):
         return key, (), None
     # The operand is first: `<2 x s16>` has no format, and that is a stronger reason than its shape.
     a, b = format_of(types[0]), format_of(out)
-    if key in ("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT"):
+    if key in ("G_FNEG", "G_FABS", "G_FCANONICALIZE", "G_FSQRT", float_flags.FLIP):
         if a != b:
             raise Unsupported("fp-format-mismatch: " + key)
         return key, (a,), None
@@ -586,6 +608,7 @@ class FPProgram(ChoiceProgram):
 
     def __init__(self, graph, modes="fp-environment-unknown: no snapshot", names=None, order=None,
                  conversion_gap="fp-environment-unknown: no snapshot"):
+        graph, self.licence = without_flags(graph)
         graph, self.floating = imported(graph)
         self.modes = modes
         for op, _, reason in self.floating.values():
@@ -600,9 +623,16 @@ class FPProgram(ChoiceProgram):
             raise Unsupported(conversion_gap)
         graph = expanded(graph, self.floating)
         self.floating = {i: x for i, x in self.floating.items() if not through_single(*x[:2])}
+        self.sizes = {}
         super().__init__(graph, names, order)
 
     def instructions(self, ins):
+        found = self.sequence(ins)
+        self.sizes[ins["id"]] = len(found)
+        return found
+
+    def sequence(self, ins):
+        """The sites of undefined operands, then the operation."""
         if ins["id"] not in self.floating:
             return super().instructions(ins)
         op, formats, value = self.floating[ins["id"]]
@@ -615,7 +645,7 @@ class FPProgram(ChoiceProgram):
         dst, atoms = self.names[ins["id"] + "#0"], [self.atom(r) for r in reads]
         if any(a[0] != "in" for a in atoms):
             raise Unsupported("unmodeled-opcode")
-        coins = (float_fused.fused_coins(formats[0], FUSED[op]) if op in FUSED else
+        coins = (1 if op == float_flags.FLIP else float_fused.fused_coins(formats[0], FUSED[op]) if op in FUSED else
                  float_fused.extreme_coins(formats[0]) if op in EXTREMA else formats[-1].coins)
         tmp, sources = self.fresh(ins["id"] + "!nan", coins), [a[1] for a in atoms]
         if op in FUSED:
@@ -626,12 +656,22 @@ class FPProgram(ChoiceProgram):
             return [*sites, ("arith", BINARY[op], *formats, dst, *sources, tmp)]
         if op == "G_FSQRT":
             return [*sites, ("root", *formats, dst, *sources, tmp)]
+        if op == float_flags.FLIP:
+            return [*sites, ("flip", *formats, dst, *sources, tmp)]
         return [*sites, site(op, formats, self.modes, dst, *sources, tmp)]
 
     def echo(self):
         """The value that `FPProgram.json` prints."""
         return dict(schema="LeanFPProgram/v1", blocks=[
             dict(insts=[echo_site(i) for i in insts], term=echo_term(term)) for insts, term in self.blocks])
+
+    def licences(self):
+        """[block, position, rewrite flags] for each operation with a rewrite flag, in the order of the program."""
+        rows = []
+        for name, flags in self.licence.items():
+            b, k = self.where[self.index[name], 0]
+            rows.append([b, k + self.sizes[name] - 1, list(flags)])
+        return sorted(rows)
 
     def lean(self):
         blocks = [f"⟨{lean_list(map(lean_fp, insts))}, {lean_term(term)}⟩" for insts, term in self.blocks]
@@ -647,7 +687,7 @@ class Compiled(NamedTuple):
 
 
 def is_fp(inst):
-    return inst[0] in ("cast", "canon", "arith", "root", "castIn", "canonIn", "fused", "extreme")
+    return inst[0] in ("cast", "canon", "arith", "root", "castIn", "canonIn", "fused", "extreme", "flip")
 
 
 def echo_site(inst):
@@ -907,6 +947,17 @@ class Extreme(Choice):
         return tuple({self(x, y, n): n for n in reversed(every)}.values())
 
 
+class Flip(NamedTuple):
+    """`GMIR.flipRun`: an odd choice changes the sign of a zero."""
+    f: Format
+
+    def __call__(self, x, n):
+        return x ^ self.f.signbit if n & 1 and not x & ~self.f.signbit else x
+
+    def numbers(self, x):
+        return (0, 1) if not x & ~self.f.signbit else (0,)
+
+
 def compiled(inst, env):
     """`FPInst.compile`: `call`, `call2` and `call3` sites stand for `GMIR.fpSite`, `fpSite₂` and `fpSite₃`."""
     if not is_fp(inst):
@@ -921,6 +972,9 @@ def compiled(inst, env):
     if inst[0] == "arith":
         _, op, f, dst, a, b, tmp = inst
         return "call2", f.width, f.width, f.coins, dst, a, b, tmp, Arith(env, op, f)
+    if inst[0] == "flip":
+        _, f, dst, src, tmp = inst
+        return "call", f.width, f.width, 1, dst, src, tmp, Flip(f)
     if inst[0] == "root":
         _, f, dst, src, tmp = inst
         return "call", f.width, f.width, f.coins, dst, src, tmp, Root(env, f)

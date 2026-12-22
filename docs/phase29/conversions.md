@@ -20,7 +20,7 @@ results and the environment.
 | It has `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI`, `G_FPTOSI_SAT` or `G_FPTOUI_SAT` on `f16`, `bf16`, `f32` or `f64`, and integer or bit operations | `PROVED` or `REFUTED`, by the function theorem |
 | It has `G_FPEXT` or `G_FPTRUNC` | no function verdict: WAITS FOR 2.6 C2 |
 | It converts an integer of more than 24 bits to `bf16` | no function verdict: WAITS FOR 2.9 A3 |
-| It has a flag on a conversion, for example `nneg` | no function verdict: WAITS FOR 2.9 C2 |
+| It has a flag on a conversion, for example `nneg` | [Fast-math flags](fast-math.md) |
 
 An integer conversion has no NaN result and no free bit. It is deterministic, so
 a function with it is a `Program`. `G_FPEXT` and `G_FPTRUNC` have a choice.
@@ -84,7 +84,8 @@ condition again. A constant operand needs no rule: Lean evaluates it.
 stage adds no analysis of known bits. `trip_bounded` and `trip_bfloat_bounded` are
 the interface for another fact: a proof that the magnitude is at most the limit. A fact from a branch or
 from another block WAITS FOR 2.7 A. The pair `guarded_trip` needs it and has no
-verdict.
+verdict. [RegionTripFact.lean](../../tests/RegionTripFact.lean) proves the pair with the edge
+fact of the 2.7 A draft.
 
 ## Expected results
 
@@ -121,7 +122,7 @@ is thus proved, and it is not evidence for the value 7.
 
 - A function verdict for `G_FPEXT` and `G_FPTRUNC`: WAITS FOR 2.6 C2.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
-- FP flags and `nneg`: WAITS FOR 2.9 C2.
+- FP flags and `nneg`: [fast-math.md](fast-math.md).
 - An integer of more than 24 bits to `bf16`: WAITS FOR 2.9 A3.
 - Vectors: WAITS FOR 2.9 D1.
 
