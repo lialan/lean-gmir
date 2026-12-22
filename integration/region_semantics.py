@@ -247,7 +247,7 @@ def function(op, flags, ins, outs):
     elif name == "G_INSERT" and not flags:
         def f(a, b, at=int(extra), field=(1 << widths[1]) - 1):
             return a & ~(field << at) | b << at
-    elif name == "G_BITCAST" and not flags:
+    elif name in ("G_BITCAST", "G_CONSTANT_FOLD_BARRIER") and not flags:
         f = lambda a: a  # noqa: E731
     elif name in ("G_FSHL", "G_FSHR"):
         w = out

@@ -18,7 +18,9 @@ import library_cache
 import models
 import pairs
 import region_convert
+import special
 import traps
+import words
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, is_partial, read_rewrite, parse, sample
 from verdict import equivalence
@@ -808,6 +810,10 @@ def tactics(dag, layout, trace):
         yield dict(ranges=True)
     if float_proof.candidate(dag, layout):
         yield dict(float=True)
+    if words.candidate(dag, layout):
+        yield dict(words=True)
+    if special.candidate(dag, layout):
+        yield dict(special=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -1218,6 +1224,12 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"float"}:
         demand(proof["float"] is True and float_proof.candidate(dag, layout))
         source += float_proof.theorem(dag)
+    elif proof.keys() == {"words"}:
+        demand(proof["words"] is True and words.candidate(dag, layout))
+        source += words.theorem(dag)
+    elif proof.keys() == {"special"}:
+        demand(proof["special"] is True and special.candidate(dag, layout))
+        source += special.theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -1645,7 +1657,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "float", "pairs", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
+            elif not proof.keys() & {"division", "float", "pairs", "words", "special", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
                                      "fields", "semantics", "indexed"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",

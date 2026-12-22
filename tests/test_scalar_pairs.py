@@ -7,33 +7,36 @@ pipeline.
 import itertools
 import json
 import re
+import types
 import unittest
 from unittest import mock
 
 import bit_cases
+import choice_cases
 import division_cases
 import field_cases
 import fixed_cases
 import flag_cases
 import join_cases
+import legalizer_cases
+import region_fixtures as fx
+import rounding_cases
 import scalar_cases
 import shift_cases
 import test_fields
 import test_flags
 import test_multi_result
+import wide_cases
 from region_graph import PAIRS, opcode_table
 from test_fields import join, split
 from test_fixed_point import Readings
 from test_flags import signed
+from test_region_report import environment
+from test_regions import gmir
 from test_scalar_forms import FAMILIES, OPEN, ABSENT
+from worker import HEADER
 
 PREDICATES = dict(eq=int.__eq__, ne=int.__ne__, lt=int.__lt__, gt=int.__gt__, le=int.__le__, ge=int.__ge__)
-CHOICE = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
-# test_multi_result.py has these two only on the new side of a proof (`wide_saddo` and `wide_ssubo`).
-SIGNED_CARRY = {"G_SADDE", "G_SSUBE"}
-# test_multi_result.py and join_cases.py have these only on the new side of a refutation (`signed_for_unsigned_mul` and
-# `assert_sext_itself`).
-NEW_SIDE = {"G_UMULO", "G_ASSERT_SEXT"}
 
 
 def limits(w, sign):
@@ -131,28 +134,33 @@ class Inventory(unittest.TestCase):
     def test_each_supported_opcode_has_a_proof_and_a_refutation(self):
         """The changed operation is in the old side of a PROVED pair and of a REFUTED pair."""
         found = {}
+        multiple = {n: (*pair, flag_cases.PROVED if n in test_multi_result.PROVED else flag_cases.REFUTED
+                        if n in test_multi_result.REFUTED else flag_cases.OPEN)
+                    for n, pair in test_multi_result.cases().items()}
+        files = (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases, rounding_cases,
+                 bit_cases, wide_cases, choice_cases, legalizer_cases)
         for cases in (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases):
-            for source, target, expected in cases.build().values():
+            for source, target, _ in cases.build().values():
                 self.assertNotEqual(source, target)
+        for cases in (*(m.build() for m in files), multiple):
+            for source, target, expected in cases.values():
+                if source == target:
+                    continue  # An identity is no evidence for an opcode.
                 # The last XOR is the common end of the two sides.
-                for op in re.findall(r"G_[A-Z0-9_]+", " ".join(source)):
+                for op in re.findall(r"G_[A-Z0-9_]+", source if isinstance(source, str) else " ".join(source)):
                     found.setdefault(expected, set()).add(op)
-        # The pairs of the instructions with two results. They count for these instructions only.
-        for name, (source, _) in test_multi_result.cases().items():
-            expected = flag_cases.PROVED if name in test_multi_result.PROVED else flag_cases.REFUTED
-            found[expected] |= PAIRS & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
-        # test_bits.py runs these pairs. They count for the two instructions that no other case file has.
-        for source, _, expected in bit_cases.build().values():
-            found[expected] |= {"G_UNMERGE_VALUES", "G_BITCAST"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
         # test_joins.py runs these pairs. They count for the three assertions only.
         for source, _, expected in join_cases.build().values():
             found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
         ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
         self.assertLessEqual(PAIRS, ops)
         newer = {"G_" + op for op in scalar_cases.NEWER}
-        self.assertEqual(ops - found[flag_cases.PROVED], CHOICE - {"G_ANYEXT"} | newer | SIGNED_CARRY)
+        self.assertEqual(ops - found[flag_cases.PROVED], newer)
         self.assertLessEqual(newer, found[flag_cases.VALID])
-        self.assertEqual(ops - found[flag_cases.REFUTED], CHOICE | SIGNED_CARRY | NEW_SIDE)
+        # test_joins.py has G_ASSERT_SEXT only on the new side of a refutation (`assert_sext_itself`).
+        self.assertEqual(ops - found[flag_cases.REFUTED], {"G_ASSERT_SEXT"})
+        proved = " ".join(s for a, _, want in scalar_cases.pinned().values() if want == flag_cases.PROVED for s in a)
+        self.assertEqual({op for op in newer if not re.search(op + r"\b", proved)}, set())
         table = opcode_table()
         self.assertEqual(set(table["operations"]) - set(table["stable"]), newer)
         self.assertEqual({"G_" + re.sub(r"_(i\d+|shift)$", "", n) for n in scalar_cases.PAIRS if not n.startswith("ICMP_")}
@@ -186,6 +194,24 @@ class Production(Readings, unittest.TestCase):
             if expected == flag_cases.VALID:
                 with self.subTest(name):
                     self.assertIn("opcode-not-revision-stable", json.dumps(self.rows[name]))
+
+
+@fx.real_library_check
+class Pinned(Readings, unittest.TestCase):
+    """The opcodes whose meaning can depend on the LLVM revision, in a capture that names the pinned revision.
+
+    The record of this capture is synthetic: the test writes it, and no compiler wrote the texts. The class shows that
+    the pipeline decides these opcodes with the semantics of the pin. It is no evidence about a compiler.
+    """
+    CASES = types.SimpleNamespace(build=scalar_cases.pinned)
+    PREFIX = "base.after_refines_base.before:"
+    SAMPLES = Production.SAMPLES
+    COMPILER = dict(version="synthetic", commit=HEADER["llvm"], sha256="0" * 64, targets=["amdgcn"], build=[])
+
+    @classmethod
+    def compare(cls, here, before, after):
+        source = fx.offline(here / "capture", dict(base=dict(before=before, after=after)), compiler=cls.COMPILER)
+        return gmir("offline", source, "--output", here / "out", env=environment({}))
 
 
 if __name__ == "__main__":

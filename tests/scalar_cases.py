@@ -117,13 +117,27 @@ PAIRS = {
 PAIRS |= {f"ICMP_{p}": (compare(p), compare(SWAPPED[p], "%y", "%x"), compare(WRONG[p])) for p in SWAPPED}
 # The meaning of these opcodes can depend on the LLVM revision (`stable` in region_opcodes.json). `gmir diff` on two
 # supplied files does not know the revision that wrote them, so it gives no proof. The correct pairs are VALID.
-# A proof WAITS FOR B4: it needs a capture that the pinned compiler wrote.
+# `pinned` has the same pairs for a capture whose record names the pinned compiler. They have a proof there.
 NEWER = set("""ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S
 TRUNC_SSAT_U TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP""".split())
 # LLVM gives no result for zero, so the correct rewrite has one direction only.
 ONE_WAY = {"CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON"}
 # Widths from one bit to more than 64 bits, on opcodes with a carry, a sign or an order (27B16).
 WIDTHS = (1, 7, 8, 24, 64, 96, 128)
+
+# 27B09: rotates and funnel shifts take the count modulo the width. An ordinary shift by the width or more is poison.
+COUNTS = {
+    "rotl_32": ("%r = G_ROTL %x, #32", "%r = G_XOR %x, #0", PROVED), "rotr_33": ("%r = G_ROTR %x, #33", "%r = G_ROTR %x, #1", PROVED),
+    "rotl_31": ("%r = G_ROTL %x, #31", "%r = G_ROTR %x, #1", PROVED),
+    "fshl_32": ("%r = G_FSHL %x, %y, #32", "%r = G_XOR %x, #0", PROVED), "fshr_32": ("%r = G_FSHR %x, %y, #32", "%r = G_XOR %y, #0", PROVED),
+    "fshl_33": ("%r = G_FSHL %x, %y, #33", "%r = G_FSHL %x, %y, #1", PROVED),
+    "fshl_0_wrong": ("%r = G_FSHL %x, %y, #0", "%r = G_FSHR %x, %y, #0", REFUTED),
+    "rotl_33_wrong": ("%r = G_ROTL %x, #33", "%r = G_SHL %x, #33", REFUTED),
+    # The count of a register, in its width and as eight bits.
+    "rotl_mask": ("%r = G_ROTL %x, %y", "%m = G_AND %y, #31\n%r = G_ROTL %x, %m", PROVED),
+    "rotl_mask_wrong": ("%r = G_ROTL %x, %y", "%m = G_AND %y, #15\n%r = G_ROTL %x, %m", REFUTED),
+    "fshl_narrow_count": ("%n:_(i8) = G_TRUNC %y(i32)\n%r = G_FSHL %x, %y, %n(i8)",
+                          "%m = G_AND %y, #31\n%r = G_FSHL %x, %y, %m", PROVED)}
 
 
 def sized(w, *code):
@@ -141,6 +155,8 @@ def build():
         add(out, key, code + TAIL, good + TAIL, correct)
         add(out, key + "_back", good + TAIL, code + TAIL, REFUTED if name in ONE_WAY else correct)
         add(out, key + "_wrong", code + TAIL, bad + TAIL, REFUTED)
+    for name, (source, target, expected) in COUNTS.items():
+        add(out, name, source + TAIL, target + TAIL, expected)
     for w in WIDTHS:
         plain = "%q:_(i$w) = G_{} %a, %b"
         add(out, f"sub_i{w}", sized(w, plain.format("SUB")) + TAIL,
@@ -156,3 +172,9 @@ def build():
                                ("ANYEXT", "%h:_(i16) = G_TRUNC %x(i32)\n%r = G_ANYEXT %h(i16)", PROVED)):
         add(out, op.lower(), code + TAIL, "%r = G_XOR %x, #0" + TAIL, expected)
     return out
+
+
+def pinned():
+    """The pairs of the opcodes in `NEWER`, with the verdict for a capture that names the pinned compiler."""
+    keys = {k.lower() + end for k in PAIRS if k.removesuffix("_i2") in NEWER for end in ("", "_back", "_wrong")}
+    return {n: (a, b, PROVED if want == VALID else want) for n, (a, b, want) in build().items() if n in keys}

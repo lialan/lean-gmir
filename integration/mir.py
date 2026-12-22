@@ -918,7 +918,8 @@ def read_rewrite(text, *, reverse=False):
                 expect(re.fullmatch("[a-z0-9_.]+", op[len(INTRINSIC):]), "invalid intrinsic")
             elif op not in OPS and not (layout and op in ("require", "within")):
                 raise Unsupported(op)
-            expect(array(ws) and len(ws) <= 64 and len(array(args)) <= 8, "instruction shape")
+            pieces = 64 if op == "G_MERGE_VALUES" else 8
+            expect(array(ws) and len(ws) <= 64 and len(array(args)) <= pieces, "instruction shape")
             for w in ws:
                 width(w)
             for a in args:

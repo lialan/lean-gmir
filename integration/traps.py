@@ -34,7 +34,7 @@ DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM")
 
 def safe(op, width, divisor):
     """`Expr.safeAt`: the divisor is a literal (an integer) for which the division never traps."""
-    return divisor is not None and divisor != 0 and not (op[2] == "S" and divisor == (1 << width) - 1)
+    return op in DIVISIONS and divisor is not None and divisor != 0 and not (op[2] == "S" and divisor == (1 << width) - 1)
 
 
 def needs_header(dag):

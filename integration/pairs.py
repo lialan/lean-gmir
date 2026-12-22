@@ -89,7 +89,7 @@ theorem verified : rewrite.Valid := by
 # about `BitVec.toNat`, and `omega` decides the conditions without a case split here.
 EXACT = """
     | (refine BitVec.eq_of_toNat_eq (Int.ofNat_inj.mp ?_)
-       simp (disch := decide) only [BitVec.saddOverflow, BitVec.ssubOverflow, BitVec.uaddOverflow, BitVec.usubOverflow,
+       simp (disch := decide) only [BitVec.signExtend, BitVec.saddOverflow, BitVec.ssubOverflow, BitVec.uaddOverflow, BitVec.usubOverflow,
          BitVec.toNat_ofBool, BitVec.toInt_ofInt, Int.bmod_def, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofInt,
          BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, BitVec.toNat_add, BitVec.toNat_sub, BitVec.toNat_ofNat,
          Nat.shiftRight_eq_div_pow, pairMerge, bne, Bool.toNat, cond_eq_ite, Bool.or_eq_true, decide_eq_true_eq,
@@ -97,7 +97,8 @@ EXACT = """
          Int.reducePow, BitVec.slt, BitVec.sle, BitVec.ult, BitVec.ule, pairAnd, pairOr, pairXor, ← BitVec.toNat_inj,
          BitVec.and_zero, BitVec.ofNat_eq_ofNat, Bool.false_eq_true, ↓reduceIte, Int.natCast_add, Int.natCast_mul,
          Int.natCast_emod, Int.natCast_ediv]
-       all_goals omega)"""
+       all_goals omega)
+    | fail "pairs could not prove the goal\""""
 
 PRELUDE = """
 theorem pairCast (p : Prop) [Decidable p] (a b : Nat) :

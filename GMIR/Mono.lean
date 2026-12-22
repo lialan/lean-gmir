@@ -103,7 +103,7 @@ theorem Carry.eval_poison3 (op : Carry) (x y : Value a) :
 
 -- The equation lemmas of `Expr.monoOn` are made on first use, with the options
 -- of this definition. A limit on a theorem that uses them has no effect on them.
-set_option maxHeartbeats 800000 in
+set_option maxHeartbeats 2000000 in
 mutual
 /-- `ok w i` says that register `i` of width `w` may be read. -/
 def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool

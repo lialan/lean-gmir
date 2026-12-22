@@ -18,7 +18,7 @@ CHECKER = (
         "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_asserts.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_context.py", "region_convert.py", "region_float.py", "region_graph.py", "region_joins.py", "region_opcodes.json", "region_partial.py", "region_pointer.py", "region_program.py", "region_replay.py",
         # region_partial.py runs these two in strict replay.
         "region_semantics.py", "region_traps.py", "region_schedule.py", "region_vector.py", "region_vector_ops.py", "verdict.py",
-        "selection.py", "target.py", "traps.py", "worker.py")),
+        "selection.py", "special.py", "target.py", "traps.py", "words.py", "worker.py")),
     "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")
 SEARCH = (

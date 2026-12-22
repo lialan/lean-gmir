@@ -9,7 +9,6 @@ model. This document explains the states.
 | State | Meaning |
 |---|---|
 | Supported | The function model accepts the legal forms at 1, 7, 8, 16, 24, 32, 64, 96 and 128 bits, where LLVM permits the width |
-| `PARTIAL` | The function model accepts only some legal forms |
 | `OPEN` | The function model gives no verdict. The entry names the missing work |
 | `ABSENT` | The pinned LLVM revision does not have the opcode |
 
@@ -17,21 +16,20 @@ model. This document explains the states.
 correct rewrite to other operations and one wrong variant, through `gmir diff` and strict replay. The pairs are in
 [scalar_cases.py](../../tests/scalar_cases.py) and in the case files of the fields, the fixed-point operations, the
 flags, the shifts and the divisions. `Inventory` in `test_scalar_pairs.py` fails if a supported opcode has no such
-pair. The pairs of `G_UNMERGE_VALUES` and the scalar `G_BITCAST` are in [bit_cases.py](../../tests/bit_cases.py)
-([Bit-level composition](../phase26/bit-composition.md)). There are four exceptions:
+pair. The other pairs are in the case files of the instructions with two results, the bits, the choices, the wide integers
+and the real Legalizer functions.
 
-- `G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT` are choices. `Inventory` has a proof for `G_ANYEXT` only. The other
-  proofs and refutations are in the choice tests ([Choices](../phase26/choices.md)).
-- The pairs of the twelve instructions with two results are in
-  [test_multi_result.py](../../tests/test_multi_result.py). `G_SADDE` and `G_SSUBE` are there only on the new side of
-  a proof, and the refutation of `G_UMULO` has it on the new side.
-- The 17 opcodes that are in `operations` but not in `stable` (integration/region_opcodes.json) have a refutation
-  and no proof. Their meaning can depend on the LLVM revision, and `gmir diff` on two supplied files does not know
-  that revision (`opcode-not-revision-stable`). They are the ABD, AVG, CLMUL, three-way comparison and saturating
-  truncation operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`. A proof WAITS FOR B4. It needs a
-  capture that the pinned compiler wrote.
-- The pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
-  ([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation.
+The 17 opcodes that are in `operations` but not in `stable` (integration/region_opcodes.json) are an exception. Their
+meaning can depend on the LLVM revision. They are the ABD, AVG, CLMUL, three-way comparison and saturating truncation
+operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`:
+
+- `gmir diff` on two supplied files does not know the revision that wrote them. A wrong pair is REFUTED, and a
+  correct pair has no proof (`opcode-not-revision-stable`).
+- A capture whose record names the pinned revision gets a proof. `Pinned` in `test_scalar_pairs.py` runs the pairs
+  through `gmir offline` with such a record. The record is a statement of the test. No compiler wrote these texts.
+
+The pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
+([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation.
 
 `GMIR/ScalarFolds.lean` has the tactics for the rewrites that the earlier strategies do not prove: `insertFold`
 for a statement with `G_EXTRACT` or `G_INSERT`, and `scalarFold` for the other statements.
@@ -40,10 +38,10 @@ for a statement with `G_EXTRACT` or `G_INSERT`, and `scalarFold` for the other s
 
 | Opcodes | State | Missing work |
 |---|---|---|
-| `G_SMULFIX`, `G_UMULFIX`, `G_SMULFIXSAT`, `G_UMULFIXSAT` | `PARTIAL` | The scale 0 is supported. Each other scale has a choice model only. A verdict needs the two readings of `edge` (`fixed-point-rounding`) |
-| The four fixed-point divisions | `OPEN` | A choice model only. A verdict needs the two readings of `edge` (`fixed-point-rounding`) |
-| `G_CONSTANT_FOLD_BARRIER` | `OPEN` | B5 |
 | `G_UMULL`, `G_SMULL` | `ABSENT` | None |
+
+A legal form of a supported opcode can still have no proof, for example a 64-bit product as 32-bit products.
+[integer-flows.md](integer-flows.md) lists the known cases.
 
 ## Extract and insert
 
@@ -68,5 +66,6 @@ verdict for the function.
     python3 tests/test_fields.py Meaning Forms Cases
     python3 tests/test_scalar_pairs.py
     python3 tests/test_fields.py Production
+    python3 tests/test_scalar_domains.py
 
-The first two commands do not start Lean. `Production` runs `gmir diff` and strict replay.
+The first two commands and the last one do not start Lean. `Production` runs `gmir diff` and strict replay.

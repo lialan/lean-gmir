@@ -145,7 +145,7 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
   if op == "G_MERGE_VALUES" then
     let [w] := ws | throw "merge result"
     let a :: rest := args.reverse | throw "missing pieces"
-    if rest.isEmpty || args.length > 8 || w != a.w * args.length then throw "merge shape"
+    if rest.isEmpty || args.length > 64 || w != a.w * args.length then throw "merge shape"
     let mut xs := Pieces.last a.term
     for b in rest do xs := .more (← b.atWidth a.w) xs
     return [⟨w,.merge xs,cost⟩]

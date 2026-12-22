@@ -128,13 +128,23 @@ class Composer:
                 partner[role[1:], item[1]] = item
         self.partner = {item: partner.get((role[1:], item[1])) for item, role in self.kinds["new"].items()
                         if role[0] == "context"}
+        if self.PLANS:
+            self.pair_roundings()
         plain, names = numbering(graphs["new"]["instrs"])[0], {}
+        # The rounding direction of a fixed-point operation is a register that MIR does not have.
+        up = region_program.UP
+        base = max([old.size, *(n + 1 for name, n in old.names.items() if name.endswith(up))])
         for index, ins in enumerate(graphs["new"]["instrs"]):
             for slot in range(len(ins["defs"])):
                 mate, name = self.partner.get((index, slot)), f"{ins['id']}#{slot}"
                 source = None if mate is None else graphs["old"]["instrs"][mate[0]]
                 paired = source is not None and source["defs"] == ins["defs"]
-                names[name] = old.names[f"{source['id']}#{slot}"] if paired else old.size + plain[name]
+                names[name] = old.names[f"{source['id']}#{slot}"] if paired else base + plain[name]
+        for k, name in enumerate(n for n in real["new"].names if n.endswith(up)):
+            index = real["new"].index[name.removesuffix(up)]
+            mate = self.partner.get((index, 0))
+            here = None if mate is None else graphs["old"]["instrs"][mate[0]]["id"] + up
+            names[name] = old.names.get(here, base + real["new"].size + k)
         self.names = names
         if len(graphs["old"]["blocks"]) != len(graphs["new"]["blocks"]):
             fail("try-other-cut", "the block counts differ")
@@ -217,6 +227,20 @@ class Composer:
                 for side in ("old", "new"):
                     at[side] += unit[side]
                 unit["live"] = {side: self.after[side][b][at[side]] for side in ("old", "new")}
+
+    def pair_roundings(self):
+        """Pair the fixed-point operations with a rounding direction that the alignment put into a region.
+
+        A local statement has no such operation, so each one needs a partner: the next one with the same key.
+        """
+        used, open_ = set(self.partner.values()), {}
+        for index, ins in enumerate(self.graphs["old"]["instrs"]):
+            if (index, 0) not in used and region_program.inexact(ins["opKey"]):
+                open_.setdefault((ins["opKey"], *ins["defs"]), []).append((index, 0))
+        for index, ins in enumerate(self.graphs["new"]["instrs"]):
+            mates = open_.get((ins["opKey"], *ins["defs"]))
+            if mates and self.partner.get((index, 0)) is None:
+                self.partner[index, 0] = mates.pop(0)
 
     def items(self, side, index):
         """The results of one instruction as alignment units."""

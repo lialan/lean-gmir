@@ -90,15 +90,19 @@ RESULTS = {
 # with the same operand (`GMIR/Region.lean`: `extractBits (k * w)`). The operation is deterministic, so the parts
 # come from one value as above. Its key is `G_UNMERGE_VALUES#k`.
 UNMERGE = "G_UNMERGE_VALUES"
-# G_UNMERGE_VALUES has at most this many parts (the limit of `Decode.instruction` for local statements).
+# G_UNMERGE_VALUES and G_MERGE_VALUES have at most this many parts (the limit of `Decode.instruction` for local
+# statements). LLVM has no such limit: MachineVerifier compares the sizes only.
 PARTS = 64
 # G_BITCAST between scalars of one width keeps each bit (LangRef: "no bits change"): the Lean instruction is the copy
-# of its operand, as for COPY.
-COPIES = ("COPY", "const", "G_BITCAST")
+# of its operand, as for COPY. So is G_CONSTANT_FOLD_BARRIER: "no other semantics" (GenericOpcode.md). The rule that
+# a combine must not look through it is a contract of the compiler passes, and no theorem here is about it.
+COPIES = ("COPY", "const", "G_BITCAST", "G_CONSTANT_FOLD_BARRIER")
 # The operations with immediate undefined behavior.
 DIVISIONS = traps.DIVISIONS
 PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
 CONTROL = ("phi", "br", "brcond")
+# The register of a rounding direction is named after its instruction.
+UP = "!up"
 
 
 class Unsupported(Exception):
@@ -117,8 +121,14 @@ def opcode(expr):
     return re.split("[+#]", expr[1])[0] if expr[0] == "op" else None
 
 
+def inexact(key):
+    """The operation has a rounding direction, so its value is a choice."""
+    return fixed_point.parse(key) is not None and not fixed_point.exact(key)
+
+
 def can_trap(inst):
-    return not is_site(inst) and opcode(inst[2]) in DIVISIONS
+    op = None if is_site(inst) else opcode(inst[2])
+    return op is not None and (op in DIVISIONS or fixed_point.divides(op))
 
 
 def signature(key, w, first):
@@ -471,11 +481,11 @@ class Program:
         elif region_asserts.size(key):
             ok = widths == [w] and region_asserts.legal(key, w) and args[0][0] == "in"
         elif key == "G_MERGE_VALUES":
-            ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
+            ok = 2 <= len(args) <= PARTS and len(set(widths)) == 1 and w == widths[0] * len(args)
         elif key.startswith(("G_EXTRACT:", "G_INSERT:")):
             # The same limits as `check_operands` and `Decode.instruction`: a smaller part inside the whole.
             at = key.partition(":")[2]
-            ok = re.fullmatch("0|[1-9][0-9]{0,2}", at) and len(args) == (1 if key[2] == "E" else 2)
+            ok = re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(args) == (1 if key[2] == "E" else 2)
             if ok:
                 whole, part = (widths[0], w) if key[2] == "E" else (w, widths[-1])
                 ok = part < whole and int(at) + part <= whole and (key[2] == "E" or widths[0] == w)
@@ -567,11 +577,6 @@ def programs(graphs):
 
 def is_site(inst):
     return type(inst[0]) is str
-
-
-def partial_ops(insts):
-    """An instruction that is not a choice site has an operation of region_partial.py."""
-    return any(not is_site(i) and region_partial.partial(i[2]) for i in insts)
 
 
 def target(inst):
@@ -700,11 +705,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         raise Unsupported("nondeterministic-value: another order of the instructions")
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
-    size = sum(real[s].size for s in ("old", "new"))
+    # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
+    # registers that MIR does not have get no number from the document.
+    ups = {s: [n for name, n in real[s].names.items() if name.endswith(UP)] for s in ("old", "new")}
+    size = max([real["old"].size, *(n + 1 for n in ups["old"])]) + real["new"].size + len(ups["new"])
     # An operation can have operands for which the pin does not decide the behavior. Then the claim and each
-    # step hold in all readings (GMIR/Reading.lean). Without one, all readings are the same program.
-    # GMIR/Reading.lean is about `Program`. For a `ChoiceProgram`, `region_partial.matches` below is the only check.
-    each = not choices and region_partial.needs_check(*real.values())
+    # step hold in all readings (GMIR/Reading.lean, GMIR/ChoiceReading.lean). Without one, all readings are the
+    # same program.
+    each = region_partial.needs_check(*real.values())
     if each and total:
         raise Unsupported("unspecified-result: no proof that each operand is in the range, so the old side can be undefined")
     aligned = doc["names"]["new"]
@@ -742,6 +750,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
                + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
+               + " EachChoiceBlock EachChoices ChoiceProgram.RefinesInEach" * (choices and each)
                + " EachBlock EachSim Program.RefinesInEach" * each
                + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else "")
                + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc))
@@ -767,6 +776,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         name: (f"Case{k}", certificates[name][1]) for name, k in cases.items()}) if "facts" in doc else None
     if facts:
         out.extend(facts.header())
+
+    def mapped(name):
+        """A list of ordinary instructions in the program of the claim."""
+        return name if not choices else f"({name if name != '[]' else '([] : List Inst)'}.map ChoiceInst.det)"
     bodies, proofs = dict(old=[], new=[]), []
     for b, block in enumerate(doc["blocks"]):
         at, current = dict(old=0, new=0), doc["gamma"][b]
@@ -783,15 +796,6 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 require(len(insts) == take[side], "composition step range")
                 at[side] += take[side]
                 lists[side] = insts
-            if any(map(is_site, [*lists["old"], *lists["new"]])):
-                # region_partial.py reads no choice site, so it cannot check this step.
-                if partial_ops([*lists["old"], *lists["new"]]):
-                    raise Unsupported("unspecified-result: a choice step with an operation without a result for some operands")
-            else:
-                try:
-                    needs = region_partial.matches(kind, lists, step)
-                except LookupError as exc:
-                    raise Unsupported(f"unspecified-result: {exc}") from exc
             if kind == "planned":
                 # A changed region that can have choices. Its certificate is about `planRule`, which has none.
                 require(choices, "composition planned step without a choice")
@@ -801,8 +805,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 out.extend(lines)
                 for side, text in zip(("old", "new"), texts, strict=True):
                     parts[side].append(text)
-                out.append(f"theorem s_{b}_{k} : ChoicesSim {rel(current)} {texts[0]} {texts[1]} {rel(step['to'])} := "
+                if each and not region_partial.settled(lists):
+                    raise Unsupported("unspecified-result: a changed region with a choice and an operation "
+                                      "without a result for some operands")
+                claim = f"{rel(current)} {texts[0]} {texts[1]} {rel(step['to'])} :="
+                out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} "
                            f".planned v_{b}_{k} (by decide +kernel)")
+                if each:
+                    out.append(f"theorem s_{b}_{k} : EachChoices {claim} .plain h_{b}_{k} (by decide +kernel)")
                 chain.append(f"s_{b}_{k}")
                 current = step["to"]
                 continue
@@ -817,143 +827,167 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 for side in ("old", "new"):
                     parts[side].append(texts[side])
                 a, c = (lists[s][0] if lists[s] else None for s in ("old", "new"))
-                out.append(f"theorem s_{b}_{k} : ChoicesSim {rel(current)} {texts['old']} {texts['new']} {rel(step['to'])} := "
-                           + lean_site_step(a, c))
+                claim = f"{rel(current)} {texts['old']} {texts['new']} {rel(step['to'])} :="
+                out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} " + lean_site_step(a, c))
+                if each:
+                    out.append(f"theorem s_{b}_{k} : EachChoices {claim} .sites h_{b}_{k} (by decide +kernel)")
                 chain.append(f"s_{b}_{k}")
                 current = step["to"]
                 continue
             require(kind != "site", "composition site step")
+            try:
+                needs = region_partial.matches(kind, lists, step)
+            except LookupError as exc:
+                raise Unsupported(f"unspecified-result: {exc}") from exc
             shared = kind in ("same", "step")
             if shared:
                 require(lists["old"] == lists["new"] and take["old"] >= 1, "composition shared step")
                 require(kind == "same" or take["old"] == 1, "composition step size")
                 require(take["old"] <= CHUNK, "composition chunk size")
-            names = {}
-            for side in ("old", "new"):
-                if not lists[side]:
-                    # Keep the empty list in the body: the block term then equals the step terms as written.
-                    names[side] = "[]"
-                    parts[side].append("(([] : List Inst).map ChoiceInst.det)" if choices else "[]")
-                    continue
-                names[side] = f"c_{b}_{k}" if shared else f"{side[0]}_{b}_{k}"
-                if side == "old" or not shared:
-                    out.append(f"def {names[side]} : List Inst := {lean_list(map(lean_inst, lists[side]))}")
-                parts[side].append(f"({names[side]}.map ChoiceInst.det)" if choices else names[side])
-            claim = f"{rel(current)} {names['old']} {names['new']} {rel(step['to'])} :="
-            # In each reading, a shared step has its own rule. Each other step starts from the plain reading.
             lifted = each and not shared
-            head = f"theorem {'i' if lifted else 's'}_{b}_{k} : {'EachSim' if each and shared else 'InstsSim'} {claim}"
-            if kind == "same":
-                require(step["to"] == current, "composition same step relation")
-                out.append(f"{head} .same (by decide +kernel)")
-            elif kind == "step":
-                out.append(f"{head} .step (by decide +kernel)")
-            elif kind == "oldOnly":
-                require(take == dict(old=1, new=0), "composition oldOnly size")
-                out.append(f"{head} .oldOnly (by decide +kernel)")
-            elif kind == "newOnly":
-                require(take == dict(old=0, new=1), "composition newOnly size")
-                # A division of the new side alone needs a known divisor that never traps.
-                lemma = "safeOnly" if can_trap(lists["new"][0]) else "newOnly"
-                out.append(f"{head} .{lemma} (by decide +kernel)")
-            else:
-                # `flips` marks the outputs that are the complement of the old value, in the order of `outs`.
-                flips = step.get("flips")
-                require(flips is None or type(flips) is list and len(flips) == len(step["outs"]) and any(flips),
-                        "composition step flips")
+            # The value of an operation can depend on the question of the edge (GMIR/ChoiceReading.lean). Then each
+            # answer has its own lists and its own theorem.
+            edges = choices and lifted and any(region_partial.on_edge(i[2]) for s in lists.values() for i in s)
+            if edges and kind == "region":
+                raise Unsupported("unspecified-result: the local certificate has one answer for a result "
+                                  "that fits on one side only")
+            by_edge = {}
+            for edge in (False, True) if edges else (False,):
+                tag = f"{'x' * edge}_{b}_{k}"
+                given_lists = {s: list(map(region_partial.at_edge, x)) for s, x in lists.items()} if edge else lists
+                names = {}
+                for side in ("old", "new"):
+                    if not given_lists[side]:
+                        # Keep the empty list in the body: the block term then equals the step terms as written.
+                        names[side] = "[]"
+                        continue
+                    names[side] = f"c_{b}_{k}" if shared else f"{side[0]}{tag}"
+                    if side == "old" or not shared:
+                        out.append(f"def {names[side]} : List Inst := {lean_list(map(lean_inst, given_lists[side]))}")
+                claim = f"{rel(current)} {names['old']} {names['new']} {rel(step['to'])} :="
+                # In each reading, a shared step has its own rule. Each other step starts from the plain reading.
+                head = f"theorem {'i' if lifted else 's'}{tag} : {'EachSim' if each and shared else 'InstsSim'} {claim}"
+                if choices and each and shared:
+                    head = f"theorem s{tag} : EachChoices {rel(current)} {mapped(names['old'])} {mapped(names['new'])} {rel(step['to'])} :="
+                if kind == "same":
+                    require(step["to"] == current, "composition same step relation")
+                    out.append(f"{head} .same (by decide +kernel)")
+                elif kind == "step":
+                    out.append(f"{head} .step (by decide +kernel)")
+                elif kind == "oldOnly":
+                    require(take == dict(old=1, new=0), "composition oldOnly size")
+                    out.append(f"{head} .oldOnly (by decide +kernel)")
+                elif kind == "newOnly":
+                    require(take == dict(old=0, new=1), "composition newOnly size")
+                    # A division of the new side alone needs a known divisor that never traps.
+                    lemma = "safeOnly" if can_trap(given_lists["new"][0]) else "newOnly"
+                    out.append(f"{head} .{lemma} (by decide +kernel)")
+                else:
+                    # `flips` marks the outputs that are the complement of the old value, in the order of `outs`.
+                    flips = step.get("flips")
+                    require(flips is None or type(flips) is list and len(flips) == len(step["outs"]) and any(flips),
+                            "composition step flips")
 
-                # The first `keep` outputs come from shared producers that joined the region. `slots` gives the output
-                # of the certificate for each other one, if two of them have the same output there.
-                count_outs = len(step["outs"])
-                keep, slots = step.get("keep", 0) if kind == "region" else 0, step.get("slots")
-                require(type(keep) is int and 0 <= keep < max(count_outs, 1), "composition step keep")
-                require("slots" not in step or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
-                        and all(type(n) is int for n in slots) and slots == sorted(slots)
-                        and sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < len(slots),
-                        "composition step slots")
+                    # The first `keep` outputs come from shared producers that joined the region. `slots` gives the output
+                    # of the certificate for each other one, if two of them have the same output there.
+                    count_outs = len(step["outs"])
+                    keep, slots = step.get("keep", 0) if kind == "region" else 0, step.get("slots")
+                    require(type(keep) is int and 0 <= keep < count_outs, "composition step keep")
+                    require("slots" not in step or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
+                            and all(type(n) is int for n in slots) and slots == sorted(slots)
+                            and sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < len(slots),
+                            "composition step slots")
 
-                def outputs(at):
-                    rows = [step["outs"][n] for n in at]
-                    return triples(rows, 3, "outs") if flips is None else marked(
-                        [[flips[n], *r] for n, r in zip(at, rows, strict=True)])
-                proper = range(keep, count_outs)
-                certified = proper if slots is None else [keep + slots.index(n) for n in sorted(set(slots))]
-                ins, outs = triples(step["ins"], 3, "ins"), outputs(range(count_outs))
-                ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
-                head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
-                rule = f"{head_rule} {outs}"
-                if "context" in step:
-                    require(kind == "region" and facts is not None, "composition step context")
-                    out.extend(facts.region(
-                        b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
-                        marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
-                        f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
-                lemma, given = "region" if flips is None else "flipRegion", ""
-                if "context" in step:
-                    pass
-                elif "traps" in step:
-                    # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
-                    # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
-                    names_of = step["traps"]
-                    require(type(names_of) is dict and names_of.keys() == {"assume", "show", "shared", "all"} and all(
-                        type(x) is list and all(type(n) is int and n >= 0 for n in x) for x in names_of.values()),
-                        "composition step traps")
-                    assume, show, shared, every = (lean_list(map(str, names_of[x]))
-                                                   for x in ("assume", "show", "shared", "all"))
-                    cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
-                    ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
-                    lemma, given = "traps" if flips is None else "flipTraps", f" (us := {shared}) (ks := {every})"
-                    local = f"{head_rule} {outputs(certified)}"
-                    if kind == "region":
+                    def outputs(at):
+                        rows = [step["outs"][n] for n in at]
+                        return triples(rows, 3, "outs") if flips is None else marked(
+                            [[flips[n], *r] for n, r in zip(at, rows, strict=True)])
+                    proper = range(keep, count_outs)
+                    certified = proper if slots is None else [keep + slots.index(n) for n in sorted(set(slots))]
+                    ins, outs = triples(step["ins"], 3, "ins"), outputs(range(count_outs))
+                    ca, cb = triples(step["oldConst"], 3, "oldConst"), triples(step["newConst"], 3, "newConst")
+                    head_rule = f"{'regionRule' if flips is None else 'flipRule'} {names['old']} {names['new']} {ins} {ca} {cb}"
+                    rule = f"{head_rule} {outs}"
+                    if "context" in step:
+                        require(kind == "region" and facts is not None, "composition step context")
+                        out.extend(facts.region(
+                            b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
+                            marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
+                            f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
+                    lemma, given = "region" if flips is None else "flipRegion", ""
+                    if "context" in step:
+                        pass
+                    elif "traps" in step:
+                        # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
+                        # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
+                        names_of = step["traps"]
+                        require(type(names_of) is dict and names_of.keys() == {"assume", "show", "shared", "all"} and all(
+                            type(x) is list and all(type(n) is int and n >= 0 for n in x) for x in names_of.values()),
+                            "composition step traps")
+                        assume, show, common, every = (lean_list(map(str, names_of[x]))
+                                                       for x in ("assume", "show", "shared", "all"))
+                        cs = f"(pick (oldConds {names['old']} {ins} {ca}) {assume})"
+                        ct = f"(pick (newConds {names['new']} {ins} {cb}) {show})"
+                        lemma, given = "traps" if flips is None else "flipTraps", f" (us := {common}) (ks := {every})"
+                        local = f"{head_rule} {outputs(certified)}"
+                        if kind == "region":
+                            case = f"Case{cases[step['certificate']]}"
+                            guarded = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
+                            shown = f"guardRule {cs} {ct} ({local})" if guarded else local
+                            out.append(f"theorem b{tag} : {shown} = {case}.rewrite := rfl")
+                            proved = f"b{tag} ▸ {case}.verified"
+                            proved = f"guardRule_valid.1 ({proved})" if guarded else f".plain ({proved})"
+                        else:
+                            require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
+                            proved, guarded = ".plain (regionRule_refl rfl)", False
+                        require(guarded or not names_of["assume"] and not names_of["show"], "composition step traps")
+                        out.append(f"theorem w{tag} : TrapValid {cs} {ct} ({local}) := {proved}")
+                        base = f"w{tag}"
+                        if slots is not None:
+                            base = f"d{tag}"
+                            out.append(f"theorem {base} : TrapValid {cs} {ct} ({head_rule} {outputs(proper)}) := "
+                                       f".at {lean_list(map(str, slots))} w{tag} rfl rfl")
+                        out.append(f"theorem v{tag} : TrapValid {cs} {ct} ({rule}) := "
+                                   + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + base + ")" * keep)
+                    elif kind == "region":
                         case = f"Case{cases[step['certificate']]}"
-                        guarded = certificates[step["certificate"]][1].startswith(traps.HEADER.encode() + b"\n")
-                        shown = f"guardRule {cs} {ct} ({local})" if guarded else local
-                        out.append(f"theorem b_{b}_{k} : {shown} = {case}.rewrite := rfl")
-                        proved = f"b_{b}_{k} ▸ {case}.verified"
-                        proved = f"guardRule_valid.1 ({proved})" if guarded else f".plain ({proved})"
+                        local = f"{head_rule} {outputs(certified)}"
+                        out.append(f"theorem b{tag} : {local} = {case}.rewrite := rfl")
+                        out.append(f"theorem w{tag} : ({local}).Valid := b{tag} ▸ {case}.verified")
+                        base = f"w{tag}"
+                        if slots is not None:
+                            base = f"d{tag}"
+                            out.append(f"theorem {base} : ({head_rule} {outputs(proper)}).Valid := "
+                                       f".at {lean_list(map(str, slots))} w{tag} rfl rfl")
+                        out.append(f"theorem v{tag} : ({rule}).Valid := "
+                                   + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + base + ")" * keep)
                     else:
                         require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
-                        proved, guarded = ".plain (regionRule_refl rfl)", False
-                    require(guarded or not names_of["assume"] and not names_of["show"], "composition step traps")
-                    out.append(f"theorem w_{b}_{k} : TrapValid {cs} {ct} ({local}) := {proved}")
-                    base = f"w_{b}_{k}"
-                    if slots is not None:
-                        base = f"d_{b}_{k}"
-                        out.append(f"theorem {base} : TrapValid {cs} {ct} ({head_rule} {outputs(proper)}) := "
-                                   f".at {lean_list(map(str, slots))} w_{b}_{k} rfl rfl")
-                    out.append(f"theorem v_{b}_{k} : TrapValid {cs} {ct} ({rule}) := "
-                               + f"TrapValid.{'keep' if flips is None else 'flipKeep'} rfl (" * keep + base + ")" * keep)
-                elif kind == "region":
-                    case = f"Case{cases[step['certificate']]}"
-                    local = f"{head_rule} {outputs(certified)}"
-                    out.append(f"theorem b_{b}_{k} : {local} = {case}.rewrite := rfl")
-                    out.append(f"theorem w_{b}_{k} : ({local}).Valid := b_{b}_{k} ▸ {case}.verified")
-                    base = f"w_{b}_{k}"
-                    if slots is not None:
-                        base = f"d_{b}_{k}"
-                        out.append(f"theorem {base} : ({head_rule} {outputs(proper)}).Valid := "
-                                   f".at {lean_list(map(str, slots))} w_{b}_{k} rfl rfl")
-                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := "
-                               + f"{'regionRule' if flips is None else 'flipRule'}_keep rfl (" * keep + base + ")" * keep)
-                else:
-                    require(len(step["outs"]) == 1 and flips is None, "composition congruent outputs")
-                    out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
-                if "context" not in step:
-                    out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
-            if lifted:
-                under = f"EachSimUnder {facts.list(known)}" if "context" in step else "EachSim"
-                if needs is None:
-                    out.append(f"theorem s_{b}_{k} : {under} {claim} .plain i_{b}_{k} (by decide +kernel)")
-                else:
-                    # The kernel compares each condition of the new side with the named condition of the old side.
-                    pairs = lean_list(f"({n}, {str(swap).lower()})" for n, swap in needs)
-                    out.append(f"theorem s_{b}_{k} : {under} {claim} .region (ins := {ins}) (ca := {ca}) (cb := {cb}) "
-                               f"(ks := {pairs}) i_{b}_{k} rfl (by decide +kernel)")
+                        out.append(f"theorem v{tag} : ({rule}).Valid := regionRule_refl rfl")
+                    if "context" not in step:
+                        out.append(f"{head} .{lemma}{given} v{tag} {'rfl ' if given else ''}(by decide +kernel)")
+                if lifted:
+                    each_name = f"{'r' if choices else 's'}{tag}"
+                    under = f"EachSimUnder {facts.list(known)}" if "context" in step else "EachSim"
+                    if needs is None:
+                        out.append(f"theorem {each_name} : {under} {claim} .plain i{tag} (by decide +kernel)")
+                    else:
+                        # The kernel compares each condition of the new side with the named condition of the old side.
+                        pairs = lean_list(f"({n}, {str(swap).lower()})" for n, swap in needs)
+                        out.append(f"theorem {each_name} : {under} {claim} .region (ins := {ins}) (ca := {ca}) (cb := {cb}) "
+                                   f"(ks := {pairs}) i{tag} rfl (by decide +kernel)")
+                by_edge[edge] = names
+            for side in ("old", "new"):
+                parts[side].append(mapped(by_edge[False][side]))
+            if choices and lifted:
+                claim = f"{rel(current)} {parts['old'][-1]} {parts['new'][-1]} {rel(step['to'])} :="
+                rule = f".detEdges r_{b}_{k} rx_{b}_{k} rfl rfl" if edges else f".det r_{b}_{k} (by decide +kernel)"
+                out.append(f"theorem s_{b}_{k} : EachChoices {claim} {rule}")
             if facts:
                 out.append(facts.step(b, k, at["old"] - take["old"], take["old"], known, step, "context" in step,
-                                      (rel(current), rel(step["to"])), names, each))
+                                      (rel(current), rel(step["to"])), by_edge[False], each))
                 known = step["facts"]
-            chain.append(f"f_{b}_{k}" if facts else f"(ChoicesSim.det s_{b}_{k})" if choices else f"s_{b}_{k}")
+            chain.append(f"f_{b}_{k}" if facts else f"(ChoicesSim.det s_{b}_{k})" if choices and not each else f"s_{b}_{k}")
             current = step["to"]
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
@@ -964,7 +998,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         term = "(.nil _ _)" if facts else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        claim, jump = "EachBlock G" if each else f"{'Choice' * choices}BlockSim G", ""
+        claim, jump = (("EachChoiceBlock" if each else "ChoiceBlockSim") if choices else "EachBlock" if each else "BlockSim") + " G", ""
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
             proofs.extend(lemmas)
@@ -1163,11 +1197,12 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
-    each = not choices and region_partial.needs_check(*sides.values())
-    if choices:
-        # region_partial.py reads no choice site, so it cannot check this refutation.
-        if any(partial_ops(insts) for side in sides.values() for insts, _ in side.blocks):
-            raise Unsupported("unspecified-result: a choice program with an operation without a result for some operands")
+    each = region_partial.needs_check(*sides.values())
+    if each and choices:
+        try:
+            region_partial.require_fields(sides["new"], state, ends["new"]["coins"])
+        except LookupError as exc:
+            raise Unsupported(f"unspecified-result: {exc}") from exc
     elif each:
         try:
             by_product = region_partial.new_ends_by_product(sides, state)
@@ -1177,14 +1212,17 @@ def render_refutation(graphs, inputs, ends, contract):
            "namespace Refutation"]
     if choices:
         out += [f"def {side} : ChoiceProgram := {sides[side].lean()}" for side in ("old", "new")]
-        out.append("theorem top : ¬ old.Refines new := ChoiceProgram.not_refines_of_refutes "
-                   f"(z := entryRegs {lean_list(entry)}) (fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+        # The same execution refutes the claim for each answer to an open question of the pin.
+        given, claim, lemma = ("fun _ _ => ", "RefinesInSome", "not_refinesInSome") if each else (
+            "", "Refines", "not_refines_of_refutes")
+        out.append(f"theorem top : ¬ old.{claim} new := ChoiceProgram.{lemma} (z := entryRegs {lean_list(entry)}) "
+                   f"(fuel := {given}{fuel}) (coins := {given}{coins}) (by decide +kernel)")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         out.append(f"theorem ends : (match new.follow {coins} (Program.init (entryRegs {lean_list(entry)})) with "
                    f"| {ending} => true | _ => false) = true := by decide +kernel")
         out.append("end Refutation")
-        statement = "ChoiceProgram.Refines Refutation.old Refutation.new"
+        statement = f"ChoiceProgram.{claim} Refutation.old Refutation.new"
         out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
                                    f"¬ _root_.GMIR.{statement} := Refutation.top").replace("Composition.", "Refutation."))
         return "\n".join(out) + "\n", sides, "¬ GMIR." + statement

@@ -29,12 +29,9 @@ FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
 # The pinned revision does not have these opcodes (integration/opcodes.txt).
 ABSENT = {"G_UMULL", "G_SMULL"}
 # No function verdict. Each value is the stage or the work that is missing.
-ROUNDING = "A function verdict for a rounding direction: it needs the two readings of `edge` (fixed-point-rounding)"
-OPEN = {
-    "G_CONSTANT_FOLD_BARRIER": "B5",
-    **dict.fromkeys(["G_SDIVFIX", "G_UDIVFIX", "G_SDIVFIXSAT", "G_UDIVFIXSAT"], ROUNDING)}
-# Only a part of the legal forms can get a function verdict.
-PARTIAL = dict.fromkeys(["G_SMULFIX", "G_UMULFIX", "G_SMULFIXSAT", "G_UMULFIXSAT"], ROUNDING + ". The scale 0 is supported")
+OPEN = {}
+FIXED = {f"G_{sign}{op}FIX{end}" for sign in "SU" for op in ("MUL", "DIV") for end in ("", "SAT")}
+PAIRS = {op for op in FAMILIES["Overflow and wide results"] if op[-1] in "OE"}
 AMOUNT = {"G_SHL", "G_LSHR", "G_ASHR", "G_ROTL", "G_ROTR", "G_SSHLSAT", "G_USHLSAT"}
 # A scalar G_BITCAST changes the type, so one side has a floating-point type of the same width.
 FORMATS = {16: ("f16", "bf16"), 32: ("f32",), 64: ("f64",), 128: ("f128", "ppcf128")}
@@ -93,18 +90,23 @@ def legal(op, w):
     if op in ("G_UBFX", "G_SBFX"):
         dynamic = [(a + r + f"%a, {at}, {size}", w) for at, size in (("%y", "#1"), ("#0", "%y"), ("%x", "%y"))]
         return [(a + r + f"%a, #{at}, #{size}", w) for at, size in ((0, w), (w - 1, 1))] + dynamic
-    if op in PARTIAL:
-        return [(a + b + r + f"%a, %b, {scale}", w) for scale in {0, w // 2, w - 1, w - (op[2] == "S")}]
+    if op == "G_UNMERGE_VALUES":
+        return [(value("t", n * w) + f"%r:_(i{w}), " + ", ".join(f"%p{k}:_(i{w})" for k in range(1, n)) +
+                 f" = {op} %t(i{n * w})", w) for n in (2, 4, 16) if n * w <= 256]
+    if op == "G_BITCAST":
+        # Only a type of another kind with the same width is legal. The formats of the model have these widths.
+        return [(a + f"%f:_({ty}) = {op} %a(i{w})\n%r:_(i{w}) = {op} %f({ty})", w) for ty in FORMATS.get(w, ())]
+    if op == "G_CONSTANT_FOLD_BARRIER":
+        return [(a + r + "%a", w)]
+    if op in FIXED:
+        return [(a + b + r + f"%a, %b, {scale}", w) for scale in sorted({0, w // 2, w - 1, w - (op[2] == "S")})]
     if op == "G_EXTRACT":
         return [(a + f"%r:_(i{v}) = G_EXTRACT %a(i{w}), {w - v}", v) for v in {1, w - 1} if 0 < v < w]
     if op == "G_INSERT":
         return [(a + value("f", v) + r + f"%a, %f(i{v}), {w - v}", w) for v in {1, w - 1} if 0 < v < w]
     if op == "G_MERGE_VALUES":
-        return [(a + b + f"%r:_(i{2 * w}) = G_MERGE_VALUES %a(i{w}), %b(i{w})", 2 * w)]
-    if op == "G_UNMERGE_VALUES":
-        return [(value("a", 2 * w) + f"%r:_(i{w}), %o:_(i{w}) = G_UNMERGE_VALUES %a(i{2 * w})", w)]
-    if op == "G_BITCAST":
-        return [(a + f"%f:_({t}) = G_BITCAST %a(i{w})\n{r}%f({t})", w) for t in FORMATS.get(w, ())]
+        return [(a + b + f"%r:_(i{n * w}) = G_MERGE_VALUES " + ", ".join([f"%a(i{w})", f"%b(i{w})"] * (n // 2)), n * w)
+                for n in (2, 4, 16) if n * w <= 256]
     if op.startswith("G_CT"):
         return [(a + f"%r = {op} %a(i{w})", 32)]
     if op == "G_BSWAP" and w % 16:
@@ -151,9 +153,17 @@ def illegal(op):
         return a + "%r:_(i16) = G_BITCAST %a(i8)", 16
     if op in AMOUNT:
         return a + b + f"%r:_(i16) = {op} %a(i8), %b(i16)", 16
-    if op in PARTIAL:
+    if op == "G_CONSTANT_FOLD_BARRIER":
+        return a + "%r:_(i16) = G_CONSTANT_FOLD_BARRIER %a", 16
+    if op in FIXED:
         return a + b + f"%r:_(i8) = {op} %a, %b, 0", 8
     return a + b + f"%r:_(i8) = {op} %a, %b", 8
+
+
+# More forms that are illegal: the number of the parts and a cast to the same type.
+ALSO_ILLEGAL = {
+    "G_UNMERGE_VALUES": (value("b", 16) + "%r:_(i8), %o:_(i8), %q:_(i8) = G_UNMERGE_VALUES %b(i16)", 8),
+    "G_BITCAST": (value("b", 16) + "%r:_(i16) = G_BITCAST %b(i16)", 16)}
 
 
 class Forms(unittest.TestCase):
@@ -165,12 +175,13 @@ class Forms(unittest.TestCase):
         ops = [op for family in FAMILIES.values() for op in family]
         self.assertEqual(len(ops), len(set(ops)))
         self.assertEqual(set(ops) - pinned, ABSENT)
-        self.assertLessEqual(OPEN.keys() | PARTIAL.keys(), set(ops))
+        self.assertLessEqual(OPEN.keys() | FIXED | PAIRS, set(ops))
 
     def test_the_open_opcodes_are_outside_the_table(self):
         table = {k.partition(":")[0] for k in opcode_table()["operations"]}
         self.assertEqual({op for op in self.supported() if op not in table},
-                         {"G_CONSTANT", *region_choice.SITES})
+                         # A quotient can be inexact at each scale, so these divisions always have a choice.
+                         {"G_CONSTANT", *region_choice.SITES, *(op for op in FIXED if "DIV" in op)})
         self.assertFalse(OPEN.keys() & table)
 
     def test_the_model_accepts_each_legal_form(self):
@@ -186,8 +197,8 @@ class Forms(unittest.TestCase):
 
     def test_a_wrong_width_is_an_error(self):
         for op in self.supported():
-            if form := illegal(op):
-                with self.subTest(op), self.assertRaises((Invalid, Unsupported, region_program.Unsupported)):
+            for form in filter(None, (illegal(op), ALSO_ILLEGAL.get(op))):
+                with self.subTest(op=op, form=form), self.assertRaises((Invalid, Unsupported, region_program.Unsupported)):
                     program(*form)
 
 

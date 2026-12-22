@@ -236,8 +236,11 @@ FROZEN = ROOT / "tests/gmir/fixtures/24.0.0git"
 PASS = "amdgpu-postlegalizer-combiner"
 
 
-def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, name=PASS):
-    """Write a saved directory. `sides` maps base or patched to raw texts, `paths` are recorded sensitive paths."""
+def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, name=PASS, compiler=None):
+    """Write a saved directory. `sides` maps base or patched to raw texts, `paths` are recorded sensitive paths.
+
+    `compiler` replaces the identity of the frozen llc. It is a statement of the test: no compiler wrote the texts.
+    """
     import hashlib
     import json
     import region_capture
@@ -260,7 +263,7 @@ def offline(directory, sides, *, patch=None, paths=(), occurrence=0, head=None, 
     pairing = dict(regions.pairing(None, source=directory.name, passes=name, occurrence=occurrence, head=head),
                    logFiles=logs)
     capture = region_capture.document(
-        pairing=pairing, source="paired-replay" if logs else "supplied", snapshots=snapshots, compiler=identity,
+        pairing=pairing, source="paired-replay" if logs else "supplied", snapshots=snapshots, compiler=compiler or identity,
         pair=dict(status="not-run", checks={}), manager="legacy", paths=paths)
     (directory / "capture.json").write_text(json.dumps(capture))
     if patch is not None:

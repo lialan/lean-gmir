@@ -89,6 +89,8 @@ def run(lines, inputs, outside=None):
             value = reference(op, w, given, sizes)
         else:
             value = test_flags.value(op, flags, w, given, sizes)
+            if value == test_flags.TRAP:
+                return value
         if value == OUTSIDE or op in ("G_UBFX", "G_SBFX") and None in given[1:]:
             if outside == test_flags.TRAP:
                 return test_flags.TRAP

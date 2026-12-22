@@ -40,6 +40,17 @@ def legal(key, w):
     return scale < w if signed else scale <= w
 
 
+def at_edge(key):
+    """The same operation with the second reading of a result that fits on one side only."""
+    return key if parse(key)[4] else key + ":edge"
+
+
+def divides(key):
+    """The operation has immediate undefined behavior for some operands (`Expr.traps`)."""
+    form = parse(key)
+    return form is not None and form[1]
+
+
 def lean(key, args):
     signed, div, sat, scale, edge = parse(key)
     flags = ", ".join(str(x).lower() for x in (signed, div, sat))

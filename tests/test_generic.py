@@ -164,11 +164,17 @@ class GenericIntegers(unittest.TestCase):
             parts = tuple(range(count))
             rows = evaluate("G_MERGE_VALUES", [3]*count, [3*count], [parts, parts[:-1]+(None,)])
             self.assertEqual(rows, [[bits(3*count, sum(i << (3*i) for i in parts))], ["poison"]])
+        # A statement has at most 16 inputs, so the other pieces are literals here.
+        for count in (9, 12, 16, 32, 64):
+            rest = [(3, i % 8) for i in range(1, count)]
+            rows = evaluate("G_MERGE_VALUES", [3], [3*count], [(5,), (None,)], rest)
+            self.assertEqual(rows, [[bits(3*count, sum(x << (3*i) for i, x in enumerate([5, *(x for _, x in rest)])))],
+                                    ["poison"]])
 
     def test_rejected_shapes(self):
         jobs = [operation(op, ws, out, []) for op, ws, out in (
             ("G_MERGE_VALUES", [4, 8], [16]), ("G_MERGE_VALUES", [4, 4], [16]),
-            ("G_MERGE_VALUES", [4], [4]), ("G_MERGE_VALUES", [1]*9, [9]),
+            ("G_MERGE_VALUES", [4], [4]),
             ("G_EXTRACT:5", [8], [4]), ("G_INSERT:5", [8, 4], [8]),
             ("G_INSERT:-1", [8, 4], [8]), ("G_EXTRACT:01", [8], [4]),
             ("G_TRUNC_SSAT_U", [8], [8]), ("G_TRUNC_USAT_U", [8], [16]),
@@ -178,4 +184,5 @@ class GenericIntegers(unittest.TestCase):
             ("G_USUBE", [8, 8, 8], [8, 1]), ("G_SSUBE", [8, 8, 1], [8, 8]))]
         jobs.extend(operation("G_UBFX", [8], [8], [], literals) for literals in
                     ([(8, 0), (8, 0)], [(8, 7), (8, 2)], [(8, 0), (16, 1)]))
+        jobs.append(operation("G_MERGE_VALUES", [1], [65], [], [(1, 0)]*64))
         self.assertTrue(all("diagnostic" in r for r in call("evalBatch", jobs)))

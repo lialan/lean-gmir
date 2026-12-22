@@ -1,8 +1,8 @@
 """The fixed-point operations in the program models (Phase 2.7, 27B05 to 27B07).
 
 `Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares all behaviors of the
-choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production`
-runs the pairs of `fixed_cases.build` through `gmir diff` and strict replay.
+choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production` and
+`Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay.
 """
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import itertools
@@ -20,8 +20,10 @@ import fixed_cases
 import fixed_point
 import flag_cases
 import region_choice
+import region_partial
 import region_program
 import region_replay
+import rounding_cases
 import test_bcore_semantics as oracle
 import test_fields
 import test_flags
@@ -60,6 +62,9 @@ def runs(op, w, scale, edge, up, a, b):
 
 
 test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
+# rounding_cases.py makes small signed operands with it.
+test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: None if given[0] is None else
+                                  oracle.read(n := int(code.rpartition(", ")[2]), True, given[0] % (1 << n)) % (1 << w))
 
 
 class Meaning(unittest.TestCase):
@@ -118,31 +123,41 @@ class Forms(unittest.TestCase):
                     with self.assertRaisesRegex(region_program.Unsupported, "nondeterministic-value|unmodeled-effect"):
                         region_program.program(doc)
 
-    def test_a_rounding_direction_gives_no_function_verdict(self):
-        """`programs` is the gate of each proof and each refutation, also in strict replay."""
+    def test_a_rounding_direction_gives_a_verdict_in_all_readings_only(self):
+        """`programs` is the gate of each proof and each refutation, also in strict replay.
+
+        It accepts a rounding direction, and `needs_check` then selects the claim about all readings.
+        """
         def one(code):
             return graph(fx.block(code, "%r"))
         for name in fixed_point.NAMES:
             for scale in (0, 1):
                 sides = dict(old=one("%z = G_FREEZE %x\n%r = G_XOR %z, %y"), new=one(f"%r = {name} %x, %y, {scale}"))
-                for graphs in (sides, dict(old=sides["new"], new=sides["old"])):
-                    with self.subTest(name=name, scale=scale):
-                        if "MUL" in name and not scale:
-                            self.assertTrue(all(p.CHOICES for p in region_program.programs(graphs).values()))
-                        else:
-                            with self.assertRaisesRegex(region_program.Unsupported, "^fixed-point-rounding: "):
-                                region_program.programs(graphs)
+                for side, graphs in (("new", sides), ("old", dict(old=sides["new"], new=sides["old"]))):
+                    with self.subTest(name=name, scale=scale, side=side):
+                        exact, sat = "MUL" in name and not scale, name.endswith("SAT")
+                        found = region_program.programs(graphs)
+                        self.assertTrue(all(p.CHOICES for p in found.values()))
+                        ups = {s: sum(n.endswith(region_program.UP) for n in p.names) for s, p in found.items()}
+                        self.assertEqual(ups, {s: int(s == side and not exact) for s in ("old", "new")})
+                        # Only a saturated result has one reading.
+                        self.assertEqual(region_partial.needs_check(*found.values()), not sat)
+                        self.assertEqual({s: len(region_partial.answers(p)) for s, p in found.items()},
+                                         {s: 1 + (s == side and not exact and not sat) for s in ("old", "new")})
 
 
-def results(lines, given, edge):
-    """All results of the MIR text: one direction for each execution of an inexact operation."""
+def results(lines, given, edge, outside=None):
+    """All results of the MIR text: one direction for each execution of an inexact operation.
+
+    `outside` is the reading of a product that does not fit (`test_fields.run`).
+    """
     count = sum(name in line for line in lines for name in ("FIX %", "FIXSAT %"))
     found, saved = set(), dict(test_fields.REFERENCES)
     try:
         for ups in itertools.product((False, True), repeat=count):
             directions = iter(ups)
             test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
-            out = test_fields.run(lines, {"$vgpr1": None, **given})
+            out = test_fields.run(lines, {"$vgpr1": None, **given}, outside)
             found.add(out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"])
     finally:
         test_fields.REFERENCES.update(saved)
@@ -299,6 +314,47 @@ class Production(Readings, unittest.TestCase):
         finally:
             for p, data in before.items():
                 p.write_bytes(data)
+
+
+def permits(source, target):
+    """Each target result has a source result that permits it."""
+    trap = test_flags.TRAP
+    return all(any(s in (trap, t) or s is None and t != trap for s in source) for t in target)
+
+
+class RoundingMeaning(unittest.TestCase):
+    """The expected verdicts of rounding_cases.py against the oracle. It uses nothing of the pipeline."""
+
+    def test_the_expected_verdicts(self):
+        values = (None, 0, 1, 2, 3, 5, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
+        for name, (source, target, expected) in rounding_cases.build().items():
+            if expected == flag_cases.OPEN:
+                continue
+            bad = {k: [p for p in itertools.product(values, values) if not permits(*(
+                results(x, test_flags.registers(p), *k) for x in (source, target)))] for k in READINGS}
+            with self.subTest(name):
+                self.assertEqual({k: bool(v) for k, v in bad.items()}, dict.fromkeys(READINGS, expected == flag_cases.REFUTED))
+
+
+# (edge, a product that does not fit): the points that the pin does not decide (docs/phase27/fields-and-fixed-point.md).
+READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
+
+
+@fx.real_library_check
+class Rounding(test_flags.Pairs, unittest.TestCase):
+    """27B05 to 27B07 for inexact results. Each verdict is about the complete set of permitted results."""
+    CASES = rounding_cases
+    SHARDS = 6
+
+    def test_the_verdicts_agree_with_langref(self):
+        """The input of each kernel refutation gives a target result outside the source set, in each reading."""
+        for name, (source, target, expected) in self.cases.items():
+            if expected != flag_cases.REFUTED:
+                continue
+            given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
+            for reading in READINGS:
+                with self.subTest(name, reading=reading):
+                    self.assertFalse(permits(*(results(x, given, *reading) for x in (source, target))), given)
 
 
 if __name__ == "__main__":

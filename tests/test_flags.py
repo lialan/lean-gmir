@@ -318,6 +318,8 @@ class Pairs:
     MODULE = staticmethod(fx.module)
     SAMPLES = SAMPLES
     SHARDS = SHARDS
+    # `gmir offline` writes the name of the comparison before the name of the function.
+    PREFIX = ""
     # The results of a correct pair that the tool does not prove.
     UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
     # The pairs that end before the contract. Strict replay must report that they have no evidence.
@@ -334,23 +336,30 @@ class Pairs:
             part = dict(list(cls.cases.items())[k::shards])
             here = cls.root / str(k)
             here.mkdir()
-            for side, which in enumerate(("before", "after")):
-                (here / (which + ".mir")).write_text(cls.MODULE({n: c[side] for n, c in part.items()}))
-            run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
-                       env=environment({}))
+            run = cls.compare(here, *(cls.MODULE({n: c[side] for n, c in part.items()}) for side in (0, 1)))
             if run.returncode:
                 raise AssertionError(run.stdout + run.stderr)
             code, answer, err = replay(here / "out")
             if code:
                 raise AssertionError(err)
-            return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
+            rows = json.loads((here / "out/report.json").read_text())["functions"]
+            return {n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)}, answer["manifests"]
         # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
+        # A gate can limit the number of shards at the same time.
         busy = os.getloadavg()[0] > (os.cpu_count() or 1)
-        width = min(shards, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))
+        width = min(shards, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)),
+                    int(os.environ.get("GMIR_TEST_SHARD_JOBS", shards)))
         parts = [p for k in range(0, shards, width) for p in each(shard, range(k, min(k + width, shards)))]
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
+
+    @staticmethod
+    def compare(here, before, after):
+        for which, text in (("before", before), ("after", after)):
+            (here / (which + ".mir")).write_text(text)
+        return gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
+                    env=environment({}))
 
     def test_verdicts_and_strict_replay(self):
         self.assertEqual(set(self.rows), set(self.cases))

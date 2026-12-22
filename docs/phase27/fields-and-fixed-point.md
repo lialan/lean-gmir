@@ -9,7 +9,7 @@ This document gives the rules, the owner of each rule, and the limits of the ver
 | `G_UBFX`, `G_SBFX` with constants outside the range | None (`bitfield-range`) | None |
 | `G_UBFX`, `G_SBFX` with an operand from a register | `Expr.field` | PROVED or REFUTED if all readings agree |
 | `G_[SU]MULFIX`, `G_[SU]MULFIXSAT` with the scale 0 | `Expr.fix` | PROVED or REFUTED if all readings agree |
-| Each other legal scale, and each fixed-point division | `Expr.fix` with a choice site for the rounding direction, in `ChoiceProgram` | None (`fixed-point-rounding`). A verdict needs the two readings of `edge` |
+| Each other legal scale, and each fixed-point division | `Expr.fix` with a choice site for the rounding direction, in `ChoiceProgram` | PROVED or REFUTED in all readings |
 | An illegal scale | None (`fixed-point-scale`) | None |
 
 ## Bit fields
@@ -73,12 +73,19 @@ If a program has such an operation, the theorem is about each reading. The kerne
 | REFUTED with `--total` | `¬ Program.TotalInSome old new` | The same, on an admissible entry state |
 | PROVED with `--total` | None | The rank certificate has no fact about the range of an operand. In one reading, the old side can be undefined, so there is no verdict |
 
+A fixed-point operation with a rounding direction makes the program a `ChoiceProgram`. `GMIR/ChoiceReading.lean`
+joins the choices with the readings, and adds the question of the edge (point 5). `ChoiceProgram.read e r` is the
+program for one answer to both questions. A proof is `ChoiceProgram.RefinesInEach old new`, and a refutation is
+`¬ ChoiceProgram.RefinesInSome old new`. A claim is about the complete set of the permitted results:
+
+- A target is wrong only if one of its results is outside the set of the source, in every reading.
+- A target that always takes the floor refines a source with the operation. The search has no proof of this, so
+  the pairs `*_to_floor` of rounding_cases.py have no verdict. The opposite pairs are REFUTED.
+- A new product without saturation (`*_new`) has no verdict, because the pin does not decide if a product that does
+  not fit is undefined behavior.
+
 A program without such an operation is the same in each reading (`Program.refinesInEach_iff`). Its statement is
 `Program.Refines`, as before.
-
-A function with a nondeterministic value is a `ChoiceProgram`, and `GMIR/Reading.lean` does not cover it. If it
-also has such an operation, its theorem is about the poison reading. The renderer, also in strict replay, gives a
-proof only if `region_partial.matches` finds the pairs for each step, and it gives no refutation.
 
 `integration/region_partial.py` finds the evidence. It also withholds a refutation if a field of the new side is
 outside its range on that input, because a field with an unspecified defined value could give the correct result.
@@ -99,12 +106,15 @@ unsupported.
 
 - `test_bcore_semantics.py` has the oracle: exact fractions and lists of bits. It compares the Lean definitions
   with the oracle for all operands and legal scales at small widths, and for samples at widths up to 128.
+- `Rounding` in `test_fixed_point.py` runs the pairs of `rounding_cases.py` through `gmir diff` and strict replay.
+  They have inexact results at the smallest, an interior and the largest scale. `RoundingMeaning` compares each
+  expected verdict with the oracle.
 - `Production` in the other two files runs the pairs of `field_cases.py` and `fixed_cases.py` through
   `gmir diff` and strict replay.
 - `test_readings.py` checks the statements above, with `--total` and in the chunk mode, and the theorems of
   `tests/RegionReading.lean`.
 - `Choices` and `Lean` in `test_fixed_point.py` cover the inexact forms at four bits. They compare all behaviors
   with the oracle, and the kernel checks a refutation of each wrong pair. This is model evidence. It is not a
-  function verdict of `gmir diff`.
+  function verdict of `gmir diff`. `Rounding` gives these verdicts at 32 bits.
 
 The finite checks supplement the theorems. They do not replace them.

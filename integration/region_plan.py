@@ -30,11 +30,12 @@ import region_traps
 from region_choice import high_bits, is_site, plannable
 from region_compose import Failure, fail, literal, reads
 from region_graph import Syntax
-from region_program import LOCATIONS, can_trap, opcode, signature, target
+from region_program import LOCATIONS, UP, can_trap, opcode, signature, target
 from region_semantics import function, traps
 
 VECTORS = 192       # Random assignments of the inputs for one window.
 NODES = 40          # The largest plan of one site, as a tree.
+ANCHORS = 6         # The largest number of unchanged instructions to try as the only planned step.
 STEPS = 4000        # The largest number of candidates for one window.
 
 
@@ -413,6 +414,12 @@ class PlannedComposer(region_compose.Composer):
         for j, i in self.partner.items():
             if i in self.old.where and j in self.new.where and self.old.where[i][0] == self.new.where[j][0] == b:
                 where[self.old.where[i][1]] = self.new.where[j][1]
+        # A rounding direction and its operation are two instructions, and the pair has one number for the direction.
+        ups = {n for name, n in self.old.names.items() if name.endswith(UP)}
+        at = {target(c): k for k, c in enumerate(news) if is_site(c)}
+        for k, a in enumerate(olds):
+            if is_site(a) and target(a)[1] in ups and target(a) in at:
+                where[k], where[k + 1] = at[target(a)], at[target(a)] + 1
         rows, i, j = [], 0, 0
         for a in sorted(where):
             c = where[a]
@@ -604,18 +611,46 @@ class PlannedComposer(region_compose.Composer):
         self.facts()
 
 
+def proposal(graphs, coverage, instances, guesses, forced=()):
+    composer = PlannedComposer(graphs, coverage, instances)
+    composer.guesses = guesses
+    composer.forced |= set(forced)
+    composer.finish(composer.arrange())
+    return composer, composer.document()
+
+
+def anchored(graphs, coverage, instances, guesses, first):
+    """A composition with one planned step over an unchanged instruction, or None.
+
+    A change that only removes or adds unused code needs no statement. Strict replay then asks for a certificate
+    of each region, and a region with a choice has none. With a planned step the composition stands alone.
+    """
+    places = [(b, i) for b, rows in enumerate(first.table) for k, (i, j) in enumerate(rows)
+              if None not in (i, j) and not any(None in row for row in rows[max(k - 1, 0):k + 2])]
+    insts = {(b, i): first.old.blocks[b][0][i] for b, i in places}
+    plain = [at for at in places if not is_site(insts[at]) and insts[at][2][0] == "op" and not can_trap(insts[at])
+             and plannable(insts[at][2][1])]
+    for at in plain[:ANCHORS]:
+        try:
+            composer, doc = proposal(graphs, coverage, instances, guesses, [at])
+        except Failure:
+            continue
+        if any(u["kind"] == "planned" for part in composer.units for u in part):
+            return composer, doc
+    return None
+
+
 def compose(graphs, coverage, instances):
     """Return the document and the statements that it needs, or raise `Failure` or `Unsupported`."""
     for guesses in (True, False):
-        composer = PlannedComposer(graphs, coverage, instances)
-        composer.guesses = guesses
         try:
-            composer.finish(composer.arrange())
-            doc = composer.document()
+            composer, doc = proposal(graphs, coverage, instances, guesses)
         except Failure:
             # A guessed pair of registers can have no relation. Then the windows must grow.
             if guesses:
                 continue
             raise
+        if not any(u["kind"] == "planned" for part in composer.units for u in part):
+            composer, doc = anchored(graphs, coverage, instances, guesses, composer) or (composer, doc)
         texts = [u["text"] for part in composer.units for u in part if u["kind"] == "planned"]
         return doc, list(dict.fromkeys(texts))

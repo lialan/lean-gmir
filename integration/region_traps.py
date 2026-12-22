@@ -10,6 +10,7 @@ the region inputs, so two spellings of one condition are equal here.
 """
 from region_core.statement import postorder
 
+import fixed_point
 import traps
 
 
@@ -35,6 +36,9 @@ class Terms:
 
     def trap(self, op, width, args):
         """The condition key of a division, or None if it never traps."""
+        if fixed_point.divides(op):
+            # `Expr.runs` of a fixed-point division is about the complete operation. No divisor is safe for it.
+            return op, *args
         if op not in traps.DIVISIONS or traps.safe(op, width, self.literal(args[1])):
             return None
         return op[2] == "S", *args
@@ -53,8 +57,9 @@ def of_statement(terms, dag, side):
     for n in postorder(dag, side):
         op, flags, types, args = dag["nodes"][n]
         refs = [ref(a) for a in args]
-        # A copy has no node in the certificate and is no operation of the program. Nor has a scalar G_BITCAST.
-        ids[n] = refs[0] if op in ("COPY", "G_BITCAST") else terms.node("op", op, frozenset(flags), types[0], *refs)
+        # A copy has no node in the certificate and is no operation of the program. Nor has a scalar G_BITCAST
+        # or a G_CONSTANT_FOLD_BARRIER.
+        ids[n] = refs[0] if op in ("COPY", "G_BITCAST", "G_CONSTANT_FOLD_BARRIER") else terms.node("op", op, frozenset(flags), types[0], *refs)
         key = terms.trap(op, int(types[0][1:]), refs)
         if key and key not in found:
             found.append(key)

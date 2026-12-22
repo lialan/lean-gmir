@@ -48,7 +48,7 @@ SAFE = re.compile(r"[-\w.$]+")
 # An operation with an immediate has the key `OPCODE:IMMEDIATE`. The table lists the opcode only.
 # The immediate of G_SEXT_INREG is a width below the width of the value: `G_SEXT_INREG:8`. `region_asserts.size` has the
 # rule for an assertion.
-IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,2}", "G_INSERT": "0|[1-9][0-9]{0,2}",
+IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,3}", "G_INSERT": "0|[1-9][0-9]{0,3}",
              **dict.fromkeys(region_asserts.OPERATIONS)}
 
 
@@ -127,9 +127,10 @@ class Syntax:
         return [traps.HEADER] * traps.needs_header(dag) + [PARTIAL] * partial
 
 
-UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_EXTRACT", "G_UNMERGE_VALUES", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
-         "G_CTTZ_ZERO_POISON", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U",
-         "G_TRUNC_USAT_U", "G_ZEXT", *region_asserts.OPERATIONS}
+UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_BITREVERSE", "G_BSWAP", "G_CONSTANT_FOLD_BARRIER", "G_CTLS", "G_CTLZ",
+         "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON", "G_EXTRACT", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC",
+         "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U", "G_TRUNC_USAT_U", "G_UNMERGE_VALUES", "G_ZEXT",
+         *region_asserts.OPERATIONS}
 TERNARY = {"G_FSHL", "G_FSHR", "G_SBFX", "G_SELECT", "G_UBFX"}
 COUNTS = {"G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON"}
 # The last operands of these operations are amounts of any width.

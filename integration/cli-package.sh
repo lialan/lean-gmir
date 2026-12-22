@@ -13,6 +13,9 @@ fi
 if git cat-file -e "$revision:integration/pairs.py" 2>/dev/null; then
   extra+=(integration/{pairs,traps}.py)
 fi
+if git cat-file -e "$revision:integration/words.py" 2>/dev/null; then
+  extra+=(integration/words.py)
+fi
 if git cat-file -e "$revision:integration/selection.py" 2>/dev/null; then
   extra+=(integration/selection.py integration/policies.py)
 fi

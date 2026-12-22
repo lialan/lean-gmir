@@ -45,11 +45,12 @@ import random
 import re
 
 import fixed_point
+import region_partial
 from region_core.canon import require
 from region_core.exec import POISON
 from region_graph import check_operands, integer, opcode_table, results, table_name
 import region_vector
-from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, Program, Unsupported, echo_inst, echo_term,
+from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, UP, Program, Unsupported, echo_inst, echo_term,
                             lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
 from region_semantics import function, traps
 
@@ -139,16 +140,19 @@ class ChoiceProgram(Program):
         # Instructions that read one register as an undef operand and possibly also as an ordinary one.
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
-        # Instructions with a rounding direction. This program has one reading of `edge` only.
-        self.rounded = [ins["id"] for ins in graph["instrs"] if fixed_point.parse(key := ins["opKey"].split(" ")[0])
-                        and not fixed_point.exact(key)]
         # All operands of one MIR instruction with one register read one value (`uses`). The lanes of a
         # vector operation are several instructions here, so this rule would not hold.
         if any(source(r) in self.always | self.sometimes for ins in graph["instrs"] if region_vector.computes(ins)
                for r in ins["reads"]):
             raise Unsupported("undefined-vector-operand")
         self.flags, self.tails = {}, {}
-        super().__init__(graph, names, order)
+        # A composition can also number the rounding directions, so that both sides use one number for one choice.
+        given = {} if names is None else {k: n for k, n in names.items() if k.endswith(UP)}
+        require(all(type(n) is int and 0 <= n < LOCATIONS for n in given.values()) and
+                len(set(names.values() if names else ())) == len(names or ()), "composition.names must be distinct")
+        self.given = given
+        super().__init__(graph, None if names is None else {k: n for k, n in names.items() if k not in given}, order)
+        require(given.keys() <= self.names.keys(), "composition.names definitions")
         for b, sites in self.tails.items():
             self.blocks[b][0].extend(sites)
         # A location has its entry value until the first write. The order of these instructions depends on
@@ -173,13 +177,11 @@ class ChoiceProgram(Program):
         if self.mixed:
             # The graph does not say if the undef operand names the same register as the other operand.
             raise Unsupported("implicit-def-undef-operand: " + self.mixed[0])
-        if self.rounded:
-            # No theorem covers the two readings of `edge`, so there is no verdict for a rounding direction.
-            raise Unsupported("fixed-point-rounding: " + self.rounded[0])
 
     def fresh(self, name, w):
         """The number of a register that MIR does not have."""
-        number = max([len(self.index), *(n + 1 for n in self.names.values())])
+        number = self.given[name] if name in self.given else max(
+            [len(self.index), *(n + 1 for n in (*self.names.values(), *self.given.values()))])
         require(number < LOCATIONS, "composition.names range")
         self.names = {**self.names, name: number}
         self.types = {**self.types, name: w}
@@ -301,7 +303,7 @@ class ChoiceProgram(Program):
             if ins["flags"] or types != ins["defs"] * 2 or not fixed_point.legal(key, w):
                 raise Unsupported("unmodeled-opcode")
             # One direction for each execution. All uses of the result read the same value.
-            up = self.fresh(f"{ins['id']}!up", 1)
+            up = self.fresh(ins["id"] + UP, 1)
             args = [*map(self.atom, reads), ("in", up, 1)]
             return [*sites, ("pick", 1, up), (w, dst, ("op", key + ":edge" * self.edge, w, args))]
         if table_name(key) not in opcode_table()["operations"]:
@@ -864,15 +866,30 @@ def find_refutation(source, target, inputs, *, count=64, limit=2000):
     The target choices are the corner values and random values: any one of them is sufficient.
     """
     rng, widths = random.Random(1), dict(inputs)
+    partial = region_partial.needs_check(source, target)
+    sources, targets = region_partial.answers(source), region_partial.answers(target)
+    if len(targets) < len(sources):
+        targets = targets * len(sources)
+    elif len(sources) < len(targets):
+        sources = sources * len(targets)
     for given in entry_states(sorted(inputs), count, rng):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         try:
-            found = list(paths(source, entry, limit))
+            found = [list(paths(p, entry, limit)) for p in sources]
         except Exhausted:
             continue
-        if any(end[0] != "returns" for _, end in found):
+        if any(end[0] != "returns" for rows in found for _, end in rows) or partial and any(
+                region_partial.lacks_result(p, entry, coins, (region_partial.is_field, region_partial.is_product))
+                for p, rows in zip(sources, found) for coins, _ in rows):
             continue
-        ends, fuel = {end for _, end in found}, max(len(coins) for coins, _ in found)
+        ends, fuel = [{end for _, end in rows} for rows in found], max(len(c) for rows in found for c, _ in rows)
+
+        def separates(run):
+            """No answer of the pin to an open question permits this execution."""
+            coins, end = run
+            return all(end[0] != "limit" and not any(allows(s, end) for s in allowed) for allowed, end in zip(
+                ends, [end, *(execute(p, coins, entry) for p in targets[1:])])) and not (
+                partial and any(region_partial.lacks_result(p, entry, coins, (region_partial.is_field,)) for p in targets))
 
         def corner(inst):
             w = inst[2 if inst[0] == "anyext" else 1]
@@ -884,7 +901,7 @@ def find_refutation(source, target, inputs, *, count=64, limit=2000):
             for _ in range(24):
                 yield sampled(target, entry, corner, limit)
         for run in runs():
-            if run and not any(allows(s, run[1]) for s in ends):
+            if run and separates(run):
                 return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=run[1][0], coins=run[0]))
     return None
 

@@ -1,0 +1,104 @@
+# Integer flows: wide values, barriers and real transformations
+
+This document has the parts of package B that are not in [scalar-forms.md](scalar-forms.md) and
+[fields-and-fixed-point.md](fields-and-fixed-point.md). It also has the list of the acceptance cases 27B01 to 27B18.
+
+## Merge and unmerge
+
+- A merge and an unmerge have 2 to 64 pieces. The old limit of 8 pieces was a limit of the local statement
+  (`read_rewrite` in integration/mir.py and `Pieces` in GMIR/Decode.lean). It was no rule of LLVM.
+- The Legalizer tests of LLVM have a merge of 12 pieces (`test_merge_s96_s8_...`).
+- A merge of 65 pieces is rejected. A statement has at most 16 inputs, so more pieces must be literals or parts of
+  one register.
+
+## Words
+
+A Legalizer splits a wide sum or difference into 32-bit words with a carry or a borrow.
+[WordFolds.lean](../../GMIR/WordFolds.lean) gives one linear equation for each word and has the tactic `wordFold`.
+[words.py](../../integration/words.py) selects the statements. The strategy is untrusted: the kernel checks each proof.
+
+The strategy covers `G_ADD`, `G_SUB`, `G_UADDO`, `G_USUBO`, `G_UADDE` and `G_USUBE` with merges, unmerges,
+truncations and zero extensions, up to 128 bits. It is linear, so it does not prove a wide product.
+
+## Operations with a short lowering
+
+[special.py](../../integration/special.py) with the lemmas of [SpecialFolds.lean](../../GMIR/SpecialFolds.lean) proves
+the averages, the saturating truncations, the three-way comparisons, `G_CTLS` and the carry-less products against the
+sequences of basic operations. A carry-less product must have a literal as its second operand. This strategy is also
+untrusted.
+
+## Constant fold barrier
+
+`G_CONSTANT_FOLD_BARRIER` has the value of its operand. GenericOpcode.md gives it "no other semantics". The model renders
+it as a copy. It keeps poison, so it is not a freeze.
+
+This is a statement about values. The same document tells combines not to look through the barrier. A PROVED verdict for
+a pair that removes a barrier does not permit a pass to remove it. The tool does not check this rule of the passes.
+
+## Real transformations
+
+| Input | Origin | Evidence |
+|---|---|---|
+| Combiner | `tests/gmir/fixtures/24.0.0git/combine-binop`: the untouched dumps before and after `amdgpu-postlegalizer-combiner` | 16 changed functions, 14 of them PROVED. One mutant for each of 9 functions, all REFUTED |
+| Legalizer | `tests/gmir/fixtures/legalizer`: complete functions of the LLVM tests with the recorded output of `-run-pass=legalizer` | 14 functions, 7 of them PROVED. 9 mutants, all REFUTED |
+
+The Legalizer output is the text in the `CHECK` lines, not a dump. The
+[README](../../tests/gmir/fixtures/legalizer/README.md) gives the source, the limits and the seven functions without a
+proof. A mutant changes one operand, opcode or literal.
+
+## Independent comparisons
+
+`tests/test_scalar_domains.py` compares the compiled Lean evaluator, the executor and a reference on exact integers.
+[scalar-domains.json](scalar-domains.json) has the widths and the number of samples, poison results and undefined
+executions for each operation:
+
+- `complete`: each operand of the binary operations at 4 bits, of the unary operations at 8 bits, and of the funnel
+  shifts at 3 and 4 bits.
+- `limits`: the values next to each limit at 7, 24, 32, 64 and 128 bits. The counts are 0, 1, w - 1, w and w + 1.
+
+`Reference` in `tests/test_integer_flows.py` interprets the MIR text of the wide and real pairs. The counterexample of
+each kernel refutation is a counterexample there too.
+
+## Acceptance cases
+
+The scope of each production row is a function verdict of `gmir diff` or `gmir offline`, with strict replay.
+
+| Case | Evidence |
+|---|---|
+| 27B01 | `Inventory` and `Pinned` in test_scalar_pairs.py, test_scalar_forms.py. The pairs of the three `G_ASSERT_*` opcodes are in join_cases.py |
+| 27B02 to 27B04 | test_fields.py, test_bcore_semantics.py |
+| 27B05 to 27B07 | `Production`, `Rounding` and `RoundingMeaning` in test_fixed_point.py, test_bcore_semantics.py |
+| 27B08 | The `icmp_*`, `scmp_*` and `ucmp_*` pairs of scalar_cases.py, test_scalar_domains.py |
+| 27B09 | The rotate and funnel pairs of scalar_cases.py, the counts in test_scalar_domains.py |
+| 27B10 | The `ct?z*` pairs of scalar_cases.py in both directions (`_back`), `Pinned` |
+| 27B11, 27B12 | scalar_cases.py, test_scalar_domains.py |
+| 27B13 | test_multi_result.py, and `live_*`, `second_result_*`, `sadde*`, `ssube*` in wide_cases.py |
+| 27B14 | `pieces_*`, `add_i128*`, `sub_i128*` in wide_cases.py, `add_s96`, `sub_s96` in legalizer_cases.py, test_bits.py |
+| 27B15 | `barrier_*` in wide_cases.py, and the section about the barrier above |
+| 27B16 | `test_an_illegal_form_is_rejected` and the legal forms in test_scalar_forms.py, test_flags.py |
+| 27B17 | test_scalar_domains.py, test_bcore_semantics.py, test_bits.py, test_multi_result.py |
+| 27B18 | `Combiner` and `Legalizer` in test_integer_flows.py |
+
+## Limits
+
+These correct pairs have no proof. They never get a wrong verdict.
+
+- A wide product as 32-bit products, and a saturating sum of two words.
+- A carry-less product of two registers.
+- `test_and_mask_hi_with_merge_unmerge` and `test_or_mask_hi_with_merge_unmerge` of the Combiner input. In the first
+  one the region reads a producer that is not next to it (`try-other-cut`). In the second one the local statement
+  has no proof.
+- A `G_ANYEXT` whose high bits become a part of a chain of words.
+- A refutation needs every choice of the source. The search ends if there are more than about a thousand
+  choices, so a wrong pair with a 16-bit or 32-bit choice in the source has no verdict.
+- An output register that is a part of an input register, or the reverse (`register-alias`).
+- A fixed-point target that always takes one rounding direction.
+
+## Run the tests
+
+    python3 tests/test_scalar_domains.py
+    python3 tests/test_integer_flows.py Reference
+    python3 tests/test_integer_flows.py Wide Legalizer Combiner
+    python3 tests/test_fixed_point.py RoundingMeaning Rounding
+    python3 tests/test_scalar_pairs.py Pinned
+    python3 tests/test_special_folds.py

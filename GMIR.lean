@@ -66,6 +66,8 @@ import GMIR.DivisionFolds
 import GMIR.FactFolds
 import GMIR.RangeFolds
 import GMIR.ScalarFolds
+import GMIR.WordFolds
+import GMIR.SpecialFolds
 import GMIR.Refute
 import GMIR.Choice
 import GMIR.Total
@@ -86,6 +88,7 @@ import GMIR.FPFold
 import GMIR.FPArithRules
 import GMIR.FPInteger
 import GMIR.ChoiceFacts
+import GMIR.ChoiceReading
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++

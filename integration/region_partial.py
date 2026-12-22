@@ -21,9 +21,15 @@ A field of the new side must also stay in its range on the input of a counterexa
 part of the theorem. It only withholds a verdict: a third reading, a field with an unspecified defined
 value, could give the correct result by chance.
 
+A program with choices has one more question: the result of a fixed-point operation that fits on one side only
+(`on_edge`, GMIR/ChoiceReading.lean). Its claims are `ChoiceProgram.RefinesInEach` and `¬ ChoiceProgram.RefinesInSome`.
+One execution of the new side refutes the claim for each answer.
+
 A claim of the total conclusion has no verdict if the old side has such an operation. No fact of the rank
 certificate shows that its operands are in the range.
 """
+import copy
+
 import fixed_point
 import region_traps
 from region_core.exec import POISON
@@ -46,9 +52,34 @@ def partial(expr):
     return is_field(expr) or is_product(expr)
 
 
+def on_edge(expr):
+    """`Expr.edgeFree` of GMIR/ChoiceReading.lean is false: a result that fits on one side only has two readings.
+
+    Only a program with choices has such an operation.
+    """
+    form = fixed_point.parse(expr[1]) if expr[0] == "op" else None
+    return form is not None and not form[2] and not fixed_point.exact(expr[1])
+
+
+def at_edge(inst):
+    """`Inst.atEdge true`: the other answer for one instruction."""
+    w, dst, expr = inst
+    return (w, dst, (expr[0], fixed_point.at_edge(expr[1]), *expr[2:])) if on_edge(expr) else inst
+
+
+def is_site(inst):
+    return type(inst[0]) is str
+
+
+def settled(lists):
+    """The conditions of `EachChoices.plain`, without a division on the new side that has no result."""
+    return all(is_site(i) or not on_edge(i[2]) and not (side == "new" and partial(i[2]))
+               for side, insts in lists.items() for i in insts)
+
+
 def needs_check(*programs):
-    """`Program.plain` is false for one of the programs."""
-    return any(partial(i[2]) for p in programs for insts, _ in p.blocks for i in insts)
+    """`Program.plain` or `ChoiceProgram.plain` is false for one of the programs."""
+    return any(not is_site(i) and (partial(i[2]) or on_edge(i[2])) for p in programs for insts, _ in p.blocks for i in insts)
 
 
 def condition(w, expr, args):
@@ -104,6 +135,41 @@ def new_ends_by_product(sides, entry):
     if missing_result(sides["old"], entry, (is_field, is_product)) or missing_result(sides["new"], entry, (is_field,)):
         raise LookupError("the counterexample depends on an operation without a result")
     return missing_result(sides["new"], entry, (is_product,))
+
+
+def answers(program):
+    """The program for each answer to the question of the edge. Without such an operation there is one program."""
+    if not any(not is_site(i) and on_edge(i[2]) for insts, _ in program.blocks for i in insts):
+        return [program]
+    other = copy.copy(program)
+    other.blocks = [([i if is_site(i) else at_edge(i) for i in insts], term) for insts, term in program.blocks]
+    return [program, other]
+
+
+def lacks_result(program, entry, coins, families):
+    """`missing_result` for one execution of a program with choices."""
+    from region_choice import jump, read, run_one
+    at, regs = 0, dict(entry)
+    for row in coins:
+        insts, term = program.blocks[at]
+        for k, inst in enumerate(insts):
+            if not is_site(inst) and any(family(inst[2]) for family in families) and \
+                    not has_result(inst[2], [read(regs, a) for a in inst[2][3]]):
+                return True
+            regs = run_one(inst, regs, row[k] if k < len(row) else 0)
+            if regs is None:
+                return False
+        result = jump(term, regs)
+        if result[0] != "next":
+            return False
+        _, at, regs = result
+    return False
+
+
+def require_fields(program, entry, coins):
+    """Each field that the execution of a counterexample uses has a result. See the head of this file."""
+    if any(lacks_result(p, entry, coins, (is_field,)) for p in answers(program)):
+        raise LookupError("the counterexample depends on an operation without a result")
 
 
 def missing_result(program, entry, families, limit=100000):
