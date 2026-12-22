@@ -19,11 +19,12 @@ import fixed_point
 import region_compose
 import region_invariants
 import region_joins
+import region_partial
 import traps
 from region_compose import Failure, fail, literal, reads
 from mir import PARTIAL
 from region_graph import Syntax
-from region_program import opcode, signature
+from region_program import can_trap, is_site, signature, target
 
 # The size of one local statement. More facts than this do not help a proof that needs a few of them.
 DEFINITIONS, CONDITIONS = 24, 8
@@ -37,8 +38,8 @@ class Available:
         self.kill, self.definition = {}, {}
         for b, (insts, term) in enumerate(blocks):
             for k, inst in enumerate(insts):
-                # An instruction that reads its own result gives no equation, and a division can trap.
-                if inst[:2] not in reads_of(inst) and opcode(inst[2]) not in traps.DIVISIONS:
+                # A choice site and an instruction that reads its own result give no equation, and a division can trap.
+                if not is_site(inst) and inst[:2] not in reads_of(inst) and not can_trap(inst):
                     self.add(("def", b, k), [inst[:2], *reads_of(inst)])
                     self.definition.setdefault(inst[:2], []).append(("def", b, k))
             if term[0] == "brcond":
@@ -74,7 +75,7 @@ class Available:
 
     def after(self, facts, b, start, stop):
         for k, inst in enumerate(self.blocks[b][0][start:stop], start):
-            facts &= ~self.kill.get(inst[:2], 0)
+            facts &= ~self.kill.get(target(inst), 0)
             if ("def", b, k) in self.number:
                 facts |= 1 << self.number["def", b, k]
         return facts
@@ -97,11 +98,11 @@ class Available:
         while work:
             b = work.pop()
             end = self.after(start[b], b, 0, None)
-            for target, phis, given in self.edges(b):
-                now = start[target] & self.across(end, phis, given)
-                if now != start[target]:
-                    start[target] = now
-                    work.append(target)
+            for to, phis, given in self.edges(b):
+                now = start[to] & self.across(end, phis, given)
+                if now != start[to]:
+                    start[to] = now
+                    work.append(to)
         return start
 
     def at(self, b, k):
@@ -321,13 +322,58 @@ def peel(graphs, coverage, instances, chosen):
     return dict(coverage, contextBlocks=context, deletions=deletions), rows
 
 
+def absorb(graphs, coverage, instances, chosen):
+    """Give a chosen region each duplicate that only this region reads.
+
+    A side can compute one value twice, for example the comparison of a branch and the same comparison in the access to
+    a vector. Only one of them has a partner. The other one is a part of the change if no other code reads it.
+    """
+    readers = {s: {} for s in ("old", "new")}
+    for s, graph in graphs.items():
+        outside = [x["value"] for e in graph["edges"] for x in e["transfer"]]
+        outside += [e["condition"]["read"] for e in graph["edges"] if e["condition"]]
+        outside += [o["read"] for e in graph["exits"] for o in e["observes"]]
+        rows = [(i, r) for i, ins in enumerate(graph["instrs"]) for r in [*ins["reads"], *(w["value"] for w in ins["writes"])]]
+        for i, r in [*rows, *((None, r) for r in outside)]:
+            if "def" in r:
+                readers[s].setdefault(r["def"].rpartition("#")[0], set()).add(i)
+    owner = {s: {i: k for k, row in enumerate(instances) for i in expand(row["coveredIds"][s], len(graphs[s]["instrs"]))}
+             for s in ("old", "new")}
+    spare = {(s, i) for block in coverage["contextBlocks"] if block["map"] != "parallel"
+             for s, found in region_compose.matching(block, graphs, True)[1].items() for i in found}
+    taken, again = dict(old={}, new={}), True
+    while again:
+        again = False
+        for s, i in sorted(spare):
+            ins = graphs[s]["instrs"][i]
+            users = {owner[s].get(r) for r in readers[s].get(ins["id"], ())}
+            if ins["opKey"] != "const" and ins["effects"] is None and len(users) == 1 and users <= chosen:
+                taken[s][i], = owner[s][i], = users
+                spare.remove((s, i))
+                again = True
+    if not taken["old"] and not taken["new"]:
+        return coverage, instances
+
+    def left(block, s):
+        return [[i, i + 1] for i in expand(block[s + "Nodes"], len(graphs[s]["instrs"])) if i not in taken[s]]
+    blocks = [b if b["map"] == "parallel" else dict(
+        b, map=[x for x in b["map"] if x[0] not in taken["old"] and x[1] not in taken["new"]],
+        oldNodes=left(b, "old"), newNodes=left(b, "new")) for b in coverage["contextBlocks"]]
+    rows = [dict(row, coveredIds={s: [[i, i + 1] for i in sorted(
+        {*expand(row["coveredIds"][s], len(graphs[s]["instrs"])), *(i for i, n in taken[s].items() if n == k)})]
+        for s in ("old", "new")}) if k in chosen else row for k, row in enumerate(instances)]
+    return dict(coverage, contextBlocks=blocks), rows
+
+
 class ContextComposer(region_compose.Composer):
     """A composition whose chosen regions read their inputs through facts."""
 
-    def __init__(self, graphs, coverage, instances, chosen):
+    def __init__(self, graphs, coverage, instances, chosen, scheduled=False):
         self.chosen, self.available = chosen, None
-        coverage, instances = peel(graphs, coverage, instances, chosen)
-        super().__init__(graphs, coverage, instances)
+        coverage, instances = peel(graphs, *absorb(graphs, coverage, instances, chosen), chosen)
+        super().__init__(graphs, coverage, instances, scheduled)
+        if self.old.CHOICES and region_partial.needs_check(self.old, self.new):
+            fail("need-stronger-fact", "no rule for facts and nondeterministic values in each reading")
 
     def folded(self, k, side, indexes):
         # A fact replaces each producer that the statement folds.
@@ -337,6 +383,9 @@ class ContextComposer(region_compose.Composer):
         if k not in self.chosen:
             return super().region_unit(k, olds, news, keep)
         lists = dict(old=[self.inst("old", i) for i in olds], new=[self.inst("new", i) for i in news])
+        if any(map(is_site, [*lists["old"], *lists["new"]])):
+            # `Context.rule` is about deterministic code. A changed site needs a plan (region_plan.py), which has no facts.
+            fail("need-stronger-fact", f"region {self.instances[k]['regionId']} contains a nondeterministic value")
         own = {s: [(i[0], i[1]) for i in lists[s]] for s in lists}
         lits = {s: [(i[0], i[1], literal(i)) for i in lists[s] if literal(i) is not None] for s in lists}
         return dict(kind="region", old=len(olds), new=len(news), row=self.instances[k], lists=lists, joined=list(keep),
@@ -404,7 +453,7 @@ class ContextComposer(region_compose.Composer):
         terms, state = Expressions(), {}
         terms.run([self.available.instruction(x) for x in defs], state)
         other = {(w, n): state.get((w, o), ("in", (w, o))) for w, o, n in ins}
-        if any(x[0] == "lit" for x in other.values()) and any(opcode(i[2]) in traps.DIVISIONS for i in lists["new"]):
+        if any(x[0] == "lit" for x in other.values()) and any(map(can_trap, lists["new"])):
             fail("need-stronger-fact", "a divisor is a literal on the old side only")
         other.update({(w, n): ("lit", f"i{w}", f"{v:0{(w + 3) // 4}x}") for w, n, v in consts})
         given = [terms.premise(state, c, taken) for _, c, taken in conditions]
@@ -492,8 +541,8 @@ def annotate(doc, available):
 class Proposal:
     """A composition whose contextual statements still need their certificates."""
 
-    def __init__(self, graphs, coverage, instances, chosen):
-        composer = ContextComposer(graphs, coverage, instances, chosen)
+    def __init__(self, graphs, coverage, instances, chosen, scheduled=False):
+        composer = ContextComposer(graphs, coverage, instances, chosen, scheduled)
         self.doc = composer.document()
         steps = [s for block in self.doc["blocks"] for s in block["steps"] if "context" in s]
         units = [u for units in composer.units for u in units if "text" in u]
@@ -533,9 +582,10 @@ def propose(graphs, coverage, instances):
         len({home[s][i] for i in expand(x["coveredIds"][s], len(graphs[s]["instrs"]))}) > 1 for s in ("old", "new"))}
     failure = None
     for chosen in dict.fromkeys(map(frozenset, (open_, open_ | wide))):
-        if chosen:
+        # The lanes of vector operations are interleaved, so a region can need another order (region_schedule.py).
+        for scheduled in (False, True) if chosen else ():
             try:
-                return Proposal(graphs, coverage, instances, chosen)
+                return Proposal(graphs, coverage, instances, chosen, scheduled)
             except Failure as exc:
                 failure = failure or exc
     if failure:

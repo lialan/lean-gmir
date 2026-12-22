@@ -8,7 +8,8 @@ for the programs in that order.
 
 The search is untrusted. `arranged` gives the programs of the steps and `codes`
 gives the way back to the order that the compiler printed. Lean checks that way
-(`Program.Refines.reorder` in GMIR/Reorder.lean) and prints the programs of the
+(`Program.Refines.reorder` in GMIR/Reorder.lean, and
+`ChoiceProgram.Refines.reorder` in GMIR/ChoiceReorder.lean) and prints the programs of the
 claim, so a wrong order is rejected.
 """
 from copy import copy
@@ -48,23 +49,23 @@ def codes(rows):
     return out
 
 
-def depends(insts, reads):
+def depends(insts, reads, target):
     """The earlier positions that must stay before each instruction."""
     writer, readers, out = {}, {}, []
     for k, inst in enumerate(insts):
-        before, target = set(), (inst[0], inst[1])
+        before, own = set(), target(inst)
         for key in reads(inst):
             before |= {writer[key]} if key in writer else set()
-        before |= {writer[target]} if target in writer else set()
-        before |= readers.pop(target, set())
+        before |= {writer[own]} if own in writer else set()
+        before |= readers.pop(own, set())
         for key in reads(inst):
             readers.setdefault(key, set()).add(k)
-        writer[target] = k
+        writer[own] = k
         out.append(before - {k})
     return out
 
 
-def propose(old, new, kinds, partner, reads):
+def propose(old, new, kinds, partner, reads, target):
     """An order for each side as `dict(old=rows, new=rows)`, or None if there is no better one.
 
     One unit is a pair of context instructions, all instructions of one region in a block, or another
@@ -89,7 +90,7 @@ def propose(old, new, kinds, partner, reads):
     before = {name: set() for name in units}
     for side, prog in sides.items():
         for b, (insts, _) in enumerate(prog.blocks):
-            for k, early in enumerate(depends(insts, reads)):
+            for k, early in enumerate(depends(insts, reads, target)):
                 here = unit_of[side, b, k]
                 before[here] |= {unit_of[side, b, x] for x in early} - {here}
     rows = dict(old=[], new=[])

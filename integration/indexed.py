@@ -21,8 +21,8 @@ def literal(ref):
 
 
 def conditions(dag):
-    """The nodes and the inputs that decide a condition of a G_SELECT."""
-    todo = [args[0] for op, _, args in dag["nodes"] if op == "G_SELECT"]
+    """The nodes and the inputs that decide a condition of a G_SELECT or a premise."""
+    todo = [args[0] for op, _, args in dag["nodes"] if op in ("G_SELECT", "require")]
     nodes, inputs = set(), set()
     while todo:
         ref = todo.pop()
@@ -68,15 +68,16 @@ def atom(dag, ref):
 
 
 def atoms(dag):
-    """List (term, width, points, bound, mask) for each number to split on, or None.
+    """List (term, width, points, bound, mask, limits) for each number to split on, or None.
 
-    The points below `bound` are complete. `mask` says that the number has the form `x &&& mask`.
+    The points below `bound` are complete. `mask` says that the number has the form `x &&& mask`. `limits` has the
+    numbers of its comparisons `x < n`.
     """
     nodes, inputs = conditions(dag)
     table = {}
     for i in inputs:
         if dag["inputs"][i] == 1:
-            table[f"v{i}"] = [1, {0, 1}, None]
+            table[f"v{i}"] = [1, {0, 1}, None, set()]
     for k in nodes:
         op, _, args = dag["nodes"][k]
         if not op.startswith("G_ICMP:"):
@@ -89,11 +90,12 @@ def atoms(dag):
         if name is None:
             return None
         number, predicate = next(v for v in value if v is not None), op.partition(":")[2]
-        row = table.setdefault(name, [w, set(), None])
+        row = table.setdefault(name, [w, set(), None, set()])
         if predicate in ("eq", "ne"):
             row[1].add(undo(number))
         elif predicate == "ult" and value[0] is None and number <= 64:
             row[1].update(undo(x) for x in range(number))
+            row[3] |= {number} if direct else set()
         else:
             return None
         if ref[0] == "n":
@@ -103,12 +105,16 @@ def atoms(dag):
                 row[1].update(range(mask + 1))
                 row[2] = mask
     # A plain input first: its value decides the numbers that are computed from it.
-    return [(name, w, sorted(points), next(k for k in range(len(points) + 1) if k not in points), mask)
-            for name, (w, points, mask) in sorted(table.items(), key=lambda x: (x[0][0] == "(", x[0]))]
+    return [(name, w, sorted(points), next(k for k in range(len(points) + 1) if k not in points), mask, sorted(limits))
+            for name, (w, points, mask, limits) in sorted(table.items(), key=lambda x: (x[0][0] == "(", x[0]))]
 
 
 def candidate(dag, layout):
-    if layout is not None or dag["guard"] != ["true"] or len(dag["nodes"]) > MAX_NODES or "freeze" in dag or "model" in dag:
+    # A statement with a copy or a premise has a layout. The strategy needs one value for each input and output.
+    if layout and (layout.keys() != {"inputs", "outputs"} or any(n != 1 for _, n, _ in layout["inputs"])
+                   or any(n != 1 for n, _ in layout["outputs"])):
+        return False
+    if "model" in dag or "freeze" in dag or dag["guard"] != ["true"] or len(dag["nodes"]) > MAX_NODES:
         return False
     if not any(op == "G_SELECT" for op, _, _ in dag["nodes"]):
         return False
@@ -116,7 +122,7 @@ def candidate(dag, layout):
     if not found:
         return False
     cases = len(dag["outputs"])
-    for _, _, points, _, _ in found:
+    for _, _, points, *_ in found:
         cases *= len(points) + 1
     return cases <= MAX_CASES
 
@@ -146,7 +152,7 @@ def split(finish, rows, facts, pad, depth=0):
     """Tactic lines for the remaining numbers. `facts` names what is known."""
     if not rows:
         return [pad + finish(facts)]
-    (name, w, points, bound, mask), rest = rows[0], rows[1:]
+    (name, w, points, bound, mask, limits), rest = rows[0], rows[1:]
     out, names = [], []
     for k, p in enumerate(points):
         c = f"c{depth}_{k}"
@@ -172,6 +178,10 @@ def split(finish, rows, facts, pad, depth=0):
             return [*out, f"{pad}exact (Indexed.width_absurd (by decide) r{depth}).elim"]
         out.append(f"{pad}have u{depth} := Indexed.ult_false r{depth}")
         known.append(f"u{depth}")
+        for n in limits:
+            if n < bound:  # Another bound of the same number, for example of a branch.
+                out.append(f"{pad}have u{depth}_{n} := Indexed.ult_false (n := {n}) (fun k hk => r{depth} k (by omega))")
+                known.append(f"u{depth}_{n}")
     out.append(f"{pad}first")
     out.append(f"{pad}| {finish(known)}")
     if rest:

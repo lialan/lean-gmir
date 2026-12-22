@@ -2,10 +2,9 @@
 
 The format and the four expectations are those of flag_cases.py. A pair with the
 expectation SAME has one program after the import, so it needs no theorem. `rejected`
-has equal functions without a claim. `waiting`
-has the pairs with a nondeterministic value (docs/phase26/choices.md). Their third
-entry is the result of the contract, which test_vector.py checks with the model of
-region_choice.py. `UNDECIDED` has the correct pairs without a function theorem.
+has equal functions without a claim. `choices` has the pairs with a nondeterministic
+value. Their third entry is the result of the contract, which test_vector.py checks
+with an enumeration of the choices. `build` contains them too.
 """
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
@@ -90,7 +89,7 @@ def build():
     both("c02_high_bits_are_lost", high, trunc.replace("%v", "%r"), PROVED, PROVED, "<2 x i16>")
     add("c02_overflow_stays", carry.format(65535), trunc.replace("%v", "%r"), REFUTED, "<2 x i16>")
 
-    # G_SPLAT_VECTOR. The correlation of a frozen splat is in `waiting`.
+    # G_SPLAT_VECTOR. The correlation of a frozen splat is in `choices`.
     splat = V4.format("r") + "G_SPLAT_VECTOR %x(i32)"
     both("splat_is_build", splat, V4.format("r") + "G_BUILD_VECTOR %x(i32), %x(i32), %x(i32), %x(i32)", SAME, SAME, "<4 x i32>")
     both("splat", splat, BUILD + shuffle("0, 0, 0, 0", "r", "v", "v"), PROVED, PROVED, "<4 x i32>")
@@ -138,8 +137,8 @@ def build():
     both("c05_unbounded_same", insert("a", "%x", "%y") + extract("v", "%y"), same.format("x"), PROVED, REFUTED)
     # The bound comes from a comparison that dominates the access.
     out["c05_guarded_same"] = *(guarded(code) for code in (
-        insert("a", "%x", "%y") + extract("v", "%y", "g"), "%g = G_XOR %x, #0")), VALID
-    out["c05_guarded_same_back"] = *reversed(out["c05_guarded_same"][:2]), VALID
+        insert("a", "%x", "%y") + extract("v", "%y", "g"), "%g = G_XOR %x, #0")), PROVED
+    out["c05_guarded_same_back"] = *reversed(out["c05_guarded_same"][:2]), PROVED
 
     # 27C06: the first and the last position, the element count, a larger index and poison.
     for k, last in ((0, "x"), (3, "w")):
@@ -209,6 +208,9 @@ def build():
     # A vector in a PHI.
     for name, new, expected in (("same", "a, b", PROVED), ("exchanged", "b, a", REFUTED)):
         out["phi_" + name] = merge("a", "b", False), merge(*new.split(", "), True), expected
+    for name, (source, target, good) in choices().items():
+        # A splat and a vector of equal operands have one program after the import.
+        out[name] = source, target, SAME if name == "c03_freeze_then_splat" else PROVED if good else REFUTED
     return out
 
 
@@ -241,7 +243,7 @@ def overlap(index):
                       "$vgpr24 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr24"])
 
 
-def waiting():
+def choices():
     """Pairs with nondeterministic lanes (27C03), at widths that a test can enumerate: `x` is one i2 input."""
     pair, one = "%r:_(<2 x i2>) = G_BUILD_VECTOR {}\n", "%f:_(i2) = G_FREEZE %x\n"
     shared = one + pair.format("%f(i2), %f(i2)")
@@ -264,10 +266,6 @@ def waiting():
             for n, (*pair, good) in rows.items()}
 
 
-# The import gives one program for the first pair. The search finds no composition for the second one.
-UNDECIDED = dict(c03_freeze_then_splat=SAME, c03_two_freezes_to_splat="UNSUPPORTED")
-
-
 def rejected():
     """Functions that name one register in two ways, and an index of 64 bits, which the verifier rejects."""
     def one(*lines):
@@ -282,4 +280,4 @@ def rejected():
                 overlap=(overlap("#1"), overlap("#0"), False))
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "UNDECIDED", "VALID", "build", "rejected", "waiting"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "choices", "rejected"]

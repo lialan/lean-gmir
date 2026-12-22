@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 import region_asserts
 import region_joins
-from region_program import LOCATIONS
+from region_program import LOCATIONS, is_site, target
 
 # An interval grows at each round of a loop. After this number of rounds its end goes to the next power of two.
 ROUNDS = 3
@@ -137,11 +137,12 @@ class Values:
         self.blocks, self.conditions = blocks, conditions
         self.range, self.sources, self.known = {}, {}, {}
         found = [inst for insts, _ in blocks for inst in insts]
-        count = Counter(inst[:2] for inst in found)
+        count = Counter(map(target, found))
         # A physical location has its entry value too, so one write does not give its value.
-        self.definition = {inst[:2]: inst[2] for inst in found if count[inst[:2]] == 1 and inst[1] < LOCATIONS}
+        self.definition = {inst[:2]: inst[2] for inst in found
+                           if not is_site(inst) and count[inst[:2]] == 1 and inst[1] < LOCATIONS}
         for b, (_, term) in enumerate(blocks):
-            for target, phis, given in region_joins.edges(term):
+            for _, phis, given in region_joins.edges(term):
                 known = [x[1:] for x in conditions(b)] + ([tuple(given[1:])] if given else [])
                 for w, dst, atom in phis:
                     self.sources.setdefault((w, dst), []).append((atom, known))

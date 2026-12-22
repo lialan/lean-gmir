@@ -5,7 +5,8 @@ result that it does not know. Nothing here says what an operation computes:
 
 * A lane-wise operation becomes one scalar instruction for each lane, with the key and
   the flags of the vector operation. The scalar rules of region_program.py then decide.
-  `LaneOp.lower_sound` in GMIR/VectorLanes.lean is about these instructions.
+  `LaneOp.lower_sound` in GMIR/VectorLanes.lean is about these instructions. An operation with two
+  results has one instruction with two results for each lane (`LanePair.lower_sound` in GMIR/VectorPairs.lean).
 * A reduction becomes a chain of the scalar operation, first lane first
   (`Reduction.lower_sound`).
 * `G_BITCAST` and `G_UNMERGE_VALUES` split each lane into equal pieces and join them
@@ -22,6 +23,8 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 * LangRef.md, udiv, sdiv, urem and srem: "For vectors, if any element of the divisor is zero, the operation has
   undefined behavior", and a signed overflow has it too. So the operation traps if one lane traps
   (`LaneOp.lower_traps`). A lane that the function does not use counts too.
+* GenericOpcodes.td, G_UADDO to G_SSUBE, G_UMULO, G_SMULO, G_UDIVREM and G_SDIVREM: the values have one type, and the
+  carries have one type. No source says what a carry with another number of lanes than the values means.
 * A G_SELECT with a scalar condition selects one of the two vectors (MachineVerifier.cpp,
   "Scalar condition select on a vector is valid").
 * GenericOpcode.md, "Integer/bitwise reductions": the reduction uses the element type. If the
@@ -40,20 +43,21 @@ shapes and through single lanes for others. These forms stay opaque, so they get
 from math import gcd
 
 from mir import Invalid, Unsupported
+from pairs import CARRY, DIVREM, PAIRS
 import region_vector as rv
 import traps
 
 SAME = frozenset(f"G_{x}" for x in (
     "ADD SUB MUL AND OR XOR SMIN SMAX UMIN UMAX ABS ABDS ABDU SAVGCEIL SAVGFLOOR UAVGCEIL UAVGFLOOR SADDSAT UADDSAT "
     "SSUBSAT USUBSAT SMULH UMULH CLMUL CLMULH CLMULR BSWAP BITREVERSE SEXT_INREG").split())
-TRAPS = frozenset(("G_SDIV", "G_UDIV", "G_SREM", "G_UREM"))
+TRAPS = frozenset(("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", *DIVREM))
 CASTS = frozenset(f"G_{x}" for x in "TRUNC ZEXT SEXT ANYEXT TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U".split())
 COMPARES = frozenset(("G_ICMP", "G_SCMP", "G_UCMP"))
 SHIFTS = frozenset(f"G_{x}" for x in "SHL LSHR ASHR ROTL ROTR".split())
 # The last operand has its own type, and the verifier has no rule for its number of lanes.
 AMOUNTS = SHIFTS | {"G_USHLSAT", "G_SSHLSAT", "G_FSHL", "G_FSHR"}
 COUNTS = frozenset(f"G_{x}" for x in "CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON".split())
-LANEWISE = SAME | TRAPS | CASTS | COMPARES | AMOUNTS | COUNTS | {"G_SELECT"}
+LANEWISE = SAME | TRAPS | CASTS | COMPARES | AMOUNTS | COUNTS | PAIRS | {"G_SELECT"}
 SCALAR_ONLY = frozenset(("G_UBFX", "G_SBFX", "G_MERGE_VALUES"))
 REDUCTIONS = {f"G_VECREDUCE_{x}": f"G_{x}" for x in "ADD MUL AND OR XOR SMAX SMIN UMAX UMIN".split()}
 # These have no rule for a register of a floating-point type. region_graph.py gives such an instruction two gaps, so
@@ -75,6 +79,11 @@ def accepts(ins):
         # An unmerge has two or more results. region_graph.py does not check this for a vector type.
         return ins["opKey"] == op and unknowns == ["unmodeled-type"] and (op == "G_BITCAST" or len(ins["defs"]) > 1)
     return op in REDUCTIONS and ins["opKey"] == op and unknowns == ["unmodeled-opcode"]
+
+
+def paired(ins):
+    """Each lane of the operation has two results."""
+    return ins["opKey"] in PAIRS
 
 
 def reinterprets(ins):
@@ -106,6 +115,8 @@ def lanewise(op, ins, known, out):
 
     def invalid(text):
         raise Invalid(f"{op} {text}: {rv.typed(ins)}")
+    if op in PAIRS:
+        return two_results(op, ins, known, out, invalid)
     if len(ins["defs"]) != 1:
         invalid("needs one result")
     types = [ins["defs"][0], *(r["type"] for r in ins["reads"])]
@@ -136,6 +147,29 @@ def lanewise(op, ins, known, out):
                  unknowns=[rv.NONDETERMINISTIC] if op == "G_ANYEXT" else None)
         if op in TRAPS:
             # As region_graph.py writes a scalar division. `settle` removes the effect for a harmless divisor.
+            out.out[-1].update(effects=dict(ins["effects"], unknowns=[], mayTrap=True))
+
+
+def two_results(op, ins, known, out, invalid):
+    from region_graph import check_operands
+    defs, reads = ins["defs"], ins["reads"]
+    if len(defs) != 2 or len(reads) != 2 + (op in CARRY):
+        invalid("operand list")
+    values = [defs[0], *(r["type"] for r in reads[:2]), *defs[1:] * (op in DIVREM)]
+    carries = [] if op in DIVREM else [defs[1], *(r["type"] for r in reads[2:])]
+    if len(set(values)) != 1 or len(set(carries)) > 1:
+        invalid("operand types")
+    if rv.shape(values[0]) is None:
+        raise Unsupported("unmodeled-type")
+    n, w = rv.shape(values[0])
+    if carries and carries[0] != f"<{n} x i1>":
+        raise Unsupported("operand-type")
+    second = f"i{w}" if op in DIVREM else "i1"
+    check_operands(op, [f"i{w}", second], [f"i{w}"] * 2 + ["i1"] * (op in CARRY))
+    lanes = [known.lanes(r) for r in reads]
+    for k in range(n):
+        out.lane(k, op, f"i{w}", *(row[k] for row in lanes), also=[second])
+        if op in DIVREM:
             out.out[-1].update(effects=dict(ins["effects"], unknowns=[], mayTrap=True))
 
 

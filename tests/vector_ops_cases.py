@@ -1,9 +1,9 @@
 """MIR pairs for lane-wise operations, reductions and bit conversions (acceptance cases 27C10 to 27C16).
 
 The format and the expectations are those of vector_cases.py. OPEN is a wrong pair without a defined
-counterexample: only a poison lane of an input shows the difference. `waiting` has the pairs with a
-nondeterministic value, and the choice model decides them. `rejected` has the pairs with another gap. The
-function pipeline must give them no verdict.
+counterexample: only a poison lane of an input shows the difference. `unspecified` has the pairs with a
+nondeterministic value, and `build` contains them. `unmodeled` has the pairs with another gap, and `unstable` has
+the right pairs whose meaning depends on the LLVM revision. The function pipeline must give these two no verdict.
 """
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
@@ -71,6 +71,11 @@ def build():
     divisions(add, both)
     reductions(add, both)
     casts(add, both)
+    two_results(add, both)
+    each_lane(add)
+    for name in unstable():
+        del out[name]
+    out.update(unspecified())
     return out
 
 
@@ -254,41 +259,114 @@ def casts(add, both):
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, OPEN)
 
 
+# region_opcodes.json: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
+# compiler, for a scalar as for a vector (stage B4). A refutation does not need it.
+UNSTABLE = ("ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S TRUNC_SSAT_U "
+            "TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP").split()
+
+
+def unstable():
+    """Right pairs that get no verdict, because the revision of LLVM is not known."""
+    out = {}
+
+    def add(name, source, target, expected, ty):
+        if name.removeprefix("each_").upper() in UNSTABLE:
+            out.update(pairs({name: (source, target, ty, expected)}))
+    each_lane(add)
+    return out
+
+
+def each_lane(add):
+    """27C10: the other opcodes. Each lane has the scalar rule, and the lanes do not change places."""
+    two = ("ABDS ABDU CLMUL CLMULH CLMULR ROTL ROTR SAVGCEIL SAVGFLOOR SCMP SDIV SMULH SREM SSHLSAT SSUBSAT SUB UADDSAT UAVGCEIL "
+           "UAVGFLOOR UCMP UMULH USHLSAT USUBSAT").split()
+    one = "ABS BITREVERSE BSWAP CTLS CTLZ CTLZ_ZERO_POISON CTPOP CTTZ CTTZ_ZERO_POISON".split()
+    # Other pairs prove these.
+    known = "SADDSAT SMAX SMIN UMAX UMIN UREM".split()
+    forms = [(x, ("p", "q"), "", W2) for x in two + known] + [(x, ("p",), "", W2) for x in one]
+    forms += [(x, ("p", "q", "p"), "", W2) for x in ("FSHL", "FSHR")]
+    forms += [(x, ("p",), "", H2) for x in ("TRUNC_SSAT_S", "TRUNC_SSAT_U", "TRUNC_USAT_U")] + [("SEXT_INREG", ("p",), ", 8", W2)]
+    for name, args, rest, ty in forms:
+        element = ty.split()[-1][:-1]
+        whole = op("r", f"G_{name} " + ", ".join(f"%{x}" for x in args) + ("(<2 x i32>)" if ty == H2 else "") + rest, ty)
+        parts = "".join(lanes("gh"["pq".index(x)], x, 2) for x in sorted(set(args)))
+        parts += "".join(op(f"m{k}", f"G_{name} " + ", ".join(f"%{'gh'['pq'.index(x)]}{k}" for x in args) +
+                            ("(i32)" if ty == H2 else "") + rest, element) for k in (0, 1))
+        if name not in known + ["SEXT_INREG"]:
+            add(f"each_{name.lower()}", whole, parts + join("m0", "m1", ty=element), PROVED, ty)
+        add(f"each_{name.lower()}_exchanged", whole, parts + join("m1", "m0", ty=element), REFUTED, ty)
+    unmerge = "%g:_(i32), %h:_(i32) = G_UNMERGE_VALUES %p(<2 x i32>)\n"
+    add("each_unmerge_exchanged", op("r", "COPY %p(<2 x i32>)", W2), unmerge + join("h", "g"), REFUTED, W2)
+
+
+def two_results(add, both):
+    """27C10 to 27C12: operations with two results. A carry stays in its lane, and both results are observed."""
+    bits = "<2 x i1>"
+
+    def whole(key):
+        carry = op("i", "G_ICMP intpred(ult), %p(<2 x i32>), %q", bits)
+        second = W2 if key.endswith("DIVREM") else bits
+        code = f"%m:_({W2}), %n:_({second}) = {key} %p, %q" + ", %i" * key.endswith("E") + "\n"
+        return carry * key.endswith("E") + code + (op("z", "COPY %n(<2 x i32>)", W2) if second == W2 else
+                                                   op("z", "G_ZEXT %n(<2 x i1>)", W2))
+
+    def parts(key, seconds=(0, 1)):
+        out = lanes("a", "p", 2) + lanes("b", "q", 2)
+        for k in (0, 1):
+            second = "i32" if key.endswith("DIVREM") else "i1"
+            if key.endswith("E"):
+                out += op(f"i{k}", f"G_ICMP intpred(ult), %a{k}(i32), %b{k}", "i1")
+            out += f"%m{k}:_(i32), %n{k}:_({second}) = {key} %a{k}, %b{k}" + f", %i{k}" * key.endswith("E") + "\n"
+            out += op(f"z{k}", f"COPY %n{k}(i32)" if second == "i32" else f"G_ZEXT %n{k}(i1)")
+        return out + join("m0", "m1", name="m") + join(*(f"z{k}" for k in seconds), name="z")
+    # The two results have different places in the sum, so an exchange of them shows.
+    use = vector("t", (3, 3)) + op("u", "G_MUL %z, %t", W2) + op("r", "G_XOR %m, %u", W2)
+    for key in ("UADDO", "SADDO", "USUBO", "SSUBO", "UMULO", "SMULO", "UADDE", "SADDE", "USUBE", "SSUBE", "UDIVREM", "SDIVREM"):
+        both(f"two_{key.lower()}", whole("G_" + key) + use, parts("G_" + key) + use, PROVED, PROVED, W2)
+        add(f"two_{key.lower()}_other_lane", whole("G_" + key) + use, parts("G_" + key, (1, 0)) + use, REFUTED, W2)
+    compare = op("n", "G_ICMP intpred(ult), %p(<2 x i32>), %q", bits)
+    both("two_borrow_is_less", whole("G_USUBO") + op("r", "COPY %z(<2 x i32>)", W2), compare + op("r", "G_ZEXT %n(<2 x i1>)", W2),
+         PROVED, PROVED, W2)
+    add("two_signed_for_unsigned", whole("G_UADDO") + use, whole("G_SADDO") + use, REFUTED, W2)
+    plain = op("m", "G_UDIV %p, %q", W2) + op("z", "G_UREM %p, %q", W2)
+    both("two_separate_division", plain + use, whole("G_UDIVREM") + use, PROVED, PROVED, W2)
+    # A lane that no other instruction reads can still divide by zero.
+    add("two_new_division", op("r", "COPY %p(<2 x i32>)", W2), whole("G_UDIVREM") + op("r", "COPY %p(<2 x i32>)", W2), REFUTED, W2)
+
+
 def pick_part(k):
     return op("r", f"G_XOR %{'gh'[k]}, %x")
 
 
-def waiting():
-    """Correct pairs with a nondeterministic value."""
-    return finished({
+def unspecified():
+    """Pairs with bits that have any value. `build` contains them too."""
+    rows = {
         # The high bits of the result have any value.
         "wide_reduction": (op("k", "G_VECREDUCE_ADD %e(<2 x i16>)") + op("r", "G_AND %k, #65535"),
-                           op("m", "G_VECREDUCE_ADD %e(<2 x i16>)", "i16") + op("r", "G_ZEXT %m(i16)"), "i32"),
-        "anyext": (op("v", "G_ANYEXT %e(<2 x i16>)", W2) + op("r", "G_TRUNC %v(<2 x i32>)", H2), op("r", "COPY %e(<2 x i16>)", H2), H2),
-        "anyext_is_zext": (op("r", "G_ANYEXT %e(<2 x i16>)", W2), op("r", "G_ZEXT %e(<2 x i16>)", W2), W2),
-    }, True)
+                           op("m", "G_VECREDUCE_ADD %e(<2 x i16>)", "i16") + op("r", "G_ZEXT %m(i16)"), "i32", PROVED),
+        "anyext": (op("v", "G_ANYEXT %e(<2 x i16>)", W2) + op("r", "G_TRUNC %v(<2 x i32>)", H2), op("r", "COPY %e(<2 x i16>)", H2), H2, PROVED),
+        "anyext_is_zext": (op("r", "G_ANYEXT %e(<2 x i16>)", W2), op("r", "G_ZEXT %e(<2 x i16>)", W2), W2, PROVED),
+        "zext_is_not_anyext": (op("r", "G_ZEXT %e(<2 x i16>)", W2), op("r", "G_ANYEXT %e(<2 x i16>)", W2), W2, REFUTED),
+    }
+    return pairs(rows)
 
 
-# Each pair of `waiting` has a function theorem.
-UNDECIDED = {}
-
-
-def rejected():
-    """Pairs with a form without a rule. They get no verdict."""
-    return finished({
+def unmodeled():
+    """Equal functions with a form without a rule, so they get no verdict."""
+    return pairs({
         # The poison rule of elements that are not whole bytes.
         "bits": (op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>") + op("u", "G_BITCAST %v(<4 x i1>)", "<2 x i2>") +
                  op("w", "G_BITCAST %u(<2 x i2>)", "<4 x i1>") + op("r", "G_ZEXT %w(<4 x i1>)", W4),
-                 op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>") + op("r", "G_ZEXT %v(<4 x i1>)", W4), W4),
-    }, None)
+                 op("v", "G_ICMP intpred(ult), %a(<4 x i32>), %b", "<4 x i1>") + op("r", "G_ZEXT %v(<4 x i1>)", W4), W4, None),
+    })
 
 
-def finished(rows, good):
+def pairs(rows):
     out = {}
-    for name, (source, target, ty) in rows.items():
+    for name, (source, target, ty, expected) in rows.items():
         used = [n for n in INPUTS if any(f"%{n}{c}" in source + target for c in " ,()\n")]
-        out[name] = body(source, ty, used), body(target, ty, used), good
+        out[name] = body(source, ty, used), body(target, ty, used), expected
     return out
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "UNDECIDED", "VALID", "build", "rejected", "waiting"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "SAME", "VALID", "build", "unmodeled", "unstable", "unspecified"]

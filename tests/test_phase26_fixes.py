@@ -850,7 +850,7 @@ class RegisterOverlap(Pairs):
     LOW = ["%1:_(i32) = COPY $vgpr2", "$vgpr0 = COPY %1(i32)", "SI_RETURN implicit $vgpr0"]
     # The entry registers of one side only: the observed register, or a part of it, is also an input.
     OBSERVED = ["$vgpr0 = COPY $vgpr2", "SI_RETURN implicit $vgpr0"]
-    # `region_vector.check_views` permits the two halves of one register. Only the contract has a rule for them.
+    # `region_vector.check_views` is about registers with lanes. The contract has the rule for all others.
     HALVES = tuple([f"%0:_(i16) = COPY $vgpr2_{x}", "%1:_(i32) = G_ZEXT %0(i16)", "$vgpr0 = COPY %1(i32)",
                     "SI_RETURN implicit $vgpr0"] for x in ("lo16", "hi16"))
 
@@ -867,12 +867,10 @@ class RegisterOverlap(Pairs):
 
     def test_no_verdict(self):
         rows, out = self.diff(self.cases())
-        # `region_vector.check_views` refuses two views of one register before the contract.
-        low, high, observed = (f"register-view: {x}" for x in (
-            "$vgpr2 and $vgpr2_vgpr3", "$vgpr2_vgpr3 and $vgpr3", "$vgpr0 and $vgpr0_vgpr1"))
-        want = dict(low=low, low_back=low, high=high, observed=observed, observed_back=observed, halves="register-overlap")
+        # An observed register without a write has no type, and the contract refuses that first.
         self.assertEqual({n: (r["status"], r.get("reason")) for n, r in rows.items() if n != "same"},
-                         {n: ("UNSUPPORTED", reason) for n, reason in want.items()})
+                         {n: ("UNSUPPORTED", "entry input type $vgpr0" if n.startswith("observed") else "register-overlap")
+                          for n in self.cases() if n != "same"})
         self.assertEqual((rows["same"]["status"], rows["same"]["scope"]), ("PROVED", "Function"))
         for x in region_replay.strict(out)["manifests"]:
             name = x["evidence"].split("-", 1)[1]
@@ -886,7 +884,7 @@ class RegisterOverlap(Pairs):
                 "region_vector.check_views = lambda *x: None\nsys.argv = ['gmir', *sys.argv[1:]]\n"
                 "runpy.run_path(%r, run_name='__main__')\n"
                 % (*(str(fx.ROOT / d) for d in ("integration", "region-core/python")), str(fx.ROOT / "integration/cli.py")))
-        for name, pair, reason in (("low", (self.WIDE, self.LOW), "register-view"), ("halves", self.HALVES, "register-overlap")):
+        for name, pair, reason in (("low", (self.WIDE, self.LOW), "register-overlap"), ("halves", self.HALVES, "register-overlap")):
             with self.subTest(name):
                 here = self.write({name: pair}, name)
                 out = here / "out"

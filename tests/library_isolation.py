@@ -6,7 +6,8 @@ evidence they check. `test_library_cache.Isolation` finds each such test from it
 it is covered. A test is protected if one of these is true:
 
 - Its name matches PROTECTED.
-- Its body, or a function of its module that it calls (also indirectly), matches CONTENT: a strict replay,
+- Its body, or a function of its module that it calls (also indirectly), matches CONTENT: a strict replay (also
+  through `answers` of test_region_replay.py),
   `gmir replay` or `gmir verify`, a rejection, the library audit or a direct `leanchecker` command.
 - The `setUpClass` of its class, or the `setUpModule` of its module, matches CONTENT.
 - docs/phase25/acceptance.md names it in the table of tampering tests (U07).
@@ -34,7 +35,7 @@ COMMAND_LIMIT = 2400
 PROTECTED = re.compile(r"tamper|forg|strict|replay|audit|damaged|corrupt|wrong_cache")
 # Source text (as ast.unparse writes it) of a strict replay, an argument `replay` or `verify` of a command, a
 # rejection, the audit or a direct library check. A key such as result['replay'] does not match.
-CONTENT = re.compile(r"""\bstrict\(|\bAdapter\(|\bcheck_cached\(|\brecheck\w*\(|logic_audit|"""
+CONTENT = re.compile(r"""\bstrict\(|(?<!region_partial\.)\banswers\(|\bAdapter\(|\bcheck_cached\(|\brecheck\w*\(|logic_audit|"""
                      r"""[(,]\s*['"](?:replay|verify)['"]|REPLAY_REJECTED|\bRejected\b|leanchecker""")
 
 

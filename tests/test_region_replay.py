@@ -73,6 +73,45 @@ def reseal(directory, **changes):
     (directory / "manifest.json").write_bytes(canonical(new) + b"\n")
 
 
+STRICT = """
+import sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+import region_replay
+from region_core.canon import RegionError
+try:
+    print(region_replay.strict(sys.argv[3])["status"])
+except (RegionError, region_replay.proof.Rejected) as exc:
+    print("REJECTED", exc)
+"""
+
+
+def answers(directories, jobs=6):
+    """The answer of strict replay for each directory, `ACCEPTED` or `REJECTED` with the reason. They run at the same time.
+
+    Each replay is one process with one check of the library, so `jobs` is at most 8.
+    """
+    def one(directory):
+        run = subprocess.run([sys.executable, "-B", "-c", STRICT, str(fx.ROOT / "integration"),
+                              str(fx.ROOT / "region-core/python"), str(directory)], capture_output=True, text=True)
+        if run.returncode:
+            raise AssertionError(run.stderr)
+        return run.stdout.strip()
+    with ThreadPoolExecutor(jobs) as pool:
+        return list(pool.map(one, directories))
+
+
+def forged(path, changes):
+    """Copies of the evidence of one function, each with one change of the composition and new digests in each file."""
+    out = []
+    for name, change in changes.items():
+        # The raw snapshots stay two directories above.
+        out.append(path.parent / f"forged-{name}")
+        shutil.copytree(path, out[-1])
+        edit(out[-1], "composition.json", change)
+        reseal(out[-1])  # Also the digest in the theorem record, and a new proof plan.
+    return out
+
+
 def rebuild(directory, profile=None, conclusion=None, plan_change=None):
     """Change the contract or the alignment and derive every other document from it again."""
     files = {n: loads((directory / n).read_bytes()) for n in KINDS}

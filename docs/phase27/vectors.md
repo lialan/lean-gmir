@@ -57,10 +57,11 @@ The header of the importer names the source of each rule at the model pin
 ## Registers
 
 Lane `k` of the register `$r` with the type `<n x iw>` is the location `$r[k:nxiw]`.
-If the two functions use a register with two shapes, or a tuple and a part of it, the
-result is `UNSUPPORTED` with the reason `register-view`. Without this rule, one
-register would be two independent inputs, and equal functions could get a
-counterexample. The rule also applies to scalar tuples.
+If the two functions use a register with two shapes, or a vector and a part of its
+register, the result is `UNSUPPORTED` with the reason `register-view`. Without this rule,
+one register would be two independent inputs, and equal functions could get a
+counterexample. Scalar tuples have the rules `register-alias` and `register-overlap` of
+Phase 2.6 ([acceptance.md](../phase26/acceptance.md)).
 
 ## Composition
 
@@ -81,16 +82,15 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 
 ## Limits
 
-- `G_IMPLICIT_DEF` and `G_FREEZE` of a vector have one independent choice for each
-  lane. The importer writes these sites, and production decides the pairs of 27C03 with
-  the rules of [choices.md](../phase26/choices.md). `c03_two_freezes_to_splat` is
-  correct, but it gets no verdict. A composition with choices has no other order of the
-  instructions (`Program.reorder`).
+- `G_IMPLICIT_DEF` and `G_FREEZE` of a vector have one independent choice for each lane.
+  [Choices](../phase26/choices.md) has the rules and the limits of a function proof with
+  such sites.
 - An `IMPLICIT_DEF` register as an operand of a vector operation has the reason
   `undefined-vector-operand` in that model. All operands of one instruction read one
   value, and the lanes are several instructions.
 - [vector-operations.md](vector-operations.md) defines lane-wise operations, reductions
-  and bit conversions (C4 to C6). Vector facts across regions are a later stage (C7).
+  and bit conversions (C4 to C6). [vector-flow.md](vector-flow.md) defines facts and
+  choices across blocks (C7).
 - A refinement can depend on an index that is not poison. The refutation search uses
   inputs, and an input does not always show such a difference
   (`c05_bounded_same_back`).
@@ -106,7 +106,7 @@ of the pipeline.
 | --- | --- |
 | 27C01 | `c01_*`, `phi_*` |
 | 27C02 | `c02_*`, `splat_trunc*` |
-| 27C03 | `c03_*` in `waiting`, `Lanes.freeze_splat_to_splat_freeze`, `Lanes.splat_freeze_to_freeze_splat` |
+| 27C03 | `c03_*`, `Lanes.freeze_splat_to_splat_freeze`, `Lanes.splat_freeze_to_freeze_splat` |
 | 27C04 | `c04_*` |
 | 27C05 | `c05_*` |
 | 27C06 | `c06_*` |

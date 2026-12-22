@@ -67,8 +67,9 @@ which tests are protected. A test is protected if one of these is true:
 
 - Its name matches `PROTECTED`.
 - Its source, or a function of its module that it calls (also through other
-  functions), matches `CONTENT`: a strict replay, a `replay` or `verify` command, a
-  rejection (`Rejected`, `REPLAY_REJECTED`), the library audit or a direct
+  functions), matches `CONTENT`: a strict replay (also through `answers` of
+  `test_region_replay`), a `replay` or `verify` command, a rejection (`Rejected`,
+  `REPLAY_REJECTED`), the library audit or a direct
   `leanchecker` command.
 - The `setUpClass` of its class, or the `setUpModule` of its module, matches
   `CONTENT`.

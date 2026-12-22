@@ -19,6 +19,7 @@ scalar rule or of a flag changes each vector form.
 | Conversions | `G_TRUNC`, `G_ZEXT`, `G_SEXT`, saturating truncations |
 | Comparison and selection | `G_ICMP`, `G_SCMP`, `G_UCMP`, `G_SELECT` |
 | Division | `G_UDIV`, `G_SDIV`, `G_UREM`, `G_SREM` |
+| Two results | `G_UADDO`, `G_SADDO`, `G_USUBO`, `G_SSUBO`, `G_UMULO`, `G_SMULO`, `G_UADDE`, `G_SADDE`, `G_USUBE`, `G_SSUBE`, `G_UDIVREM`, `G_SDIVREM` |
 
 `LaneOp.lower_sound` in [VectorLanes.lean](../../GMIR/VectorLanes.lean) proves that the
 instructions compute the scalar rule in each lane.
@@ -32,6 +33,14 @@ instructions compute the scalar rule in each lane.
   condition it selects one of the two vectors. If that condition is poison, all lanes
   are poison (`LaneOp.eval_select_whole`).
 
+- **Two results.** Each lane has one instruction with two results
+  ([multi-result.md](../phase26/multi-result.md)), so a carry stays in its lane.
+  `LanePair.lower_sound` in [VectorPairs.lean](../../GMIR/VectorPairs.lean) is the theorem.
+  The carries have one `i1` for each lane.
+- **Revision.** The meaning of 17 opcodes depends on the LLVM revision (`UNSTABLE` in
+  [vector_ops_cases.py](../../tests/vector_ops_cases.py)). As for a scalar, a proof needs a
+  capture that the pinned compiler wrote. Without it, the result is `UNSUPPORTED` with the
+  reason `opcode-not-revision-stable`. A refutation does not need the capture.
 - **Constants.** A lane that is a copy of a `G_CONSTANT` is read as that constant. So a
   fact about the constant of one lane is available in the statement about this lane, and
   in no other one (`c13_mask_lane_0`, `c13_mask_lane_1`).
@@ -47,7 +56,7 @@ chain of the scalar operation, first lane first (`Reduction.lower_sound`).
 - The order of the lanes does not matter (`Lanes.reduce_perm`). A start with the neutral
   element of `LegalizerHelper.cpp` changes nothing (`Lanes.reduce_neutral`).
 - If the result is wider than the element, its high bits are unspecified. The importer
-  writes a `G_ANYEXT`, a choice site of [choices.md](../phase26/choices.md).
+  writes a `G_ANYEXT`, which is a choice of the high bits ([choices.md](../phase26/choices.md)).
 - A result that is narrower than the element has no rule and stays opaque.
 
 ## Bit conversions
@@ -69,13 +78,13 @@ each lane into equal pieces and joins them with `G_MERGE_VALUES`. `Cast.lower_so
   replaced with the vector, and the vector cannot be replaced with the round trip.
 
 `G_ANYEXT` of a vector is one choice site for each lane. Production decides these pairs
-with the rules of [choices.md](../phase26/choices.md) (`waiting` in the case file).
+with the rules of [choices.md](../phase26/choices.md) (`unspecified` in the case file).
 
 ## Forms without a verdict
 
 | Form | Reason |
 | --- | --- |
-| Vector forms of `G_UADDO`, `G_SADDO`, `G_USUBO`, `G_SSUBO`, `G_UMULO`, `G_SMULO`, `G_SDIVREM`, `G_UDIVREM` and of the operations with a carry operand | The importer has no lane-wise form of an operation with two results |
+| A carry with another number of lanes than the values, or with more than one bit | No meaning at the pin |
 | Vector forms of other operations, for example `G_PTRTOINT` and `G_INTTOPTR` | The importer has no lane-wise form of them |
 | `G_BITCAST` between two vectors, or `G_UNMERGE_VALUES` of a vector to parts of another width, if an element or a part is not a whole number of bytes | The sources at the pin do not say how far a poison lane spreads |
 | `G_BITCAST` with more than 8 pieces in a lane, if the number of pieces has a prime factor above 8 | `G_MERGE_VALUES` has at most 8 operands in the program model |
@@ -94,7 +103,7 @@ nothing of the pipeline.
 
 | Case | Pairs |
 | --- | --- |
-| 27C10 | `c10_*` |
+| 27C10 | `c10_*`, `each_*`, `two_*` |
 | 27C11 | `c11_*`, `division_other_lane` |
 | 27C12 | `c12_*`, `test_illegal_forms_are_rejected` |
 | 27C13 | `c13_*` |

@@ -127,11 +127,11 @@ the claim. A proof holds for each pair of values, thus also for the possible one
 refutation can select values that no machine state gives. Therefore
 `render_refutation` rejects two inputs that share storage or that have an unknown
 register name. The search and the strict replay use this function. The lanes of one
-vector shape are separate storage. The two halves of one register (`_lo16` and
-`_hi16`) get no function claim: `register-overlap` (`region_core/contract.py`).
-`check_views` (`region_vector.py`) stops each other pair of views before the search:
-`register-view`. Such a pair has no contract, so strict replay reports `NO_EVIDENCE`
-for it.
+vector shape are separate storage. Two other views of one register, also its two
+halves (`_lo16` and `_hi16`), get no function claim: `register-overlap`
+(`region_core/contract.py`). If one of the views has vector lanes, `check_views`
+(`region_vector.py`) stops the pair before the search: `register-view`. Such a pair
+has no contract, so strict replay reports `NO_EVIDENCE` for it.
 
 ## Alignment
 

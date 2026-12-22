@@ -20,6 +20,7 @@ import fixed_cases
 import fixed_point
 import flag_cases
 import region_choice
+import region_compose
 import region_partial
 import region_program
 import region_replay
@@ -144,6 +145,24 @@ class Forms(unittest.TestCase):
                         self.assertEqual(region_partial.needs_check(*found.values()), not sat)
                         self.assertEqual({s: len(region_partial.answers(p)) for s, p in found.items()},
                                          {s: 1 + (s == side and not exact and not sat) for s in ("old", "new")})
+
+    def test_a_rounding_direction_does_not_stop_the_plan(self):
+        """The model has an instruction for the direction that `where` does not have, so no other order is tried.
+
+        `plan_choices` must then use `region_plan`. Another error of the first composition stops the complete batch.
+        """
+        for name in fixed_point.NAMES:
+            line = f"%r = {name} %x, %y, 2"
+            case, _ = fx.extract((fx.block("%c = G_CONSTANT i32 7\n" + line, "%r"), fx.block(line, "%r")))
+            graphs = {s: case.files[f"graph.{s}.json"] for s in ("old", "new")}
+            coverage, records = case.files["coverage.json"], case.files["instances.json"]["instances"]
+            with self.subTest(name):
+                self.assertTrue(case.nondeterministic() and case.ready())
+                for scheduled in (False, True):
+                    with self.assertRaisesRegex(region_compose.Failure, "need-stronger-fact"):
+                        region_compose.Composer(graphs, coverage, records, scheduled)
+                case.plan_choices()
+                self.assertIs(type(case.plan), tuple, case.plan)
 
 
 def results(lines, given, edge, outside=None):

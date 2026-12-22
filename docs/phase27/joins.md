@@ -84,9 +84,10 @@ For `G_FREEZE`, [RegionJoins.lean](../../tests/RegionJoins.lean) has the two cas
 - `repeated_refines`: two uses of one freeze give equal values, also for a poison operand.
 - `independent_differs` and `pair_differs`: two freezes can give different values, so the change is refuted.
 
-**WAITS FOR 26-C2.** The production path has no composition with facts for programs with choices. `Inst.On.site`
-([ChoiceFacts.lean](../../GMIR/ChoiceFacts.lean)) is the interface: a fact stays after a choice site that does not write its
-registers. No verdict uses it now. The scope of 27A16 is therefore a theorem about programs, and not a production result.
+A function theorem can use facts in a program with choices (`ChoiceProgram.refines_of_factBlocks` in
+[ChoiceFacts.lean](../../GMIR/ChoiceFacts.lean)): a fact stays after a choice site that does not write its registers.
+`both_fact_and_choice` in [vector_flow_cases.py](../../tests/vector_flow_cases.py) is a production function with both. The two
+cases of 27A16 above are theorems about programs.
 
 ## The real combiner input
 
@@ -172,4 +173,4 @@ nothing of the pipeline.
 - An unused instruction that stays between the instructions of a changed region can stop the composition ("interleaved with
   other code"). The result is then `REGIONS_PROVED` and not a verdict of the function.
 - A region that changes several blocks, and a definition that contains a division, give no contextual proof.
-- Vector lanes have no facts (WAITS FOR 27-Bcore).
+- A fact about a vector is a fact about one lane ([vector-flow.md](vector-flow.md)).

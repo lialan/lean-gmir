@@ -98,6 +98,10 @@ The report row of a region keeps the result for free inputs, for example
 certificates of the contextual statements. Strict replay checks their digests, replays
 them and checks the function theorem again.
 
+The proof plan of such a theorem rests on the contextual statements that its steps and
+edges use (`evidence.contextual` in RegionCore). The statement of such a region for free
+inputs keeps its own status there. It can be refuted, so it is not a premise.
+
 A refutation does not use facts. It is an input of the complete function, so a local
 counterexample that no execution reaches is not a refutation.
 

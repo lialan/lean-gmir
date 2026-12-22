@@ -17,8 +17,11 @@ block entry. It starts from all facts and removes what an edge cannot keep,
 so a loop needs no separate invariant search: the fixed point at the header
 is the invariant.
 """
+from collections import Counter
+
 from region_core.canon import digest, expand
 
+import region_partial
 import region_program
 import region_schedule
 import region_traps
@@ -58,11 +61,37 @@ def literal(inst):
     return int(expr[2], 16) if expr[0] == "lit" else None
 
 
-def matching(block, graphs):
+def unread(graph):
+    """The pure instructions whose results nothing reads, for example the lanes of a vector that later code splits.
+
+    An instruction that only such instructions read is one of them too.
+    """
+    def names(reads):
+        return {r["def"] for r in reads if "def" in r}
+    used = [names(ins["reads"]) | names(w["value"] for w in ins["writes"]) for ins in graph["instrs"]]
+    outside = names([x["value"] for e in graph["edges"] for x in e["transfer"]]
+                    + [e["condition"]["read"] for e in graph["edges"] if e["condition"]]
+                    + [o["read"] for e in graph["exits"] for o in e["observes"]])
+    count = Counter(x for row in used for x in row)
+    out, again = set(), True
+    while again:
+        again = False
+        for k, ins in enumerate(graph["instrs"]):
+            made = {f"{ins['id']}#{n}" for n in range(len(ins["defs"]))}
+            if k not in out and made and ins["effects"] is None and not ins["writes"] and ins["opKey"] != "phi" and \
+                    not made & outside and not any(count[x] for x in made):
+                out.add(k)
+                count.subtract(used[k])
+                again = True
+    return out
+
+
+def matching(block, graphs, plans=False):
     """One partner for each instruction of a context block with an explicit map.
 
     A side can load one constant several times. A constant without a partner of its own stays on its side
-    alone (`spare`). Another instruction without a partner has no rule.
+    alone (`spare`), and so does an instruction that nothing reads. Another instruction without a partner has no
+    rule, but `region_plan` can put it into a window (`plans`).
     """
     pairs, used = [], dict(old=set(), new=set())
     for a, b in sorted(map(tuple, block["map"])):
@@ -72,7 +101,9 @@ def matching(block, graphs):
             used["new"].add(b)
     spare = {s: [i for i in expand(block[s + "Nodes"], len(graphs[s]["instrs"])) if i not in used[s]]
              for s in ("old", "new")}
-    if any(graphs[s]["instrs"][i]["opKey"] != "const" for s in spare for i in spare[s]):
+    alone = [] if plans else [(s, i) for s in spare for i in spare[s] if graphs[s]["instrs"][i]["opKey"] != "const"]
+    idle = {s: unread(graphs[s]) for s in graphs} if alone else {}
+    if any(i not in idle[s] for s, i in alone):
         # An instruction with several partners can join the changed part with all of them, for example equal lanes.
         rows = sorted(set(map(tuple, block["map"])))
         left, right = ([p[k] for p in rows] for k in (0, 1))
@@ -81,7 +112,7 @@ def matching(block, graphs):
     return dict(old=[a for a, _ in pairs], new=[b for _, b in pairs]), spare
 
 
-def classify(graphs, coverage, instances, side):
+def classify(graphs, coverage, instances, side, plans=False):
     """Map each instruction index to its role."""
     graph, kinds = graphs[side], {}
 
@@ -94,7 +125,7 @@ def classify(graphs, coverage, instances, side):
         if block["map"] == "parallel":
             nodes = expand(block[side + "Nodes"], limit)
         else:
-            paired, spare = matching(block, graphs)
+            paired, spare = matching(block, graphs, plans)
             nodes = paired[side]
             for index in spare[side]:
                 put(index, ("delete", "duplicate"))
@@ -117,7 +148,7 @@ class Composer:
         self.graphs, self.instances = graphs, instances
         # The unit of the alignment is one result: (instruction index, result slot). An instruction
         # without a result has slot 0.
-        self.kinds = {s: {item: role for index, role in classify(graphs, coverage, instances, s).items()
+        self.kinds = {s: {item: role for index, role in classify(graphs, coverage, instances, s, self.PLANS).items()
                           for item in self.items(s, index)} for s in ("old", "new")}
         # `programs` also rejects a function whose choices have no agreed meaning.
         real = region_program.programs(graphs)
@@ -150,11 +181,18 @@ class Composer:
             fail("try-other-cut", "the block counts differ")
         self.block_order = self.block_map()
         new = self.new = type(old)(graphs["new"], names, self.block_order)
+        for prog in (old, new):
+            if prog.CHOICES and not self.PLANS and (sorted(prog.where.values()) != [
+                    (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
+                # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction, and so does the
+                # rounding direction of a fixed-point operation. `region_schedule` needs a unit for each instruction.
+                fail("need-stronger-fact", "an instruction has an undefined operand")
         self.schedule = None
         if scheduled:
-            if old.CHOICES:
-                fail("try-other-cut", "no rule for another order of nondeterministic values")
-            self.schedule = region_schedule.propose(old, new, self.kinds, self.partner, reads)
+            if old.CHOICES and region_partial.needs_check(old, new):
+                # GMIR/ChoiceReorder.lean is about one reading of the program.
+                fail("try-other-cut", "no rule for another order of nondeterministic values in each reading")
+            self.schedule = region_schedule.propose(old, new, self.kinds, self.partner, reads, target)
             if self.schedule is None:
                 fail("try-other-cut", "no other order of the instructions")
             old = self.old = region_schedule.arranged(old, self.schedule["old"])
@@ -164,10 +202,6 @@ class Composer:
             rows = [[] for _ in prog.blocks]
             for item, (b, _) in sorted(prog.where.items(), key=lambda entry: entry[1]):
                 rows[b].append(item)
-            if prog.CHOICES and not self.PLANS and (sorted(prog.where.values()) != [
-                    (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
-                # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction.
-                fail("need-stronger-fact", "an instruction has an undefined operand")
             self.order[side] = rows
         # A constant that the alignment pairs across two blocks is loaded once on each side,
         # each in its own block. Its readers take it as a known literal.

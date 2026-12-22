@@ -720,12 +720,6 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     choices = real["old"].CHOICES
     if choices and total:
         raise Unsupported("nondeterministic-value: total correctness")
-    if choices and "facts" in doc:
-        # The theorems of GMIR/Facts.lean are about `Program`.
-        raise Unsupported("nondeterministic-value: contextual facts")
-    if choices and "schedule" in doc:
-        # The theorem of GMIR/Reorder.lean is about `Program`.
-        raise Unsupported("nondeterministic-value: another order of the instructions")
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
@@ -738,6 +732,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     each = region_partial.needs_check(*real.values())
     if each and total:
         raise Unsupported("unspecified-result: no proof that each operand is in the range, so the old side can be undefined")
+    if each and choices and "facts" in doc:
+        # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program.
+        raise Unsupported("nondeterministic-value: contextual facts in each reading")
+    if each and choices and "schedule" in doc:
+        # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
+        raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
@@ -746,7 +746,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     order = doc.get("blockOrder")
     require(order is None or order != sorted(order), "composition.blockOrder is the identity")
     sides = dict(old=real["old"], new=type(real["new"])(graphs["new"], aligned, order))
-    # The steps can also read the instructions of a block in another order (`Program.reorder`).
+    # The steps can also read the instructions of a block in another order (`Program.reorder`,
+    # `ChoiceProgram.reorder`).
     schedule = doc.get("schedule")
     if schedule is not None:
         require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
@@ -776,6 +777,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                + " EachChoiceBlock EachChoices ChoiceProgram.RefinesInEach" * (choices and each)
                + " EachBlock EachSim Program.RefinesInEach" * each
                + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else "")
+               + " ChoiceBlockSimOn ChoicesSimOn ChoicesSimUnder ChoiceFlow" * (choices and "facts" in doc)
                + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc))
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
@@ -796,7 +798,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         return f"R{i}"
     arms = " ".join(f"| {b} => {rel(i)}" for b, i in enumerate(doc["gamma"]))
     out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
-    # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean).
+    # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean, GMIR/ChoiceFacts.lean).
     facts = region_context.Facts(doc, sides["old"].blocks, lean_inst, {
         name: (f"Case{k}", certificates[name][1]) for name, k in cases.items()}) if "facts" in doc else None
     if facts:
@@ -823,7 +825,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 lists[side] = insts
             if kind == "planned":
                 # A changed region that can have choices. Its certificate is about `planRule`, which has none.
-                require(choices, "composition planned step without a choice")
+                require(choices and facts is None, "composition planned step without a choice or with facts")
                 from region_choice import lean_planned_step
                 lines, *texts = lean_planned_step(f"{b}_{k}", step, lists["old"], lists["new"],
                                                   f"Case{cases[step['certificate']]}")
@@ -856,7 +858,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} " + lean_site_step(a, c))
                 if each:
                     out.append(f"theorem s_{b}_{k} : EachChoices {claim} .sites h_{b}_{k} (by decide +kernel)")
-                chain.append(f"s_{b}_{k}")
+                if facts:
+                    out.append(facts.site(b, k, known, step, (rel(current), rel(step["to"])), texts))
+                    known = step["facts"]
+                chain.append(f"{'f' if facts else 's'}_{b}_{k}")
                 current = step["to"]
                 continue
             require(kind != "site", "composition site step")
@@ -940,6 +945,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                             marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
                             f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
                     lemma, given = "region" if flips is None else "flipRegion", ""
+                    # `facts.region` states each output of its certificate on its own.
+                    require("slots" not in step or "context" not in step, "composition step slots")
                     if "context" in step:
                         pass
                     elif "traps" in step:
@@ -1012,7 +1019,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 out.append(facts.step(b, k, at["old"] - take["old"], take["old"], known, step, "context" in step,
                                       (rel(current), rel(step["to"])), by_edge[False], each))
                 known = step["facts"]
-            chain.append(f"f_{b}_{k}" if facts else f"(ChoicesSim.det s_{b}_{k})" if choices and not each else f"s_{b}_{k}")
+            name = f"{'f' if facts else 's'}_{b}_{k}"
+            chain.append(f"({'ChoicesSimOn' if facts else 'ChoicesSim'}.det {name})" if choices and not each else name)
             current = step["to"]
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
@@ -1027,7 +1035,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
             proofs.extend(lemmas)
-            claim, jump = f"{'EachBlockOn' if each else 'BlockSimOn'} P G (P {b})", jump + " "
+            claim = f"{'EachBlockOn' if each else 'Choice' * choices + 'BlockSimOn'} P G (P {b})"
+            jump += " "
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     if facts:
@@ -1042,8 +1051,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if schedule is not None:
         back_to = {s: lean_list(lean_list(map(str, row)) for row in region_schedule.codes(schedule[s]))
                    for s in ("old", "new")}
-        out.append(f"def old : Program := oldSteps.reorder {back_to['old']}")
-        out.append(f"def new{stages[0]} : Program := newSteps.reorder {back_to['new']}")
+        out.append(f"def old : {kind} := oldSteps.reorder {back_to['old']}")
+        out.append(f"def new{stages[0]} : {kind} := newSteps.reorder {back_to['new']}")
     if order is not None:
         back = [order.index(k) for k in range(count)]
         out.append(f"def new{stages[1]} : {kind} := newAligned.relabel "
@@ -1066,7 +1075,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if schedule is not None:
         # The kernel checks that each moved instruction is independent of those that it passes.
         out.append(f"theorem top{stages[0]} : old.{refines} new{stages[0]} := "
-                   f"Program.{refines}.reorder topSteps (by decide +kernel) (by decide +kernel)")
+                   f"{kind}.{refines}.reorder topSteps (by decide +kernel) (by decide +kernel)")
     if order is not None:
         # The kernel checks that the two lists are inverse and keep the entry block first.
         out.append(f"theorem top{stages[1]} : old.{refines} new{stages[1]} := "

@@ -78,8 +78,8 @@ the counterexample gave two values to one register. Such an entry state does not
 `region_core/storage.py` gives the register units of each name. `target_gaps` of
 `region_core/contract.py` compares the units of the entry registers of the two sides.
 An overlap of two different names is `register-overlap`, and the function has no
-verdict. `check_views` (`region_vector.py`) stops most of these pairs earlier, with the reason
-`register-view`. At the exits, both sides must observe the same names in the same places. An
+verdict. If one of the two names has vector lanes, `check_views` (`region_vector.py`) stops the
+pair earlier, with the reason `register-view`. At the exits, both sides must observe the same names in the same places. An
 observed register that a side does not write is an entry register of this side, so the
 same check includes it. The planner, the binding, the
 refuter and strict replay read the same function on the same contract. So evidence

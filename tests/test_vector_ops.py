@@ -5,21 +5,27 @@ pipeline. `Meaning` compares it with the typed operations of GMIR/VectorLanes.le
 the instructions of the importer with the proved ones. `Import` checks forms without a claim. `Production` runs
 the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
+from functools import reduce
 import random
 import re
+import shutil
 import unittest
 
 import flag_cases
 import region_fixtures as fx
 import region_graph
+from pairs import CARRY, DIVREM, PAIRS
 import region_program
+import region_semantics
 import region_vector
 import region_vector_ops
 import test_flags
 import test_vector
+import vector_cases
 import vector_ops_cases
 from mir import Invalid, Unsupported
 from region_core.canon import RegionError
+from test_region_replay import answers, edit, reseal
 from test_vector import allowed, entry_types, flat, function_of, graph, lanes_of, lean
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
@@ -31,12 +37,49 @@ signed = test_flags.signed
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 COMPARE = dict(eq=lambda a, b: a == b, ne=lambda a, b: a != b, lt=lambda a, b: a < b, le=lambda a, b: a <= b,
                gt=lambda a, b: a > b, ge=lambda a, b: a >= b)
+OTHERS = {f"G_{x}" for x in (
+    "ABDS ABDU BITREVERSE BSWAP CLMUL CLMULH CLMULR CTLS CTLZ CTPOP CTTZ CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR "
+    "UAVGCEIL UAVGFLOOR SCMP UCMP SMULH UMULH SSUBSAT USUBSAT UADDSAT USHLSAT SSHLSAT FSHL FSHR ROTL ROTR TRUNC_SSAT_S "
+    "TRUNC_SSAT_U TRUNC_USAT_U").split()}
 FOLDS = dict(ADD=lambda x, y: x + y, MUL=lambda x, y: x * y, AND=lambda x, y: x & y, OR=lambda x, y: x | y,
              XOR=lambda x, y: x ^ y, UMIN=min, UMAX=max)
 
 
 def clamp(x, low, high):
     return min(max(x, low), high)
+
+
+def carryless(a, b):
+    """The product of two polynomials over one bit."""
+    return reduce(int.__xor__, (a << k for k in range(b.bit_length()) if b >> k & 1), 0)
+
+
+def other(name, w, args, widths):
+    """An operation of GenericOpcode.md on defined operands, from exact integers. None is poison."""
+    v, a, b = widths[0], args[0], args[-1]
+    s, t = signed(a, v), signed(b, widths[-1])
+    bits = f"{a:0{v}b}"
+    half, top = 1 << (w - 1), (1 << w) - 1
+    zeros = v - a.bit_length()
+    if name.endswith("_ZERO_POISON"):
+        return None if a == 0 else other(name.removesuffix("_ZERO_POISON"), w, args, widths)
+    if name in ("G_USHLSAT", "G_SSHLSAT"):  # An amount that is not less than the width is poison.
+        return None if b >= w else min(a * 2 ** b, top) if name[2] == "U" else clamp(s * 2 ** b, -half, half - 1) % (1 << w)
+    if name in ("G_FSHL", "G_FSHR", "G_ROTL", "G_ROTR"):  # The amount counts modulo the width.
+        both, k = a << w | (args[1] if "FSH" in name else a), b % w
+        return (both << k >> w if name[-1] == "L" else both >> k) % (1 << w)
+    return dict(
+        G_ABDS=lambda: abs(s - t), G_ABDU=lambda: abs(a - b), G_BITREVERSE=lambda: int(bits[::-1], 2),
+        G_BSWAP=lambda: int.from_bytes(a.to_bytes(v // 8, "little"), "big"),
+        G_CLMUL=lambda: carryless(a, b), G_CLMULH=lambda: carryless(a, b) >> w, G_CLMULR=lambda: carryless(a, b) >> (w - 1),
+        # The copies of the sign bit below the sign bit.
+        G_CTLS=lambda: len(bits) - len(bits.lstrip(bits[0])) - 1,
+        G_CTLZ=lambda: zeros, G_CTPOP=lambda: bits.count("1"), G_CTTZ=lambda: len(bits) - len(bits.rstrip("0")),
+        G_SAVGCEIL=lambda: (s + t + 1) // 2, G_SAVGFLOOR=lambda: (s + t) // 2, G_UAVGCEIL=lambda: (a + b + 1) // 2,
+        G_UAVGFLOOR=lambda: (a + b) // 2, G_SCMP=lambda: (s > t) - (s < t), G_UCMP=lambda: (a > b) - (a < b),
+        G_SMULH=lambda: s * t >> w, G_UMULH=lambda: a * b >> w, G_SSUBSAT=lambda: clamp(s - t, -half, half - 1),
+        G_USUBSAT=lambda: max(a - b, 0), G_UADDSAT=lambda: min(a + b, top), G_TRUNC_SSAT_S=lambda: clamp(s, -half, half - 1),
+        G_TRUNC_SSAT_U=lambda: clamp(s, 0, top), G_TRUNC_USAT_U=lambda: min(a, top))[name]() % (1 << w)
 
 
 def scalar(op, flags, w, args, widths):
@@ -56,7 +99,22 @@ def scalar(op, flags, w, args, widths):
         if name == "G_SADDSAT":
             return clamp(sum(s), -(1 << (w - 1)), (1 << (w - 1)) - 1) % (1 << w)
         return (min if name[3:] == "MIN" else max)(s if name[2] == "S" else args) % (1 << w)
+    if name in OTHERS:
+        return None if None in args else other(name, w, args, widths)
     return test_flags.value(name, flags, w, args, widths)
+
+
+def exact(op, w, a, b, c=0):
+    """Both results of one lane from exact integers (GenericOpcode.md and LangRef.md). A carry input is 0 or 1."""
+    if op in DIVREM:
+        return tuple(test_flags.value(f"G_{op[2]}{x}", (), w, [a, b], [w, w]) for x in ("DIV", "REM")) if test_flags.value(
+            f"G_{op[2]}DIV", (), w, [a, b], [w, w]) != TRAP else TRAP
+    if None in (a, b, c):
+        return None, None
+    x, y = (signed(a, w), signed(b, w)) if op[2] == "S" else (a, b)
+    r = x * y if "MUL" in op else x + y + c if "ADD" in op else x - y - c
+    low, high = (-(1 << (w - 1)), 1 << (w - 1)) if op[2] == "S" else (0, 1 << w)
+    return r % (1 << w), int(not low <= r < high)
 
 
 def spread(rows, v):
@@ -89,6 +147,12 @@ def operation(op, flags, to, args, types):
         parts = [rows[k:k + size] for k in range(0, len(rows), size)]
         assert len(parts) == len(to)
         return [part if n else part[0] for part in parts]
+    if op in PAIRS:
+        if n is None:
+            row = exact(op, w, *args)
+            return [TRAP] * 2 if row == TRAP else [*row]
+        rows = [exact(op, w, *x) for x in zip(*args)]
+        return [TRAP] * 2 if TRAP in rows else [[r[j] for r in rows] for j in (0, 1)]
     count = n or next((lanes_of(t)[0] for t in types if lanes_of(t)[0]), None)
     widths = [lanes_of(t)[1] for t in types]
     if count is None:
@@ -97,8 +161,8 @@ def operation(op, flags, to, args, types):
     return [TRAP if TRAP in out else out]
 
 
-def run(lines, inputs):
-    """Execute one block. Return the observed values by register, or TRAP."""
+def run(lines, inputs, high=0):
+    """Execute one block. Return the observed values by register, or TRAP. `high` has the bits that an extension does not say."""
     regs, types = {}, {}
     for s in lines:
         if s.startswith("S_ENDPGM"):
@@ -123,7 +187,12 @@ def run(lines, inputs):
                 op += ":" + re.search(r"intpred\((\w+)\)", code)[1]
             elif op == "G_SEXT_INREG":
                 op += ":" + code.split()[-1]
-            found = operation(op, flags, to, args, [types[x] for x in names])
+            before = [types[x] for x in names]
+            found = operation("G_ZEXT" if op == "G_ANYEXT" else op, flags, to, args, before)
+            if op == "G_ANYEXT" or op.startswith("G_VECREDUCE_"):
+                v, w = lanes_of(before[0])[1], lanes_of(to[0])[1]
+                more = high % (1 << w) >> v << v
+                found = [[x if x is None else x | more for x in y] if type(y) is list else y if y is None else y | more for y in found]
         if TRAP in found:
             return TRAP
         regs.update(zip(places, found, strict=True))
@@ -165,6 +234,22 @@ def lane_forms():
     return out
 
 
+def pair_forms():
+    """Each lane-wise operation with two results: operand types, the operation and the result types."""
+    out = []
+    for n, w in ((2, 16), (3, 32), (4, 8), (5, 64)):
+        v, b = f"<{n} x i{w}>", f"<{n} x i1>"
+        out += [([v, v, *[b] * (op in CARRY)], op, (v, v if op in DIVREM else b)) for op in sorted(PAIRS)]
+    return out
+
+
+def pair_code(types, op, to):
+    """The function of one operation with two results. It returns both."""
+    lines = [f"%o{k}:_({t}) = COPY $vgpr{40 * k}" for k, t in enumerate(types)]
+    code = f"%r:_({to[0]}), %s:_({to[1]}) = {op} " + ", ".join(f"%o{k}" for k in range(len(types)))
+    return fx.number([*lines, code, f"S_ENDPGM 0, implicit %r({to[0]}), implicit %s({to[1]})"])
+
+
 # (type of the operand, types of the results). One result is G_BITCAST, and several are G_UNMERGE_VALUES.
 CASTS = ((("<4 x i8>", "i32"), ("i32", "<4 x i8>"), ("<2 x i16>", "i32"), ("<4 x i8>", "<2 x i16>"), ("<2 x i16>", "<4 x i8>"),
           ("<3 x i32>", "i96"), ("i96", "<3 x i32>"), ("<3 x i32>", "<2 x i48>"), ("<2 x i48>", "<3 x i32>"), ("<4 x i1>", "i4"),
@@ -201,7 +286,7 @@ class Meaning(unittest.TestCase):
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names = []
-        for file in ("VectorLanes", "VectorCast"):
+        for file in ("VectorLanes", "VectorCast", "VectorPairs"):
             source = (fx.ROOT / f"GMIR/{file}.lean").read_text()
             self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source))
             space = []
@@ -212,7 +297,7 @@ class Meaning(unittest.TestCase):
                     space.pop()
                 else:
                     names.append(".".join([*filter(None, space), m[2]]))
-        for name in ("LaneOp.lower_sound", "LaneOp.lower_traps", "LaneOp.eval_local", "Reduction.lower_sound", "Lanes.reduce_perm",
+        for name in ("LaneOp.lower_sound", "LaneOp.lower_traps", "LaneOp.eval_local", "LanePair.lower_sound", "LanePair.lower_traps", "Reduction.lower_sound", "Lanes.reduce_perm",
                      "Lanes.reduce_poison", "Lanes.reduce_neutral", "Cast.lower_sound", "Lanes.round_trip", "Lanes.round_trip_poison"):
             self.assertIn("GMIR." + name, names)
         text = lean("\n".join(f"#print axioms {n}" for n in names))
@@ -224,9 +309,9 @@ class Meaning(unittest.TestCase):
     def instructions(self, lines, results):
         """The new instructions of the last operation, and the registers of the results. The entry has the registers from 0."""
         doc = graph(lines)
-        order = [i["id"] for i in doc["instrs"] if i["defs"]]
+        order = [f"{i['id']}#{j}" for i in doc["instrs"] for j in range(len(i["defs"]))]
         first = sum(i["opKey"] == "COPY" and any("loc" in r for r in i["reads"]) for i in doc["instrs"])
-        names = {i + "#0": k if k < first else self.BASE + k - first for k, i in enumerate(order)}
+        names = {i: k if k < first else self.BASE + k - first for k, i in enumerate(order)}
         p = region_program.Program(doc, names)
         insts = [i for i in p.blocks[0][0] if i[1] >= self.BASE]
         self.assertEqual([i[1] for i in insts], [*range(self.BASE, self.BASE + len(order) - first)], lines)
@@ -249,6 +334,23 @@ class Meaning(unittest.TestCase):
             body += [f"example : LaneOp.lower {self.BASE} {term} = {insts} := by rfl",
                      f"example : LaneOp.results {self.BASE} {term} = {seen} := by rfl"]
         self.assertGreater(len(body), 500)
+        lean("\n".join(body))
+
+    def test_the_importer_writes_the_proved_pairs(self):
+        """The same for `LanePair.lower`. The two rules are the two instructions of the scalar operation."""
+        body = []
+        for types, op, to in pair_forms():
+            n, w = lanes_of(to[0])
+            one = [f"i{lanes_of(t)[1]}" for t in types]
+            doc = graph(pair_code(one, op, [f"i{lanes_of(t)[1]}" for t in to]))
+            names = [f"{i['id']}#{j}" for i in doc["instrs"] for j in range(len(i["defs"]))]
+            p = region_program.Program(doc, {x: k for k, x in enumerate(names)})
+            a, b = (f"({region_program.lean_inst(i)} : Inst)" for i in p.blocks[0][0][-2:])
+            insts, seen = self.instructions(pair_code(types, op, to), 2 * n)
+            term = f"(LanePair.mk {a}.w {b}.w {a}.e {b}.e {rows_of(types)} {n})"
+            body += [f"example : LanePair.lower {self.BASE} {term} = {insts} := by rfl",
+                     f"example : LanePair.firsts {self.BASE} {term} ++ LanePair.seconds {self.BASE} {term} = {seen} := by rfl"]
+        self.assertEqual(len(body), 2 * 4 * 12)
         lean("\n".join(body))
 
     def test_the_importer_writes_the_proved_reductions(self):
@@ -348,6 +450,57 @@ class Import(unittest.TestCase):
             with self.subTest(code=code, types=types), self.assertRaises((Unsupported, region_program.Unsupported)):
                 self.program(types, code, to)
 
+    def test_each_vector_opcode_has_a_proof_and_a_refutation(self):
+        """The exit of package C: an opcode counts only with a case from MIR to the function verdict."""
+        found = {}
+        for module in (vector_cases, vector_ops_cases):
+            for source, target, expected in module.build().values():
+                for side in (source, target):
+                    types = {}
+                    for line in side:
+                        left, _, code = line.partition(" = ")
+                        types.update(re.findall(r"(%\d+):\w+\(([^)]*)\)", left))
+                        m = re.search(r"G_[A-Z_]+", code)
+                        if m and any(region_vector.shape(types.get(x)) for x in re.findall(r"%\d+", line)):
+                            found.setdefault(expected, set()).add(m[0])
+        known = {*region_vector_ops.LANEWISE, *region_vector_ops.REDUCTIONS, *region_vector.STRUCTURE, *region_vector.CHOICES}
+        known |= {"G_BITCAST", "G_UNMERGE_VALUES"}
+        table = region_graph.opcode_table()
+        stable = {x.partition(":")[0] for x in table["stable"]} | {*region_vector_ops.REDUCTIONS, *region_vector.STRUCTURE, *region_vector.CHOICES}
+        # The policy of the scalar operation: these need a capture of the pinned compiler for a proof.
+        unstable = {f"G_{x}" for x in vector_ops_cases.UNSTABLE}
+        self.assertEqual(known - stable - {"G_ANYEXT"}, unstable)
+        self.assertEqual(known - found[flag_cases.PROVED], unstable)
+        self.assertEqual(known - found[flag_cases.REFUTED], set())
+
+    def test_the_reference_agrees_with_the_executor(self):
+        """The interpreter of this file and region_semantics.py on the scalar rule of each opcode that only the interpreter has."""
+        rng = random.Random(27)
+        for op in sorted(OTHERS):
+            for w in (8, 16, 32):
+                v = 2 * w if "TRUNC" in op else w
+                count = 3 if "FSH" in op else 1 if op in region_vector_ops.COUNTS or "TRUNC" in op or op in ("G_BSWAP", "G_BITREVERSE") else 2
+                if op == "G_BSWAP" and w == 8:
+                    continue
+                execute = region_semantics.Semantics.function(op, (), (f"i{v}",) * count, (f"i{w}",))
+                for _ in range(60):
+                    args = [rng.choice((0, 1, 7, w - 1, w, (1 << v) - 1, 1 << v - 1, (1 << v - 1) - 1, rng.getrandbits(v))) for _ in range(count)]
+                    want = scalar(op, (), w, args, [v] * count)
+                    self.assertEqual(execute(*args), (test_flags.POISON if want is None else want,), (op, w, args))
+
+    def test_the_shape_of_two_results(self):
+        """GenericOpcodes.td: the values have one type and the carries have one type."""
+        v, b, half = self.V, "<4 x i1>", "<2 x i32>"
+        for types, op, to in (([v, half], "G_UADDO", (v, b)), ([v, v], "G_UADDO", (half, b)), ([v, v], "G_UDIVREM", (v, half)),
+                              ([v, v], "G_UADDE", (v, b)), ([v, v, "<2 x i1>"], "G_SSUBE", (v, b)), ([v, v, b], "G_SMULO", (v, b))):
+            with self.subTest(op=op, types=types, to=to), self.assertRaises(Invalid):
+                region_program.Program(graph(pair_code(types, op, to)))
+        # A carry of another shape has no meaning at the pin, and a wide carry has no value for its high bits.
+        for types, op, to in (([v, v], "G_UADDO", (v, "i1")), ([v, v], "G_UADDO", (v, "<2 x i1>")), ([v, v], "G_SMULO", (v, v)),
+                              (["i32", "i32"], "G_USUBO", ("i32", b)), ([v, v, "i1"], "G_UADDE", (v, "i1"))):
+            with self.subTest(op=op, types=types, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
+                region_program.Program(graph(pair_code(types, op, to)))
+
     def test_the_layout(self):
         """27C16: the byte order comes from the data layout of the module. No other order has a program."""
         lines = cast_code("<4 x i8>", ["i32"])
@@ -366,6 +519,18 @@ class Import(unittest.TestCase):
             graphs = [region_graph.build_graph(function, "old", little=x) for x in (True, False, None)]
             self.assertEqual(graphs[0], graphs[1])
             self.assertEqual(graphs[0], graphs[2])
+
+    def test_the_parts_of_an_unmerge_are_operands(self):
+        """The output of the AMDGPU pre-legalizer combiner for a shuffle: each part is read without a copy."""
+        code = ["%o:_(<2 x i32>) = COPY $vgpr0_vgpr1", "%x:_(i32), %y:_(i32) = G_UNMERGE_VALUES %o(<2 x i32>)",
+                "%i:_(i32) = COPY $vgpr2", "%b:_(<2 x i32>) = G_BUILD_VECTOR %y(i32), %x(i32)",
+                "%n:_(<2 x i32>) = G_INSERT_VECTOR_ELT %b, %y(i32), %i(i32)", "%s:_(<2 x i32>) = G_ADD %n, %b",
+                "S_ENDPGM 0, implicit %s(<2 x i32>), implicit %y(i32)"]
+        doc = graph(fx.number(code))
+        made = {f"{i['id']}#{k}" for i in doc["instrs"] for k in range(len(i["defs"]))}
+        self.assertLessEqual({r["def"] for i in doc["instrs"] for r in i["reads"] if "def" in r}, made)
+        self.assertLessEqual({o["read"]["def"] for o in doc["exits"][0]["observes"]}, made)
+        region_program.Program(doc)
 
     def test_a_large_vector_stays_opaque(self):
         many = region_vector.MAX_LANES
@@ -402,7 +567,13 @@ class Production(test_vector.Production):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
             points = [*self.points(types)]
-            bad = [p for p in points if not allowed(run(source, p), run(target, p))]
+            some = (0, -1) if name in vector_ops_cases.unspecified() else (0,)
+
+            def good(p):
+                """Each result of the target is one of the source."""
+                old = [run(source, p, high) for high in some]
+                return all(any(allowed(x, run(target, p, high)) for x in old) for high in some)
+            bad = [p for p in points if not good(p)]
             with self.subTest(name):
                 if expected == flag_cases.OPEN:
                     # Only a poison input shows the difference.
@@ -412,7 +583,7 @@ class Production(test_vector.Production):
                     self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
                 if expected == flag_cases.REFUTED:
                     given = self.given(name, types)
-                    self.assertFalse(allowed(run(source, given), run(target, given)), given)
+                    self.assertFalse(good(given), given)
 
     def test_the_counterexamples(self):
         """27C11: the wrong lane is lane 2, next to the poison lane 0."""
@@ -420,8 +591,14 @@ class Production(test_vector.Production):
         self.assertNotEqual(given["$vgpr12"], given["$vgpr13"])
 
     def test_pairs_without_a_claim(self):
-        found = self.unclaimed(vector_ops_cases.rejected())
-        self.assertEqual(set(found), set(vector_ops_cases.rejected()))
+        found = self.unclaimed(vector_ops_cases.unmodeled())
+        self.assertEqual(set(found), set(vector_ops_cases.unmodeled()))
+
+    def test_an_opcode_without_a_fixed_meaning_has_no_proof(self):
+        """The rule of the scalar operation is also the rule of the lanes."""
+        rows = self.unclaimed(vector_ops_cases.unstable())
+        self.assertEqual({(r["status"], r["reason"]) for r in rows.values()}, {("UNSUPPORTED", "opcode-not-revision-stable")})
+        self.assertEqual(len(rows), len(vector_ops_cases.UNSTABLE))
 
     # These need compositions of vector_cases.py.
     test_an_order_is_checked = None
@@ -430,19 +607,17 @@ class Production(test_vector.Production):
     def test_a_changed_lane_is_rejected(self):
         """A graph in which one lane reads another lane, with correct digests, is not a graph of the captured MIR."""
         path = self.evidence("c10_add_wrong_lane")
-        before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
 
         def swap(doc):
             rows = [i for i in doc["instrs"] if i["opKey"] == "G_ADD"]
             rows[0]["reads"], rows[1]["reads"] = rows[1]["reads"], rows[0]["reads"]
-        try:
-            test_vector.edit(path, "graph.old.json", swap)
-            test_vector.reseal(path)
-            with self.assertRaises((RegionError, test_vector.region_replay.proof.Rejected)):
-                test_vector.region_replay.strict(path)
-        finally:
-            for p, data in before.items():
-                p.write_bytes(data)
+
+        copied = path.parent / "forged-lane"
+        self.addCleanup(shutil.rmtree, copied)
+        shutil.copytree(path, copied)
+        edit(copied, "graph.old.json", swap)
+        reseal(copied)
+        self.assertRegex(answers([copied])[0], "^REJECTED ")
 
 
 if __name__ == "__main__":

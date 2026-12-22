@@ -353,9 +353,15 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if (transport() != "kernel-chunks" or not self.planner or self.unchanged or self.witness or self.composed or self.refuted or not self.records
-                or self.nondeterministic() or len(self.records) != len(self.regions) or self.blocking() or contract.target_gaps(self.contract)
-                or contract.capture_gaps(self.capture) or any(x["failure"] for x in self.records)):
+        if (transport() != "kernel-chunks" or not self.planner or self.unchanged or self.witness or self.composed
+                or self.refuted or not self.records or len(self.records) != len(self.regions)
+                or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
+                or any(x["failure"] for x in self.records)):
+            return None
+        # Facts go past a choice site, so a nondeterministic value does not stop them (GMIR/ChoiceFacts.lean).
+        choices = self.nondeterministic()
+        if set(self.blocking()) - ({region_choice.REASON} if choices else set()) or \
+                choices and self.contract["conclusion"] == contract.TOTAL:
             return None
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
         try:
@@ -399,7 +405,7 @@ class Case:
             return
         if not self.planner:
             return
-        if self.nondeterministic() and not self.unchanged:
+        if proposal is None and self.nondeterministic() and not self.unchanged:
             self.compose_choices(batch)
             return
         self.compose_regions(batch, proposal=proposal)

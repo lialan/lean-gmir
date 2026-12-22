@@ -395,7 +395,8 @@ amounts and their flags. [Control flow](phase26/control.md) defines select, bran
 PHIs and returns with poison. [Fixed-length vectors](phase27/vectors.md) defines the
 lanes, the vector structure operations, dynamic indices and shuffles.
 [Vector operations](phase27/vector-operations.md) defines lane-wise operations,
-reductions and bit conversions.
+reductions and bit conversions. [Vectors across blocks](phase27/vector-flow.md) defines
+facts and choices of lanes, and has the index of the vector acceptance cases.
 
 A statement that uses a division which can trap needs the first line
 `undefined division`. Such a division has a divisor that can be zero, or a signed

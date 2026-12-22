@@ -209,6 +209,19 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 for x in rows if x["certificate"]}
         return path, doc, graphs, jobs
 
+    def test_a_refuted_region_is_no_premise(self):
+        """The proof plan rests on the contextual statements of the theorem, not on the statement for free inputs."""
+        path, doc, _, _ = self.load("extend_ult_128")
+        plan, records = (json.loads((path / n).read_text()) for n in ("proof-plan.json", "instances.json"))
+        self.assertEqual([x["status"] for x in records["instances"]], ["REFUTED"])
+        nodes = {x["id"]: x for x in plan["nodes"]}
+        root, = (x for x in plan["nodes"] if x["kind"] == "root")
+        self.assertEqual({nodes[k]["status"] for k in root["dependencies"]}, {"checked"})
+        named = {nodes[k]["statementKey"] for k in root["dependencies"] if nodes[k]["kind"] == "local"}
+        self.assertEqual(named, {x["rewrite"].removesuffix(".mir") for x in doc["contexts"]})
+        self.assertEqual([x["statementKey"] for x in plan["nodes"] if x["kind"] == "local" and x["status"] == "unresolved"],
+                         [x["statementKey"] for x in records["instances"]])
+
     def test_lean_rejects_a_changed_fact(self):
         """Each change makes the document claim a fact that does not hold, or a statement that has no certificate."""
         path, doc, graphs, jobs = self.load("extend_ult_128")

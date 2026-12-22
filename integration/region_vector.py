@@ -94,11 +94,12 @@ def computes(ins):
 
 
 def check_views(old, new, units):
-    """Both functions must use each register with one name and one shape. `old` and `new` give their locations.
+    """Both functions must use the register of a vector with one name and one shape. `old` and `new` give their locations.
 
-    Lanes of two shapes have different names, and so have a tuple and its parts. Without this check, one
+    Lanes of two shapes have different names, and so have a vector and a part of its register. Without this check, one
     register would be two independent inputs, and a pair of equal functions could get a counterexample.
-    `units` gives the storage units of a register name, or None.
+    `units` gives the storage units of a register name, or None. Two registers without lanes have the rules
+    `register-alias` (region_graph.py) and `register-overlap` (contract.py).
     """
     views, owner = {}, {}
     for name in (*old, *new):
@@ -109,7 +110,7 @@ def check_views(old, new, units):
     for register in sorted(views):
         for unit in units(register) or ():
             for other in owner.setdefault(unit, []):
-                if {register[-5:], other[-5:]} != halves:
+                if (views[register] or views[other]) and {register[-5:], other[-5:]} != halves:
                     raise Unsupported(f"register-view: {other} and {register}")
             owner[unit].append(register)
 
@@ -146,11 +147,11 @@ class Emitter:
     def __init__(self, ins):
         self.ins, self.out = ins, []
 
-    def add(self, name, key, ty, reads, unknowns=None, flags=()):
-        """Append one instruction and return a read of its result."""
+    def add(self, name, key, ty, reads, unknowns=None, flags=(), also=()):
+        """Append one instruction and return a read of its first result. `also` has the types of the other results."""
         effects = None if unknowns is None else dict(self.ins["effects"], unknowns=list(unknowns))
         self.out.append(dict(
-            id=name, origin=self.ins["origin"], opKey=key, flags=list(flags), effects=effects, defs=[ty], reads=list(reads),
+            id=name, origin=self.ins["origin"], opKey=key, flags=list(flags), effects=effects, defs=[ty, *also], reads=list(reads),
             valueIdentity="structural" if unknowns is None else "unique", writes=[]))
         return dict({"def": name + "#0"}, type=ty)
 
@@ -160,8 +161,8 @@ class Emitter:
     def const(self, name, value, w):
         return self.aux(name, "const", f"i{w}", constant(value, w))
 
-    def lane(self, k, key, ty, *reads, unknowns=None, flags=()):
-        return self.add(f"{self.ins['id']}:{k}", key, ty, reads, unknowns, flags)
+    def lane(self, k, key, ty, *reads, unknowns=None, flags=(), also=()):
+        return self.add(f"{self.ins['id']}:{k}", key, ty, reads, unknowns, flags, also)
 
     def poison(self, w):
         """The operands of a left shift by the width of the value, which is poison."""
@@ -387,6 +388,9 @@ def lower(doc, little=None):
         elif how and ins["defs"] and (shape(ins["defs"][0]) or len(ins["defs"]) > 1):
             mark, n = "~" if how in ("copy", "phi") else ":", (shape(ins["defs"][0]) or (None,))[0]
             for j in range(len(ins["defs"])):
+                if region_vector_ops.paired(ins):  # One instruction for each lane has both results.
+                    known.table[f"{name}#{j}"] = [f"{name}:{k}#{j}" for k in range(n)]
+                    continue
                 known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
     instrs, parts = [], {}
     for ins in doc["instrs"]:
@@ -423,7 +427,9 @@ def rewrite(ins, how, known, gone):
         defs = [x for t in ins["defs"] for x in ([f"i{shape(t)[1]}"] * shape(t)[0] if shape(t) else [t])]
         return [dict(ins, opKey=f"{ins['opKey']} {typed(ins)}", defs=defs, reads=reads)]
     if how == "structure":
-        return structural(ins, known)
+        # A scalar operand can be a result of G_UNMERGE_VALUES, which has another name now.
+        reads = [r if shape(r["type"]) else known.expand(r)[0] for r in ins["reads"]]
+        return structural(dict(ins, reads=reads), known)
     if how == "phi":
         n, w = shape(ins["defs"][0])
         return [dict(ins, id=f"{ins['id']}~{k}", defs=[f"i{w}"]) for k in range(n)]

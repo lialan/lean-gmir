@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -22,16 +23,16 @@ import region_compose
 import region_fixtures as fx
 import region_graph
 import region_program
-import region_replay
 import region_schedule
 import region_vector
 import test_flags
 import vector_cases
 from mir import Invalid, Unsupported
-from region_core.canon import RegionError, digest, loads
+from region_core.canon import RegionError, loads
 from region_core.exec import POISON
+from region_core.storage import shared_inputs, units
 from test_region_choice import refines, registers as entry_registers
-from test_region_replay import edit, reseal
+from test_region_replay import answers, forged
 
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY)")
@@ -344,15 +345,20 @@ class Import(unittest.TestCase):
     def test_two_shapes_of_one_register(self):
         """The inputs would have different names. So the pair has no claim, and in particular no counterexample."""
         def check(old, new):
-            region_vector.check_views(old, new, region_graph.units)
+            region_vector.check_views(old, new, units)
         pair = "$vgpr0_vgpr1"
         check([pair + "[0:2xi32]", "$vgpr2_lo16"], [pair + "[1:2xi32]", "$vgpr2_hi16", "$sgpr0"])
         for old, new in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", pair), (pair + "[0:2xi32]", "$vgpr1"),
-                         (pair, "$vgpr0"), ("$vgpr2", "$vgpr2_lo16"), (pair, "$vgpr1_vgpr2")):
+                         (pair + "[0:2xi32]", "$vgpr1_vgpr2"), ("$vgpr2[0:2xi16]", "$vgpr2_lo16")):
             with self.subTest(old=old, new=new):
                 for sides in (([old], [new]), ([new], [old]), ([old, new], [])):
                     with self.assertRaisesRegex(Unsupported, "register-view"):
                         check(*sides)
+        # Without lanes, the contract has the rule (`register-overlap`). A function can read a part of what it returns.
+        for old, new in ((pair, "$vgpr0"), ("$vgpr2", "$vgpr2_lo16"), (pair, "$vgpr1_vgpr2")):
+            with self.subTest(old=old, new=new):
+                check([old], [new])
+                self.assertIsNotNone(shared_inputs([old], [new]))
 
 
 class Schedule(unittest.TestCase):
@@ -371,7 +377,7 @@ class Schedule(unittest.TestCase):
         """A read, a write after a read and a second write keep their order."""
         insts = [(32, 1, "a"), (32, 2, "b"), (32, 1, "c"), (32, 3, "d")]
         reads = dict(a=[(32, 9)], b=[(32, 1)], c=[(32, 8)], d=[(32, 8)])
-        self.assertEqual(region_schedule.depends(insts, lambda i: reads[i[2]]), [set(), {0}, {0, 1}, set()])
+        self.assertEqual(region_schedule.depends(insts, lambda i: reads[i[2]], lambda i: i[:2]), [set(), {0}, {0, 1}, set()])
 
 
 class Slots(unittest.TestCase):
@@ -393,10 +399,10 @@ class Slots(unittest.TestCase):
 
 
 class Choices(unittest.TestCase):
-    """27C03 in the model. `Production.test_pairs_with_choices` checks the verdicts of the same pairs."""
+    """27C03: the model of the choices against an enumeration. `Production` has the function proofs of the same pairs."""
 
     def test_the_model_and_the_reference(self):
-        for name, (source, target, good) in vector_cases.waiting().items():
+        for name, (source, target, good) in vector_cases.choices().items():
             a, b = (region_choice.ChoiceProgram(graph(x)) for x in (source, target))
             answers = []
             for x in (None, 0, 1, 2, 3):
@@ -411,7 +417,8 @@ class Choices(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(all(answers), good)
 
-    def results(self, lines, x):
+    @staticmethod
+    def results(lines, x):
         out = set()
         for coins in itertools.product(range(4), repeat=2):
             rest = iter(coins)
@@ -419,7 +426,7 @@ class Choices(unittest.TestCase):
         return out
 
     def test_each_lane_alone_is_not_enough(self):
-        source, target, _ = vector_cases.waiting()["c03_splat_to_two_freezes"]
+        source, target, _ = vector_cases.choices()["c03_splat_to_two_freezes"]
         old, new = self.results(source, None), self.results(target, None)
         for k in (0, 1):
             self.assertEqual({r[k] for r in old}, {r[k] for r in new})
@@ -451,6 +458,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
             with self.subTest(name):
                 row = self.rows[name]
                 self.assertEqual((row["status"], row["scope"]), (vector_cases.SAME, None))
+                self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
                 self.assertFalse(row["regionInstances"])
         everything = self.cases, self.rows
         self.cases, self.rows = ({n: x for n, x in part.items() if n not in same} for part in everything)
@@ -471,6 +479,14 @@ class Production(test_flags.Pairs, unittest.TestCase):
     def test_the_verdicts_agree_with_langref(self):
         for name, (source, target, expected) in self.cases.items():
             types = entry_types(source, target)
+            if name in vector_cases.choices():
+                # `Choices` compares each one with an enumeration of all inputs and choices.
+                if expected == flag_cases.REFUTED:
+                    x = self.given(name, types)["$vgpr0"]
+                    old, new = Choices.results(source, x), Choices.results(target, x)
+                    with self.subTest(name):
+                        self.assertTrue(any(not any(all(p in (None, q) for p, q in zip(s, t)) for s in old) for t in new), x)
+                continue
             bad = [p for p in self.points(types) if not allowed(run(source, p), run(target, p))]
             with self.subTest(name):
                 if expected != flag_cases.OPEN:
@@ -535,23 +551,20 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.fail("no such composition")
 
     def rejects(self, path, **changes):
-        before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
-        for name, change in changes.items():
-            try:
-                edit(path, "composition.json", change)
-                edit(path, "function.json", lambda d: d.update(composition=digest(loads((path / "composition.json").read_bytes()))))
-                reseal(path)
-                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
-                    region_replay.strict(path)
-            finally:
-                for p, data in before.items():
-                    p.write_bytes(data)
-        self.assertEqual(region_replay.strict(path)["status"], "ACCEPTED")
+        """Each change has correct digests in all files, so the check of the composition decides."""
+        copies = forged(path, changes)
+        for copied in copies:
+            self.addCleanup(shutil.rmtree, copied)
+        *found, last = answers([*copies, path], jobs=4)
+        for name, answer in zip(changes, found, strict=True):
+            with self.subTest(name):
+                self.assertRegex(answer, "^REJECTED ")
+                self.assertNotIn("proof-plan", answer)
+        self.assertEqual(last, "ACCEPTED")
 
     def diff(self, folder, cases):
         """The output directory and the report rows of one more run."""
-        here = self.root / folder
-        here.mkdir()
+        here = Path(tempfile.mkdtemp(prefix=folder + "-", dir=self.root))
         for side, which in enumerate(("before", "after")):
             (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
         done = test_flags.gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
@@ -559,25 +572,8 @@ class Production(test_flags.Pairs, unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return here / "out", json.loads((here / "out/report.json").read_text())["functions"]
 
-    def test_pairs_with_choices(self):
-        """27C03: each verdict is the result of the contract, and strict replay accepts each claim."""
-        cases, undecided = self.CASES.waiting(), self.CASES.UNDECIDED
-        out, rows = self.diff("waiting", cases)
-        self.assertEqual(set(rows), set(cases))
-        code, answer, err = test_flags.replay(out)
-        self.assertFalse(code, err)
-        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
-        for name, (_, _, good) in cases.items():
-            with self.subTest(name):
-                want = undecided.get(name, vector_cases.PROVED if good else vector_cases.REFUTED)
-                self.assertEqual(rows[name]["status"], want)
-                if name in undecided:
-                    self.assertNotIn((rows[name].get("function") or {}).get("status"), ("PROVED", "REFUTED"))
-                else:
-                    self.assertEqual((replays[name]["status"], replays[name]["claim"]["status"]), ("ACCEPTED", want))
-
     def test_pairs_without_a_claim(self):
-        """The functions have no meaning here."""
+        """Two names of one register, and an index that the verifier rejects."""
         self.unclaimed(vector_cases.rejected())
 
     def unclaimed(self, cases):

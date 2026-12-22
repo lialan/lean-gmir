@@ -65,6 +65,8 @@ class Facts:
             return f"(Inst.edge {a} {str(b).lower()})"
         require(kind == "def" and type(b) is int and a < len(self.blocks) and 0 <= b < len(self.blocks[a][0]),
                 "composition fact instruction")
+        # The first field of a choice site is its name. A site has no equation: its result is a choice.
+        require(type(self.blocks[a][0][b][0]) is int, "composition fact of a nondeterministic value")
         self.names[a, b] = f"F_{a}_{b}"
         return self.names[a, b]
 
@@ -113,6 +115,13 @@ class Facts:
         sim = f"s_{b}_{k}" if contextual else f"(s_{b}_{k}.under _)"
         return (f"theorem f_{b}_{k} : {'EachSimOn' if each else 'InstsSimOn'} {self.list(before)} {relations[0]} {names['old']} {names['new']} "
                 f"{relations[1]} {self.list(step['facts'])} := .step {sim} (.mk {why} (by decide +kernel) rfl)")
+
+    def site(self, b, k, before, step, relations, texts):
+        """The step theorem of a choice site. Lean checks that each fact about another register stays."""
+        require(all(ref in before for ref in step["facts"]), "composition fact without a reason")
+        keep = rows([before.index(ref) for ref in step["facts"]], "facts")
+        return (f"theorem f_{b}_{k} : ChoicesSimOn {self.list(before)} {relations[0]} {texts['old']} {texts['new']} "
+                f"{relations[1]} {self.list(step['facts'])} := .step s_{b}_{k} (.kept {keep} (by decide +kernel) rfl)")
 
     def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text, lifted):
         """The theorem of a changed region that uses facts. `lifted`: the caller lifts it to each reading."""

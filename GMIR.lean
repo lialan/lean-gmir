@@ -82,7 +82,9 @@ import GMIR.FPRoundTrip
 import GMIR.Vector
 import GMIR.VectorLanes
 import GMIR.VectorCast
+import GMIR.VectorPairs
 import GMIR.Reorder
+import GMIR.ChoiceReorder
 import GMIR.Indexed
 import GMIR.FPFold
 import GMIR.FPArithRules
