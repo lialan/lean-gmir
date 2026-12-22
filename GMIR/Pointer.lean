@@ -146,6 +146,20 @@ theorem Object.Apart.addresses_differ {w : Nat} {x y : Object w} (h : x.Apart y)
   rw [x.address ha, y.address hb] at this
   rcases h with h | h <;> omega
 
+/-- 28A04: two offsets from one base differ at each place of the object, or at none. A refutation shows one place. With
+    this theorem it holds for the place that the compiler selects. -/
+theorem offsets_differ_at_each_place {w : Nat} (x y a b : BitVec w) : x + a ≠ x + b ↔ y + a ≠ y + b := by
+  rw [ne_eq, ne_eq, BitVec.add_right_inj, BitVec.add_right_inj]
+
+/-- 28A04: the distance of two objects is no property of the objects. Two frames with the objects of 16 bytes show it:
+    the second one has a gap. So a difference at one place is no refutation for another place. -/
+theorem distance_depends_on_the_place :
+    let a : Object 32 := ⟨4096, 16, by decide⟩
+    let b : Object 32 := ⟨4112, 16, by decide⟩
+    let c : Object 32 := ⟨4128, 16, by decide⟩
+    a.Apart b ∧ a.Apart c ∧ b.base - a.base = 16 ∧ c.base - a.base ≠ 16 :=
+  ⟨.inl (by decide), .inl (by decide), by decide, by decide⟩
+
 /-- 28A01: `p + 4 + 8` and `p + 12` read one byte, for each object, memory and address. -/
 theorem read_chain {w : Nat} (p : Ptr w) (m : Memory w) (a b : BitVec w) :
     ((p.add a).add b).read m = (p.add (a + b)).read m := by
@@ -298,6 +312,18 @@ theorem object_address_exact {w : Nat} (k : Nat) (a : BitVec w) : Aligned k a �
 /-- 28A08: a mask of the known zero bits keeps the address. -/
 theorem mask_aligned {w : Nat} {k : Nat} {p : BitVec w} (h : Aligned k p) : p &&& (BitVec.allOnes w <<< k) = p := by
   rw [and_mask, (alignDown_eq_iff k p).mpr h]
+
+/-- 28A08: a mask of an aligned base and an offset masks only the offset. So the result has the same form at each place
+    of the object. -/
+theorem aligned_add_mask {w k : Nat} (hk : k ≤ w) {p : BitVec w} (h : Aligned k p) (c : BitVec w) :
+    (p + c) &&& (BitVec.allOnes w <<< k) = p + alignDown k c := by
+  obtain ⟨d, rfl⟩ := Nat.exists_eq_add_of_le hk
+  obtain ⟨q, hq⟩ := h
+  have pos : 0 < 2 ^ k := Nat.two_pow_pos k
+  rw [and_mask]
+  apply BitVec.eq_of_toNat_eq
+  rw [alignDown_toNat, BitVec.toNat_add, BitVec.toNat_add, alignDown_toNat, hq, Nat.pow_add, Nat.mod_mul_right_div_self,
+    Nat.mul_add_div pos, Nat.mul_comm (c.toNat / 2 ^ k), ← Nat.mul_add, Nat.mul_mod_mul_left, Nat.mul_comm]
 
 /-- 28A08: `p + 4` loses the alignment of `p`, and the mask changes it. -/
 theorem mask_after_add {w : Nat} (hw : 4 < w) {p : BitVec w} (h : Aligned 4 p) :

@@ -25,7 +25,7 @@ SOURCE = (fx.ROOT / "GMIR/Pointer.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 WIDE = "$vgpr0_vgpr1"
 # Size and alignment in bytes. The objects of one list have no common byte.
-GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32), "@l": (4, 4)}
+GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32)}
 # `!absolute_symbol` gives the address of these objects.
 FIXED = {"@u": 16, "@llvm.amdgcn.module.lds": 16}
 
@@ -41,14 +41,22 @@ def frame_objects(lines):
 
 
 def layout(rng, frame):
-    """One possible address for each object: aligned, not zero and apart from the other objects."""
-    found = dict(FIXED)
-    for objects in (frame, GLOBAL):
-        at = rng.randrange(1, 4096)
-        for name in rng.sample(sorted(objects), len(objects)):
-            size, align = objects[name]
-            at = -(-at // align) * align + rng.randrange(4) * align
-            found[name], at = at, at + size
+    """One possible address for each object: aligned, not zero and apart from the other objects.
+
+    The frame objects follow each other from one base, in the order of the index (PrologEpilogInserter.cpp). A
+    scavenging slot of 4 bytes can be before them.
+    """
+    found, most = dict(FIXED), max([align for _, align in frame.values()], default=1)
+    at = max(rng.randrange(256), 1) * max(most, 16) + rng.choice((0, 4))
+    for name in sorted(frame, key=lambda x: int(x[1:])):
+        size, align = frame[name]
+        found[name] = -(-at // align) * align
+        at = found[name] + size
+    at = rng.randrange(1, 4096)
+    for name in rng.sample(sorted(GLOBAL), len(GLOBAL)):
+        size, align = GLOBAL[name]
+        at = -(-at // align) * align + rng.randrange(4) * align
+        found[name], at = at, at + size
     return found
 
 
@@ -92,6 +100,10 @@ def run(lines, inputs, objects):
             regs[name] = None
         elif op == "G_PTR_ADD":
             regs[name] = sum(values) % size
+        elif op == "G_SUB":
+            regs[name] = (values[0] - values[1]) % size
+        elif op == "G_XOR":
+            regs[name] = values[0] ^ values[1]
         elif op == "G_PTRMASK":
             regs[name] = values[0] & values[1]
         elif op == "G_ASSERT_ALIGN":
@@ -178,6 +190,8 @@ class Production(test_flags.Pairs):
                 self.assertEqual(any(differs(source, target, p) for p in points), expected == REFUTED)
                 if expected != REFUTED:
                     continue
+                # The compiler selects the layout of the frame, so each layout must show the difference.
+                self.assertTrue(not frame or all(differs(source, target, p) for p in points))
                 given = self.rows[name]["function"]["inputs"]
                 objects = {("%" if d[0] == "frame" else "@") + d[1]: v & -d[3]
                            for x, v in given.items() if (d := region_pointer.described(x))}
@@ -197,25 +211,29 @@ class Production(test_flags.Pairs):
 
 
 UNMATCHED = "unmatched-object"
+PLACE = "can depend on the place of the objects"
+# A local difference only. Each sample has the frame layout of the compiler, so no sample shows a difference.
+NEAR = "REGIONS_REFUTED"
 
 
-def back(*names):
+def back(*names, gap=UNMATCHED):
     """The gap of each pair in both directions."""
-    return {x + end: UNMATCHED for x in names for end in ("", "_back")}
+    return {x + end: gap for x in names for end in ("", "_back")}
 
 
 class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
     GAPS = dict(back("frame_exchanged", "frame_exchanged_index", "frame_moved", "frame_added_before", "frame_added_after",
-                     "frame_added_between"), frame_apart="REGIONS_REFUTED", frame_declared_twice=UNMATCHED,
+                     "frame_added_between"), **back("frame_distance", "frame_end", gap=NEAR),
+                **back("frame_constant", gap=PLACE), frame_mask_weak=PLACE, frame_apart=NEAR, frame_declared_twice=UNMATCHED,
                 frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object")
 
 
 class Printed(Production, unittest.TestCase):
-    """The pair of the review in the printed form of llc, a new name (P) and another index (R)."""
+    """The pairs of the reviews in the printed form of llc, a new name (P) and another index (R)."""
     CASES = type("Cases", (), dict(build=staticmethod(object_cases.llc_pairs)))
     MODULE = staticmethod(object_cases.llc_module)
-    GAPS = back("llc_moved")
+    GAPS = {**back("llc_moved", "llc_local"), **back("llc_distance", gap=NEAR)}
 
 
 @fx.real_library_check
@@ -224,9 +242,11 @@ class Globals(Production, unittest.TestCase):
     GAPS = dict(global_weak="can have one address", global_external="can have one address",
                 global_mergeable="can have one address", global_alias="unmodeled-object",
                 global_declared_twice=UNMATCHED, global_local_empty="unmodeled-object",
-                global_local="the compiler can know the address", global_absolute="the compiler can know the address",
+                global_local=UNMATCHED, global_local_chain=UNMATCHED, global_local_range=UNMATCHED,
+                global_local_constant="the compiler can know the address", global_absolute="the compiler can know the address",
                 global_metadata=UNMATCHED, global_callee_trap="unmodeled-object", global_renamed=UNMATCHED,
-                global_local_dynamic="unmodeled-object", global_unmentioned=UNMATCHED, **back("global_exchanged"))
+                global_local_dynamic="unmodeled-object", global_unmentioned=UNMATCHED, **back("global_exchanged"),
+                **back("global_distance", gap=PLACE))
 
     def test_forged_layouts_are_rejected(self):
         """A witness with an impossible place of the objects, or another object name, does not pass strict replay."""
@@ -288,7 +308,7 @@ class Import(unittest.TestCase):
                                global_offsets=r"\$object\.global\.a\.[0-9a-f]{12}\.size64\.align16\.strong",
                                global_weak_chain=r"\$object\.global\.w\.[0-9a-f]{12}\.size8\.align8\.weak",
                                global_mergeable=r"\$object\.global\.m\.[0-9a-f]{12}\.size8\.align8\.weak",
-                               global_local=r"\$object\.global\.l\.[0-9a-f]{12}\.size4\.align4\.fixed",
+                               global_local_constant=r"\$object\.global\.u\.[0-9a-f]{12}\.size128\.align16\.fixed",
                                global_absolute=r"\$object\.global\.s\.[0-9a-f]{12}\.size8\.align8\.fixed").items():
             with self.subTest(name):
                 found, = self.locations(self.graph(name))
@@ -353,16 +373,44 @@ class Import(unittest.TestCase):
             return found, {x: 4096 * (k + 1) for k, (x, _) in enumerate(inputs)}, dict(old=end, new=end), \
                 dict(entry=dict(inputs=rows), conclusion="behavioral_refinement")
         good = {}
-        for name in ("frame_other_index", "frame_objects", "global_objects"):
+        for name in ("frame_other_index", "frame_objects", "global_objects", "frame_last"):
             found = graphs(name)
             good[name] = [(r["loc"], r["type"]) for s in ("old", "new") for i in found[s]["instrs"] for r in i["reads"] if "loc" in r]
             with self.subTest(name):
                 self.assertEqual(len(set(good[name])), 2)
                 self.assertIn("Refutation.top", region_program.render_refutation(*witness(found, good[name]))[0])
         for name, like in (("frame_moved", "frame_other_index"), ("frame_exchanged_index", "frame_other_index"),
-                           ("global_renamed", "global_objects"), ("global_unmentioned", "global_objects")):
+                           ("global_renamed", "global_objects"), ("global_unmentioned", "global_objects"),
+                           ("frame_end", "frame_last"), ("frame_distance", "frame_last"), ("frame_mask_weak", "frame_objects")):
             with self.subTest(name), self.assertRaises((BindingError, region_program.Unsupported)):
                 adapter.refutation_check(*witness(graphs(name), good[like]))
+
+    def test_the_pairs_of_the_review_have_no_verdict(self):
+        """The interpreter with the addresses that llc selects, and the strict replay of a verdict on these pairs."""
+        pairs = object_cases.llc_pairs()
+        near, sixteen = pairs["llc_distance"][:2]
+        for k in range(50):
+            objects = layout(random.Random(k), frame_objects(near))
+            self.assertEqual((run(near, {}, objects), run(sixteen, {}, objects)), (16, 16))
+        # The legalizer visits the last instruction first: @y, then @x.
+        both, single = pairs["llc_local"][:2]
+        self.assertEqual((run(both, {}, {"@y": 0, "@x": 4}), run(single, {}, {"@x": 0})), (4, 0))
+        adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
+        adapter.audited = True  # The library check is not the subject.
+        for name in ("llc_distance", "llc_distance_back", "llc_local", "llc_local_back"):
+            old, new = (object_cases.llc_module({"f": x}) for x in pairs[name][:2])
+            graphs = {s: region_replay.project(a, "f", s, other=b)[2].doc for s, a, b in (("old", old, new), ("new", new, old))}
+            found = sorted({r["loc"] for g in graphs.values() for i in g["instrs"] for r in i["reads"] if "loc" in r})
+            self.assertEqual(len(found), 2 * name.startswith("llc_distance"))
+            with self.subTest(name), self.assertRaisesRegex((BindingError, region_program.Unsupported), "place of the objects|unmodeled-effect"):
+                # The witness of the review: 32 against 16.
+                adapter.refutation_check(graphs, dict(zip(found, (4096, 4128))), dict(old=end, new=end), dict(
+                    entry=dict(inputs=[dict(location=x, type="i32") for x in found]), conclusion="behavioral_refinement"))
+            if name.startswith("llc_local"):
+                # Each Lean program of a proof comes from these graphs, and they have none.
+                for g in graphs.values():
+                    with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-effect"):
+                        region_program.Program(g)
 
     def test_the_correspondence_ignores_debug_information(self):
         """An internal global needs one IR text of the function and equal declarations in it. Metadata does not count."""
@@ -404,7 +452,7 @@ class Import(unittest.TestCase):
         """AMDGPUBaseInfo.h, isModuleEntryFunctionCC."""
         for convention, known in (("amdgpu_kernel ", True), ("spir_kernel ", True), ("amdgpu_cs ", True),
                                   ("amdgpu_gfx ", True), ("", False), ("fastcc ", False), ("amdgpu_gfx_whole_wave ", False)):
-            for name, want in (("l", known), ("llvm.amdgcn.module.lds", True)):
+            for name, want in (("u", known), ("llvm.amdgcn.module.lds", True)):
                 lines = object_cases.Side([f"%0:_(p3) = G_GLOBAL_VALUE @{name}", "$vgpr0 = COPY %0(p3)",
                                            "S_ENDPGM 0, implicit $vgpr0"])
                 lines.uses = ["@" + name]
@@ -483,15 +531,77 @@ class Layout(unittest.TestCase):
             self.check({a: 4096}, [b])
 
     def test_the_samples_are_possible_places(self):
-        names = ["$object.frame.a.0123456789ab.size16.align16.strong", "$object.frame.b.0123456789ab.size8.align4.strong",
-                 "$object.global.g.0123456789ab.size64.align32.strong"]
+        names = ["$object.frame.2.0123456789ab.size12.align16.strong", "$object.frame.10.0123456789ab.size8.align8.strong",
+                 "$object.global.g.0123456789ab.size64.align32.strong", "$object.global.h.0123456789ab.size4.align4.strong"]
         rng, seen = random.Random(1), set()
         for _ in range(100):
             row = region_pointer.place({x: rng.getrandbits(32) for x in names})
             self.check(row)
-            seen.add(row[names[1]] % 16)
+            # One frame base, and the next object starts at the next aligned address.
+            self.assertEqual((row[names[0]] % 16, row[names[1]] - row[names[0]]), (0, 16))
+            seen.add(row[names[3]] % 16)
         # An alignment of 4 gives each multiple of 4, so a mask of 16 bytes has a counterexample.
         self.assertEqual(seen, {0, 4, 8, 12})
+
+    def test_a_refutation_holds_at_each_place(self):
+        """`require_each_place` on programs of one, two or four blocks. Register k is the result of row k."""
+        a, b, w = 1 << 50, 2 << 50, 32
+        names = {a: "$object.frame.0.0123456789ab.size16.align16.strong", b: "$object.frame.1.0123456789ab.size8.align4.strong"}
+        one, two, free = ("in", a, w), ("in", b, w), ("in", 3 << 50, w)
+
+        def lit(value):
+            return "lit", w, format(value % (1 << w), "08x")
+
+        def rows(*exprs, start=0):
+            return [(1 if e[0] == "op" and e[1].startswith("G_ICMP") else w, start + k, e) for k, e in enumerate(exprs)]
+
+        def op(key, *args):
+            return "op", key, 1 if key.startswith("G_ICMP") else w, [("in", x, w) if type(x) is int else x for x in args]
+
+        def straight(*exprs):
+            return [(rows(*exprs), ("ret", "SI_RETURN", [(w, len(exprs) - 1)]))]
+        base, other = op("G_AND", one, lit(-16)), op("G_AND", two, lit(-4))
+
+        def branch(condition, left, right):
+            """Return `left` or `right`. Register 9 is the condition."""
+            return [(rows(base, other) + [(1, 9, condition)],
+                     ("brcond", 9, 1, [(w, 8, left)], 2, [(w, 8, right)])),
+                    ([], ("br", 2, [(w, 8, ("in", 8, w))])), ([], ("ret", "SI_RETURN", [(w, 8)]))]
+        chain = straight(base, op("G_ADD", 0, lit(4)))
+        good = dict(
+            offsets=(chain, straight(base, op("G_ADD", lit(8), 0))), objects=(straight(base), straight(other)),
+            last=(straight(base, op("G_ADD", 0, lit(15))), straight(other, op("G_ADD", 0, lit(7)))),
+            mask=(straight(base, op("G_ADD", 0, lit(4)), op("G_AND", 1, lit(-16))), chain),
+            back=(straight(base, op("G_ADD", 0, lit(20)), op("G_SUB", 1, lit(20))), straight(other)),
+            same=(straight(base, op("G_ADD", 0, lit(4)), op("G_SUB", 1, 0)), straight(lit(5))),
+            select=(straight(base, other, op("G_SELECT", ("in", 7 << 50, 1), 0, 1)), straight(base)),
+            values=(straight(free), straight(lit(1))),
+            branch=(branch(("in", 7 << 50, 1), ("in", 0, w), ("in", 1, w)), straight(base)))
+        bad = dict(
+            distance=(straight(base, other, op("G_SUB", 1, 0)), straight(lit(16))), end=(straight(base, op("G_ADD", 0, lit(16))), straight(other)),
+            before=(straight(base), straight(other, op("G_ADD", 0, lit(-1)))), constant=(straight(base), straight(lit(16))),
+            register=(straight(base), straight(free)), mask=(straight(other, op("G_AND", 0, lit(-16))), straight(other)),
+            low=(straight(base, op("G_AND", 0, lit(15))), straight(lit(1))), raw=(straight(one), straight(base)),
+            index=(straight(base, op("G_ADD", 0, free)), straight(base)), wrap=(straight(base, op("G_ADD+nuw", 0, lit(4))), straight(base)),
+            order=(branch(op("G_ICMP:ult", 0, 1), lit(1), lit(2)), straight(lit(1))),
+            compare=(straight(base, op("G_ICMP:eq", 0, lit(16)), op("G_ZEXT", ("in", 1, 1))), straight(lit(1))),
+            divide=(straight(base, op("G_UDIV", lit(1), 0), lit(1)), straight(lit(2))),
+            loop=([(rows(base), ("br", 1, [(w, 8, ("in", 0, w))])),
+                   ([(w, 7, op("G_ADD", 8, lit(4)))], ("brcond", 6, 1, [(w, 8, ("in", 7, w))], 2, [])),
+                   ([], ("ret", "SI_RETURN", [(w, 8)]))], straight(base)))
+        for name, (old, new) in good.items():
+            with self.subTest(name):
+                region_pointer.require_each_place(old, new, names)
+                region_pointer.require_each_place(new, old, names)
+        for name, (old, new) in bad.items():
+            for one_side, two_side in ((old, new), (new, old)):
+                with self.subTest(name), self.assertRaisesRegex(RegionError, "place of the objects"):
+                    region_pointer.require_each_place(one_side, two_side, names)
+        # Only a global can be alone.
+        alone = straight(op("G_AND", one, lit(-8)), op("G_AND", 0, lit(-16))), straight(op("G_AND", one, lit(-8)))
+        region_pointer.require_each_place(*alone, {a: "$object.global.g.0123456789ab.size8.align8.strong"})
+        with self.assertRaises(RegionError):
+            region_pointer.require_each_place(*alone, {a: "$object.frame.0.0123456789ab.size8.align8.strong"})
 
 
 if __name__ == "__main__":

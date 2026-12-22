@@ -1209,7 +1209,8 @@ def render_refutation(graphs, inputs, ends, contract):
     sides = programs(graphs)
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
-    region_pointer.require_layout(graphs, inputs)
+    objects = region_pointer.require_layout(graphs, inputs)
+    region_pointer.require_each_place(sides["old"].blocks, sides["new"].blocks, {location(x): x for x in objects})
     # The inputs are independent. A proof can use that, because it covers more states. A refutation cannot: two views
     # of one register, also of two functions, have values that no machine state gives.
     shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])

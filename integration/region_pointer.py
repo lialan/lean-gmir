@@ -15,8 +15,8 @@ Objects. The address of a frame object or a global is an unknown input of the
 function, `$object.CLASS.NAME.DIGEST.sizeN.alignN.KIND`. The address is the input
 with its low bits cleared to the declared alignment, and nothing else is known. Thus
 a proof holds for each place of each object, and two names never count as two
-addresses. A refutation also needs a possible place of the objects: `require_layout`
-checks this.
+addresses. A refutation holds for one place only. So `require_layout` needs a possible
+place, and `require_each_place` needs a difference that no other place removes.
 
 Two captures share an input only if `correspond` confirms that it is one address.
 This is the only decision about the objects of a pair. The proof, the refutation and
@@ -33,9 +33,16 @@ function gets no verdict.
   attribute group and metadata node that the declaration refers to. A compiler can
   rename an internal or private global. Its name counts only if both captures have one
   IR text of the function that names it, with equal declarations in this text.
+* Local memory. `!absolute_symbol` with one address must place the variable. The compiler
+  places each other variable at its first use in the legalizer. The order of the uses can
+  be different in two captures, so such a variable has no partner.
 
 Local memory has an address only in a module entry function. The legalizer writes
 a trap for a use in another function, so such a use has no model.
+
+The captures do not state the offset of a frame object from the stack base: spills and
+scavenging slots can come before it, and a kernel has a constant base. So the distance
+of two objects is a fact that the compiler knows and this model does not.
 
 `G_ASSERT_ALIGN` gives poison if the promise is false. It says nothing about its
 operand, so another use of the operand on another path gets no alignment.
@@ -48,12 +55,16 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 * AMDGPUTargetMachine.cpp:1003: casts between the spaces 0, 1 and 4 keep the bits.
 * AMDGPULegalizerInfo.cpp:2628-2734: the casts between 0 and 3. From flat to local, the low half stays and
   null 0 becomes -1. From local to flat, the high half is the aperture and null -1 becomes 0. The aperture is
-  the high half of $src_shared_base, which is an input here.
+  the high half of $src_shared_base, which is an input here. A subtarget without this register loads the
+  aperture from memory (2497-2568). The input is then only the name of an unknown aperture: a proof holds for
+  each value, and no refutation uses it.
 * AMDGPULegalizerInfo.cpp:2628-2763: each other cast reads the scratch base, the lane number or function
   information, or has no defined result.
 * AMDGPULegalizerInfo.cpp:3410-3427: local memory in a function that is not a module entry.
 * AMDGPUBaseInfo.h:1419-1466: the calling conventions of a module entry.
-* AMDGPUMachineFunctionInfo.cpp:98-132, 196-213: `!absolute_symbol` gives the address of local memory.
+* AMDGPUMachineFunctionInfo.cpp:88-145, 196-213: `!absolute_symbol` with one element gives the address of
+  local memory. Each other variable gets the next free address at its first use.
+* PrologEpilogInserter.cpp:716-742, 862-1121: the offsets of the frame objects.
 * MIRPrinter.cpp:470-495: the number and the alloca name of a frame object.
 * legalize-addrspacecast.mir: the legalizer writes the casts that keep the bits as G_BITCAST.
 * GISelValueTracking.cpp:61-68, 422-427, 849-858: the immediate of G_ASSERT_ALIGN is the alignment in
@@ -104,6 +115,8 @@ GLOBAL = re.compile(r"(@[-\w$.]+) = ((?:[a-z_]+(?:\([^()]*\))? )*?)(global|const
 # The witness of a refutation places each object below this address. It is less than the scratch limit of a lane
 # of each subtarget (GCNSubtarget.h:185-202), so the high bits that LLVM knows to be zero are zero.
 LIMIT = 1 << 16
+# The largest number of values that `require_each_place` follows for one register.
+FORMS = 32
 # With one of these words, the definition is the one of this module.
 OWN = {"internal", "private", "dso_local", "hidden", "protected"}
 
@@ -141,6 +154,13 @@ def size_of(ty):
     if m := re.match(r"(half|bfloat|float|double)\b", ty):
         return dict(half=2, bfloat=2, float=4, double=8)[m[1]], ty[m.end():]
     return None, ty
+
+
+def placed(module, rest):
+    """True if `!absolute_symbol` gives one address of 32 bits (get32BitAbsoluteAddress)."""
+    refs = re.findall(r"!absolute_symbol (!\d+)\b", rest)
+    m = re.search(r"\{i\d+ (\d+), i\d+ (\d+)\}", module.expand(refs[0])) if len(refs) == 1 else None
+    return bool(m) and int(m[2]) == int(m[1]) + 1 <= 1 << 32
 
 
 def declaration(module, types, text):
@@ -219,7 +239,8 @@ def declarations(text):
         if "absolute_symbol" in rest:
             kind = "fixed"
         rows[m[1]] = dict(space=space, size=size_of(rest)[0], align=int(aligns[0]) if len(aligns) == 1 else None,
-                          kind=kind, digest=bound, local=bool(others & {"internal", "private"}))
+                          kind=kind, digest=bound, local=bool(others & {"internal", "private"}),
+                          placed=placed(module, rest))
     same = {}
     for name, body in bodies.items():
         body = "\n".join(body)
@@ -271,7 +292,7 @@ def correspond(one, two):
     (rows, _, _, ties), (again, _, _, others) = (declarations(m.text) for m in (one, two))
     tie, objects = ties.get(one.name, (None, ()))
     same = tie is not None and tie == others.get(two.name, (None,))[0]
-    shared = {x: row for x, row in rows.items() if again.get(x) == row
+    shared = {x: row for x, row in rows.items() if again.get(x) == row and (row["space"] != 3 or row["placed"])
               and (not row["local"] or x == MODULE_LDS or same and x in objects)}
     return frame, shared
 
@@ -316,7 +337,7 @@ class Machine:
             return None, "unmodeled-object"
         if operand not in self.pair[1]:
             return None, "unmatched-object"
-        # The compiler places local memory itself and can then use each address as a constant.
+        # The compiler knows the address of local memory and can use it as a constant.
         kind = "fixed" if space == 3 or not row["align"] or not row["size"] else row["kind"]
         plain = re.sub(r"[^-\w$]", "_", operand[1:])
         return f"$object.global.{plain}.{row['digest']}.size{row['size'] or 0}.align{row['align'] or 1}.{kind}", None
@@ -340,14 +361,21 @@ def described(name):
 
 def place(row):
     """Give the object inputs of one sample possible addresses. The other inputs stay. Not trusted."""
-    names = sorted(filter(described, row))
+    names = sorted(filter(described, row), key=lambda x: (described(x)[0], described(x)[1].zfill(9)))
     if not names:
         return row
-    row, at = dict(row), 4096
+    row, at, most = dict(row), 4096, max([described(x)[3] for x in names if described(x)[0] == "frame"], default=0)
     for x in names:
-        _, _, size, align, _ = described(x)
-        at = -(-at // align) * align + row[x] % 4 * align
-        row[x], at = at, at + size + 16
+        cls, _, size, align, _ = described(x)
+        if cls == "global":
+            at = -(-at // align) * align + row[x] % 4 * align
+            row[x], at = at, at + size + 16
+            continue
+        # The frame has one base, and the objects follow each other in the order of the index.
+        if most:
+            at, most = -(-at // most) * most + row[x] % 4 * most, 0
+        row[x] = -(-at // align) * align
+        at = row[x] + size
     return row
 
 
@@ -356,14 +384,15 @@ def require_layout(graphs, inputs):
 
     A proof covers each place. A refutation shows one place, so this place must be possible. `correspond` has decided
     which objects of the two captures are the same: an object without a partner is no input.
+    Returns the names of the objects.
     """
     def demand(condition, message):
         if not condition:
             raise RegionError("object layout: " + message)
     names = {r["loc"] for g in graphs.values() for i in g["instrs"] for r in i["reads"] if "loc" in r}
     demand(not any(x.startswith(FIXED) for x in names), "a refutation cannot select an aperture")
-    spans = []
-    for x in sorted(filter(described, names)):
+    spans, objects = [], sorted(filter(described, names))
+    for x in objects:
         cls, name, size, align, kind = described(x)
         label = f"{cls} object {name}"
         demand(kind != "fixed", f"the compiler can know the address of {label}")
@@ -381,6 +410,111 @@ def require_layout(graphs, inputs):
     for x, value in inputs.items():
         demand(described(x) or not any(low <= value <= high for _, _, low, high, _ in spans),
                f"the input {x} is an address of an object")
+    return objects
+
+
+def require_each_place(old, new, objects):
+    """Reject a counterexample whose difference can depend on the place of the objects.
+
+    `old` and `new` are the blocks of the two `region_program.Program`. `objects` gives the name of the object input
+    at each location. The compiler fixes the place, and the captures do not state it. So the difference at the place
+    of the witness must exist at each place. This function follows each address through both programs:
+
+    * An address is the base of one object and a constant offset. Only a copy, a selection, the addition of a constant
+      and a mask that the alignment makes exact (`aligned_add_mask`) can use it. No branch and no other operation can.
+      So the path, the poison and the undefined behavior are the same at each place.
+    * Two results from one object differ at each place or at none (`offsets_differ_at_each_place`).
+    * Results inside two objects that are apart differ at each place (`Object.Apart.addresses_differ`).
+    * An address against another value, or outside its object against another object, is rejected. The distance of two
+      objects depends on the place (`distance_depends_on_the_place`).
+
+    A function pair with one global and no frame object is not checked: a linker can put the global at each aligned
+    address.
+    """
+    rows = {k: described(x) for k, x in objects.items()}
+    if len(rows) < 2 and all(r[0] == "global" for r in rows.values()):
+        return
+
+    def demand(condition, message):
+        if not condition:
+            raise RegionError("object layout: the difference can depend on the place of the objects: " + message)
+    # A value is (None, constant), (None, None) for each other value without an address, or (location of an object,
+    # offset). The offset of the unknown input itself is None, because only its aligned form is an address.
+    other = None, None
+    unknown = frozenset([other])
+
+    def read(state, atom):
+        if atom[0] == "lit":
+            return frozenset([(None, int(atom[2], 16))])
+        if atom[1] in rows:
+            return frozenset([(atom[1], 0 if rows[atom[1]][3] == 1 else None)])
+        return state.get((atom[2], atom[1]), unknown)
+
+    def combine(op, w, x, y):
+        if x[0] is None and y[0] is None:
+            return other
+        if x[0] is None and op != "G_SUB":
+            x, y = y, x
+        (name, offset), (second, value) = x, y
+        demand(name is not None and value is not None, op)
+        if op == "G_AND":
+            clear, align = (1 << w) - value, rows[name][3]
+            demand(second is None and clear & (clear - 1) == 0 and (clear == align if offset is None else clear <= align), op)
+            return name, 0 if offset is None else offset - offset % clear
+        demand(offset is not None, op)
+        if op == "G_SUB" and second == name:
+            return None, (offset - value) % (1 << w)
+        demand(second is None, op)
+        return name, (offset + value if op == "G_ADD" else offset - value) % (1 << w)
+
+    def evaluate(state, inst):
+        w, _, expr = inst
+        if expr[0] != "op":
+            return read(state, expr)
+        op, args = expr[1], [read(state, a) for a in expr[3]]
+        if all(name is None for a in args for name, _ in a):
+            return unknown
+        if op == "G_SELECT":
+            demand(all(name is None for name, _ in args[0]), op)
+            return args[1] | args[2]
+        demand(op in ("G_ADD", "G_SUB", "G_AND"), op)
+        return frozenset(combine(op, w, x, y) for x in args[0] for y in args[1])
+
+    def results(blocks):
+        """The possible values of the observed registers for each block that returns."""
+        entry, waiting, found = {0: {}}, [0], {}
+        while waiting:
+            b = waiting.pop()
+            state, (insts, term) = dict(entry[b]), blocks[b]
+            for inst in insts:
+                state[inst[0], inst[1]] = evaluate(state, inst)
+            if term[0] == "ret":
+                found[b] = [read(state, ("in", r, w)) for w, r in term[2]]
+                continue
+            edges = [term[1:3]]
+            if term[0] == "brcond":
+                demand(all(name is None for name, _ in read(state, ("in", term[1], 1))), "branch")
+                edges = [term[2:4], term[4:6]]
+            for target, moves in edges:
+                after = {**state, **{(m[0], m[1]): evaluate(state, m) for m in moves}}
+                known = entry.get(target, after)
+                joined = {k: known.get(k, unknown) | after.get(k, unknown) for k in {*known, *after}}
+                demand(all(len(v) <= FORMS for v in joined.values()), "loop")
+                if joined != entry.get(target):
+                    entry[target] = joined
+                    waiting.append(target)
+        return found.values()
+
+    def settled(x, y):
+        if x[0] is None or y[0] is None:
+            return x[0] == y[0]
+        if x[1] is None or y[1] is None:
+            return False
+        a, b = rows[x[0]], rows[y[0]]
+        return x[0] == y[0] or a[0] == b[0] and a[4] == b[4] == "strong" and x[1] < a[2] and y[1] < b[2]
+    ends = [results(blocks) for blocks in (old, new)]
+    demand(all(settled(x, y) for one in ends[0] for two in ends[1] for a, b in zip(one, two) for x in a for y in b),
+           "result")
 
 
 def space_of(ty):

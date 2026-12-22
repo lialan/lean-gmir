@@ -56,9 +56,11 @@ has no such rule yet, so the cast gives no verdict.
 
 ### Aperture
 
-The aperture is the high half of `$src_shared_base`. The hardware fixes it and
-the module does not state it. It is an input of the function, so a proof covers
-each aperture. A refutation cannot select one: a pair that needs an aperture is
+The aperture is the high half of the local address window. The hardware fixes it
+and the module does not state it. A subtarget with aperture registers reads it from
+`$src_shared_base`. An older subtarget, for example gfx803, loads it from memory. The
+model uses the name `$src_shared_base` for both. It is an input of the function, so a
+proof covers each aperture. A refutation cannot select one: a pair that needs an aperture is
 never `REFUTED`. The round trip from local to flat to local needs an aperture
 that is not zero (`local_round_trip`). The tool has no such premise, so it gives
 no verdict for this round trip. The round trip from flat to local to flat is not
@@ -95,6 +97,10 @@ calculates it again from the two stored MIR texts.
   IR text of the function in both captures, and this text must name the global.
   Metadata, debug locations and attribute groups are not part of the text.
   `@llvm.amdgcn.module.lds` is the exception, because LLVM reserves the name.
+- Local memory also needs `!absolute_symbol` with one address. The AMDGPU pass that
+  lowers local memory writes it. The legalizer places each other variable at its first
+  use, and the order of the uses can be different in two captures. Such a variable has
+  no partner, also if its declaration is equal (`llc_local`).
 
 An object without a partner has the gap `unmatched-object`, and the function gets no
 verdict. The instruction then holds a digest of its own capture. The input names and
@@ -108,6 +114,7 @@ The rule can refuse a correct pair, for example if a compiler adds an alloca.
   Thus it holds if two names have one address.
 - A refutation needs a possible place of the objects. `require_layout` checks the
   alignment, the size, the overlap and the range. The strict replay repeats the check.
+- A refutation needs a difference at each place. See the next section.
 - `weak` marks an object that can share its address: a weak or external symbol, or
   a constant that can merge. A refutation cannot compare it with another object.
 - `fixed` marks an object whose address the compiler can select, for example local
@@ -119,6 +126,43 @@ The rule can refuse a correct pair, for example if a compiler adds an alloca.
 These forms have no model: a fixed or dead frame object, an object on another
 stack, an alias, a thread-local variable, a symbol with an offset and dynamic local
 memory (a variable of size 0 in space 3, or an external one of unknown size).
+
+### Refutation and the place of the objects
+
+A counterexample uses one place of the objects. The compiler and the linker select
+another one, and the captures do not state it. For example, two allocas of 16 bytes
+have a distance of 16 in the frame of `llc_distance`. A counterexample with a gap
+between them is a state that the program never has
+(`distance_depends_on_the_place`).
+
+Thus `region_pointer.require_each_place` accepts a counterexample only if the
+difference exists at each place. It follows each address through the two Lean
+programs of the refutation. An address is an object and a constant offset.
+
+| Use of an address | Result |
+| --- | --- |
+| Copy, PHI, `G_SELECT` operand, add or subtract a constant | An address |
+| Mask that the alignment of the object makes exact | An address (`aligned_add_mask`) |
+| Subtraction of two addresses of one object | A constant |
+| Branch, comparison, flag, or another operation | No refutation |
+
+The path through the function, the poison and the undefined behavior do not depend
+on an address then. The results decide:
+
+| Results of the two functions | Refutation |
+| --- | --- |
+| Two offsets from one object | Permitted (`offsets_differ_at_each_place`) |
+| Two addresses inside two `strong` objects of one class | Permitted (`Object.Apart.addresses_differ`) |
+| Two values without an address | Permitted |
+| An address and another value, or an address outside its object and another object | None |
+
+The check applies if the function pair uses a frame object or more than one object.
+One global alone can have each aligned address, because a linker places it. The
+strict replay repeats the check.
+
+The rule can refuse a correct refutation. For example, `frame_mask_weak` clears four
+bits of an object with an alignment of 4. In the frame of this test the object is at
+the offset 16, so the mask changes nothing and there is no verdict.
 
 ## Registers that share storage
 
@@ -146,11 +190,11 @@ alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
 | 28A01 | `chain_*`, `frame_chain`, `global_chain` | `ptrAdd_chain`, `read_chain`, `read_adjacent_differs` |
 | 28A02 | `zero_*`, `negative_*`, `wraps_*`, `nuw_*` | `ptrAdd_back`, `form_outside_object` |
 | 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
-| 28A04 | `frame_*`, `global_*`, `llc_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
+| 28A04 | `frame_*`, `global_*`, `llc_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ`, `offsets_differ_at_each_place`, `distance_depends_on_the_place` |
 | 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
 | 28A06 | `narrow_cast_*`, `buffer_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
 | 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |
-| 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `assertAlign_shifts` |
+| 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `aligned_add_mask`, `assertAlign_shifts` |
 
 The pairs are in [pointer_cases.py](../../tests/pointer_cases.py) and
 [object_cases.py](../../tests/object_cases.py). Each pair goes through `gmir diff`

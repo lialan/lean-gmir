@@ -30,8 +30,10 @@ GLOBALS = """%pair = type { i32, i32 }
 @d = internal addrspace(1) global i64 0, align 8
 @z = external addrspace(3) global [0 x i8], align 8
 @y = external addrspace(3) global {}, align 4
+@r = internal addrspace(3) global i32 poison, align 4, !absolute_symbol !3
 !0 = !{i64 0, i64 256}
 !2 = !{i32 16, i32 17}
+!3 = !{i32 16, i32 24}
 """
 # The declaration of @h is different in the two captures. For @t only the content of the metadata is different: the
 # compiler places it at 16 in one capture and at 32 in the other.
@@ -39,7 +41,7 @@ CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n!1 = !{i32 16, i32
            "@h = internal addrspace(1) global i64 0, align 16\n!1 = !{i32 32, i32 33}\n")
 
 USE = "declare void @use(...)\n"
-SPACE = {**dict.fromkeys(("@m", "@n", "@c"), 4), **dict.fromkeys(("@l", "@u", "@t", "@z", "@y", "@llvm.amdgcn.module.lds"), 3)}
+SPACE = {**dict.fromkeys(("@m", "@n", "@c"), 4), **dict.fromkeys(("@l", "@u", "@t", "@z", "@y", "@r", "@llvm.amdgcn.module.lds"), 3)}
 
 
 class Side(list):
@@ -165,6 +167,15 @@ def build():
     # The names say that the objects are apart, but the claim has no such premise. It is not a counterexample either.
     compare = "%c:_(i1) = G_ICMP intpred(eq), %f(P), %g\n%r:_(N) = G_ZEXT %c(i1)"
     add("frame_apart", stack(zero + one + compare, ty="N"), stack("%r:_(N) = G_CONSTANT N 0", ty="N"), OPEN)
+    # The distance of two objects. The frame layout can give 16, and the captures do not state it.
+    pair = frame(0, "a", 16, 16) + "\n" + frame(1, "b", 16, 16) + "\n"
+    ends = pair + zero + one + "%i:_(N) = G_PTRTOINT %f(P)\n%j:_(N) = G_PTRTOINT %g(P)\n%r:_(N) = G_SUB %j, %i"
+    both("frame_distance", code(5, ends, ty="N"), code(5, pair + "%r:_(N) = G_CONSTANT N 16", ty="N"), OPEN)
+    # The end of one object can be the start of the other one. The last byte cannot.
+    both("frame_end", code(5, pair + zero + "%r = %f + 16"), code(5, pair + one, "%g"), OPEN)
+    both("frame_last", code(5, pair + zero + "%r = %f + 15"), code(5, pair + one, "%g"), REFUTED)
+    # A kernel can have its frame at a constant address.
+    both("frame_constant", code(5, pair + zero, "%f"), code(5, pair + "%r:_(P) = G_CONSTANT i32 16"), OPEN)
     # One name, and another declaration in the other capture.
     add("frame_declared_twice", code(5, first + "\n" + zero, "%f"),
         code(5, frame(0, "a", 8, 8) + "\n" + zero, "%f"), OPEN)
@@ -198,6 +209,10 @@ def build():
     add("global_chain", code(1, a + "%q = %a + 4\n%r = %q + 8"), code(1, a + "%r = %a + 12"), PROVED)
     add("global_offsets", code(1, a + "%r = %a + 12"), code(1, a + "%r = %a + 11"), REFUTED)
     add("global_objects", code(1, a, "%a"), code(1, b, "%b"), REFUTED)
+    # Two objects of one module: the linker fixes their distance.
+    ends = "%i:_(N) = G_PTRTOINT %b(P)\n%j:_(N) = G_PTRTOINT %d(P)\n%r:_(N) = G_SUB %j, %i"
+    both("global_distance", code(1, b + "%d:_(P) = G_GLOBAL_VALUE @d\n" + ends, ty="N"),
+         code(1, "%r:_(N) = G_CONSTANT N 8", ty="N"), OPEN)
     add("global_weak_chain", code(1, w + "%q = %w + 4\n%r = %q + 8"), code(1, w + "%r = %w + 12"), PROVED)
     add("global_weak", code(1, a, "%a"), code(1, w, "%w"), OPEN)
     add("global_external", code(1, b, "%b"), code(1, e, "%e"), OPEN)
@@ -216,10 +231,14 @@ def build():
     add("global_alias", code(1, b, "%b"), code(1, "%x:_(P) = G_GLOBAL_VALUE @al", "%x"), OPEN)
     add("global_declared_twice", code(1, h, "%h"), code(1, h, "%h"), OPEN)
     add("global_constant", code(4, c + "%q = %c + 16\n%r = %q & -16"), code(4, c + "%r = %c + 16"), PROVED)
-    # The compiler places these objects, so a constant can be the correct address.
+    # The compiler places this object at its first use, and no capture states the place.
     local = "%l:_(P) = G_GLOBAL_VALUE @l\n"
     add("global_local", code(3, local, "%l"), code(3, "%r:_(P) = G_CONSTANT i32 0"), OPEN)
-    add("global_local_chain", code(3, local + "%q = %l + 4\n%r = %q + 4"), code(3, local + "%r = %l + 8"), PROVED)
+    add("global_local_chain", code(3, local + "%q = %l + 4\n%r = %q + 4"), code(3, local + "%r = %l + 8"), OPEN)
+    ranged = "%r:_(P) = G_GLOBAL_VALUE @r\n"
+    add("global_local_range", code(3, ranged + "%q = %r + 4\n%t = %q + 4", "%t"), code(3, ranged + "%q = %r + 8", "%q"), OPEN)
+    # The compiler knows this address and can write it as a constant.
+    add("global_local_constant", code(3, "%u:_(P) = G_GLOBAL_VALUE @u", "%u"), code(3, "%r:_(P) = G_CONSTANT i32 0"), OPEN)
     add("global_absolute", code(1, "%s:_(P) = G_GLOBAL_VALUE @s", "%s"),
         code(1, "%s:_(P) = G_GLOBAL_VALUE @s\n%r = %s + 8"), OPEN)
     # Only the content of the metadata is different: the addresses are 24 and 40.
@@ -228,11 +247,11 @@ def build():
     add("global_metadata_same", code(3, fixed + "%q = %u + 4\n%r = %q + 4"), code(3, fixed + "%r = %u + 8"), PROVED)
     # The legalizer writes a trap for local memory in a function that is not a module entry.
     seven = "%r:_(P) = G_CONSTANT i32 7"
-    add("global_local_dead", code(3, seven), code(3, local + seven), PROVED)
+    add("global_local_dead", code(3, seven), code(3, fixed + seven), PROVED)
     # Dynamic local memory: all such variables have one address, which this model does not state.
     add("global_local_dynamic", code(3, seven), code(3, "%z:_(P) = G_GLOBAL_VALUE @z\n" + seven), OPEN)
     add("global_local_empty", code(3, seven), code(3, empty + seven), OPEN)
-    add("global_callee_trap", code(3, seven), code(3, local + seven), OPEN)
+    add("global_callee_trap", code(3, seven), code(3, fixed + seven), OPEN)
     module_lds = "%l:_(P) = G_GLOBAL_VALUE @llvm.amdgcn.module.lds\n"
     add("global_callee_module", code(3, module_lds + "%q = %l + 4\n%r = %q + 4"), code(3, module_lds + "%r = %l + 8"), PROVED)
     for name in ("global_callee_trap", "global_callee_module"):
@@ -241,7 +260,8 @@ def build():
     # 28A08: the alignment of an object.
     add("frame_mask", stack(zero + "%r = %f & -16"), stack(zero, "%f"), PROVED)
     add("frame_mask_after_add", stack(zero + "%q = %f + 4\n%r = %q & -16"), stack(zero + "%r = %f + 4"), REFUTED)
-    add("frame_mask_weak", stack(one + "%r = %g & -16"), stack(one, "%g"), REFUTED)
+    # The frame of these two functions has %b at the offset 16, so the mask changes nothing.
+    add("frame_mask_weak", stack(one + "%r = %g & -16"), stack(one, "%g"), OPEN)
     add("global_mask", code(1, a + "%r = %a & -16"), code(1, a, "%a"), PROVED)
     add("global_mask_weak", code(1, b + "%r = %b & -16"), code(1, b, "%b"), REFUTED)
     # 28A08: G_ASSERT_ALIGN. Only its result is aligned.
@@ -307,11 +327,16 @@ def build():
 
 
 # The IR, the stack table and the body are the output of `llc -O0 -global-isel -mcpu=gfx1250 -stop-after=irtranslator`
-# (LLVM 24) for a function with two allocas, without spaces at the end of a line. The review of this stage found a wrong PROVED for `llc_moved`. The
+# (LLVM 24) for a function with two allocas or two variables of local memory, without spaces at the end of a line. The
+# reviews of this stage found a wrong PROVED for `llc_moved` and `llc_local`, and a wrong REFUTED for `llc_distance`. The
 # attributes also have the features of the other fixtures, because a profile needs a wave size.
 LLC_LAYOUT = ("e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-"
               "p9:192:256:256:32-p10:32:32-p11:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-"
               "v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9")
+LLC_LOCAL = """@x = external addrspace(3) global i32, align 4
+@y = external addrspace(3) global i32, align 4
+@llvm.used = appending global [2 x ptr] [ptr addrspacecast (ptr addrspace(3) @x to ptr), ptr addrspacecast (ptr addrspace(3) @y to ptr)], section "llvm.metadata"
+"""
 LLC_ROW = """  - {{ id: {}, name: {}, type: default, offset: 0, size: 16, alignment: 16,
       stack-id: default, callee-saved-register: '', callee-saved-restored: true,
       debug-info-variable: '', debug-info-expression: '', debug-info-location: '' }}
@@ -321,29 +346,56 @@ LLC_ROW = """  - {{ id: {}, name: {}, type: default, offset: 0, size: 16, alignm
 def llc_module(functions):
     """The printed form of llc for functions of `llc_pairs`."""
     out = f"--- |\n  target datalayout = \"{LLC_LAYOUT}\"\n  target triple = \"amdgcn-amd-amdhsa\"\n"
+    if any(x.local for x in functions.values()):
+        out += "  \n" + "".join(f"  {x}\n" for x in LLC_LOCAL.splitlines())
     for name, lines in functions.items():
         slots = "".join(f"    %{x} = alloca [16 x i8], align 16, addrspace(5)\n" for x in lines.names)
-        out += (f"  \n  ; Function Attrs: noinline optnone\n  define i32 @{name}() #0 {{\n{slots}"
-                f"    %p = ptrtoint ptr addrspace(5) %{lines.names[lines.returned]} to i32\n    ret i32 %p\n  }}\n")
+        out += (f"  \n  ; Function Attrs: noinline optnone\n  define {'amdgpu_gfx ' * lines.local}i32 @{name}() #0 {{\n{slots}"
+                + "".join(f"    {x}\n" for x in lines.ir) + "  }\n")
     out += '  \n  attributes #0 = { noinline optnone "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }\n...\n'
     for name, lines in functions.items():
         rows = "".join(LLC_ROW.format(k, x) for k, x in enumerate(lines.names))
         body = "".join(f"    {x}\n" for x in lines if not x.startswith("stack: "))
+        rows = f"\n{rows}" if rows else "           []\n"
         out += (f"---\nname:            {name}\nalignment:       4\nlegalized:       false\nregBankSelected: false\n"
                 f"selected:        false\nfailedISel:      false\nisSSA:           true\ntracksRegLiveness: true\n"
-                f"frameInfo:\n  maxAlignment:    16\nfixedStack:      []\nstack:\n{rows}entry_values:    []\n"
+                f"frameInfo:\n  maxAlignment:    {16 if lines.names else 1}\nfixedStack:      []\nstack:{rows}entry_values:    []\n"
                 f"callSites:       []\nconstants:       []\nbody:             |\n  bb.1 (%ir-block.0):\n{body}...\n")
     return out
 
 
 def llc_pairs():
-    """The address of one alloca as the result. The target of a PROVED pair has one instruction less."""
+    """The address of one alloca as the result. The target of a PROVED pair has one instruction less.
+
+    `llc_distance`: both functions return 16 (`llc` gives the offsets 0 and 16). `llc_local`: the first function returns
+    4 and the second one 0, because the legalizer places @y before @x only in the first one.
+    """
+    def printed(lines, ir, names="", local=False):
+        lines = Side(lines)
+        lines.names, lines.ir, lines.local = names, ir.splitlines(), local
+        return lines
+
     def side(names, returned, dead=True):
         lines = [frame(k, x, 16, 16) for k, x in enumerate(names)]
         lines += [f"%{8 + k}:_(p5) = G_FRAME_INDEX %stack.{k}.{x}" for k, x in enumerate(names) if dead or k == returned]
-        lines = Side([*lines, f"%10:_(i32) = G_PTRTOINT %{8 + returned}(p5)", "$vgpr0 = COPY %10(i32)", "SI_RETURN implicit $vgpr0"])
-        lines.names, lines.returned = names, returned
-        return lines
+        lines += [f"%10:_(i32) = G_PTRTOINT %{8 + returned}(p5)", "$vgpr0 = COPY %10(i32)", "SI_RETURN implicit $vgpr0"]
+        return printed(lines, f"%p = ptrtoint ptr addrspace(5) %{names[returned]} to i32\nret i32 %p", names)
     one, moved = side("ab", 0), side("ca", 1)
-    return dict(llc_moved=(one, moved, OPEN), llc_moved_back=(moved, one, OPEN),
+    rows = [frame(k, x, 16, 16) for k, x in enumerate("ab")]
+    ir = "%x = ptrtoint ptr addrspace(5) %a to i32\n%y = ptrtoint ptr addrspace(5) %b to i32\n%v = sub i32 %y, %x\nret i32 "
+    end = "$vgpr0 = COPY %{}(i32)", "SI_RETURN implicit $vgpr0"
+    distance = printed([*rows, "%8:_(p5) = G_FRAME_INDEX %stack.0.a", "%10:_(i32) = G_PTRTOINT %8(p5)",
+                        "%9:_(p5) = G_FRAME_INDEX %stack.1.b", "%11:_(i32) = G_PTRTOINT %9(p5)",
+                        "%12:_(i32) = G_SUB %11, %10", end[0].format(12), end[1]], ir + "%v", "ab")
+    sixteen = printed([*rows, "%13:_(i32) = G_CONSTANT i32 16", end[0].format(13), end[1]], ir + "16", "ab")
+    ir = "%a = ptrtoint ptr addrspace(3) @x to i32\n"
+    both = printed(["%0:_(p3) = G_GLOBAL_VALUE @x", "%1:_(i32) = G_PTRTOINT %0(p3)", "%2:_(p3) = G_GLOBAL_VALUE @y",
+                    "%3:_(i32) = G_PTRTOINT %2(p3)", "%4:_(i32) = G_XOR %1, %3", "%5:_(i32) = G_XOR %4, %3",
+                    end[0].format(5), end[1]],
+                   ir + "%b = ptrtoint ptr addrspace(3) @y to i32\n%m = xor i32 %a, %b\n%v = xor i32 %m, %b\nret i32 %v", local=True)
+    single = printed(["%0:_(p3) = G_GLOBAL_VALUE @x", "%1:_(i32) = G_PTRTOINT %0(p3)", end[0].format(1), end[1]],
+                     ir + "ret i32 %a", local=True)
+    return dict(llc_distance=(distance, sixteen, OPEN), llc_distance_back=(sixteen, distance, OPEN),
+                llc_local=(both, single, OPEN), llc_local_back=(single, both, OPEN),
+                llc_moved=(one, moved, OPEN), llc_moved_back=(moved, one, OPEN),
                 llc_renamed=(one, side("cd", 0, dead=False), PROVED), llc_index=(one, side("ab", 1), REFUTED))
