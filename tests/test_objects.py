@@ -17,6 +17,7 @@ import region_program
 import region_replay
 import test_flags
 from flag_cases import OPEN, REFUTED
+from region_core.binding import BindingError
 from region_core.canon import RegionError
 from test_region_replay import edit, reseal
 
@@ -25,8 +26,9 @@ AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 WIDE = "$vgpr0_vgpr1"
 # Size and alignment in bytes. The objects of one list have no common byte. The alloca names a frame object.
 FRAME = {"%a": (16, 16), "%b": (8, 4)}
-GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32), "@l": (4, 4), "@u": (128, 16),
-          "@llvm.amdgcn.module.lds": (8, 8)}
+GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32), "@l": (4, 4)}
+# `!absolute_symbol` gives the address of these objects.
+FIXED = {"@u": 16, "@llvm.amdgcn.module.lds": 16}
 
 
 def width(ty):
@@ -35,7 +37,7 @@ def width(ty):
 
 def layout(rng):
     """One possible address for each object: aligned, not zero and apart from the other objects."""
-    found = {}
+    found = dict(FIXED)
     for objects in (FRAME, GLOBAL):
         at = rng.randrange(1, 4096)
         for name in rng.sample(sorted(objects), len(objects)):
@@ -186,11 +188,14 @@ class Production(test_flags.Pairs):
                 self.assertIn(reason, json.dumps(self.rows[name]))
 
 
+SAME = "does not show which objects are the same"
+
+
 class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
     GAPS = dict(frame_apart="REGIONS_REFUTED", frame_declared_twice="two declarations of frame object a",
                 frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object",
-                frame_unnamed="unmodeled-object")
+                frame_unnamed="unmodeled-object", frame_renamed=SAME, frame_renamed_two=SAME)
 
 
 @fx.real_library_check
@@ -200,7 +205,8 @@ class Globals(Production, unittest.TestCase):
                 global_mergeable="can have one address", global_alias="unmodeled-object",
                 global_declared_twice="two declarations of global object h",
                 global_local="the compiler can know the address", global_absolute="the compiler can know the address",
-                global_metadata="the compiler can know the address", global_callee_trap="unmodeled-object")
+                global_metadata="the compiler can know the address", global_callee_trap="unmodeled-object",
+                global_local_dynamic="unmodeled-object", global_renamed=SAME, global_unmentioned=SAME)
 
     def test_forged_layouts_are_rejected(self):
         """A witness with an impossible place of the objects, or another object name, does not pass strict replay."""
@@ -272,11 +278,50 @@ class Import(unittest.TestCase):
         for name in ("global_metadata_same", "frame_renumbered"):
             self.assertEqual(*(self.locations(self.graph(name, k)) for k in (0, 1)), name)
 
+    @fx.real_library_check
+    def test_a_replayed_refutation_needs_the_same_objects(self):
+        """The strict replay rejects the witness of the review: one object with a new name at two addresses."""
+        adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
+        adapter.audited = True  # The library check is not the subject.
+
+        def witness(name):
+            graphs = {s: region_replay.project(object_cases.module({"f": x}), "f", s)[2].doc
+                      for s, x in zip(("old", "new"), object_cases.build()[name])}
+            (one, a), (two, b) = ((r["loc"], r["type"]) for s in ("old", "new") for i in graphs[s]["instrs"]
+                                  for r in i["reads"] if "loc" in r)
+            self.assertNotEqual(one, two)
+            inputs = [dict(location=one, type=a), dict(location=two, type=b)]
+            return graphs, {one: 4096, two: 8192}, dict(old=end, new=end), \
+                dict(entry=dict(inputs=inputs), conclusion="behavioral_refinement")
+        for name in ("frame_renumbered_wrong", "frame_objects", "global_objects"):
+            with self.subTest(name):
+                self.assertIn("Refutation.top", region_program.render_refutation(*witness(name))[0])
+        for name in ("frame_renamed", "frame_renamed_two", "global_renamed", "global_unmentioned"):
+            with self.subTest(name), self.assertRaisesRegex(BindingError, SAME):
+                adapter.refutation_check(*witness(name))
+
+    def test_the_correspondence_ignores_debug_information(self):
+        """The text of the function and the declarations of its objects decide. Metadata does not."""
+        def tie(change=("", ""), extra=""):
+            lines = object_cases.build()["global_objects"][0]
+            text = object_cases.module({"f": lines})
+            self.assertIn(change[0], text)
+            text = text.replace(*change, 1).replace("  attributes #0", extra + "  attributes #0", 1)
+            return region_graph.graph_of(text, "f", "old").doc["instrs"][0]["origin"].get("objects")
+        want = tie()
+        self.assertRegex(want, "^[0-9a-f]{64}$")
+        call = "@use(ptr addrspace(1) @a)"
+        self.assertEqual(tie((call, call + ", !srcloc !9"), "  !9 = !{i32 1}\n"), want)
+        for change in ((call, "@use(ptr addrspace(1) @d)"), ("@a = protected addrspace(1) global [16", "@a = protected addrspace(1) global [32"),
+                       (call, "@use(i32 0, ptr addrspace(1) @a)")):
+            with self.subTest(change):
+                self.assertNotEqual(tie(change), want)
+
     def test_a_declaration_holds_what_it_refers_to(self):
         """The number of a node, a group or a debug location is no part of the identity. The content is."""
         def digest(lines, name="@g"):
             text = f"--- |\n  target datalayout = \"{fx.LAYOUT}\"\n  target triple = \"amdgcn-amd-amdhsa\"\n" + "".join(f"  {x}\n" for x in sorted(lines)) + "...\n"
-            rows, _, _ = region_pointer.declarations(text)
+            rows, *_ = region_pointer.declarations(text)
             return rows[name]["digest"]
         plain = "@g = internal addrspace(3) global %t poison, align 8, !absolute_symbol !{}"
         base = [plain.format(0), "%t = type { %n, i32 }", "%n = type { i32 }", "!0 = !{i32 16, i32 17}"]
@@ -333,7 +378,7 @@ class Import(unittest.TestCase):
         self.assertIsNone(region_pointer.assertion(str(1 << 32), read, "i32"))
 
     def test_the_types_of_a_global(self):
-        for text, want in (("i32 0", 4), ("[3 x [2 x i16]] zeroinitializer", 12), ("double 1.0", 8), ("i24 0", None),
+        for text, want in (("i32 0", 4), ("[3 x [2 x i16]] zeroinitializer", 12), ("double 1.0", 8), ("i24 0", None), ("[0 x %t]", 0),
                            ("{ i32, i32 } zeroinitializer", None), ("[2 x ptr] zeroinitializer", None)):
             self.assertEqual(region_pointer.size_of(text)[0], want, text)
 
@@ -343,7 +388,7 @@ class Layout(unittest.TestCase):
 
     def check(self, inputs, extra=()):
         names = [x for x in (*inputs, *extra) if x.startswith(("$object", "$src"))]
-        graph = dict(instrs=[dict(reads=[dict(loc=x, type="i64")]) for x in names])
+        graph = dict(instrs=[dict(origin=dict(objects="f"), reads=[dict(loc=x, type="i64")]) for x in names])
         region_pointer.require_layout(dict(old=graph, new=dict(instrs=[])), inputs)
 
     def test_possible_places(self):
@@ -367,6 +412,15 @@ class Layout(unittest.TestCase):
                     self.check(bad)
         with self.assertRaisesRegex(RegionError, "no address"):
             self.check({a: 4096}, [b])
+        for one, two, good in (("f", "f", True), ("f", "g", False), ("f", None, False), (None, None, False)):
+            graphs = {s: dict(instrs=[dict(origin=dict(objects=tie) if tie else {}, reads=[dict(loc=a, type="i32")])])
+                      for s, tie in (("old", one), ("new", two))}
+            with self.subTest(one=one, two=two):
+                if good:
+                    region_pointer.require_layout(graphs, {a: 4096})
+                    continue
+                with self.assertRaisesRegex(RegionError, SAME):
+                    region_pointer.require_layout(graphs, {a: 4096})
 
     def test_the_samples_are_possible_places(self):
         names = ["$object.frame.a.0123456789ab.size16.align16.strong", "$object.frame.b.0123456789ab.size8.align4.strong",

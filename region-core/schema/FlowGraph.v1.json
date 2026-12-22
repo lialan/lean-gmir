@@ -83,6 +83,9 @@
          "types": {
           "list": "str"
          }
+        },
+        "optional": {
+         "objects": "str"
         }
        }
       },

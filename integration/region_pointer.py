@@ -24,6 +24,13 @@ The number of a frame object is no identity: each compiler numbers the objects o
 its own function. The identity is the alloca, which the printer names. An object
 without a name has no model.
 
+A name alone does not tell two objects apart: a compiler can rename an alloca or an
+internal global. The names of two captures denote the same objects only if both
+captures have one IR text of the function and equal declarations of the objects in
+it. `declarations` gives a digest of this, and `origin.objects` of an instruction
+that takes an address holds it. A refutation needs one digest for all objects of
+both captures. A proof does not: it covers each place of the objects.
+
 Local memory has an address only in a module entry function. The legalizer writes
 a trap for a use in another function, so such a use has no model.
 
@@ -87,6 +94,8 @@ ENTRY = {"amdgpu_kernel", "spir_kernel", "amdgpu_vs", "amdgpu_gs", "amdgpu_ps", 
 # The only local memory that another function can use.
 MODULE_LDS = "@llvm.amdgcn.module.lds"
 OBJECT = re.compile(r"\$object\.(frame|global)\.([-\w$.]+)\.size([0-9]+)\.align([0-9]+)\.(strong|weak|fixed)")
+# What does not name an object in the body of a function: a debug location, a metadata node, an attribute group.
+SILENT = re.compile(r'("[^"]*")|,? ![-\w$.]+ !\d+|(?<![\w$.])[!#]\d+\b')
 GLOBAL = re.compile(r"(@[-\w$.]+) = ((?:[a-z_]+(?:\([^()]*\))? )*?)(global|constant) (.*)")
 # The witness of a refutation places each object below this address. It is less than the scratch limit of a lane
 # of each subtarget (GCNSubtarget.h:185-202), so the high bits that LLVM knows to be zero are zero.
@@ -122,7 +131,7 @@ def size_of(ty):
     """(bytes, rest of the text) of the first type of a text. The size is None for a type that is not listed."""
     if m := re.match(r"\[(\d+) x ", ty):
         size, rest = size_of(ty[m.end():])
-        return (None if size is None else int(m[1]) * size), rest.removeprefix("]")
+        return (0 if int(m[1]) == 0 else None if size is None else int(m[1]) * size), rest.removeprefix("]")
     if m := re.match(r"i(8|16|32|64)\b", ty):
         return int(m[1]) // 8, ty[m.end():]
     if m := re.match(r"(half|bfloat|float|double)\b", ty):
@@ -161,27 +170,32 @@ def declaration(module, types, text):
 
 @lru_cache(maxsize=16)
 def declarations(text):
-    """What the printed module of a snapshot declares: (globals, allocas, module entry functions).
+    """What the printed module of a snapshot declares: (globals, allocas, module entry functions,
+    correspondences).
 
     `@name` -> space, size, align, kind and digest. (function, name of the alloca) -> digest. An alias, a quoted
     name, a thread-local variable and a declaration that refers to something unreadable have no row.
+    The correspondence of a function is (digest, objects): its IR text with the declaration of each object that the
+    text names. Two captures with one digest use these names for the same objects.
     """
     try:
         found = set(target.modules(text))
         printed = target.canonical(found.pop()) if len(found) == 1 else ""
         module = target.Module(printed)
     except target.Unknown:
-        return {}, {}, frozenset()
+        return {}, {}, frozenset(), {}
     lines = printed.split("\n")
     types = {m[1]: m[2] for m in map(TYPE.fullmatch, lines) if m}
     # The words before the name of a function hold its calling convention.
     entries = frozenset(n for n, f in module.functions.items() if ENTRY & set(f["header"].partition(" @ ")[0].split()))
-    rows, allocas, names, function = {}, {}, iter(module.functions), None
+    rows, allocas, names, function, bodies = {}, {}, iter(module.functions), None, {}
     for line in lines:
         if line.startswith("define "):
             function = next(names)
         elif line == "}":
             function = None
+        if function is not None and not line.lstrip().startswith("#dbg_"):
+            bodies.setdefault(function, []).append(SILENT.sub(lambda m: m[1] or "", line))
         a, m = ALLOCA.fullmatch(line), GLOBAL.fullmatch(line)
         if not (a and function is not None) and (not m or "thread_local" in m[2]):
             continue
@@ -202,7 +216,14 @@ def declarations(text):
             kind = "fixed"
         rows[m[1]] = dict(space=space, size=size_of(rest)[0], align=int(aligns[0]) if len(aligns) == 1 else None,
                           kind=kind, digest=bound)
-    return rows, allocas, entries
+    same = {}
+    for name, body in bodies.items():
+        body = "\n".join(body)
+        found = {x: rows[x]["digest"] for x in sorted(set(re.findall(r"@[-\w$.]+", body))) if x in rows}
+        found.update(("%" + x, bound) for (f, x), bound in sorted(allocas.items()) if f == name)
+        stated = "\n".join([body, *(f"{x} {bound}" for x, bound in found.items())])
+        same[name] = hashlib.sha256(stated.encode()).hexdigest(), frozenset(found)
+    return rows, allocas, entries, same
 
 
 class Machine:
@@ -234,16 +255,24 @@ class Machine:
 
     def symbol(self, operand, space):
         """The input name of a global variable, or None. An offset in the operand has no model."""
-        rows, _, entries = declarations(self.text)
+        rows, _, entries, _ = declarations(self.text)
         row = rows.get(operand)
         if not row or row["space"] != space:
             return None
         if space == 3 and self.name not in entries and operand != MODULE_LDS:
             return None
+        if space == 3 and row["size"] == 0:
+            return None  # Dynamic local memory: all such variables have one address (AMDGPULegalizerInfo.cpp:3444).
         # The compiler places local memory itself and can then use each address as a constant.
         kind = "fixed" if space == 3 or not row["align"] or not row["size"] else row["kind"]
         plain = re.sub(r"[^-\w$]", "_", operand[1:])
         return f"$object.global.{plain}.{row['digest']}.size{row['size'] or 0}.align{row['align'] or 1}.{kind}"
+
+    def correspondence(self, operand):
+        """The digest that ties the operand to the IR of the function. None if the IR does not name the object."""
+        digest, objects = declarations(self.text)[3].get(self.name, (None, ()))
+        m = FRAME.fullmatch(operand)
+        return digest if ("%" + m[2] if m else operand) in objects else None
 
 
 def described(name):
@@ -271,7 +300,8 @@ def place(row):
 def require_layout(graphs, inputs):
     """Reject a counterexample that needs a place of the objects which the declarations do not permit.
 
-    A proof covers each place. A refutation shows one place, so this place must be possible.
+    A proof covers each place. A refutation shows one place, so this place must be possible. It also needs to know
+    which objects of the two captures are the same.
     """
     def demand(condition, message):
         if not condition:
@@ -297,6 +327,10 @@ def require_layout(graphs, inputs):
     for x, value in inputs.items():
         demand(described(x) or not any(low <= value <= high for _, _, low, high, _ in spans),
                f"the input {x} is an address of an object")
+    ties = {(i.get("origin") or {}).get("objects") for g in graphs.values() for i in g["instrs"]
+            if any(described(r.get("loc", "")) for r in i["reads"])}
+    demand(not spans or len(ties) == 1 and None not in ties,
+           "the IR of the captures does not show which objects are the same")
 
 
 def space_of(ty):
@@ -455,6 +489,8 @@ def lower(doc, function, machine):
                     raise Invalid(f"{m[1]} operand types {', '.join([*defs, *reads])} at {ins['id']}")
                 name = machine.frame(function, m[2], space) if m[1] == "G_FRAME_INDEX" else machine.symbol(m[2], space)
                 rows, missing = name and address(name, ty), "unmodeled-object"
+                if tie := name and machine.correspondence(m[2]):
+                    ins["origin"] = dict(ins["origin"], objects=tie)
             if rows:
                 before[ins["id"]] = expand(ins, ty, rows)
                 continue

@@ -88,6 +88,13 @@ $object.global.a.<digest of the declaration>.size64.align16.strong
   Thus it holds if two names have one address.
 - A refutation needs a possible place of the objects. `require_layout` checks the
   alignment, the size, the overlap and the range. The strict replay repeats the check.
+- A refutation needs to know which objects of the two captures are the same. A name
+  does not show this, because a compiler can rename an alloca or an internal global.
+  The two captures must have the same IR text of the function, equal declarations of
+  the objects in this text, and each object of the claim must be in it.
+  `origin.objects` in the graph is the digest of this text without metadata, debug
+  locations and attribute groups. If the digests are not equal, there is no `REFUTED`.
+  A `PROVED` does not need this, because it covers each place of the objects.
 - `weak` marks an object that can share its address: a weak or external symbol, or
   a constant that can merge. A refutation cannot compare it with another object.
 - `fixed` marks an object whose address the compiler can select, for example local
@@ -97,7 +104,8 @@ $object.global.a.<digest of the declaration>.size64.align16.strong
   so the use has no model. `@llvm.amdgcn.module.lds` is the exception.
 
 These forms have no model: a fixed or dead frame object, an object on another
-stack, an alias, a thread-local variable and a symbol with an offset.
+stack, an alias, a thread-local variable, a symbol with an offset and dynamic local
+memory (a variable of size 0 in space 3).
 
 ## Registers that share storage
 
@@ -127,7 +135,7 @@ alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
 | 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
 | 28A04 | `frame_*`, `global_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
 | 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
-| 28A06 | `narrow_cast_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
+| 28A06 | `narrow_cast_*`, `buffer_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
 | 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |
 | 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `assertAlign_shifts` |
 

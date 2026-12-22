@@ -3,7 +3,8 @@
 Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means
 that the function must get no verdict. A line `stack: ...` declares a frame object of its function, and
 `GLOBALS` are the declarations of each module. The outputs are address bits. No pair reads memory.
-Each function is a kernel, except a `Side` with another `convention`.
+Each function is a kernel, except a `Side` with another `convention`. The IR of the two functions of a pair names the
+same objects, as in two captures of one input, except where the pair says something else.
 """
 import re
 
@@ -25,6 +26,8 @@ GLOBALS = """%pair = type { i32, i32 }
 @llvm.amdgcn.module.lds = internal addrspace(3) global %pair poison, align 8, !absolute_symbol !2
 @u = internal addrspace(3) global [128 x i8] poison, align 16, !absolute_symbol !2
 @t = internal addrspace(3) global [128 x i8] poison, align 16, !absolute_symbol !1
+@d = internal addrspace(1) global i64 0, align 8
+@z = external addrspace(3) global [0 x i8], align 8
 !0 = !{i64 0, i64 256}
 !2 = !{i32 16, i32 17}
 """
@@ -33,26 +36,38 @@ GLOBALS = """%pair = type { i32, i32 }
 CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n!1 = !{i32 16, i32 17}\n",
            "@h = internal addrspace(1) global i64 0, align 16\n!1 = !{i32 32, i32 33}\n")
 
+USE = "declare void @use(...)\n"
+SPACE = {**dict.fromkeys(("@m", "@n", "@c"), 4), **dict.fromkeys(("@l", "@u", "@t", "@z", "@llvm.amdgcn.module.lds"), 3)}
+
 
 class Side(list):
     """The lines of one function. `side` selects the declarations of @h and @t."""
     side = 0
     convention = "amdgpu_kernel "
+    # The globals that the IR of the function uses, and the order of its allocas: by name, or by number as in `stack`.
+    uses = ()
+    by_number = False
 
 
 def module(functions):
     """fx.module with the calling convention and the frame objects of each function, and the globals."""
     side = next(iter(functions.values())).side
+    # The largest object with a fixed address ends at 160 (AMDGPUMachineFunctionInfo.cpp:117-129).
+    size = '"amdgpu-lds-size"="160" '
     bodies = {n: [x for x in lines if not x.startswith("stack: ")] for n, lines in functions.items()}
-    text = fx.module(bodies)
+    text = fx.module(bodies).replace('"target-cpu"', size + '"target-cpu"')
     at = text.index('  target triple')
     at = text.index("\n", at) + 1
-    text = text[:at] + "".join(f"  {x}\n" for x in (GLOBALS + CHANGED[side]).splitlines()) + text[at:]
+    text = text[:at] + "".join(f"  {x}\n" for x in (GLOBALS + CHANGED[side] + USE).splitlines()) + text[at:]
     for name, lines in functions.items():
         rows = [x.removeprefix("stack: ") for x in lines if x.startswith("stack: ")]
         # The MIR parser needs the alloca of each name.
         found = [re.search(r"name: ([^,']+), .*size: (\d+), alignment: (\d+)", x) for x in rows]
-        slots = "".join(f"    %{m[1]} = alloca [{m[2]} x i8], align {m[3]}, addrspace(5)\n" for m in found if m)
+        found = [m for m in found if m]
+        if not lines.by_number:
+            found.sort(key=lambda m: m[1])
+        slots = "".join(f"    %{m[1]} = alloca [{m[2]} x i8], align {m[3]}, addrspace(5)\n" for m in found)
+        slots += "".join(f"    call void (...) @use(ptr addrspace({SPACE.get(x, 1)}) {x})\n" for x in lines.uses)
         head = f"  define void @{name}() #0 {{\n"
         assert text.count(head) == 1, name
         text = text.replace(head, head.replace("void", lines.convention + "void") + slots)
@@ -131,6 +146,7 @@ def build():
     def add(name, source, target, expected):
         source, target = Side(source), Side(target)
         target.side = 1
+        source.uses = target.uses = sorted(set(re.findall(r"@[-\w$.]+", " ".join([*source, *target]))))
         out[name] = source, target, expected
     first, second = frame(0, "a", 16, 16), frame(1, "b", 8, 4)
     zero = "%f:_(P) = G_FRAME_INDEX %stack.0.a\n"
@@ -157,6 +173,11 @@ def build():
     here, there, other = (f"%f:_(P) = G_FRAME_INDEX %stack.{x}\n" for x in ("0.a", "1.a", "0.b"))
     add("frame_renumbered", code(5, ab + here + "%q = %f + 4\n%r = %q + 4"), code(5, ba + there + "%r = %f + 8"), PROVED)
     add("frame_renumbered_wrong", code(5, ab + here, "%f"), code(5, ba + dead + other, "%f"), REFUTED)
+    # One capture renames its only object, or exchanges the names of its two objects. The names say nothing then.
+    add("frame_renamed", code(5, frame(0, "a", 16, 16) + "\n" + here, "%f"),
+        code(5, frame(0, "b", 16, 16) + "\n" + other + dead, "%f"), OPEN)
+    add("frame_renamed_two", code(5, ab + here, "%f"), code(5, ba + dead + other, "%f"), OPEN)
+    out["frame_renamed_two"][1].by_number = True
     # Without a name nothing says which alloca an object is.
     unnamed = frame(0, "''", 16, 16) + "\n%f:_(P) = G_FRAME_INDEX %stack.0\n"
     add("frame_unnamed", code(5, unnamed, "%f"), code(5, unnamed + "%r = %f + 0"), OPEN)
@@ -168,6 +189,12 @@ def build():
     add("global_weak_chain", code(1, w + "%q = %w + 4\n%r = %q + 8"), code(1, w + "%r = %w + 12"), PROVED)
     add("global_weak", code(1, a, "%a"), code(1, w, "%w"), OPEN)
     add("global_external", code(1, b, "%b"), code(1, e, "%e"), OPEN)
+    # An internal global has a new name in the other capture. The IR of each function names only its own global.
+    d = "%d:_(P) = G_GLOBAL_VALUE @d\n"
+    add("global_renamed", code(1, b, "%b"), code(1, d, "%d"), OPEN)
+    out["global_renamed"][0].uses, out["global_renamed"][1].uses = ["@b"], ["@d"]
+    add("global_unmentioned", code(1, b, "%b"), code(1, d, "%d"), OPEN)
+    out["global_unmentioned"][0].uses = out["global_unmentioned"][1].uses = []
     m, n, c = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "mnc")
     add("global_mergeable", code(4, m, "%m"), code(4, n, "%n"), OPEN)
     add("global_alias", code(1, b, "%b"), code(1, "%x:_(P) = G_GLOBAL_VALUE @al", "%x"), OPEN)
@@ -186,6 +213,8 @@ def build():
     # The legalizer writes a trap for local memory in a function that is not a module entry.
     seven = "%r:_(P) = G_CONSTANT i32 7"
     add("global_local_dead", code(3, seven), code(3, local + seven), PROVED)
+    # Dynamic local memory: all such variables have one address, which this model does not state.
+    add("global_local_dynamic", code(3, seven), code(3, "%z:_(P) = G_GLOBAL_VALUE @z\n" + seven), OPEN)
     add("global_callee_trap", code(3, seven), code(3, local + seven), OPEN)
     module_lds = "%l:_(P) = G_GLOBAL_VALUE @llvm.amdgcn.module.lds\n"
     add("global_callee_module", code(3, module_lds + "%q = %l + 4\n%r = %q + 4"), code(3, module_lds + "%r = %l + 8"), PROVED)

@@ -91,6 +91,15 @@ def build():
     half = ["$vgpr0 = COPY {}(i32)", "S_ENDPGM 0, implicit $vgpr0"]
     add("views_shared", ["%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(i64) = G_PTRTOINT %0(p1)", "%2:_(i32) = G_TRUNC %1(i64)",
                          half[0].format("%2"), half[1]], ["%0:_(i32) = COPY $vgpr2", half[0].format("%0"), half[1]], OPEN)
+    # 28A06: a buffer pointer is non-integral, so a cast has no meaning although the widths are equal.
+    trip = ["%0:_(i128) = G_CONSTANT i128 7", "%1:_(p8) = G_INTTOPTR %0(i128)", "%2:_(i128) = G_PTRTOINT %1(p8)",
+            "%3:_(i32) = G_TRUNC %2(i128)", half[0].format("%3"), half[1]]
+    seven = ["%0:_(i32) = G_CONSTANT i32 7", half[0].format("%0"), half[1]]
+    add("buffer_round_trip", trip, seven, OPEN)
+    add("buffer_round_trip_wrong", trip, [seven[0].replace("i32 7", "i32 8"), *seven[1:]], OPEN)
+    add("buffer_dead_int_to_ptr", seven, ["%1:_(i128) = G_CONSTANT i128 7", "%2:_(p8) = G_INTTOPTR %1(i128)", *seven], OPEN)
+    add("buffer_dead_ptr_to_int", seven, ["%1:_(p8) = COPY $sgpr0_sgpr1_sgpr2_sgpr3", "%2:_(i128) = G_PTRTOINT %1(p8)", *seven],
+        OPEN)
     for a, b in ((5, 0),):
         add(f"cast_{a}_{b}_state", body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", f"%2:_(P) = G_ADDRSPACE_CAST %1(p{b})"], "%2"),
             body(a, [], "%p"), OPEN)

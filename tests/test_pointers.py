@@ -88,7 +88,7 @@ class Production(test_flags.Pairs):
     def test_an_open_pair_names_its_gap(self):
         """The reason is the missing rule, not a missing opcode."""
         want = dict(inbounds="unmodeled-pointer-flag", nusw="unmodeled-pointer-flag", narrow="unmodeled-pointer-width",
-                    cast="unmodeled-address-space-cast", views="register-view")
+                    cast="unmodeled-address-space-cast", views="register-view", buffer="unmodeled-address-space")
         for name, (_, _, expected) in self.cases.items():
             if expected == OPEN:
                 with self.subTest(name):
@@ -107,8 +107,10 @@ class Private(Production, unittest.TestCase):
 
 
 class Integers(Production, unittest.TestCase):
-    CASES = Group("(round_trip|narrow_cast|views)_.*")
+    CASES = Group("(round_trip|narrow_cast|views|buffer)_.*")
     NO_CONTRACT = {"views_shared"}  # `check_views` stops this pair before the contract.
+    # The layout of the target, which lists the non-integral spaces.
+    MODULE = staticmethod(lambda functions: fx.module(functions).replace(fx.LAYOUT, LAYOUT))
 
 
 class Spaces(Production, unittest.TestCase):
