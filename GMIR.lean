@@ -61,6 +61,7 @@ import GMIR.FieldRules
 import GMIR.Simulation
 import GMIR.Traps
 import GMIR.Facts
+import GMIR.JoinFacts
 import GMIR.DivisionFolds
 import GMIR.FactFolds
 import GMIR.RangeFolds
@@ -84,6 +85,7 @@ import GMIR.Indexed
 import GMIR.FPFold
 import GMIR.FPArithRules
 import GMIR.FPInteger
+import GMIR.ChoiceFacts
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++

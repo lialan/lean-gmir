@@ -8,6 +8,7 @@ import re
 
 import fixed_point
 import float_ops
+import region_asserts
 from mir import Invalid
 import region_convert
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
@@ -236,6 +237,8 @@ def function(op, flags, ins, outs):
     elif name == "G_SEXT_INREG":
         n = int(extra)
         f = lambda a: signed(a & ((1 << n) - 1), n)  # noqa: E731
+    elif region_asserts.size(op):
+        f = region_asserts.evaluate(op, out)
     elif name == "G_MERGE_VALUES":
         w = widths[0]
         f = lambda *xs: sum(x << (w * k) for k, x in enumerate(xs))  # noqa: E731

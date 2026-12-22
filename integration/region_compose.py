@@ -769,7 +769,7 @@ class Composer:
                 if not ((a, c) in facts[3] if self.exchanged(b) else self.related(facts, 1, a, c)):
                     fail("need-stronger-fact", f"the condition of block {b} has no relation")
             blocks.append(dict(steps=steps))
-        return dict(schema="Composition/v1", revision=4, conclusion=CONCLUSION,
+        return dict(schema="Composition/v1", revision=5, conclusion=CONCLUSION,
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,

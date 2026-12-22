@@ -120,6 +120,7 @@ class Encoding(unittest.TestCase):
         self.assertEqual(str(back), "too many instructions")
 
 
+@fx.real_library_check
 class Certificate(unittest.TestCase):
     """The decoder of a certificate with two directions. No Lean elaboration."""
 
@@ -151,6 +152,7 @@ class Certificate(unittest.TestCase):
                 self.assertEqual((answer["status"], answer["reverse"]["status"]), ("REFUTED", "REFUTED"))
 
 
+@fx.real_library_check
 class Search(unittest.TestCase):
     def gmir(self, *args):
         p = subprocess.run([fx.ROOT / ".lake/build/bin/gmir", *args], capture_output=True, text=True, timeout=1800)

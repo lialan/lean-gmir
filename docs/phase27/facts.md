@@ -109,8 +109,7 @@ counterexample that no execution reaches is not a refutation.
   fewer facts the result is `UNKNOWN` or a region status, and never a wrong verdict.
 - A function whose new side lists its blocks in another order can use definitions that
   the regions already have, but shared instructions do not leave a region there.
-- `G_ASSERT_*`, choices (`G_FREEZE`, `G_IMPLICIT_DEF`) and the acceptance cases for joins
-  and loops belong to the next part of the package (27A11 to 27A18).
+- Facts at PHIs, `G_ASSERT_*`, poison and choices are in [joins.md](joins.md) (27A11 to 27A18).
 
 ## Reproduction
 

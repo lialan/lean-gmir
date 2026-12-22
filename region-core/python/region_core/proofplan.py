@@ -13,6 +13,11 @@ def node(kind, *, statement=None, instance=None, needs=(), requires=(), ensures=
     return row
 
 
+def of_edges(given):
+    """The contextual statements of the facts about PHIs."""
+    return {key for name, key in given.items() if name.startswith("edge-")}
+
+
 def build(plan, contract, coverage, regions, relations, instances, theorem=None, composition=None):
     """`theorem` names the kernel-checked theorem about the whole function, and `composition` is its input.
 
@@ -22,7 +27,8 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     are no premise: their nodes keep the status that they have without a theorem. Ids ignore the status.
 
     A region with a contextual certificate rests on that statement in the same way. Its own statement is
-    no premise, unless another region uses it.
+    no premise, unless another region uses it. The statement of a fact about a PHI (`edge-N`) belongs to no
+    region. The theorem rests on it too.
     """
     used = evidence.planned(composition) if theorem is not None else {}
     given = evidence.contextual(composition) if theorem is not None else {}
@@ -31,7 +37,7 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     for x in instances:
         key = x["statementKey"]
         templates[key] = templates.get(key, False) or x["status"] == "PROVED"
-    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances}
+    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | of_edges(given)
     idle = templates.keys() - needed if given else set()
     templates.update((key, True) for key in given.values())
     for key, proved in sorted(templates.items(), key=lambda x: (x[0] not in idle, x[0])):
@@ -122,7 +128,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
     """
     used = evidence.planned(composition) if doc["theorem"] is not None else {}
     given = evidence.contextual(composition) if doc["theorem"] is not None else {}
-    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances}
+    needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | of_edges(given)
     proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"} | set(given.values())
     steps, whole, premises = {}, None, set()
     duties, apps, loops = {}, {}, set()

@@ -16,6 +16,7 @@ if str(ROOT / "region-core/python") not in sys.path:
 
 import analysis  # noqa: E402
 import fixed_point  # noqa: E402
+import region_asserts  # noqa: E402
 import region_convert  # noqa: E402
 import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
@@ -45,7 +46,9 @@ ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64"
                  "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
 # An operation with an immediate has the key `OPCODE:IMMEDIATE`. The table lists the opcode only.
-IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,2}", "G_INSERT": "0|[1-9][0-9]{0,2}"}
+# The immediate of G_SEXT_INREG and of an assertion is a width below the width of the value: `G_SEXT_INREG:8`.
+IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,2}", "G_INSERT": "0|[1-9][0-9]{0,2}",
+             **dict.fromkeys(region_asserts.OPERATIONS, "[1-9][0-9]{0,2}")}
 
 
 @cache
@@ -118,7 +121,7 @@ class Syntax:
 
 UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_EXTRACT", "G_UNMERGE_VALUES", "G_BITREVERSE", "G_BSWAP", "G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ",
          "G_CTTZ_ZERO_POISON", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U",
-         "G_TRUNC_USAT_U", "G_ZEXT"}
+         "G_TRUNC_USAT_U", "G_ZEXT", *region_asserts.OPERATIONS}
 TERNARY = {"G_FSHL", "G_FSHR", "G_SBFX", "G_SELECT", "G_UBFX"}
 COUNTS = {"G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON"}
 # The last operands of these operations are amounts of any width.
@@ -150,7 +153,7 @@ def check_operands(key, defs, reads):
         good = True
     elif op in region_convert.KEYS:
         good = region_convert.legal(op, out, ins[0])
-    elif op == "G_SEXT_INREG":
+    elif op == "G_SEXT_INREG" or op in region_asserts.OPERATIONS:
         good = ins[0] == out and extra.isdecimal() and 0 < int(extra) < out
     elif op in ("G_ICMP", "G_UCMP", "G_SCMP"):
         good = ins[0] == ins[1]

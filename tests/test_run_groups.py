@@ -51,6 +51,7 @@ def setUpModule():
     fx.real_library_checks()
 
 
+@real_library_check
 class Project(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

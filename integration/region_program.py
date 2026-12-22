@@ -25,6 +25,7 @@ from pathlib import Path
 import fixed_point
 import float_ops
 import proof
+import region_asserts
 import region_context
 import region_convert
 import region_pointer
@@ -222,6 +223,8 @@ def lean_tree(tree):
         text = f".part {{0}} {slot}"
     elif op.startswith("G_ICMP:"):
         text = f".cmp .{op[7:]} {{0}} {{1}}"
+    elif op.startswith("G_SEXT_INREG:"):
+        text = f".sextInReg {int(op[13:])} {{0}}"
     else:
         text = RESULTS[op][1][slot] if op in RESULTS else SHAPES[op][1]
     return f"({text.format(*texts)} : Expr {widths[slot]})"
@@ -235,6 +238,8 @@ def lean_expr(expr):
         return lean_tree(flag_tree(key, w, args))
     if "#" in key:
         return lean_tree(result_tree(key, w, args))
+    if region_asserts.size(key):
+        return lean_tree(region_asserts.tree(key, w, args))
     texts = [lean_atom(a) for a in args]
     if key.startswith("G_ICMP:"):
         return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
@@ -284,6 +289,7 @@ def echo_inst(inst):
             nodes.append(item)
         return ["n", nodes.index(item), slot]
     tree = (flag_tree if "+" in expr[1] else result_tree if "#" in expr[1] else
+            region_asserts.tree if region_asserts.size(expr[1]) else
             lambda key, w, args: ("node", key, [w], 0, args))(expr[1], w, expr[3])
     # `Expr.emit` names these nodes with the offset (GMIR/Region.lean).
     if tree[1].startswith(("G_EXTRACT:", "G_INSERT:")):
@@ -462,6 +468,8 @@ class Program:
             ok = key[7:] in PREDICATES and w == 1 and len(args) == 2 and widths[0] == widths[1]
         elif key.startswith("G_SEXT_INREG:"):
             ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
+        elif k := region_asserts.size(key):
+            ok = widths == [w] and k < w and args[0][0] == "in"
         elif key == "G_MERGE_VALUES":
             ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
         elif key.startswith(("G_EXTRACT:", "G_INSERT:")):
@@ -720,8 +728,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
            "set_option maxRecDepth 100000", "set_option maxHeartbeats 0"]
+    region_context.certificates(doc)
     steps = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] in CERTIFIED]
-    used, planned = sorted({s["certificate"] for s in steps}), {s["certificate"] for s in steps if s["kind"] == "planned"}
+    used = sorted({s["certificate"] for s in steps} | {x["certificate"] for x in doc.get("contexts", [])})
+    planned = {s["certificate"] for s in steps if s["kind"] == "planned"}
     cases = {}
     for k, name in enumerate(used):
         require(name in certificates, "composition certificate " + str(name))
@@ -753,8 +763,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     arms = " ".join(f"| {b} => {rel(i)}" for b, i in enumerate(doc["gamma"]))
     out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
     # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean).
-    region_context.certificates(doc)
-    facts = region_context.Facts(doc, sides["old"].blocks, lean_inst) if "facts" in doc else None
+    facts = region_context.Facts(doc, sides["old"].blocks, lean_inst, {
+        name: (f"Case{k}", certificates[name][1]) for name, k in cases.items()}) if "facts" in doc else None
     if facts:
         out.extend(facts.header())
     bodies, proofs = dict(old=[], new=[]), []
@@ -954,11 +964,15 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         term = "(.nil _ _)" if facts else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        claim, jump = (f"{'EachBlockOn' if each else 'BlockSimOn'} P G (P {b})",
-                       facts.jump(sides["old"].blocks[b][1], known) + " ") \
-            if facts else ("EachBlock G" if each else f"{'Choice' * choices}BlockSim G", "")
+        claim, jump = "EachBlock G" if each else f"{'Choice' * choices}BlockSim G", ""
+        if facts:
+            lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
+            proofs.extend(lemmas)
+            claim, jump = f"{'EachBlockOn' if each else 'BlockSimOn'} P G (P {b})", jump + " "
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
+    if facts:
+        facts.joins.finish()
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
     kind = "ChoiceProgram" if choices else "Program"
     first = "Steps" if schedule is not None else ""

@@ -305,6 +305,8 @@ class Meaning(Comparison, unittest.TestCase):
 
 
 SHARDS = 10
+# Each shard rechecks the library in the kernel. More of these checks at the same time only wait for each other.
+LIBRARY_CHECKS = 8
 SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 16, (1 << 31) - 1, 1 << 31, (1 << 32) - 2,
            (1 << 32) - 1)
 
@@ -326,10 +328,10 @@ class Pairs:
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.cases = cls.CASES.build()
+        cls.cases, shards = cls.CASES.build(), min(cls.SHARDS, LIBRARY_CHECKS)
 
         def shard(k):
-            part = dict(list(cls.cases.items())[k::cls.SHARDS])
+            part = dict(list(cls.cases.items())[k::shards])
             here = cls.root / str(k)
             here.mkdir()
             for side, which in enumerate(("before", "after")):
@@ -344,8 +346,8 @@ class Pairs:
             return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
         # Each shard rechecks the Lean library with a time limit. On a busy machine only four run at the same time.
         busy = os.getloadavg()[0] > (os.cpu_count() or 1)
-        width = min(cls.SHARDS, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))
-        parts = [p for k in range(0, cls.SHARDS, width) for p in each(shard, range(k, min(k + width, cls.SHARDS)))]
+        width = min(shards, int(os.environ.get("GMIR_TEST_JOBS") or (4 if busy else 16)))
+        parts = [p for k in range(0, shards, width) for p in each(shard, range(k, min(k + width, shards)))]
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}

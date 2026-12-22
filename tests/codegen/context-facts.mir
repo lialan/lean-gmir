@@ -1,0 +1,169 @@
+# RUN: llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -run-pass=amdgpu-prelegalizer-combiner %s -o -
+
+# Inputs of the real AMDGPU pre-legalizer combiner for 27A18. The programs are written for this test, and llc makes
+# the changes. The combiner removes a mask because of bits that it knows from another block. In byte_in_arm_wide the same
+# mask changes the value, so the combiner must keep it. In masked_join_inverted it also inverts the branch.
+
+---
+name:            byte_in_arm
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_CONSTANT i32 24
+    %3:_(i32) = G_CONSTANT i32 64
+    %4:_(i32) = G_CONSTANT i32 255
+    %5:_(i32) = G_LSHR %0, %2(i32)
+    %6:_(i1) = G_ICMP intpred(ult), %1(i32), %3
+    G_BRCOND %6(i1), %bb.1
+    G_BR %bb.2
+
+  bb.1:
+    successors: %bb.2
+
+    %7:_(i32) = G_AND %5, %4
+    %8:_(i32) = G_ADD %7, %1
+    G_BR %bb.2
+
+  bb.2:
+    %9:_(i32) = G_PHI %5(i32), %bb.0, %8(i32), %bb.1
+    $vgpr0 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0
+...
+---
+name:            byte_in_arm_wide
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_CONSTANT i32 23
+    %3:_(i32) = G_CONSTANT i32 64
+    %4:_(i32) = G_CONSTANT i32 255
+    %5:_(i32) = G_LSHR %0, %2(i32)
+    %6:_(i1) = G_ICMP intpred(ult), %1(i32), %3
+    G_BRCOND %6(i1), %bb.1
+    G_BR %bb.2
+
+  bb.1:
+    successors: %bb.2
+
+    %7:_(i32) = G_AND %5, %4
+    %8:_(i32) = G_ADD %7, %1
+    G_BR %bb.2
+
+  bb.2:
+    %9:_(i32) = G_PHI %5(i32), %bb.0, %8(i32), %bb.1
+    $vgpr0 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0
+...
+---
+name:            masked_join
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_CONSTANT i32 15
+    %3:_(i32) = G_CONSTANT i32 63
+    %4:_(i1) = G_ICMP intpred(uge), %0(i32), %1
+    G_BRCOND %4(i1), %bb.2
+    G_BR %bb.1
+
+  bb.1:
+    successors: %bb.3
+
+    %5:_(i32) = G_AND %0, %2
+    G_BR %bb.3
+
+  bb.2:
+    successors: %bb.3
+
+    %6:_(i32) = G_AND %1, %3
+    G_BR %bb.3
+
+  bb.3:
+    %7:_(i32) = G_PHI %5(i32), %bb.1, %6(i32), %bb.2
+    %8:_(i32) = G_AND %7, %3
+    %9:_(i32) = G_XOR %8, %0
+    $vgpr0 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0
+...
+---
+name:            masked_loop
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_CONSTANT i32 0
+    %3:_(i32) = G_CONSTANT i32 -1
+    %4:_(i32) = G_CONSTANT i32 15
+    G_BR %bb.1
+
+  bb.1:
+    successors: %bb.2, %bb.1
+
+    %5:_(i32) = G_PHI %0(i32), %bb.0, %9(i32), %bb.1
+    %6:_(i32) = G_PHI %2(i32), %bb.0, %8(i32), %bb.1
+    %7:_(i32) = G_ADD %6, %1
+    %8:_(i32) = G_AND %7, %4
+    %9:_(i32) = G_ADD %5, %3
+    %10:_(i1) = G_ICMP intpred(eq), %9(i32), %2
+    G_BRCOND %10(i1), %bb.2
+    G_BR %bb.1
+
+  bb.2:
+    %11:_(i32) = G_AND %6, %4
+    %12:_(i32) = G_XOR %11, %1
+    $vgpr0 = COPY %12(i32)
+    SI_RETURN implicit $vgpr0
+...
+---
+name:            masked_join_inverted
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    successors: %bb.1, %bb.2
+    liveins: $vgpr0, $vgpr1
+
+    %0:_(i32) = COPY $vgpr0
+    %1:_(i32) = COPY $vgpr1
+    %2:_(i32) = G_CONSTANT i32 15
+    %3:_(i32) = G_CONSTANT i32 63
+    %4:_(i1) = G_ICMP intpred(ult), %0(i32), %1
+    G_BRCOND %4(i1), %bb.1
+    G_BR %bb.2
+
+  bb.1:
+    successors: %bb.3
+
+    %5:_(i32) = G_AND %0, %2
+    G_BR %bb.3
+
+  bb.2:
+    successors: %bb.3
+
+    %6:_(i32) = G_AND %1, %3
+    G_BR %bb.3
+
+  bb.3:
+    %7:_(i32) = G_PHI %5(i32), %bb.1, %6(i32), %bb.2
+    %8:_(i32) = G_AND %7, %3
+    %9:_(i32) = G_XOR %8, %0
+    $vgpr0 = COPY %9(i32)
+    SI_RETURN implicit $vgpr0
+...

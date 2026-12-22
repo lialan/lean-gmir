@@ -54,6 +54,9 @@
    "facts": {
     "list": "any"
    },
+   "joins": {
+    "list": "any"
+   },
    "schedule": {
     "object": {
      "new": {
@@ -81,6 +84,6 @@
   }
  },
  "defs": {},
- "revision": 4,
+ "revision": 5,
  "schema": "Composition/v1"
 }

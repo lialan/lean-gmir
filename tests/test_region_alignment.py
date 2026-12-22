@@ -122,7 +122,7 @@ class Evaluator(unittest.TestCase):
                 # `i32=7` is a constant operand.
                 fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
                 types = tuple(t.partition("=")[0] for t in shape)
-                key = op + ":8" if op in region_graph.IMMEDIATE else op
+                key = op + (":5" if shape[0] == "i8" else ":8") if op in region_graph.IMMEDIATE else op
                 flags = rng.choice([(), ("nuw",), ("nsw",)]) if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else ()
                 args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
                         for k, (t, c) in enumerate(zip(types, fixed))]
@@ -186,7 +186,7 @@ class Evaluator(unittest.TestCase):
             return [(("i32", "i32=3", "i32=9"), "i32")]
         if op in ("G_UCMP", "G_SCMP"):
             return [(("i32", "i32"), "i8"), (("i16", "i16"), "i32")]
-        if op == "G_SEXT_INREG":
+        if op in region_graph.IMMEDIATE and op not in ("G_EXTRACT", "G_INSERT"):
             return [(("i32",), "i32")]
         if op.startswith("G_TRUNC"):
             return [(("i32",), "i8"), (("i64",), "i16"), (("i32",), "i1")]

@@ -7,10 +7,12 @@ document says so (`FactFlow.mk`), and that each contextual statement is the stat
 * `composition.facts[b]`          the facts at the start of block `b`
 * `composition...steps[k].facts`  the facts after the step
 * `composition...steps[k].context`  the facts that a changed region uses, and the inputs of its local statement
+* `composition.joins`             the reasons for the facts about PHIs (region_joins.py)
 * `composition.contexts`          the certificates of these local statements
 """
 from region_core.canon import require
 
+import region_joins
 import traps
 from mir import GIVEN
 
@@ -31,7 +33,7 @@ def guarded(text):
 class Facts:
     """The facts of one composition document as Lean terms."""
 
-    def __init__(self, doc, blocks, lean_inst):
+    def __init__(self, doc, blocks, lean_inst, cases):
         self.blocks, self.lean_inst = blocks, lean_inst
         self.start = doc["facts"]
         require(type(self.start) is list and len(self.start) == len(blocks), "composition.facts")
@@ -45,11 +47,16 @@ class Facts:
                 if "context" in step:
                     require(type(step["context"]) is dict and step["context"].keys() == FIELDS, "composition step context")
                     named += step["context"]["defs"] + step["context"]["conds"]
-        for ref in named:
+        self.values = {}
+        self.joins = region_joins.Joins(self, doc, cases, guarded)
+        for ref in [*named, *self.joins.named()]:
             self.fact(ref)
 
     def fact(self, ref):
         """The Lean name of a fact."""
+        if type(ref) is list and ref[:1] == ["value"]:
+            region_joins.instruction(ref)
+            return self.values.setdefault(tuple(ref), f"V_{len(self.values)}")
         require(type(ref) is list and len(ref) == 3, "composition fact")
         kind, a, b = ref
         require(type(a) is int and a >= 0, "composition fact")
@@ -64,9 +71,22 @@ class Facts:
     def list(self, refs):
         return "[" + ", ".join(map(self.fact, refs)) + "]"
 
+    def option(self, ref):
+        return "none" if ref is None else f"(some {self.fact(ref)})"
+
+    def context(self, row):
+        """The `Context` of a local statement."""
+        for ref in row["defs"]:
+            require(ref[0] in ("def", "value"), "composition context defs")
+        for ref in row["conds"]:
+            require(ref[0] == "edge", "composition context conds")
+        conds = "[" + ", ".join(f"({c}, {str(t).lower()})" for _, c, t in row["conds"]) + "]"
+        return f"⟨{self.list(row['defs'])}, {conds}, [{', '.join(map(self.pair, row['base']))}]⟩"
+
     def header(self):
         """The equation of each named instruction, and the facts at the start of each block."""
         out = [f"def {name} : Inst := {self.lean_inst(self.blocks[b][0][k])}" for (b, k), name in sorted(self.names.items())]
+        out += [f"def {name} : Inst := {self.lean_inst(region_joins.instruction(ref))}" for ref, name in self.values.items()]
         arms = " ".join(f"| {b} => {self.list(refs)}" for b, refs in enumerate(self.start))
         return [*out, f"def P : Nat → List Inst := fun pc => match pc with {arms} | _ => []"]
 
@@ -97,15 +117,9 @@ class Facts:
     def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text, lifted):
         """The theorem of a changed region that uses facts. `lifted`: the caller lifts it to each reading."""
         context, plan, a, c = step["context"], step["traps"], names["old"], names["new"]
-        base = "[" + ", ".join(self.pair(x) for x in context["base"]) + "]"
-        for ref in context["defs"]:
-            require(ref[0] == "def", "composition step context.defs")
-        for ref in context["conds"]:
-            require(ref[0] == "edge", "composition step context.conds")
         require(step["oldConst"] == [] and not step.get("keep"), "composition step context constants")
         used = [*context["defs"], *context["conds"]]
         require(all(x in before for x in used), "composition step context without a fact")
-        conds = "[" + ", ".join(f"({c}, {str(t).lower()})" for _, c, t in context["conds"]) + "]"
         x = f"X_{b}_{k}"
         cs = f"({x}.given [] ++ pick ({x}.oldConds {a} []) {rows(plan['assume'], 'composition step traps')})"
         ct = f"(pick ({x}.newConds {c} {ins} [] {consts}) {rows(plan['show'], 'composition step traps')})"
@@ -114,7 +128,7 @@ class Facts:
         require(guard or not (plan["assume"] or plan["show"] or context["conds"]), "composition step context premises")
         proved = f"b_{b}_{k} ▸ {case}.verified"
         return [
-            f"def {x} : Context := ⟨{self.list(context['defs'])}, {conds}, {base}⟩",
+            f"def {x} : Context := {self.context(context)}",
             f"theorem b_{b}_{k} : {f'guardRule {cs} {ct} {rule}' if guard else rule} = {case}.rewrite := rfl",
             f"theorem v_{b}_{k} : TrapValid {cs} {ct} {rule} := "
             + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
@@ -128,17 +142,6 @@ class Facts:
         require(type(x) is list and len(x) == 2 and all(type(n) is int and n >= 0 for n in x), "composition step context.base")
         return f"({x[0]}, {x[1]})"
 
-    def jump(self, term, before):
-        """The proof of `Jump.Carries`: the facts at the start of each successor."""
-        def flow(target, edge=None):
-            return f".mk {self.origins(before, self.start[target], edge=edge)} (by decide +kernel) rfl"
-        if term[0] == "br":
-            return f"(FactFlow{flow(term[1])})"
-        if term[0] == "brcond":
-            return (f"⟨FactFlow{flow(term[2], ['edge', term[1], True])}, "
-                    f"FactFlow{flow(term[4], ['edge', term[1], False])}⟩")
-        return "trivial"
-
 
 def certificates(doc):
     """The local certificates of the contextual statements. Check that each region step with facts has one."""
@@ -146,5 +149,6 @@ def certificates(doc):
     require(("facts" in doc) == ("contexts" in doc), "composition.contexts")
     names = [x["certificate"] for x in listed]
     used = {s["context"]["region"]: s["certificate"] for b in doc["blocks"] for s in b["steps"] if "context" in s}
+    used.update(region_joins.certificates(doc))
     require(used == {x["region"]: x["certificate"] for x in listed} and len(listed) == len(used), "composition.contexts")
     return names

@@ -15,6 +15,7 @@ import division_cases
 import field_cases
 import fixed_cases
 import flag_cases
+import join_cases
 import scalar_cases
 import shift_cases
 import test_fields
@@ -30,8 +31,9 @@ PREDICATES = dict(eq=int.__eq__, ne=int.__ne__, lt=int.__lt__, gt=int.__gt__, le
 CHOICE = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
 # test_multi_result.py has these two only on the new side of a proof (`wide_saddo` and `wide_ssubo`).
 SIGNED_CARRY = {"G_SADDE", "G_SSUBE"}
-# test_multi_result.py has this one only on the new side of a refutation (`signed_for_unsigned_mul`).
-NEW_SIDE = {"G_UMULO"}
+# test_multi_result.py and join_cases.py have these only on the new side of a refutation (`signed_for_unsigned_mul` and
+# `assert_sext_itself`).
+NEW_SIDE = {"G_UMULO", "G_ASSERT_SEXT"}
 
 
 def limits(w, sign):
@@ -142,6 +144,9 @@ class Inventory(unittest.TestCase):
         # test_bits.py runs these pairs. They count for the two instructions that no other case file has.
         for source, _, expected in bit_cases.build().values():
             found[expected] |= {"G_UNMERGE_VALUES", "G_BITCAST"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
+        # test_joins.py runs these pairs. They count for the two assertions only.
+        for source, _, expected in join_cases.build().values():
+            found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
         ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
         self.assertLessEqual(PAIRS, ops)
         newer = {"G_" + op for op in scalar_cases.NEWER}
