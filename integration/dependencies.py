@@ -17,7 +17,7 @@ CHECKER = (
         "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "fixed_point.py", "float_ops.py", "float_proof.py", "frozen.py", "indexed.py", "ir.py", "library_cache.py", "mir.py", "models.py",
         "opcodes.txt", "pairs.py", "policies.py", "proof.py", "region_capture.py", "region_choice.py", "region_chunks.py", "region_context.py", "region_convert.py", "region_float.py", "region_graph.py", "region_opcodes.json", "region_partial.py", "region_pointer.py", "region_program.py", "region_replay.py",
         # region_partial.py runs these two in strict replay.
-        "region_semantics.py", "region_traps.py", "region_schedule.py", "region_vector.py", "verdict.py",
+        "region_semantics.py", "region_traps.py", "region_schedule.py", "region_vector.py", "region_vector_ops.py", "verdict.py",
         "selection.py", "target.py", "traps.py", "worker.py")),
     "region-core/schema/*.json", f"{CORE}/*.py", f"{CORE}/binding/*.py", f"{CORE}/graph/*.py",
     f"{CORE}/statement/*.py", f"{CORE}/effects/*.py")

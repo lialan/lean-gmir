@@ -321,10 +321,10 @@ class Import(unittest.TestCase):
     def test_other_forms_have_no_program(self):
         v = self.V
         for types, code, to in (
-                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, -2, 2, 3)", v), ([v, v], "G_ADD %o0, %o1", v),
+                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, -2, 2, 3)", v), ([v, v], "G_FADD %o0, %o1", v),
                 (["<4 x f32>"], "COPY %o0", "<4 x f32>"), (["<vscale x 4 x i32>"], "COPY %o0", "<vscale x 4 x i32>"),
                 (["<4 x p1>"], "COPY %o0", "<4 x p1>"), ([v], "G_IMPLICIT_DEF", v), ([v], "G_FREEZE %o0", v),
-                (["i32"], "G_SPLAT_VECTOR %o0", "<vscale x 4 x i32>"), ([v], "G_BITCAST %o0", "<2 x i64>"),
+                (["i32"], "G_SPLAT_VECTOR %o0", "<vscale x 4 x i32>"), ([v], "G_BITCAST %o0", "<2 x p1>"),
                 ([f"<{region_vector.MAX_LANES + 1} x i32>"], "COPY %o0", f"<{region_vector.MAX_LANES + 1} x i32>"),
                 ([v, "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i16"),
                 (["i32", "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32")):
@@ -333,7 +333,7 @@ class Import(unittest.TestCase):
 
     def test_an_opaque_operation_keeps_its_vector_types(self):
         """The same lanes in another vector shape are another operation."""
-        keys = [next(i["opKey"] for i in graph(function_of([t], "G_BITCAST %o0", "<2 x i32>"))["instrs"] if "G_BITCAST" in i["opKey"])
+        keys = [next(i["opKey"] for i in graph(function_of([t], "G_INTTOPTR %o0", "<2 x i32>"))["instrs"] if "G_INTTOPTR" in i["opKey"])
                 for t in ("<4 x i16>", "<8 x i8>")]
         self.assertNotEqual(*keys)
 
@@ -561,7 +561,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
 
     def test_pairs_with_choices(self):
         """27C03: each verdict is the result of the contract, and strict replay accepts each claim."""
-        cases = vector_cases.waiting()
+        cases, undecided = self.CASES.waiting(), self.CASES.UNDECIDED
         out, rows = self.diff("waiting", cases)
         self.assertEqual(set(rows), set(cases))
         code, answer, err = test_flags.replay(out)
@@ -569,20 +569,25 @@ class Production(test_flags.Pairs, unittest.TestCase):
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
         for name, (_, _, good) in cases.items():
             with self.subTest(name):
-                want = vector_cases.UNDECIDED.get(name, vector_cases.PROVED if good else vector_cases.REFUTED)
+                want = undecided.get(name, vector_cases.PROVED if good else vector_cases.REFUTED)
                 self.assertEqual(rows[name]["status"], want)
-                if name in vector_cases.UNDECIDED:
+                if name in undecided:
                     self.assertNotIn((rows[name].get("function") or {}).get("status"), ("PROVED", "REFUTED"))
                 else:
                     self.assertEqual((replays[name]["status"], replays[name]["claim"]["status"]), ("ACCEPTED", want))
 
     def test_pairs_without_a_claim(self):
         """The functions have no meaning here."""
-        _, rows = self.diff("rejected", vector_cases.rejected())
+        self.unclaimed(vector_cases.rejected())
+
+    def unclaimed(self, cases):
+        """The report rows of one more run, in which no function has a claim."""
+        _, rows = self.diff("rejected", cases)
         for name, row in rows.items():
             with self.subTest(name):
                 self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
                 self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
+        return rows
 
 
 if __name__ == "__main__":

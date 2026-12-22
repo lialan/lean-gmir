@@ -359,7 +359,7 @@ S_ENDPGM 0, implicit {output}"""
     def test_other_gaps_stay_gaps(self):
         entry = ("%x:_(i32) = COPY $vgpr0", "%y:_(i16) = COPY $vgpr1_lo16")
         for code in ("%r:_(i32) = G_FREEZE %y", "%r:_(i32) = G_ANYEXT %x(i32)", "%r:sgpr_32 = IMPLICIT_DEF",
-                     "%q:_(<2 x i16>) = G_IMPLICIT_DEF\n%r:_(i32) = G_BITCAST %q(<2 x i16>)",
+                     "%q:_(<2 x i16>) = G_IMPLICIT_DEF\n%r:_(i32) = G_PTRTOINT %q(<2 x i16>)",
                      "%q:_(<2 x f16>) = G_IMPLICIT_DEF\n%r:_(i32) = COPY %x(i32)",
                      "%r:_(i32) = G_FADD undef %x, %x", "%r:_(i32) = G_FREEZE %x, implicit $exec",
                      "%r:_(i32) = exact G_ADD %x, undef %x", "%r:_(i32) = G_ADD %x, undef $vgpr5"):

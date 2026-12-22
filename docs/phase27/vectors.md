@@ -89,8 +89,8 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 - An `IMPLICIT_DEF` register as an operand of a vector operation has the reason
   `undefined-vector-operand` in that model. All operands of one instruction read one
   value, and the lanes are several instructions.
-- Lane-wise arithmetic, comparisons, reductions and `G_BITCAST` are later stages (C4
-  to C7). They are opaque.
+- [vector-operations.md](vector-operations.md) defines lane-wise operations, reductions
+  and bit conversions (C4 to C6). Vector facts across regions are a later stage (C7).
 - A refinement can depend on an index that is not poison. The refutation search uses
   inputs, and an input does not always show such a difference
   (`c05_bounded_same_back`).

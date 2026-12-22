@@ -19,6 +19,7 @@ import fixed_point  # noqa: E402
 import region_convert  # noqa: E402
 import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
+import region_vector_ops  # noqa: E402
 import traps  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
@@ -518,6 +519,10 @@ class Builder:
                 map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
             # `types` has the integer type of a floating-point register, so `region_vector` cannot see the difference.
             record["effects"] = effects(unknowns=["unmodeled-type"])
+        elif formatted and op in region_vector_ops.INTEGER and any(
+                map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
+            # The same for region_vector_ops.py, which accepts an instruction with one of these gaps alone.
+            record["effects"] = effects(unknowns=["unmodeled-type", "unmodeled-opcode"])
         elif name not in modeled or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
@@ -741,8 +746,11 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
-def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, machine=None):
-    """`machine` is the result of `pointers`. Without it no pointer has a meaning."""
+def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, machine=None, little=None):
+    """`machine` is the result of `pointers`. Without it no pointer has a meaning.
+
+    `little` is the result of `little_endian`. Without it no operation that depends on the byte order has a meaning.
+    """
     stage = flags_of(function)
     for k in ("isSSA", "failedISel"):
         if stage[k] is None:
@@ -752,7 +760,7 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, ma
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
     doc = region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), function, machine)
-    return region_vector.lower(doc)
+    return region_vector.lower(doc, little)
 
 
 @lru_cache(maxsize=8)
@@ -762,6 +770,12 @@ def embedded_target(text):
         return describe(text), None
     except Unknown as exc:
         return None, str(exc)
+
+
+def little_endian(text):
+    """True or False for the byte order of the embedded data layout, or None if it is not known."""
+    machine = embedded_target(text)[0]
+    return byte_order(machine["layout"]) if machine else None
 
 
 def architecture(text):
@@ -834,4 +848,4 @@ def graph_of(text, name, side, profile=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             architecture(text), pointers(text, name)))
+                             architecture(text), pointers(text, name), little_endian(text)))

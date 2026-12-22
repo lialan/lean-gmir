@@ -161,7 +161,8 @@ class Import(unittest.TestCase):
                  "%r:_(i32) = G_BITCAST %g(f32)", "$vgpr0 = COPY %r(i32)"]
         add = self.only(lines, "G_ADD")
         self.assertEqual(add["effects"]["unknowns"], ["unmodeled-type"])
-        lines = ["%x:_(<2 x i16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x i16>)", "$vgpr0 = COPY %r(i32)"]
+        # test_vector_ops.py has the bitcasts of integer vectors.
+        lines = ["%x:_(<2 x f16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x f16>)", "$vgpr0 = COPY %r(i32)"]
         self.assertEqual(self.only(lines, "G_BITCAST")["effects"]["unknowns"], ["unmodeled-type"])
         with self.assertRaises(Invalid):
             instrs(["%x:_(i32) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(i32)", "$vgpr0 = COPY %r(i32)"])

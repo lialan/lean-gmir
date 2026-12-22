@@ -394,6 +394,8 @@ about a whole function. [Shifts](phase26/shifts.md) defines the shifts, their
 amounts and their flags. [Control flow](phase26/control.md) defines select, branches,
 PHIs and returns with poison. [Fixed-length vectors](phase27/vectors.md) defines the
 lanes, the vector structure operations, dynamic indices and shuffles.
+[Vector operations](phase27/vector-operations.md) defines lane-wise operations,
+reductions and bit conversions.
 
 A statement that uses a division which can trap needs the first line
 `undefined division`. Such a division has a divisor that can be zero, or a signed

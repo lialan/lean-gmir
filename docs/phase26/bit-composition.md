@@ -31,7 +31,7 @@ insertion.
 | Offsets | An immediate from 0 to 999. The part is smaller than the whole and lies inside it (`extract reads past end of register`, `inserted size must be smaller than total register`). The result of `G_INSERT` has the type of its first operand. |
 | Bit ordering | The first operand of a merge and the first result of an unmerge hold the least significant bits. An offset counts from bit 0. |
 | Endianness | No memory is involved, so the byte order of the target does not apply. The order of the parts above is the order of the generic opcodes for each target. |
-| Type compatibility | `G_BITCAST` between scalars of one width that changes the type (MachineVerifier: `bitcast sizes must match`, `bitcast must change the type`). `f16`, `bf16`, `f32`, `f64`, `f80`, `f128` and `ppcf128` registers hold the bits of their width. Only `COPY`, `G_PHI`, `G_BITCAST` and the observation of a return can use them. Any other operation with such a register, and each vector or pointer bitcast, is `unmodeled-type`. A bitcast without a change of type is `INVALID_INPUT`. |
+| Type compatibility | `G_BITCAST` between scalars of one width that changes the type (MachineVerifier: `bitcast sizes must match`, `bitcast must change the type`). `f16`, `bf16`, `f32`, `f64`, `f80`, `f128` and `ppcf128` registers hold the bits of their width. Only `COPY`, `G_PHI`, `G_BITCAST` and the observation of a return can use them. Any other operation with such a register, and each pointer bitcast, is `unmodeled-type`. [vector-operations.md](../phase27/vector-operations.md) defines the bitcasts of integer vectors. A bitcast without a change of type is `INVALID_INPUT`. |
 | Poison | A poison operand of a merge or an insertion makes the whole result poison. Each part or extraction of a poison value is poison. A bitcast keeps poison. The poison model of GMIR is a property of the whole value, as in LLVM IR, where a merge is `zext`, `shl` and `or`. |
 | Undefined parts | A part from `G_IMPLICIT_DEF` is a choice ([Choices](choices.md)). Each bit of the merge then has its own value, so a later mask of these bits can remove the choice (`undef_part_narrowed`), and adding such a part is refuted (`undef_part_expanded`). |
 | Partial uses | A result without a reader adds no requirement. One part of an unmerge, or more, can cross a region boundary. An unchanged unmerge can stand between two changed regions (`crossing`). |
@@ -114,9 +114,9 @@ The audit read these files at the model pin
 
 ## Limits
 
-- Scalar integers and scalar floating-point bit patterns only. Vector forms
-  (`G_CONCAT_VECTORS`, vector unmerges, `G_EXTRACT_VECTOR_ELT`) and pointer bitcasts are
-  `unmodeled-type` or `unmodeled-opcode`.
+- Scalar integers and scalar floating-point bit patterns only. Pointer bitcasts are
+  `unmodeled-type`. [vectors.md](../phase27/vectors.md) and
+  [vector-operations.md](../phase27/vector-operations.md) define the forms with integer vectors.
 - `G_MERGE_VALUES` has at most 8 operands, the limit of `Decode.instruction`.
 - The strategy `fields` uses the budget of `semantics`: at most 32 nodes and 4 inputs.
   A larger local statement can stay `UNKNOWN`.

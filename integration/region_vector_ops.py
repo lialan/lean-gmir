@@ -1,0 +1,258 @@
+"""Lane-wise operations, integer reductions and bit conversions of fixed-length vectors.
+
+region_vector.py calls `accepts` and `emit` for each operation with a vector operand or
+result that it does not know. Nothing here says what an operation computes:
+
+* A lane-wise operation becomes one scalar instruction for each lane, with the key and
+  the flags of the vector operation. The scalar rules of region_program.py then decide.
+  `LaneOp.lower_sound` in GMIR/VectorLanes.lean is about these instructions.
+* A reduction becomes a chain of the scalar operation, first lane first
+  (`Reduction.lower_sound`).
+* `G_BITCAST` and `G_UNMERGE_VALUES` split each lane into equal pieces and join them
+  with `G_MERGE_VALUES` (`Cast.lower_sound` in GMIR/VectorCast.lean).
+
+Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
+
+* GenericOpcodes.td gives the operands that have one type. MachineVerifier.cpp gives the
+  rules for the number of lanes: the extensions and truncations, G_ICMP, G_SCMP, G_UCMP,
+  G_SELECT, and "all scalars or all vectors" for a shift and a rotate. G_UBFX, G_SBFX and
+  G_MERGE_VALUES have no vector form.
+* Utils.cpp, canCreateUndefOrPoison: no lane-wise operation here creates poison, except for
+  a shift amount that is too large and for a flag. LangRef.md: these apply to each lane.
+* LangRef.md, udiv, sdiv, urem and srem: "For vectors, if any element of the divisor is zero, the operation has
+  undefined behavior", and a signed overflow has it too. So the operation traps if one lane traps
+  (`LaneOp.lower_traps`). A lane that the function does not use counts too.
+* A G_SELECT with a scalar condition selects one of the two vectors (MachineVerifier.cpp,
+  "Scalar condition select on a vector is valid").
+* GenericOpcode.md, "Integer/bitwise reductions": the reduction uses the element type. If the
+  result is wider, its high bits are unspecified, as for G_ANYEXT. A narrower result has no
+  rule. The order of the lanes does not matter (`Lanes.reduce_perm`).
+* LangRef.md, vector type and bitcast: in a little-endian layout lane 0 has the lowest bits,
+  and in a big-endian layout the highest. Only little endian is modeled.
+* LangRef.md, bitcast: "as if the value had been stored to memory and read back". So a result
+  lane is poison if one of its bits comes from a poison lane.
+
+A gap. For two vectors whose elements are not whole bytes, the sources do not say if a poison
+lane spreads to the other lanes of a byte or of the complete value: LangRef.md goes through an
+integer of the total width, `LegalizerHelper::lowerBitcast` goes through one integer for some
+shapes and through single lanes for others. These forms stay opaque, so they get no verdict.
+"""
+from math import gcd
+
+from mir import Invalid, Unsupported
+import region_vector as rv
+import traps
+
+SAME = frozenset(f"G_{x}" for x in (
+    "ADD SUB MUL AND OR XOR SMIN SMAX UMIN UMAX ABS ABDS ABDU SAVGCEIL SAVGFLOOR UAVGCEIL UAVGFLOOR SADDSAT UADDSAT "
+    "SSUBSAT USUBSAT SMULH UMULH CLMUL CLMULH CLMULR BSWAP BITREVERSE SEXT_INREG").split())
+TRAPS = frozenset(("G_SDIV", "G_UDIV", "G_SREM", "G_UREM"))
+CASTS = frozenset(f"G_{x}" for x in "TRUNC ZEXT SEXT ANYEXT TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U".split())
+COMPARES = frozenset(("G_ICMP", "G_SCMP", "G_UCMP"))
+SHIFTS = frozenset(f"G_{x}" for x in "SHL LSHR ASHR ROTL ROTR".split())
+# The last operand has its own type, and the verifier has no rule for its number of lanes.
+AMOUNTS = SHIFTS | {"G_USHLSAT", "G_SSHLSAT", "G_FSHL", "G_FSHR"}
+COUNTS = frozenset(f"G_{x}" for x in "CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON".split())
+LANEWISE = SAME | TRAPS | CASTS | COMPARES | AMOUNTS | COUNTS | {"G_SELECT"}
+SCALAR_ONLY = frozenset(("G_UBFX", "G_SBFX", "G_MERGE_VALUES"))
+REDUCTIONS = {f"G_VECREDUCE_{x}": f"G_{x}" for x in "ADD MUL AND OR XOR SMAX SMIN UMAX UMIN".split()}
+# These have no rule for a register of a floating-point type. region_graph.py gives such an instruction two gaps, so
+# `accepts` rejects it.
+INTEGER = LANEWISE | REDUCTIONS.keys() | {"G_BITCAST", "G_UNMERGE_VALUES"}
+# The largest number of operands of one G_MERGE_VALUES in the program model.
+FAN = 8
+
+
+def accepts(ins):
+    """The operation belongs to this file, and its import found no other gap than the vector types."""
+    op = ins["opKey"].partition(" ")[0].partition(":")[0]
+    unknowns = (ins["effects"] or {}).get("unknowns")
+    if op in LANEWISE - {"G_ANYEXT"} | SCALAR_ONLY:
+        return unknowns == ["unmodeled-type"]
+    if op == "G_ANYEXT":
+        return ins["opKey"] == op and unknowns == [rv.NONDETERMINISTIC]
+    if op in ("G_BITCAST", "G_UNMERGE_VALUES"):
+        # An unmerge has two or more results. region_graph.py does not check this for a vector type.
+        return ins["opKey"] == op and unknowns == ["unmodeled-type"] and (op == "G_BITCAST" or len(ins["defs"]) > 1)
+    return op in REDUCTIONS and ins["opKey"] == op and unknowns == ["unmodeled-opcode"]
+
+
+def reinterprets(ins):
+    """The operation joins or splits lanes, so the result depends on the layout."""
+    op, types = ins["opKey"].partition(" ")[0], [*ins["defs"], *(r["type"] for r in ins["reads"])]
+    widths = {rv.shape(t)[1] if rv.shape(t) else rv.scalar(t) for t in types}
+    return op in ("G_BITCAST", "G_UNMERGE_VALUES") and accepts(ins) and len(widths) > 1
+
+
+def emit(ins, known, out):
+    """Append the instructions of one operation to the emitter `out`.
+
+    Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
+    """
+    op = ins["opKey"].partition(":")[0]
+    if op in SCALAR_ONLY:
+        raise Invalid(f"{op} has no vector form: {rv.typed(ins)}")
+    if op in LANEWISE:
+        return lanewise(op, ins, known, out)
+    if ins["flags"]:
+        raise Unsupported("unmodeled-flag")
+    if len(ins["reads"]) != 1:
+        raise Invalid(f"{op} needs one operand: {rv.typed(ins)}")
+    return (reduction if op in REDUCTIONS else unmerge if op == "G_UNMERGE_VALUES" else bitcast)(op, ins, known, out)
+
+
+def lanewise(op, ins, known, out):
+    from region_graph import check_operands  # region_graph.py imports region_vector.py.
+
+    def invalid(text):
+        raise Invalid(f"{op} {text}: {rv.typed(ins)}")
+    if len(ins["defs"]) != 1:
+        invalid("needs one result")
+    types = [ins["defs"][0], *(r["type"] for r in ins["reads"])]
+    shapes = [rv.shape(t) for t in types]
+    if any(s is None and rv.scalar(t) is None for s, t in zip(shapes, types)):
+        raise Unsupported("unmodeled-type")
+    # The operands for which the verifier has no rule that connects them with the result.
+    free = {len(types) - 1} if op in AMOUNTS else {1} if op in COUNTS else set()
+    whole = op == "G_SELECT" and len(types) > 1 and shapes[1] is None
+    lanes = (shapes[0] or next(s for s in shapes if s))[0]
+    for k, s in enumerate(shapes):
+        if whole and k == 1 or s and s[0] == lanes:
+            continue
+        if k in free and (s or op not in SHIFTS):
+            raise Unsupported("operand-type")
+        invalid("operands need the same number of lanes")
+    elements = [f"i{s[1]}" if s else t for s, t in zip(shapes, types)]
+    if op == "G_ANYEXT":
+        if len(types) != 2 or ins["flags"]:
+            raise Unsupported("unmodeled-opcode")
+        if shapes[1][1] >= shapes[0][1]:
+            invalid("operand types")
+    else:
+        check_operands(ins["opKey"], elements[:1], elements[1:])
+    reads = [[r] * lanes if s is None else known.lanes(r) for r, s in zip(ins["reads"], shapes[1:])]
+    for k in range(lanes):
+        out.lane(k, ins["opKey"], elements[0], *(r[k] for r in reads), flags=ins["flags"],
+                 unknowns=[rv.NONDETERMINISTIC] if op == "G_ANYEXT" else None)
+        if op in TRAPS:
+            # As region_graph.py writes a scalar division. `settle` removes the effect for a harmless divisor.
+            out.out[-1].update(effects=dict(ins["effects"], unknowns=[], mayTrap=True))
+
+
+def settle(instrs):
+    """Two facts about constants, which region_graph.py has for scalar instructions.
+
+    A lane that is a copy of a constant is read as this constant. The definition of the constant dominates the copy
+    and so each reader. The search then sees the constant, as in a scalar instruction. A lane division by a constant
+    for which it never traps has no effect.
+    """
+    rows = {f"{i['id']}#0": i for i in instrs if i["opKey"] in ("const", "COPY") and i["defs"]}
+    copies = {name for name, i in rows.items() if i["opKey"] == "COPY" and (rv.computes(i) or rv.moves(i))}
+
+    def constant(read):
+        """The name and the value of the constant that the read gives, or None."""
+        name = read.get("def")
+        while name in rows and rows[name]["opKey"] == "COPY":
+            name = rows[name]["reads"][0].get("def")
+        return (name, int(rows[name]["reads"][0]["imm"], 16)) if name in rows else None
+    for i in instrs:
+        found = [constant(r) for r in i["reads"]]
+        if rv.computes(i) and (i["effects"] or {}).get("mayTrap") and traps.safe(
+                i["opKey"], int(i["defs"][0][1:]), found[1] and found[1][1]):
+            i["effects"] = None
+        i["reads"] = [dict(r, **{"def": c[0]}) if c and r["def"] in copies else r for r, c in zip(i["reads"], found)]
+
+
+def reduction(op, ins, known, out):
+    to, source = ins["defs"][0], ins["reads"][0]
+    if rv.scalar(to) is None:
+        if rv.shape(to):
+            raise Invalid(f"{op} needs a scalar result: {rv.typed(ins)}")
+        raise Unsupported("unmodeled-type")
+    if rv.shape(source["type"]) is None:
+        raise Unsupported("unmodeled-type")
+    n, w = rv.shape(source["type"])
+    if rv.scalar(to) < w:
+        raise Unsupported("operand-type")
+    wide, (last, *rest) = rv.scalar(to) > w, known.lanes(source)
+    for k, x in enumerate(rest, 1):
+        name = ins["id"] if k == n - 1 and not wide else f"{ins['id']}:r{k}"
+        last = out.add(name, REDUCTIONS[op], f"i{w}", [last, x])
+    if wide:
+        out.add(ins["id"], "G_ANYEXT", to, [last], [rv.NONDETERMINISTIC])
+
+
+def parts(ty, known, read=None):
+    """(number of lanes, width of a lane, reads). An integer is one lane."""
+    if rv.shape(ty):
+        return *rv.shape(ty), read and known.lanes(read)
+    if rv.scalar(ty) is None:
+        raise Unsupported("unmodeled-type")
+    return 1, rv.scalar(ty), read and [read]
+
+
+def bitcast(op, ins, known, out):
+    to, source = ins["defs"][0], ins["reads"][0]
+    (m, w, _), (n, v, lanes) = parts(to, known), parts(source["type"], known, source)
+    if m * w != n * v:
+        raise Invalid(f"{op} sizes must match: {rv.typed(ins)}")
+    if to == source["type"]:
+        raise Invalid(f"{op} must change the type: {rv.typed(ins)}")
+
+    def place(k, key, *reads):
+        return out.lane(k, key, f"i{w}", *reads) if rv.shape(to) else out.add(ins["id"], key, to, reads)
+    regroup(out, known, lanes, v, w, m, place)
+
+
+def unmerge(op, ins, known, out):
+    """The parts of a vector: smaller vectors, or integers of any width with the same total size."""
+    to, source = ins["defs"][0], ins["reads"][0]
+    if len(set(ins["defs"])) != 1:
+        raise Invalid(f"{op} result types differ: {rv.typed(ins)}")
+    (m, w, _), (n, v, lanes) = parts(to, known), parts(source["type"], known, source)
+    if m * w * len(ins["defs"]) != n * v or rv.shape(to) and (not rv.shape(source["type"]) or v != w):
+        raise Invalid(f"{op} operand types: {rv.typed(ins)}")
+
+    def place(k, key, *reads):
+        return out.lane(k, key, f"i{w}", *reads)
+    if v == w:
+        for k, x in enumerate(lanes):
+            place(k, "COPY", x)
+    else:
+        regroup(out, known, lanes, v, w, m * len(ins["defs"]), place)
+
+
+def fans(count):
+    """The levels of G_MERGE_VALUES for `count` pieces, or None."""
+    out = []
+    while count > FAN:
+        step = next((p for p in range(FAN, 1, -1) if count % p == 0), None)
+        if step is None:
+            return None
+        out.append(step)
+        count //= step
+    return out + [count] * (count > 1)
+
+
+def regroup(out, known, lanes, v, w, m, place):
+    """Put the bits of `lanes`, which have the width `v`, in `m` lanes of the width `w`. `place` writes one result."""
+    if known.little is not True:
+        raise Unsupported("vector-layout")
+    if len(lanes) > 1 and m > 1 and (v % 8 or w % 8):
+        raise Unsupported("bitcast-poison")
+    g = gcd(v, w)
+    q, levels = v // g, fans(w // g)
+    if levels is None:
+        raise Unsupported("bitcast-pieces")
+    if q > 1:
+        amounts = [out.const(f"a{j}", j * g, v.bit_length()) for j in range(1, q)]
+        shifted = [[x, *(out.aux(f"h{i}x{j}", "G_LSHR", f"i{v}", x, a) for j, a in enumerate(amounts, 1))]
+                   for i, x in enumerate(lanes)]
+        pieces = [x for row in shifted for x in row]
+        lanes = [out.aux(f"p{k}", "G_TRUNC", f"i{g}", x) if levels else place(k, "G_TRUNC", x)
+                 for k, x in enumerate(pieces)]
+    for level, p in enumerate(levels):
+        g *= p
+        groups = [lanes[k:k + p] for k in range(0, len(lanes), p)]
+        lanes = [out.aux(f"m{level}x{k}", "G_MERGE_VALUES", f"i{g}", *row) if level < len(levels) - 1 else
+                 place(k, "G_MERGE_VALUES", *row) for k, row in enumerate(groups)]

@@ -10,10 +10,14 @@ GMIR/Vector.lean states the typed operations and proves that the instructions
 below compute them. `VectorOp.lower` there writes the same instructions in the
 same order. tests/test_vector.py compares the two.
 
+region_vector_ops.py has the lane-wise operations, the reductions and the bit
+conversions.
+
 Names. Lane `k` of a vector that instruction `I` defines is
 
     I~k#0    COPY and G_PHI, which only move a value
-    I:k#0    each other operation
+    I:k#0    each other operation. If `I` has several results, `k` counts the
+             lanes of all of them.
     I#k      an operation that this file does not know. It stays one opaque
              instruction, its key gets the vector types, and there is no claim.
 
@@ -142,11 +146,11 @@ class Emitter:
     def __init__(self, ins):
         self.ins, self.out = ins, []
 
-    def add(self, name, key, ty, reads, unknowns=None):
+    def add(self, name, key, ty, reads, unknowns=None, flags=()):
         """Append one instruction and return a read of its result."""
         effects = None if unknowns is None else dict(self.ins["effects"], unknowns=list(unknowns))
         self.out.append(dict(
-            id=name, origin=self.ins["origin"], opKey=key, flags=[], effects=effects, defs=[ty], reads=list(reads),
+            id=name, origin=self.ins["origin"], opKey=key, flags=list(flags), effects=effects, defs=[ty], reads=list(reads),
             valueIdentity="structural" if unknowns is None else "unique", writes=[]))
         return dict({"def": name + "#0"}, type=ty)
 
@@ -156,8 +160,8 @@ class Emitter:
     def const(self, name, value, w):
         return self.aux(name, "const", f"i{w}", constant(value, w))
 
-    def lane(self, k, key, ty, *reads, unknowns=None):
-        return self.add(f"{self.ins['id']}:{k}", key, ty, reads, unknowns)
+    def lane(self, k, key, ty, *reads, unknowns=None, flags=()):
+        return self.add(f"{self.ins['id']}:{k}", key, ty, reads, unknowns, flags)
 
     def poison(self, w):
         """The operands of a left shift by the width of the value, which is poison."""
@@ -176,12 +180,16 @@ def untyped(key):
 
 
 def structural(ins, known):
-    """Lower one operation of `STRUCTURE`. `ins` has vector types and `known` gives lanes and constants.
+    """Lower one operation of `STRUCTURE` or of region_vector_ops.py. `ins` has vector types and `known` gives
+    lanes and constants.
 
     Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
     """
     op, _, rest = ins["opKey"].partition(" ")
     types, out = [r["type"] for r in ins["reads"]], Emitter(ins)
+    if op not in STRUCTURE:
+        region_vector_ops.emit(ins, known, out)
+        return out.out
     if ins["flags"]:
         raise Unsupported("unmodeled-flag")
     if len(ins["defs"]) != 1 or not types:
@@ -297,10 +305,10 @@ def element(out, insert, vector, reads, n, w, fixed):
 
 
 class Values:
-    """The lanes of each vector value, and the constants."""
+    """The lanes of each vector value, and the constants. `little` is the byte order of the target, or None."""
 
-    def __init__(self, instrs):
-        self.table, self.source = {}, {}
+    def __init__(self, instrs, little=None):
+        self.table, self.source, self.little = {}, {}, little
         for ins in instrs:
             if len(ins["defs"]) == 1 and len(ins["reads"]) == 1 and not ins["writes"] and ins["opKey"] in ("const", "COPY"):
                 self.source[ins["id"] + "#0"] = ins["reads"][0]
@@ -342,53 +350,63 @@ def kind(ins):
         return "copy" if len(same) == 1 else "opaque"
     if op in STRUCTURE and unknowns == ["unmodeled-opcode"]:
         return "structure"
+    if region_vector_ops.accepts(ins):
+        return "structure"
     if ins["opKey"] in CHOICES and unknowns == [NONDETERMINISTIC] and not ins["flags"] and len(ins["defs"]) == 1 and \
             [r["type"] for r in ins["reads"]] == ins["defs"] * (ins["opKey"] == "G_FREEZE"):
         return "choice"
     return "opaque"
 
 
-def lower(doc):
-    """The document with one value for each lane. A document without vectors does not change."""
+def lower(doc, little=None):
+    """The document with one value for each lane. A document without vectors does not change.
+
+    `little` is the byte order of the data layout. None means that it is not known: then an operation that
+    depends on it stays opaque.
+    """
     def types(ins):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     if not any(shape(t) for ins in doc["instrs"] for t in types(ins)):
         return doc
-    known, plans, gone = Values(doc["instrs"]), {}, set()
+    known, plans, gone = Values(doc["instrs"], little), {}, set()
     for ins in doc["instrs"]:
         if any(map(shape, types(ins))):
             plans[ins["id"]] = kind(ins)
+            if little is False and region_vector_ops.reinterprets(ins):
+                raise Unsupported(f"vector-layout: {ins['opKey']} needs a little-endian data layout at {ins['id']}")
     # The names of all lanes come first, because a PHI reads forward.
     for ins in doc["instrs"]:
         how, name = plans.get(ins["id"]), ins["id"]
-        if how == "opaque" or how == "structure" and not lowers(ins):
+        if how == "opaque" or how == "structure" and not lowers(ins, little):
             plans[name] = "opaque"
             slot = 0
             for k, ty in enumerate(ins["defs"]):
                 n = (shape(ty) or (None,))[0]
                 known.table[f"{name}#{k}"] = [f"{name}#{slot + i}" for i in range(n)] if n else f"{name}#{slot}"
                 slot += n or 1
-        elif how and ins["defs"] and shape(ins["defs"][0]):
-            mark = "~" if how in ("copy", "phi") else ":"
-            known.table[f"{name}#0"] = [f"{name}{mark}{k}#0" for k in range(shape(ins["defs"][0])[0])]
+        elif how and ins["defs"] and (shape(ins["defs"][0]) or len(ins["defs"]) > 1):
+            mark, n = "~" if how in ("copy", "phi") else ":", (shape(ins["defs"][0]) or (None,))[0]
+            for j in range(len(ins["defs"])):
+                known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
     instrs, parts = [], {}
     for ins in doc["instrs"]:
         rows = rewrite(ins, plans.get(ins["id"]), known, gone)
         parts[ins["id"]] = [i["id"] for i in rows]
         instrs += rows
+    region_vector_ops.settle(instrs)
     blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i]]) for b in doc["blocks"]]
     return dict(doc, blocks=blocks, instrs=instrs, edges=[edge(e, known) for e in doc["edges"]],
                 exits=[leave(x, known) for x in doc["exits"]],
                 unknowns=[u for u in doc["unknowns"] if not (u["kind"] == "unmodeled-type" and u["at"] in gone)])
 
 
-def lowers(ins):
+def lowers(ins, little=None):
     """The operation has a form that `structural` accepts. An illegal form raises `Invalid`."""
     class Names(Values):
         def lanes(self, read):
             return [read] * shape(read["type"])[0]
     try:
-        structural(ins, Names([]))
+        structural(ins, Names([], little))
     except Unsupported:
         return False
     except Invalid as exc:
@@ -447,3 +465,6 @@ def leave(x, known):
     """One observation for each lane, in the order of the lanes."""
     reads = [r for o in x["observes"] for r in known.expand(o["read"])]
     return dict(x, observes=[dict(slot=k, read=r, type=r["type"]) for k, r in enumerate(reads)])
+
+
+import region_vector_ops  # noqa: E402  It uses the names above.

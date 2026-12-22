@@ -75,6 +75,8 @@ import GMIR.ChoiceMove
 import GMIR.ChoiceRegion
 import GMIR.FPRoundTrip
 import GMIR.Vector
+import GMIR.VectorLanes
+import GMIR.VectorCast
 import GMIR.Reorder
 import GMIR.Indexed
 import GMIR.FPFold

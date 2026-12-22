@@ -1576,7 +1576,7 @@
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
-    "Vector and pointer bitcasts are unmodeled-type",
+    "Pointer bitcasts and bitcasts of floating-point vectors are unmodeled-type",
     "Floating-point registers only with COPY, PHI and G_BITCAST"
    ],
    "acceptance": [

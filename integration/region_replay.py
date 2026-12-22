@@ -14,8 +14,8 @@ import region_float
 import region_vector
 import verdict
 from mir import Invalid, Unsupported, read_rewrite
-from region_graph import (Syntax, architecture, build_graph, build_profile, flags_of, opcode_table, pointers,
-                          read_functions, table_name, units)
+from region_graph import (Syntax, architecture, build_graph, build_profile, flags_of, little_endian, opcode_table,
+                          pointers, read_functions, table_name, units)
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -57,7 +57,8 @@ def project(text, name, side, compiler=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(region_float.projected(
-        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name)),
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name),
+                    little_endian(text)),
         lambda: region_float.environment(text, name),
         lambda: region_float.environment(text, name, conversion=True)))
 
