@@ -45,14 +45,16 @@ a pair that removes a barrier does not permit a pass to remove it. The tool does
 |---|---|---|
 | Combiner | `tests/gmir/fixtures/24.0.0git/combine-binop`: the untouched dumps before and after `amdgpu-postlegalizer-combiner` | 16 changed functions, 14 of them PROVED. One mutant for each of 9 functions, all REFUTED |
 | Legalizer, capture | `tests/gmir/fixtures/24.0.0git/legalizer-integer`: the untouched files and dump frames of one run of `-run-pass=legalizer` on gfx1250 | 18 changed functions, 9 of them PROVED. One mutant for each of these 9 functions, all REFUTED |
+| Legalizer, chain of carries | `tests/gmir/fixtures/24.0.0git/legalizer-carry`: the same for the LLVM test `legalize-add.mir` | 7 changed functions. `test_add_s96`, `test_add_s24` and `test_add_s33` are PROVED. The mutant of `test_add_s96` with one wrong carry operand is REFUTED |
 | Legalizer, recorded | `tests/gmir/fixtures/legalizer`: complete functions of the LLVM tests with the recorded output of `-run-pass=legalizer` | 14 functions, 7 of them PROVED. 9 mutants, all REFUTED |
 
-The capture is the evidence for 27B18. `gmir offline` compares its files with the dump frames of the pass and records the
-identity of the compiler. The [README](../../tests/gmir/fixtures/24.0.0git/legalizer-integer/README.md) gives the
-commands and each function without a proof.
+The two captures are the evidence for 27B18. `gmir offline` compares their files with the dump frames of the pass and
+records the identity of the compiler. The README files of
+[legalizer-integer](../../tests/gmir/fixtures/24.0.0git/legalizer-integer/README.md) and
+[legalizer-carry](../../tests/gmir/fixtures/24.0.0git/legalizer-carry/README.md) give each function without a proof.
 
-The recorded output is the text in the `CHECK` lines, not a dump. It adds the chains of carries (`add_s96`, `sub_s96`)
-and the large merges, which the capture does not have. Its
+The recorded output is the text in the `CHECK` lines, not a dump. It adds the chain of borrows (`sub_s96`) and
+the large merges, which the captures do not have. Its
 [README](../../tests/gmir/fixtures/legalizer/README.md) gives the source, the limits and the seven functions without a
 proof. A mutant changes one operand, opcode or literal.
 
@@ -87,7 +89,7 @@ The scope of each production row is a function verdict of `gmir diff` or `gmir o
 | 27B15 | `barrier_*` in wide_cases.py, and the section about the barrier above |
 | 27B16 | `test_an_illegal_form_is_rejected` and the legal forms in test_scalar_forms.py, test_flags.py |
 | 27B17 | test_scalar_domains.py, test_bcore_semantics.py, test_bits.py, test_multi_result.py |
-| 27B18 | `Combiner` and `RealLegalizer` in test_integer_flows.py, on untouched captures. `Legalizer` adds the recorded functions |
+| 27B18 | `Combiner`, `RealLegalizer` and `RealCarry` in test_integer_flows.py, on untouched captures. `Legalizer` adds the recorded functions |
 
 ## Limits
 
@@ -108,7 +110,7 @@ These correct pairs have no proof. They never get a wrong verdict.
 
     python3 tests/test_scalar_domains.py
     python3 tests/test_integer_flows.py Reference
-    python3 tests/test_integer_flows.py Wide Legalizer RealLegalizer Combiner
+    python3 tests/test_integer_flows.py Wide Legalizer RealLegalizer RealCarry Combiner
     python3 tests/test_fixed_point.py RoundingMeaning Rounding
     python3 tests/test_scalar_pairs.py Pinned
     python3 tests/test_special_folds.py

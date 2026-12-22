@@ -39,4 +39,5 @@ This is a run of the frozen compiler. It is not a run of the model pin (`HEADER[
 | `extract_i16` | No verdict, `register-alias`: `$vgpr0` is a part of the input `$vgpr0_vgpr1` |
 
 The capture has no chain of carries, because a 64-bit sum is legal on this target. For the chains, see
-`add_s96` and `sub_s96` in [the recorded functions](../../legalizer/README.md).
+the capture [legalizer-carry](../legalizer-carry/README.md) and `sub_s96` in
+[the recorded functions](../../legalizer/README.md).

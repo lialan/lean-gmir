@@ -5,8 +5,9 @@ inputs. `Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and
 
 The Combiner input is the frozen capture tests/gmir/fixtures/24.0.0git/combine-binop. Its two files are untouched output
 of `llc`. `RealLegalizer` has the same for the Legalizer: tests/gmir/fixtures/24.0.0git/legalizer-integer, with the dump
-frames of the pass and the identity of the compiler. `Legalizer` has more functions, from the recorded output in the tests
-of LLVM (legalizer_cases.py). A mutant changes one operand, opcode or literal of the output.
+frames of the pass and the identity of the compiler. `RealCarry` has the same for legalizer-carry, a run on a test of LLVM
+with a chain of carries. `Legalizer` has more functions, from the recorded output in the tests of LLVM (legalizer_cases.py).
+A mutant changes one operand, opcode or literal of the output.
 """
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -65,6 +66,15 @@ LEGALIZED_MUTANTS = {
 LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
 # Correct changes without a function proof: free bits of a G_ANYEXT after arithmetic, and one `register-alias`.
 LEGALIZED_UNPROVED = {"add_i8", "sub_i8", "mul_i8", "add_nuw_i8", "shl_i8", "lshr_i8", "ashr_i8", "freeze_i8", "extract_i16"}
+
+# The same for the frozen Legalizer capture of legalize-add.mir: 96-bit addition as a chain of carries.
+CARRY = fx.FROZEN / "legalizer-carry"
+CARRY_MUTANTS = {"test_add_s96": ("G_UADDE %5, %8, %12", "G_UADDE %5, %8, %10")}  # The carry of the wrong word.
+CARRY_LEGAL = {"test_add_s32", "test_add_s16", "test_add_v2s16", "test_add_s64"}
+# Vectors are not in the function model.
+CARRY_VECTORS = {"test_add_v2s32", "test_add_v3s16", "test_add_v4s16"}
+# The last function is a correct change: free bits of a G_ANYEXT after arithmetic.
+CARRY_UNPROVED = CARRY_VECTORS | {"test_add_s7"}
 
 
 def width(ty):
@@ -189,9 +199,9 @@ def functions(path):
 
 
 def captured(directory, mutants):
-    """name: (input body, output body, expected verdict) of a frozen capture, with the mutants."""
+    """name: (input body, output body, expected verdict) of a frozen capture, with the mutants and without vectors."""
     before, after = functions(directory / "before.mir"), functions(directory / "after.mir")
-    out = {n: (before[n], after[n], PROVED) for n in before}
+    out = {n: (before[n], after[n], PROVED) for n in before if not any(re.search(r"<\d+ x ", s) for s in before[n])}
     for name, (old, new) in mutants.items():
         assert sum(s.count(old) for s in after[name]) == 1, (name, old)
         out[name + "_mutant"] = before[name], [s.replace(old, new) for s in after[name]], REFUTED
@@ -202,7 +212,7 @@ class Reference(unittest.TestCase):
     def test_the_expected_verdicts(self):
         rng = random.Random(7)
         for group in (wide_cases.build(), legalizer_cases.build(), captured(CAPTURE, MUTANTS),
-                      captured(LEGALIZED, LEGALIZED_MUTANTS)):
+                      captured(LEGALIZED, LEGALIZED_MUTANTS), captured(CARRY, CARRY_MUTANTS)):
             for name, (source, target, expected) in group.items():
                 if name in ("barrier_is_no_freeze", "undef_high_half"):
                     continue  # `test_choices` has these pairs. Their source has a choice.
@@ -362,25 +372,25 @@ class RealLegalizer(Captured, unittest.TestCase):
 
     @classmethod
     def verify(cls, key, after, out):
-        sides = dict(before=(LEGALIZED / "before.mir").read_text(), after=after.read_text())
+        sides = dict(before=(cls.DIRECTORY / "before.mir").read_text(), after=after.read_text())
         if key == "real":
-            sides["log"] = (LEGALIZED / "pass.log").read_text()
+            sides["log"] = (cls.DIRECTORY / "pass.log").read_text()
         source = fx.offline(cls.root / ("in-" + key), dict(base=sides), name="legalizer")
         return gmir("offline", source, "--output", out, env=environment({}))
 
     def test_the_capture_is_one_run_of_the_legalizer(self):
-        lines = (LEGALIZED / "SHA256SUMS").read_text().splitlines()
+        lines = (self.DIRECTORY / "SHA256SUMS").read_text().splitlines()
         self.assertEqual({x.split()[1] for x in lines}, {"input.mir", "before.mir", "after.mir", "pass.log"})
         for line in lines:
             sha, file = line.split()
-            self.assertEqual(hashlib.sha256((LEGALIZED / file).read_bytes()).hexdigest(), sha, file)
-        texts = fx.saved("legalizer-integer")
-        before, after = functions(LEGALIZED / "before.mir"), functions(LEGALIZED / "after.mir")
+            self.assertEqual(hashlib.sha256((self.DIRECTORY / file).read_bytes()).hexdigest(), sha, file)
+        texts = fx.saved(self.DIRECTORY.name)
+        before, after = functions(self.DIRECTORY / "before.mir"), functions(self.DIRECTORY / "after.mir")
         for name in before:
             with self.subTest(name):
                 found = region_capture.pair_check(texts["before"], texts["after"], texts["log"], name, passes=["legalizer"])
                 self.assertEqual(found["status"], "pass", found)
-                self.assertEqual(before[name] != after[name], name not in LEGAL)
+                self.assertEqual(before[name] != after[name], name not in self.UNCHANGED)
         # The evidence names this compiler, and its own pair check has the same result.
         compiler = json.loads((fx.FROZEN / "identity.json").read_text())["llc"]
         records = [json.loads(x.read_text()) for x in (self.root / "real/evidence").glob("*/capture.json")]
@@ -389,6 +399,12 @@ class RealLegalizer(Captured, unittest.TestCase):
         for name, r in records.items():
             with self.subTest(name):
                 self.assertEqual((r["captureCompiler"]["sha256"], r["pairCheck"]["status"]), (compiler["sha256"], "pass"))
+
+
+@fx.real_library_check
+class RealCarry(RealLegalizer):
+    """The capture of legalize-add.mir. The mutant of `test_add_s96` has one wrong carry operand."""
+    DIRECTORY, MUTANTS, UNCHANGED, UNPROVED = CARRY, CARRY_MUTANTS, CARRY_LEGAL, CARRY_UNPROVED
 
 
 if __name__ == "__main__":

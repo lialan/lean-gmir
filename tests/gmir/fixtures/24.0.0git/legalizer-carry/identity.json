@@ -1,0 +1,19 @@
+{
+ "llc": {
+  "version": "24.0.0git",
+  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+  "sourceCommit": "dad0d102e174a2df80d81c311c09a45d080bfe66"
+ },
+ "input": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-add.mir",
+ "flags": [
+  "-mtriple=amdgcn-amd-amdhsa",
+  "-mcpu=gfx1250",
+  "-mattr=+wavefrontsize32",
+  "-verify-machineinstrs"
+ ],
+ "passName": "legalizer",
+ "commands": [
+  "llc FLAGS -run-pass=legalizer -print-before=legalizer -print-after=legalizer input.mir -o after.mir 2> pass.log",
+  "llc FLAGS -run-pass=none input.mir -o before.mir"
+ ]
+}
