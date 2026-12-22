@@ -41,6 +41,10 @@ from test_regions import gmir
 PIN = worker.HEADER["llvm"]
 
 
+def setUpModule():
+    fx.real_library_checks()
+
+
 class Folder(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

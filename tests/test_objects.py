@@ -190,6 +190,7 @@ class Frames(Production, unittest.TestCase):
                 frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object")
 
 
+@fx.real_library_check
 class Globals(Production, unittest.TestCase):
     CASES = Group("global_.*")
     GAPS = dict(global_weak="can have one address", global_external="can have one address",

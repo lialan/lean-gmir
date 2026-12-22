@@ -255,6 +255,7 @@ class Readings(test_flags.Pairs):
                     self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
 
 
+@fx.real_library_check
 class Production(Readings, unittest.TestCase):
     CASES = fixed_cases
 

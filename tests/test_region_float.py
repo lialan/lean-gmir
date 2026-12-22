@@ -325,6 +325,7 @@ class Production(unittest.TestCase):
                                  capture_output=True, text=True)
             self.assertEqual(run.returncode, 0, run.stderr)
 
+    @fx.real_library_check
     def test_function_verdicts_and_strict_replay(self):
         """`gmir diff` decides each function without a choice, and strict replay accepts the evidence.
 

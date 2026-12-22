@@ -212,6 +212,7 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
         self.assertNotIn("sorryAx", out)
 
 
+@fx.real_library_check
 class Functions(unittest.TestCase):
     """D11 to D20: each pair of bit_cases.py through `gmir diff` and strict replay."""
 

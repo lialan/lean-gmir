@@ -225,6 +225,7 @@ class Cases(unittest.TestCase):
                     self.assertTrue(any(map(all, zip(*readings))))
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = field_cases
     SHARDS = SHARDS

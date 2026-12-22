@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 
+import region_fixtures as fx
 import run_groups
 
 HERE = Path(__file__).resolve().parent
@@ -38,6 +39,10 @@ def hook(event, args):
 sys.addaudithook(hook)
 unittest.main(None, argv=["watch", sys.argv[1]])
 """
+
+
+def setUpModule():
+    fx.real_library_checks()
 
 
 class Project(unittest.TestCase):

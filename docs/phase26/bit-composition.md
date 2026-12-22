@@ -87,8 +87,8 @@ nothing of the pipeline:
 
 | Test | Compared | Widths |
 | --- | --- | --- |
-| `Semantics` | The Python executor | All values at 1 to 8 bits. Limit values at 16, 24, 32, 64, 96 and 128 bits |
-| `Rendered` | The Lean text of the function theorem, evaluated by Lean, with poison | The same forms |
+| `Semantics` | The Python executor | All values of each operand of at most 6 bits. Limit and sample values of wider operands, up to 128 bits |
+| `Rendered` | The Lean text of the function theorem, evaluated by Lean, with poison | The same forms. All values of each operand of at most 4 bits. Limit and sample values of wider operands |
 | `Import` | The keys and types of the MIR import, and the forms outside the model | 16, 32, 64, 96 bits |
 | `Evaluator` in `test_region_alignment.py` | The Python executor with the Lean evaluator of the worker, random values with poison | 8 to 64 bits |
 

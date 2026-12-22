@@ -324,6 +324,7 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
                 self.assertEqual(seen, value, (op, w, slot, xs))
 
 
+@fx.real_library_check
 class Functions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -82,10 +82,12 @@ a protected test use the cache. The module gives three kinds of isolation:
 - `real_library_checks()` as the first statement of `setUpModule` covers a module:
   `test_region_replay`, `test_region_report`, `test_region_hardening`,
   `test_region_mutants`, `test_region_loop_mutants`, `test_refinement`,
-  `test_region_chunks` and `test_region_discovery`.
+  `test_region_chunks`, `test_region_discovery`, `test_run_groups` and
+  `test_phase26_fixes`.
 - `@real_library_check` on a class covers its `setUpClass` and its tests, for
-  example `test_regions.Batch`, `test_region_compose.Composition` and
-  `test_flags.Pairs`.
+  example `test_regions.Batch`, `test_region_compose.Composition`,
+  `test_flags.Pairs`, `test_bits.Functions`, `test_multi_result.Functions` and
+  both evidence classes of `test_choice_production`.
 - `@real_library_check` on a test method covers one method of a class without
   `setUpClass`, for example `test_region_repairs` `test_mixed_strict_cli`. A
   `setUp` of the class can only make a temporary folder (`TemporaryDirectory`,
@@ -159,8 +161,13 @@ missing entry causes a complete check.
 
 Processes with the same key wait for one check. The kernel lock on `KEY.lock` ends
 with its process, so a dead process does not block the others. With the lock, a
-process looks for the entry again before it starts a check. A process waits
-660 s at most and then runs its own check.
+process looks for the entry again before it starts a check. One check can take
+900 s (`LIBRARY_LIMIT` in `worker.py`). A longer check is a failure and gives no
+verdict. A process waits 960 s at most and then runs its own check. The time limit
+of a replay process that can wait is longer by the same 960 s.
+
+The rules for the key, the entries and the lock are the same in both modes. A check
+that a replay of new certificates makes can also store a success.
 
 ## Reports
 

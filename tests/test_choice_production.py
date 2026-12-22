@@ -48,6 +48,7 @@ def run_pairs(here, cases):
     return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
 
 
+@fx.real_library_check
 class Production(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -244,6 +245,7 @@ class Production(unittest.TestCase):
                 self.assertRegex(self.rows[name]["function"]["reason"], "^(ambiguous-undefined-value|implicit-def-copy): ")
 
 
+@fx.real_library_check
 class Forgery(unittest.TestCase):
     """Changed evidence of one refutation and one composition. Each test makes its own pair, so they are independent."""
 

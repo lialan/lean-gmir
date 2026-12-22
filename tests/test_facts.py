@@ -136,6 +136,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
 
 
+@fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = fact_cases
     # Each shard is two processes, and each process rechecks the library in the kernel once.
