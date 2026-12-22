@@ -228,7 +228,7 @@ back. Their digests are in `programs` of `function.json` and `refutation.json`.
 The steps of a composed proof number the target by its partners in the source.
 `top` goes from these numbers to the numbers of the claim with
 `Program.Refines.relabel` and `Program.Refines.rename`. The kernel checks two
-conditions: the table is a permutation that moves no physical location
+conditions: the table is injective and moves no physical location
 (`renamingOK`), and the source reads no virtual register before it writes it
 (`Program.readsOK`). `check_needed` in
 [RegionRename.lean](../../tests/RegionRename.lean) shows why the second one is
@@ -241,20 +241,22 @@ register and has one dead constant in the target, the kernel accepted both.
 The `dead_*` pairs are the regression cases, and
 `test_replay_rejects_a_refutation_of_a_proved_pair` forges that evidence.
 
-Cost of the two checks, Lean time of one composed proof of a chain of
-instructions in one block, median of three runs on a shared machine:
+Cost of the two checks for a chain of instructions in one block, one Lean run on a
+shared machine:
 
-| Instructions on each side, about | Without | With |
-| --- | --- | --- |
-| 100 | 0.9 s | 1.0 s |
-| 1,000 | 2.4 s | 3.2 s |
-| 4,000 | 6.7 s | 11.0 s |
-| 16,000 | 25.4 s | 44.0 s |
-| 50,000 | 62.2 s | 160.6 s |
+| Instructions on each side | CPU without, s | CPU with, s | Peak without, GB | Peak with, GB |
+| --- | --- | --- | --- | --- |
+| 1,009 | 3.7 | 4.7 | 1.8 | 2.0 |
+| 10,009 | 34.5 | 45.1 | 2.5 | 5.9 |
+| 30,009 | 87.6 | 119.2 | 3.6 | 14.9 |
 
-The cost of the checks grows faster than the length, because each lookup shifts
-the complete table. The limit for one Lean run is 600 s. If no register number
-differs, the proof has no rename step.
+The table is a tree of shifted intervals (`Shifts`), and its check has one step for
+each interval. A changed region moves everything after it by one distance, so the
+number of intervals follows the number of changed regions. Stage A2 had one entry for
+each register. Each lookup then shifted the complete table, and the chain of 100,009
+instructions passed the limit of 600 s for one Lean run. The remaining cost is
+`readsOK`, which visits each instruction once. If no register number differs, the
+proof has no rename step.
 
 `render` rejects a register number that is not below the number of
 instructions of both sides together, before it makes a table. The composer uses

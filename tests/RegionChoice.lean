@@ -248,14 +248,15 @@ theorem loop_uses_refines : loopUsesOld.Refines loopUsesNew :=
 /-! ## The numbers and the block order of the claim -/
 
 /-- Registers 4 and 11 change places. The table is its own inverse. -/
-def swap : Nat := 0xfedc4a98765b3210
+def swap : Shifts :=
+  .node 5 (.node 4 (.leaf 0 0) (.leaf 4 11)) (.node 11 (.leaf 5 5) (.node 12 (.leaf 11 4) (.leaf 12 12)))
 
 /-- The new side of the loop in another form: the exit block is before the loop,
     and the changed value has the number 11. -/
-def loopMoved : ChoiceProgram := (loopNew.relabel [0, 2, 1] [0, 2, 1]).rename (tableMap 4 swap)
+def loopMoved : ChoiceProgram := (loopNew.relabel [0, 2, 1] [0, 2, 1]).rename (tableMap 16 swap)
 
 theorem loop_moved : loopOld.Refines loopMoved :=
-  (loop_refines.relabel (by decide +kernel)).rename (U := swap) (W := [(32, 0x6ff), (1, 0x100)])
+  (loop_refines.relabel (by decide +kernel)).rename (W := [(32, 0x6ff), (1, 0x100)])
     (G := [0, 0x407, 0x7ff]) (by decide +kernel) (by decide +kernel)
 
 /-- A program that reads an unwritten register does not pass the test. -/

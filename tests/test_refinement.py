@@ -377,10 +377,14 @@ class Refinement(unittest.TestCase):
         jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
                 for x in loads((path / "instances.json").read_bytes())["instances"]}
         source, sides, theorem = region_program.render(doc, graphs, jobs)
-        number = re.search(r"^def numbers : Nat := (0x[0-9a-f]+)$", source, re.M)[1]
+        tree = re.search(r"^def numbers : Shifts := (.*)$", source, re.M)[1]
+        leaf, start, image = re.search(r"\(\.leaf (\d+) (\d+)\)", tree).group(0, 1, 2)
+        moved = tree.replace(leaf, f"(.leaf {start} {int(image) + 1})", 1)
+        self.assertIn(region_program.PLACES, source.splitlines())
         entry = re.search(r"\(G := \[(0x0)\]\)", source)
         self.assertIsNotNone(entry)
-        for old, new in ((f"Nat := {number}", f"Nat := {hex(int(number, 16) ^ 1)}"), ("(G := [0x0])", "(G := [0x1])"),
+        for old, new in ((f"Shifts := {tree}", f"Shifts := {moved}"), (region_program.PLACES, "example : firstLocation = 1099511627776 := rfl"),
+                         ("(G := [0x0])", "(G := [0x1])"),
                          ("(W := [(32, ", "(W := [(31, ")):
             with self.subTest(new[:20]), self.assertRaises(region_program.Rejected):
                 self.assertIn(old, source)
@@ -445,7 +449,7 @@ class Refinement(unittest.TestCase):
                 if "function.json" in files:
                     with_theorem(forged)
                 reseal(forged, trust=dict(loads((forged / "manifest.json").read_bytes())["trust"], binding="lean-checked"))
-                self.rejected(forged, "a function claim needs one machine: target-mismatch")
+                self.rejected(forged, "a function claim needs one machine and one entry state: target-mismatch")
 
     def test_two_machines_have_no_function_claim(self):
         """The contract compares two functions on one machine. This holds for a proof and for a refutation."""

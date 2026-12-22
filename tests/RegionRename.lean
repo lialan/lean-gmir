@@ -36,14 +36,14 @@ theorem proof_aligned : old.Refines aligned :=
         (InstsSim.append (D₁ := D) (A := []) (B := [⟨32, 3, .lit 77⟩]) (.newOnly (by decide +kernel))
           (.same (by decide +kernel)))) (by decide +kernel)) (.nil _))
 
-/-- The table sends 0, 1, 2, 3 to 0, 2, 3, 1. Two bits hold one entry. -/
-def table : Nat := 0b01111000
-def inverse : Nat := 0b10011100
+/-- The table sends 0, 1, 2, 3 to 0, 2, 3, 1: three intervals. -/
+def table : Shifts := .node 1 (.leaf 0 0) (.node 3 (.leaf 1 2) (.leaf 3 1))
 
-theorem table_ok : renamingOK 2 table inverse = true := by decide +kernel
+theorem table_ok : renamingOK 4 table = true := by decide +kernel
+theorem table_at : [0, 1, 2, 3, 4].map (tableMap 4 table) = [0, 2, 3, 1, 4] := by decide +kernel
 theorem reads_ok : old.readsOK ⟨4, [(32, 3)]⟩ [0] = true := by decide +kernel
 
-theorem same_program : aligned.rename (tableMap 2 table) = new := rfl
+theorem same_program : aligned.rename (tableMap 4 table) = new := rfl
 
 /-- The proof is about the program of the claim. -/
 theorem proof_new : old.Refines new := same_program ▸ proof_aligned.rename table_ok reads_ok
@@ -73,11 +73,21 @@ theorem places_differ : ¬ left.Refines right ∧ ¬ left.Refines virt :=
 /-! ## Rejected tables and programs -/
 
 /-- Two registers get one number. -/
-theorem not_injective : renamingOK 2 0b01011000 inverse = false := by decide +kernel
-/-- The second table is not the inverse. -/
-theorem wrong_inverse : renamingOK 2 table table = false := by decide +kernel
+theorem not_injective : renamingOK 4 (.node 1 (.leaf 0 0) (.node 3 (.leaf 1 2) (.leaf 3 2))) = false := by
+  decide +kernel
+/-- Two intervals overlap in one number. -/
+theorem overlap : renamingOK 4 (.node 2 (.leaf 0 0) (.leaf 2 1)) = false := by decide +kernel
+/-- A number goes past the end, to a number that keeps its place. -/
+theorem past_the_end : renamingOK 4 (.leaf 0 1) = false := by decide +kernel
+/-- The interval of a leaf does not start where the tree reads it. -/
+theorem wrong_start : renamingOK 4 (.node 2 (.leaf 0 0) (.leaf 3 2)) = false ∧
+    renamingOK 4 (.node 5 (.leaf 0 0) (.leaf 5 5)) = false := by decide +kernel
 /-- The table would reach the numbers of the physical locations. -/
-theorem too_wide : renamingOK 41 0 0 = false := by decide +kernel
+theorem too_wide : renamingOK firstLocation (.leaf 0 0) = true ∧
+    renamingOK (firstLocation + 1) (.leaf 0 0) = false := by decide +kernel
+
+/-- The number that the pipeline gives to `$vgpr0` is a location that an observer sees. -/
+theorem pipeline_location : place 1048576 = some 1048576 ∧ place 1048575 = none := by decide +kernel
 
 /-- The source reads register 1, and nothing wrote it. -/
 def unwritten : Program := ⟨[⟨[], .ret "ret" [(32, 1)]⟩], by decide⟩
@@ -85,7 +95,7 @@ theorem unwritten_read : unwritten.readsOK ⟨4, [(32, 2)]⟩ [0] = false := by 
 
 /-- Why that check is there: the claim holds, and it does not hold after a renaming. -/
 theorem check_needed : unwritten.Refines unwritten ∧
-    ¬ unwritten.Refines (unwritten.rename (tableMap 2 table)) :=
+    ¬ unwritten.Refines (unwritten.rename (tableMap 4 table)) :=
   ⟨.refl _, Program.not_refines_of_refutes (z := entryRegs [(32, 1, 5), (32, 2, 6)]) (eo := .stop 1)
     (en := .stop 1) (by decide +kernel)⟩
 

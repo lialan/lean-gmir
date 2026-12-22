@@ -28,6 +28,11 @@ def Count.eval (op : Count) : Value w → Value v
     | .sign => .val (((if x.msb then ~~~x else x).clz - 1).setWidth v)
     | .population => .val (x.cpop.setWidth v)
 
+/-- A count that has a defined result for each defined operand. -/
+def Count.total : Count → Bool
+  | .leadingNZ | .trailingNZ => false
+  | _ => true
+
 /-- Count at input width before checking whether a literal result fits. -/
 def Count.fits (op : Count) (out : Nat) (x : BitVec w) : Bool :=
   match (op.eval (.val x) : Value w) with

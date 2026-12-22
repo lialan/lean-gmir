@@ -2,6 +2,7 @@
 from . import schema
 from .canon import digest, require
 from .graph.relate import exit_form
+from .storage import shared_inputs
 
 DIRECTION = "new_refines_old"
 # The theorem `BehaviorRefines` (docs/phase26/refinement.md). Evidence of the retired label
@@ -32,17 +33,32 @@ def target(profiles):
                 statements="target-independent")
 
 
+def register_overlap(contract):
+    """Two entry registers of the contract that share storage, or None. They are not independent inputs.
+
+    `overlapping` of one graph sees only one side. Here the old side can read `$vgpr2_vgpr3` and the
+    new side `$vgpr2`. The contract has one free value for each name, so it has entry states that no machine has. A
+    counterexample from such a state is no counterexample, and the two functions do not start from one state.
+    """
+    inputs = contract["entry"]["inputs"]
+    return shared_inputs(*({x["location"] for x in inputs if x[side]} for side in ("old", "new")))
+
+
 def target_gaps(contract):
-    """Coverage gaps that follow from the two machines.
+    """Coverage gaps that follow from the two machines and their entry registers.
 
     Each one blocks each function claim, a proof and a refutation alike: the
-    contract compares two functions on one machine. A local statement has no
+    contract compares two functions on one machine, from one entry state. A local statement has no
     machine, so its certificate stays valid. A side without a known machine has
     no profile and no contract: build_profile raises `target-unknown`.
+
+    Strict replay reads the gaps from the recorded contract, which it also builds again. So evidence from
+    before one of these rules fails.
     """
     found = contract["target"]
     names = (["target-mismatch"] if found["status"] == "different" else []) + (
-        ["contradictory-target"] if any(x.startswith("contradictory ") for x in found["gaps"]) else [])
+        ["contradictory-target"] if any(x.startswith("contradictory ") for x in found["gaps"]) else []) + (
+        ["register-overlap"] if register_overlap(contract) else [])
     return [dict(name=x, old=None, new=None, blocks="instance") for x in names]
 
 

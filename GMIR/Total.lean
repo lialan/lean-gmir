@@ -162,18 +162,41 @@ theorem Program.total_of_countdown {old new : Program} {adm : Regs → Prop}
 
 ### Definedness and syntactic recognizers -/
 
-/-- `x` is defined when the registers that `ok` lists are defined. Only literals,
-    registers, binary operations and comparisons are accepted. -/
+mutual
+/-- `x` is defined when the registers that `ok` lists are defined. An operation is
+    accepted only if defined operands always give a defined result. Shifts, divisions,
+    the zero-poison counts and `requireBit` (a flag) are not accepted. -/
 def Expr.defd (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | w, .input i => ok w i
   | _, .lit _ => true
-  | _, .bin _ x y => Expr.defd ok x && Expr.defd ok y
-  | _, .cmp _ x y => Expr.defd ok x && Expr.defd ok y
+  | _, .bin _ x y | _, .cmp _ x y | _, .cmp3 _ x y => Expr.defd ok x && Expr.defd ok y
+  | _, .wrapped _ x y | _, .overflow _ x y => Expr.defd ok x && Expr.defd ok y
+  | _, .insert _ x y => Expr.defd ok x && Expr.defd ok y
+  | _, .select c x y | _, .carryLow _ x y c | _, .carryOut _ x y c =>
+    Expr.defd ok c && (Expr.defd ok x && Expr.defd ok y)
+  | _, .resize _ x | _, .sextInReg _ x | _, .abs x | _, .truncSat _ x | _, .extract _ x
+  | _, .bfx _ x _ _ | _, .part x _ | _, .reverse _ x => Expr.defd ok x
+  | _, .count op x => op.total && Expr.defd ok x
+  | _, .merge xs => Pieces.defd ok xs
   | _, _ => false
+
+def Pieces.defd (ok : Nat → Nat → Bool) : {v : Nat} → Pieces v → Bool
+  | _, .last x => Expr.defd ok x
+  | _, .more x rest => Expr.defd ok x && Pieces.defd ok rest
+end
 
 theorem Op.eval_val {w : Nat} (op : Op) (a b : BitVec w) : ∃ v, op.eval (.val a) (.val b) = .val v := by
   cases op <;> exact ⟨_, rfl⟩
 
+theorem Overflow.eval_val {w : Nat} (op : Overflow) (a b : BitVec w) :
+    ∃ x y, op.eval (.val a) (.val b) = (.val x, .val y) := by
+  cases op <;> exact ⟨_, _, rfl⟩
+
+theorem Count.eval_val {v w : Nat} (op : Count) (h : op.total = true) (a : BitVec v) :
+    ∃ x, (op.eval (.val a) : Value w) = .val x := by
+  cases op <;> first | exact ⟨_, rfl⟩ | cases h
+
+mutual
 theorem Expr.defd_eval {ok : Nat → Nat → Bool} {e : Env}
     (h : ∀ w i, ok w i = true → ∃ x, e.read w i = .val x) :
     ∀ {w : Nat} (x : Expr w), x.defd ok = true → ∃ v, x.eval e = .val v
@@ -191,17 +214,97 @@ theorem Expr.defd_eval {ok : Nat → Nat → Bool} {e : Env}
     obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2
     simp only [Expr.eval, ha, hb, compareVal]
     exact ⟨_, rfl⟩
+  | _, .cmp3 s x y, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2
+    simp only [Expr.eval, ha, hb]
+    exact ⟨_, rfl⟩
+  | _, .wrapped op x y, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2
+    obtain ⟨r, s, hr⟩ := Overflow.eval_val op a b
+    simp only [Expr.eval, ha, hb, hr]
+    exact ⟨_, rfl⟩
+  | _, .overflow op x y, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2
+    obtain ⟨r, s, hr⟩ := Overflow.eval_val op a b
+    simp only [Expr.eval, ha, hb, hr]
+    exact ⟨_, rfl⟩
+  | _, .insert i x y, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2
+    simp only [Expr.eval, ha, hb]
+    exact ⟨_, rfl⟩
+  | _, .select c x y, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨k, hk⟩ := Expr.defd_eval h c d.1
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.2.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2.2
+    simp only [Expr.eval, ha, hb, hk, choose]
+    split <;> exact ⟨_, rfl⟩
+  | _, .carryLow op x y c, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨k, hk⟩ := Expr.defd_eval h c d.1
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.2.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2.2
+    simp only [Expr.eval, ha, hb, hk]
+    exact ⟨_, rfl⟩
+  | _, .carryOut op x y c, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨k, hk⟩ := Expr.defd_eval h c d.1
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.2.1
+    obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2.2
+    simp only [Expr.eval, ha, hb, hk]
+    exact ⟨_, rfl⟩
+  | _, .resize _ x, d | _, .sextInReg _ x, d | _, .abs x, d | _, .truncSat _ x, d | _, .extract _ x, d
+  | _, .bfx _ x _ _, d | _, .part x _, d => by
+    simp only [Expr.defd] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d
+    simp only [Expr.eval, ha]
+    exact ⟨_, rfl⟩
+  | _, .reverse bytes x, d => by
+    simp only [Expr.defd] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d
+    simp only [Expr.eval, ha]
+    cases bytes <;> exact ⟨_, rfl⟩
+  | _, .count op x, d => by
+    simp only [Expr.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.2
+    simp only [Expr.eval, ha]
+    exact Count.eval_val op d.1 a
+  | _, .merge xs, d => by
+    simp only [Expr.defd] at d
+    simp only [Expr.eval]
+    exact Pieces.defd_eval h xs d
   | _, .requireBit .., d | _, .within .., d | _, .mulLow .., d | _, .maskedField .., d
   | _, .classMask .., d | _, .fraction .., d | _, .exponent .., d | _, .scaledNibble .., d
   | _, .orc .., d | _, .division .., d | _, .rotateBy .., d | _, .shlSat .., d
-  | _, .cmp3 .., d | _, .shl .., d | _, .lshr .., d | _, .ashr .., d | _, .fpSign .., d
+  | _, .shl .., d | _, .lshr .., d | _, .ashr .., d | _, .fpSign .., d
   | _, .copySign .., d | _, .fpClass .., d | _, .fcmp .., d | _, .fpResize .., d
-  | _, .fromFPSat .., d | _, .fromFP .., d | _, .toFP .., d | _, .sextInReg .., d
-  | _, .resize .., d | _, .abs .., d | _, .select .., d | _, .truncSat .., d
-  | _, .field .., d | _, .fix .., d | _, .fixRuns .., d | _, .extract .., d | _, .insert .., d | _, .bfx .., d | _, .merge .., d | _, .part .., d
-  | _, .count .., d | _, .reverse .., d | _, .funnelShift .., d | _, .carryLow .., d
-  | _, .carryOut .., d | _, .wrapped .., d | _, .overflow .., d => by
+  | _, .fromFPSat .., d | _, .fromFP .., d | _, .toFP .., d | _, .funnelShift .., d
+  | _, .field .., d | _, .fix .., d | _, .fixRuns .., d => by
     simp [Expr.defd] at d
+
+theorem Pieces.defd_eval {ok : Nat → Nat → Bool} {e : Env}
+    (h : ∀ w i, ok w i = true → ∃ x, e.read w i = .val x) :
+    ∀ {v w : Nat} (x : Pieces v), x.defd ok = true → ∃ r, (x.eval e : Value w) = .val r
+  | _, _, .last x, d => by
+    simp only [Pieces.defd] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d
+    simp only [Pieces.eval, ha]
+    exact ⟨_, rfl⟩
+  | _, w, .more x rest, d => by
+    simp only [Pieces.defd, Bool.and_eq_true] at d
+    obtain ⟨a, ha⟩ := Expr.defd_eval h x d.1
+    obtain ⟨b, hb⟩ := Pieces.defd_eval (w := w) h rest d.2
+    simp only [Pieces.eval, ha, hb]
+    exact ⟨_, rfl⟩
+end
 
 def Expr.asInput {w : Nat} : Expr w → Option Nat
   | .input j => some j

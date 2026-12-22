@@ -137,7 +137,7 @@ class ChoiceProgram(Program):
         self.always, self.sometimes = undefined_values(graph)
         # The locations, and the PHIs that ProcessImplicitDefs.cpp does not change to IMPLICIT_DEF.
         self.moved = sorted((self.always | self.sometimes) - implicit_definitions(graph))
-        # Instructions that read one register as an undef operand and possibly also as an ordinary one.
+        # Instructions with an undef operand and an ordinary use of a register without a value.
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
         # All operands of one MIR instruction with one register read one value (`uses`). The lanes of a
@@ -175,7 +175,8 @@ class ChoiceProgram(Program):
             # The pin has no rule for a PHI with a value on one path, and it follows a location only in one block.
             raise Unsupported("implicit-def-copy: " + self.moved[0])
         if self.mixed:
-            # The graph does not say if the undef operand names the same register as the other operand.
+            # MachineOperand.h permits one value for the undef uses of a register. The pin does not say that an
+            # ordinary use of an IMPLICIT_DEF register shares it, so no verdict depends on that.
             raise Unsupported("implicit-def-undef-operand: " + self.mixed[0])
 
     def fresh(self, name, w):
@@ -467,32 +468,6 @@ def lean_planned_step(name, step, olds, news, case):
 # Definitions with an ambiguous reading
 
 
-def cyclic(graph):
-    """Some block can run again."""
-    out = {}
-    for e in graph["edges"]:
-        out.setdefault(e["from"], set()).add(e["to"])
-    done, active = set(), set()
-
-    def visit(root):
-        stack = [(root, iter(sorted(out.get(root, ()), key=str)))]
-        active.add(root)
-        while stack:
-            at, rest = stack[-1]
-            to = next(rest, None)
-            if to is None:
-                stack.pop()
-                active.discard(at)
-                done.add(at)
-            elif to in active:
-                return True
-            elif to not in done:
-                active.add(to)
-                stack.append((to, iter(sorted(out.get(to, ()), key=str))))
-        return False
-    return any(b["id"] not in done and visit(b["id"]) for b in graph["blocks"])
-
-
 def repeats(out, at, define):
     """Block `at` can run again before block `define` runs again. `out` lists the successors of each block."""
     seen, todo = {define}, list(out.get(at, ()))
@@ -550,7 +525,7 @@ def sharing(graph):
     for x in graph["exits"]:
         for o in x["observes"]:
             use(o["read"], "observe", x["block"])
-    loops, out, found = cyclic(graph), {}, []
+    out, found = {}, []
     for e in graph["edges"]:
         out.setdefault(e["from"], []).append(e["to"])
     for name, ins in instrs.items():
@@ -572,7 +547,7 @@ def sharing(graph):
                 break
             (kind, at, result, position), reason = reads[0], None
             # A read before the write in the same block sees the old value, if no block runs again.
-            seen_by = [k for k, b, p in places.get(result, ()) if loops or b != at or p > position] if kind == "place" else []
+            seen_by = [k for k, b, p in places.get(result, ()) if b != at or p > position or repeats(out, at, None)] if kind == "place" else []
             if len(reads) > 1:
                 reason = "several uses"
             elif at != block and repeats(out, at, block):

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -22,14 +23,14 @@ from test_flags import AXIOMS, environment, gmir, replay
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
-LLC = os.environ.get("LLC") or shutil.which("llc")
+LLC = fx.LLC
 SHARDS = 6
 # Correct pairs without a verdict. In c05 the target has fewer blocks. In c06 a freeze leaves a loop, and a
 # relation cannot say that the register before the loop is defined.
 OPEN = {"c05_other", "c05_taken", "c06_hoisted", "c06_use_hoisted"}
-# Pairs without a verdict because `ChoiceProgram.require_supported` rejects a side: an undef operand and an ordinary
-# operand that read one undefined register (implicit-def-undef-operand), or a PHI with an undef arm (implicit-def-copy).
-REJECTED = {"c15_operand_mixed", "c15_operand_mixed_back", "c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"}
+# The pin has no rule for these forms, so the pipeline refuses them and the model test alone examines the pairs.
+REFUSED = {**dict.fromkeys(("c15_operand_mixed", "c15_operand_mixed_back"), "implicit-def-undef-operand: "),
+           **dict.fromkeys(("c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"), "implicit-def-copy: ")}
 
 
 def run_pairs(here, cases):
@@ -46,6 +47,24 @@ def run_pairs(here, cases):
     if code:
         raise AssertionError(err)
     return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
+
+
+class Ledger(unittest.TestCase):
+    def test_the_document_has_each_pair(self):
+        """The table of Package C in choices.md names each pair once, in the column of its verdict."""
+        want = {}
+        for module in (choice_cases, choice_flows):
+            for name, (_, _, result, *_) in module.build().items():
+                if re.match(r"c[0-9]{2}_", name):
+                    ambiguous = module is choice_cases and name in choice_cases.AMBIGUOUS
+                    none = name in OPEN or name in REFUSED or ambiguous or result == choice_flows.OPEN
+                    want[name] = name[:3].upper(), 2 if none else 0 if result in (True, PROVED) else 1
+        text = (Path(__file__).resolve().parents[1] / "docs/phase26/choices.md").read_text()
+        rows = re.findall(r"^\| (C[0-9]{2}) \| (.*) \| (.*) \| (.*) \|$", text, re.M)
+        self.assertEqual([r[0] for r in rows], [f"C{k:02d}" for k in range(1, 20)])
+        found = [(n, (case, k)) for case, *columns in rows for k, cell in enumerate(columns) for n in re.findall("`(.*?)`", cell)]
+        self.assertEqual(len(found), len(want))
+        self.assertEqual(dict(found), want)
 
 
 @fx.real_library_check
@@ -92,7 +111,11 @@ class Production(unittest.TestCase):
                 self.assertEqual(self.replays[name]["claim"]["status"], status)
                 if status == "NO_GMIR_CHANGE":
                     self.assertEqual(want, PROVED)
-                elif name in OPEN | REJECTED or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
+                elif name in REFUSED:
+                    self.assertEqual(status, "UNSUPPORTED")
+                    self.assertTrue(self.rows[name]["function"]["reason"].startswith(REFUSED[name]), self.rows[name]["function"])
+                    self.assertFalse(self.replays[name].get("function"))
+                elif name in OPEN or name in choice_cases.AMBIGUOUS or want == choice_flows.OPEN:
                     self.assertEqual(status, "UNSUPPORTED")
                     self.assertFalse(self.replays[name].get("function"))
                 else:
@@ -249,8 +272,11 @@ class Production(unittest.TestCase):
 class Forgery(unittest.TestCase):
     """Changed evidence of one refutation and one composition. Each test makes its own pair, so they are independent."""
 
-    def forged(self, name, file, *changes):
-        """Strict replay rejects the evidence after each change, also with new digests. Each replay has its own copy."""
+    def forged(self, name, file, *changes, lean=()):
+        """Strict replay rejects the evidence after each change, also with new digests. Each replay has its own copy.
+
+        Lean itself must reject the changes in `lean`: no comparison of digests or formats comes before it.
+        """
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -267,13 +293,15 @@ class Forgery(unittest.TestCase):
             reseal(path)
             try:
                 return region_replay.strict(path)["status"]
-            except (RegionError, region_replay.proof.Rejected):
-                return "REJECTED"
+            except (RegionError, region_replay.proof.Rejected) as exc:
+                return f"REJECTED: {exc}"
         with ThreadPoolExecutor(5) as pool:
             results = list(pool.map(attempt, (None, *changes)))
         for change, result in zip((None, *changes), results, strict=True):
             with self.subTest(change.__name__ if change else "unchanged"):
-                self.assertEqual(result, "REJECTED" if change else "ACCEPTED")
+                self.assertRegex(result, "^REJECTED: " if change else "^ACCEPTED$")
+                self.assertNotRegex(result, "digest|stale|hash")
+                self.assertEqual(bool(re.search(r"\berror: ", result)), change in lean, result)
 
     def test_forged_refutation(self):
         def no_fuel(doc):
@@ -292,7 +320,7 @@ class Forgery(unittest.TestCase):
         def other_end(doc):
             doc["ends"]["new"]["kind"] = "undefined"
         self.forged("c15_split", "refutation.json", no_fuel, one_source_execution, deterministic_evidence, allowed_execution,
-                    other_end)
+                    other_end, lean=(allowed_execution, other_end))
 
     def test_forged_composition(self):
         def as_region(doc):
@@ -309,7 +337,7 @@ class Forgery(unittest.TestCase):
             k = next(k for k, s in enumerate(steps) if s["kind"] == "site")
             to = steps[k]["to"]
             steps[k:k + 1] = [dict(kind="oldOnly", old=1, new=0, to=to), dict(kind="newOnly", old=0, new=1, to=to)]
-        self.forged("c18_multi_region", "composition.json", as_region, one_side, split)
+        self.forged("c18_multi_region", "composition.json", as_region, one_side, split, lean=(split,))
 
     def test_forged_plan(self):
         """A changed plan is another statement, so its certificate does not fit."""
@@ -331,7 +359,8 @@ class Forgery(unittest.TestCase):
 
         def other_certificate(doc):
             planned(doc)["certificate"] = "0" * 64 + ".gmir"
-        self.forged("c04_one_choice", "composition.json", other_value, no_claim, other_mask, no_coin, other_certificate)
+        self.forged("c04_one_choice", "composition.json", other_value, no_claim, other_mask, no_coin, other_certificate,
+                    lean=(other_value, no_claim, other_mask, no_coin))
 
     def test_forged_proof_plan(self):
         """The plan may not rest on the refuted statement of the region, or leave out the certificate of the step."""

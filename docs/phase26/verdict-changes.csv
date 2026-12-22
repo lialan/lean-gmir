@@ -1,0 +1,70 @@
+fixture,function,old,old reason,new,new reason,class
+combine-ashr-narrow,narrow_ashr_s64_32,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-ashr-narrow,narrow_ashr_s64_32_s64amt,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-ashr-narrow,narrow_ashr_s64_33,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-ashr-narrow,narrow_ashr_s64_63,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-ashr-narrow,narrow_ashr_s64_64,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-ashr-narrow,narrow_ashr_s64_65,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,negative_and_test_incorrect_types,UNKNOWN,no changed region,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,negative_or_test_incorrect_types,UNKNOWN,no changed region,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_and_mask_hi_48bit_mask_rhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_and_mask_hi_lhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_and_mask_hi_rhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_and_mask_hi_with_merge_unmerge,UNSUPPORTED,unmodeled-multi-result,REGIONS_PROVED,composition,no function claim in either run
+combine-binop-s64-with-s32-mask,test_and_mask_lo_36bit_mask_rhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_or_mask_hi_with_merge_unmerge,UNSUPPORTED,unmodeled-multi-result,UNKNOWN,bounded search exhausted with an open Lean goal,no function claim in either run
+combine-binop-s64-with-s32-mask,test_or_mask_lo_lhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-binop-s64-with-s32-mask,test_or_mask_lo_rhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-fma-unmerge-values,test_f32_sub_mul,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,register-overlap,no function claim in either run
+combine-intdiv,udiv_shifted_zero,UNSUPPORTED,unsupported divisor,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_32,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_32_s64amt,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_33,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_63,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_64,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-lshr-narrow,narrow_lshr_s64_65,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-or-s64-s32,test_combine_or_s64_s32,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-or-s64-s32,test_combine_or_s64_s32_merge_unmerge,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-or-s64-s32,test_combine_or_s64_s32_rhs,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_ashr_i44,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_ashr_i55,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_lshr_i44,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_lshr_i55,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_shl_i44,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-illegal-types,test_shl_i55,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shift-imm-chain-shlsat,sshlsat_i64,UNSUPPORTED,unmodeled-multi-result,UNKNOWN,Lean budget exhausted,no function claim in either run
+combine-shift-imm-chain-shlsat,ushlsat_i64,UNSUPPORTED,unmodeled-multi-result,UNKNOWN,Lean budget exhausted,no function claim in either run
+combine-shl-from-extend-narrow.prelegal,narrow_shl_s16_by_2_from_zext_s8,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shl-narrow,narrow_shl_s64_64,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-shl-narrow,narrow_shl_s64_65,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-trunc-shift,s26_trunc_s64_lshr_6,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+combine-urem-pow-2,urem_s32_var_const1,UNKNOWN,bounded search exhausted with an open Lean goal,PROVED,,new function-level PROVED
+combine-urem-pow-2,urem_s32_var_const2,UNKNOWN,bounded search exhausted with an open Lean goal,PROVED,,new function-level PROVED
+combine-urem-pow-2,urem_s32_var_shl1,UNSUPPORTED,unsupported divisor,PROVED,,new function-level PROVED
+combine-urem-pow-2,urem_s64_var_shl1,UNSUPPORTED,unsupported divisor,PROVED,,new function-level PROVED
+postlegalizer-combiner-buildvector-identities,v2s16_same_bitcast_lshr16,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-buildvector-identities,v2s16_trunc_different_bitcast_lshr16,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-buildvector-identities,v2s16_trunc_same_bitcast_lshr16,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-buildvector-identities,v2s16_undefhi,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-buildvector-identities,v2s32_undefhi,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-carry-into-uadde-usube,add_zext_uadde_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,add_zext_uaddo_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,add_zext_uaddo_carry_commuted,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,add_zext_usubo_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,sub_zext_uaddo_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,sub_zext_usube_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-carry-into-uadde-usube,sub_zext_usubo_carry,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-merge,merge_unmerge,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizer-combiner-merge,merge_unmerge_vector_type,UNSUPPORTED,unmodeled-multi-result,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizer-combiner-trunc-bitcast-buildvector,s32_trunc_v2s32_buildvector_multiple_users,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizercombiner-ashr,constant_fold_ashr_s16_s16,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+postlegalizercombiner-lshr,constant_fold_lshr_s16_s16,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+postlegalizercombiner-sbfx,toobig_sext_inreg_ashr_s64,UNSUPPORTED,unmodeled-multi-result,PROVED,,new function-level PROVED
+postlegalizercombiner-select,select_same_result_from_different_unmerge_values_with_the_same_source,UNSUPPORTED,unmodeled-multi-result,UNSUPPORTED,unmodeled-type,no function claim in either run
+postlegalizercombiner-shl,constant_fold_shl_s16_s16,UNSUPPORTED,nondeterministic-value,PROVED,,new function-level PROVED
+prelegalizer-combiner-redundant-bitcast,s32_bitcast,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+prelegalizer-combiner-redundant-bitcast,s64_bitcast,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+prelegalizer-combiner-redundant-bitcast,s64_bitcast_differentypes_to_single_bitcast,UNSUPPORTED,unmodeled-opcode,UNSUPPORTED,unmodeled-type,no function claim in either run
+regbankcombiner-d16-load-debugloc,zext_i8_hi_late_preserved_debugloc,UNSUPPORTED,missing field target-cpu,UNSUPPORTED,no observable output,no function claim in either run
+regbankcombiner-d16-load-debugloc,zext_i8_lo_volatile_debugloc,UNSUPPORTED,missing field target-cpu,UNSUPPORTED,no observable output,no function claim in either run
+regbankcombiner-ignore-copies-crash,test_unmerge_values,UNSUPPORTED,unmodeled-multi-result,UNSUPPORTED,unowned-node,no function claim in either run

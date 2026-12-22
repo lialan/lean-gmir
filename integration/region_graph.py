@@ -26,6 +26,7 @@ from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
+from region_core.storage import overlapping, units  # noqa: E402, F401 (region_replay.py uses `units`)
 from target import Unknown, byte_order, describe  # noqa: E402
 from worker import HEADER  # noqa: E402
 
@@ -202,43 +203,6 @@ def hexbits(value, ty):
     return f"{value % (1 << w):0{(w + 3) // 4}x}"
 
 
-def units(reg, fp=True):
-    """Split a physical register name into storage units, or return None.
-
-    `fp` says that one number names one FP register, as on AArch64. On Arm,
-    $d0 holds $s0 and $s1 instead.
-    """
-    name = reg[1:].removesuffix("_lo16").removesuffix("_hi16")
-    if re.fullmatch(r"([vsat]gpr|ttmp)\d+(_\1\d+)*", name):
-        return frozenset(name.split("_"))
-    if m := re.fullmatch(r"[wx](\d+)", name):
-        return frozenset(["x" + m[1]])
-    if m := re.fullmatch(r"[bhsdqz](\d+)", name):
-        return frozenset(["z" + m[1]]) if fp else None
-    if re.fullmatch(r"(scc|vcc|vcc_lo|vcc_hi|exec|exec_lo|exec_hi|m0|mode)", name):
-        return frozenset(["m0"] if name == "m0" else [name.partition("_")[0]])
-    if m := re.fullmatch(r"(src_(?:shared|private)_base)(_lo|_hi)?", name):
-        # AMDGPU aperture registers (SIRegisterInfo.td). They are read-only.
-        return frozenset([m[1]])
-    return None
-
-
-def overlapping(locations, arch=None):
-    """Two names may alias unless both families are known and disjoint."""
-    names = sorted(locations)
-    sizes = {x[1] for x in names if re.fullmatch(r"\$[bhsdqz]\d+", x)}
-    fp = len(sizes) < 2 or (arch or "").startswith("aarch64")
-    table = {x: units(x, fp) for x in names}
-    owner = {}
-    for x in names:
-        if table[x] is None:
-            return x if len(names) > 1 else None
-        for u in table[x]:
-            if owner.setdefault(u, x) != x:
-                return x
-    return None
-
-
 class Builder:
     def __init__(self, function, side, raw_digest, profile_ref, arch=None):
         self.f, self.side, self.arch = function, side, arch
@@ -257,12 +221,16 @@ class Builder:
     def use(self, text, at):
         """Read one register operand as (kind, name, type) or None."""
         if m := VREG.fullmatch(text):
-            if m[3] and m[1] in self.regs and (m[3] in FLOATS or m[1] in self.floats) and self.floats.get(m[1]) != m[3]:
-                raise Unsupported("inconsistent type for " + m[1])
-            return "v", m[1], payload(m[3]) or scalar(m[3])
+            return "v", m[1], self.annotation(m)
         if m := PREG.fullmatch(text):
             return "p", m[1], None
         return None
+
+    def annotation(self, m):
+        """The payload type of the annotation on a register use, or None. An undef use has the same rule."""
+        if m[3] and m[1] in self.regs and (m[3] in FLOATS or m[1] in self.floats) and self.floats.get(m[1]) != m[3]:
+            raise Unsupported("inconsistent type for " + m[1])
+        return payload(m[3]) or scalar(m[3])
 
     def read(self, text, at):
         x = self.use(text, at)
@@ -286,7 +254,7 @@ class Builder:
         m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
         if not m:
             return self.read(text, ident)
-        ty = scalar(m[3]) or self.types.get(m[1], "untyped")
+        ty = self.annotation(m) or self.types.get(m[1], "untyped")
         if self.types.get(m[1], ty) != ty:
             raise Unsupported("inconsistent type for " + m[1])
         if (ident, m[1]) not in self.lacking:
@@ -454,12 +422,12 @@ class Builder:
         m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
         if not m:
             return None
-        # The key keeps a floating-point type, so `region_float.imported` can reject an operation that does not accept it.
-        slot, ty = len(slots), scalar(m[3]) or self.floats.get(m[1]) or self.types.get(m[1], "untyped")
-        # An operation without an integer meaning gives no program here. `region_float` names its gap.
-        named = op not in opcode_table()["operations"] and op not in CHOICES and self.floats.get(m[1]) == ty
-        if m[3] and self.types.get(m[1], ty) != ty and not named:
+        slot, ty = len(slots), self.annotation(m) or self.types.get(m[1], "untyped")
+        if self.types.get(m[1], ty) != ty:
             raise Unsupported("inconsistent type for " + m[1])
+        if op not in {"G_BITCAST", *CHOICES}:
+            # The key keeps a floating-point type, so `region_float.imported` can reject an operation that does not accept it.
+            ty = self.floats.get(m[1]) or (m[3] if m[3] in FLOATS else ty)
         slots.append((m[1], True))
         return f"undef:{slot}:{ty}:"
 
@@ -483,7 +451,10 @@ class Builder:
                 extra.append(a)
             elif "undef " in a:
                 problems.append("nondeterministic-value")
-                extra.append(self.undef(a, slots, op) or re.sub(r"%\w+", "%", a))
+                name = self.undef(a, slots, op)
+                if name:
+                    spelled.append(self.spelled.get(slots[-1][0]))
+                extra.append(name or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
                 slots.append((x[1], False))
@@ -503,13 +474,15 @@ class Builder:
                 extra[k] += str(slots.index((name, False) if (name, False) in slots else (name, True)))
         record["reads"] = reads
         key = op
-        if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
+        # An immediate operand has a fixed place. In another place it stays in `extra`, and no rule reads it.
+        first, last = (args[0], args[-1]) if args else (None, None)
+        if op == "G_ICMP" and extra and extra[0] == first and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
             key, extra = "G_ICMP:" + m[1], extra[1:]
-        elif extra and immediate(op, extra[-1]) and all(
+        elif extra and extra[-1] == last and immediate(op, extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
             # The offset of G_EXTRACT and G_INSERT is an immediate (MachineVerifier: "offset must be a constant").
             key, extra = op + ":" + extra[-1], extra[:-1]
-        elif op in fixed_point.NAMES and extra and re.fullmatch(fixed_point.SCALE, extra[-1]) and all(
+        elif op in fixed_point.NAMES and extra and extra[-1] == last and re.fullmatch(fixed_point.SCALE, extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
             key, extra = op + ":" + extra[-1], extra[:-1]
         modeled = opcode_table()["operations"]
@@ -520,6 +493,11 @@ class Builder:
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
             record["effects"] = effects(events=[dict(kind="memory-effect", volatile="volatile" in (memory or ""))])
         elif problems:
+            if op == "G_BITCAST" and len(spelled) == 2 and len(set(spelled)) != 2:
+                raise Invalid(f"bitcast must change the type at {ident}")
+            # `region_float.TRANSPARENT`: these operations have the same meaning for a floating-point register.
+            if formatted and op not in {"G_BITCAST", "COPY", "G_TRUNC", "G_ZEXT", "G_SELECT", *CHOICES}:
+                problems.append("unmodeled-type")
             record["effects"] = effects(unknowns=list(dict.fromkeys(problems)))
         elif op in CHOICES:
             record["effects"] = effects(unknowns=["nondeterministic-value"])

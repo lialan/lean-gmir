@@ -127,7 +127,14 @@ The audit read these files at the model pin
 
 - Scalar integers only.
 - The overflow, carry and borrow types must be `i1`. AMDGPU register bank selection
-  can make a 32-bit carry. That form is `unmodeled-type`.
+  can make a 32-bit carry. That form is `unmodeled-type`, because the pin does not
+  define bits 1 to 31 of the carry. `AMDGPULegalizerInfo.cpp:909` makes the type
+  legal, and `AMDGPURegisterBankInfo.cpp` reads the result only with a `G_TRUNC` to
+  `i1` and makes the input with a `G_ZEXT`. But `selectG_UADDO_USUBO_UADDE_USUBE`
+  (`AMDGPUInstructionSelector.cpp:565`) copies `SCC` to the 32-bit register, and
+  `SIFixSGPRCopies.cpp:1207` makes this copy a select between -1 and 0. So the upper
+  bits are not the zero extension that the input form suggests. A model with zero
+  bits can prove a wrong rewrite, and a model with free bits can refute a correct one.
 - A loop that uses a carry as its exit condition has no total-correctness proof. The
   reason is `missing-rank`.
 - The strategy `pairs` accepts at most 6 inputs and 32 operations.

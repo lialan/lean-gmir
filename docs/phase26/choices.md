@@ -40,6 +40,9 @@ register without a value, and each use can read a different value.
   it executes, also in a loop.
 - All operands of one instruction with the same register share the choice. This
   includes an ordinary use and an `undef` use, as in `G_XOR %0, undef %0`.
+  includes an ordinary use and an `undef` use, as in `G_XOR %0, undef %0`. The pin
+  does not state this rule for an ordinary use, so such a function has no verdict
+  (`implicit-def-undef-operand`).
 - An `undef` operand of a PHI, a branch or a return is the same as a use of an
   `IMPLICIT_DEF` register. The graph gets an `IMPLICIT_DEF` for it in the entry
   block, one for each instruction and register.
@@ -87,6 +90,7 @@ physical register thus give no function verdict (`implicit-def-copy`).
 read the same value. LLVM IR `undef` permits a new value for each use. The model
 gives one value to each execution of a `G_IMPLICIT_DEF`. `region_choice.sharing`
 lists the definitions for which the two readings can give different behaviors.
+A use in another block is in this list if a loop has the use and not the definition.
 A function with such a definition gets no function verdict: the renderer calls
 `ChoiceProgram.require_supported`, for a proof and for a refutation. Strict replay
 uses the same renderer.
@@ -115,8 +119,14 @@ has no fixed value, because its operand can be poison or have no value.
 
 **Limits.**
 
-- `allDoneB` enumerates the source choices. Its cost is exponential in the
-  number of choice bits, so it does not cover 32-bit sites.
+- `allDoneB` enumerates the source choices that are possible from the entry state. Its
+  cost is exponential in the number of open choice bits, and not in the width of the
+  type. A 32-bit `G_FREEZE` of a defined value has one result, so `c19_frozen_input`
+  has a refutation. A 32-bit `G_FREEZE` of poison or a 32-bit `G_IMPLICIT_DEF` has
+  2^32 results, and the search stops. The target choices have no such limit.
+- `--total` gives no verdict for a function with a choice site. The reason is
+  `nondeterministic-value`. `Program.Total` has no definition for `ChoiceProgram`, and
+  the report never uses the partial theorem for a total request.
 - A refutation needs a source without divergence and UB for the entry state. It
   does not cover a target that diverges.
 - The simulation has one source block for each target block. It does not prove a
@@ -214,6 +224,50 @@ does these checks:
   same pairs with a 32-bit `COPY` and a `G_TRUNC` give the same behaviors.
 - The Lean kernel proves `¬ old.Refines new` for each wrong pair.
 - Lean prints the same programs and the same ends of sampled executions.
+
+The cases C17, C18 and C19 need the function pipeline. Their pairs are in
+[choice_flows.py](../../tests/choice_flows.py). The class `Production` of
+[test_choice_production.py](../../tests/test_choice_production.py) runs all pairs
+with `gmir diff` and strict replay. `Ledger` in this file compares this table with
+the case files:
+
+| Case | `PROVED` | `REFUTED` | No function verdict |
+| --- | --- | --- | --- |
+| C01 | `c01_defined`, `c01_defined_back`, `c01_constant`, `c01_constant_back` | None | None |
+| C02 | `c02_poison`, `c02_copy_to_freeze`, `c02_poison_to_choice`, `c02_frozen_poison` | `c02_no_poison` | None |
+| C03 | `c03_shared`, `c03_shared_back`, `c03_correlated`, `c03_correlated_back` | None | None |
+| C04 | `c04_independent_back`, `c04_two_choices_back`, `c04_one_choice` | `c04_independent`, `c04_two_choices` | None |
+| C05 | `c05_changed`, `c05_branches`, `c05_branches_back` | `c05_split` | `c05_taken`, `c05_other` |
+| C06 | `c06_inside`, `c06_each_undefined`, `c06_each_iteration`, `c06_before_the_loop` | `c06_sunk`, `c06_use_sunk` | `c06_hoisted`, `c06_use_hoisted`, `c06_use_carried` (ambiguous), `c06_use_carried_back` (ambiguous) |
+| C07 | `c07_low_bits`, `c07_sext` | None | None |
+| C08 | `c08_truncated`, `c08_truncated_back`, `c08_round_trip`, `c08_round_trip_back` | None | None |
+| C09 | `c09_zext`, `c09_zext_wide` | None | None |
+| C10 | None | `c10_zext_to_anyext`, `c10_high_bits` | None |
+| C11 | `c11_masked`, `c11_masked_back`, `c11_masked_wide`, `c11_masked_back_wide` | None | None |
+| C12 | `c12_low_bits`, `c12_uses_back` | `c12_uses`, `c12_two_extensions` | None |
+| C13 | `c13_narrow`, `c13_sign_extension`, `c13_narrow_wide`, `c13_undefined` | `c13_not_zero`, `c13_sign_extension_back`, `c13_not_zero_wide` | None |
+| C14 | `c14_from_poison`, `c14_freeze`, `c14_flag_dropped`, `c14_divisor_back` | `c14_not_poison`, `c14_flag_added`, `c14_divisor` | None |
+| C15 | `c15_operand_shared`, `c15_operand_copy`, `c15_undef_return`, `c15_undef_return_back`, `c15_undef_returns`, `c15_undef_returns_back`, `c15_merge`, `c15_use_twice_back`, `c15_use_frozen`, `c15_use_frozen_back`, `c15_use_one_instruction`, `c15_merge_wide`, `c15_each_use` | `c15_operand_apart`, `c15_operand_mixed_value`, `c15_undef_return_value`, `c15_undef_returns_apart`, `c15_split`, `c15_use_twice` | `c15_use_to_def` (ambiguous), `c15_def_to_use` (ambiguous), `c15_use_outputs` (ambiguous), `c15_use_outputs_back` (ambiguous), `c15_use_place` (ambiguous), `c15_use_place_back` (ambiguous), `c15_use_phi` (ambiguous), `c15_use_phi_back` (ambiguous), `c15_operand_mixed` (refused), `c15_operand_mixed_back` (refused), `c15_undef_phi` (refused), `c15_undef_phi_back` (refused), `c15_undef_phi_value` (refused) |
+| C16 | `c16_defined` | `c16_joint` | None |
+| C17 | `c17_changed`, `c17_multi_block` | None | None |
+| C18 | `c18_changed`, `c18_changed_joint`, `c18_extended`, `c18_multi_region`, `c18_multi_region_back` | None | `c18_split` |
+| C19 | None | `c19_frozen_input` | `c19_branch` |
+
+Each pair without a verdict has one of these reasons:
+
+- "Ambiguous": the pin does not say if one value or two values are read, so the
+  pipeline makes no claim (see the open point above).
+- "Refused": the importer reads the form, but the pin has no rule for it. It is an
+  ordinary use and an `undef` use of one register without a value in one instruction
+  (`implicit-def-undef-operand`), or a PHI that has no value on one path
+  (`implicit-def-copy`). `test_region_choice.py` compares the model with the reference
+  for these pairs, and the pipeline makes no claim.
+- `c18_split` and `c19_branch` are wrong. They have a 32-bit source choice, so a
+  refutation must exclude 2^32 source executions.
+- `c05_taken`, `c05_other`, `c06_hoisted` and `c06_use_hoisted` are correct. In C05
+  the target has fewer blocks, and the composition needs block `i` to face block
+  `i`. In C06 a freeze leaves a loop, and a relation between two registers cannot
+  say that the one before the loop has a value.
 
 [RegionChoice.lean](../../tests/RegionChoice.lean) has universal proofs at 32
 bits, with two joint outputs and with a loop.

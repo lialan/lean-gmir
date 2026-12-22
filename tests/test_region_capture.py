@@ -21,7 +21,7 @@ if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
 else:
     from library_isolation import real_library_check
 
-LLC = shutil.which("llc")
+LLC = fx.LLC
 NAMES = ("chain-n10", "chain-n100", "count-mask")
 COMMAND = "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx1250 -mattr=+wavefrontsize32 -run-pass=" + fx.PASS + " %s"
 

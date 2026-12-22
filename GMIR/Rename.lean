@@ -404,74 +404,143 @@ theorem Program.entry_irrelevant {p : Program} {x : Widths} {G : List Nat}
       have h := Block.reads_exec h r
       cases e : b.exec c.regs <;> rw [e] at h <;> exact h
 
-/-! ## The table -/
+/-! ## The table
 
-/-- Entry `i` of a table with `d` bits for each entry. The kernel reads it in one step. -/
-def entryOf (d T i : Nat) : Nat := (T >>> (d * i)) % 2 ^ d
+A table of single numbers is as long as the function, and each look-up makes the
+kernel copy it. The numbers of a real pair move in intervals: a changed region
+shifts everything after it. So the table is a search tree of shifted intervals,
+and its check costs one step for each interval. -/
 
-/-- The renaming of a table with `2^d` entries. Other registers keep their number. -/
-def tableMap (d T : Nat) (i : Nat) : Nat := if i < 2 ^ d then entryOf d T i else i
+/-- A map of numbers. `leaf a c` moves `a` to `c`, `a+1` to `c+1` and so on.
+    `node m lo hi` uses `lo` below `m` and `hi` from `m`. -/
+inductive Shifts where
+  | leaf (a c : Nat)
+  | node (m : Nat) (lo hi : Shifts)
 
-/-- `p` holds on the `2^n` numbers from `lo`. The depth of the recursion is `n`. -/
-def allFrom (p : Nat → Bool) : Nat → Nat → Bool
-  | 0, lo => p lo
-  | n+1, lo => allFrom p n lo && allFrom p n (lo + 2 ^ n)
+def Shifts.at : Shifts → Nat → Nat
+  | .leaf a c, i => i - a + c
+  | .node m lo hi, i => if i < m then lo.at i else hi.at i
 
-theorem allFrom_sound {p : Nat → Bool} : ∀ {n lo : Nat}, allFrom p n lo = true →
-    ∀ i, lo ≤ i → i < lo + 2 ^ n → p i = true
-  | 0, lo, h, i, a, b => by
-    have : i = lo := by simp at b; omega
-    exact this ▸ h
-  | n+1, lo, h, i, a, b => by
-    simp only [allFrom, Bool.and_eq_true] at h
-    rw [Nat.pow_succ] at b
-    by_cases c : i < lo + 2 ^ n
-    · exact allFrom_sound h.1 i a c
-    · exact allFrom_sound h.2 i (by omega) (by omega)
+/-- The renaming of a table for the numbers below `N`. Other registers keep their number. -/
+def tableMap (N : Nat) (T : Shifts) (i : Nat) : Nat := if i < N then T.at i else i
 
-/-- `U` is the inverse of `T`, and the table does not reach the physical locations. -/
-def renamingOK (d T U : Nat) : Bool :=
-  decide (d ≤ 40) && allFrom (fun i => entryOf d U (entryOf d T i) == i) d 0
+/-- The bit set `A` with the images of the numbers from `a` to `b - 1`. The result is `none` if an image
+    is already in the set or is not below `N`. -/
+def Shifts.fill (N : Nat) : Shifts → Nat → Nat → Nat → Option Nat
+  | .leaf s c, a, b, A =>
+    let images := (2 ^ (b - a) - 1) <<< c
+    if s = a ∧ c + (b - a) ≤ N ∧ A &&& images = 0 then some (A ||| images) else none
+  | .node m lo hi, a, b, A =>
+    match lo.fill N a m A with
+    | some B => hi.fill N m b B
+    | none => none
 
-theorem entryOf_lt (d T i : Nat) : entryOf d T i < 2 ^ d := Nat.mod_lt _ (Nat.two_pow_pos d)
+theorem Shifts.fill_sound {N : Nat} : ∀ {t : Shifts} {a b A B : Nat}, t.fill N a b A = some B →
+    (∀ i, a ≤ i → i < b → t.at i < N ∧ A.testBit (t.at i) = false ∧ B.testBit (t.at i) = true) ∧
+    (∀ x, A.testBit x = true → B.testBit x = true) ∧
+    (∀ i j, a ≤ i → i < b → a ≤ j → j < b → t.at i = t.at j → i = j)
+  | .leaf s c, a, b, A, B, h => by
+    simp only [fill] at h
+    split at h
+    · rename_i ok
+      obtain ⟨rfl, top, free⟩ := ok
+      cases h
+      have hit : ∀ i, s ≤ i → i < b → ((2 ^ (b - s) - 1) <<< c).testBit (i - s + c) = true := by
+        intro i l u
+        rw [Nat.testBit_shiftLeft, Nat.testBit_two_pow_sub_one]
+        simp only [Bool.and_eq_true, decide_eq_true_eq]
+        omega
+      refine ⟨fun i l u => ⟨?_, ?_, ?_⟩, fun x k => ?_, fun i j li _ lj _ e => ?_⟩
+      · simp only [Shifts.at]; omega
+      · show A.testBit (i - s + c) = false
+        have none := congrArg (fun n => n.testBit (i - s + c)) free
+        simpa only [Nat.testBit_and, hit i l u, Bool.and_true, Nat.zero_testBit] using none
+      · simp only [Shifts.at, Nat.testBit_or, hit i l u, Bool.or_true]
+      · simp only [Nat.testBit_or, k, Bool.true_or]
+      · simp only [Shifts.at] at e; omega
+    · cases h
+  | .node m lo hi, a, b, A, B, h => by
+    simp only [fill] at h
+    split at h
+    · rename_i C hC
+      obtain ⟨p, keep, inj⟩ := fill_sound hC
+      obtain ⟨p', keep', inj'⟩ := fill_sound h
+      have low : ∀ i, i < m → (node m lo hi).at i = lo.at i := fun i l => by simp only [Shifts.at, l, ite_true]
+      have high : ∀ i, ¬ i < m → (node m lo hi).at i = hi.at i := fun i l => by simp only [Shifts.at, l, ite_false]
+      refine ⟨fun i l u => ?_, fun x k => keep' x (keep x k), fun i j li ui lj uj e => ?_⟩
+      · by_cases c : i < m
+        · rw [low i c]
+          have q := p i l c
+          exact ⟨q.1, q.2.1, keep' _ q.2.2⟩
+        · rw [high i c]
+          have q := p' i (by omega) u
+          refine ⟨q.1, ?_, q.2.2⟩
+          cases f : A.testBit (hi.at i) with
+          | false => rfl
+          | true => rw [keep _ f] at q; exact q.2.1
+      · by_cases ci : i < m <;> by_cases cj : j < m
+        · rw [low i ci, low j cj] at e
+          exact inj i j li ci lj cj e
+        · rw [low i ci, high j cj] at e
+          have x := (p i li ci).2.2
+          rw [e, (p' j (by omega) uj).2.1] at x
+          cases x
+        · rw [high i ci, low j cj] at e
+          have x := (p j lj cj).2.2
+          rw [← e, (p' i (by omega) ui).2.1] at x
+          cases x
+        · rw [high i ci, high j cj] at e
+          exact inj' i j (by omega) ui (by omega) uj e
+    · cases h
 
-theorem renaming_inj {d T U : Nat} (ok : renamingOK d T U = true) (i j : Nat)
-    (e : tableMap d T i = tableMap d T j) : i = j := by
-  simp only [renamingOK, Bool.and_eq_true] at ok
-  have back : ∀ k, k < 2 ^ d → entryOf d U (entryOf d T k) = k := fun k lt =>
-    beq_iff_eq.mp (allFrom_sound ok.2 k (Nat.zero_le _) (by omega))
-  have li := entryOf_lt d T i
-  have lj := entryOf_lt d T j
+/-- Two numbers below `N` have two images below `N`, and the table does not reach the physical locations. -/
+def renamingOK (N : Nat) (T : Shifts) : Bool := decide (N ≤ firstLocation) && (T.fill N 0 N 0).isSome
+
+theorem renamingOK_spec {N : Nat} {T : Shifts} (ok : renamingOK N T = true) :
+    N ≤ firstLocation ∧ (∀ i, i < N → T.at i < N) ∧ ∀ i j, i < N → j < N → T.at i = T.at j → i = j := by
+  simp only [renamingOK, Bool.and_eq_true, decide_eq_true_eq, Option.isSome_iff_exists] at ok
+  obtain ⟨small, B, h⟩ := ok
+  obtain ⟨p, _, inj⟩ := Shifts.fill_sound h
+  exact ⟨small, fun i l => (p i (Nat.zero_le _) l).1,
+    fun i j li lj => inj i j (Nat.zero_le _) li (Nat.zero_le _) lj⟩
+
+theorem renaming_inj {N : Nat} {T : Shifts} (ok : renamingOK N T = true) (i j : Nat)
+    (e : tableMap N T i = tableMap N T j) : i = j := by
+  obtain ⟨_, below, inj⟩ := renamingOK_spec ok
   simp only [tableMap] at e
   split at e <;> split at e
   · rename_i a b
-    rw [← back i a, ← back j b, e]
-  · omega
-  · omega
+    exact inj i j a b e
+  · rename_i a b
+    have := below i a
+    omega
+  · rename_i a b
+    have := below j b
+    omega
   · exact e
 
-theorem renaming_place {d T U : Nat} (ok : renamingOK d T U = true) (i : Nat) :
-    place (tableMap d T i) = place i := by
-  simp only [renamingOK, Bool.and_eq_true, decide_eq_true_eq] at ok
-  have small : 2 ^ d ≤ firstLocation := Nat.pow_le_pow_right (by decide) ok.1
-  have l := entryOf_lt d T i
+theorem renaming_place {N : Nat} {T : Shifts} (ok : renamingOK N T = true) (i : Nat) :
+    place (tableMap N T i) = place i := by
+  obtain ⟨small, below, _⟩ := renamingOK_spec ok
   simp only [tableMap]
   split
-  · simp only [place]
+  · rename_i a
+    have := below i a
+    simp only [place]
     rw [ite_eq_left (by omega), ite_eq_left (by omega)]
   · rfl
 
 /-- The default conclusion does not depend on the register numbers of the new side. -/
-theorem Program.Refines.rename {old new : Program} {d T U : Nat} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.Refines new) (ok : renamingOK d T U = true)
-    (reads : old.readsOK ⟨2 ^ d, W⟩ G = true) : old.Refines (new.rename (tableMap d T)) := by
-  have first := Program.entry_irrelevant reads (fun z => z.pull (tableMap d T)) fun z w i lt => by
-    show z w i = z w (tableMap d T i)
+theorem Program.Refines.rename {old new : Program} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
+    {G : List Nat} (h : old.Refines new) (ok : renamingOK N T = true)
+    (reads : old.readsOK ⟨N, W⟩ G = true) : old.Refines (new.rename (tableMap N T)) := by
+  have first := Program.entry_irrelevant reads (fun z => z.pull (tableMap N T)) fun z w i lt => by
+    show z w i = z w (tableMap N T i)
     simp only [tableMap, Nat.not_lt.mpr lt, ite_false]
   have middle : BehaviorRefines old.machine.nondet new.machine.nondet
-      (fun z : Regs => Program.init (z.pull (tableMap d T)))
-      (fun z => Program.init (z.pull (tableMap d T))) (fun _ => True) ObsRefines :=
-    fun z _ => h (z.pull (tableMap d T)) trivial
+      (fun z : Regs => Program.init (z.pull (tableMap N T)))
+      (fun z => Program.init (z.pull (tableMap N T))) (fun _ => True) ObsRefines :=
+    fun z _ => h (z.pull (tableMap N T)) trivial
   have last := Program.rename_refines (renaming_inj ok) (renaming_place ok) new
   have c : ∀ a b c, ObsRefines a b → ObsRefines b c → ObsRefines a c := fun _ _ _ => .trans
   exact BehaviorRefines.trans (Ma := old.machine.nondet) (Mb := new.machine.nondet) c

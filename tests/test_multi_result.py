@@ -2,7 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -324,6 +326,26 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
                 self.assertEqual(seen, value, (op, w, slot, xs))
 
 
+def snapshot(functions):
+    """The pairs come from before the legalizer: AMDGPU lowers most of these operations and narrow types."""
+    return fx.module(functions, legalized=False)
+
+
+class Verifier(unittest.TestCase):
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_snapshots_are_valid_mir(self):
+        """The machine verifier of LLVM accepts both sides of each pair of `cases`."""
+        def verify(text):
+            return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-x", "mir", "-o", os.devnull, "-"],
+                                  input=text, capture_output=True, text=True)
+        for side in (0, 1):
+            run = verify(snapshot({n: p[side] for n, p in cases().items()}))
+            self.assertEqual(run.returncode, 0, run.stderr[:3000])
+        bad = fx.block("%s:_(i32), %c:_(i1) = G_UADDO %x, %y", "%s")
+        run = verify(snapshot(dict(f=[x.replace("_(i1)", "_(i32), %77:_(i1)") for x in bad])))
+        self.assertNotEqual(run.returncode, 0)
+
+
 @fx.real_library_check
 class Functions(unittest.TestCase):
     @classmethod
@@ -337,7 +359,7 @@ class Functions(unittest.TestCase):
             here = cls.root / str(k)
             here.mkdir()
             for side, which in enumerate(("before", "after")):
-                (here / (which + ".mir")).write_text(fx.module({n: p[side] for n, p in list(pairs.items())[k::SHARDS]}))
+                (here / (which + ".mir")).write_text(snapshot({n: p[side] for n, p in list(pairs.items())[k::SHARDS]}))
             run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                        env=environment({}))
             if run.returncode:

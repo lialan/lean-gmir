@@ -1673,13 +1673,14 @@ def prove_batch(items, traces=None):
 REUSE = "--reuse-library-check"
 
 
-def checked_results(jobs):
+def checked_results(jobs, *, fresh=True):
     """Replay canonical certificates in a fresh process before publishing them.
 
     Only this replay can reuse a stored library check, and only in a test that sets both variables of
     library_cache.py. The results then say so. Strict replay starts the same program without the option.
+    `fresh` says that this command made each certificate. A certificate of an earlier run gets a real check.
     """
-    reuse = library_cache.replays()
+    reuse = fresh and library_cache.replays()
     data = [canonical(package) + b"\n" for package, _, _ in jobs]
     paths = [path for _, path, _ in jobs]
     run = run_tree([sys.executable, "-E", "-s", "-S", __file__, *([REUSE] if reuse else []), *paths],

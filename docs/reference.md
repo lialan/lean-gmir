@@ -418,8 +418,12 @@ ret %r
 ret %r
 ```
 
-The line is for scalar integers and not for `G_FREEZE`, vectors or pointers. The
-checker rejects it if no division can trap.
+The line is for scalar integers and not for `G_FREEZE` or vectors, and not for a
+pointer as an input or an output. A vector in any operation of the statement is
+refused, also if each output is a scalar. A pointer between `G_INTTOPTR` and
+`G_PTRTOINT` is an integer of the same width in this model. The checker rejects the
+line if no division can trap. With `--equiv`, the other direction has the conditions
+of its own source.
 [Division and remainder](phase26/divisions.md) has the exceptional operands and
 the rules for a whole function. [Instructions with two
 results](phase26/multi-result.md) defines overflow, carry and combined division
@@ -1294,6 +1298,7 @@ includes the checked axioms, SHA-256 of the original MIR bytes and SHA-256
 of the canonical typed DAG. For scalable vectors the statement hash also
 includes the scalable factor. Hashes do not authenticate the producer.
 Tests can reuse one library check with the [library cache](phase26/library-cache.md).
+The [Phase 2.6 record](phase26/acceptance.md) has the regression matrix and the measured results.
 `gmir verify` and `gmir replay` never use it. Release checks must run with
 `GMIR_TEST_LIBRARY_CACHE` and `GMIR_TEST_LIBRARY_CACHE_REPLAY` unset.
 

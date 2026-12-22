@@ -6,7 +6,22 @@ registers that hold a defined value, known literals, registers that are not zero
 and a rank `(stage, counter, pos)` that decreases on each edge. The Lean function
 `Program.countdownOK` decides the proposal. A wrong proposal fails there.
 """
-from region_program import BINARY, Unsupported, can_trap
+from region_partial import is_field
+from region_program import BINARY, COUNT, DIVISIONS, RESULTS, SATURATE, UNMERGE, Unsupported, can_trap
+
+
+# `Expr.defd` accepts these operations: defined operands give a defined result.
+DEFINED = {*BINARY, *(k for k in COUNT if not k.endswith("_ZERO_POISON")), *SATURATE, "G_ABS", "G_BITREVERSE", "G_BSWAP",
+           "G_MERGE_VALUES", "G_SBFX", "G_SCMP", "G_SELECT", "G_SEXT", "G_TRUNC", "G_UBFX", "G_UCMP", "G_ZEXT"}
+PREFIXES = ("G_ICMP:", "G_EXTRACT:", "G_INSERT:", "G_SEXT_INREG:")
+
+
+def total(key):
+    """Defined operands give a defined result. A flag, a shift and a division can give poison or trap."""
+    name, _, slot = key.partition("#")
+    if slot:
+        return name == UNMERGE or name in RESULTS and name not in DIVISIONS
+    return name in DEFINED or name.startswith(PREFIXES)
 
 
 class NoRank(Exception):
@@ -60,9 +75,9 @@ def run(insts, facts):
         if can_trap((w, dst, expr)):
             fail("the old side can trap")
         values = [read(a) for a in args]
-        if key in BINARY or key.startswith("G_ICMP:"):
+        if total(key) and not is_field(expr):  # `Expr.defd` does not accept `field`.
             defined = all(v[2] for v in values)
-            a, b = values
+            a, b = values if len(values) == 2 else (("other", None), ("other", None))
             if key == "G_SUB" and a[0] == "in" and b[:2] == ("lit", 1) or \
                     key == "G_ADD" and a[0] == "in" and b[:2] == ("lit", (1 << w) - 1):
                 env[(w, dst)] = ("dec", a[1], defined)

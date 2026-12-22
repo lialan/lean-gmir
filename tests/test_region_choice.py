@@ -632,13 +632,13 @@ class Lean(unittest.TestCase):
             entry = registers({n: (w, 1) for n, (w, _) in next(entries(lines), {}).items()})
             self.assertEqual(behaviors(aligned, entry), behaviors(p, entry))
             pairs = [(aligned.names[n], p.names[n]) for n in p.names]
-            bits = max([1, *(x for y in pairs for x in y)]).bit_length()
-            there, back = region_program.table(pairs, bits)
+            size = max([1, *(x for y in pairs for x in y)]) + 1
+            there = region_program.table(pairs, size)
             text += [f"def p{k} : ChoiceProgram := {p.lean()}", f"def q{k} : ChoiceProgram := {aligned.lean()}",
                      f"def m{k} := (q{k}.relabel {[order.index(b) for b in range(count)]} {order}).rename "
-                     f"(tableMap {bits} {there})",
+                     f"(tableMap {size} {there})",
                      f"#guard m{k}.json.compress == p{k}.json.compress",
-                     f"example : renamingOK {bits} {there} {back} = true := by decide +kernel"]
+                     f"example : renamingOK {size} {there} = true := by decide +kernel"]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Moves.lean"
             path.write_text("\n".join(text) + "\n")

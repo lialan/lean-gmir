@@ -153,6 +153,20 @@ class Reuse(Project):
         self.env.update(SHLVL="7", INVOCATION_ID="x")
         self.assertEqual(self.go("--gate-log", str(gate)), dict(a="reused"))
         self.go("--gate-log", str(self.root / "integration/code.py"), code=2)
+        # The state has no entry for a gate log. A directory would hide each file in it.
+        self.put("project/.build/folder.log/input", "")
+        self.go("--gate-log", str(self.root / ".build/folder.log"), code=2)
+
+    def test_a_damaged_record_is_not_reused(self):
+        self.go()
+        record, = self.records.glob("*.json")
+        good = record.read_text()
+        for text in ("", "{", "[]", "{}", good.replace('"body"', '"other"'), "[" * 100000):
+            with self.subTest(text[:20]):
+                record.write_text(text)
+                self.assertEqual(self.go(), dict(a="ok"))
+                self.assertIn("The record of a is damaged. The group runs.", self.out)
+                self.assertEqual(self.go(), dict(a="reused"))
 
     def test_an_output_directory_with_another_file_is_rejected(self):
         for option, folder in (("--logs", "logs"), ("--records", "records")):
@@ -324,7 +338,7 @@ class Always(Project):
 
     def test_the_list_has_no_test_of_replay_tampering_or_the_audit(self):
         about = re.compile(r"strict\(|--strict\b|test_\w*(replay|strict|refuse)|tamper|forge|corrupt|audit|\baxioms\b"
-                           r"|leanchecker|mutant|mock\.patch|\bevidence\b|eventRefs", re.I)
+                           r"|leanchecker|mutant|mock\.patch|\bevidence\b|eventRefs|\bbind\(|check_binding\(|BindingError", re.I)
         texts = {p.stem: p.read_text() for d in ("tests", "region-core/tests") for p in (HERE.parent / d).glob("test_*.py")}
         for module in run_groups.REUSABLE:
             with self.subTest(module):
@@ -337,6 +351,9 @@ class Always(Project):
                        "test_autoalign", "test_region_mutants", "test_phases"):
             with self.subTest(module):
                 self.assertRegex(texts[module], about)
+        # One test alone is sufficient: a changed plan that the checker must reject, in a module without other signs.
+        hardening = texts["test_hardening"].split("    def test_checker_alone(self):\n")[1].split("\nclass ")[0]
+        self.assertRegex(texts["test_fuzz"] + "    def test_checker_alone(self):\n" + hardening, about)
         # One test of test_region_loop_mutants has only this sign.
         self.assertRegex('self.assertEqual(row["function"]["axioms"], AXIOMS)', about)
 

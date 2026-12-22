@@ -1,8 +1,15 @@
 """Project matched machine traces to typed, pure SSA obligations."""
+from pathlib import Path
 import re
+import sys
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "region-core/python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "region-core/python"))
+
+from region_core.storage import shared_inputs  # noqa: E402
 from mir import (ASSERTIONS, CONVERSIONS, DIVFIX, COPIES, MINMAX3, OPS, POINTER_OPS, REGISTER,
-                 TYPE, Unsupported, bindings, check_vector_index)
+                 TYPE, Unsupported, bindings, check_vector_index)  # noqa: E402
 
 PURE = ASSERTIONS | OPS | DIVFIX | set(MINMAX3) | COPIES | POINTER_OPS | CONVERSIONS | set("""
 G_CONSTANT G_ICMP G_FCMP G_BUILD_VECTOR G_BUILD_VECTOR_TRUNC G_CONCAT_VECTORS
@@ -279,6 +286,7 @@ def project(left, right, fixture, *, little=None):
                       assumption="valid byte range and defined pointer additions on both sides")
     check(a[0] == b[0] and a[2] == b[2], "different physical boundaries")
     inputs = sorted(x.keys() | y.keys())
+    check(not shared_inputs(*({p for p in live if p.startswith("$")} for live in (x, y))), "overlapping live-in registers")
     types = []
     for p in inputs:
         ty = (x.get(p) or y[p])[1]

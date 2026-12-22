@@ -168,7 +168,7 @@ class Runner:
             body, log = data["body"], self.path(job, data["body"]["log"])
             good = (data["sha256"] == digest(body) and body["key"] == job.key
                     and body["log"] == hashlib.sha256(log.read_bytes()).hexdigest())
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
             good = False
         print(f"reused {job.name} key {job.key} passed {body['passed']} ({body['seconds']} s) {body['note']} log {log}"
               if good else f"The record of {job.name} is damaged. The group runs.", flush=True)
@@ -288,7 +288,7 @@ def main():
     if not jobs or len(names) != len(jobs):
         ap.error("The list must have one or more groups, and each group must have its own name.")
     args.gate_log = [p.resolve() for p in args.gate_log]
-    if any(p.suffix != ".log" or ROOT / ".build" not in p.parents for p in args.gate_log):
+    if any(p.suffix != ".log" or ROOT / ".build" not in p.parents or p.is_dir() for p in args.gate_log):
         ap.error("--gate-log must name a file below .build with the suffix .log.")
     args.logs = folder(ap, args.logs, lambda x: x.endswith(".log") and x[:-4] in names)
     args.records = args.records and folder(ap, args.records, RECORD.fullmatch)

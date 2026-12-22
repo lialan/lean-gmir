@@ -36,11 +36,17 @@ import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
-from region_graph import overlapping
+from region_core.storage import overlapping
 from worker import run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCATIONS = 1 << 40
+# Definitions have the numbers below LOCATIONS and physical registers the others. A register of these classes has a number
+# below COMPACT, so the kill set of a composition, which is a bit set, can hold it.
+LOCATIONS, COMPACT, NAMED = 1 << 20, 1 << 21, 1 << 40
+# The observer of the theorem sees a location from this number on. The kernel compares the number in each proof.
+PLACES = f"example : firstLocation = {LOCATIONS} := rfl"
+CLASSES = {k: n for n, k in enumerate(("vgpr", "sgpr", "agpr", "ttmp", "w", "x", "b", "h", "s", "d", "q", "r"))}
+SPECIAL = {k: n for n, k in enumerate(("scc", "vcc", "vcc_lo", "vcc_hi", "exec", "exec_lo", "exec_hi", "m0", "mode"))}
 CHUNK = 1000
 
 BINARY = {
@@ -162,7 +168,17 @@ def numbering(instrs):
 
 
 def location(name):
-    return LOCATIONS + int.from_bytes(name.encode(), "big")
+    """The register number of a physical register. Two names never have one number."""
+    text = name.removeprefix("$")
+    if text != name and text in SPECIAL:
+        return LOCATIONS + (len(CLASSES) << 16) + SPECIAL[text]
+    parts = [re.fullmatch(r"([a-z]+)(0|[1-9][0-9]{0,2})", x) for x in text.split("_")] if text != name else [None]
+    if all(parts) and parts[0][1] in CLASSES and len(parts) <= 64:
+        kind, first = parts[0][1], int(parts[0][2])
+        if [x[0] for x in parts] == [f"{kind}{first + k}" for k in range(len(parts))]:
+            return LOCATIONS + (CLASSES[kind] << 16) + (first << 6) + len(parts) - 1
+    # Any other name is its own number. No kill set can hold it.
+    return NAMED + int.from_bytes(name.encode(), "big")
 
 
 def lean_atom(atom):
@@ -350,6 +366,8 @@ class Program:
         names = plain if names is None else names
         require(type(names) is dict and names.keys() == defined.keys(), "composition.names definitions")
         numbers = list(names.values())
+        if self.size > LOCATIONS:
+            raise Unsupported("verifier-limit: instructions")
         require(all(type(n) is int and 0 <= n < LOCATIONS for n in numbers) and
                 len(set(numbers)) == len(numbers), "composition.names must be distinct")
         self.names, self.types = names, {k: width(v) for k, v in defined.items()}
@@ -588,16 +606,21 @@ STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "p
 CERTIFIED = ("region", "planned")      # These steps name a local certificate.
 
 
-def table(pairs, bits):
-    """A permutation of the `2^bits` first numbers that holds `pairs`, and its inverse, as two bit tables."""
+def table(pairs, size):
+    """A permutation of the first `size` numbers that holds `pairs`, as the `Shifts` tree of its shifted intervals."""
     there = dict(pairs)
-    require(len(set(there.values())) == len(there), "composition.names must be distinct")
-    free, taken = [i for i in range(1 << bits) if i not in there], set(there.values())
-    there.update(zip(free, (i for i in range(1 << bits) if i not in taken), strict=True))
+    require(len(set(there.values())) == len(there) and all(0 <= n < size for x in there.items() for n in x),
+            "composition.names must be distinct")
+    free, taken = [i for i in range(size) if i not in there], set(there.values())
+    there.update(zip(free, (i for i in range(size) if i not in taken), strict=True))
+    leaves = [(i, there[i]) for i in range(size) if not i or there[i] != there[i - 1] + 1]
 
-    def pack(rows):
-        return hex(int("".join(format(rows[i], f"0{bits}b") for i in reversed(range(1 << bits))), 2))
-    return pack(there), pack({b: a for a, b in there.items()})
+    def tree(rows):
+        if len(rows) == 1:
+            return "(.leaf {} {})".format(*rows[0])
+        half = len(rows) // 2
+        return f"(.node {rows[half][0]} {tree(rows[:half])} {tree(rows[half:])})"
+    return tree(leaves)
 
 
 def written(prog):
@@ -735,7 +758,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             "composition block count")
     relations = doc["relations"]
     out = ["import GMIR", "open GMIR", proof.bitwise.BIT_TACTICS,
-           "set_option maxRecDepth 100000", "set_option maxHeartbeats 0"]
+           "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES]
     region_context.certificates(doc)
     steps = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] in CERTIFIED]
     used = sorted({s["certificate"] for s in steps} | {x["certificate"] for x in doc.get("contexts", [])})
@@ -756,10 +779,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc))
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
-    if any(i >= 1 << 20 for _, i in doc["kill"]):
+    if any(i >= COMPACT for _, i in doc["kill"]):
         raise Unsupported("kill-set-id")
     # A bit set of register ids. The kernel tests a bit of a number in constant time.
-    out.append(f"def K : Nat := {hex(sum(1 << i for i in {i for _, i in doc['kill']}))}")
+    ids = {i for _, i in doc["kill"]}
+    far = "".join(f" ||| 1 <<< {i}" for i in sorted(ids) if i >= LOCATIONS)
+    out.append(f"def K : Nat := {hex(sum(1 << i for i in ids if i < LOCATIONS))}{far}")
     for k, rel in enumerate(relations):
         require(type(rel) is dict and rel.keys() - {"flips"} == {"pairs", "oldConst", "newConst"}, "composition.relations")
         out.append(f"def R{k} : Rel := ⟨K, {triples(rel['pairs'], 3, 'pairs')}, "
@@ -1024,11 +1049,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"def new{stages[1]} : {kind} := newAligned.relabel "
                    f"{lean_list(map(str, back))} {lean_list(map(str, order))}")
     if renamed:
-        bits = max([*numbers, *numbers.values(), *real["old"].names.values()]).bit_length()
-        there, again = table(numbers, bits)
+        size = max([*numbers, *numbers.values(), *real["old"].names.values()]) + 1
         widths, entry = written(real["old"])
-        out.append(f"def numbers : Nat := {there}")
-        out.append(f"def new : {kind} := new{stages[-2]}.rename (tableMap {bits} numbers)")
+        out.append(f"def numbers : Shifts := {table(numbers, size)}")
+        out.append(f"def new : {kind} := new{stages[-2]}.rename (tableMap {size} numbers)")
     out.extend(proofs)
     spine = "(.nil _)"
     for b in reversed(range(count)):
@@ -1048,8 +1072,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"theorem top{stages[1]} : old.{refines} new{stages[1]} := "
                    f"{kind}.{refines}.relabel topAligned (by decide +kernel)")
     if renamed:
-        # The kernel checks that the table is a permutation, and that the old side reads no unwritten register.
-        out.append(f"theorem top : old.{refines} new := {kind}.{refines}.rename top{stages[-2]} (U := {again}) "
+        # The kernel checks that the table is injective, and that the old side reads no unwritten register.
+        out.append(f"theorem top : old.{refines} new := {kind}.{refines}.rename top{stages[-2]} "
                    f"(W := {lean_list(f'({w}, {hex(m)})' for w, m in widths)}) "
                    f"(G := {lean_list(map(hex, entry))}) (by decide +kernel) (by decide +kernel)")
     statement, proved = f"{kind}.{refines} Composition.old Composition.new", "top"
@@ -1208,7 +1232,7 @@ def render_refutation(graphs, inputs, ends, contract):
             by_product = region_partial.new_ends_by_product(sides, state)
         except LookupError as exc:
             raise Unsupported(f"unspecified-result: {exc}") from exc
-    out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0",
+    out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES,
            "namespace Refutation"]
     if choices:
         out += [f"def {side} : ChoiceProgram := {sides[side].lean()}" for side in ("old", "new")]

@@ -167,6 +167,9 @@ def prove(args, data):
         if row.get("certificate"):
             raw = (args.output / row["certificate"]).read_bytes()
             result = row if args.equiv else replay_many([(raw, data)])[0]
+            if result is not row and "libraryCheck" in row:
+                # The replay in `run_verification` used a stored library check. The replay above ran a real one.
+                result["firstReplay"] = dict(libraryCheck=row["libraryCheck"])
             if args.explain:
                 result["explain"] = row.get("explain", [])
             if args.certificate:

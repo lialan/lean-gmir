@@ -62,7 +62,7 @@ def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=F
         else:
             jobs.append((package, directory/(key+".mir"), directory/(key+".gmir")))
     if jobs:
-        for (_, path, cert), answer in zip(jobs, checked_results(jobs), strict=True):
+        for (_, path, cert), answer in zip(jobs, checked_results(jobs, fresh=not reused), strict=True):
             record_answer(cache[path.stem], answer, path.stem, cert)
 
     return [cache[key] for key in keys]

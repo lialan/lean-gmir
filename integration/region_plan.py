@@ -344,9 +344,10 @@ class Window:
                 if x not in inputs:
                     inputs.append(x)
                 return ["in", inputs.index(x)]
-            # The two results of one operation are one node.
+            # The results of one operation are one node. Two splits of one value into parts of different widths are
+            # two operations.
             op, flags, outs, slot = signature(row[1], w, t.widths[row[2][0]])
-            key = x if len(outs) == 1 else (op, row[2])
+            key = x if len(outs) == 1 else (op, tuple(outs), row[2])
             if key not in index:
                 args = [ref(a) for a in fixed_point.written(op, row[2])]
                 index[key] = len(nodes)

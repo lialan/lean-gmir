@@ -31,7 +31,9 @@
   "M02": "docs/phase26/bit-composition.md"
  },
  "ledgers": {
+  "A": "docs/phase26/refinement.md",
   "B": "docs/phase26/package-b.md",
+  "C": "docs/phase26/choices.md",
   "D": "docs/phase26/package-d.md"
  },
  "opcodes": [
@@ -57,21 +59,49 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact sum does not fit. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
    ],
    "acceptance": [
+    "A01",
+    "A02",
+    "A04",
+    "A06",
+    "A07",
+    "A08",
+    "A09",
     "B01",
     "B02",
     "B03",
     "B04",
-    "B05",
     "B06",
-    "B07",
-    "B08"
+    "B08",
+    "B15",
+    "B16",
+    "B17",
+    "B20",
+    "B22",
+    "B24",
+    "B25",
+    "B26",
+    "B27",
+    "B28",
+    "C13",
+    "C14",
+    "C18",
+    "C19",
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D07",
+    "D09",
+    "D10",
+    "D18"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -100,21 +130,27 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact difference does not fit. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
    ],
    "acceptance": [
-    "B01",
     "B02",
     "B03",
-    "B04",
-    "B05",
-    "B06",
-    "B07",
-    "B08"
+    "B19",
+    "B24",
+    "B25",
+    "B27",
+    "B28",
+    "C05",
+    "C06",
+    "C15",
+    "D02",
+    "D03",
+    "D04",
+    "D05"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -143,7 +179,7 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if the exact product does not fit. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -151,13 +187,18 @@
    ],
    "acceptance": [
     "B01",
-    "B02",
-    "B03",
-    "B04",
     "B05",
-    "B06",
-    "B07",
-    "B08"
+    "B19",
+    "C02",
+    "C05",
+    "C06",
+    "C09",
+    "C13",
+    "C17",
+    "C18",
+    "C19",
+    "D03",
+    "D06"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -186,21 +227,36 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if the value changes. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
    ],
    "acceptance": [
-    "B01",
-    "B02",
-    "B03",
-    "B04",
-    "B05",
     "B06",
-    "B07",
-    "B08"
+    "C05",
+    "C07",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C12",
+    "C17",
+    "C18",
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D11",
+    "D12",
+    "D14",
+    "D15",
+    "D16",
+    "D17",
+    "D18"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -228,21 +284,35 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if the operand is negative. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
    ],
    "acceptance": [
-    "B01",
-    "B02",
-    "B03",
-    "B04",
-    "B05",
     "B06",
-    "B07",
-    "B08"
+    "B22",
+    "C05",
+    "C08",
+    "C09",
+    "C10",
+    "C11",
+    "C18",
+    "D01",
+    "D02",
+    "D03",
+    "D04",
+    "D05",
+    "D06",
+    "D10",
+    "D11",
+    "D12",
+    "D14",
+    "D17",
+    "D18",
+    "D19",
+    "D20"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -270,21 +340,22 @@
    "poisonAndUB": "A poison operand gives poison. A flag gives poison if a bit is set in both operands. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The search can stay UNKNOWN for some correct pairs (docs/phase26/flags.md, Limits)"
    ],
    "acceptance": [
-    "B01",
-    "B02",
-    "B03",
-    "B04",
-    "B05",
+    "A05",
     "B06",
     "B07",
-    "B08"
+    "B08",
+    "B10",
+    "B19",
+    "B22",
+    "D19",
+    "D20"
    ],
    "tests": [
     "tests/test_flags.py",
@@ -312,19 +383,42 @@
    "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/shifts.md, Limits"
    ],
    "acceptance": [
+    "A01",
+    "A02",
+    "A03",
+    "A05",
+    "A06",
+    "A09",
+    "B07",
     "B09",
-    "B10",
     "B11",
     "B12",
     "B13",
-    "B14"
+    "B14",
+    "B18",
+    "B21",
+    "B23",
+    "B26",
+    "B27",
+    "C02",
+    "C05",
+    "C06",
+    "C09",
+    "C13",
+    "C14",
+    "C17",
+    "C18",
+    "C19",
+    "D03",
+    "D19",
+    "D20"
    ],
    "tests": [
     "tests/test_shifts.py",
@@ -351,19 +445,25 @@
    "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/shifts.md, Limits"
    ],
    "acceptance": [
-    "B09",
     "B10",
     "B11",
     "B12",
     "B13",
-    "B14"
+    "C05",
+    "C06",
+    "C17",
+    "C18",
+    "C19",
+    "D02",
+    "D04",
+    "D05"
    ],
    "tests": [
     "tests/test_shifts.py",
@@ -390,19 +490,18 @@
    "poisonAndUB": "An amount of the width or more gives poison. A flag gives poison if bits are lost. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/shifts.md, Limits"
    ],
    "acceptance": [
-    "B09",
     "B10",
-    "B11",
     "B12",
     "B13",
-    "B14"
+    "B20",
+    "D06"
    ],
    "tests": [
     "tests/test_shifts.py",
@@ -429,19 +528,27 @@
    "poisonAndUB": "Immediate UB for a zero or poison divisor. Otherwise a poison dividend gives poison",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/divisions.md, Limits"
    ],
    "acceptance": [
+    "A06",
+    "A08",
+    "A09",
     "B15",
     "B16",
     "B17",
     "B18",
     "B19",
-    "B20"
+    "C05",
+    "C14",
+    "C17",
+    "C18",
+    "C19",
+    "D07"
    ],
    "tests": [
     "tests/test_divisions.py",
@@ -468,7 +575,7 @@
    "poisonAndUB": "Immediate UB for a zero or poison divisor, and for the signed minimum by minus one, also with a poison dividend. Otherwise a poison dividend gives poison",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -476,11 +583,11 @@
    ],
    "acceptance": [
     "B15",
-    "B16",
     "B17",
     "B18",
     "B19",
-    "B20"
+    "B20",
+    "D07"
    ],
    "tests": [
     "tests/test_divisions.py",
@@ -505,7 +612,7 @@
    "poisonAndUB": "Immediate UB for a zero or poison divisor. Otherwise a poison dividend gives poison",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -513,11 +620,8 @@
    ],
    "acceptance": [
     "B15",
-    "B16",
-    "B17",
     "B18",
-    "B19",
-    "B20"
+    "D07"
    ],
    "tests": [
     "tests/test_divisions.py",
@@ -542,7 +646,7 @@
    "poisonAndUB": "Immediate UB for a zero or poison divisor, and for the signed minimum by minus one, also with a poison dividend. Otherwise a poison dividend gives poison",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -552,9 +656,9 @@
     "B15",
     "B16",
     "B17",
-    "B18",
     "B19",
-    "B20"
+    "B20",
+    "D07"
    ],
    "tests": [
     "tests/test_divisions.py",
@@ -576,21 +680,29 @@
    "poisonAndUB": "Immediate UB for a poison condition",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/control.md, Limits"
    ],
    "acceptance": [
-    "B21",
-    "B22",
+    "A06",
+    "A07",
+    "A08",
+    "B16",
+    "B19",
     "B23",
     "B24",
     "B25",
     "B26",
     "B27",
-    "B28"
+    "B28",
+    "C05",
+    "C06",
+    "C15",
+    "C17",
+    "C19"
    ],
    "tests": [
     "tests/test_control.py",
@@ -612,21 +724,29 @@
    "poisonAndUB": "None",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/control.md, Limits"
    ],
    "acceptance": [
-    "B21",
-    "B22",
+    "A06",
+    "A07",
+    "A08",
+    "B16",
+    "B19",
     "B23",
     "B24",
     "B25",
     "B26",
     "B27",
-    "B28"
+    "B28",
+    "C05",
+    "C06",
+    "C15",
+    "C17",
+    "C19"
    ],
    "tests": [
     "tests/test_control.py",
@@ -650,21 +770,25 @@
    "poisonAndUB": "The operand of the taken edge",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/control.md, Limits"
    ],
    "acceptance": [
-    "B21",
-    "B22",
+    "A07",
     "B23",
     "B24",
     "B25",
     "B26",
     "B27",
-    "B28"
+    "B28",
+    "C05",
+    "C06",
+    "C15",
+    "C17",
+    "C19"
    ],
    "tests": [
     "tests/test_control.py",
@@ -688,21 +812,17 @@
    "poisonAndUB": "A poison condition gives poison",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/control.md, Limits"
    ],
    "acceptance": [
+    "B14",
     "B21",
     "B22",
-    "B23",
-    "B24",
-    "B25",
-    "B26",
-    "B27",
-    "B28"
+    "D10"
    ],
    "tests": [
     "tests/test_control.py",
@@ -724,29 +844,18 @@
    "poisonAndUB": "No immediate UB. Does not create poison",
    "nondeterminism": "Any defined value, one choice for all uses",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.ChoiceProgram.Refines by composition of kernel-checked regions",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/choices.md"
    ],
    "acceptance": [
-    "C01",
-    "C02",
-    "C03",
-    "C04",
-    "C05",
     "C06",
-    "C07",
-    "C08",
-    "C09",
-    "C10",
-    "C11",
-    "C12",
     "C13",
     "C14",
     "C15",
-    "C16"
+    "D18"
    ],
    "tests": [
     "tests/test_region_choice.py",
@@ -769,29 +878,19 @@
    "poisonAndUB": "No immediate UB. Does not create poison",
    "nondeterminism": "A register without a value: each use chooses again",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.ChoiceProgram.Refines by composition of kernel-checked regions",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/choices.md"
    ],
    "acceptance": [
-    "C01",
-    "C02",
-    "C03",
-    "C04",
-    "C05",
     "C06",
-    "C07",
-    "C08",
-    "C09",
-    "C10",
-    "C11",
-    "C12",
     "C13",
     "C14",
     "C15",
-    "C16"
+    "D03",
+    "D07"
    ],
    "tests": [
     "tests/test_region_choice.py",
@@ -816,7 +915,7 @@
    "poisonAndUB": "No immediate UB. Freeze stops poison",
    "nondeterminism": "The operand, or one defined value if it is poison",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.ChoiceProgram.Refines by composition of kernel-checked regions",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -829,16 +928,12 @@
     "C04",
     "C05",
     "C06",
-    "C07",
-    "C08",
-    "C09",
-    "C10",
-    "C11",
-    "C12",
-    "C13",
     "C14",
     "C15",
-    "C16"
+    "C16",
+    "C18",
+    "C19",
+    "D03"
    ],
    "tests": [
     "tests/test_region_choice.py",
@@ -863,29 +958,23 @@
    "poisonAndUB": "No immediate UB. Does not create poison",
    "nondeterminism": "The operand in the low bits, any high bits; poison if the operand is poison",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.ChoiceProgram.Refines by composition of kernel-checked regions",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/choices.md"
    ],
    "acceptance": [
-    "C01",
-    "C02",
-    "C03",
-    "C04",
     "C05",
-    "C06",
     "C07",
     "C08",
     "C09",
     "C10",
     "C11",
     "C12",
-    "C13",
-    "C14",
-    "C15",
-    "C16"
+    "C17",
+    "C18",
+    "D03"
    ],
    "tests": [
     "tests/test_region_choice.py",
@@ -912,7 +1001,7 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -924,9 +1013,6 @@
     "D03",
     "D04",
     "D05",
-    "D06",
-    "D07",
-    "D08",
     "D09",
     "D10"
    ],
@@ -953,23 +1039,17 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The overflow type must be i1"
    ],
    "acceptance": [
-    "D01",
     "D02",
     "D03",
     "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D05"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -994,23 +1074,14 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The overflow type must be i1"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D06"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1036,22 +1107,16 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The carry types must be i1"
    ],
    "acceptance": [
-    "D01",
     "D02",
-    "D03",
     "D04",
     "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
     "D10"
    ],
    "tests": [
@@ -1078,23 +1143,16 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The carry types must be i1"
    ],
    "acceptance": [
-    "D01",
     "D02",
-    "D03",
     "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D05"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1120,23 +1178,16 @@
    "poisonAndUB": "The immediate UB of the separate division",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/multi-result.md"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
     "D07",
     "D08",
-    "D09",
-    "D10"
+    "D09"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1161,23 +1212,15 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The overflow type must be i1"
    ],
    "acceptance": [
-    "D01",
     "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D09"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1202,23 +1245,14 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The overflow type must be i1"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D02"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1243,23 +1277,14 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The overflow type must be i1"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D06"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1285,23 +1310,14 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The carry types must be i1"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D02"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1327,23 +1343,14 @@
    "poisonAndUB": "A poison operand makes both results poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "The carry types must be i1"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
-    "D07",
-    "D08",
-    "D09",
-    "D10"
+    "D02"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1369,23 +1376,16 @@
    "poisonAndUB": "The immediate UB of the separate division",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
     "See docs/phase26/multi-result.md"
    ],
    "acceptance": [
-    "D01",
-    "D02",
-    "D03",
-    "D04",
-    "D05",
-    "D06",
     "D07",
     "D08",
-    "D09",
-    "D10"
+    "D09"
    ],
    "tests": [
     "tests/test_multi_result.py"
@@ -1408,7 +1408,7 @@
    "poisonAndUB": "One poison operand makes the result poison. No immediate UB",
    "nondeterminism": "None; an undefined operand is a choice of each bit",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -1416,13 +1416,13 @@
     "No vectors"
    ],
    "acceptance": [
+    "D01",
+    "D02",
+    "D04",
+    "D05",
     "D11",
     "D12",
     "D13",
-    "D14",
-    "D15",
-    "D16",
-    "D17",
     "D18",
     "D19",
     "D20"
@@ -1449,7 +1449,7 @@
    "poisonAndUB": "Each part of a poison value is poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -1459,9 +1459,7 @@
     "D11",
     "D12",
     "D13",
-    "D14",
     "D15",
-    "D16",
     "D17",
     "D18",
     "D19",
@@ -1489,7 +1487,7 @@
    "poisonAndUB": "A poison operand gives poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -1497,13 +1495,9 @@
     "No vectors"
    ],
    "acceptance": [
-    "D11",
-    "D12",
-    "D13",
     "D14",
     "D15",
     "D16",
-    "D17",
     "D18",
     "D19",
     "D20"
@@ -1531,7 +1525,7 @@
    "poisonAndUB": "A poison operand gives poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -1539,13 +1533,9 @@
     "No vectors"
    ],
    "acceptance": [
-    "D11",
-    "D12",
-    "D13",
     "D14",
     "D15",
     "D16",
-    "D17",
     "D18",
     "D19",
     "D20"
@@ -1572,7 +1562,7 @@
    "poisonAndUB": "Keeps poison. No immediate UB",
    "nondeterminism": "None",
    "parsing": "Supported: MIR import in integration/region_graph.py, Invalid shapes give INVALID_INPUT",
-   "functionProof": "Supported: ChoiceProgram.Refines by composition of kernel-checked regions",
+   "functionProof": "Supported: GMIR.Program.Refines by composition of kernel-checked regions, or GMIR.ChoiceProgram.Refines if a side of the function has a choice site",
    "refutation": "Supported: kernel-checked counterexample of the function theorem",
    "replay": "Supported: integration/region_replay.py rebuilds the claim from the snapshot and rechecks it",
    "limitations": [
@@ -1580,16 +1570,8 @@
     "Floating-point registers only with COPY, PHI and G_BITCAST"
    ],
    "acceptance": [
-    "D11",
-    "D12",
-    "D13",
-    "D14",
-    "D15",
-    "D16",
     "D17",
-    "D18",
-    "D19",
-    "D20"
+    "D18"
    ],
    "tests": [
     "tests/test_bits.py",

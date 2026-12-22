@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Compare two runs of measure.py and print the tables of the regression report as Markdown.
+
+    report.py corpus OLD NEW [--csv FILE] [--check]
+    report.py perf OLD NEW
+
+OLD and NEW are output directories of `measure.py corpus` or `measure.py perf`. `--csv` writes one row for each function
+with another verdict or reason. With `--check` the exit code is 1 if a function claim of OLD is lost or contradicted in
+NEW, if NEW has a claim without function evidence, or if a strict replay in NEW failed. The two runs must have the same
+inputs, the same functions and the same direction.
+"""
+import argparse
+from collections import Counter
+import csv
+import json
+from pathlib import Path
+import statistics
+import sys
+
+BASES = dict(PROVED="function-theorem", REFUTED="function-refutation")
+# Reasons of a gap in the capture or the text of a snapshot. Each other reason is about the semantic model.
+CAPTURE = ("untrusted-capture", "missing", "incompatible targets", "invalid", "unknown-token")
+
+
+def load(root):
+    runs = json.loads((root / "runs.json").read_text())
+    reports = {p.parent.name: json.loads(p.read_text()) for p in sorted(root.glob("*/report.json"))}
+    return runs, reports
+
+
+def functions(old, new):
+    """Yield (fixture, function, old row, new row). The question must be the same."""
+    if old.keys() != new.keys():
+        sys.exit(f"the fixtures differ: {sorted(old.keys() ^ new.keys())}")
+    for name in old:
+        a, b = old[name], new[name]
+        for side in ("base", "head"):
+            for field in ("sha256", "triple", "layout"):
+                if a[side][field] != b[side][field]:
+                    sys.exit(f"{name}: {side} {field} differs")
+        if a["functions"].keys() != b["functions"].keys() or a["forwardOnly"] != b["forwardOnly"]:
+            sys.exit(f"{name}: the functions or the directions differ")
+        for f, row in a["functions"].items():
+            other = b["functions"][f]
+            if (row["comparison"], row["direction"]) != (other["comparison"], other["direction"]):
+                sys.exit(f"{name}/{f}: the comparison differs")
+            yield name, f, row, other
+
+
+def reason(row):
+    """The reason of the function result: the gap of the model, or the gap of the composition."""
+    found = row.get("reason") or (row.get("function") or {}).get("reason") or ""
+    return found.partition(":")[0].strip()
+
+
+def metrics(rows):
+    status = Counter(r["status"] for r in rows)
+    open_rows = [r for r in rows if r["status"] == "UNSUPPORTED"]
+    capture = sum(reason(r).startswith(CAPTURE) for r in open_rows)
+    local = ("REGIONS_PROVED", "REGIONS_REFUTED", "SLICE_PROVED", "SLICE_REFUTED")
+    known = {"PROVED", "REFUTED", "UNKNOWN", "UNSUPPORTED", "NO_GMIR_CHANGE", *local}
+    return {
+        "Total functions discovered": len(rows),
+        "Functions with GMIR changes": sum(r["status"] != "NO_GMIR_CHANGE" for r in rows),
+        "Function-level PROVED": status["PROVED"],
+        "Function-level REFUTED": status["REFUTED"],
+        "Local-only results (REGIONS_*, SLICE_*)": sum(status[k] for k in local),
+        "UNKNOWN": status["UNKNOWN"],
+        "UNSUPPORTED": status["UNSUPPORTED"],
+        "UNSUPPORTED: capture failures": capture,
+        "UNSUPPORTED: semantic modeling failures": len(open_rows) - capture,
+        "Proof search failures (UNKNOWN and REGIONS_PROVED)": status["UNKNOWN"] + status["REGIONS_PROVED"],
+        "Other status": sum(n for k, n in status.items() if k not in known)}
+
+
+def classify(a, b):
+    """The class of a changed verdict from the recorded fields only. A lost claim needs a manual investigation."""
+    before, after = a["status"], b["status"]
+    if before in BASES:
+        return "contradicted claim: investigate" if after in BASES else "lost claim: investigate"
+    if after in BASES:
+        return f"new function-level {after}"
+    if before == "NO_GMIR_CHANGE" or after == "NO_GMIR_CHANGE":
+        return "change detection: investigate"
+    return "no function claim in either run"
+
+
+def table(head, rows):
+    print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
+    for row in rows:
+        print("| " + " | ".join(str(x) for x in row) + " |")
+    print()
+
+
+def corpus(args):
+    (old_runs, old), (new_runs, new) = load(args.old), load(args.new)
+    rows = list(functions(old, new))
+    print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
+          f"{len(old)} pairs.\n")
+    a, b = metrics([r[2] for r in rows]), metrics([r[3] for r in rows])
+    replays = {n: r for n, r in new_runs["runs"].items() if n.endswith(".replay")}
+    failed = sorted(n for n, r in replays.items() if r["code"] or r.get("replay") != "ACCEPTED")
+    commands = [n for n, r in new_runs["runs"].items() if r["code"] and n not in replays]
+    a["Replay failures"], b["Replay failures"] = "not run", f"{len(failed)} of {len(replays)}" if replays else "not run"
+    for label, field, function in (("Sum of the wall times, s", "seconds", sum), ("Sum of the CPU times, s", "cpu", sum),
+                                   ("Peak memory of one process, MB", "peakKB", lambda x: max(x) / 1000)):
+        for out, runs in ((a, old_runs), (b, new_runs)):
+            out[label] = round(function([r[field] for n, r in runs["runs"].items() if not n.endswith(".replay")]))
+    table(("Metric", "Old", "New"), [(k, a[k], b[k]) for k in a])
+
+    table(("Old", "New", "Functions", "Class"), [(k[0], k[1], n, k[2]) for k, n in sorted(Counter(
+        (x["status"], y["status"], classify(x, y)) for _, _, x, y in rows if x["status"] != y["status"]).items())])
+    table(("Reason of UNSUPPORTED", "Old", "New"), [(f"`{k}`", *(sum(
+        r[i]["status"] == "UNSUPPORTED" and reason(r[i]) == k for r in rows) for i in (2, 3))) for k in sorted(
+            {reason(r[i]) for r in rows for i in (2, 3) if r[i]["status"] == "UNSUPPORTED"})])
+    lost = [r for r in rows if "investigate" in classify(r[2], r[3]) and r[2]["status"] != r[3]["status"]]
+    unfounded = [r for r in rows if r[3]["status"] in BASES and (r[3]["basis"], r[3]["scope"]) != (BASES[r[3]["status"]], "Function")]
+    for name, f, x, y in lost:
+        print(f"- `{name}/{f}`: {x['status']} -> {y['status']} ({reason(y) or 'no reason'})")
+    print(f"Verdicts to investigate: {len(lost)}. Claims without function evidence: {len(unfounded)}. "
+          f"Failed commands: {len(commands)}. Failed replays: {', '.join(failed) or 'none'}.")
+    if args.csv:
+        with args.csv.open("w", newline="") as out:
+            writer = csv.writer(out, lineterminator="\n")
+            writer.writerow(("fixture", "function", "old", "old reason", "new", "new reason", "class"))
+            for name, f, x, y in rows:
+                if (x["status"], reason(x)) != (y["status"], reason(y)):
+                    writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), classify(x, y)))
+    return bool(args.check and (lost or unfounded or commands or failed or not replays))
+
+
+def perf(args):
+    old, new = ({}, {})
+    for runs, root in ((old, args.old), (new, args.new)):
+        for path in sorted(root.rglob("runs.json")):    # One run of measure.py, or one below ROOT for each workload.
+            runs.update(json.loads(path.read_text())["runs"])
+    names = sorted({n.rpartition("-")[0] if n.rpartition("-")[2].isdigit() else n for n in new})
+    rows = []
+    for name in names:
+        cells = []
+        for runs in (old, new):
+            found = [r for n, r in runs.items() if n == name or n.rpartition("-")[0] == name and n.rpartition("-")[2].isdigit()]
+            result = {json.dumps(r.get("counts") or r.get("replay") or f"exit {r['code']}") for r in found}
+            cells.append((min(r["seconds"] for r in found), statistics.median(r["cpu"] for r in found),
+                          max(r["peakKB"] for r in found) / 1000, len(found), ", ".join(sorted(result)).replace('"', ""))
+                         if found else None)
+        if None in cells:
+            sys.exit(f"{name} is not in both runs")
+        (w0, c0, m0, n0, r0), (w1, c1, m1, n1, r1) = cells
+        rows.append((name, min(n0, n1), w0, w1, f"{w1 / w0:.2f}", c0, c1, f"{c1 / c0:.2f}", round(m0), round(m1), r0, r1))
+    table(("Workload", "Runs", "Wall old, s", "Wall new, s", "Ratio", "CPU old, s", "CPU new, s", "Ratio", "Peak old, MB",
+           "Peak new, MB", "Result old", "Result new"), rows)
+    return False
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(required=True)
+    for name, function in dict(corpus=corpus, perf=perf).items():
+        p = sub.add_parser(name)
+        p.set_defaults(run=function)
+        p.add_argument("old", type=Path)
+        p.add_argument("new", type=Path)
+        if name == "corpus":
+            p.add_argument("--csv", type=Path)
+            p.add_argument("--check", action="store_true")
+    args = ap.parse_args()
+    return args.run(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

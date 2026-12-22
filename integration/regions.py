@@ -70,6 +70,11 @@ class Clock:
         self.cpu_ms = dict.fromkeys(STAGES)
         self.current = []
         self.retries, self.retry_seconds = 0, 0.0
+        self.before = dict(proof.STATS)
+
+    def counted(self):
+        """The counters of the proof process since this clock started. An earlier batch of the process has its own."""
+        return {k: v - self.before[k] for k, v in proof.STATS.items()}
 
     @staticmethod
     def cpu():
@@ -91,22 +96,23 @@ class Clock:
     def row(self, command):
         own, child = (resource.getrusage(k) for k in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN))
         fields = {k: None if v is None else round(v) for k, v in self.stages.items()}
-        ran = proof.STATS["lean_processes"] > 0
+        stats = self.counted()
+        ran = stats["lean_processes"] > 0
         fields.update(
             stage_cpu_ms={k: None if v is None else round(v) for k, v in self.cpu_ms.items()},
-            replay_ms=None, library_check_ms=proof.STATS["library_check_ms"] if ran else None,
-            library_check_count=proof.STATS["library_check_count"], lean_processes=proof.STATS["lean_processes"],
-            lean_import_ms=None, lean_elab_ms=proof.STATS["lean_elab_ms"] if ran else None,
+            replay_ms=None, library_check_ms=stats["library_check_ms"] if ran else None,
+            library_check_count=stats["library_check_count"], lean_processes=stats["lean_processes"],
+            lean_import_ms=None, lean_elab_ms=stats["lean_elab_ms"] if ran else None,
             cpu_user_ms=round(1000 * (own.ru_utime + child.ru_utime)),
             cpu_sys_ms=round(1000 * (own.ru_stime + child.ru_stime)), child_max_rss_kb=rss_bytes(child) // 1024,
             peak_rss_bytes=rss_bytes(own), retry_count=self.retries,
             retry_wall_ms=round(self.retry_seconds * 1000),
             verify_wall_ms=round(1000 * (time.monotonic() - self.start)), load_avg=[f"{x:.2f}" for x in os.getloadavg()],
             cpu_count=os.cpu_count(), lean_num_threads=int(os.environ.get("LEAN_NUM_THREADS", "4")))
-        if proof.STATS["library_reuse_count"]:
-            fields.update({k: proof.STATS[k] for k in ("library_reuse_count", "library_reuse_ms")})
-        if proof.STATS["library_replay_reuse_count"]:
-            fields["library_replay_reuse_count"] = proof.STATS["library_replay_reuse_count"]
+        if stats["library_reuse_count"]:
+            fields.update({k: stats[k] for k in ("library_reuse_count", "library_reuse_ms")})
+        if stats["library_replay_reuse_count"]:
+            fields["library_replay_reuse_count"] = stats["library_replay_reuse_count"]
         return schema.stamp("Timing/v1", command=command, **fields)
 
 
@@ -384,7 +390,7 @@ class Case:
         self.function = self.composed = self.refuted = None
         self.release, self.divided = [], None
         if self.planner and contract.target_gaps(self.contract):
-            return  # Two machines: the contract allows no function claim, proved or refuted.
+            return  # Two machines or two entry states: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if self.planner and self.witness and not self.unchanged:
@@ -628,6 +634,9 @@ class Case:
             return self.problem, self.reason
         if self.unchanged:
             return "NO_GMIR_CHANGE", None
+        if contract.register_overlap(self.contract):
+            # A local counterexample gives values to two names of one register, so it says nothing here.
+            return "UNSUPPORTED", "register-overlap"
         states = [r["status"] for r in self.rows]
         cyclic = self.old.loops or self.new.loops
         if "REGION_REFUTED" in states and not (self.witness and cyclic):
@@ -782,12 +791,23 @@ class Batch:
         from verify import verify_batch
         texts = list(dict.fromkeys(t for t in texts if t not in self.answers))
         if texts:
-            with self.clock("prove_ms"):
-                rows = verify_batch(self.directory, texts, {}, known={}, submitted=set())
-            for text, answer in zip(texts, rows, strict=True):
-                if answer.get("certificate"):
-                    answer["certificateSHA256"] = sha256((self.directory / answer["certificate"]).read_bytes())
-                self.answers[text] = answer
+            # A stored certificate saves the search. `verify_batch` replays it, as in `prove`.
+            keys = {t: digest(dict(rewrite=t, checkerDeps=proof.checker_digest())) for t in texts}
+            try:
+                with self.clock("cache_ms"):
+                    hits = {t: self.store.get(keys[t], dict(rewrite=t)) for t in sorted(texts, key=keys.get)}
+                known = {t: hit["certificate"] for t, hit in hits.items() if hit}
+                with self.clock("prove_ms"):
+                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=set())
+                for text, answer in zip(texts, rows, strict=True):
+                    if answer.get("certificate"):
+                        data = (self.directory / answer["certificate"]).read_bytes()
+                        answer["certificateSHA256"] = sha256(data)
+                        if text not in known:
+                            self.store.put(keys[text], dict(rewrite=text), answer["status"], json.loads(data))
+                    self.answers[text] = answer
+            finally:
+                self.store.release()
         return set(texts)
 
     def realign(self):
@@ -930,14 +950,15 @@ class Batch:
         good = sum(bool(r.get("regions")) and r["status"] not in ("UNSUPPORTED", "INVALID_INPUT") for r in changed)
         regions = [x for r in rows for x in r.get("regions") or ()]
         # A stored library check of a test run is not a check. Other runs do not have this field.
-        reuses, replays = (proof.STATS[k] for k in ("library_reuse_count", "library_replay_reuse_count"))
+        stats = self.clock.counted()
+        reuses, replays = (stats[k] for k in ("library_reuse_count", "library_replay_reuse_count"))
         return dict(schema="Report/v2", revision=1, regionCounts=dict(Counter(x["status"] for x in regions)),
                     regionInstances=len(regions), uniqueGoals=len({x["statementKey"] for x in regions}),
                     bindingChecks=sum(r.get("bindingChecks", 0) for r in rows),
                     basisCounts=dict(Counter(r["basis"] for r in rows if r.get("basis"))),
                     rewrites=self.rewrites, supportedShare=good / len(changed) if changed else None,
                     cache=dict(hits=self.store.hits, misses=self.store.misses, waits=self.store.waits),
-                    libraryChecks=proof.STATS["library_check_count"], leanProcesses=proof.STATS["lean_processes"],
+                    libraryChecks=stats["library_check_count"], leanProcesses=stats["lean_processes"],
                     **(dict(libraryReuses=reuses) if reuses else {}),
                     **(dict(libraryReplayReuses=replays) if replays else {}))
 

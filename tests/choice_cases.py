@@ -2,7 +2,7 @@
 
 Each entry is (source, target, expected). `expected` is the result of the contract over
 every entry state. The widths are small, so a test can examine every choice. The text
-form is the form of llc. C17 to C19 need the function pipeline and belong to stage C2.
+form is the form of llc. C17 to C19 need the function pipeline: see choice_flows.py.
 """
 import re
 

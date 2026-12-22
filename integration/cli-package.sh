@@ -1,43 +1,24 @@
 #!/usr/bin/env bash
-# Package only the standalone checker sources from a committed revision.
+# Package only the standalone checker sources from a committed revision. The tables CHECKER and SEARCH of
+# integration/dependencies.py in that revision list the files, so a new dependency needs no change here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 revision=$(git rev-parse --verify "${1:-HEAD}^{commit}")
-extra=()
-if git cat-file -e "$revision:integration/analysis.py" 2>/dev/null; then
-  extra+=(integration/analysis.py integration/opcodes.txt)
+if ! git cat-file -e "$revision:integration/dependencies.py" 2>/dev/null; then
+  echo "$revision has no integration/dependencies.py. Use the integration/cli-package.sh of that revision." >&2
+  exit 1
 fi
-if git cat-file -e "$revision:integration/models.py" 2>/dev/null; then
-  extra+=(integration/models.py integration/bitwise.py)
-fi
-if git cat-file -e "$revision:integration/pairs.py" 2>/dev/null; then
-  extra+=(integration/{pairs,traps}.py)
-fi
-if git cat-file -e "$revision:integration/words.py" 2>/dev/null; then
-  extra+=(integration/words.py)
-fi
-if git cat-file -e "$revision:integration/selection.py" 2>/dev/null; then
-  extra+=(integration/selection.py integration/policies.py)
-fi
-if git cat-file -e "$revision:integration/verify.py" 2>/dev/null; then
-  extra+=(integration/verify.py)
-fi
-if git cat-file -e "$revision:integration/live_pr.py" 2>/dev/null; then
-  extra+=(integration/live_pr.py)
-fi
-if git cat-file -e "$revision:integration/live_ir.py" 2>/dev/null; then
-  extra+=(integration/{live_ir,live_slices,compilers}.py)
-fi
-if git cat-file -e "$revision:integration/frozen.py" 2>/dev/null; then
-  extra+=(integration/frozen.py)
-fi
-if git cat-file -e "$revision:integration/library_cache.py" 2>/dev/null; then
-  extra+=(integration/library_cache.py)
-fi
-if git cat-file -e "$revision:integration/dependencies.py" 2>/dev/null; then
-  extra+=(integration/{dependencies,offline,region_capture,region_graph,region_replay,region_semantics,regions,target}.py
-    integration/region_opcodes.json region-core/{lean,python,schema})
-fi
-git -c tar.umask=0022 archive --format=tar --prefix=lean-gmir/ "$revision" -- \
-  'GMIR/*.lean' GMIR.lean AMDGCN.lean Main.lean lean-toolchain lakefile.toml \
-  lake-manifest.json integration/{cli,mir,fixed,proof,worker,gisel,slices,ir,cfg}.py "${extra[@]}" | gzip -n
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/tree"
+git archive --format=tar "$revision" | tar -x -C "$work/tree"
+# git reads a list with NUL separators. Each name is a literal path.
+(cd "$work/tree" && python3 -E -s -S -B - > "$work/files") <<'PY'
+import sys
+sys.path.insert(0, "integration")
+from dependencies import CHECKER, SEARCH, expand, ROOT
+sys.stdout.write("".join(f"{p.relative_to(ROOT)}\0" for p in expand((*CHECKER, *SEARCH))))
+PY
+mapfile -d '' -t files < "$work/files"
+test "${#files[@]}" -gt 0
+git -c tar.umask=0022 --literal-pathspecs archive --format=tar --prefix=lean-gmir/ "$revision" -- "${files[@]}" | gzip -n

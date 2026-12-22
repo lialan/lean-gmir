@@ -5,17 +5,21 @@ F26-008 has its test in test_live_extraction.py: that file must run alone.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import region_fixtures as fx
 import proof
 import region_capture
+import region_plan
 import region_program
 import region_replay
 import regions
@@ -30,6 +34,7 @@ from region_core.canon import RegionError, canonical, digest, loads
 from region_core.discovery import veto
 from region_core.exec import boundary_rows, check_statement, limits, run as execute
 from region_core.graph.ports import check_order, joints_of
+from region_core.storage import shared_inputs
 from region_graph import Syntax
 from region_replay import project
 from region_semantics import Semantics
@@ -52,6 +57,7 @@ class Folder(unittest.TestCase):
         self.root = Path(tmp.name)
 
 
+@fx.real_library_check
 class InstallScript(Folder):
     """F26-002: integration/ir_tools.sh replaces only a directory that it wrote."""
     FILES = ("bin/llvm-as", "bin/llvm-dis", "include/llvm/Support/VCSRevision.h")
@@ -173,6 +179,7 @@ class SameTarget(Folder):
             self.assertIn("incompatible targets", run.stderr)
 
 
+@fx.real_library_check
 class TimeLimit(Folder):
     """F26-005: no process of a Lean run continues after the time limit."""
 
@@ -244,6 +251,7 @@ class MixedPatch(unittest.TestCase):
         self.assertEqual(region_capture.touched(text), [])
 
 
+@fx.real_library_check
 class NoContract(Folder):
     """F26-007: strict replay checks the capture of a record that has no result."""
 
@@ -423,6 +431,7 @@ class BranchSamples(unittest.TestCase):
             self.assertEqual(veto([empty, bank(((1,),), ((value,),))], "a", "b")[0], want)
 
 
+@fx.real_library_check
 class EqualOutputs(Folder):
     """F26-020: two ports of one region have equal expressions, so the certificate has one output for them."""
 
@@ -498,6 +507,7 @@ class EqualOutputs(Folder):
         self.assertEqual(slots.each(forged, values), [True] * len(values))
 
 
+@fx.real_library_check
 class Slots(Folder):
     """F26-014: the jobs of all test processes share one limit."""
     # Each job writes a file and counts the files of all jobs that run.
@@ -581,6 +591,7 @@ class Slots(Folder):
         self.assertEqual((run.returncode, run.stdout), (3, "text\n"), run.stderr)
 
 
+@fx.real_library_check
 class DivisionStatements(Folder):
     """F26-015 and F26-018: the first line `undefined division` of a local statement."""
     TEXT = ("inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_{0}REM %x, %y\nret %r\n=>\n%q:_(i32) = G_{0}DIV %x, %y\n"
@@ -645,6 +656,7 @@ class DivisionStatements(Folder):
                 read_rewrite(f"{traps.HEADER}\ninputs %x:_(i32), %y:_(i32)\n{side}=>\n{side}")
 
 
+@fx.real_library_check
 class RegionPorts(Folder):
     """F26-017: a changed region in two blocks becomes two regions with a port between them."""
     UREM = (("%d = G_AND %y, %x", "%r = G_UREM %x, %d"), ("%d = G_AND %x, %y", lowered("UREM", y="%d")))
@@ -751,6 +763,391 @@ class RegionPorts(Folder):
         for bad in ([region("a", "p", "p")], [region("a", "q", "p"), region("b", "p", "q")]):
             with self.assertRaisesRegex(RegionError, "cycle"):
                 check_order(joints, bad)
+
+
+class Pairs(Folder):
+    """Run `gmir diff` on named pairs of functions."""
+
+    def write(self, pairs, name="in"):
+        here = self.root / name
+        here.mkdir()
+        for k, which in enumerate(("before", "after")):
+            (here / (which + ".mir")).write_text(fx.module({n: c[k] for n, c in pairs.items()}))
+        return here
+
+    def diff(self, pairs, *flags, name="in", env=None):
+        """The report rows and the output directory."""
+        here = self.write(pairs, name)
+        run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", *flags, "--output", here / "out", env=env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.report = json.loads((here / "out/report.json").read_text())
+        return self.report["functions"], here / "out"
+
+
+@fx.real_library_check
+class RegisterOverlap(Pairs):
+    """F26-048: two views of one register on the two sides are not two independent inputs."""
+    WIDE = ["%0:_(i64) = COPY $vgpr2_vgpr3", "%1:_(i32) = G_TRUNC %0(i64)", "$vgpr0 = COPY %1(i32)",
+            "SI_RETURN implicit $vgpr0"]
+    LOW = ["%1:_(i32) = COPY $vgpr2", "$vgpr0 = COPY %1(i32)", "SI_RETURN implicit $vgpr0"]
+    # The entry registers of one side only: the observed register, or a part of it, is also an input.
+    OBSERVED = ["$vgpr0 = COPY $vgpr2", "SI_RETURN implicit $vgpr0"]
+    # `region_vector.check_views` permits the two halves of one register. Only the contract has a rule for them.
+    HALVES = tuple([f"%0:_(i16) = COPY $vgpr2_{x}", "%1:_(i32) = G_ZEXT %0(i16)", "$vgpr0 = COPY %1(i32)",
+                    "SI_RETURN implicit $vgpr0"] for x in ("lo16", "hi16"))
+
+    def cases(self):
+        other = [self.WIDE[0], "%2:_(i64) = G_CONSTANT i64 4294967295", "%3:_(i64) = G_AND %0, %2",
+                 "%1:_(i32) = G_TRUNC %3(i64)", *self.WIDE[2:]]
+        high = [x.replace("$vgpr2", "$vgpr3") for x in self.LOW]
+        # Each side leaves another view of the entry value in the observed register.
+        left = ["%0:_(i32) = COPY $vgpr1", "$vgpr5 = COPY %0(i32)", "SI_RETURN implicit $vgpr0"]
+        right = ["%0:_(i64) = COPY $vgpr0_vgpr1", "%1:_(i32) = G_TRUNC %0(i64)", "$vgpr0 = COPY %1(i32)",
+                 "SI_RETURN implicit $vgpr0"]
+        return dict(low=(self.WIDE, self.LOW), low_back=(self.LOW, self.WIDE), high=(self.WIDE, high),
+                    same=(self.WIDE, other), observed=(left, right), observed_back=(right, left), halves=self.HALVES)
+
+    def test_no_verdict(self):
+        rows, out = self.diff(self.cases())
+        # `region_vector.check_views` refuses two views of one register before the contract.
+        low, high, observed = (f"register-view: {x}" for x in (
+            "$vgpr2 and $vgpr2_vgpr3", "$vgpr2_vgpr3 and $vgpr3", "$vgpr0 and $vgpr0_vgpr1"))
+        want = dict(low=low, low_back=low, high=high, observed=observed, observed_back=observed, halves="register-overlap")
+        self.assertEqual({n: (r["status"], r.get("reason")) for n, r in rows.items() if n != "same"},
+                         {n: ("UNSUPPORTED", reason) for n, reason in want.items()})
+        self.assertEqual((rows["same"]["status"], rows["same"]["scope"]), ("PROVED", "Function"))
+        for x in region_replay.strict(out)["manifests"]:
+            name = x["evidence"].split("-", 1)[1]
+            self.assertEqual(x.get("function") is not None, name == "same", x)
+
+    def test_evidence_of_the_earlier_rule_fails(self):
+        """A tool without the rules makes a refutation from an entry state that does not exist."""
+        code = ("import runpy, sys\nsys.path[:0] = [%r, %r]\nfrom region_core import contract\n"
+                "import region_program, region_vector\n"
+                "contract.register_overlap = region_program.shared_storage = lambda x: None\n"
+                "region_vector.check_views = lambda *x: None\nsys.argv = ['gmir', *sys.argv[1:]]\n"
+                "runpy.run_path(%r, run_name='__main__')\n"
+                % (*(str(fx.ROOT / d) for d in ("integration", "region-core/python")), str(fx.ROOT / "integration/cli.py")))
+        for name, pair, reason in (("low", (self.WIDE, self.LOW), "register-view"), ("halves", self.HALVES, "register-overlap")):
+            with self.subTest(name):
+                here = self.write({name: pair}, name)
+                out = here / "out"
+                run = subprocess.run([sys.executable, "-B", "-S", "-c", code, "diff", here / "before.mir", here / "after.mir",
+                                      "--forward", "--output", out], capture_output=True, text=True, cwd=fx.ROOT)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(json.loads((out / "report.json").read_text())["functions"][name]["status"], "REFUTED")
+                with self.assertRaisesRegex((proof.Rejected, RegionError), reason):
+                    region_replay.strict(out)
+
+    def test_the_names(self):
+        def shared(a, b):
+            return shared_inputs(a.split(), b.split())
+        self.assertEqual(shared("$vgpr2_vgpr3", "$vgpr2"), ("$vgpr2", "$vgpr2_vgpr3"))
+        self.assertEqual(shared("$vcc", "$vcc_lo"), ("$vcc", "$vcc_lo"))
+        self.assertEqual(shared("$sgpr4_sgpr5_sgpr6_sgpr7", "$sgpr6_sgpr7"), ("$sgpr4_sgpr5_sgpr6_sgpr7", "$sgpr6_sgpr7"))
+        for a, b in (("$vgpr2", "$vgpr2"), ("$vgpr2", "$vgpr3"), ("$vgpr0_vgpr1", "$vgpr2_vgpr3"), ("$sgpr2", "$vgpr2"),
+                     ("$vgpr2 $noreg7", "$vgpr2 $noreg7"), ("$vgpr2", "$vgpr2 $noreg7")):
+            self.assertIsNone(shared(a, b), (a, b))
+        # Two names of unknown families can be one register, if each side has its own.
+        self.assertIsNotNone(shared("$foo", "$bar"))
+        # The lanes of one vector shape are independent, and so is the address of an object.
+        pair, item = "$vgpr0_vgpr1", "$object.global.a.b.size4.align4.strong"
+        for a, b in ((pair + "[0:2xi32]", pair + "[1:2xi32]"), ("$xmm0[0:2xi32]", "$xmm0[1:2xi32]"), (item, "$vgpr1")):
+            self.assertIsNone(shared(a, b), (a, b))
+        for a, b in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", "$vgpr1"), (pair + "[0:2xi32]", pair),
+                     ("$src_shared_base", "$src_shared_base_hi")):
+            self.assertIsNotNone(shared(a, b), (a, b))
+
+    def test_the_value_slice(self):
+        """The statement without a function has one variable for each name too."""
+        import slices
+        with self.assertRaisesRegex(Unsupported, "overlapping live-in"):
+            slices.project(["bb.0:", *self.WIDE], ["bb.0:", *self.LOW], False)
+
+
+@fx.real_library_check
+class DefinedResults(Pairs):
+    """F26-035 and F26-042: defined operands give defined results of carries and bit fields."""
+
+    @staticmethod
+    def branch(define, swap=False):
+        """A branch on a computed bit. The two arms add in the two orders."""
+        a, b = ("%y, %x", "%x, %y") if swap else ("%x, %y", "%y, %x")
+        return fx.number(["bb.0:", "successors: %bb.1, %bb.2", "%x:_(i32) = COPY $vgpr0", "%y:_(i32) = COPY $vgpr1",
+                          *define.splitlines(), "G_BRCOND %c(i1), %bb.1", "G_BR %bb.2",
+                          "bb.1:", "successors: %bb.3", f"%a:_(i32) = G_ADD {a}", "G_BR %bb.3",
+                          "bb.2:", "successors: %bb.3", f"%b:_(i32) = G_XOR {b}", "G_BR %bb.3",
+                          "bb.3:", "%p:_(i32) = G_PHI %a(i32), %bb.1, %b(i32), %bb.2", "$vgpr0 = COPY %p(i32)",
+                          "SI_RETURN implicit $vgpr0"])
+    PROVED = dict(
+        carry="%s:_(i32), %c:_(i1) = G_UADDO %x, %y",
+        carry_in="%s:_(i32), %k:_(i1) = G_USUBO %x, %y\n%t:_(i32), %c:_(i1) = G_UADDE %s, %y, %k",
+        product="%s:_(i32), %c:_(i1) = G_SMULO %x, %y",
+        extract="%c:_(i1) = G_EXTRACT %x(i32), 7",
+        unmerge="%l:_(i16), %h:_(i16) = G_UNMERGE_VALUES %x(i32)\n%z:_(i16) = G_CONSTANT i16 0\n"
+                "%c:_(i1) = G_ICMP intpred(eq), %h(i16), %z",
+        merge="%m:_(i64) = G_MERGE_VALUES %x(i32), %y(i32)\n%w:_(i64) = G_INSERT %m(i64), %x(i32), 16\n"
+              "%c:_(i1) = G_TRUNC %w(i64)",
+        count="%n:_(i32) = G_CTLZ %x(i32)\n%c:_(i1) = G_TRUNC %n(i32)")
+    # These operations can give poison for defined operands.
+    OPEN = dict(zero_poison="%n:_(i32) = G_CTLZ_ZERO_POISON %x(i32)\n%c:_(i1) = G_TRUNC %n(i32)",
+                flag="%n:_(i32) = nuw G_ADD %x, %y\n%c:_(i1) = G_TRUNC %n(i32)",
+                shift="%n:_(i32) = G_SHL %x, %y(i32)\n%c:_(i1) = G_TRUNC %n(i32)")
+
+    def test_total_correctness(self):
+        cases = {**self.PROVED, **self.OPEN}
+        rows, out = self.diff({n: (self.branch(d), self.branch(d, True)) for n, d in cases.items()}, "--total")
+        for name in self.PROVED:
+            with self.subTest(name):
+                row = rows[name]
+                self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row.get("reason"))
+                self.assertIn("Program.Total", row["function"]["theorem"])
+        for name in self.OPEN:
+            with self.subTest(name):
+                self.assertNotEqual(rows[name]["status"], "PROVED")
+                self.assertIn("missing-rank", rows[name]["function"]["reason"])
+        for x in region_replay.strict(out)["manifests"]:
+            name = x["evidence"].split("-", 1)[1]
+            self.assertEqual((x.get("function") or {}).get("status") == "PROVED", name in self.PROVED, x)
+
+    def test_the_checker_rejects_a_wrong_claim(self):
+        """The Lean checker has its own list of operations."""
+        ok = "(fun _ _ => true)"
+        rows = {".carryOut .uadd (.input 0 : Expr 8) (.input 1) (.input 2)": True, ".overflow .smul (.input 0 : Expr 8) (.input 1)": True,
+                ".extract 3 (.input 0 : Expr 8)": True, ".part (.input 0 : Expr 8) 5": True,
+                ".merge (.more (.input 0 : Expr 1) (.last (.lit 0)))": True, ".count .leadingNZ (.input 0 : Expr 8)": False,
+                ".count .trailingNZ (.input 0 : Expr 8)": False, ".shl (.input 0 : Expr 1) (.input 1 : Expr 1)": False,
+                ".requireBit (.input 0) (.input 1)": False, ".division false false false (.input 0) (.input 1)": False,
+                ".merge (.more (.input 0 : Expr 1) (.last (.shl (.lit 0) (.lit 0 : Expr 1))))": False}
+        text = "import GMIR\nopen GMIR\n" + "".join(
+            f"example : ({x} : Expr 1).defd {ok} = {str(v).lower()} := by decide\n" for x, v in rows.items())
+        run, _ = region_program.run_lean(text, 300)
+        self.assertEqual(run.returncode, 0, run.stdout)
+
+
+class Importer(unittest.TestCase):
+    """F26-039, F26-041 and F26-049."""
+
+    @staticmethod
+    def keys(line, *before):
+        lines = ["%x:_(i32) = COPY $vgpr0", "%y:_(i16) = G_TRUNC %x(i32)", *before, line, "$vgpr0 = COPY %x(i32)"]
+        case, _ = fx.extract((fx.number(lines),) * 2)
+        doc = case.old.doc
+        return [(i["opKey"], (i["effects"] or dict(unknowns=[]))["unknowns"]) for i in doc["instrs"] if i["opKey"] not in ("COPY", "const")][1:]
+
+    def test_an_immediate_has_a_fixed_place(self):
+        good = {"%r:_(i8) = G_EXTRACT %x(i32), 16": "G_EXTRACT:16", "%r:_(i32) = G_INSERT %x(i32), %y(i16), 16": "G_INSERT:16",
+                "%r:_(i32) = G_SEXT_INREG %x, 8": "G_SEXT_INREG:8",
+                "%r:_(i1) = G_ICMP intpred(eq), %x(i32), %x": "G_ICMP:eq"}
+        for line, key in good.items():
+            with self.subTest(line):
+                self.assertEqual(self.keys(line), [(key, [])])
+        for line in ("%r:_(i8) = G_EXTRACT 16, %x(i32)", "%r:_(i32) = G_INSERT %x(i32), 16, %y(i16)",
+                     "%r:_(i32) = G_INSERT 16, %x(i32), %y(i16)", "%r:_(i32) = G_SEXT_INREG 8, %x",
+                     "%r:_(i1) = G_ICMP %x(i32), intpred(eq), %x"):
+            with self.subTest(line):
+                (_, unknowns), = self.keys(line)
+                self.assertEqual(unknowns, ["unmodeled-opcode"])
+
+    def test_an_undef_use_has_the_type_of_its_register(self):
+        define = "%f:_(f32) = G_BITCAST %x(i32)"
+        plain, = self.keys("%r:_(i32) = G_BITCAST undef %f", define)[1:]
+        typed, = self.keys("%r:_(i32) = G_BITCAST undef %f(f32)", define)[1:]
+        self.assertEqual(plain, typed)
+        self.assertEqual(typed, ("G_BITCAST undef:0:i32:0", ["nondeterministic-value"]))
+        lines = fx.number(["%x:_(i32) = COPY $vgpr0", define, "%r:_(i32) = G_BITCAST undef %f(i32)", "$vgpr0 = COPY %x(i32)"])
+        case, _ = fx.extract((lines, lines))
+        self.assertIn("inconsistent type", case.reason)
+        # Another operation cannot read the bits of a floating-point register, also through an undef use.
+        _, unknowns = self.keys("%r:_(i32) = G_ADD undef %f(f32), %x", define)[-1]
+        self.assertIn("unmodeled-type", unknowns)
+
+    def test_two_splits_of_one_value(self):
+        """The parts of two widths of one value are two operations of a statement."""
+        head = ["bb.0:", "%x:_(i64) = COPY $vgpr2_vgpr3", "%f:_(i64) = G_FREEZE %x"]
+        tail = ["%r:_(i32) = G_ADD %b, %h", "$vgpr0 = COPY %r(i32)", "S_ENDPGM 0, implicit $vgpr0"]
+        halves = "%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %f(i64)"
+        quarters = "%c:_(i16), %d:_(i16), %e:_(i16), %g:_(i16) = G_UNMERGE_VALUES %f(i64)"
+
+        def shifted(name, ty, by):
+            return [f"%k{by}:_(i64) = G_CONSTANT i64 {by}", f"%s{by}:_(i64) = G_LSHR %f, %k{by}(i64)", f"%{name}:_({ty}) = G_TRUNC %s{by}(i64)"]
+        for k, part in enumerate("cdeg"):
+            with self.subTest(part):
+                old = [halves, quarters, f"%h:_(i32) = G_ZEXT %{part}(i16)"]
+                new = [*shifted("b", "i32", 32), *(shifted("q", "i16", 16 * k) if k != 2 else ["%q:_(i16) = G_TRUNC %s32(i64)"]),
+                       "%h:_(i32) = G_ZEXT %q(i16)"]
+                pair = tuple(fx.number([*head, *code, *tail]) for code in (old, new))
+                case, _ = fx.extract(pair)
+                case.answers = {}
+                plan = region_plan.compose({s: case.files[f"graph.{s}.json"] for s in ("old", "new")},
+                                           case.files["coverage.json"], [])
+                text, = plan[1]
+                self.assertRegex(text, r"%\w+:_\(i32\), %\w+:_\(i32\) = G_UNMERGE_VALUES")
+                self.assertRegex(text, r"(%\w+:_\(i16\), ){3}%\w+:_\(i16\) = G_UNMERGE_VALUES")
+                read_rewrite(text)
+
+
+@fx.real_library_check
+class ProofReuse(Pairs):
+    """F26-032, F26-044, F26-050 and F26-051: what a command reuses, and what it says about that."""
+
+    def test_planned_statements_use_the_proof_cache(self):
+        import choice_flows
+        env = dict(os.environ, GMIR_CACHE=str(self.root / "cache"))
+        old, new, _ = choice_flows.build()["c09_zext_wide"]
+        found = []
+        for k in range(2):
+            rows, out = self.diff(dict(f=(old, new)), name=f"run{k}", env=env)
+            self.assertEqual((rows["f"]["status"], rows["f"]["scope"]), ("PROVED", "Function"))
+            composition, = out.glob("evidence/*/composition.json")
+            self.assertIn('"planned"', composition.read_text())
+            found.append((self.report["cache"]["hits"], self.report["cache"]["misses"]))
+        self.assertGreaterEqual(found[0][1], 1)
+        self.assertEqual(found[0][0], 0)
+        self.assertEqual(found[1], (found[0][1], 0))
+        self.assertEqual(region_replay.strict(self.root / "run1/out")["status"], "ACCEPTED")
+
+    def test_a_batch_counts_its_own_processes(self):
+        with patch.dict(proof.STATS, {k: 7 for k in proof.STATS}):
+            clock = regions.Clock()
+            self.assertEqual(set(clock.counted().values()), {0})
+            self.assertEqual((clock.row("diff")["library_check_count"], clock.row("diff")["lean_elab_ms"]), (0, None))
+            self.assertNotIn("library_reuse_count", clock.row("diff"))
+            proof.STATS["library_reuse_count"] += 2
+            proof.STATS["library_check_count"] += 1
+            batch = regions.Batch(self.root, "diff", clock=clock)
+            batch.rewrites = {}
+            totals = batch.totals([])
+            self.assertEqual((totals["libraryReuses"], totals["libraryChecks"]), (2, 1))
+            self.assertNotIn("libraryReplayReuses", totals)
+
+    def test_an_earlier_certificate_gets_a_real_check(self):
+        import verify
+        text = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_ADD %x, %y\nret %r\n=>\n%r:_(i32) = G_ADD %y, %x\nret %r\n"
+        other = text.replace("G_ADD", "G_AND")
+        for name, known, want in (("none", {}, True), ("one", {text: "old"}, False),
+                                  ("all", {text: "old", other: "old"}, False)):
+            with self.subTest(name):
+                (self.root / name).mkdir()
+                with patch.object(verify, "prove_batch", side_effect=lambda rows, _: [(None, "new") for _ in rows]), \
+                        patch.object(verify, "checked_results", side_effect=InterruptedError) as check:
+                    with self.assertRaises(InterruptedError):
+                        verify.verify_batch(self.root / name, [text, other], {}, known=known)
+                self.assertEqual(check.call_args.kwargs, dict(fresh=want))
+        for fresh in (True, False):
+            with patch.object(proof.library_cache, "replays", return_value=True), \
+                    patch.object(proof, "run_tree", side_effect=InterruptedError) as run:
+                with self.assertRaises(InterruptedError):
+                    proof.checked_results([], fresh=fresh)
+                self.assertEqual(proof.REUSE in run.call_args.args[0], fresh)
+
+    def test_prove_reports_the_first_replay(self):
+        import cli
+        path = self.root / "a.mir"
+        for row, want in ((dict(libraryCheck="reused"), dict(libraryCheck="reused")), ({}, None)):
+            def verification(args, row=row):
+                args.output.mkdir()
+                (args.output / "c.gmir").write_text("{}")
+                return dict(results=[dict(row, certificate="c.gmir")], summary={})
+            args = SimpleNamespace(file=path, equiv=False, explain=False, certificate=None)
+            with patch("verify.run_verification", side_effect=verification), \
+                    patch.object(cli, "replay_many", return_value=[dict(status="PROVED")]):
+                self.assertEqual(cli.prove(args, b"").get("firstReplay"), want)
+
+
+@fx.real_library_check
+class PhysicalOutputs(Pairs):
+    """F26-036: a changed region can end at the writes of physical registers."""
+
+    def cases(self):
+        import choice_flows
+        freeze, second = "%f:_(i32) = G_FREEZE %x\n", "%g:_(i32) = G_FREEZE %y\n"
+        pair, compare = "%s:_(i32), %c:_(i1) = G_UADDO %f, %y\n", "%s:_(i32) = G_ADD %f, %y\n%c:_(i1) = G_ICMP intpred(ult), %s(i32), %y\n"
+        carry = "%b:_(i32) = G_ZEXT %c(i1)\n"
+        # No unchanged instruction stands between the changed code and the copies.
+        old = choice_flows.block(freeze + second + pair + carry + "%d:_(i32) = G_SUB %f, %g", "%s", "%b", "%d")
+        new = choice_flows.block(freeze + second + compare + carry + "%n:_(i32) = G_SUB %g, %f\n%d:_(i32) = G_SUB %zero, %n",
+                                 "%s", "%b", "%d")
+        wrong = choice_flows.block(freeze + second + compare + carry + "%d:_(i32) = G_SUB %g, %f", "%s", "%b", "%d")
+        return dict(direct=(old, new), direct_back=(new, old), wrong=(old, wrong))
+
+    def test_direct_outputs(self):
+        rows, out = self.diff(self.cases())
+        for name, row in rows.items():
+            with self.subTest(name):
+                self.assertNotIn("kill-set-id", json.dumps(row))
+                if name == "wrong":
+                    self.assertNotEqual(row["status"], "PROVED")
+                else:
+                    self.assertEqual((row["status"], row["scope"]), ("PROVED", "Function"), row["function"])
+        self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+
+    def test_each_register_has_its_own_number(self):
+        names = [f"${c}{k}" for c in ("vgpr", "sgpr", "agpr", "ttmp", "w", "x", "b", "h", "s", "d", "q", "r") for k in range(1000)]
+        names += ["$" + "_".join(f"{c}{k + j}" for j in range(n)) for c in ("vgpr", "sgpr", "agpr", "ttmp") for k in range(300)
+                  for n in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 16, 32, 64)]
+        names += ["$" + n for n in region_program.SPECIAL]
+        # These names are no class with a number: a gap in a tuple, another spelling, a class that nobody knows.
+        odd = ["$vgpr1_vgpr3", "$vgpr2_sgpr3", "$vgpr01", "$vgpr1000", "$vgpr2_lo16", "$noreg", "vgpr1", "$SCC", "$",
+               "$" + "_".join(f"vgpr{k}" for k in range(65))]
+        numbers = [region_program.location(n) for n in (*names, *odd)]
+        self.assertEqual(len(set(numbers)), len(names) + len(odd))
+        self.assertTrue(all(region_program.LOCATIONS <= n < region_program.COMPACT for n in numbers[:len(names)]))
+        self.assertTrue(all(n >= region_program.NAMED for n in numbers[len(names):]))
+
+    def test_the_theorem_sees_the_return_register(self):
+        """The same value in another return register is another observation. `firstLocation` must agree with `location`."""
+        a, b, odd = (region_program.location(n) for n in ("$vgpr0", "$sgpr0", "$vgpr1_vgpr3"))
+        lines = ["import GMIR", "open GMIR", region_program.PLACES,
+                 f"def left : Program := ⟨[⟨[], .ret \"ret\" [(32, {a})]⟩], by decide +kernel⟩"]
+        for k, to in enumerate((b, odd, 7)):
+            lines += [f"def right{k} : Program := ⟨[⟨[⟨32, {to}, .input {a}⟩], .ret \"ret\" [(32, {to})]⟩], by decide +kernel⟩",
+                      f"example : ¬ left.Refines right{k} := Program.not_refines_of_refutes (z := entryRegs [(32, {a}, 5)]) "
+                      "(eo := .stop 1) (en := .stop 1) (by decide +kernel)"]
+        run, _ = region_program.run_lean("\n".join(lines) + "\n", 300)
+        self.assertEqual((run.returncode, run.stdout), (0, ""))
+
+
+@fx.real_library_check
+class Package(Folder):
+    """F26-037: the archive of cli-package.sh has each file that a build and a strict replay read."""
+
+    def run_in(self, where, *command, **kw):
+        run = subprocess.run(command, cwd=where, capture_output=True, text=True, **kw)
+        self.assertEqual(run.returncode, 0, run.stdout[-1500:] + run.stderr[-1500:])
+        return run.stdout
+
+    def test_the_unpacked_archive_replays(self):
+        # The script packs a commit, so a new repository gets the files of this checkout as one commit.
+        source, unpacked = self.root / "source", self.root / "lean-gmir"
+        for name in self.run_in(fx.ROOT, "git", "ls-files", "-z", "-co", "--exclude-standard").split("\0"):
+            if name and (fx.ROOT / name).is_file():
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(fx.ROOT / name, source / name)
+        git = ("git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+        for command in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x")):
+            self.run_in(source, *git, *command)
+        archive = self.root / "checker.tar.gz"
+        with archive.open("wb") as out:
+            subprocess.run(["bash", "integration/cli-package.sh"], cwd=source, stdout=out, check=True)
+        self.run_in(self.root, "tar", "xzf", archive)
+        packed = {str(p.relative_to(unpacked)) for p in unpacked.rglob("*") if p.is_file()}
+        self.assertLessEqual({"MainCore.lean", "integration/region_program.py", "integration/region_choice.py",
+                              "integration/region_plan.py", "region-core/python/region_core/storage.py"}, packed)
+        self.assertEqual([x for x in packed if x.startswith(("tests/", "docs/"))], [])
+        # Each root of the package is there, so `lake build` finds its modules. The built library is the same text.
+        text = (unpacked / "lakefile.toml").read_text()
+        for name in re.findall(r'^root = "(\w+)"', text, re.M):
+            self.assertIn(name + ".lean", packed)
+        (unpacked / ".lake").symlink_to(fx.ROOT / ".lake")
+        import choice_flows
+        old, new, _ = choice_flows.build()["c18_multi_region"]
+        for side, lines in (("before", old), ("after", new)):
+            (self.root / f"{side}.mir").write_text(fx.module(dict(f=lines)))
+        evidence, cli = self.root / "evidence", [sys.executable, "-B", "-E", "-s", "-S", "integration/cli.py"]
+        self.run_in(unpacked, *cli, "diff", self.root / "before.mir", self.root / "after.mir", "--forward", "--output", evidence)
+        self.assertEqual(json.loads((evidence / "report.json").read_text())["functions"]["f"]["status"], "PROVED")
+        self.assertIn("ACCEPTED", self.run_in(unpacked, *cli, "replay", "--evidence", evidence, "--strict"))
 
 
 if __name__ == "__main__":

@@ -351,26 +351,29 @@ class Fake(unittest.TestCase):
         # With one of these links the real `leanchecker` stops with an error.
         loop, folder, closed = self.library / "GMIR/loop", self.library / "GMIR/Closed", self.root / "closed"
         self.write(closed / "in/file", "")
+        real = os.stat
 
-        def unreadable():
-            closed.chmod(0)
-            folder.symlink_to(closed / "in")
-        self.addCleanup(closed.chmod, 0o700)
-        for link, change in ((loop, lambda: loop.symlink_to(loop)), (folder, unreadable)):
+        def refuse(path, *args, **kw):
+            # A mode of a directory does not stop each user, for example root. So the call itself fails here.
+            if not isinstance(path, int) and os.fspath(path) == str(folder):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path, *args, **kw)
+        for link, target, stat in ((loop, loop, real), (folder, closed / "in", refuse)):
             with self.subTest(link.name):
                 self.check()
                 self.assertEqual(self.check(), (0, 1))
                 old = self.entries()
-                change()
-                with self.assertRaises(OSError):
-                    link.stat()
-                (self.root / "fail").touch()
-                with self.assertRaisesRegex(RuntimeError, "wrong declaration"):
-                    self.check()
-                (self.root / "fail").unlink()
-                for _ in range(2):
-                    self.assertEqual(self.check(), (1, 0))
-                self.assertEqual(self.entries(), old)
+                link.symlink_to(target)
+                with mock.patch.object(os, "stat", stat):
+                    with self.assertRaises(OSError):
+                        link.stat()
+                    (self.root / "fail").touch()
+                    with self.assertRaisesRegex(RuntimeError, "wrong declaration"):
+                        self.check()
+                    (self.root / "fail").unlink()
+                    for _ in range(2):
+                        self.assertEqual(self.check(), (1, 0))
+                    self.assertEqual(self.entries(), old)
                 link.unlink()
                 self.assertEqual(self.check(), (0, 1))
 
@@ -912,7 +915,7 @@ class Isolation(unittest.TestCase):
                 self.assertNotRegex(text, r"(?m)^(from|import) library_isolation")
         self.assertGreater(count, 20)
         # Modules that load as a package also at the base of the stage.
-        names = ("test_cli", "test_opcheck", "test_analysis", "test_worker", "test_review")
+        names = ("test_cli", "test_opcheck", "test_analysis", "test_worker", "test_review", "region_fixtures")
         code = "import importlib\nfor m in %r:\n    importlib.import_module('tests.' + m)\n" % (names,)
         run = subprocess.run([sys.executable, "-B", "-S", "-c", code], cwd=ROOT, capture_output=True, text=True,
                              timeout=120)

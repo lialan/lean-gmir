@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CORE = "region-core/python/region_core"
 CHECKER = (
-    "GMIR/**/*.lean", "GMIR.lean", "Main.lean", "AMDGCN.lean", "region-core/lean/**/*.lean",
+    "GMIR/**/*.lean", "GMIR.lean", "Main.lean", "MainCore.lean", "AMDGCN.lean", "region-core/lean/**/*.lean",
     "lean-toolchain", "lakefile.toml", "lake-manifest.json",
     *(f"integration/{n}" for n in (
         "analysis.py", "bitwise.py", "dependencies.py", "fixed.py", "fixed_point.py", "float_env.py", "float_fused.py", "float_ops.py", "float_proof.py", "frozen.py", "indexed.py", "ir.py", "library_cache.py", "mir.py", "models.py",

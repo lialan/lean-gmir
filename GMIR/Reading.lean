@@ -226,9 +226,9 @@ theorem readsBlocks_read (x : Widths) (G : List Nat) (r : Reading) : ∀ (bs : L
   | b :: bs, n => by
     simp only [List.map_cons, readsBlocks, readsBlocks_read x G r bs, Block.read, readsInsts_read]
 
-theorem Program.RefinesInEach.rename {old new : Program} {d T U : Nat} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK d T U = true)
-    (reads : old.readsOK ⟨2 ^ d, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap d T)) := fun r => by
+theorem Program.RefinesInEach.rename {old new : Program} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
+    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK N T = true)
+    (reads : old.readsOK ⟨N, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap N T)) := fun r => by
   rw [Program.read_rename]
   refine (h r).rename (W := W) (G := G) ok ?_
   simpa only [Program.readsOK, Program.read, readsBlocks_read] using reads

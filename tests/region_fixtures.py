@@ -1,12 +1,19 @@
 """Build small YAML MIR snapshots for the region tests."""
+import os
 from pathlib import Path
 import random
 import re
+import shutil
 import sys
 
-from library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
+if __package__:  # loaded as tests.region_fixtures
+    from .library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
+else:
+    from library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
 
 ROOT = Path(__file__).resolve().parents[1]
+# The compiler for the tests that run one. A check script sets LLC, because llc is often not on PATH.
+LLC = os.environ.get("LLC") or shutil.which("llc")
 for p in ("integration", "region-core/python"):
     if str(ROOT / p) not in sys.path:
         sys.path.insert(0, str(ROOT / p))
@@ -14,8 +21,12 @@ for p in ("integration", "region-core/python"):
 LAYOUT = "e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-n32:64-S32-A5-G1"
 
 
-def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amdgcn-amd-amdhsa", banked=False):
-    """`functions` maps a name to body lines. The printed form equals llc."""
+def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amdgcn-amd-amdhsa", banked=False,
+           legalized=True):
+    """`functions` maps a name to body lines. The printed form equals llc.
+
+    `legalized` says that the snapshot comes from after the legalizer, so AMDGPU has each operation in its legal form.
+    """
     ir = "".join(f"  define void @{n}() #0 {{\n    unreachable\n  }}\n" for n in functions)
     text = (f'--- |\n  target datalayout = "{LAYOUT}"\n  target triple = "{triple}"\n{ir}'
             f'  attributes #0 = {{ "target-cpu"="{cpu}" "target-features"="{features}" }}\n...\n')
@@ -24,7 +35,7 @@ def module(functions, *, cpu="gfx1250", features="+wavefrontsize32", triple="amd
         if not lines[0].lstrip().startswith("bb."):
             lines = ["bb.0:", *lines]
         body = "".join(("  " if s.lstrip().startswith("bb.") else "    ") + s.strip() + "\n" for s in lines)
-        text += (f"---\nname:            {name}\nlegalized:       true\nregBankSelected: {str(banked).lower()}\n"
+        text += (f"---\nname:            {name}\nlegalized:       {str(legalized).lower()}\nregBankSelected: {str(banked).lower()}\n"
                  f"selected:        false\nfailedISel:      false\nisSSA:           true\nbody:             |\n{body}...\n")
     return text
 

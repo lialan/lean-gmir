@@ -23,7 +23,7 @@ from region_core.exec import Unsupported as NotExecutable
 from region_core.store import ProofCache
 from test_regions import gmir
 
-LLC = shutil.which("llc")
+LLC = fx.LLC
 
 
 def graphs(name):

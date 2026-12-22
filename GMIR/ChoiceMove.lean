@@ -334,16 +334,16 @@ theorem ChoiceProgram.entry_irrelevant {p : ChoiceProgram} {x : Widths} {G : Lis
           cases e : b.term.exec s' <;> rw [e] at q <;> exact q
 
 /-- The claim does not depend on the register numbers of the new side. -/
-theorem ChoiceProgram.Refines.rename {old new : ChoiceProgram} {d T U : Nat} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.Refines new) (ok : renamingOK d T U = true)
-    (reads : old.readsOK ⟨2 ^ d, W⟩ G = true) : old.Refines (new.rename (tableMap d T)) := by
-  have first := ChoiceProgram.entry_irrelevant reads (fun z => z.pull (tableMap d T)) fun z w i lt => by
-    show z w i = z w (tableMap d T i)
+theorem ChoiceProgram.Refines.rename {old new : ChoiceProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
+    {G : List Nat} (h : old.Refines new) (ok : renamingOK N T = true)
+    (reads : old.readsOK ⟨N, W⟩ G = true) : old.Refines (new.rename (tableMap N T)) := by
+  have first := ChoiceProgram.entry_irrelevant reads (fun z => z.pull (tableMap N T)) fun z w i lt => by
+    show z w i = z w (tableMap N T i)
     simp only [tableMap, Nat.not_lt.mpr lt, ite_false]
   have middle : BehaviorRefines old.machine new.machine
-      (fun z : Regs => Program.init (z.pull (tableMap d T)))
-      (fun z => Program.init (z.pull (tableMap d T))) (fun _ => True) ObsRefines :=
-    fun z _ => h (z.pull (tableMap d T)) trivial
+      (fun z : Regs => Program.init (z.pull (tableMap N T)))
+      (fun z => Program.init (z.pull (tableMap N T))) (fun _ => True) ObsRefines :=
+    fun z _ => h (z.pull (tableMap N T)) trivial
   have last := ChoiceProgram.rename_refines (renaming_inj ok) (renaming_place ok) new
   have c : ∀ a b c, ObsRefines a b → ObsRefines b c → ObsRefines a c := fun _ _ _ => .trans
   exact BehaviorRefines.trans (Ma := old.machine) (Mb := new.machine) c

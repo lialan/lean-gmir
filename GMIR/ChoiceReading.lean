@@ -234,9 +234,9 @@ theorem readsChoiceBlocks_read (x : Widths) (G : List Nat) (e : Bool) (r : Readi
   | b :: bs, n => by
     simp only [List.map_cons, readsChoiceBlocks, readsChoiceBlocks_read x G e r bs, ChoiceBlock.read, readsSites_read]
 
-theorem ChoiceProgram.RefinesInEach.rename {old new : ChoiceProgram} {d T U : Nat} {W : List (Nat × Nat)}
-    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK d T U = true)
-    (reads : old.readsOK ⟨2 ^ d, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap d T)) := fun e r => by
+theorem ChoiceProgram.RefinesInEach.rename {old new : ChoiceProgram} {N : Nat} {T : Shifts} {W : List (Nat × Nat)}
+    {G : List Nat} (h : old.RefinesInEach new) (ok : renamingOK N T = true)
+    (reads : old.readsOK ⟨N, W⟩ G = true) : old.RefinesInEach (new.rename (tableMap N T)) := fun e r => by
   rw [ChoiceProgram.read_rename]
   refine (h e r).rename (W := W) (G := G) ok ?_
   simpa only [ChoiceProgram.readsOK, ChoiceProgram.read, readsChoiceBlocks_read] using reads

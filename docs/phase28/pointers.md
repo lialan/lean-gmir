@@ -107,9 +107,10 @@ refutation can select values that no machine state gives. Therefore
 `render_refutation` rejects two inputs that share storage or that have an unknown
 register name. The search and the strict replay use this function. The lanes of one
 vector shape are separate storage. The two halves of one register (`_lo16` and
-`_hi16`) get no refutation. `check_views` (`region_vector.py`) stops each other pair
-of views before the search: `register-view`. Such a pair has no contract, so strict
-replay reports `NO_EVIDENCE` for it.
+`_hi16`) get no function claim: `register-overlap` (`region_core/contract.py`).
+`check_views` (`region_vector.py`) stops each other pair of views before the search:
+`register-view`. Such a pair has no contract, so strict replay reports `NO_EVIDENCE`
+for it.
 
 ## Alignment
 

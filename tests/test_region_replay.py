@@ -36,8 +36,21 @@ def edit(directory, name, change):
 
 
 def reseal(directory, **changes):
-    """Compute every digest again, in the manifest and between the files."""
+    """Compute every digest again, in the manifest and between the files.
+
+    A changed composition also gets its digest in the theorem record and its own proof plan. So strict replay
+    compares no digest before Lean checks the composition.
+    """
     old = loads((directory / "manifest.json").read_bytes())
+    if (directory / "function.json").is_file() and (directory / "composition.json").is_file():
+        composition, theorem = (loads((directory / n).read_bytes()) for n in ("composition.json", "function.json"))
+        if theorem["composition"] != digest(composition):
+            edit(directory, "function.json", lambda d: d.update(composition=digest(composition)))
+            files = {n: loads((directory / n).read_bytes()) for n in KINDS}
+            plan = proofplan.build(files["alignment.json"], files["contract.json"], files["coverage.json"],
+                                   files["regions.json"]["regions"], files["relations.json"],
+                                   files["instances.json"]["instances"], theorem=theorem["theorem"], composition=composition)
+            (directory / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
     if all((directory / n).is_file() for n in KINDS):
         coverage = loads((directory / "coverage.json").read_bytes())
         edit(directory, "regions.json", lambda d: [r.update(coverageRef=digest(coverage)) for r in d["regions"]])

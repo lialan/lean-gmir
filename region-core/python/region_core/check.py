@@ -216,7 +216,7 @@ def prepare(directory, adapter):
            "manifest.trust.binding")
     blocked = [g["name"] for g in contracts.target_gaps(contract)]
     for name, claim in (("function.json", function), ("refutation.json", refutation)):
-        demand(not (claim and blocked), name, "a function claim needs one machine: " + ", ".join(blocked))
+        demand(not (claim and blocked), name, "a function claim needs one machine and one entry state: " + ", ".join(blocked))
         demand(not (claim and contracts.capture_gaps(capture)), name,
                "a function claim needs a trusted capture: "
                + ", ".join(contracts.capture_gaps(capture)) + " (trust " + capture["trust"]["capture"] + ")")

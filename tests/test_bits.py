@@ -6,6 +6,7 @@ first. A merge joins the strings, an unmerge and an extraction cut them, an inse
 from concurrent.futures import ThreadPoolExecutor
 import itertools
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -208,9 +209,10 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
         """GMIR/Fields.lean: the round trips for each width, with the standard axioms only."""
         names = ["extract_insert", "extract_insert_outside", "merge_parts", "part_merge", "getLsbD_insertWord"]
         out = "\n".join(self.lean("\n".join(f"#print axioms GMIR.{n}" for n in names)))
-        for name in names:
-            self.assertIn(f"'GMIR.{name}' depends on axioms: [propext", out)
-        self.assertNotIn("sorryAx", out)
+        found = {n: set(a.split(", ")) for n, a in re.findall(r"'GMIR\.(\w+)' depends on axioms: \[([^]]*)\]", out)}
+        self.assertEqual(found.keys(), set(names), out)
+        for name, axioms in found.items():
+            self.assertLessEqual(axioms, {"propext", "Classical.choice", "Quot.sound"}, name)
 
 
 @fx.real_library_check

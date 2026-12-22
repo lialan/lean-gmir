@@ -1,12 +1,22 @@
 """The P0 opcode coverage inventory docs/phase26/coverage.json against the code and the acceptance documents."""
+from fnmatch import fnmatchcase
 import json
 from pathlib import Path
 import re
 import unittest
 
+import bit_cases
+import choice_cases
+import choice_flows
+import control_cases
+import division_cases
+import flag_cases
+import refinement_cases
 import region_fixtures  # noqa: F401  The import path of integration/.
 from region_graph import FLAGS, PAIRS, opcode_table
 from region_program import FLAGGED
+import shift_cases
+import test_multi_result
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/phase26/coverage.json"
@@ -14,6 +24,33 @@ FIELDS = ["opcode", "issue", "operandShapes", "resultShapes", "flags", "semantic
           "nondeterminism", "parsing", "functionProof", "refutation", "replay", "limitations", "acceptance", "tests"]
 # Opcodes that the program model has without an entry in region_opcodes.json: control flow and choice sites.
 OUTSIDE = {"G_BR", "G_BRCOND", "G_PHI", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
+# The definitions with a choice site. A function with one of them, or with an undef operand, is a `ChoiceProgram`.
+SITES = {"G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
+
+
+def acceptance():
+    """The opcodes in the pairs of each acceptance case. The ledger tables name the pairs of the packages B and D."""
+    found = {}
+
+    def add(case, pair):
+        found.setdefault(case, set()).update(re.findall(r"\b(G_[A-Z0-9_]+|IMPLICIT_DEF)\b", str(pair[:2])))
+    for table in (refinement_cases.build(), choice_cases.build(), choice_flows.build()):
+        for name, pair in table.items():
+            if re.match(r"[acd][0-9]{2}_", name):   # Another name is no acceptance case.
+                add(name[:3].upper(), pair)
+    part_b = {f"{k}:{n}": p for k, m in dict(flag=flag_cases, shift=shift_cases, division=division_cases,
+                                             control=control_cases).items() for n, p in m.build().items()}
+    for path, table in (("package-b.md", part_b), ("multi-result.md", test_multi_result.cases()),
+                        ("bit-composition.md", bit_cases.build())):
+        text = (ROOT / "docs/phase26" / path).read_text()
+        for case, row in re.findall(r"^\| ([BD][0-9]{2}) \| (.*) \|$", text, re.M):
+            for pattern in re.findall(r"`([^`]+)`", row):
+                names = [n for n in table if fnmatchcase(n, pattern)]
+                if not names:
+                    raise AssertionError(f"{path}: {case} names no pair {pattern}")
+                for name in names:
+                    add(case, table[name])
+    return found
 
 
 class Inventory(unittest.TestCase):
@@ -59,6 +96,27 @@ class Inventory(unittest.TestCase):
             for path in [*row["semanticSource"], *row["tests"]]:
                 with self.subTest(name=name, path=path):
                     self.assertTrue((ROOT / path.partition(":")[0]).is_file(), path)
+
+    def test_the_acceptance_cases_are_those_with_the_opcode(self):
+        """Both directions: a row lists a case exactly if a pair of the case has the opcode."""
+        found = acceptance()
+        self.assertEqual(sorted(found), [f"{p}{k:02d}" for p, n in dict(A=9, B=28, C=19, D=20).items()
+                                         for k in range(1, n + 1)])
+        for name, row in self.rows.items():
+            with self.subTest(name):
+                self.assertEqual(row["acceptance"], sorted(c for c, ops in found.items() if name in ops))
+                self.assertTrue(row["acceptance"])
+        for case, ops in found.items():
+            with self.subTest(case):
+                self.assertTrue(ops & self.rows.keys())
+
+    def test_the_function_proposition(self):
+        """`region_program.programs` selects the program model by the choice sites."""
+        for name, row in self.rows.items():
+            with self.subTest(name):
+                text = row["functionProof"]
+                self.assertEqual("GMIR.Program.Refines" not in text, name in SITES)
+                self.assertIn("GMIR.ChoiceProgram.Refines", text)
 
     def test_each_acceptance_case_is_in_its_document(self):
         """The document of the issue, or the ledger of the package, names the case or a range such as `C01 to C16`."""
