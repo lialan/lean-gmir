@@ -671,4 +671,3 @@ def check(doc, graphs, request, *, timeout=600):
 def check_refutation(graphs, inputs, ends, witness, request, *, timeout=300):
     return checked(render_refutation(graphs, inputs, ends, witness, request),
                    "Lean did not confirm the counterexample: ", timeout)
-

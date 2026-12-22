@@ -680,4 +680,3 @@ def separate(sides, entry, limit):
         return dict(rows=[list(r) for r in entry.rows], cells=[[*key, entry.byte(*key)] for key in cells], coins=coins,
                     probes=[list(p) for p in dict.fromkeys(g for g in gaps if g)], fuel=fuel), end[0]
     return None
-
