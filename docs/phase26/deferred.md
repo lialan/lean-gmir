@@ -1,9 +1,9 @@
 # Deferred review findings of Phase 2.6
 
-The reviews of the stages A1 to D2 recorded 55 findings that did not block their
-stage. This table has the result of each one. "Fixed" means that the code, the test
+The reviews of Phase 2.6 recorded 58 findings that did not block their stage: 55 in the
+stages A1 to D2 and three in Integration. This table has the result of each one. "Fixed" means that the code, the test
 or the document changed. "Not a defect" means that the tool gives no wrong result, and
-the last column has the evidence.
+the last column has the evidence. "Open" means that the user decides.
 
 Without another file name, a test class is in
 [test_phase26_fixes.py](../../tests/test_phase26_fixes.py).
@@ -23,7 +23,7 @@ Without another file name, a test class is in
 | F26-011 | No limit sample for a function with one input | Fixed | `Samples.test_the_only_input_is_a_shift_amount` |
 | F26-012 | Exception for a shift in an unreachable block | Fixed | `Samples.test_an_unreachable_shift` |
 | F26-013 | An LLVM helper uses the other width of a shift | Fixed | [shifts.md](shifts.md#a-range-test-in-llvm-that-uses-the-other-width) |
-| F26-014 | Nested parallel jobs passed the limit | Fixed | `Slots`; `tests/slots.py` |
+| F26-014 | Nested parallel jobs passed the limit | Fixed | `Schedule` runs the three parallel parts of the gate with the real tools; `Slots`; `tests/slots.py` |
 | F26-015 | The reverse statement lost the division conditions | Fixed | `DivisionStatements` |
 | F26-016 | The sampler did not separate UB from poison | Fixed | `Samples.test_a_hidden_trap` |
 | F26-017 | One changed region in two blocks had no composition | Fixed | `RegionPorts` |
@@ -65,6 +65,9 @@ Without another file name, a test class is in
 | F26-053 | The audit of reusable groups missed a forgery test | Fixed | `Always` in `test_run_groups.py` |
 | F26-054 | Three compiler tests did not find `llc` | Fixed | `region_fixtures.LLC` is the one place that finds it |
 | F26-055 | An axiom test compared only a prefix | Fixed | `Rendered` in `test_bits.py` compares the full set |
+| F26-056 | The corpus comparison accepted missing replay records | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
+| F26-057 | The parity test did not replay each output or compare the theorem of a refutation | Fixed | `test_entry_parity.py` |
+| F26-058 | Memory and time of the register number check for very long functions | Open | A performance limit; [measured](acceptance.md#performance) |
 
 ## Overlapping registers
 

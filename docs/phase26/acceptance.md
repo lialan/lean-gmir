@@ -99,7 +99,10 @@ legalizer of AMDGPU.
 | `diff`, `diff --forward`, `offline` | Semantic key, verdict, basis, theorem, contract and regional statements | Equal for all 13 pairs |
 | `pass`, `diff`, `offline` with the output of a real combiner pass | The same fields | Equal for each changed function |
 | `verify --pr`, `verify FILE` and the slice reader | Semantic key and verdict of the local statement, and the function verdict | Equal for 9 pairs |
-| All of them | Strict replay | Accepted |
+| All commands above, 8 outputs | Strict replay of each output, and the verdicts of its claims | Accepted |
+
+The comparison of the theorem includes the programs, and for a `REFUTED` pair it reads
+`refutation.json`.
 
 The local path has no verdict for the other 4 pairs: its text reader has no
 `G_FREEZE` and no merge on AMDGPU, and for one pair the search has no proof. There is
@@ -134,7 +137,14 @@ name of each skipped test. It fails if a group fails, if a claim of the baseline
 lost or if a strict replay fails. For 10 of the 81 corpus pairs each function is
 `UNSUPPORTED`, so the output has no region evidence and strict replay refuses it with
 that reason. `report.py` counts these outputs separately. It accepts this only if the
-report has no claim and no manifest of the output has a contract.
+report has no claim and no manifest of the output has a contract. If a fixture has no
+run, no report or no replay record, the comparison fails.
+
+The gate starts at most 16 jobs at the same time. A job is one ordinary test group, one
+command of a group that starts several commands, or one command of the corpus. Each one
+holds a slot of [slots.py](../../tests/slots.py). `Schedule` in
+[test_phase26_fixes.py](../../tests/test_phase26_fixes.py) runs the parallel parts of the
+gate with the real tools and counts the jobs.
 
 The log of the gate is `.build/phase26/Integration.gate.log`, and the log of each job is
 below `.build/phase26/Integration-gate/`.
@@ -224,51 +234,51 @@ evidence of a compiler issue. No row is a contradiction of two function claims.
 
 ## Performance
 
-[measure.py](measure.py) ran each workload with both trees, one after the other. The host
-has 32 cores and also ran other jobs, with a load between 42 and 87. So the wall times
-are not exact, and the CPU times are the better comparison. The wall time is the best
-of the runs, and the CPU time is the median. A ratio is given only for equal results.
-The peak is the largest process and not a sum. The runs of the first table are from
-before the last change of this stage, the new renaming table. The chains and the
-verdicts of the corpus are from after it.
+[measure.py](measure.py) ran each workload with both trees. The runs of Phase 2.6 are from
+the final checker, and strict replay with this checker accepts the evidence of each
+workload. They are later than the runs of Phase 2.5. The host has 32 cores and also ran
+other jobs: the load was between 42 and 87 for Phase 2.5 and between 42 and 63 for Phase
+2.6. So the wall times are not exact, and the CPU times are the better comparison. The
+wall time is the best of the runs, and the CPU time is the median. A ratio is given only
+for equal results. The peak is the largest process and not a sum.
 
 | Workload | Runs | Wall 2.5, s | Wall 2.6, s | Ratio | CPU 2.5, s | CPU 2.6, s | Ratio | Peak 2.5, MB | Peak 2.6, MB | Result 2.5 | Result 2.6 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Small straight-line rewrite | 3 | 75.8 | 62.52 | 0.82 | 125.85 | 127.46 | 1.01 | 4967 | 4526 | PROVED | PROVED |
-| Arithmetic with flags | 3 | 50.28 | 50.04 | - | 117.2 | 132.94 | - | 4370 | 4403 | REGIONS_PROVED | PROVED |
-| Nondeterministic choices | 3 | 54.71 | 126.18 | - | 123.11 | 258.49 | - | 4810 | 4424 | UNSUPPORTED | PROVED |
-| Two results | 3 | 0.22 | 61.28 | - | 0.18 | 125.21 | - | 95 | 4767 | UNSUPPORTED | PROVED |
-| Bit fields | 3 | 0.22 | 52.1 | - | 0.16 | 129.99 | - | 95 | 4525 | UNSUPPORTED | PROVED |
-| Several basic blocks | 3 | 39.42 | 41.28 | 1.05 | 110.42 | 122.1 | 1.11 | 4822 | 4394 | PROVED | PROVED |
-| Loop (`count_mask`) | 3 | 38.11 | 47.39 | 1.24 | 109.75 | 125.61 | 1.14 | 4680 | 4338 | PROVED | PROVED |
-| Large deterministic program, 512 instructions | 3 | 107.67 | 105.71 | 0.98 | 223.75 | 240.2 | 1.07 | 4503 | 4395 | PROVED | PROVED |
-| Incremental, empty cache | 1 | 85.94 | 76.01 | 0.88 | 219.21 | 235.26 | 1.07 | 4301 | 4120 | PROVED | PROVED |
-| Incremental, warm cache | 3 | 29.16 | 27.97 | 0.96 | 60.43 | 69.11 | 1.14 | 4274 | 4207 | PROVED | PROVED |
-| Strict replay: small straight-line rewrite | 1 | 34.78 | 35.16 | 1.01 | 57.18 | 66.15 | 1.16 | 4361 | 4211 | ACCEPTED | ACCEPTED |
-| Strict replay: arithmetic with flags | 1 | 21.97 | 25.37 | - | 54.94 | 68.3 | - | 4449 | 4099 | ACCEPTED | ACCEPTED |
-| Strict replay: nondeterministic choices | 1 | 27.97 | 34.74 | - | 57.65 | 62.91 | - | 4874 | 3999 | ACCEPTED | ACCEPTED |
-| Strict replay: two results | 1 | 0.22 | 32.97 | - | 0.16 | 64.57 | - | 95 | 4159 | ACCEPTED | ACCEPTED |
-| Strict replay: bit fields | 1 | 0.21 | 27.05 | - | 0.15 | 66.25 | - | 95 | 4178 | ACCEPTED | ACCEPTED |
-| Strict replay: several basic blocks | 1 | 19.62 | 20.99 | 1.07 | 56.7 | 61.41 | 1.08 | 4252 | 4215 | ACCEPTED | ACCEPTED |
-| Strict replay: loop (`count_mask`) | 1 | 23.03 | 27.49 | 1.19 | 57.53 | 62.87 | 1.09 | 4293 | 4120 | ACCEPTED | ACCEPTED |
-| Strict replay: large deterministic program, 512 instructions | 1 | 89.66 | 79.09 | 0.88 | 167.47 | 181.63 | 1.08 | 4337 | 4118 | ACCEPTED | ACCEPTED |
+| Small straight-line rewrite | 3 | 75.8 | 50.88 | 0.67 | 125.85 | 124.19 | 0.99 | 4967 | 4221 | PROVED | PROVED |
+| Arithmetic with flags | 3 | 50.28 | 43.43 | - | 117.2 | 135.6 | - | 4370 | 4469 | REGIONS_PROVED | PROVED |
+| Nondeterministic choices | 3 | 54.71 | 123.41 | - | 123.11 | 262.5 | - | 4810 | 4411 | UNSUPPORTED | PROVED |
+| Two results | 3 | 0.22 | 54.75 | - | 0.18 | 132.39 | - | 95 | 4252 | UNSUPPORTED | PROVED |
+| Bit fields | 3 | 0.22 | 52.27 | - | 0.16 | 131.96 | - | 95 | 4377 | UNSUPPORTED | PROVED |
+| Several basic blocks | 3 | 39.42 | 53.75 | 1.36 | 110.42 | 127.16 | 1.15 | 4822 | 4348 | PROVED | PROVED |
+| Loop (`count_mask`) | 3 | 38.11 | 54.27 | 1.42 | 109.75 | 127.94 | 1.17 | 4680 | 4305 | PROVED | PROVED |
+| Large deterministic program, 512 instructions | 3 | 107.67 | 90.53 | 0.84 | 223.75 | 250.81 | 1.12 | 4503 | 4348 | PROVED | PROVED |
+| Incremental, empty cache | 1 | 85.94 | 113.13 | 1.32 | 219.21 | 244.35 | 1.11 | 4301 | 4421 | PROVED | PROVED |
+| Incremental, warm cache | 3 | 29.16 | 31.79 | 1.09 | 60.43 | 70.0 | 1.16 | 4274 | 4240 | PROVED | PROVED |
+| Strict replay: small straight-line rewrite | 1 | 34.78 | 26.48 | 0.76 | 57.18 | 65.97 | 1.15 | 4361 | 4179 | ACCEPTED | ACCEPTED |
+| Strict replay: arithmetic with flags | 1 | 21.97 | 38.31 | - | 54.94 | 66.19 | - | 4449 | 4004 | ACCEPTED | ACCEPTED |
+| Strict replay: nondeterministic choices | 1 | 27.97 | 38.59 | - | 57.65 | 69.01 | - | 4874 | 4041 | ACCEPTED | ACCEPTED |
+| Strict replay: two results | 1 | 0.22 | 31.38 | - | 0.16 | 69.36 | - | 95 | 4136 | ACCEPTED | ACCEPTED |
+| Strict replay: bit fields | 1 | 0.21 | 31.08 | - | 0.15 | 67.47 | - | 95 | 4273 | ACCEPTED | ACCEPTED |
+| Strict replay: several basic blocks | 1 | 19.62 | 26.45 | 1.35 | 56.7 | 63.92 | 1.13 | 4252 | 4134 | ACCEPTED | ACCEPTED |
+| Strict replay: loop (`count_mask`) | 1 | 23.03 | 25.49 | 1.11 | 57.53 | 61.76 | 1.07 | 4293 | 4044 | ACCEPTED | ACCEPTED |
+| Strict replay: large deterministic program, 512 instructions | 1 | 89.66 | 109.76 | 1.22 | 167.47 | 186.59 | 1.11 | 4337 | 4295 | ACCEPTED | ACCEPTED |
 
-- **Deterministic programs have no cost from choices.** Their CPU time is 1 % to 14 %
-  higher. Most of it is the check of the library, which each command runs once and
+- **Deterministic programs have no cost from choices.** Their CPU time is between
+  1 % lower and 17 % higher. Most of it is the check of the library, which each command runs once and
   which has more theorems now: a strict replay of the small workload is this check and
   little more. It needs 57 s and then 66 s of CPU time.
 - **The flags workload** had no function proof in Phase 2.5, so it also does more work.
 - **Choices, two results and bit fields** had no function verdict before. For the last
   two, Phase 2.5 stopped at the import. There is thus no regression to measure, and the
   new times are the reference.
-- **Corpus.** The sum of the CPU times of the 81 commands is 3,977 s and then 7,024 s. The
+- **Corpus.** The sum of the CPU times of the 81 commands is 3,977 s and then 6,307 s. The
   number of Lean processes grows from 150 to 228, because more functions get to the
   proof search, and 91 instead of 61 commands or rounds check the library.
 - **Two material regressions.** The first one is in the next table. For the second one,
-  `combine-shift-imm-chain-shlsat` needs 425 s instead of
-  55 s in a run of both trees at the same time. Phase 2.5 rejected `sshlsat_i64` and
+  `combine-shift-imm-chain-shlsat` needs 453 s instead of
+  55 s, but only 111 s instead of 131 s of CPU time. Phase 2.5 rejected `sshlsat_i64` and
   `ushlsat_i64` at the import. Now they have a model, and their 64-bit
-  high products use the Lean limit of 90 s four times (402 s of the 425 s). Both stay
+  high products use the Lean limit of 90 s four times. Both stay
   `UNKNOWN`. The limit bounds this cost, and no result of the file is lost.
 
 Long chains, `test_region_alignment.FixedMachine`, one run of each tree. All rows are
@@ -375,7 +385,8 @@ python3 docs/phase26/diamonds.py . 25 50 100 200
 ```
 
 The raw evidence of the runs in this record is in `.build/phase26/matrix/` of the
-stage checkout: `base-corpus`, `head-corpus-2` (the final source), `head-corpus-1` (the
-same verdicts and the CPU times above), `perf`, `ab-old` and `ab-new` (the slow
-fixture), `chains-old.json` and `chains-new.json`. Each output directory has the
+stage checkout: `base-corpus`, `perf/old` and `ab-old` (the slow fixture) from Phase 2.5,
+`head-corpus-2`, `perf-final` and `ab-final` from the final checker, `chains-old.json` and
+`chains-new.json`. The directories `head-corpus-1`, `perf/new` and `ab-new` are from an
+earlier checker. Strict replay refuses their evidence, and this record does not use them. Each output directory has the
 snapshots, the certificates and the timing record.

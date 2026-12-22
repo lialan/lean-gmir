@@ -140,7 +140,7 @@ def incomplete(text):
 
 class Runner:
     def __init__(self, args, jobs):
-        self.logs, self.records, self.full = args.logs, args.records, args.full
+        self.logs, self.records, self.full, self.slots = args.logs, args.records, args.full, args.slots
         self.env = {k: v for k, v in os.environ.items() if k not in DROPPED} | {"PYTHONDONTWRITEBYTECODE": "1"}
         self.lock, self.scan, self.running, self.stopped = threading.Lock(), threading.Lock(), [], False
         self.before = None
@@ -198,13 +198,13 @@ class Runner:
         self.write(self.path(job, body["log"]), text.encode())
         self.write(self.path(job), json.dumps(dict(body=body, sha256=digest(body))).encode())
 
-    def execute(self, job, log):
+    def execute(self, job, log, held):
         """Run the command. Return None for exit code 0, or the kind of the failure."""
         with open(log, "wb") as out:
             with self.lock:
                 if self.stopped:
                     return "interrupted"
-                process = subprocess.Popen(job.argv, cwd=ROOT, env=self.env | job.env, stdout=out,
+                process = subprocess.Popen(job.argv, cwd=ROOT, env=self.env | job.env | held, stdout=out,
                                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
                 self.running.append(process)
             try:
@@ -232,9 +232,17 @@ class Runner:
             self.kill(process)
 
     def __call__(self, job):
+        """Run one group. With --slots it first waits for a slot, and its time starts after that."""
+        if not self.slots:
+            return self.run(job, {})
+        import slots
+        with slots.slot(stopped=lambda: self.stopped) as number:
+            return self.run(job, {} if number is None else {slots.HELD: str(number)})
+
+    def run(self, job, held):
         log = self.logs / f"{job.name}.log"
         began, start = time.strftime("%Y-%m-%dT%H:%M:%S%z"), time.monotonic()
-        failure = self.execute(job, log)
+        failure = self.execute(job, log, held)
         seconds, text = round(time.monotonic() - start), log.read_bytes().decode(errors="replace")
         if not failure and job.lean and "sorryAx" in text:
             failure = "a Lean statement depends on sorry"
@@ -271,6 +279,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=12, help="how many groups run at the same time (default: 12)")
     ap.add_argument("--serial", type=re.compile, metavar="REGEX",
                     help="groups with such a name run after the others, one at a time")
+    ap.add_argument("--slots", action="store_true",
+                    help="each group holds one slot of tests/slots.py, so all runners of this user share one limit")
     ap.add_argument("--timeout", type=float, metavar="SECONDS", help="time limit of one group (default: none)")
     ap.add_argument("--reuse", action="store_true", help="skip a group that passed in the identical state")
     ap.add_argument("--records", type=Path, metavar="DIR", help="directory of the records of passes, for --reuse")

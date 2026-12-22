@@ -3,7 +3,6 @@
 The reference in this file uses nothing of the pipeline: a value is a string of bits, the least significant bit
 first. A merge joins the strings, an unmerge and an extraction cut them, an insertion replaces a part.
 """
-from concurrent.futures import ThreadPoolExecutor
 import itertools
 from pathlib import Path
 import re
@@ -18,6 +17,7 @@ from region_core.exec import POISON
 import region_graph
 import region_program
 import region_semantics
+from slots import each, slot
 import test_flags
 from test_choice_production import run_pairs
 
@@ -229,8 +229,8 @@ class Functions(unittest.TestCase):
 
         def shard(k):
             return run_pairs(cls.root / str(k), {n: cls.cases[n][:2] for n in names[k::SHARDS]})
-        with ThreadPoolExecutor(SHARDS) as pool:
-            parts = list(pool.map(shard, range(SHARDS)))
+        parts = each(shard, range(SHARDS))
+        cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 

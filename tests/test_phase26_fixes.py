@@ -2,6 +2,7 @@
 
 F26-008 has its test in test_live_extraction.py: that file must run alone.
 """
+import io
 import json
 import os
 from pathlib import Path
@@ -591,6 +592,63 @@ class Slots(Folder):
         self.assertEqual((run.returncode, run.stdout), (3, "text\n"), run.stderr)
 
 
+class Schedule(Folder):
+    """F26-014: the three parts of the Integration gate that run at the same time share one limit.
+
+    The tools are the real ones, in a small project: run_groups.py with `--slots` for the ordinary groups, without it for
+    the groups that start several processes, and measure.py for the corpus. Each job writes which jobs run with it.
+    """
+    JOB = ("import os, time, uuid\nfrom pathlib import Path\nTOP = Path(__file__).resolve().parents[1]\n"
+           "def job(kind):\n    mine = TOP / 'running' / f'{kind}-{uuid.uuid4()}'\n    mine.touch()\n    time.sleep(0.3)\n"
+           "    names = sorted(p.name.split('-')[0] for p in (TOP / 'running').iterdir())\n"
+           "    (TOP / 'seen' / mine.name).write_text(' '.join(names))\n    mine.unlink()\n")
+    TEST = "import unittest\nfrom job import job\nfrom slots import each\nclass T(unittest.TestCase):\n    def test_x(self):\n        {}\n"
+
+    def test_the_gate_has_one_limit(self):
+        def put(name, text):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+            return path
+        for name in ("tests/run_groups.py", "tests/slots.py", "docs/phase26/measure.py"):
+            put(name, (fx.ROOT / name).read_text())
+        for name in ("running", "seen", "tmp"):
+            (self.root / name).mkdir()
+        put("tests/job.py", self.JOB)
+        put("tests/test_main.py", self.TEST.format("job('main')"))
+        put("tests/test_heavy.py", self.TEST.format("each(lambda _: job('heavy'), range(5))"))
+        python = f"#!{fx.sys.executable}\nimport sys\nsys.path.insert(0, {str(self.root / 'tests')!r})\n"
+        put(".lake/build/bin/gmir", python + "from job import job\njob('corpus')\n").chmod(0o755)
+        for k in range(8):
+            for side in ("before", "after"):
+                put(f"corpus/p{k}/{side}.mir", "")
+        lists = {kind: put(f"jobs.{kind}", "".join(f"{kind}{k} test_{kind}\n" for k in range(n)))
+                 for kind, n in (("main", 8), ("heavy", 3))}
+        python = [fx.sys.executable, "-B", "-S"]
+        groups = {k: [*python, "tests/run_groups.py", path, "--logs", self.root / ".build/logs" / k, "--jobs", "16", "--full"]
+                  for k, path in lists.items()}
+        commands = [[*groups["main"], "--slots"], groups["heavy"],
+                    [*python, "docs/phase26/measure.py", "corpus", ".", "corpus", self.root / "out", "--jobs", "16", "--replay"]]
+        # The gate starts without a slot, but this test can have one.
+        env = {k: v for k, v in os.environ.items() if k != slots.HELD} | dict(TMPDIR=str(self.root / "tmp"), GMIR_TEST_JOBS="4")
+        runs = [subprocess.Popen(c, cwd=self.root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                for c in commands]
+        texts = [r.communicate(timeout=120)[0] for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0, 0, 0], texts)
+        seen = [p.read_text().split() for p in (self.root / "seen").iterdir()]
+        self.assertEqual(len(seen), 8 + 3 * 5 + 2 * 8)
+        self.assertEqual(max(map(len, seen)), 4)
+        self.assertTrue(any({"corpus", "heavy"} <= set(s) for s in seen), seen)
+
+    def test_no_test_has_a_pool_of_its_own(self):
+        """`each` is the only way to start several commands at the same time."""
+        # These pools have short jobs that start no Lean process: Git commands and calls with a stand-in for the check.
+        known = {"test_history.py", "test_library_cache.py"}
+        found = {p.name for p in (fx.ROOT / "tests").glob("test_*.py")
+                 if re.search(r"^(?:from|import) (?:concurrent|multiprocessing)", p.read_text(), re.M)}
+        self.assertEqual(found, known)
+
+
 @fx.real_library_check
 class DivisionStatements(Folder):
     """F26-015 and F26-018: the first line `undefined division` of a local statement."""
@@ -1176,6 +1234,49 @@ class GateTools(Folder):
         self.assertFalse(self.output("forged", "UNSUPPORTED", None, "/x: manifest.trust"))
         (self.root / "empty.replay.log").write_text("Traceback\n")
         self.assertFalse(report.nothing_to_replay(self.root, "empty"))
+
+    def test_a_missing_record_stops_the_comparison(self):
+        """F26-056: the fixtures, the runs, the reports and the replays have the same names."""
+        sys.path.insert(0, str(fx.ROOT / "docs/phase26"))
+        self.addCleanup(sys.path.remove, str(fx.ROOT / "docs/phase26"))
+        import report
+        names = ("a", "b", "c")
+        side = dict(sha256="0", triple="amdgcn", layout="")
+        row = dict(status="PROVED", comparison="c", direction="d", basis="function-theorem", scope="Function")
+
+        def compare(*, check=True, old=lambda runs, root: None, new=lambda runs, root: None):
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                for which, change in (("old", old), ("new", new)):
+                    use = dict(seconds=1, cpu=1, peakKB=1, code=0)
+                    rows = {n: dict(use) for n in names}
+                    if which == "new":
+                        rows |= {n + ".replay": dict(use, replay="ACCEPTED") for n in names}
+                    for n in names:
+                        (Path(tmp, which, n)).mkdir(parents=True)
+                        Path(tmp, which, n, "report.json").write_text(json.dumps(
+                            dict(base=side, head=side, forwardOnly=True, functions=dict(f=row))))
+                    runs = dict(checkout="x", jobs=1, pairs=len(names), runs=rows)
+                    change(runs, Path(tmp, which))
+                    Path(tmp, which, "runs.json").write_text(json.dumps(runs))
+                args = SimpleNamespace(old=Path(tmp, "old"), new=Path(tmp, "new"), csv=None, check=check)
+                with patch("sys.stdout", io.StringIO()):
+                    return report.corpus(args)
+
+        def without(name):
+            return lambda runs, root: runs["runs"].pop(name)
+        self.assertFalse(compare())
+        self.assertFalse(compare(check=False, new=lambda runs, root: [runs["runs"].pop(n + ".replay") for n in names]))
+        for name, change in dict(
+                replay=dict(new=without("b.replay")), run=dict(new=without("b")), old_run=dict(old=without("b")),
+                replays=dict(new=lambda runs, root: [runs["runs"].pop(n + ".replay") for n in names]),
+                report=dict(new=lambda runs, root: (root / "b/report.json").unlink()),
+                old_report=dict(old=lambda runs, root: (root / "b/report.json").unlink()),
+                other=dict(new=lambda runs, root: runs["runs"].update({"d.replay": runs["runs"]["a.replay"]})),
+                pairs=dict(new=lambda runs, root: runs.update(pairs=4)),
+                fixture=dict(new=lambda runs, root: (runs["runs"].pop("b"), runs["runs"].pop("b.replay"),
+                                                     runs.update(pairs=2), (root / "b/report.json").unlink()))).items():
+            with self.subTest(name), self.assertRaisesRegex(SystemExit, "differ"):
+                compare(**change)
 
     def test_a_command_of_a_test_has_time_for_a_library_check(self):
         self.assertGreater(fx.COMMAND_LIMIT, proof.replay_limit(1))

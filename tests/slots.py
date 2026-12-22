@@ -4,6 +4,9 @@ A job holds a slot, which is a lock on one of `GMIR_TEST_JOBS` files (default 16
 processes of the user share. So two groups that run at the same time do not add their jobs. A slot ends with
 its process.
 
+`each`, tests/run_groups.py with `--slots`, and docs/phase26/measure.py take the slots. A test that starts several
+commands at the same time uses `each` and no pool of its own.
+
 `python3 tests/slots.py COMMAND..` runs a command in a slot. The command is one job: `each` then runs its
 parts one after the other, and `slot` takes no second slot. So no job waits while it holds a slot.
 """
@@ -15,9 +18,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HELD = "GMIR_TEST_SLOT"
+HERE = threading.local()     # The slot of this thread.
 
 
 def limit():
@@ -27,30 +32,40 @@ def limit():
     return count
 
 
+def held():
+    """The slot that this command or this thread already has, or None."""
+    return int(os.environ[HELD]) if HELD in os.environ else getattr(HERE, "slot", None)
+
+
 @contextmanager
-def slot(directory=None):
-    """Hold one slot. In a command that has a slot, use that one."""
-    if HELD in os.environ:
-        yield int(os.environ[HELD])
+def slot(directory=None, stopped=lambda: False):
+    """Hold one slot. In a command or in a thread that has a slot, use that one. `stopped` ends the wait: no slot, None."""
+    if held() is not None:
+        yield held()
         return
     directory = Path(directory or Path(tempfile.gettempdir()) / f"gmir-test-slots-{os.getuid()}")
     directory.mkdir(mode=0o700, exist_ok=True)
-    while True:
+    while not stopped():
         for k in range(limit()):
             with (directory / str(k)).open("w") as file:
                 try:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     continue
-                yield k
+                HERE.slot = k
+                try:
+                    yield k
+                finally:
+                    HERE.slot = None
                 return
         time.sleep(0.1)
+    yield None
 
 
 def each(function, items):
     """Return the result for each item. The calls run at the same time, each one in a slot."""
     items = list(items)
-    if HELD in os.environ:
+    if held() is not None:
         return [function(x) for x in items]
 
     def job(x):

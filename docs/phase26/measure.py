@@ -9,6 +9,9 @@ built tree, CORPUS has a directory with before.mir and after.mir for each fixtur
 the checkouts' sources. The script writes OUT/<name>/ (the evidence of the run), OUT/<name>.log and OUT/runs.json.
 Use docs/phase26/report.py to compare two runs.
 
+Each command holds one slot of tests/slots.py, so the runs and the tests share one limit. The time of a command does not
+contain the wait for the slot.
+
 Peak memory is the largest resident size of one process of the command, from its `rusage`. It is not a sum.
 """
 import argparse
@@ -21,6 +24,8 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve()
+sys.path.insert(0, str(HERE.parents[2] / "tests"))
+from slots import slot  # noqa: E402
 WRAP = ("import json, resource, subprocess, sys, time\n"
         "start = time.monotonic()\ncode = subprocess.call(sys.argv[2:])\n"
         "u = resource.getrusage(resource.RUSAGE_CHILDREN)\n"
@@ -37,7 +42,7 @@ class Runs:
     def __call__(self, name, *args, output=True, env=None):
         """Run one command. `name` is also the name of its output directory."""
         usage, target = self.out / "usage" / (name + ".json"), self.out / name
-        with (self.out / (name + ".log")).open("wb") as log:
+        with slot(), (self.out / (name + ".log")).open("wb") as log:
             subprocess.run([sys.executable, "-I", "-c", WRAP, usage, ".lake/build/bin/gmir", *map(str, args),
                             *(["--output", str(target)] if output else [])], cwd=self.checkout, stdout=log,
                            stderr=subprocess.STDOUT, env={**os.environ, **(env or {})})
@@ -76,7 +81,6 @@ def corpus(args):
 
 def workloads():
     """Name to {function: (old lines, new lines)}. The text is fixed here, so both checkouts get the same input."""
-    sys.path.insert(0, str(HERE.parents[2] / "tests"))
     import bit_cases
     import choice_flows
     import region_fixtures as fx

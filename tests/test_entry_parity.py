@@ -7,7 +7,8 @@ a real pass in `pass` to `diff` and `offline`.
 The function commands must make the same claim: the same semantic key, theorem and verdict. The commands for local
 statements must make the same statement for one example, and their verdict must agree with the function verdict.
 """
-from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
+from functools import partial
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,7 @@ import region_fixtures as fx
 import gisel
 import proof
 import region_replay
+from slots import each, slot
 from test_regions import gmir
 
 FORWARD = "base.after_refines_base.before"
@@ -90,10 +92,24 @@ def statements(out, claim):
     """The theorem of a function claim and the typed statements of its regions."""
     here = out / claim["path"]
     records = json.loads((here / "instances.json").read_text())["instances"]
-    theorem = here / "function.json"
-    return dict(theorem=json.loads(theorem.read_text())["theorem"] if theorem.is_file() else None,
+    # A claim has exactly one of these files, and an open function has none.
+    found = [json.loads((here / name).read_text()) for name in ("function.json", "refutation.json") if (here / name).is_file()]
+    assert len(found) == (claim["status"] in ("PROVED", "REFUTED")), (claim, len(found))
+    return dict(theorem=[(x["theorem"], x["programs"]) for x in found],
                 contract=json.loads((here / "contract.json").read_text()),
                 regions=[(x["statementKey"], x["dag"], x["status"]) for x in records])
+
+
+def replayed(test, answer):
+    """Strict replay accepts the output and each verdict in it. Return the number of claims of each status.
+
+    A local statement without a verdict has no certificate, so its row is NO_EVIDENCE.
+    """
+    test.assertEqual(answer["status"], "ACCEPTED")
+    for x in answer["manifests"]:
+        want = {"ACCEPTED"} if x["claim"]["status"] in ("PROVED", "REFUTED") else {"ACCEPTED", "NO_EVIDENCE"}
+        test.assertIn(x["status"], want, x)
+    return Counter(x["claim"]["status"] for x in answer["manifests"])
 
 
 class Examples(unittest.TestCase):
@@ -121,11 +137,17 @@ class Examples(unittest.TestCase):
             data = live_repo.verify(gisel.BIN, cls.root / "live", [
                 {"llvm/test/CodeGen/AMDGPU/GlobalISel/parity.mir": live_test(cls.pairs)}])
             return Path(data["output"])
-        with ThreadPoolExecutor(4) as pool:
-            pr = pool.submit(live)
-            cls.out = dict(zip(commands, pool.map(run, commands.items())))
-            cls.out["pr"] = pr.result()
+        cls.out = dict(zip((*commands, "pr"), each(lambda f: f(), (*(partial(run, x) for x in commands.items()), live))))
         cls.live = json.loads((cls.out["pr"] / "report.json").read_text())["runs"][0]["functions"]
+        # `verify FILE` gets the statements that `verify --pr` made.
+        cls.files = {}
+        for name in EXAMPLES.keys() - NO_LOCAL.keys():
+            cls.files[name] = cls.root / f"{name}.mir"
+            shutil.copy(cls.out["pr"] / cls.live[name]["forward"]["rewrite"], cls.files[name])
+        cls.out["local"] = cls.root / "local"
+        with slot():
+            cls.local = gmir("verify", *cls.files.values(), "--output", cls.out["local"])
+        assert cls.local.returncode == 0, cls.local.stderr
 
     def test_the_function_commands_make_one_claim(self):
         tables = {k: claims(self.out[k]) for k in ("both", "forward", "offline")}
@@ -141,37 +163,30 @@ class Examples(unittest.TestCase):
 
     def test_the_local_commands_make_one_statement(self):
         """`verify --pr` extracts a statement from the test file. `verify FILE` and the project reader get its text."""
-        texts = {}
         for name, (_, _, want) in EXAMPLES.items():
             with self.subTest(name):
                 row = self.live[name]
                 if name in NO_LOCAL:
                     self.assertEqual(row["status"], NO_LOCAL[name])
-                    continue
-                self.assertEqual((row["status"], row["forward"]["replay"]), (want, "ACCEPTED"), row)
-                texts[name] = self.out["pr"] / row["forward"]["rewrite"]
-        files = []
-        for name, path in texts.items():
-            files.append(self.root / f"{name}.mir")
-            shutil.copy(path, files[-1])
-        run = gmir("verify", *files, "--output", self.root / "local")
-        self.assertEqual(run.returncode, 0, run.stderr)
-        results = json.loads(run.stdout)["results"]
+                else:
+                    self.assertEqual((row["status"], row["forward"]["replay"]), (want, "ACCEPTED"), row)
+        results = json.loads(self.local.stdout)["results"]
         self.assertEqual(len(results), len(EXAMPLES) - len(NO_LOCAL))
-        for name, row in zip(texts, results, strict=True):
+        for name, row in zip(self.files, results, strict=True):
             with self.subTest(name):
                 self.assertEqual((row["status"], row["semanticKey"]), (EXAMPLES[name][2], self.live[name]["semanticKey"]))
                 # The statement of the live path is the one that the slice reader makes from the two bodies.
-                _, dag, layout = proof.read_rewrite((self.root / f"{name}.mir").read_text())
+                _, dag, layout = proof.read_rewrite(self.files[name].read_text())
                 self.assertEqual(proof.semantic_key(dag, layout, "rewrite_refinement"), row["semanticKey"])
 
     def test_strict_replay_accepts_each_command(self):
-        with ThreadPoolExecutor(4) as pool:
-            answers = dict(zip(self.out, pool.map(region_replay.strict, self.out.values())))
+        answers = dict(zip(self.out, each(region_replay.strict, self.out.values())))
+        self.assertEqual(answers.keys(), {"both", "forward", "offline", "pr", "local"})
         for name, answer in answers.items():
             with self.subTest(name):
-                self.assertEqual(answer["status"], "ACCEPTED")
-                self.assertTrue(answer["manifests"])
+                # One claim for each function and comparison, or one for each local statement.
+                self.assertEqual(replayed(self, answer), Counter(x["status"] for x in claims(self.out[name]).values()) if name != "local" else
+                                 Counter(EXAMPLES[n][2] for n in self.files))
 
 
 @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
@@ -194,9 +209,8 @@ class Compiler(unittest.TestCase):
                 (root / f"{k}.mir").write_text(side)
             commands = dict(diff=["diff", root / "before.mir", root / "after.mir", "--forward"],
                             offline=["offline", fx.offline(root / "saved", dict(base=sides), name=self.PASS)])
-            with ThreadPoolExecutor(2) as pool:
-                for result in pool.map(lambda x: gmir(*x[1], "--output", root / x[0]), commands.items()):
-                    self.assertEqual(result.returncode, 0, result.stderr)
+            for result in each(lambda x: gmir(*x[1], "--output", root / x[0]), commands.items()):
+                self.assertEqual(result.returncode, 0, result.stderr)
             tables = {k: claims(root / k) for k in ("pass", "diff", "offline")}
             changed = {k for k, row in tables["pass"].items() if row["status"] != "NO_GMIR_CHANGE"}
             self.assertGreaterEqual(len(changed), 2, tables["pass"])
@@ -207,6 +221,10 @@ class Compiler(unittest.TestCase):
                     for k, row in rows.items():
                         self.assertEqual([row[f] for f in FIELDS], [rows["pass"][f] for f in FIELDS], k)
                         self.assertEqual(statements(root / k, row), statements(root / "pass", rows["pass"]), k)
+            answers = dict(zip(tables, each(lambda k: region_replay.strict(root / k), tables)))
+            for k, answer in answers.items():
+                with self.subTest(k):
+                    self.assertEqual(replayed(self, answer), Counter(x["status"] for x in tables[k].values()))
 
 
 if __name__ == "__main__":

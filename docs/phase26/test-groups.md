@@ -28,10 +28,15 @@ leanchecker GMIR.Program GMIR.Refute
 | `--logs DIR` | One log for each group that runs. |
 | `--jobs N` | How many groups run at the same time. The default is 12. |
 | `--serial=REGEX` | Groups with such a name run after the others, one at a time. |
+| `--slots` | Each group holds one slot of `tests/slots.py`. All runners, tests and measurements of the user share `GMIR_TEST_JOBS` slots, 16 by default. The time of a group starts when it has its slot. |
 | `--timeout SECONDS` | The time limit of one group. The default is no limit. |
 | `--reuse --records DIR` | Skip a group that passed in the identical state. The two options need each other. |
 | `--full` | Run all groups and ignore all records. This option is stronger than `--reuse`. With `--records`, a pass still makes a record. |
 | `--gate-log FILE` | A log below `.build` that the check script writes during the run. It is not part of the state. |
+
+Do not use `--slots` for a group that starts several commands with `slots.each`. Each of
+its commands takes a slot. If the group has a slot already, its commands run one after
+the other.
 
 The log and record directories must be below `.build` or outside the checkout.
 They must have no file that the runner did not write. The job list cannot be in the

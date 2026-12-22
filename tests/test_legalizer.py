@@ -3,7 +3,6 @@
 The compiler makes the new side, so this test does not choose the legal form. An operation that the legalizer splits,
 widens or lowers needs the results of packages B, C and D together: carries, parts of a value, shifts and poison.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -11,6 +10,7 @@ import unittest
 
 import region_fixtures as fx
 import region_replay
+from slots import each
 from test_regions import gmir
 
 RUN = "llc -mtriple=amdgcn-amd-amdhsa -mcpu={} -run-pass=legalizer %s"
@@ -90,8 +90,7 @@ class Legalizer(unittest.TestCase):
             assert result.returncode == 0, result.stderr
             data, = json.loads((cls.root / cpu / "report.json").read_text())["runs"]
             return data["functions"]
-        with ThreadPoolExecutor(len(CPUS)) as pool:
-            cls.rows = dict(zip(CPUS, pool.map(run, CPUS)))
+        cls.rows = dict(zip(CPUS, each(run, CPUS)))
 
     def test_the_verdicts(self):
         for cpu, rows in self.rows.items():
@@ -107,8 +106,7 @@ class Legalizer(unittest.TestCase):
                         self.assertEqual((row["status"], row["reason"]), OPEN[name])
 
     def test_strict_replay(self):
-        with ThreadPoolExecutor(len(CPUS)) as pool:
-            answers = dict(zip(CPUS, pool.map(lambda cpu: region_replay.strict(self.root / cpu), CPUS)))
+        answers = dict(zip(CPUS, each(lambda cpu: region_replay.strict(self.root / cpu), CPUS)))
         for cpu, answer in answers.items():
             with self.subTest(cpu):
                 self.assertEqual(answer["status"], "ACCEPTED")

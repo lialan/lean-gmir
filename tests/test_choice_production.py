@@ -3,7 +3,6 @@
 `Production` runs the pairs of choice_cases.py (2 bits) and choice_flows.py (32 bits). A method
 `test_cNN` has the acceptance case CNN, and `OPEN` lists each correct pair without a verdict.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -19,6 +18,7 @@ import region_fixtures as fx
 import region_replay
 from region_core import proofplan
 from region_core.canon import RegionError, digest
+from slots import each, slot
 from test_flags import AXIOMS, environment, gmir, replay
 from test_region_replay import edit, reseal
 
@@ -80,8 +80,8 @@ class Production(unittest.TestCase):
 
         def shard(k):
             return run_pairs(cls.root / str(k), {n: cls.cases[n] for n in names[k::SHARDS]})
-        with ThreadPoolExecutor(SHARDS) as pool:
-            parts = list(pool.map(shard, range(SHARDS)))
+        parts = each(shard, range(SHARDS))
+        cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 
@@ -295,8 +295,7 @@ class Forgery(unittest.TestCase):
                 return region_replay.strict(path)["status"]
             except (RegionError, region_replay.proof.Rejected) as exc:
                 return f"REJECTED: {exc}"
-        with ThreadPoolExecutor(5) as pool:
-            results = list(pool.map(attempt, (None, *changes)))
+        results = each(attempt, (None, *changes))
         for change, result in zip((None, *changes), results, strict=True):
             with self.subTest(change.__name__ if change else "unchanged"):
                 self.assertRegex(result, "^REJECTED: " if change else "^ACCEPTED$")

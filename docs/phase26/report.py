@@ -7,7 +7,8 @@
 OLD and NEW are output directories of `measure.py corpus` or `measure.py perf`. `--csv` writes one row for each function
 with another verdict or reason. With `--check` the exit code is 1 if a function claim of OLD is lost or contradicted in
 NEW, if NEW has a claim without function evidence, or if a strict replay in NEW failed. The two runs must have the same
-inputs, the same functions and the same direction.
+inputs, the same functions and the same direction. Each run must have a record and a report for each fixture, and with
+`--check` NEW must also have one replay record for each fixture. A missing or an additional record stops the comparison.
 
 Strict replay refuses an output without region evidence, because it has nothing to check. That is not a failure if the
 output also claims nothing. `nothing_to_replay` decides this from the files of the run, and the table counts these outputs.
@@ -111,6 +112,14 @@ def table(head, rows):
 
 def corpus(args):
     (old_runs, old), (new_runs, new) = load(args.old), load(args.new)
+    for runs, reports, root in ((old_runs, old, args.old), (new_runs, new, args.new)):
+        names = {n for n in runs["runs"] if not n.endswith(".replay")}
+        again = {n.removesuffix(".replay") for n in runs["runs"].keys() - names}
+        if len(names) != runs["pairs"] or names != reports.keys():
+            sys.exit(f"{root}: {runs['pairs']} pairs, but the records and reports differ: {sorted(names ^ reports.keys())}")
+        complete = again == names if args.check and runs is new_runs else again <= names
+        if not complete:
+            sys.exit(f"{root}: the replay records differ: {sorted(names ^ again)}")
     rows = list(functions(old, new))
     print(f"Old: `{old_runs['checkout']}`, {old_runs['jobs']} jobs. New: `{new_runs['checkout']}`, {new_runs['jobs']} jobs. "
           f"{len(old)} pairs.\n")

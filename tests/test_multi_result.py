@@ -1,5 +1,4 @@
 """Integer instructions with two results (Phase 2.6, M01): semantics, function theorems, refutations, replay."""
-from concurrent.futures import ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -15,6 +14,7 @@ from region_core.exec import POISON
 from region_graph import CARRY, DIVREM, OVERFLOW, PAIRS, check_operands
 import region_program
 import region_semantics
+from slots import each, slot
 import test_flags
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -368,8 +368,8 @@ class Functions(unittest.TestCase):
             if code:
                 raise AssertionError(err)
             return json.loads((here / "out/report.json").read_bytes())["functions"], answer["manifests"]
-        with ThreadPoolExecutor(SHARDS) as pool:
-            parts = list(pool.map(shard, range(SHARDS)))
+        parts = each(shard, range(SHARDS))
+        cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 
