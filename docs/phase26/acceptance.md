@@ -8,9 +8,11 @@ performance results.
   of the corpus have the same verdict. There are 50 new function proofs.
 - The gate of the Integration stage ran the 16 regression groups on the source of commit
   `71c34e5`: 300 jobs with 991 tests, no failure and no reused result. Four of the tests
-  skipped themselves.
+  skipped themselves. The gate of the Release stage runs all of them again on the
+  delivered source, because this stage changes the checker. The stage has a commit only
+  if this gate passes.
 - The eight P0 issues and the 77 acceptance cases have a [ledger](#deliverables) with
-  their results. [deferred.md](deferred.md) has the 61 review findings: no finding is
+  their results. [deferred.md](deferred.md) has the 62 review findings: no finding is
   open for Phase 2.6, and one moved to Phase 2.7.
 - 21 test modules, 11 single tests and one Lean file need another repository and were
   not run. The [list](#tests-that-were-not-run) has their names.
@@ -22,9 +24,9 @@ performance results.
 | --- | --- |
 | Baseline | `a704fd0c63369949e9a23ded543e273e39407c59`, the consolidated Phase 2.5 revision |
 | Delivered change | `fa6ce1d6272fe07edb164d431e341ffcab2e110b` to the commit of the Release stage, which is the commit that has this text |
-| Measured source | `71c34e50cb80d9248f8ef9e37d15adff5c554bba`, the commit of the Integration stage. The runs were before the commit, so their records name its parent `2cb1a30` with the mark `-dirty` |
-| Checker digest | `c289270d60254e66885cd2b36f32f31d5364c606043babc14d62b59d0305e44e`. Each manifest of the measured evidence has it, and the delivered source has it |
-| Release stage | Changes documents, `report.py` and one test module. No Lean file, no file of the pipeline and no other test changes, so the results of Integration stay valid |
+| Measured source | The delivered source. The runs were before the commit, so their records name its parent `71c34e50cb80d9248f8ef9e37d15adff5c554bba`, the commit of the Integration stage, with the mark `-dirty` |
+| Checker digest | `02edd1bd9a2ce10ab0ad96eba15bad32bf857bbc379bb7bfa922884a6fb6baaa`. Each manifest of the corpus run and of the workloads has it, and the delivered source has it |
+| Release stage | Changes one rule of the checker: a local statement refuses a `G_IMPLICIT_DEF` that several `G_FREEZE` read ([choices.md](choices.md#local-statements)). `frozen.py` has the rule, and a comment in `Freeze.lean` names it. The other changes are documents, `report.py`, one example and tests |
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` |
 | Lean | `leanprover/lean4:v4.37.0`, no packages |
 | Corpus | The 81 pairs of Phase 2.5 with 771 functions. `report.py` stops if an input hash, a triple or a data layout differs between the two runs |
@@ -83,7 +85,9 @@ the Lean evaluator.
 
 `ChoiceProgram` is not a second meaning: a program without a choice site is a
 `Program`, and `region_program.programs` selects the model by the sites. A
-deterministic function thus has no cost from choices.
+deterministic function thus has no cost from choices. A local statement with a
+`G_FREEZE` uses `Freeze.Valid`, and it is refused if the two models can differ
+([choices.md](choices.md#local-statements)).
 
 Each command gives its functions to `regions.Batch`, so a new operation needs one Lean
 meaning, one table entry and one rendering, and no change for a command. An error in
@@ -113,7 +117,8 @@ The comparison of the theorem includes the programs, and for a `REFUTED` pair it
 `refutation.json`.
 
 The local path has no verdict for the other 4 pairs: its text reader has no
-`G_FREEZE` and no merge on AMDGPU, and for one pair the search has no proof. There is
+`G_FREEZE` together with arithmetic and no merge on AMDGPU, and for one pair the search
+has no proof. There is
 no contradiction, and no option selects another meaning.
 
 ## Regression matrix
@@ -121,7 +126,7 @@ no contradiction, and no option selects another meaning.
 [matrix.py](../../tests/matrix.py) puts each test of the repository into exactly one
 group. The commands for the groups 13 and 16 are [below](#commands).
 
-| Group | Subject | Where | Tests that ran in the gate |
+| Group | Subject | Where | Tests that ran in the gate of Integration |
 | --- | --- | --- | --- |
 | 1 | Lean builds and proof audits | `lake build`, `leanchecker` on all three libraries, 14 Lean files, `tests/TrustProbe.lean`, `integration/reflection.sh`, the audits | 59 |
 | 2 | Verification pipeline | `test_cli.py` (complete), `test_pipeline.py`, `test_regions.py` and others | 436 |
@@ -154,9 +159,14 @@ holds a slot of [slots.py](../../tests/slots.py). `Schedule` in
 [test_phase26_fixes.py](../../tests/test_phase26_fixes.py) runs the parallel parts of the
 gate with the real tools and counts the jobs.
 
-The log of the gate is `.build/phase26/Integration.gate.log` (SHA-256
-`83ad7cf13fd3c9472b84c7cab5cda6d6f33b0a7f84221d6d64da8cee401c1d10`), and the log of each
-job is below `.build/phase26/Integration-gate/`. These files are not in the repository.
+The numbers in the table are from the gate of the Integration stage on `71c34e5`. Its
+log is `.build/phase26/Integration.gate.log` (SHA-256
+`83ad7cf13fd3c9472b84c7cab5cda6d6f33b0a7f84221d6d64da8cee401c1d10`). The Release stage
+adds four tests to group 12. Its gate runs the same groups on the delivered source, then
+builds a clean export and replays the recorded evidence. Its log is
+`.build/phase26/Release.gate.log`, and the log of each job is below
+`.build/phase26/Integration-gate/` and `.build/phase26/Release-gate/`. These files are
+not in the repository.
 
 The legalizer functions have these results on both processors: 9 `PROVED`, 7
 unchanged, and 9 without a verdict. Eight of the last ones are operations on `i8`.
@@ -248,7 +258,7 @@ present state:
 
 | Item | State | Evidence |
 | --- | --- | --- |
-| 1 Committed source | Closed | The gate ran the complete matrix, the corpus and the isolated RegionCore build on the source of `71c34e5` |
+| 1 Committed source | Closed | The gate ran the complete matrix, the corpus and the isolated RegionCore build on the source of `71c34e5`, and the Release gate runs them on the delivered source |
 | 2 Lost claims (U04) | Open for the owner | [The table above](#claims-that-phase-25-gave-up): 20 of the 49 function proofs are back. No record has a personal approval of the other losses |
 | 3 Requests of more commands (U02) | Closed, except for the keys of `review` | [Entry points](#entry-points) compares 13 pairs, the output of a real pass and live requests. `review` gives its pairs to the same batch and gets function theorems (`test_report` in `test_gisel.py`), but no test compares its semantic keys |
 | 4 Tampering and `--strict-ci` (U05, U07, U09) | Partly open | Strict replay accepts the 8 outputs of [entry points](#entry-points). The tests forge the evidence of `diff` and `offline`. All commands write one format, and one function reads it. No test forges the output of `pass`, `review` or a live request, or runs `--strict-ci` with them |
@@ -266,52 +276,57 @@ limits or a decision of the owner.
 [measure.py](measure.py) ran each workload with both trees. The runs of Phase 2.6 are from
 the final checker, and strict replay with this checker accepts the evidence of each
 workload. They are later than the runs of Phase 2.5. The host has 32 cores and also ran
-other jobs: the load was between 42 and 87 for Phase 2.5 and between 42 and 63 for Phase
+other jobs: the load was between 34 and 93 for Phase 2.5 and between 25 and 51 for Phase
 2.6. So the wall times are not exact, and the CPU times are the better comparison. The
 wall time is the best of the runs, and the CPU time is the median. A ratio is given only
 for equal results. The peak is the largest process and not a sum.
 
 | Workload | Runs | Wall 2.5, s | Wall 2.6, s | Ratio | CPU 2.5, s | CPU 2.6, s | Ratio | Peak 2.5, MB | Peak 2.6, MB | Result 2.5 | Result 2.6 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Small straight-line rewrite | 3 | 75.8 | 50.88 | 0.67 | 125.85 | 124.19 | 0.99 | 4967 | 4221 | PROVED | PROVED |
-| Arithmetic with flags | 3 | 50.28 | 43.43 | - | 117.2 | 135.6 | - | 4370 | 4469 | REGIONS_PROVED | PROVED |
-| Nondeterministic choices | 3 | 54.71 | 123.41 | - | 123.11 | 262.5 | - | 4810 | 4411 | UNSUPPORTED | PROVED |
-| Two results | 3 | 0.22 | 54.75 | - | 0.18 | 132.39 | - | 95 | 4252 | UNSUPPORTED | PROVED |
-| Bit fields | 3 | 0.22 | 52.27 | - | 0.16 | 131.96 | - | 95 | 4377 | UNSUPPORTED | PROVED |
-| Several basic blocks | 3 | 39.42 | 53.75 | 1.36 | 110.42 | 127.16 | 1.15 | 4822 | 4348 | PROVED | PROVED |
-| Loop (`count_mask`) | 3 | 38.11 | 54.27 | 1.42 | 109.75 | 127.94 | 1.17 | 4680 | 4305 | PROVED | PROVED |
-| Large deterministic program, 512 instructions | 3 | 107.67 | 90.53 | 0.84 | 223.75 | 250.81 | 1.12 | 4503 | 4348 | PROVED | PROVED |
-| Incremental, empty cache | 1 | 85.94 | 113.13 | 1.32 | 219.21 | 244.35 | 1.11 | 4301 | 4421 | PROVED | PROVED |
-| Incremental, warm cache | 3 | 29.16 | 31.79 | 1.09 | 60.43 | 70.0 | 1.16 | 4274 | 4240 | PROVED | PROVED |
-| Strict replay: small straight-line rewrite | 1 | 34.78 | 26.48 | 0.76 | 57.18 | 65.97 | 1.15 | 4361 | 4179 | ACCEPTED | ACCEPTED |
-| Strict replay: arithmetic with flags | 1 | 21.97 | 38.31 | - | 54.94 | 66.19 | - | 4449 | 4004 | ACCEPTED | ACCEPTED |
-| Strict replay: nondeterministic choices | 1 | 27.97 | 38.59 | - | 57.65 | 69.01 | - | 4874 | 4041 | ACCEPTED | ACCEPTED |
-| Strict replay: two results | 1 | 0.22 | 31.38 | - | 0.16 | 69.36 | - | 95 | 4136 | ACCEPTED | ACCEPTED |
-| Strict replay: bit fields | 1 | 0.21 | 31.08 | - | 0.15 | 67.47 | - | 95 | 4273 | ACCEPTED | ACCEPTED |
-| Strict replay: several basic blocks | 1 | 19.62 | 26.45 | 1.35 | 56.7 | 63.92 | 1.13 | 4252 | 4134 | ACCEPTED | ACCEPTED |
-| Strict replay: loop (`count_mask`) | 1 | 23.03 | 25.49 | 1.11 | 57.53 | 61.76 | 1.07 | 4293 | 4044 | ACCEPTED | ACCEPTED |
-| Strict replay: large deterministic program, 512 instructions | 1 | 89.66 | 109.76 | 1.22 | 167.47 | 186.59 | 1.11 | 4337 | 4295 | ACCEPTED | ACCEPTED |
+| Small straight-line rewrite | 3 | 75.8 | 58.16 | 0.77 | 125.85 | 126.5 | 1.01 | 4967 | 4279 | PROVED | PROVED |
+| Arithmetic with flags | 3 | 50.28 | 49.48 | - | 117.2 | 128.81 | - | 4370 | 4433 | REGIONS_PROVED | PROVED |
+| Nondeterministic choices | 3 | 54.71 | 101.51 | - | 123.11 | 252.37 | - | 4810 | 4337 | UNSUPPORTED | PROVED |
+| Two results | 3 | 0.22 | 50.42 | - | 0.18 | 132.64 | - | 95 | 4489 | UNSUPPORTED | PROVED |
+| Bit fields | 3 | 0.22 | 60.98 | - | 0.16 | 133.16 | - | 95 | 4255 | UNSUPPORTED | PROVED |
+| Several basic blocks | 3 | 39.42 | 47.8 | 1.21 | 110.42 | 125.56 | 1.14 | 4822 | 4358 | PROVED | PROVED |
+| Loop (`count_mask`) | 3 | 38.11 | 55.22 | 1.45 | 109.75 | 128.04 | 1.17 | 4680 | 4628 | PROVED | PROVED |
+| Large deterministic program, 512 instructions | 3 | 107.67 | 97.11 | 0.90 | 223.75 | 246.31 | 1.10 | 4503 | 4327 | PROVED | PROVED |
+| Incremental, empty cache | 1 | 85.94 | 60.46 | 0.70 | 219.21 | 234.66 | 1.07 | 4301 | 4157 | PROVED | PROVED |
+| Incremental, warm cache | 3 | 29.16 | 24.19 | 0.83 | 60.43 | 64.67 | 1.07 | 4274 | 4358 | PROVED | PROVED |
+| Strict replay: small straight-line rewrite | 1 | 34.78 | 27.71 | 0.80 | 57.18 | 60.89 | 1.06 | 4361 | 4343 | ACCEPTED | ACCEPTED |
+| Strict replay: arithmetic with flags | 1 | 21.97 | 31.36 | - | 54.94 | 64.82 | - | 4449 | 4252 | ACCEPTED | ACCEPTED |
+| Strict replay: nondeterministic choices | 1 | 27.97 | 28.44 | - | 57.65 | 65.33 | - | 4874 | 4123 | ACCEPTED | ACCEPTED |
+| Strict replay: two results | 1 | 0.22 | 27.92 | - | 0.16 | 69.7 | - | 95 | 4076 | ACCEPTED | ACCEPTED |
+| Strict replay: bit fields | 1 | 0.21 | 34.17 | - | 0.15 | 67.2 | - | 95 | 4482 | ACCEPTED | ACCEPTED |
+| Strict replay: several basic blocks | 1 | 19.62 | 29.07 | 1.48 | 56.7 | 62.51 | 1.10 | 4252 | 4115 | ACCEPTED | ACCEPTED |
+| Strict replay: loop (`count_mask`) | 1 | 23.03 | 26.05 | 1.13 | 57.53 | 61.74 | 1.07 | 4293 | 4070 | ACCEPTED | ACCEPTED |
+| Strict replay: large deterministic program, 512 instructions | 1 | 89.66 | 63.92 | 0.71 | 167.47 | 183.85 | 1.10 | 4337 | 4077 | ACCEPTED | ACCEPTED |
 
 - **Deterministic programs have no cost from choices.** Their CPU time is between
-  1 % lower and 17 % higher. Most of it is the check of the library, which each command runs once and
+  1 % and 17 % higher. Most of it is the check of the library, which each command runs once and
   which has more theorems now: a strict replay of the small workload is this check and
-  little more. It needs 57 s and then 66 s of CPU time.
+  little more. It needs 57 s and then 61 s of CPU time.
 - **The flags workload** had no function proof in Phase 2.5, so it also does more work.
 - **Choices, two results and bit fields** had no function verdict before. For the last
   two, Phase 2.5 stopped at the import. There is thus no regression to measure, and the
   new times are the reference.
-- **Corpus.** The sum of the CPU times of the 81 commands is 3,977 s and then 6,307 s. The
+- **Corpus.** The sum of the CPU times of the 81 commands is 3,977 s and then 5,192 s. The
+  second run had two Lean threads for each process and the first one the default of four, so
+  the two sums are not exactly comparable. With four threads, the checker of `71c34e5` needed
+  6,307 s for the same results. The
   number of Lean processes grows from 150 to 228, because more functions get to the
   proof search, and 91 instead of 61 commands or rounds check the library.
 - **Two material regressions.** The first one is in the next table. For the second one,
-  `combine-shift-imm-chain-shlsat` needs 453 s instead of
-  55 s, but only 111 s instead of 131 s of CPU time. Phase 2.5 rejected `sshlsat_i64` and
+  `combine-shift-imm-chain-shlsat` needs 438 s instead of
+  55 s, but only 105 s instead of 131 s of CPU time. Phase 2.5 rejected `sshlsat_i64` and
   `ushlsat_i64` at the import. Now they have a model, and their 64-bit
   high products use the Lean limit of 90 s four times. Both stay
   `UNKNOWN`. The limit bounds this cost, and no result of the file is lost.
 
 Long chains, `test_region_alignment.FixedMachine`, one run of each tree. All rows are
-`PROVED`:
+`PROVED`. This table and the next one are from the source of `71c34e5`. The change of the
+Release stage is only in the reader of local freeze statements, which these runs do not
+use. The gate runs the chains again:
 
 | Instructions | Mode | Lean 2.5, s | Lean 2.6, s | CPU 2.5, s | CPU 2.6, s | Peak 2.5, GB | Peak 2.6, GB |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -417,7 +432,7 @@ python3 docs/phase26/diamonds.py . 25 50 100 200
 
 The raw evidence of the runs in this record is in `.build/phase26/matrix/` of the
 stage checkout: `base-corpus`, `perf/old` and `ab-old` (the slow fixture) from Phase 2.5,
-`head-corpus-2`, `perf-final` and `ab-final` from the final checker, `chains-old.json` and
-`chains-new.json`. The directories `head-corpus-1`, `perf/new` and `ab-new` are from an
-earlier checker. Strict replay refuses their evidence, and this record does not use them. Each output directory has the
+`head-corpus-3`, `perf-final` and `ab-final` from the final checker, `chains-old.json` and
+`chains-new.json`. The directories `head-corpus-1`, `head-corpus-2`, `perf-final-c289`,
+`ab-final-c289`, `perf/new` and `ab-new` are from earlier checkers. Strict replay refuses their evidence, and this record does not use them. Each output directory has the
 snapshots, the certificates and the timing record.

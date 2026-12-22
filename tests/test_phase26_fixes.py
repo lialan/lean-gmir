@@ -3,7 +3,9 @@
 F26-008 has its test in test_live_extraction.py: that file must run alone.
 """
 import ast
+import inspect
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1163,6 +1165,155 @@ class PhysicalOutputs(Pairs):
                       "(eo := .stop 1) (en := .stop 1) (by decide +kernel)"]
         run, _ = region_program.run_lean("\n".join(lines) + "\n", 300)
         self.assertEqual((run.returncode, run.stdout), (0, ""))
+
+
+@fx.real_library_check
+class SharedDefinition(Folder):
+    """Release: the local freeze statements read a G_IMPLICIT_DEF as `ChoiceProgram` does, or they refuse it.
+
+    `ChoiceProgram` gives one value to all reads of one definition. The local model has a choice for each freeze.
+    """
+    LANES = """%x:_(<2 x i32>) = G_IMPLICIT_DEF
+%v:_(<2 x i32>) = G_FREEZE %x
+%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v
+ret %a, %b, %a
+"""
+    SHARED = """%x:_(i32) = G_IMPLICIT_DEF
+%a:_(i32) = G_FREEZE %x
+%b:_(i32) = G_FREEZE %x
+ret %a, %b, %a
+"""
+    SPLAT = """%x:_(i32) = G_IMPLICIT_DEF
+%s:_(<2 x i32>) = G_BUILD_VECTOR %x, %x
+%v:_(<2 x i32>) = G_FREEZE %s
+%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %v
+ret %a, %b, %a
+"""
+    TWO = SHARED.replace("%a:_", "%y:_(i32) = G_IMPLICIT_DEF\n%a:_", 1).replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %y")
+    # A second freeze of a frozen value makes no choice.
+    AGAIN = SHARED.replace("%b:_(i32) = G_FREEZE %x", "%b:_(i32) = G_FREEZE %a")
+    REASON = "ambiguous-undefined-value: several G_FREEZE read one G_IMPLICIT_DEF"
+
+    # The decoder before the correction. The source of `frozen.py` stays as it is, so the checker digest is the present one.
+    EARLIER = """import frozen, inspect
+source = inspect.getsource(frozen.decode)
+assert source.count("if args[0] in undefined:") == 1
+exec(source.replace("if args[0] in undefined:", "if False:"), vars(frozen))
+"""
+
+    def write(self, name, *sides):
+        path = self.root / (name + ".mir")
+        path.write_text("=>\n".join(sides))
+        return path
+
+    def test_both_directions(self):
+        cases = dict(split=(self.LANES, self.SHARED), join=(self.SHARED, self.LANES), splat=(self.LANES, self.SPLAT),
+                     same=(self.SHARED, self.SHARED), one=(self.AGAIN, self.SHARED),
+                     two=(self.LANES, self.TWO), again=(self.AGAIN, self.AGAIN), wrong=(self.LANES, self.AGAIN))
+        out = self.root / "out"
+        run = gmir("verify", *(self.write(n, *pair) for n, pair in cases.items()), "--equiv", "--output", out)
+        rows = dict(zip(cases, json.loads(run.stdout)["results"], strict=True))
+        for name in ("split", "join", "splat", "same", "one"):
+            self.assertEqual((rows[name]["status"], rows[name]["reason"]), ("UNSUPPORTED", self.REASON), name)
+            self.assertNotIn("certificate", rows[name])
+        self.assertEqual({n: rows[n]["status"] for n in ("two", "again", "wrong")},
+                         dict(two="PROVED", again="PROVED", wrong="REFUTED"))
+        # One value for two outputs is a possible result of two values, and not the other way round.
+        self.assertEqual([rows["wrong"][d]["status"] for d in proof.DIRECTIONS], ["PROVED", "REFUTED"])
+        self.assertEqual(region_replay.strict(out)["status"], "ACCEPTED")
+
+    def test_replay_rejects_the_earlier_reading(self):
+        """An earlier tool made certificates for both directions. The certificate alone and the directory are rejected."""
+        code = ("import runpy, sys\nsys.path[:0] = [%r, %r]\n" % tuple(
+            str(fx.ROOT / d) for d in ("integration", "region-core/python")) + self.EARLIER + """
+import proof
+from worker import canonical
+
+def checked(jobs, *, fresh=True):
+    # `proof.checked_results` without its new process, which has the present decoder.
+    data = [canonical(package) + bytes([10]) for package, _, _ in jobs]
+    results = proof.replay_many([(raw, path.read_bytes()) for raw, (_, path, _) in zip(data, jobs)])
+    for raw, result, (_, _, certificate) in zip(data, results, jobs):
+        certificate.write_bytes(raw)
+        result["certificate"] = str(certificate)
+    return results
+
+proof.checked_results = checked
+sys.argv = ["gmir", *sys.argv[1:]]
+runpy.run_path(%r, run_name="__main__")
+""" % str(fx.ROOT / "integration/cli.py"))
+        path, out = self.write("split", self.LANES, self.SHARED), self.root / "out"
+        run = subprocess.run([sys.executable, "-B", "-S", "-c", code, "verify", path, "--equiv", "--output", out],
+                             capture_output=True, text=True, cwd=fx.ROOT)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        row, = json.loads(run.stdout)["results"]
+        # The reverse direction is wrong for a definition with one value.
+        self.assertEqual([row[d]["status"] for d in ("forward", "reverse")], ["PROVED", "PROVED"])
+        with self.assertRaisesRegex(proof.Rejected, "statement semanticKey"):
+            region_replay.strict(out)
+        certificate, = out.glob("*.gmir")
+        single = gmir("replay", certificate, "--rewrite", path)
+        self.assertEqual((single.returncode, json.loads(single.stderr)["diagnostic"]), (1, "REPLAY_REJECTED"))
+
+    @staticmethod
+    def sides():
+        """Each side with a live-in, two definitions, two freezes and two outputs, without its unused lines."""
+        for first, second in itertools.product(("%x", "%u", "%v"), ("%x", "%u", "%v", "%a")):
+            for outputs in itertools.product(("%a", "%b"), repeat=2):
+                freezes = {"%a": first, "%b": second}
+                used = set(outputs) | ({"%a"} if "%b" in outputs and second == "%a" else set())
+                yield {n: r for n, r in freezes.items() if n in used}, outputs
+
+    @staticmethod
+    def text(side):
+        freezes, outputs = side
+        lines = [f"{n}:_(i1) = G_IMPLICIT_DEF" for n in ("%u", "%v") if n in freezes.values()]
+        return "\n".join([*lines, *(f"{n}:_(i1) = G_FREEZE {r}" for n, r in freezes.items()), "ret " + ", ".join(outputs), ""])
+
+    @staticmethod
+    def results(side, x):
+        """The results in `ChoiceProgram`: a value for each definition, and a value for each freeze of poison."""
+        freezes, outputs = side
+        found = set()
+        for u, v, *coins in itertools.product((0, 1), repeat=4):
+            values = {"%x": x, "%u": u, "%v": v}
+            for (name, read), coin in zip(freezes.items(), coins):
+                values[name] = coin if values[read] is None else values[read]
+            found.add(tuple(values[n] for n in outputs))
+        return found
+
+    def test_each_small_statement_agrees_with_the_choice_model(self):
+        import frozen
+        earlier = dict(vars(frozen))
+        exec(self.EARLIER.replace("import frozen, inspect", "").replace("vars(frozen)", "earlier"),
+             dict(frozen=frozen, inspect=inspect, earlier=earlier))
+        sides = list({self.text(s): s for s in self.sides()}.values())
+        table = {self.text(s): [self.results(s, x) for x in (0, 1, None)] for s in sides}
+
+        def shared(side):
+            reads = [r for r in side[0].values() if r in ("%u", "%v")]
+            return len(reads) != len(set(reads))
+        counts, wrong = dict(PROVED=0, REFUTED=0, refused=0), set()
+        for old, new in itertools.product(sides, repeat=2):
+            a, b = self.text(old), self.text(new)
+            text = "inputs %x:_(i1)\n" + a + "=>\n" + b
+            want = "PROVED" if all(t <= s for s, t in zip(table[a], table[b])) else "REFUTED"
+            if shared(old) or shared(new):
+                counts["refused"] += 1
+                with self.assertRaisesRegex(Unsupported, self.REASON):
+                    read_rewrite(text)
+                with patch.object(frozen, "decode", earlier["decode"]):
+                    _, dag, _ = read_rewrite(text)
+                got = "PROVED" if "choices" in frozen.search(dag["outputs"]) else "REFUTED"
+                if got != want:
+                    wrong.add((got, want))
+                continue
+            _, dag, _ = read_rewrite(text)
+            self.assertEqual("PROVED" if "choices" in frozen.search(dag["outputs"]) else "REFUTED", want, text)
+            counts[want] += 1
+        self.assertTrue(all(n >= 50 for n in counts.values()), counts)
+        # The earlier decoder gave wrong verdicts of both kinds.
+        self.assertEqual(wrong, {("PROVED", "REFUTED"), ("REFUTED", "PROVED")})
 
 
 @fx.real_library_check

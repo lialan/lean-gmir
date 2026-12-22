@@ -1,4 +1,10 @@
-"""Joint refinement for frozen lanes, before pure DAG interning."""
+"""Joint refinement for frozen lanes, before pure DAG interning.
+
+A frozen G_IMPLICIT_DEF is a free choice of its G_FREEZE (`Freeze.Read` without a live-in). This agrees with
+`ChoiceProgram`, where a definition is one `pick`, only if one independent G_FREEZE reads the definition: two of them
+read one value in `ChoiceProgram`, and two values if each use of undef has its own. The pin does not decide this, so
+`decode` refuses such a definition, as `region_choice.sharing` does for a function. Each lane is a definition of its own.
+"""
 from mir import Unsupported, expect
 
 
@@ -11,7 +17,7 @@ def decode(obj, layout):
 
     def side(stmts):
         lanes = {x:(w,i) for i,(x,w) in enumerate(inputs.items())}
-        frozen, projected = {}, {}
+        frozen, projected, undefined = {}, {}, set()
         for name, op, widths, args in stmts:
             if op == "G_IMPLICIT_DEF":
                 lanes[name] = widths[0], None
@@ -33,6 +39,10 @@ def decode(obj, layout):
                     raise Unsupported("freeze requires a live-in or implicit definition")
                 width, index = lanes[args[0]]
                 expect(widths == [width], "freeze width")
+                if index is None:
+                    if args[0] in undefined:
+                        raise Unsupported("ambiguous-undefined-value: several G_FREEZE read one G_IMPLICIT_DEF")
+                    undefined.add(args[0])
                 frozen[name] = width, [index, len(frozen)]
             else:
                 raise Unsupported("operation in freeze region " + op)

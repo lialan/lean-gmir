@@ -110,7 +110,7 @@ The audit read these files at the model pin
 | Operand and result types | `llvm/include/llvm/Target/GenericOpcodes.td` |
 | Shapes, offsets and bitcast types | `llvm/lib/CodeGen/MachineVerifier.cpp`: cases `G_BITCAST`, `G_MERGE_VALUES`, `G_UNMERGE_VALUES`, `G_EXTRACT`, `G_INSERT` |
 | Narrow forms | `llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp`: `narrowScalarExtract`, `narrowScalarInsert`, `lowerExtract`, `lowerInsert` |
-| Bitcast keeps the bits | `llvm/docs/LangRef.rst`, `bitcast .. to` |
+| Bitcast keeps the bits | `llvm/docs/LangRef.md`, `bitcast .. to` |
 
 ## Limits
 

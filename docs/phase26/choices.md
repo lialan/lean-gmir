@@ -93,7 +93,8 @@ lists the definitions for which the two readings can give different behaviors.
 A use in another block is in this list if a loop has the use and not the definition.
 A function with such a definition gets no function verdict: the renderer calls
 `ChoiceProgram.require_supported`, for a proof and for a refutation. Strict replay
-uses the same renderer.
+uses the same renderer. The statements without a function have the
+[same rule](#local-statements).
 
 ## Proof rules
 
@@ -156,6 +157,51 @@ A correct pair without a verdict has one of these reasons:
 | `ambiguous-undefined-value` | the pin permits two readings of an undefined value |
 | `implicit-def-copy` | the pinned pass does not change this `COPY` or PHI to `IMPLICIT_DEF` |
 | `implicit-def-undef-operand` | an instruction has an `undef` operand and an ordinary use of a register without a value, and the pin does not say that both read one value |
+
+### Local statements
+
+`check`, `prove`, `verify FILE` and the value slices of the live commands do not use
+`ChoiceProgram`. A rewrite with a `G_FREEZE` uses `Freeze.Valid`
+([Freeze.lean](../../GMIR/Freeze.lean), [frozen.py](../../integration/frozen.py)), which
+has a choice for each freeze and none for a definition. The two models agree if at most
+one independent `G_FREEZE` reads each lane of a `G_IMPLICIT_DEF`:
+
+- `local_freeze` in [RegionChoice.lean](../../tests/RegionChoice.lean) proves that both
+  then have the same results, and `local_input` proves it for a live-in.
+- `shared_definition` proves that two freezes of one definition read one value in
+  `ChoiceProgram`. `local_splits` shows that the local choices can differ.
+
+So `frozen.decode` refuses a shared definition with the status `UNSUPPORTED` and the
+reason `ambiguous-undefined-value`. This is the rule for functions. A second freeze of a
+frozen value is not independent, and it makes no choice. Strict replay and
+`gmir replay` read the rewrite with the same function, so they reject a certificate of
+the earlier reading. `SharedDefinition` in
+[test_phase26_fixes.py](../../tests/test_phase26_fixes.py) makes such a certificate, and
+it compares each small statement with an independent enumeration of `ChoiceProgram`.
+
+This list has each place that gives a meaning to `G_IMPLICIT_DEF`, `IMPLICIT_DEF` or an
+undefined operand outside `ChoiceProgram`. The audit was a search for these names and for
+`undef` in the Lean files and in the Python files of the pipeline.
+
+| Place | Meaning | Result |
+| --- | --- | --- |
+| `mir.read_rewrite` with a `G_FREEZE`, then `frozen.decode` | One choice for each freeze | **Corrected.** It refuses a shared definition |
+| `mir.read_rewrite` without a `G_FREEZE` | None. The scalar decoder has no such operation, also for an unused lane | Refused, except for the models below |
+| `check`, `prove`, `verify`, `export-lean`, `analyze`, `replay`, `region_replay.prepare_statement`, `regions.py` | They call `mir.read_rewrite` | Same rule. There is no second decoder |
+| `diff`, `pass`, `offline`, `review`, `verify --pr`: functions and chunks | `region_choice.py` | `ChoiceProgram` |
+| The same commands: regions of a function | A choice is a coin of `planRule`, and a region without a plan has no statement with a choice | `ChoiceProgram`; no local statement has a `G_FREEZE` |
+| `slices.py` | Each definition is a value of its own. `G_FREEZE` is refused | The text goes to `mir.read_rewrite` |
+| `gisel.computation` | An `undef` operand is refused | The text goes to `mir.read_rewrite` |
+| `live_slices.lane_arguments` | A freeze of a physical live-in is a copy under the guard `defined` | No undefined value |
+| `live_slices.lane_zero` | A lane of `G_IMPLICIT_DEF` is unknown | A read of it is refused |
+| `ir.fold_insert_extract` | The other lanes of an undefined vector | Never read. The vector must have no other use |
+| `models.half_pack` | The high 64 bits of a merge | Never read. `HalfPack.five` holds for each value |
+| `models.scalable` (`slideInsert`, `slideZero`) | The tail of a temporary | Never read. `slideRV32` holds for each tail, with another value in each lane |
+| `models.interleaved_store` | The fourth part of a three-part store | Never read. The final mask names only the inputs |
+| `models.mips` | The old bytes of the first partial load | Overwritten. `Mips.word` holds for each byte |
+| `selection.widen`, `selection.transfer` | The padding of a Q register | Never read. `Selection.unmerge` holds for each padding of each copy |
+| `selection.build_bytes`, `policies.shuffle` | An `undef` lane of a constant vector or of a mask. The text names no register, so no two lanes share a definition | The theorem makes no claim about such a source lane, and a target lane without a value is refused for a source lane with a value |
+| `vectors.py`, `egraph.py`, `joint_check.py`, `applications.py` and the other files of the rule library | A fallback for an index that cannot occur, or a freeze of an input | They read no MIR function and are in no command of `gmir` |
 
 ### Changed regions with sites
 

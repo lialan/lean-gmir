@@ -1,7 +1,7 @@
 # Deferred review findings of Phase 2.6
 
-The reviews of Phase 2.6 recorded 61 findings that did not block their stage: 55 in the
-stages A1 to D2 and six in Integration. This table has the result of each one. "Fixed"
+The reviews of Phase 2.6 recorded 62 findings that did not block their stage: 55 in the
+stages A1 to D2, six in Integration and one in Release. This table has the result of each one. "Fixed"
 means that the code, the test or the document changed. "Not a defect" means that the tool
 gives no wrong result, and the last column has the evidence. "Moved" means that the user
 moved the work to a later phase. No finding is open for Phase 2.6.
@@ -72,6 +72,14 @@ Without another file name, a test class is in
 | F26-059 | The corpus comparison ignored a failed command of the baseline | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
 | F26-060 | Parallel replays in one process share the counter of library checks | Not a defect | [Below](#findings-that-are-not-defects) |
 | F26-061 | The text about choices gave limits that no longer exist | Fixed | [choices.md](choices.md#production) |
+| F26-062 | A document gave a wrong path of the pinned LangRef | Fixed | [bit-composition.md](bit-composition.md#llvm-source). No other document has this path |
+
+The review of the Release stage also had one finding that blocked the stage: the local
+freeze statements gave each `G_FREEZE` of one `G_IMPLICIT_DEF` its own value, and
+`ChoiceProgram` gives them one. The local statements now refuse such a definition.
+[choices.md](choices.md#local-statements) has the rule and the list of all places that
+give a meaning to an undefined value. The tests are `SharedDefinition` and
+`test_split_freeze` in `test_cli.py`.
 
 ## Overlapping registers
 

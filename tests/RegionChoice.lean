@@ -1,4 +1,5 @@
 import GMIR.ChoiceRegion
+import GMIR.Freeze
 
 /-!
 Nondeterministic values (Phase 2.6, C01): universal proofs at 32 bits.
@@ -47,6 +48,62 @@ theorem merge_valid :
   · exact r
   · obtain rfl := List.mem_singleton.1 ho
     exact r
+
+/-! ## The local freeze model (`GMIR/Freeze.lean`, `integration/frozen.py`) -/
+
+/-- One freeze of a definition: the local readings without a live-in are the
+    values that the runs give. -/
+theorem local_freeze (s : Regs) (w : Nat) (env : Nat → Value w) (v : Value w) :
+    (∃ t, Runs [.pick w 0, .freeze w 1 0] s (some t) ∧ t w 1 = v) ↔
+      ∃ c : Nat → BitVec w, Freeze.observe env c ⟨none, 0⟩ = v := by
+  constructor
+  · rintro ⟨t, h, rfl⟩
+    cases h with
+    | cons e h =>
+      simp only [ChoiceInst.run, Option.some.injEq] at e
+      subst e
+      cases h with
+      | cons e h =>
+        simp only [ChoiceInst.run, Option.some.injEq] at e
+        subst e
+        cases h
+        rename_i n m
+        exact ⟨fun _ => BitVec.ofNat w n, by simp [Freeze.observe, GMIR.freeze, Regs.set]⟩
+  · rintro ⟨c, rfl⟩
+    refine ⟨_, .cons (n := (c 0).toNat) rfl (.cons (n := 0) rfl (.nil _)), ?_⟩
+    simp [Freeze.observe, GMIR.freeze, Regs.set]
+
+/-- A freeze of a live-in is the same function in both models. -/
+theorem local_input (s : Regs) (w i n : Nat) (t : Regs)
+    (h : (ChoiceInst.freeze w 1 i).run s n = some t) :
+    t w 1 = Freeze.observe (s w) (fun _ => BitVec.ofNat w n) ⟨some i, 0⟩ := by
+  simp only [ChoiceInst.run, Option.some.injEq] at h
+  subst h
+  simp [Freeze.observe, Regs.set]
+
+/-- Two freezes of one definition read one value in `ChoiceProgram`. -/
+theorem shared_definition (s t : Regs) (w : Nat)
+    (h : Runs [.pick w 0, .freeze w 1 0, .freeze w 2 0] s (some t)) : t w 1 = t w 2 := by
+  cases h with
+  | cons e h =>
+    simp only [ChoiceInst.run, Option.some.injEq] at e
+    subst e
+    cases h with
+    | cons e h =>
+      simp only [ChoiceInst.run, Option.some.injEq] at e
+      subst e
+      cases h with
+      | cons e h =>
+        simp only [ChoiceInst.run, Option.some.injEq] at e
+        subst e
+        cases h
+        simp [GMIR.freeze, Regs.set]
+
+/-- Two local readings without a live-in can differ, so they do not model a
+    shared definition. -/
+theorem local_splits : ∃ c : Nat → BitVec 32, ∀ env,
+    Freeze.observe env c ⟨none, 0⟩ ≠ Freeze.observe env c ⟨none, 1⟩ :=
+  ⟨fun i => if i = 0 then 0 else 1, fun env => by simp [Freeze.observe, GMIR.freeze]⟩
 
 def keepNarrow : List ChoiceInst := [.det ⟨16, 2, .input 0⟩]
 def extendTruncate : List ChoiceInst :=
@@ -329,5 +386,9 @@ theorem zext_to_anyext : ¬ zextOld.Refines anyextOld :=
 #print axioms each_use_valid
 #print axioms use_refines
 #print axioms loop_uses_refines
+#print axioms local_freeze
+#print axioms local_input
+#print axioms shared_definition
+#print axioms local_splits
 
 end RegionChoiceTest

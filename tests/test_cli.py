@@ -1643,7 +1643,11 @@ ret i16 0
 
     @real_library_check
     def test_split_freeze(self):
+        # The target freezes two definitions. Two freezes of one definition have no verdict.
         text = (EX/"freeze-lanes.mir").read_text()
+        self.path.write_text(text.replace("%y:_(s1024) = G_IMPLICIT_DEF\n", "").replace("G_FREEZE %y", "G_FREEZE %x"))
+        shared = self.cli("check", self.path, code=3)
+        self.assertEqual((shared["status"], shared["reason"].split(":")[0]), ("UNSUPPORTED", "ambiguous-undefined-value"))
         self.path.write_text(text.replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
         result = self.cli("prove", self.path)
         self.assertEqual(result["status"], "REFUTED")

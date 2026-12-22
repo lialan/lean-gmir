@@ -4,6 +4,7 @@
 ret %a, %b, %a
 =>
 %x:_(s1024) = G_IMPLICIT_DEF
+%y:_(s1024) = G_IMPLICIT_DEF
 %a:_(s1024) = G_FREEZE %x
-%b:_(s1024) = G_FREEZE %x
+%b:_(s1024) = G_FREEZE %y
 ret %a, %b, %a

@@ -140,7 +140,7 @@ termination, for example with `LoopTotal`.
 | `Rule.Valid` | Unchanged. `Rule.valid_iff` connects it to the contract |
 | `Program` | Same blocks, with the new field `closed`. Before this change a missing block was UB, so an invalid source refined to each target. The renderer writes `by decide +kernel` for the field, so the kernel checks each rendered program |
 | `GMIR.Refines`, `ObsRefines` | Reused as the observation relation |
-| `Freeze.Valid` | Already has the correct order: the source choice follows the target choice. Package C must connect it to `NMachine` |
+| `Freeze.Valid` | Already has the correct order: the source choice follows the target choice. It is the model of local statements only. [choices.md](choices.md#local-statements) has the theorems that connect it to `ChoiceProgram`, and the definitions that it refuses |
 
 No duplicate semantics was added. The composed block proofs already matched
 each step of both sides, so the stronger definition needs no new evidence in a

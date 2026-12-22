@@ -620,8 +620,10 @@ proof attempt leaves the result `UNKNOWN` and produces no certificate.
 lanes without creating choices. Freezing an already frozen lane preserves
 its choice. Splitting a shared choice or selecting the wrong live-in can
 produce a replayable counterexample. A frozen implicit definition can
-follow a more defined target lane. Guarded and scalable regions remain
-unsupported.
+follow a more defined target lane. An implicit definition that several
+independent freezes read is `UNSUPPORTED`
+([reason](phase26/choices.md#local-statements)). Guarded and scalable regions
+remain unsupported.
 
 When the proof contains `model`, the [Python matcher](../integration/models.py)
 selects a quantified Lean theorem from the typed instruction pattern.
