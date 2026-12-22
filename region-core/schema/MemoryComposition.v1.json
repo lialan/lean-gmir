@@ -1,0 +1,126 @@
+{
+ "body": {
+  "object": {
+   "graphs": {
+    "object": {
+     "new": "str",
+     "old": "str"
+    }
+   },
+   "conclusion": {
+    "enum": [
+     "behavioral_refinement"
+    ]
+   },
+   "relations": {
+    "list": {
+     "list": {
+      "list": "int"
+     }
+    }
+   },
+   "gamma": {
+    "list": "int"
+   },
+   "lost": {
+    "list": {
+     "list": "int"
+    }
+   },
+   "memories": {
+    "list": {
+     "object": {
+      "facts": {
+       "list": {
+        "list": {
+         "nullable": "int"
+        }
+       }
+      },
+      "held": {
+       "list": {
+        "object": {
+         "span": "span",
+         "w": "int",
+         "v": "int",
+         "exact": "bool"
+        }
+       }
+      },
+      "dirty": {
+       "list": "span"
+      },
+      "lost": {
+       "list": "int"
+      },
+      "done": {
+       "list": {
+        "list": "int"
+       }
+      },
+      "defs": {
+       "list": {
+        "list": "int"
+       }
+      }
+     }
+    }
+   },
+   "blocks": {
+    "list": {
+     "object": {
+      "steps": {
+       "list": {
+        "object": {
+         "rule": "str",
+         "old": "int",
+         "new": "int",
+         "to": "int",
+         "memory": "int"
+        },
+        "optional": {
+         "outs": {
+          "list": {
+           "list": "int"
+          }
+         },
+         "same": {
+          "list": {
+           "list": "int"
+          }
+         },
+         "of": {
+          "list": "int"
+         },
+         "value": "int",
+         "left": {
+          "list": "int"
+         },
+         "right": {
+          "list": "int"
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "defs": {
+  "span": {
+   "object": {
+    "store": "int",
+    "root": {
+     "nullable": {
+      "list": "int"
+     }
+    },
+    "off": "int",
+    "size": "int"
+   }
+  }
+ },
+ "revision": 1,
+ "schema": "MemoryComposition/v1"
+}

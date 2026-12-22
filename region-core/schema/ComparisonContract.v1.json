@@ -121,9 +121,51 @@
      }
     }
    }
+  },
+  "optional": {
+   "memory": {
+    "object": {
+     "model": {
+      "enum": [
+       "sequential"
+      ]
+     },
+     "scope": {
+      "enum": [
+       "one-execution-context"
+      ]
+     },
+     "interference": {
+      "enum": [
+       "no-other-agent"
+      ]
+     },
+     "layout": {
+      "enum": [
+       "little-endian"
+      ]
+     },
+     "observed": "str",
+     "spaces": {
+      "list": "int"
+     },
+     "premises": {
+      "list": "str"
+     },
+     "frames": {
+      "list": {
+       "object": {
+        "object": "str",
+        "size": "int",
+        "observed": "bool"
+       }
+      }
+     }
+    }
+   }
   }
  },
  "defs": {},
- "revision": 4,
+ "revision": 5,
  "schema": "ComparisonContract/v1"
 }

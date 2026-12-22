@@ -94,6 +94,10 @@ import GMIR.ChoiceReading
 import GMIR.FPFusedRules
 import GMIR.FPFlags
 import GMIR.FPLicence
+import GMIR.MemoryEffect
+import GMIR.MemoryProgram
+import GMIR.MemorySim
+import GMIR.MemoryRefute
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++

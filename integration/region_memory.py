@@ -1,0 +1,674 @@
+"""Functions with sequential memory: import, contract, proof text and refutation text. Trusted part.
+
+`effects` turns each memory instruction of a graph into one `GMIR.MemoryEffect`, or names its gap. No other
+code gives a memory instruction a meaning, and no effect is dropped: a function with an effect outside this
+model gets no verdict. `MemoryProgram` is the program that GMIR/MemoryProgram.lean defines. `contract` states what
+the two functions of a pair must agree on. `render` and `render_refutation` write the Lean text from a proposal of
+region_memory_search.py. Lean checks each step in the kernel and prints both programs and the contract back.
+
+The execution scope is one execution context with sequential memory. No other agent changes the memory while the
+function runs, and no other agent sees an intermediate state. The contract states this as `interference`, and it
+is no claim about concurrent execution. A volatile, atomic, fence or unknown effect has a gap here.
+
+Observation. Each byte of each address space is observed at each return, with the registers of the same execution.
+A frame object is not observed, because its lifetime ends at the return. This needs that its address stays in the
+function (`frames`). Each other use of the address is the gap `escaped-object`. The two graphs and this rule
+give the contract. No document of a search and no instruction of one side can make it smaller.
+
+Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
+
+* MachineOperand.cpp:1241-1403, MachineMemOperand::print: the printed form. Without `align` the alignment is the
+  size of the access. `addrspace` is printed if it is not 0.
+* MachineVerifier.cpp:1258-1321: one memory operand, and a pointer as the address.
+* LangRef, load and store: an access with a wrong alignment is undefined. The bytes of an integer are in
+  the order of the data layout, which is little-endian for AMDGPU.
+* LangRef, alloca: the memory is not initialized, and it is released when the function returns.
+
+A byte of a frame object that is not initialized is `undef` in LangRef and poison in GMIR/MemoryProgram.lean. Poison
+permits more. So a proof needs that the old side never reads such a byte (`uninitialized`), and a refutation
+needs that the new side never reads one (`MemoryProgram.readsDefined`).
+"""
+import json
+import re
+
+import region_partial
+import region_pointer
+from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
+from region_core.canon import canonical, digest, require
+from region_core.contract import REFINES
+from region_graph import overlapping
+from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, echo_inst, echo_term, lean_inst,
+                            lean_list, lean_term, location, run_lean, triples, width)
+
+ACCESS = re.compile(
+    r"(G_LOAD|G_STORE) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
+    r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?)"
+    r"(?: [+-] [0-9]+)?)?(?:, align (?P<align>[1-9][0-9]*))?(?:, addrspace (?P<space>[1-9][0-9]*))?\)"
+    r" \[(?P<defs>[^\[\]]*) <- (?P<reads>[^\[\]]*)\]")
+ATTRIBUTE = re.compile(r"\((?:[^()]*\b(?:non-temporal|dereferenceable|invariant)\b|\"[^\"]*\" )|, (?:basealign|![a-z])")
+ATOMIC = re.compile(r"\b(?:syncscope|unordered|monotonic|acquire|release|acq_rel|seq_cst)\b")
+# These pointers can name the same bytes as a flat pointer, but at another number.
+WINDOWS = frozenset((3, 5))
+MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent",
+             layout="little-endian", observed="each byte of each address space at a return")
+
+
+def is_access(ins):
+    return bool(ins["effects"] and ins["effects"]["events"])
+
+
+def present(graphs):
+    """Some instruction of the pair has a memory effect. `graphs` holds graph documents."""
+    return any(is_access(ins) for g in graphs for ins in g["instrs"])
+
+
+def frame_values(graph):
+    """Values that are the address of a frame object: definition -> (object input, definition of its base, offset).
+
+    Raises Unsupported if such an address leaves the address operands of the accesses. An offset is None if it
+    is not a constant.
+    """
+    rows, constants = {}, {}
+    for ins in graph["instrs"]:
+        if ins["opKey"] == "const":
+            constants[ins["id"] + "#0"] = int(ins["reads"][0]["imm"], 16)
+
+    def object_of(read):
+        found = region_pointer.described(read["loc"]) if "loc" in read else None
+        return read["loc"] if found and found[0] == "frame" else None
+
+    def escaped(at):
+        raise Unsupported("escaped-object: " + str(at))
+    # Within SSA form an address has its definition in an earlier row, or it goes through a PHI, which is an escape.
+    raw, changed = {}, True
+    while changed:
+        changed = False
+        for ins in graph["instrs"]:
+            name, reads = ins["id"] + "#0", ins["reads"]
+            if name in rows or name in raw or not ins["defs"]:
+                continue
+            names = [object_of(r) for r in reads]
+            if any(names):
+                if ins["opKey"] != "COPY" or ins["flags"]:
+                    escaped(ins["id"])
+                # With an alignment of 1 the copy is the address. Otherwise the mask gives the address.
+                if region_pointer.described(names[0])[3] == 1:
+                    rows[name] = names[0], name, 0
+                else:
+                    raw[name] = names[0]
+                changed = True
+            elif any(r.get("def") in raw for r in reads):
+                found = raw.get(reads[0].get("def"))
+                mask = constants.get(reads[1].get("def")) if len(reads) == 2 else None
+                if ins["opKey"] != "G_AND" or not found or \
+                        mask != -region_pointer.described(found)[3] % (1 << width(ins["defs"][0])):
+                    escaped(ins["id"])
+                rows[name], changed = (found, name, 0), True
+            elif not is_access(ins) and any(r.get("def") in rows for r in reads):
+                carried = [rows.get(r.get("def")) for r in reads]
+                if ins["opKey"] == "COPY":
+                    rows[name] = carried[0]
+                elif ins["opKey"] == "G_ADD" and carried[0] and not carried[1]:
+                    base, step = carried[0], constants.get(reads[1].get("def"))
+                    exact = None not in (base[2], step) and not ins["flags"]
+                    rows[name] = (*base[:2], (base[2] + step) % (1 << width(ins["defs"][0])) if exact else None)
+                else:
+                    escaped(ins["id"])
+                changed = True
+    for ins in graph["instrs"]:
+        used = [r for r in ins["reads"] if r.get("def") in rows or r.get("def") in raw]
+        address = ins["reads"][-1:] if is_access(ins) else []
+        if used and not ins["defs"] and used != address or is_access(ins) and any(r is not address[0] for r in used):
+            escaped(ins["id"])
+        if any(w["value"].get("def") in rows or w["value"].get("def") in raw or object_of(w["value"])
+               for w in ins["writes"]):
+            escaped(ins["id"])
+    for edge in graph["edges"]:
+        if any(t["value"].get("def") in rows or t["value"].get("def") in raw or object_of(t["value"])
+               for t in edge["transfer"]):
+            escaped(edge["id"])
+    for leave in graph["exits"]:
+        if any(o["read"].get("def") in rows or o["read"].get("def") in raw or object_of(o["read"])
+               for o in leave["observes"]):
+            escaped(leave["block"])
+    return rows
+
+
+def undefined(graph):
+    """Values that depend on a choice which each use can make again: `undef` and IMPLICIT_DEF, before a freeze."""
+    always, sometimes = undefined_values(graph)
+    found = set(always) | set(sometimes)
+    for ins in graph["instrs"]:
+        key, *extra = ins["opKey"].split(" ")
+        if key == "G_IMPLICIT_DEF" or any(map(UNDEF.fullmatch, extra)):
+            found |= {f"{ins['id']}#{k}" for k in range(len(ins["defs"]))}
+    moves = [(t["def"], [t["value"]]) for e in graph["edges"] for t in e["transfer"]]
+    for ins in graph["instrs"]:
+        if ins["defs"] and ins["opKey"].split(" ")[0] != "G_FREEZE" and not is_access(ins):
+            moves += [(f"{ins['id']}#{k}", ins["reads"]) for k in range(len(ins["defs"]))]
+        moves += [(w["location"], [w["value"]]) for w in ins["writes"]]
+    size = -1
+    while size != len(found):
+        size = len(found)
+        found |= {to for to, reads in moves if any(source(r) in found for r in reads)}
+    return found
+
+
+def access(ins, frames, choices):
+    """The effect of one memory instruction. Raises Unsupported with the name of its gap.
+
+    The registers are still the operands of the graph: `address` and `value`. `place` is ("space", n), or
+    ("frame", object input, definition of the base).
+    """
+    key = ins["opKey"]
+
+    def gap(name):
+        raise Unsupported(f"{name}: {ins['id']}")
+    if any(e.get("volatile") for e in ins["effects"]["events"]):
+        gap("volatile-effect")
+    m = ACCESS.fullmatch(key)
+    if not m:
+        op = key.partition(" ")[0]
+        gap("unmodeled-memory-opcode" if op not in ("G_LOAD", "G_STORE") else
+            "missing-memory-operand" if " :: " not in key else
+            "atomic-effect" if ATOMIC.search(key) else
+            "unmodeled-memory-attribute" if ATTRIBUTE.search(key) else "unmodeled-memory-operand")
+    load = m[1] == "G_LOAD"
+    if (m[2] == "load") != load or m[5] and (m[5] == "from") != load:
+        gap("contradictory-memory-operand")
+    if ins["flags"] or ins["writes"] or ins["effects"]["unknowns"] or \
+            len(ins["defs"]) != load or len(ins["reads"]) != 2 - load:
+        gap("unmodeled-memory-operand")
+    pointer = m["reads"].split(", ")[-1]
+    space, address = int(m["space"] or 0), ins["reads"][-1]
+    if region_pointer.space_of(pointer) != space:
+        gap("contradictory-memory-operand" if region_pointer.space_of(pointer) is not None else "unmodeled-type")
+    if space not in region_pointer.SPACES or address["type"] != f"i{region_pointer.SPACES[space][0]}":
+        gap("unmodeled-address-space")
+    value = dict({"def": ins["id"] + "#0"}, type=ins["defs"][0]) if load else ins["reads"][0]
+    if not re.fullmatch(r"i[1-9][0-9]*", value["type"]):
+        gap("unmodeled-type")
+    w = width(value["type"])
+    stored = region_pointer.SPACES.get(int(m[4]), (0,))[0] if m[3] == "p" else int(m[4])
+    if stored != w or w % 8:
+        # An extending load and a truncating store (packages B and C).
+        gap("unmodeled-memory-width")
+    align = int(m["align"] or w // 8)
+    if align & (align - 1):
+        gap("contradictory-memory-operand")
+    place = frames.get(address.get("def"))
+    if m["stack"] is not None and (not place or region_pointer.described(place[0])[1] != m["stack"]):
+        gap("contradictory-memory-operand")
+    if not load and space == 4:
+        gap("store-to-constant-memory")
+    if any(source(r) in choices for r in ins["reads"]):
+        # A later load of the byte could make the choice again.
+        gap("ambiguous-undefined-value")
+    if "def" not in address or not load and "def" not in value:
+        gap("unmodeled-memory-operand")
+    return dict(kind="load" if load else "store", place=("frame", *place) if place else ("space", space),
+                address=address, value=value, size=w // 8, align=align)
+
+
+def effects(graph):
+    """Each memory instruction with its effect: instruction name -> effect."""
+    frames, choices = frame_values(graph), undefined(graph)
+    return {ins["id"]: access(ins, frames, choices) for ins in graph["instrs"] if is_access(ins)}
+
+
+# What a caller promises about a pointer argument, in the IR header of a function. The model does not have these
+# premises. A proof covers more entry states. A refutation could use a state that the caller never makes.
+PREMISES = re.compile(r"\b(?:noalias|dereferenceable_or_null|dereferenceable|align|nonnull|range|byval|byref|sret|"
+                      r"inalloca|preallocated|initializes)\b")
+
+
+def premises(profiles):
+    headers = (re.sub(r'"[^"]*"', "", p["provenance"]["machine"]["function"]) for p in profiles)
+    return sorted({x for h in headers for x in PREMISES.findall(h)})
+
+
+def contract(old, new, profiles):
+    """What the claim about a pair fixes about memory, or None if there is no memory effect or no sure observation.
+
+    A function that returns no register needs the memory observation. There the gap is raised, and the pair has no
+    contract.
+    """
+    try:
+        return memory_contract([old, new], profiles)
+    except Unsupported:
+        if not any(x["observes"] for g in (old, new) for x in g["exits"]):
+            raise
+        return None
+
+
+def gap(old, new):
+    """The reason why a pair with a memory effect has no memory contract, or None."""
+    try:
+        memory_contract([old, new], ())
+    except Unsupported as exc:
+        return str(exc)
+    return None
+
+
+def memory_contract(graphs, profiles):
+    """As `contract`. Raises Unsupported with the gap. The result does not depend on the order of the graphs."""
+    if not present(graphs):
+        return None
+    rows = [list(effects(g).values()) for g in graphs]
+    places = [e["place"] for part in rows for e in part]
+    spaces = sorted({p[1] for p in places if p[0] == "space"})
+    if 0 in spaces and WINDOWS & set(spaces):
+        raise Unsupported("mixed-address-spaces: a flat pointer can name local or private memory")
+    names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
+    return dict(MODEL, spaces=spaces, premises=premises(profiles), frames=[
+        dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names])
+
+
+def uninitialized(graph, found):
+    """The first load that can read a frame byte before a store writes it, or None. `found` is `effects(graph)`."""
+    into, blocks = {}, {b["id"]: b for b in graph["blocks"]}
+    for e in graph["edges"]:
+        into.setdefault(e["to"], []).append(e["from"])
+    everything = {(e["place"][1], (e["place"][3] or 0) + i) for e in found.values() if e["place"][0] == "frame"
+                  for i in range(e["size"])}
+    done = {b: set() if b == graph["entry"] else set(everything) for b in blocks}
+
+    def run(b):
+        state = set(done[b])
+        for name in blocks[b]["instrs"]:
+            e = found.get(name)
+            if not e or e["place"][0] != "frame":
+                continue
+            if e["place"][3] is None:
+                if e["kind"] == "load":
+                    return state, name
+                continue
+            touched = {(e["place"][1], e["place"][3] + i) for i in range(e["size"])}
+            if e["kind"] == "store":
+                state |= touched
+            elif not touched <= state:
+                return state, name
+        return state, None
+    changed = True
+    while changed:
+        changed = False
+        for b in blocks:
+            arrive = [run(p)[0] for p in into.get(b, ())] + ([set()] if b == graph["entry"] else [])
+            now = set.intersection(*arrive) if arrive else set(everything)
+            if now != done[b]:
+                done[b], changed = now, True
+    return next((bad for b in blocks if (bad := run(b)[1])), None)
+
+
+class MemoryProgram(ChoiceProgram):
+    """One side as `GMIR.MemoryProgram`. An access is the instruction ("access", effect)."""
+
+    def __init__(self, graph, memory):
+        self.found = effects(graph)
+        self.objects = [f["object"] for f in memory["frames"]]
+        super().__init__(graph)
+        self.require_unambiguous()
+
+    def register(self, read):
+        atom = self.atom(read)
+        if atom[0] != "in":
+            raise Unsupported("unmodeled-memory-operand")
+        return atom[2], atom[1]
+
+    def instructions(self, ins):
+        if not is_access(ins):
+            return super().instructions(ins)
+        e = self.found[ins["id"]]
+        (aw, addr), (w, reg), place = self.register(e["address"]), self.register(e["value"]), e["place"]
+        if place[0] == "frame":
+            place = "frame", self.objects.index(place[1]), self.names[place[2]]
+        return [("access", dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
+                                w=w, reg=reg, origin=self.index[ins["id"]]))]
+
+    def echo(self):
+        """The value that `MemoryProgram.json` prints."""
+        def row(i):
+            return dict(access=echo_effect(i[1])) if i[0] == "access" else list(i) if is_site(i) else echo_inst(i)
+        return dict(schema="LeanMemoryProgram/v1", blocks=[
+            dict(insts=[row(i) for i in insts], term=echo_term(term)) for insts, term in self.blocks])
+
+
+def echo_effect(e):
+    return dict(kind=e["kind"], place=list(e["place"]), address=[e["aw"], e["addr"]], size=e["size"], align=e["align"],
+                value=[e["w"], e["reg"]], bigEndian=False, lanes=1, extend="none", order="plain", guard=None, update=None,
+                source=None, origin=e["origin"])
+
+
+def lean_effect(e):
+    place = " ".join(map(str, e["place"]))
+    return (f"{{ kind := .{e['kind']}, place := .{place}, aw := {e['aw']}, addr := {e['addr']}, size := {e['size']}, "
+            f"align := {e['align']}, w := {e['w']}, reg := {e['reg']}, origin := {e['origin']} }}")
+
+
+def lean_contract(memory):
+    return "⟨" + lean_list(f"⟨{f['size']}, {str(f['observed']).lower()}⟩" for f in memory["frames"]) + "⟩"
+
+
+def echo_contract(memory):
+    return [[f["size"], f["observed"]] for f in memory["frames"]]
+
+
+def programs(graphs, request):
+    """Both programs of a claim. `request` is the comparison contract, and its memory part must be the one of the graphs."""
+    if request["conclusion"] != REFINES:
+        raise Unsupported("memory-termination: the total conclusion has no memory rule")
+    # The premises come from the profiles, which the contract binds. Everything else is here again from the graphs.
+    memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
+    require(memory and given and dict(given, premises=[]) == memory, "contract.memory")
+    sides = {s: MemoryProgram(graphs[s], memory) for s in ("old", "new")}
+    if region_partial.needs_check(*sides.values()):
+        # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean).
+        raise Unsupported("unspecified-result: a function with memory in each reading")
+    return sides, memory
+
+
+# The Lean text of a proof
+
+
+RULES = {
+    # rule: (number of old instructions, number of new instructions or None for each number)
+    "oldOnly": (1, 0), "newOnly": (0, 1), "again": (0, 1), "sums": (0, None), "pair": (1, 1), "site": (1, 1),
+    "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1)}
+DECIDE = "(by decide +kernel)"
+
+
+def names(value, what):
+    require(type(value) is int and value >= 0, what)
+    return value
+
+
+def lean_span(row):
+    require(type(row) is dict and row.keys() == {"store", "root", "off", "size"}, "memory span")
+    root = "none" if row["root"] is None else "(some ({}, {}))".format(*(names(x, "span root") for x in row["root"]))
+    return f"⟨{names(row['store'], 'span')}, {root}, {names(row['off'], 'span')}, {names(row['size'], 'span')}⟩"
+
+
+def lean_memory(row, instruction):
+    """A `MemRel`. `instruction` gives the name of an instruction of the old side."""
+    require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs"}, "memory relation")
+    facts = ["⟨{}, {}, {}, {}⟩".format(names(w, "fact"), names(q, "fact"), "none" if p is None else
+                                      f"some {names(p, 'fact')}", names(k, "fact")) for w, q, p, k in row["facts"]]
+    held = []
+    for h in row["held"]:
+        require(h.keys() == {"span", "w", "v", "exact"} and type(h["exact"]) is bool, "memory held")
+        held.append(f"⟨{lean_span(h['span'])}, false, {names(h['w'], 'held')}, {names(h['v'], 'held')}, "
+                    f"{str(h['exact']).lower()}⟩")
+    return ("{ " + f"facts := {lean_list(facts)}, held := {lean_list(held)}, "
+            f"dirty := {lean_list(map(lean_span, row['dirty']))}, lost := {lean_list(str(names(x, 'lost')) for x in row['lost'])}, "
+            f"done := {lean_list(instruction(x, 'access') for x in row['done'])}, "
+            f"defs := {lean_list(instruction(x, 'pure') for x in row['defs'])}" + " }")
+
+
+def template(inst):
+    """`Inst.fill` gives the instruction back from this one and the registers of its operands."""
+    w, dst, e = inst
+    if e[0] == "in":
+        return w, 0, ("in", 0, e[2])
+    if e[0] == "lit":
+        return w, 0, e
+    count = iter(range(len(e[3])))
+    return w, 0, (*e[:3], [("in", next(count), a[2]) if a[0] == "in" else a for a in e[3]])
+
+
+def lean_step(rule, step, old, new, at):
+    """The proof term of one step. `old` and `new` are the names of the instructions. `at` names the relations."""
+    before, memory, target, after = at
+
+    known = f"(J := {memory}) (J' := {after})"
+    sides = "".join(f" ({k} := {x[0]})" for k, x in (("eo", old), ("en", new)) if x)
+
+    def pure(proof, a, b):
+        return f"MemorySim.pure (D := {before}) {known} (A := {lean_list(a)}) (B := {lean_list(b)}) ({proof}) {DECIDE}"
+
+    def det(proof, a, b):
+        return pure(f"ChoicesSim.det (A := {lean_list(a)}) (B := {lean_list(b)}) ({proof})",
+                    [f".det {x}" for x in a], [f".det {x}" for x in b])
+
+    def same(a, b, to):
+        left, right = (lean_list(str(names(x, "operand")) for x in step[k]) for k in ("left", "right"))
+        return f"InstsSim.congr (D := {before}) (D' := {to}) (a := {a}) (b := {b}) {step['template']} {left} {right} {DECIDE}"
+    if rule in ("oldOnly", "newOnly"):
+        return det(f"InstsSim.{rule} {DECIDE}", old, new)
+    if rule == "pair":
+        return det(same(old[0], new[0], target), old, new)
+    if rule == "site":
+        return pure(f"ChoicesSim.same {DECIDE}", old, new)
+    if rule == "again":
+        a, outs = step["of"], triples(step["outs"], 3, "outs")
+        return (f"MemorySim.again {known} (D := {before}) (D' := {target}) (a := {a}) (b := {new[0]}) (D₁ := ⟨K, {outs}, [], [], []⟩) "
+                f"({same(a, new[0], f'⟨K, {outs}, [], [], []⟩')}) {DECIDE}")
+    if rule == "sums":
+        return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
+    if rule == "oldLoad":
+        return f"MemorySim.oldLoad (D := {before}) (D' := {target}) {known}{sides} {triples(step['same'], 2, 'same')} {DECIDE}"
+    if rule in ("newLoad", "newStore"):
+        relations = f"(D := {before})" + (f" (D' := {target})" if rule == "newLoad" else "")
+        return f"MemorySim.{rule} {relations} {known}{sides} (g := {step['of']}) (v := {names(step['value'], 'value')}) {DECIDE}"
+    relations = f"(D := {before})" + (f" (D' := {target})" if rule == "load" else "")
+    return f"MemorySim.{rule} {relations} {known}{sides} {DECIDE}"
+
+
+HEAD = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES]
+TRAILER = '''
+theorem composed : {statement} := Memory.top
+open Lean in
+#eval IO.println (Json.mkObj [("old", Memory.old.json), ("new", Memory.new.json), ("contract", Memory.contract.json)]).compress
+open Lean in
+run_cmd do
+  let axs ← collectAxioms ``composed
+  for ax in axs do
+    unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
+      throwError "unexpected axiom {{ax}}"
+  IO.println (Json.mkObj [("composed", toJson (axs.map Name.toString))]).compress
+'''
+
+
+def lean_programs(sides, memory):
+    """Definitions of the contract, of each instruction and of both programs. An instruction has a name of its own."""
+    out = [f"def contract : MemoryContract := {lean_contract(memory)}"]
+    for s in ("old", "new"):
+        blocks = []
+        for b, (insts, term) in enumerate(sides[s].blocks):
+            rows = []
+            for k, inst in enumerate(insts):
+                name = f"{s[0]}_{b}_{k}"
+                if inst[0] == "access":
+                    out.append(f"def {name} : MemoryEffect := {lean_effect(inst[1])}")
+                    rows.append(f".access {name}")
+                elif is_site(inst):
+                    out.append(f"def {name} : ChoiceInst := {lean_site(inst)}")
+                    rows.append(f".pure {name}")
+                else:
+                    out.append(f"def {name} : Inst := {lean_inst(inst)}")
+                    rows.append(f".pure (.det {name})")
+            blocks.append((rows, term))
+        texts = [f"⟨{lean_list(rows)}, {lean_term(term)}⟩" for rows, term in blocks]
+        out.append(f"def {s} : MemoryProgram := ⟨{lean_list(texts)}, by decide +kernel, by decide +kernel⟩")
+    return out
+
+
+def statement(memory):
+    return f"GMIR.MemoryProgram.Refines {lean_contract(memory)} Memory.old Memory.new"
+
+
+def render(doc, graphs, request):
+    """Lean source of a function theorem from a `MemoryComposition/v1` document. Lean checks each step of it."""
+    require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "memory composition graphs")
+    sides, memory = programs(graphs, request)
+    bad = uninitialized(graphs["old"], sides["old"].found)
+    if bad:
+        raise Unsupported("uninitialized-memory: " + bad)
+    count = len(sides["old"].blocks)
+    require(all(len(x) == count for x in (sides["new"].blocks, doc["blocks"], doc["gamma"], doc["lost"])),
+            "memory composition block count")
+    kinds = {s: [["access" if i[0] == "access" else "site" if is_site(i) else "pure" for i in insts]
+                 for insts, _ in sides[s].blocks] for s in ("old", "new")}
+
+    def instruction(at, kind):
+        b, k = at
+        require(type(b) is int and type(k) is int and 0 <= b < count and 0 <= k < len(kinds["old"][b])
+                and kinds["old"][b][k] == kind, "memory composition instruction")
+        return f"o_{b}_{k}"
+    highest = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
+    if highest >= 1 << 16:
+        raise Unsupported("verifier-limit: registers")
+    out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
+           # Each register that MIR defines makes a claim only if a pair lists it.
+           f"def K : Nat := {hex((1 << highest) - 1)}"]
+    for k, pairs in enumerate(doc["relations"]):
+        out.append(f"def R{k} : Rel := ⟨K, {triples(pairs, 3, 'pairs')}, [], [], []⟩")
+    for k, row in enumerate(doc["memories"]):
+        out.append(f"def J{k} : MemRel := {lean_memory(row, instruction)}")
+
+    def named(letter, table, k):
+        require(type(k) is int and 0 <= k < len(table), "memory composition relation index")
+        return f"{letter}{k}"
+    arms = " ".join(f"| {b} => {named('R', doc['relations'], k)}" for b, k in enumerate(doc["gamma"]))
+    out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => ⟨K, [], [], [], []⟩")
+    lost = [lean_list(str(names(x, "lost")) for x in row) for row in doc["lost"]]
+    out.append(f"def L : Nat → List Nat := fun pc => match pc with "
+               f"{' '.join(f'| {b} => {x}' for b, x in enumerate(lost))} | _ => []")
+    for b, block in enumerate(doc["blocks"]):
+        at, now = dict(old=0, new=0), (named("R", doc["relations"], doc["gamma"][b]), f"(atEntry (L {b}))")
+        chain, terms = [], dict(old=[], new=[])
+        for k, step in enumerate(block["steps"]):
+            rule = step["rule"]
+            require(rule in RULES, "memory step rule")
+            want, take = RULES[rule], dict(old=step["old"], new=step["new"])
+            require(all(type(n) is int and (n == w or w is None and n >= 0) for n, w in zip(take.values(), want)),
+                    "memory step size")
+            lists = {}
+            for s in ("old", "new"):
+                span = range(at[s], at[s] + take[s])
+                require(span.stop <= len(kinds[s][b]), "memory step range")
+                lists[s] = [(f"{s[0]}_{b}_{i}", kinds[s][b][i]) for i in span]
+                at[s] = span.stop
+            row = dict(step)
+            if rule in ("pair", "again"):
+                # The operation of the old instruction, with the numbers 0, 1, ... as its operands.
+                b0, k0 = (b, at["old"] - 1) if rule == "pair" else step["of"]
+                instruction((b0, k0), "pure")
+                row["template"] = "(" + lean_inst(template(sides["old"].blocks[b0][0][k0])) + ")"
+            if "of" in step:
+                row["of"] = instruction(step["of"], "pure" if rule == "again" else "access")
+            to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])
+            written = {s: lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
+                                    for n, kind in lists[s]) for s in lists}
+            body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))
+            out.append(f"theorem s_{b}_{k} : MemorySim {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
+                       f"  {body}")
+            chain.append(f"s_{b}_{k}")
+            for s in lists:
+                terms[s].append(written[s])
+            now = to
+        for s in ("old", "new"):
+            require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
+        proof = "(.nil _ _)"
+        for name in reversed(chain):
+            proof = f"({name}.append {proof})"
+        blocks = [f"⟨{''.join(f'({x} ++ ' for x in terms[s])}[]{')' * len(terms[s])}, {lean_term(sides[s].blocks[b][1])}⟩"
+                  for s in ("old", "new")]
+        out.append(f"theorem blk_{b} : MemoryBlockSim contract G L (G {b}) (L {b}) {blocks[0]} {blocks[1]} :=\n"
+                   f"  .mk (D' := {now[0]}) (J := {now[1]}) {proof} {DECIDE}")
+    spine = "(.nil _)"
+    for b in reversed(range(count)):
+        spine = f"(.cons blk_{b} {spine})"
+    out.append(f"theorem top : old.Refines contract new := MemoryProgram.refines_of_blocks G L {DECIDE} {spine}")
+    out.append("end Memory")
+    out.append(TRAILER.format(statement="_root_." + statement(memory)))
+    return "\n".join(out) + "\n", sides, memory, statement(memory)
+
+
+# The Lean text of a refutation
+
+
+FUEL = 10000
+
+
+def rows_of(value, size, what):
+    require(type(value) is list and all(type(r) is list and len(r) == size for r in value), what)
+    return lean_list("(" + ", ".join(str(names(x, what)) for x in r) + ")" for r in value)
+
+
+def render_refutation(graphs, inputs, ends, witness, request):
+    """Lean text that refutes the claim on one entry state. `witness` has the memory and the executions.
+
+    The kernel runs the new side once and the old side with each choice (`MemoryProgram.refutes`). The registers and
+    the bytes of one execution are compared together.
+    """
+    sides, memory = programs(graphs, request)
+    if request["memory"]["premises"]:
+        raise Unsupported("unmodeled-premise: " + ", ".join(request["memory"]["premises"]))
+    require(ends in [dict(old=dict(kind="returns"), new=dict(kind=k)) for k in ("returns", "undefined")],
+            "refutation ends")
+    require(type(witness) is dict and witness.keys() == {"rows", "cells", "coins", "probes", "fuel"}, "memory witness")
+    types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
+    require(type(inputs) is dict and inputs.keys() <= types.keys(), "refutation inputs")
+    shared = overlapping([x for x in types if not region_pointer.described(x)])
+    require(not shared, f"a refutation cannot select registers that share storage: {shared}")
+    aligns = {f["object"]: region_pointer.described(f["object"])[3] for f in memory["frames"]}
+    for name in types:
+        # The place of a frame object cancels out of each access, except in the test of the alignment.
+        require(not name.startswith(region_pointer.FIXED) and (not region_pointer.described(name) or name in aligns),
+                "a refutation cannot select the address " + name)
+    for side in sides.values():
+        for e in side.found.values():
+            require(e["place"][0] != "frame" or aligns[e["place"][1]] % e["align"] == 0,
+                    "a refutation cannot select the alignment of a frame object")
+    entry = []
+    for name, value in sorted(inputs.items()):
+        w = width(types[name])
+        require(type(value) is int and 0 <= value < 1 << w, "refutation input value")
+        entry.append([w, location(name), value])
+    require(type(witness["fuel"]) is int and 0 < witness["fuel"] <= FUEL, "refutation fuel")
+    require(type(witness["coins"]) is list and 0 < len(witness["coins"]) <= FUEL, "refutation coins")
+    permitted = rows_of(witness["rows"], 4, "rows")
+    # In space 0 the address 0 is null, and no object is there (llvm::NullPointerIsDefined).
+    require(all(r[3] in (1, 2) and (r[0] or r[1]) for r in witness["rows"]), "refutation permissions")
+    traps = str(ends["new"]["kind"] == "undefined").lower()
+    coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
+    out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
+           f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
+           f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "
+           f"probes := {rows_of(witness['probes'], 2, 'probes')} }}",
+           "theorem top : ¬ old.Refines contract new := MemoryProgram.not_refines_of_refutes (w := witness) " + DECIDE,
+           f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
+           "end Memory", TRAILER.format(statement="¬ _root_." + statement(memory))]
+    return "\n".join(out) + "\n", sides, memory, "¬ " + statement(memory)
+
+
+def checked(rendered, message, timeout):
+    """Run Lean. Compare the printed programs, the printed contract and the axioms."""
+    text, sides, memory, theorem = rendered
+    run, elapsed = run_lean(text, timeout)
+    if run.returncode:
+        raise Rejected(message + brief(run.stdout))
+    lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+    echo = [x for x in lines if x.keys() == {"old", "new", "contract"}]
+    audit = [x for x in lines if x.keys() == {"composed"}]
+    if len(echo) != 1 or len(audit) != 1:
+        raise Rejected("missing kernel report")
+    for s in ("old", "new"):
+        if canonical(echo[0][s]) != canonical(sides[s].echo()):
+            raise Rejected(f"Lean read a different {s} program")
+    if canonical(echo[0]["contract"]) != canonical(echo_contract(memory)):
+        raise Rejected("Lean read a different memory contract")
+    if not set(audit[0]["composed"]) <= set(AXIOMS):
+        raise Rejected("unexpected axiom")
+    return dict(theorem=theorem, axioms=sorted(audit[0]["composed"]), lean=digest(text), leanMs=elapsed,
+                programs={s: digest(sides[s].echo()) for s in ("old", "new")})
+
+
+def check(doc, graphs, request, *, timeout=600):
+    return checked(render(doc, graphs, request), "Lean rejected the memory composition: ", timeout)
+
+
+def check_refutation(graphs, inputs, ends, witness, request, *, timeout=300):
+    return checked(render_refutation(graphs, inputs, ends, witness, request),
+                   "Lean did not confirm the counterexample: ", timeout)
+

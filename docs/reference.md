@@ -477,7 +477,8 @@ gmir replay "$work/ptr.gmir" --rewrite examples/ptr.mir
 
 This text reader is separate from the theorem about a whole function.
 [Pointers](phase28/pointers.md) defines the AMDGPU address spaces, objects, casts
-and alignment in that theorem.
+and alignment in that theorem. [Memory](phase28/memory.md) defines loads, stores and
+the memory that a function claim observes.
 
 ### AMDGPU buffer descriptors
 

@@ -80,9 +80,36 @@
     }
    },
    "theorem": "str"
+  },
+  "optional": {
+   "memory": {
+    "object": {
+     "rows": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "cells": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "coins": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "probes": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "fuel": "int"
+    }
+   }
   }
  },
  "defs": {},
- "revision": 3,
+ "revision": 4,
  "schema": "FunctionRefutation/v1"
 }

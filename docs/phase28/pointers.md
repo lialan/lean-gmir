@@ -11,8 +11,8 @@ The reader replaces a supported pointer operation by integer operations on the
 address. Then the existing function theorem applies. A verdict compares address
 bits and poison. It does not state that a pointer can be dereferenced or which
 object it can access. Two pointers with equal bits can have different
-permissions (`address_is_not_permission`). A function with a memory access gets
-no verdict.
+permissions (`address_is_not_permission`). [memory.md](memory.md) gives the meaning
+of a memory access.
 
 ## Address spaces
 

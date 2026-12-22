@@ -1,0 +1,519 @@
+"""Sequential memory in the function theorem (28A09 to 28A16).
+
+The production classes run the pairs of memory_cases.py through `gmir diff` and strict replay. Each verdict is compared
+with `run`, an interpreter of the MIR text from LangRef that uses nothing of the pipeline: it has one flat memory
+and gives each frame object a concrete place. `Reader` and `Kernel` test the trusted importer and the Lean text.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import copy
+import itertools
+import json
+import os
+import random
+import re
+import types
+import unittest
+from unittest.mock import patch
+
+import flag_cases
+import memory_cases
+import region_fixtures as fx
+import region_memory
+import region_memory_search
+import region_program
+import region_replay
+import test_flags
+from region_core import contract
+from region_core.canon import RegionError, digest
+from region_replay import project, semantic_profile
+from test_region_replay import edit, reseal
+
+CASES = memory_cases.build()
+JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)
+SEGMENT = {0: 0, 1: 0, 4: 0, 3: 3, 5: 5}
+# The frame objects: place in space 5 and size. No input pointer of space 5 is near them.
+FRAME = {0: (0x8000, 16), 1: (0x8010, 8)}
+
+
+def select(*ids):
+    names = [n for i in ids for n in memory_cases.ID[i]]
+    return {n: c for n, c in CASES.items() if any(n == x or x[-1] == "*" and n.startswith(x[:-1]) for x in names)}
+
+
+def width(ty):
+    return int(ty[1:]) if ty[0] == "i" else {0: 64, 1: 64, 3: 32, 4: 64, 5: 32}[int(ty[1:])]
+
+
+class State:
+    """`cells` maps (segment, address) to a byte or None for poison. `rights` gives 1 for read, 2 for write."""
+
+    def __init__(self, inputs, cells, rights, choices=()):
+        self.inputs, self.cells, self.rights, self.choices = inputs, dict(cells), rights, list(choices)
+        self.touched = []
+
+    def access(self, space, at, size, align, need):
+        """The keys of the bytes, or None for undefined behavior."""
+        if at is None or at % align or at + size > 1 << width(f"p{space}"):
+            return None
+        keys = [(SEGMENT[space], at + k) for k in range(size)]
+        self.touched += [(k, need) for k in keys]
+        owned = {k for base, n in FRAME.values() for k in range(base, base + n)}
+        for seg, a in keys:
+            if not (seg == 5 and a in owned) and self.rights.get((seg, a), 0) < need:
+                return None
+        return keys
+
+
+def run(lines, state):
+    """(result register or None, bytes outside the frame), or "undefined". A freeze takes the next number of `choices`."""
+    lines = [x for x in lines if not x.startswith("stack: ")]
+    regs, at, block, came = {}, 1, "bb.0", None
+    while True:
+        line = lines[at]
+        at += 1
+        if line.endswith(":"):
+            came, block = block, line[:-1]
+            continue
+        if line.startswith("S_ENDPGM"):
+            kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
+            return regs.get("$vgpr16"), kept
+        if line.startswith("$"):
+            regs[line.split()[0]] = regs[re.search(r"%\d+", line)[0]]
+            continue
+        if line.startswith("G_BR"):
+            if line.startswith("G_BRCOND"):
+                taken = regs[re.search(r"%\d+", line)[0]]
+                if taken is None:
+                    return "undefined"
+                if not taken:
+                    continue
+            came, block = block, line.split("%")[-1]
+            at = lines.index(block + ":") + 1
+            continue
+        if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|STORE) (?:(%\d+)\(i(\d+)\), )?(%\d+)\(p(\d)\) :: "
+                             r"\((?:load|store) \(s\d+\)(?:, align (\d+))?(?:, addrspace \d)?\)", line):
+            size = int(m[2] or m[5]) // 8
+            keys = state.access(int(m[7]), regs[m[6]], size, int(m[8] or size), 1 if m[3] == "LOAD" else 2)
+            if keys is None:
+                return "undefined"
+            if m[3] == "LOAD":
+                found = [state.cells.get(k) for k in keys]
+                regs[m[1]] = None if None in found else sum(b << 8 * k for k, b in enumerate(found))
+            else:
+                x = regs[m[4]]
+                state.cells.update({k: None if x is None else x >> 8 * n & 255 for n, k in enumerate(keys)})
+            continue
+        name, ty, text = re.fullmatch(r"(%\d+):_\((\w+)\) = (.*)", line).groups()
+        size, args = 1 << width(ty), re.findall(r"%\d+", text)
+        op = re.search(r"COPY|G_[A-Z_]+", text)[0]
+        if op == "G_PHI":
+            regs[name] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", text)}[came]]
+            continue
+        values = [regs[x] for x in args]
+        if op == "COPY" and not args:
+            regs[name] = state.inputs[text.split()[1]] % size
+        elif op == "G_CONSTANT":
+            regs[name] = int(text.split()[-1]) % size
+        elif op == "G_FRAME_INDEX":
+            regs[name] = FRAME[int(re.search(r"%stack\.(\d+)", text)[1])][0]
+        elif op == "G_IMPLICIT_DEF":
+            regs[name] = None
+        elif op == "G_FREEZE":
+            regs[name] = state.choices.pop(0) % size if values[0] is None else values[0]
+        elif None in values:
+            regs[name] = None
+        elif op in ("G_ADD", "G_PTR_ADD"):
+            regs[name] = sum(values) % size
+        elif op == "G_SUB":
+            regs[name] = (values[0] - values[1]) % size
+        elif op == "G_ICMP":
+            regs[name] = int(values[0] != values[1] if "(ne)" in text else values[0] < values[1])
+            assert "(ne)" in text or "(ult)" in text
+        else:
+            assert op in ("COPY", "G_ZEXT"), op
+            regs[name] = values[0]
+
+
+def allowed(source, target):
+    """One result of the source allows one result of the target: the register and each byte together."""
+    if source == "undefined":
+        return True
+    if target == "undefined" or source[0] not in (None, target[0]):
+        return False
+    return all(source[1].get(k) in (None, target[1].get(k)) for k in {*source[1], *target[1]})
+
+
+def outcomes(lines, inputs, cells, rights):
+    """Each result of a function. A function here has at most one value to freeze, except in the target of a pair."""
+    count = sum("G_FREEZE" in x for x in lines)
+    picks = itertools.product(range(256), repeat=count) if count < 2 else [(1, 2)]
+    return [run(lines, State(inputs, cells, rights, p)) for p in picks]
+
+
+@fx.real_library_check
+class MemoryPairs(test_flags.Pairs):
+    """`IDS` selects the pairs of one class."""
+    MODULE = staticmethod(memory_cases.module)
+    SHARDS = 1
+    IDS = ()
+
+    @classmethod
+    def setUpClass(cls):
+        cls.CASES = types.SimpleNamespace(build=lambda: select(*cls.IDS))
+        super().setUpClass()
+        # A function without a contract has no evidence that strict replay can accept.
+        cls.bare = {n for n, x in cls.replays.items() if x["status"] == "NO_EVIDENCE"}
+        cls.all = cls.cases, cls.rows
+        cls.cases, cls.rows = ({n: x for n, x in part.items() if n not in cls.bare} for part in cls.all)
+
+    def test_a_function_without_a_contract_has_no_verdict(self):
+        for name in self.bare:
+            row = self.all[1][name]
+            self.assertEqual((self.all[0][name][2], row["status"], row["basis"]), (flag_cases.OPEN, "UNSUPPORTED", None), name)
+            self.assertEqual(self.replays[name]["claim"]["status"], "UNSUPPORTED")
+
+    def evidence(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        return path
+
+    def test_the_verdicts_agree_with_langref(self):
+        rng, places = random.Random(11), (0x1000, 0x1004, 0x1008, 0x100c, 0x1001, 0x2000)
+        for name, (source, target, expected) in self.cases.items():
+            if expected == flag_cases.PROVED:
+                with self.subTest(name):
+                    defined = 0
+                    for _ in range(300):
+                        inputs = {place: rng.choice(places) if ty[0] == "p" else rng.choice((0, 1, 0xff, rng.getrandbits(32)))
+                                  for ty, place in memory_cases.INPUTS.values()}
+                        cells = {(s, a): rng.randrange(256) for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
+                        # Each byte is writable, or only the bytes that the source uses.
+                        rights = dict.fromkeys(cells, 2)
+                        if rng.randrange(2):
+                            probe = State(inputs, cells, rights, [0])
+                            run(source, probe)
+                            rights = {}
+                            for k, need in probe.touched:
+                                rights[k] = max(rights.get(k, 0), need)
+                        olds = outcomes(source, inputs, cells, rights)
+                        defined += "undefined" not in olds
+                        for new in outcomes(target, inputs, cells, rights):
+                            self.assertTrue(any(allowed(old, new) for old in olds), (inputs, new))
+                    self.assertGreater(defined, 20)
+            elif expected == flag_cases.REFUTED:
+                with self.subTest(name):
+                    # The entry state of the kernel theorem is a counterexample here too.
+                    doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
+                    given = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}
+                    witness = doc["memory"]
+                    cells = {(s, a): 0 for s, first, size, _ in witness["rows"] for a in range(first, first + size)}
+                    cells |= {(s, a): v for s, a, v in witness["cells"]}
+                    rights = {}
+                    for s, first, size, level in witness["rows"]:
+                        for a in range(first, first + size):
+                            rights.setdefault((s, a), level)
+                    olds = outcomes(source, given, cells, rights)
+                    news = outcomes(target, given, cells, rights)
+                    self.assertNotIn("undefined", olds)
+                    self.assertTrue(any(not any(allowed(old, new) for old in olds) for new in news), given)
+
+    def rejected(self, name, file, change, reason=None):
+        """Strict replay refuses the changed evidence, although each digest is correct again."""
+        path = self.evidence(name)
+        before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
+        try:
+            edit(path, file, change)
+            if file == "memory.json":
+                # The function proof names its composition. Without this change the digest would be the reason.
+                doc = json.loads((path / file).read_bytes())
+                edit(path, "function.json", lambda d: d.update(composition=digest(doc)))
+            reseal(path)
+            with self.subTest((name, file, reason)), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
+                region_replay.strict(path)
+            if reason:
+                self.assertIn(reason, str(found.exception))
+        finally:
+            for p, data in before.items():
+                p.write_bytes(data)
+
+
+class Observation(MemoryPairs, unittest.TestCase):
+    """28A09 to 28A12."""
+    IDS = ("28A09", "28A10", "28A11", "28A12")
+
+    def test_an_escape_is_the_reason(self):
+        for name in ("frame_escaped_store", "frame_escaped_return"):
+            row = self.rows[name]
+            self.assertEqual(row["status"], "UNSUPPORTED", row)
+        self.assertIn("uninitialized-memory", self.rows["frame_uninitialized_twice"]["function"]["reason"])
+
+    def test_one_execution_gives_the_register_and_the_byte(self):
+        """28A12: in the counterexample, each of the two results alone is a possible result of the source."""
+        source, target, _ = self.cases["choice_split"]
+        doc = json.loads((self.evidence("choice_split") / "refutation.json").read_bytes())
+        given, rows = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), **doc["inputs"]}, doc["memory"]["rows"]
+        rights = {(s, a): level for s, first, size, level in rows for a in range(first, first + size)}
+        cells = dict.fromkeys(rights, 0)
+        olds = outcomes(source, given, cells, rights)
+        for new in outcomes(target, given, cells, rights):
+            self.assertTrue(any(old[0] == new[0] for old in olds) and any(old[1] == new[1] for old in olds))
+            self.assertFalse(any(allowed(old, new) for old in olds))
+
+    def test_changed_evidence_is_rejected(self):
+        def observe(d):
+            d["memory"]["frames"][0]["observed"] = True
+        self.rejected("frame_no_store", "contract.json", observe, "contract.memory")
+
+        def wrong(d):
+            d["memory"]["frames"][0]["size"] = 8
+        self.rejected("frame_two_stores", "contract.json", wrong, "contract.memory")
+
+
+class Projection(MemoryPairs, unittest.TestCase):
+    """28A15: internal accesses and the external observation."""
+    IDS = ("28A15.1", "28A15.2", "28A15.3", "28A15.4", "28A15.5")
+
+    def test_the_programs_have_different_numbers_of_accesses(self):
+        for name in ("forward", "load_twice", "dead_store", "load_unused"):
+            counts = []
+            for side in ("old", "new"):
+                graph = json.loads((self.evidence(name) / f"graph.{side}.json").read_bytes())
+                counts.append(sum(map(region_memory.is_access, graph["instrs"])))
+            self.assertGreater(counts[0], counts[1], name)
+
+    def test_a_new_access_is_undefined(self):
+        for name in ("new_load", "new_store_same", "new_alignment"):
+            self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
+
+    def test_changed_evidence_is_rejected(self):
+        def shorter(d):
+            d["blocks"][0]["steps"].pop()
+        self.rejected("forward", "memory.json", shorter, "do not cover the block")
+
+        def forget(d):
+            for m in d["memories"]:
+                m["dirty"] = []
+        self.rejected("dead_store", "memory.json", forget, "Lean rejected")
+
+        def ends(d):
+            d["ends"]["new"]["kind"] = "returns"
+        self.rejected("new_load", "refutation.json", ends, "Lean did not confirm")
+
+        def harmless(d):
+            # With permission for the additional access, the entry state is no counterexample.
+            d["memory"]["rows"] = [[0, 1, 1 << 40, 2]]
+        self.rejected("new_load", "refutation.json", harmless, "Lean did not confirm")
+
+
+class OnlyMemory(MemoryPairs, unittest.TestCase):
+    """28A16: functions without a register result."""
+    IDS = ("28A16.1", "28A16.2", "28A16.3", "28A16.4", "28A16.5", "28A16.6", "28A16.7")
+
+    def test_the_contract_observes_memory_and_no_register(self):
+        for name in ("only_memory", "only_memory_deleted"):
+            request = json.loads((self.evidence(name) / "contract.json").read_bytes())
+            self.assertEqual((request["observations"], request["events"]), ([], []))
+            self.assertEqual(request["memory"], dict(region_memory.MODEL, spaces=[1], frames=[], premises=[]))
+            self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
+            self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
+
+    def test_no_sure_observation_gives_a_named_gap(self):
+        self.assertEqual(self.bare, {"only_memory_volatile", "only_memory_hidden", "nothing"})
+        for name in self.bare:
+            want = "no observable output" if name == "nothing" else "volatile-effect"
+            self.assertIn(want, self.all[1][name]["reason"], name)
+
+    def test_no_document_can_make_the_observation_smaller(self):
+        def drop(d):
+            del d["memory"]
+        for name in ("only_memory", "only_memory_deleted"):
+            self.rejected(name, "contract.json", drop, "contract")
+
+        def space(d):
+            d["memory"]["spaces"] = []
+        self.rejected("only_memory", "contract.json", space, "contract.memory")
+
+
+class Effects(MemoryPairs, unittest.TestCase):
+    """28A13 and 28A14: each space, a branch, a loop, and each effect without a model."""
+    IDS = ("28A13", "28A14")
+    REASON = dict(
+        volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
+        atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
+        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand", extending="unmodeled-memory-opcode",
+        any_extending="unmodeled-memory-width", truncating="unmodeled-memory-width", copied="unmodeled-memory-opcode")
+
+    def test_an_unknown_effect_is_named_and_not_dropped(self):
+        for name, reason in self.REASON.items():
+            for suffix in ("", "_new"):
+                row = self.rows[f"effect_{name}{suffix}"]
+                self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
+                self.assertIn(reason, row["function"]["reason"], name)
+
+    def test_a_removed_effect_is_rejected(self):
+        def drop(d):
+            row = next(x for x in d["instrs"] if region_memory.is_access(x))
+            row["effects"] = None
+        for name in ("branch", "loop_value", "effect_volatile_load"):
+            self.rejected(name, "graph.new.json" if name != "effect_volatile_load" else "graph.old.json", drop, "graph.")
+
+
+def documents(name, source=None, target=None, text=None):
+    """(graphs, contract) of a pair, as the pipeline makes them."""
+    a, b = (source, target) if source else CASES[name][:2]
+    texts = [(text or (lambda x: x))(memory_cases.module({name: x})) for x in (a, b)]
+    rows = [project(t, name, s, other=lambda o=o: o) for t, s, o in zip(texts, ("old", "new"), texts[::-1])]
+    graphs, profiles = [r[2] for r in rows], [r[1] for r in rows]
+    made = contract.build(*graphs, profiles, semantic_profile(*graphs),
+                          memory=region_memory.contract(graphs[0].doc, graphs[1].doc, profiles))
+    return dict(old=graphs[0].doc, new=graphs[1].doc), made
+
+
+class Reader(unittest.TestCase):
+    """The importer. No Lean."""
+
+    def effect(self, line, extra=""):
+        lines = memory_cases.lines(f"{extra}\n{line}", "%x")
+        graphs, _ = documents("f", lines, lines)
+        return next(iter(region_memory.effects(graphs["old"]).values()))
+
+    def test_each_field_comes_from_the_operand(self):
+        e = self.effect("%r = load i32 %p, align 2")
+        self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("load", ("space", 1), 4, 2))
+        e = self.effect("G_STORE %x(i32), %f(p0) :: (store (s32) into %ir.\"a b\" + 8, align 16)")
+        self.assertEqual((e["kind"], e["place"], e["size"], e["align"]), ("store", ("space", 0), 4, 16))
+        # LLVM 24 prints an integer memory type.
+        e = self.effect("%r:_(i32) = G_LOAD %p(p1) :: (load (i32), align 8, addrspace 1)")
+        self.assertEqual((e["size"], e["align"]), (4, 8))
+        lines = memory_cases.lines("G_STORE %x(i32), %s(p5) :: (store (s32) into %stack.0.s0, addrspace 5)", "%x", framed=True)
+        graphs, made = documents("f", lines, lines)
+        e, = region_memory.effects(graphs["old"]).values()
+        self.assertEqual((e["place"][0], e["place"][3], e["value"]["type"]), ("frame", 0, "i32"))
+        self.assertEqual([(f["size"], f["observed"]) for f in made["memory"]["frames"]], [(16, False)])
+
+    def test_each_pair_belongs_to_an_acceptance_id(self):
+        self.assertEqual(set(select(*memory_cases.ID)), set(CASES))
+
+    def test_a_contradiction_is_a_gap(self):
+        for line, reason in (
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 3)", "contradictory-memory-operand"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (store (s32), addrspace 1)", "contradictory-memory-operand"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), align 3, addrspace 1)", "contradictory-memory-operand"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32) from %stack.0.s0, addrspace 1)", "contradictory-memory-operand"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)", "unmodeled-memory-operand"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), !tbaa !1, addrspace 1)", "unmodeled-memory-attribute"),
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1), (load (s32), addrspace 1)", "unmodeled-memory-operand")):
+            with self.subTest(line), self.assertRaises(region_program.Unsupported) as found:
+                self.effect(line)
+            self.assertIn(reason, str(found.exception))
+
+    def test_an_empty_contract_is_rejected(self):
+        """28A16: the check for an observation stays, and a memory part without a policy is none."""
+        graphs, made = documents("only_memory")
+        self.assertEqual(made["observations"], [])
+        rows = [project(memory_cases.module({"nothing": CASES["nothing"][k]}), "nothing", s) for k, s in enumerate(("old", "new"))]
+        for memory in (None, {}, dict(observed="")):
+            with self.assertRaises(RegionError):
+                contract.build(rows[0][2], rows[1][2], [r[1] for r in rows], "x", memory=memory)
+
+    def test_the_contract_does_not_depend_on_the_side(self):
+        for name in ("frame_no_store", "only_memory_moved", "forward"):
+            graphs, made = documents(name)
+            back = region_memory.memory_contract([graphs["new"], graphs["old"]], ())
+            self.assertEqual(back, made["memory"], name)
+
+    def test_the_proposal_can_not_change_the_claim(self):
+        graphs, made = documents("only_memory")
+        for change in (dict(spaces=[]), dict(interference="any"), dict(frames=[dict(object="x", size=1, observed=False)])):
+            request = dict(made, memory=dict(made["memory"], **change))
+            with self.assertRaises(RegionError):
+                region_memory.programs(graphs, request)
+
+
+@fx.real_library_check
+class Kernel(unittest.TestCase):
+    """The Lean text. Each changed effect or relation is refused (28A14)."""
+
+    def test_a_changed_effect_is_refused(self):
+        graphs, made = documents("only_memory")
+        doc = region_memory_search.compose(graphs, made)
+        text, *rest = region_memory.render(doc, graphs, made)
+        region_memory.checked((text, *rest), "", 300)
+        effect = re.compile(r"(def (o|n)_\w+ : MemoryEffect := )(\{.*\})")
+        self.assertEqual(len(effect.findall(text)), 2)
+        changes = []
+        for old, new in (("size := 4", "size := 2"), ("align := 4", "align := 1"), ("place := .space 1", "place := .space 0"),
+                         ("origin := ", "guard := some 0, origin := "), ("origin := ", "order := .volatile, origin := ")):
+            changed = effect.sub(lambda m: m[1] + m[3].replace(old, new), text)
+            self.assertNotEqual(changed, text)
+            changes.append((new, changed))
+        # Without the access the text is a proof about another program.
+        name = re.search(r"\.access (o_0_\d+)", text)[1]
+        changed = text.replace(f", .access {name}]", "]")
+        self.assertNotEqual(changed, text)
+        changes.append(("no access", changed))
+
+        def refused(change):
+            try:
+                region_memory.checked((change[1], *rest), "", 300)
+            except region_program.Rejected:
+                return None
+            return change[0]
+        with ThreadPoolExecutor(JOBS) as pool:
+            self.assertEqual([x for x in pool.map(refused, changes) if x], [])
+
+    def test_the_echo_shows_a_consistent_change(self):
+        """A complete proof about a smaller effect has a different echo than the graph."""
+        graphs, made = documents("only_memory")
+        real = region_memory.access
+
+        def weaker(ins, frames, choices):
+            return dict(real(ins, frames, choices), align=1)
+        with patch.object(region_memory, "access", weaker):
+            text, *_ = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
+        _, *rest = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
+        with self.assertRaisesRegex(region_program.Rejected, "different old program"):
+            region_memory.checked((text, *rest), "", 300)
+
+    def test_a_caller_promise_blocks_a_refutation(self):
+        """The two pointers of `forward_alias` are different if one is `noalias`. The model does not have this premise."""
+        def promise(text):
+            head = "void @forward_alias() "
+            self.assertIn(head, text)
+            return text.replace(head, "void @forward_alias(ptr addrspace(1) noalias %a) ")
+        graphs, made = documents("forward_alias", text=promise)
+        self.assertEqual(made["memory"]["premises"], ["noalias"])
+        found = region_memory_search.refutation(graphs, made)
+        with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-premise"):
+            region_memory.render_refutation(graphs, *found, made)
+        plain, request = documents("forward_alias")
+        region_memory.render_refutation(plain, *found, request)
+
+    def test_a_refutation_has_limits(self):
+        graphs, made = documents("only_memory_deleted")
+        inputs, ends, witness = region_memory_search.refutation(graphs, made)
+        region_memory.render_refutation(graphs, inputs, ends, witness, made)
+        for change in (dict(rows=[[0, 0, 4, 2]]), dict(rows=[[0, 1, 4, 3]]), dict(fuel=0), dict(coins=[]), dict(cells=[[0, 1]])):
+            with self.subTest(change), self.assertRaises(RegionError):
+                region_memory.render_refutation(graphs, inputs, ends, dict(copy.deepcopy(witness), **change), made)
+        with self.assertRaises(RegionError):
+            region_memory.render_refutation(graphs, {"$vgpr31": 0}, ends, witness, made)
+
+
+class Theorems(test_flags.Comparison, unittest.TestCase):
+    FILES = ("MemoryEffect", "MemoryProgram", "MemorySim", "MemoryRefute")
+
+    def test_the_theorems_use_standard_axioms(self):
+        names = []
+        for f in self.FILES:
+            text = (fx.ROOT / f"GMIR/{f}.lean").read_text()
+            self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom|bv_decide)\b", text))
+            names += re.findall(r"^theorem (\S+)", text, re.M)
+        self.assertGreater(len(names), 80)
+        body = ("open Lean in\nrun_cmd do\n  for n in [" + ", ".join("``" + n for n in names) + "] do\n"
+                "    for ax in ← collectAxioms n do\n      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do\n"
+                "        throwError \"{n} uses {ax}\"\n  logInfo \"done\"")
+        self.assertIn("done", "\n".join(self.lean(body)))
+
+
+if __name__ == "__main__":
+    unittest.main()

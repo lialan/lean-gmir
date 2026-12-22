@@ -80,10 +80,13 @@
    },
    "refutationHash": {
     "nullable": "str"
+   },
+   "memoryHash": {
+    "nullable": "str"
    }
   }
  },
  "defs": {},
- "revision": 3,
+ "revision": 4,
  "schema": "EvidenceManifest/v1"
 }

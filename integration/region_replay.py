@@ -13,6 +13,8 @@ import verdict
 from family import Source
 from mir import Invalid, Unsupported, read_rewrite
 from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, read_functions
+import region_memory
+import region_program
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -96,6 +98,13 @@ class Adapter:
     checker_digest = staticmethod(proof.checker_digest)
     semantic_profile = staticmethod(semantic_profile)
 
+    @staticmethod
+    def memory(old, new, profiles):
+        try:
+            return region_memory.contract(old.doc, new.doc, profiles)
+        except region_program.Unsupported as exc:
+            raise BindingError("contract.memory: " + str(exc)) from exc
+
     def __init__(self):
         self.audited = False
 
@@ -151,18 +160,20 @@ class Adapter:
 
     def function_check(self, composition, graphs, jobs, contract):
         """Render the function-level theorem again and let Lean check it."""
-        import region_program
         self.audit()
         try:
+            if "memory" in contract:
+                return region_memory.check(composition, graphs, contract)
             return region_program.check(composition, graphs, jobs, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc
 
-    def refutation_check(self, graphs, inputs, ends, contract):
+    def refutation_check(self, graphs, inputs, ends, contract, memory=None):
         """Let the kernel check the recorded ending of both functions again."""
-        import region_program
         self.audit()
         try:
+            if "memory" in contract:
+                return region_memory.check_refutation(graphs, inputs, ends, memory, contract)
             return region_program.check_refutation(graphs, inputs, ends, contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("refutation.json: " + str(exc)[:600]) from exc
@@ -211,7 +222,7 @@ def check_unbound(path, manifest):
         demand(capture["pairing"].get(k) == manifest["identity"].get(k), "capture.pairing." + k)
     # Only a record with a contract can have a region or a claim about the function.
     for k in ("alignmentHash", "coverageHash", "relationHash", "instancesHash", "compositionHash", "functionHash",
-              "refutationHash", "regionsHash", "proofRoot"):
+              "refutationHash", "memoryHash", "regionsHash", "proofRoot"):
         demand(manifest[k] is None, "manifest." + k, "a record without a contract")
     demand(not manifest["regionHashes"] and manifest["trust"]["binding"] == "python-checked", "manifest.trust.binding",
            "a record without a contract")

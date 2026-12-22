@@ -17,6 +17,8 @@ import float_env
 import region_compose
 import region_cycle
 import region_facts
+import region_memory
+import region_memory_search
 import region_plan
 import region_program
 import region_rank
@@ -154,7 +156,7 @@ class Case:
         except (Invalid, InvalidProgram) as exc:
             # One malformed function ends its own row and no other.
             self.planner, self.reason, self.problem = None, str(exc), "INVALID_INPUT"
-        except (Unsupported, RegionError) as exc:
+        except (Unsupported, region_program.Unsupported, RegionError) as exc:
             self.planner, self.reason = None, str(exc)
 
     def prepare(self):
@@ -171,7 +173,8 @@ class Case:
         with clock("graph_ms"):
             self.unchanged = content_digest(dict(old.doc, side="")) == content_digest(dict(new.doc, side=""))
             self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new),
-                                           conclusion=conclusion())
+                                           conclusion=conclusion(),
+                                           memory=region_memory.contract(old.doc, new.doc, self.profiles))
             self.files["contract.json"] = self.contract
         with clock("seeds_ms"):
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
@@ -325,7 +328,9 @@ class Case:
         necessary if each choice is in unchanged code: then the certificates of the regions are sufficient.
         """
         self.plan = None
-        if not self.planner or self.unchanged or self.witness or not self.nondeterministic() or \
+        if not self.planner or "memory" in self.contract:
+            return []  # `compose_memory` proves the choices of a function with memory.
+        if self.unchanged or self.witness or not self.nondeterministic() or \
                 contract.target_gaps(self.contract) or contract.capture_gaps(self.capture) or \
                 self.contract["conclusion"] == contract.TOTAL or transport() != "kernel-chunks":
             return []
@@ -353,7 +358,7 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if (transport() != "kernel-chunks" or not self.planner or self.unchanged or self.witness or self.composed
+        if (transport() != "kernel-chunks" or not self.planner or "memory" in self.contract or self.unchanged or self.witness or self.composed
                 or self.refuted or not self.records or len(self.records) != len(self.regions)
                 or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
                 or any(x["failure"] for x in self.records)):
@@ -400,6 +405,14 @@ class Case:
             return  # Two machines or two entry states: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
             return  # The dump format may have changed. Strict replay rejects each function claim here.
+        if self.planner and "memory" in self.contract:
+            if not self.unchanged:
+                self.compose_memory()
+            return
+        if self.planner and not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc)):
+            # A memory effect without a model. The coverage has the gap, and this is its name.
+            self.function = dict(status="UNSUPPORTED", reason=gap)
+            return
         if self.planner and self.witness and not self.unchanged:
             self.refute()
             return
@@ -517,7 +530,11 @@ class Case:
             self.planner.log("compose", failure="verifier-limit", detail=self.function["reason"])
             return
         self.planner.log("compose", detail=checked["theorem"])
-        self.files["composition.json"] = doc
+        self.accept(doc, checked, graphs, "composition.json")
+
+    def accept(self, doc, checked, graphs, name):
+        """Write the evidence of a function theorem that Lean checked."""
+        self.files[name] = doc
         self.files["function.json"] = schema.check(schema.stamp(
             "FunctionProof/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
             programs=checked["programs"], composition=digest(doc), graphs={s: digest(graphs[s]) for s in graphs},
@@ -538,6 +555,43 @@ class Case:
                              leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]],
                              **{k: checked[k] for k in ("transport",) if k in checked})
         self.function = self.composed
+
+    def compose_memory(self):
+        """The theorem or the refutation for a function with memory. The search proposes, and the kernel decides."""
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
+            self.function = dict(status="UNKNOWN", reason="memory: needs the transport kernel-chunks")
+            return
+        status, reason = "UNKNOWN", None
+        try:
+            doc = schema.check(region_memory_search.compose(graphs, self.contract), "MemoryComposition/v1")
+            checked = region_memory.check(doc, graphs, self.contract)
+            self.planner.log("compose", detail=checked["theorem"])
+            self.accept(doc, checked, graphs, "memory.json")
+            return
+        except region_program.Unsupported as exc:
+            status, reason = "UNSUPPORTED", str(exc)[:400]
+        except (region_memory_search.Failure, region_program.Rejected, RegionError) as exc:
+            reason = "memory: " + str(exc)[:400]
+        except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
+            reason = f"memory: internal: {type(exc).__name__}: {exc}"[:400]
+        self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=reason)
+        try:
+            found = region_memory_search.refutation(graphs, self.contract)
+            if found:
+                inputs, ends, witness = found
+                self.witness = dict(inputs=inputs, ends=ends, slot=None, old=None, new=None)
+                checked = region_memory.check_refutation(graphs, inputs, ends, witness, self.contract)
+                self.confirm(checked, graphs, memory=witness)
+                return
+        except region_program.Unsupported as exc:
+            status, reason = "UNSUPPORTED", str(exc)[:400]
+        except (region_program.Rejected, RegionError) as exc:
+            reason = "refutation: " + str(exc)[:400]
+        except Exception as exc:
+            reason = f"refutation: internal: {type(exc).__name__}: {exc}"[:400]
+        self.witness = None
+        self.function = dict(status=status, reason=reason)
 
     KEPT = ("files", "regions", "statements", "relations", "texts_of", "skipped", "rows", "records", "function",
             "composed", "refuted")
@@ -590,7 +644,7 @@ class Case:
             p.retry()
         self.files = {k: v for k, v in self.files.items()
                       if k not in ("regions.json", "instances.json", "proof-plan.json", "relations.json",
-                                   "composition.json", "function.json")}
+                                   "composition.json", "memory.json", "function.json")}
         self.assemble()
         assert digest(self.contract) == before
         return kept
@@ -616,12 +670,16 @@ class Case:
             self.function = dict(status="UNKNOWN", reason=f"refutation: {exc}"[:400])
             self.planner.log("refute", source="data", failure="need-stronger-fact", detail=str(exc)[:400])
             return
+        self.confirm(checked, graphs)
+
+    def confirm(self, checked, graphs, **more):
+        """Write the evidence of a refutation that Lean checked."""
         self.planner.log("refute", source="data", detail=checked["theorem"])
         self.files["refutation.json"] = schema.check(schema.stamp(
             "FunctionRefutation/v1", theorem=checked["theorem"], axioms=checked["axioms"], lean=checked["lean"],
             programs=checked["programs"], inputs=self.witness["inputs"], ends=self.witness["ends"],
             graphs={s: digest(graphs[s]) for s in graphs}, contractHash=digest(self.contract),
-            conclusion=self.contract["conclusion"]), "FunctionRefutation/v1")
+            conclusion=self.contract["conclusion"], **more), "FunctionRefutation/v1")
         self.refuted = dict(status="REFUTED", theorem=checked["theorem"], axioms=checked["axioms"],
                             leanMs=checked["leanMs"], inputs=self.witness["inputs"],
                             ends={s: e["kind"] for s, e in self.witness["ends"].items()},
@@ -650,6 +708,8 @@ class Case:
             # P1 proves no loop duty. Around a loop, nothing ties the local
             # counterexample to the sampled difference of the whole function.
             return "REGIONS_REFUTED", None
+        if "memory" in self.contract and self.function:
+            return self.function["status"], self.function["reason"]
         if self.witness:
             if blocked := contract.target_gaps(self.contract):
                 return "UNSUPPORTED", blocked[0]["name"]
@@ -690,6 +750,7 @@ class Case:
             captureSource=self.capture["source"], pairCheck=self.capture["pairCheck"]["status"],
             regions=self.rows,
             target=self.contract["target"] if self.planner else None,
+            **({k: v for k, v in self.contract.items() if k == "memory"} if self.planner else {}),
             scope="Function" if self.composed or self.refuted else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
             witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],

@@ -20,7 +20,8 @@ def region_hash(region):
 LIMITS = dict(inputs=16, outputs=64, instructionsPerSide=64, nodes=64, bytes=65536)
 FILES = {"captureHash": "capture.json", "contractHash": "contract.json", "alignmentHash": "alignment.json",
          "coverageHash": "coverage.json", "relationHash": "relations.json", "instancesHash": "instances.json",
-         "compositionHash": "composition.json", "functionHash": "function.json", "refutationHash": "refutation.json"}
+         "compositionHash": "composition.json", "functionHash": "function.json", "refutationHash": "refutation.json",
+         "memoryHash": "memory.json"}
 
 
 def budget(**changes):

@@ -21,7 +21,7 @@ KINDS = {
     "relations.json": "RelationSet/v1", "proof-plan.json": "ProofPlan/v1", "instances.json": "InstanceRecords/v1"}
 # Present only when Lean checked the theorem about the whole function.
 FUNCTION = {"composition.json": "Composition/v1", "function.json": "FunctionProof/v1",
-            "refutation.json": "FunctionRefutation/v1"}
+            "refutation.json": "FunctionRefutation/v1", "memory.json": "MemoryComposition/v1"}
 
 
 def load(directory):
@@ -109,7 +109,8 @@ def prepare(directory, adapter):
     # Lean decides which conclusion holds: each one has its own theorem statement.
     demand(contract["conclusion"] in (contracts.REFINES, contracts.TOTAL), "contract.conclusion")
     again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new),
-                            conclusion=contract["conclusion"])
+                            conclusion=contract["conclusion"], memory=adapter.memory(old, new, profiles))
+    demand(again.keys() == contract.keys(), "contract.memory")
     for k in again:
         demand(again[k] == contract[k], "contract." + k)
     demand(plan["contractHash"] == digest(contract), "alignment.contractHash")
@@ -132,9 +133,12 @@ def prepare(directory, adapter):
     demand(relations["alignmentHash"] == plan_hash and relations["regionIds"] == [r["id"] for r in regions],
            "relations.alignmentHash")
     # Only a function theorem, replayed below, resolves a loop duty or a node of the proof plan.
-    proved = files.get("function.json")
+    # A function with memory has one proof document for the registers and the memory together.
+    proved, memory = files.get("function.json"), "memory" in contract
+    demand(("composition.json" if memory else "memory.json") not in files, "function.json", "another kind of contract")
+    composition = files.get("memory.json" if memory else "composition.json")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
-                         regions, contract["conclusion"], composition=files.get("composition.json") if proved else None)
+                         regions, contract["conclusion"], composition=composition if proved else None)
     # The evidence of a duty is a digest of the composition. It is compared after Lean checked
     # the composition, so that a changed composition is refused by Lean and not by a digest.
     def bare(rows):
@@ -192,7 +196,6 @@ def prepare(directory, adapter):
         demand(r["id"] in seen or r["gaps"], "instances[] coverage", r["id"])
         if r["id"] not in seen and all(g["name"] == "verifier-limit" for g in r["gaps"]):
             check_binding(old, new, contract, relation, r, None, adapter.syntax, limits=manifest["budget"]["limits"])
-    composed = files.get("composition.json")
     # Without a changed region the sides differ in dead code or order only, and Lean checks each step.
     # With planned steps the composition has its own statement for each change, and Lean checks that the steps
     # cover both functions. The region records are then no premise of the theorem.
@@ -202,14 +205,14 @@ def prepare(directory, adapter):
     complete = contextual <= seen and (planned or len(seen) == len(regions) and all(
         x["status"] == "PROVED" or x["regionId"] in contextual for x in records))
     # The proof plan names the contextual statements, so they are checked before it.
-    demand(complete or "contexts" not in (composed or {}), "function.json", "a region is not proved")
-    proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composed)
+    demand(complete or "contexts" not in (composition or {}), "function.json", "a region is not proved")
+    proofplan.validate(files["proof-plan.json"], regions, coverage, records, relations, composition)
     again = proofplan.build(plan, contract, coverage, regions, relations, records,
-                            theorem=proved["theorem"] if proved else None, composition=composed)
+                            theorem=proved["theorem"] if proved else None, composition=composition)
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
     # The function-level theorem. Its files and the trust note go together.
-    function, composition = (files.get(name) for name in ("function.json", "composition.json"))
-    demand((function is None) == (composition is None), "function.json", "needs composition.json")
+    function = proved
+    demand((function is None) == (composition is None), "function.json", "needs its composition")
     refutation = files.get("refutation.json")
     demand(function is None or refutation is None, "refutation.json", "a function is not proved and refuted")
     demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None or refutation is not None),
@@ -225,9 +228,11 @@ def prepare(directory, adapter):
         for k, v in dict(graphs=manifest["graphs"], contractHash=digest(contract),
                          conclusion=contract["conclusion"]).items():
             demand(refutation[k] == v, "refutation." + k)
+        demand(("memory" in refutation) == memory, "refutation.memory")
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
-        demand(complete, "function.json", "a region is not proved")
+        # A memory composition uses no region certificate: Lean checks each instruction of both functions.
+        demand(memory or complete, "function.json", "a region is not proved")
         for x in contexts:
             job = certificates[x["certificate"]], (directory / x["rewrite"]).read_bytes()
             demand(jobs.setdefault(x["certificate"], job) == job, "composition.contexts[].certificate",
@@ -257,11 +262,11 @@ def prepare(directory, adapter):
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
             checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
-                                               refutation["ends"], contract)
+                                               refutation["ends"], contract, refutation.get("memory"))
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
-                      function, refutation)
+                      function, refutation, contract.get("memory"))
     return list(jobs.values()), finish
 
 
@@ -271,17 +276,19 @@ def check(directory, adapter):
     return finish(adapter.replay(jobs) if jobs else [])
 
 
-def report(regions, records, jobs, gaps, results, stale, function=None, refutation=None):
+def report(regions, records, jobs, gaps, results, stale, function=None, refutation=None, memory=None):
     # The adapter rechecks the library before its first certificate or function theorem, and only then.
     proofs = [*(["certificates"] if jobs else []), *(["library"] if jobs or function or refutation else [])]
     axioms = {a for r in results.values() for a in r["axioms"]} | set((function or refutation or {}).get("axioms", ()))
+    # Each claim about memory names its execution scope and its interference assumption.
+    scope = dict(memory=memory) if memory else {}
     return dict(
         status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
-                                         conclusion=function["conclusion"]) if function else dict(
+                                         conclusion=function["conclusion"], **scope) if function else dict(
             status="REFUTED", theorem=refutation["theorem"], scope="Function", inputs=refutation["inputs"],
             ends={s: e["kind"] for s, e in refutation["ends"].items()},
             assumptions=contracts.assumptions(refutation["ends"]),
-            conclusion=refutation["conclusion"]) if refutation else None,
+            conclusion=refutation["conclusion"], **scope) if refutation else None,
         regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),
         gaps=gaps, searchDepsChanged=stale,
