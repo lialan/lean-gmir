@@ -67,34 +67,47 @@ the identity (`flat_round_trip_is_wrong`).
 ## Objects
 
 The address of a frame object or a global is an unknown input. Its name in the
-evidence holds the declaration:
+evidence holds what places the object:
 
 ```text
-$object.frame.a.<digest of the alloca>.size16.align16.strong
+$object.frame.0.<digest of the stack table>.size16.align16.strong
 $object.global.a.<digest of the declaration>.size64.align16.strong
 ```
 
-- The digest covers the declaration in the IR module and each type, attribute group
-  and metadata node that it refers to. The numbers of the nodes and the debug
-  location are not part of it. Thus two captures with `!absolute_symbol !0` have one
-  input only if `!0` has the same content.
-- One name with two declarations gives two inputs.
-- The identity of a frame object is its alloca. The number is not an identity: each
-  compiler numbers the objects of its function again. An object without a name in the
-  `stack` table, or without an alloca of that name in the IR, has no model. A compiler
-  that discards value names (`clang` without `-fno-discard-value-names`) gives such
-  objects.
+### Correspondence of two captures
+
+Two captures share an input only if `region_pointer.correspond` confirms that it is
+one address. It decides one time for the pair, before a graph contains an address.
+The proof, the refutation and the strict replay use this result. The strict replay
+calculates it again from the two stored MIR texts.
+
+- Frame objects. The address follows from the complete stack table and the index of
+  the object. The two tables must be equal at each index: the size, the alignment, the
+  type, the stack ID and each other field, the fixed objects and `frameInfo`. Only the
+  names and the debug information can be different.
+- The name of an alloca is only a check. A compiler can rename an alloca, and an object
+  without a name is permitted. But if one name is at two indexes in the two captures,
+  the order of the objects changed, and no frame object has a partner.
+- Globals. The name and the declaration must be equal. The digest covers each type,
+  attribute group and metadata node that the declaration refers to. The numbers of the
+  nodes and the debug location are not part of it.
+- A compiler can rename an `internal` or `private` global. Such a global also needs one
+  IR text of the function in both captures, and this text must name the global.
+  Metadata, debug locations and attribute groups are not part of the text.
+  `@llvm.amdgcn.module.lds` is the exception, because LLVM reserves the name.
+
+An object without a partner has the gap `unmatched-object`, and the function gets no
+verdict. The instruction then holds a digest of its own capture. The input names and
+these digests are in the graphs, so they are in the evidence and in the semantic key.
+
+The rule can refuse a correct pair, for example if a compiler adds an alloca.
+
+### Other rules
+
 - The address is a multiple of the declared alignment. A proof uses nothing else.
   Thus it holds if two names have one address.
 - A refutation needs a possible place of the objects. `require_layout` checks the
   alignment, the size, the overlap and the range. The strict replay repeats the check.
-- A refutation needs to know which objects of the two captures are the same. A name
-  does not show this, because a compiler can rename an alloca or an internal global.
-  The two captures must have the same IR text of the function, equal declarations of
-  the objects in this text, and each object of the claim must be in it.
-  `origin.objects` in the graph is the digest of this text without metadata, debug
-  locations and attribute groups. If the digests are not equal, there is no `REFUTED`.
-  A `PROVED` does not need this, because it covers each place of the objects.
 - `weak` marks an object that can share its address: a weak or external symbol, or
   a constant that can merge. A refutation cannot compare it with another object.
 - `fixed` marks an object whose address the compiler can select, for example local
@@ -105,7 +118,7 @@ $object.global.a.<digest of the declaration>.size64.align16.strong
 
 These forms have no model: a fixed or dead frame object, an object on another
 stack, an alias, a thread-local variable, a symbol with an offset and dynamic local
-memory (a variable of size 0 in space 3).
+memory (a variable of size 0 in space 3, or an external one of unknown size).
 
 ## Registers that share storage
 
@@ -133,7 +146,7 @@ alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
 | 28A01 | `chain_*`, `frame_chain`, `global_chain` | `ptrAdd_chain`, `read_chain`, `read_adjacent_differs` |
 | 28A02 | `zero_*`, `negative_*`, `wraps_*`, `nuw_*` | `ptrAdd_back`, `form_outside_object` |
 | 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
-| 28A04 | `frame_*`, `global_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
+| 28A04 | `frame_*`, `global_*`, `llc_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
 | 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
 | 28A06 | `narrow_cast_*`, `buffer_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
 | 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |

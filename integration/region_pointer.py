@@ -12,24 +12,27 @@ two pointers with equal bits can replace each other in a memory access. Memory
 instructions keep their effect, so no function with one gets a verdict here.
 
 Objects. The address of a frame object or a global is an unknown input of the
-function, `$object.CLASS.NAME.DIGEST.sizeN.alignN.KIND`. The digest is the one of
-the declaration in the IR module with each type, attribute group and metadata node
-that it refers to, so one name with two declarations is two inputs. The address is
-the input with its low bits cleared to the declared alignment, and nothing else is
-known. Thus a proof holds for each place of each object, and two names never
-count as two addresses. A refutation also needs a possible place of the objects:
-`require_layout` checks this.
+function, `$object.CLASS.NAME.DIGEST.sizeN.alignN.KIND`. The address is the input
+with its low bits cleared to the declared alignment, and nothing else is known. Thus
+a proof holds for each place of each object, and two names never count as two
+addresses. A refutation also needs a possible place of the objects: `require_layout`
+checks this.
 
-The number of a frame object is no identity: each compiler numbers the objects of
-its own function. The identity is the alloca, which the printer names. An object
-without a name has no model.
+Two captures share an input only if `correspond` confirms that it is one address.
+This is the only decision about the objects of a pair. The proof, the refutation and
+the strict replay use it, because each graph of a pair is lowered with its result.
+An object without a confirmed partner has the gap `unmatched-object`, and the
+function gets no verdict.
 
-A name alone does not tell two objects apart: a compiler can rename an alloca or an
-internal global. The names of two captures denote the same objects only if both
-captures have one IR text of the function and equal declarations of the objects in
-it. `declarations` gives a digest of this, and `origin.objects` of an instruction
-that takes an address holds it. A refutation needs one digest for all objects of
-both captures. A proof does not: it covers each place of the objects.
+* Frame objects. The address follows from the complete stack table and the index. So
+  the two tables, with the fixed objects and the frame information, must be equal at
+  each index. NAME is the index and DIGEST is the one of the table. The name of an
+  alloca is only a check: a compiler can rename an alloca, but one name at two indexes
+  shows another order, and then no object of the frame has a partner.
+* Globals. The linkage name and the declaration must be equal, with each type,
+  attribute group and metadata node that the declaration refers to. A compiler can
+  rename an internal or private global. Its name counts only if both captures have one
+  IR text of the function that names it, with equal declarations in this text.
 
 Local memory has an address only in a module entry function. The legalizer writes
 a trap for a use in another function, so such a use has no model.
@@ -59,6 +62,7 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 """
 from functools import lru_cache
 import hashlib
+import json
 import re
 
 from mir import Invalid
@@ -83,7 +87,7 @@ PROMISE = re.compile(r"(G_ASSERT_ALIGN):(\S+)")
 # The gaps that a pointer type alone causes. Any other gap of an instruction stays.
 CAUSED = (["unmodeled-type"], ["unmodeled-opcode"], ["unmodeled-flag"])
 
-FRAME = re.compile(r"%stack\.(0|[1-9][0-9]*)\.([-\w$.]+)")
+FRAME = re.compile(r"%stack\.(0|[1-9][0-9]*)(?:\.([-\w$.]+))?")
 ALLOCA = re.compile(r"  %([-\w$.]+) = alloca (.*)")
 TYPE = re.compile(r'(%(?:"[^"]*"|[-\w$.]+)) = type (.*)')
 # What a declaration refers to: a debug location, a string, a metadata node, an attribute group or a type.
@@ -215,7 +219,7 @@ def declarations(text):
         if "absolute_symbol" in rest:
             kind = "fixed"
         rows[m[1]] = dict(space=space, size=size_of(rest)[0], align=int(aligns[0]) if len(aligns) == 1 else None,
-                          kind=kind, digest=bound)
+                          kind=kind, digest=bound, local=bool(others & {"internal", "private"}))
     same = {}
     for name, body in bodies.items():
         body = "\n".join(body)
@@ -226,53 +230,103 @@ def declarations(text):
     return rows, allocas, entries, same
 
 
+def short(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def frame_table(function):
+    """What places the frame objects of one function: (layout, name -> index), or None if the table is not readable.
+
+    The layout has each field of each row, in order, except the name and the debug information.
+    """
+    stated = function.get("properties")
+    # Only the YAML form comes with the IR module that states the machine.
+    if not isinstance(stated, dict):
+        return None
+    layout, names = [stated.get("frameInfo")], {}
+    for part in ("fixedStack", "stack"):
+        rows = stated.get(part) or []
+        if not isinstance(rows, list) or not all(isinstance(x, dict) and "id" in x for x in rows) or \
+                len({x["id"] for x in rows}) != len(rows):
+            return None
+        layout.append([{k: v for k, v in x.items() if k != "name" and not k.startswith("debug-info-")} for x in rows])
+        for x in rows:
+            name = str(x.get("name", "")).strip("'\"")
+            if name and names.setdefault(name, x["id"]) != x["id"]:
+                return None
+    return layout, names
+
+
+def correspond(one, two):
+    """The objects that have one address in two captures: (digest of the frame or None, name -> row of a global).
+
+    The result is the same for both orders. Each graph of a pair must use it (`Machine.pair`).
+    """
+    frame, tables = None, [frame_table(m.function) for m in (one, two)]
+    if None not in tables:
+        (layout, names), (other, others) = tables
+        # A renamed object keeps its index. One name at two indexes shows another order of the objects.
+        if layout == other and all(others.get(k, v) == v for k, v in names.items()):
+            frame = short(layout)
+    (rows, _, _, ties), (again, _, _, others) = (declarations(m.text) for m in (one, two))
+    tie, objects = ties.get(one.name, (None, ()))
+    same = tie is not None and tie == others.get(two.name, (None,))[0]
+    shared = {x: row for x, row in rows.items() if again.get(x) == row
+              and (not row["local"] or x == MODULE_LDS or same and x in objects)}
+    return frame, shared
+
+
 class Machine:
-    """What one snapshot says about the pointers of the function `name`: the supported spaces and the declarations."""
+    """What one capture says about the pointers of the function `name`: the supported spaces and the objects.
 
-    def __init__(self, arch, layout, text, name):
-        self.spaces, self.text, self.name = spaces(arch, layout), text, name
+    `pair` is the result of `correspond` for this capture and the other one. Without it no object has an address.
+    """
 
-    def frame(self, function, operand, space):
-        """The input name of a frame object, or None. A fixed object can overlap another one, so it has no model.
+    def __init__(self, arch, layout, text, name, function):
+        self.spaces, self.text, self.name, self.function = spaces(arch, layout), text, name, function
+        self.pair = None, {}
 
-        The alloca is the identity. The number only finds the row of this capture.
-        """
-        m, stated = FRAME.fullmatch(operand), function.get("properties")
-        # Only the YAML form comes with the IR module that states the machine.
-        rows = stated.get("stack") or () if isinstance(stated, dict) else ()
-        if not m or space != 5 or not all(isinstance(x, dict) for x in rows):
-            return None
-        names = [str(x.get("name", "")).strip("'\"") for x in rows]
-        found = [x for x, name in zip(rows, names) if x.get("id") == m[1] and name == m[2]]
-        digest = declarations(self.text)[1].get((self.name, m[2]))
-        if len(found) != 1 or names.count(m[2]) != 1 or not digest or found[0].get("type", "default") != "default" or \
-                found[0].get("stack-id", "default") != "default":
-            return None
+    def frame(self, operand, space):
+        """(input name, None) of a frame object, or (None, gap). A fixed object can overlap another one: no model."""
+        m, table = FRAME.fullmatch(operand), frame_table(self.function)
+        if not m or space != 5 or not table:
+            return None, "unmodeled-object"
+        found = [x for x in self.function["properties"].get("stack") or () if x["id"] == m[1]]
+        if len(found) != 1 or str(found[0].get("name", "")).strip("'\"") != (m[2] or "") or \
+                found[0].get("type", "default") != "default" or found[0].get("stack-id", "default") != "default":
+            return None, "unmodeled-object"
         size, align = (str(found[0].get(k, "")) for k in ("size", "alignment"))
         if not all(re.fullmatch("[1-9][0-9]{0,9}", x) for x in (size, align)) or int(align) & (int(align) - 1):
-            return None
-        return f"$object.frame.{m[2]}.{digest}.size{size}.align{align}.strong"
+            return None, "unmodeled-object"
+        if not self.pair[0]:
+            return None, "unmatched-object"
+        return f"$object.frame.{m[1]}.{self.pair[0]}.size{size}.align{align}.strong", None
 
     def symbol(self, operand, space):
-        """The input name of a global variable, or None. An offset in the operand has no model."""
+        """(input name, None) of a global variable, or (None, gap). An offset in the operand has no model."""
         rows, _, entries, _ = declarations(self.text)
         row = rows.get(operand)
         if not row or row["space"] != space:
-            return None
+            return None, "unmodeled-object"
         if space == 3 and self.name not in entries and operand != MODULE_LDS:
-            return None
-        if space == 3 and row["size"] == 0:
-            return None  # Dynamic local memory: all such variables have one address (AMDGPULegalizerInfo.cpp:3444).
+            return None, "unmodeled-object"
+        # Dynamic local memory: all such variables have one address (AMDGPULegalizerInfo.cpp:3439-3453). An external
+        # variable of a type without a known size can be one of them.
+        if space == 3 and (row["size"] == 0 or row["size"] is None and not row["local"]):
+            return None, "unmodeled-object"
+        if operand not in self.pair[1]:
+            return None, "unmatched-object"
         # The compiler places local memory itself and can then use each address as a constant.
         kind = "fixed" if space == 3 or not row["align"] or not row["size"] else row["kind"]
         plain = re.sub(r"[^-\w$]", "_", operand[1:])
-        return f"$object.global.{plain}.{row['digest']}.size{row['size'] or 0}.align{row['align'] or 1}.{kind}"
+        return f"$object.global.{plain}.{row['digest']}.size{row['size'] or 0}.align{row['align'] or 1}.{kind}", None
 
-    def correspondence(self, operand):
-        """The digest that ties the operand to the IR of the function. None if the IR does not name the object."""
-        digest, objects = declarations(self.text)[3].get(self.name, (None, ()))
-        m = FRAME.fullmatch(operand)
-        return digest if ("%" + m[2] if m else operand) in objects else None
+    def own(self, operand):
+        """What this capture alone says about an object without a partner. It keeps two such captures apart."""
+        if operand.startswith("%"):
+            return short(frame_table(self.function))
+        rows, _, _, ties = declarations(self.text)
+        return short([rows[operand], ties.get(self.name, (None,))[0]])
 
 
 def described(name):
@@ -300,8 +354,8 @@ def place(row):
 def require_layout(graphs, inputs):
     """Reject a counterexample that needs a place of the objects which the declarations do not permit.
 
-    A proof covers each place. A refutation shows one place, so this place must be possible. It also needs to know
-    which objects of the two captures are the same.
+    A proof covers each place. A refutation shows one place, so this place must be possible. `correspond` has decided
+    which objects of the two captures are the same: an object without a partner is no input.
     """
     def demand(condition, message):
         if not condition:
@@ -327,10 +381,6 @@ def require_layout(graphs, inputs):
     for x, value in inputs.items():
         demand(described(x) or not any(low <= value <= high for _, _, low, high, _ in spans),
                f"the input {x} is an address of an object")
-    ties = {(i.get("origin") or {}).get("objects") for g in graphs.values() for i in g["instrs"]
-            if any(described(r.get("loc", "")) for r in i["reads"])}
-    demand(not spans or len(ties) == 1 and None not in ties,
-           "the IR of the captures does not show which objects are the same")
 
 
 def space_of(ty):
@@ -436,7 +486,7 @@ def expand(ins, ty, rows):
     return made
 
 
-def lower(doc, function, machine):
+def lower(doc, machine):
     """Rewrite one graph document in place and return it. `machine` is None if the snapshot has none."""
     known = machine.spaces if machine else {}
     if not known:
@@ -487,10 +537,10 @@ def lower(doc, function, machine):
             else:
                 if space is None or reads:
                     raise Invalid(f"{m[1]} operand types {', '.join([*defs, *reads])} at {ins['id']}")
-                name = machine.frame(function, m[2], space) if m[1] == "G_FRAME_INDEX" else machine.symbol(m[2], space)
-                rows, missing = name and address(name, ty), "unmodeled-object"
-                if tie := name and machine.correspondence(m[2]):
-                    ins["origin"] = dict(ins["origin"], objects=tie)
+                name, missing = (machine.frame if m[1] == "G_FRAME_INDEX" else machine.symbol)(m[2], space)
+                rows = name and address(name, ty)
+                if missing == "unmatched-object":
+                    op = f"{op} {machine.own(m[2])}"
             if rows:
                 before[ins["id"]] = expand(ins, ty, rows)
                 continue

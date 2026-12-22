@@ -46,10 +46,11 @@ def raw_record(function, graph):
     return describe
 
 
-def project(text, name, side, compiler=None):
+def project(text, name, side, compiler=None, other=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
     Generation and strict replay start here, so both read a floating-point bit operation in one way.
+    `other` is the snapshot of the other side. It decides which objects the two sides share.
     """
     functions = read_functions(text)
     if name not in functions:
@@ -57,8 +58,8 @@ def project(text, name, side, compiler=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(region_float.projected(
-        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name),
-                    little_endian(text)),
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text),
+                    pointers(text, name, other), little_endian(text)),
         lambda: region_float.environment(text, name, default=True),
         lambda: region_float.environment(text, name, conversion=True)))
 
@@ -142,9 +143,9 @@ class Adapter:
         return self.fetch(directory, entry["sha256"])
 
     def rebuild(self, directory, capture, ident, side):
-        text = self.text(directory, capture, ident, side)
+        text, other = (self.text(directory, capture, ident, s) for s in (side, "new" if side == "old" else "old"))
         try:
-            function, profile, graph = project(text, ident["function"], side)
+            function, profile, graph = project(text, ident["function"], side, other=other)
         except ValueError as exc:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
         return profile, graph, raw_record(function, graph)

@@ -161,8 +161,8 @@ class Case:
         clock = self.clock
         graphs, self.functions, self.profiles = [], [], []
         with clock("parse_ms"):
-            for side, text in zip(("old", "new"), self.texts, strict=True):
-                function, profile, graph = project(text, self.name, side)
+            for side, text, other in zip(("old", "new"), self.texts, self.texts[::-1], strict=True):
+                function, profile, graph = project(text, self.name, side, other=other)
                 self.functions.append(function)
                 self.profiles.append(profile)
                 self.files.update({f"profile.{side}.json": profile, f"graph.{side}.json": graph.doc})

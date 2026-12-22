@@ -3,8 +3,9 @@
 Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means
 that the function must get no verdict. A line `stack: ...` declares a frame object of its function, and
 `GLOBALS` are the declarations of each module. The outputs are address bits. No pair reads memory.
-Each function is a kernel, except a `Side` with another `convention`. The IR of the two functions of a pair names the
-same objects, as in two captures of one input, except where the pair says something else.
+Each function is a kernel, except a `Side` with another `convention`. The IR of the two functions of a pair uses the
+same globals, as in two captures of one input, except where the pair says something else.
+The name `x_back` is the pair `x` with its sides exchanged. `llc_*` are pairs in the printed form of llc.
 """
 import re
 
@@ -28,6 +29,7 @@ GLOBALS = """%pair = type { i32, i32 }
 @t = internal addrspace(3) global [128 x i8] poison, align 16, !absolute_symbol !1
 @d = internal addrspace(1) global i64 0, align 8
 @z = external addrspace(3) global [0 x i8], align 8
+@y = external addrspace(3) global {}, align 4
 !0 = !{i64 0, i64 256}
 !2 = !{i32 16, i32 17}
 """
@@ -37,16 +39,15 @@ CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n!1 = !{i32 16, i32
            "@h = internal addrspace(1) global i64 0, align 16\n!1 = !{i32 32, i32 33}\n")
 
 USE = "declare void @use(...)\n"
-SPACE = {**dict.fromkeys(("@m", "@n", "@c"), 4), **dict.fromkeys(("@l", "@u", "@t", "@z", "@llvm.amdgcn.module.lds"), 3)}
+SPACE = {**dict.fromkeys(("@m", "@n", "@c"), 4), **dict.fromkeys(("@l", "@u", "@t", "@z", "@y", "@llvm.amdgcn.module.lds"), 3)}
 
 
 class Side(list):
     """The lines of one function. `side` selects the declarations of @h and @t."""
     side = 0
     convention = "amdgpu_kernel "
-    # The globals that the IR of the function uses, and the order of its allocas: by name, or by number as in `stack`.
+    # The globals that the IR of the function uses.
     uses = ()
-    by_number = False
 
 
 def module(functions):
@@ -63,10 +64,7 @@ def module(functions):
         rows = [x.removeprefix("stack: ") for x in lines if x.startswith("stack: ")]
         # The MIR parser needs the alloca of each name.
         found = [re.search(r"name: ([^,']+), .*size: (\d+), alignment: (\d+)", x) for x in rows]
-        found = [m for m in found if m]
-        if not lines.by_number:
-            found.sort(key=lambda m: m[1])
-        slots = "".join(f"    %{m[1]} = alloca [{m[2]} x i8], align {m[3]}, addrspace(5)\n" for m in found)
+        slots = "".join(f"    %{m[1]} = alloca [{m[2]} x i8], align {m[3]}, addrspace(5)\n" for m in found if m)
         slots += "".join(f"    call void (...) @use(ptr addrspace({SPACE.get(x, 1)}) {x})\n" for x in lines.uses)
         head = f"  define void @{name}() #0 {{\n"
         assert text.count(head) == 1, name
@@ -148,8 +146,14 @@ def build():
         target.side = 1
         source.uses = target.uses = sorted(set(re.findall(r"@[-\w$.]+", " ".join([*source, *target]))))
         out[name] = source, target, expected
+
+    def both(name, source, target, expected):
+        add(name, source, target, expected)
+        add(name + "_back", target, source, expected)
     first, second = frame(0, "a", 16, 16), frame(1, "b", 8, 4)
     zero = "%f:_(P) = G_FRAME_INDEX %stack.0.a\n"
+    # Dynamic local memory: a type of size 0.
+    empty = "%y:_(P) = G_GLOBAL_VALUE @y\n"
     one = "%g:_(P) = G_FRAME_INDEX %stack.1.b\n"
 
     def stack(text, result="%r", **kw):
@@ -167,20 +171,28 @@ def build():
     add("frame_undeclared", code(5, zero, "%f"), code(5, zero + "%r = %f + 0"), OPEN)
     spill = frame(0, "a", 8, 8, ", stack-id: sgpr-spill") + "\n" + zero
     add("frame_sgpr_spill", code(5, spill, "%f"), code(5, spill + "%r = %f + 4"), OPEN)
-    # The two captures number two equal objects in another order. The name of the alloca is the identity.
-    ab, ba = (f"{frame(0, x, 16, 16)}\n{frame(1, y, 16, 16)}\n" for x, y in ("ab", "ba"))
-    dead = "%d:_(N) = G_CONSTANT N 0\n"
-    here, there, other = (f"%f:_(P) = G_FRAME_INDEX %stack.{x}\n" for x in ("0.a", "1.a", "0.b"))
-    add("frame_renumbered", code(5, ab + here + "%q = %f + 4\n%r = %q + 4"), code(5, ba + there + "%r = %f + 8"), PROVED)
-    add("frame_renumbered_wrong", code(5, ab + here, "%f"), code(5, ba + dead + other, "%f"), REFUTED)
-    # One capture renames its only object, or exchanges the names of its two objects. The names say nothing then.
-    add("frame_renamed", code(5, frame(0, "a", 16, 16) + "\n" + here, "%f"),
-        code(5, frame(0, "b", 16, 16) + "\n" + other + dead, "%f"), OPEN)
-    add("frame_renamed_two", code(5, ab + here, "%f"), code(5, ba + dead + other, "%f"), OPEN)
-    out["frame_renamed_two"][1].by_number = True
-    # Without a name nothing says which alloca an object is.
+    # An address follows from the stack table and the index. A new name of an object with the same index is no change.
+    def table(names):
+        return "".join(frame(k, x, 16, 16) + "\n" for k, x in enumerate(names))
+
+    def at(k, name, text=""):
+        return f"%f:_(P) = G_FRAME_INDEX %stack.{k}.{name}\n" + text
+    twice, once = "%q = %f + 4\n%r = %q + 4", "%r = %f + 8"
+    both("frame_renamed", code(5, table("a") + at(0, "a", twice)), code(5, table("b") + at(0, "b", once)), PROVED)
+    both("frame_renamed_two", code(5, table("ab") + at(1, "b", twice)), code(5, table("cd") + at(1, "d", once)), PROVED)
+    both("frame_other_index", code(5, table("ab") + at(0, "a"), "%f"), code(5, table("ab") + at(1, "b"), "%f"), REFUTED)
+    both("frame_renamed_index", code(5, table("ab") + at(0, "a"), "%f"), code(5, table("cd") + at(1, "d"), "%f"), REFUTED)
+    # One name at two indexes: the order of the objects changed, so no object has a partner.
+    both("frame_exchanged", code(5, table("ab") + at(0, "a", twice)), code(5, table("ba") + at(1, "a", once)), OPEN)
+    both("frame_exchanged_index", code(5, table("ab") + at(0, "a", twice)), code(5, table("ba") + at(0, "b", once)), OPEN)
+    both("frame_moved", code(5, table("ab") + at(0, "a", twice)), code(5, table("ca") + at(1, "a", once)), OPEN)
+    # Another object, before, after or between the objects of the other capture.
+    both("frame_added_before", code(5, table("ab") + at(0, "a", twice)), code(5, table("cab") + at(1, "a", once)), OPEN)
+    both("frame_added_after", code(5, table("ab") + at(0, "a", twice)), code(5, table("abc") + at(0, "a", once)), OPEN)
+    both("frame_added_between", code(5, table("ab") + at(0, "a", twice)), code(5, table("acb") + at(0, "a", once)), OPEN)
+    # The index is sufficient. A release build of clang discards the names.
     unnamed = frame(0, "''", 16, 16) + "\n%f:_(P) = G_FRAME_INDEX %stack.0\n"
-    add("frame_unnamed", code(5, unnamed, "%f"), code(5, unnamed + "%r = %f + 0"), OPEN)
+    add("frame_unnamed", code(5, unnamed + twice), code(5, unnamed + once), PROVED)
     # 28A04: globals.
     a, b, w, e, h = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "abweh")
     add("global_chain", code(1, a + "%q = %a + 4\n%r = %q + 8"), code(1, a + "%r = %a + 12"), PROVED)
@@ -193,6 +205,10 @@ def build():
     d = "%d:_(P) = G_GLOBAL_VALUE @d\n"
     add("global_renamed", code(1, b, "%b"), code(1, d, "%d"), OPEN)
     out["global_renamed"][0].uses, out["global_renamed"][1].uses = ["@b"], ["@d"]
+    # Two internal globals exchange their names, so the IR of the function names them in another order.
+    for name, sides in dict(global_exchanged=(b, d), global_exchanged_back=(d, b)).items():
+        add(name, code(1, sides[0], "%b" if sides[0] is b else "%d"), code(1, sides[1], "%b" if sides[1] is b else "%d"), OPEN)
+        out[name][0].uses, out[name][1].uses = ["@b", "@d"], ["@d", "@b"]
     add("global_unmentioned", code(1, b, "%b"), code(1, d, "%d"), OPEN)
     out["global_unmentioned"][0].uses = out["global_unmentioned"][1].uses = []
     m, n, c = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "mnc")
@@ -215,6 +231,7 @@ def build():
     add("global_local_dead", code(3, seven), code(3, local + seven), PROVED)
     # Dynamic local memory: all such variables have one address, which this model does not state.
     add("global_local_dynamic", code(3, seven), code(3, "%z:_(P) = G_GLOBAL_VALUE @z\n" + seven), OPEN)
+    add("global_local_empty", code(3, seven), code(3, empty + seven), OPEN)
     add("global_callee_trap", code(3, seven), code(3, local + seven), OPEN)
     module_lds = "%l:_(P) = G_GLOBAL_VALUE @llvm.amdgcn.module.lds\n"
     add("global_callee_module", code(3, module_lds + "%q = %l + 4\n%r = %q + 4"), code(3, module_lds + "%r = %l + 8"), PROVED)
@@ -287,3 +304,46 @@ def build():
     test = "%z:_(P) = G_CONSTANT i32 {}\n%c:_(i1) = G_ICMP intpred(eq), %p(P), %z\n%r:_(N) = G_ZEXT %c(i1)"
     add("private_null", code(5, test.format(-1), ty="N"), code(5, test.format(0), ty="N"), REFUTED)
     return out
+
+
+# The IR, the stack table and the body are the output of `llc -O0 -global-isel -mcpu=gfx1250 -stop-after=irtranslator`
+# (LLVM 24) for a function with two allocas, without spaces at the end of a line. The review of this stage found a wrong PROVED for `llc_moved`. The
+# attributes also have the features of the other fixtures, because a profile needs a wave size.
+LLC_LAYOUT = ("e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-"
+              "p9:192:256:256:32-p10:32:32-p11:32:32-p13:32:32-p14:32:32-p15:32:32-i64:64-v16:16-v24:32-v32:32-v48:64-"
+              "v96:128-v192:256-v256:256-v512:512-v1024:1024-v2048:2048-n32:64-S32-A5-G1-ni:7:8:9")
+LLC_ROW = """  - {{ id: {}, name: {}, type: default, offset: 0, size: 16, alignment: 16,
+      stack-id: default, callee-saved-register: '', callee-saved-restored: true,
+      debug-info-variable: '', debug-info-expression: '', debug-info-location: '' }}
+"""
+
+
+def llc_module(functions):
+    """The printed form of llc for functions of `llc_pairs`."""
+    out = f"--- |\n  target datalayout = \"{LLC_LAYOUT}\"\n  target triple = \"amdgcn-amd-amdhsa\"\n"
+    for name, lines in functions.items():
+        slots = "".join(f"    %{x} = alloca [16 x i8], align 16, addrspace(5)\n" for x in lines.names)
+        out += (f"  \n  ; Function Attrs: noinline optnone\n  define i32 @{name}() #0 {{\n{slots}"
+                f"    %p = ptrtoint ptr addrspace(5) %{lines.names[lines.returned]} to i32\n    ret i32 %p\n  }}\n")
+    out += '  \n  attributes #0 = { noinline optnone "target-cpu"="gfx1250" "target-features"="+wavefrontsize32" }\n...\n'
+    for name, lines in functions.items():
+        rows = "".join(LLC_ROW.format(k, x) for k, x in enumerate(lines.names))
+        body = "".join(f"    {x}\n" for x in lines if not x.startswith("stack: "))
+        out += (f"---\nname:            {name}\nalignment:       4\nlegalized:       false\nregBankSelected: false\n"
+                f"selected:        false\nfailedISel:      false\nisSSA:           true\ntracksRegLiveness: true\n"
+                f"frameInfo:\n  maxAlignment:    16\nfixedStack:      []\nstack:\n{rows}entry_values:    []\n"
+                f"callSites:       []\nconstants:       []\nbody:             |\n  bb.1 (%ir-block.0):\n{body}...\n")
+    return out
+
+
+def llc_pairs():
+    """The address of one alloca as the result. The target of a PROVED pair has one instruction less."""
+    def side(names, returned, dead=True):
+        lines = [frame(k, x, 16, 16) for k, x in enumerate(names)]
+        lines += [f"%{8 + k}:_(p5) = G_FRAME_INDEX %stack.{k}.{x}" for k, x in enumerate(names) if dead or k == returned]
+        lines = Side([*lines, f"%10:_(i32) = G_PTRTOINT %{8 + returned}(p5)", "$vgpr0 = COPY %10(i32)", "SI_RETURN implicit $vgpr0"])
+        lines.names, lines.returned = names, returned
+        return lines
+    one, moved = side("ab", 0), side("ca", 1)
+    return dict(llc_moved=(one, moved, OPEN), llc_moved_back=(moved, one, OPEN),
+                llc_renamed=(one, side("cd", 0, dead=False), PROVED), llc_index=(one, side("ab", 1), REFUTED))

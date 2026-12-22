@@ -751,7 +751,7 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, ma
         raise Unsupported("expected SSA machine code")
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
-    doc = region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), function, machine)
+    doc = region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), machine)
     return region_vector.lower(doc, little)
 
 
@@ -775,10 +775,18 @@ def architecture(text):
     return (machine["triple"] if machine else "").partition("-")[0]
 
 
-def pointers(text, name):
-    """What the module says about the pointers of the function `name`."""
-    machine = embedded_target(text)[0]
-    return region_pointer.Machine(architecture(text), machine["layout"], text, name) if machine else None
+def pointers(text, name, other=None):
+    """What the module says about the pointers of the function `name`.
+
+    `other` is the text of the other capture of the pair. Without it no object has an address.
+    """
+    def read(text):
+        machine, function = embedded_target(text)[0], read_functions(text).get(name)
+        return machine and function and region_pointer.Machine(architecture(text), machine["layout"], text, name, function)
+    machine, partner = read(text), other is not None and read(other)
+    if machine and partner:
+        machine.pair = region_pointer.correspond(machine, partner)
+    return machine or None
 
 
 def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
@@ -832,7 +840,7 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
         captureCompiler=compiler, modelPin=HEADER["llvm"]), "TargetProfile/v1")
 
 
-def graph_of(text, name, side, profile=None):
+def graph_of(text, name, side, profile=None, other=None):
     """Rebuild one side from raw snapshot text. Strict replay starts here."""
     from region_core.canon import digest
     functions = read_functions(text)
@@ -840,4 +848,4 @@ def graph_of(text, name, side, profile=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             architecture(text), pointers(text, name), little_endian(text)))
+                             architecture(text), pointers(text, name, other), little_endian(text)))
