@@ -1,8 +1,8 @@
 """MIR pairs for the fixed-point operations (Phase 2.7, 27B05 to 27B07).
 
-`build` has the pairs for `gmir diff`. The format and the expectations are those of flag_cases.py. An
-inexact operation is OPEN there: its rounding direction is a choice of each execution, and no
-theorem covers the two readings of `edge` (`ChoiceProgram.require_supported`).
+`build` has the pairs for `gmir diff`. The format and the expectations are those of flag_cases.py. The rounding
+direction of an inexact operation is a choice of each execution, so its verdict is about a set of results
+and covers the two readings of `edge` (GMIR/ChoiceReading.lean). More of these pairs are in rounding_cases.py.
 
 `choices` has pairs with a width of at most five bits for the Lean model of GMIR/Choice.lean. Each entry is
 name: (source, target, expected), and `expected` says if the target refines the source in all readings.
@@ -43,11 +43,12 @@ def build():
         ext = "S" if sign == "S" else "Z"
         both(out, key + "sat_i64_commutes", wide.format(ext, f"{name}SAT %p, %q, 0"),
              wide.format(ext, f"{name}SAT %q, %p, 0"), PROVED)
-        # Inexact forms.
+        # Inexact forms. Another scale gives results outside the set of the first scale, in both directions.
+        # `RoundingMeaning` in test_fixed_point.py decides these expectations with the oracle.
         for op in ("MULFIX", "MULFIXSAT", "DIVFIX", "DIVFIXSAT"):
             for scale in (1, 31) if op.startswith("MUL") else (0, 2):
                 both(out, f"{sign.lower()}{op.lower()}_{scale}", f"%r = G_{sign}{op} %x, %y, {scale}",
-                     f"%r = G_{sign}{op} %x, %y, {scale + 1 if scale < 31 else 30}", OPEN)
+                     f"%r = G_{sign}{op} %x, %y, {scale + 1 if scale < 31 else 30}", REFUTED)
     both(out, "sat_sign", "%r = G_SMULFIXSAT %x, %y, 0", "%r = G_UMULFIXSAT %x, %y, 0", REFUTED)
     # MachineVerifier.cpp has no rule for this scale. The tool has none either and gives no verdict.
     both(out, "illegal_scale", "%r = G_SMULFIX %x, %y, 32", "%r = G_MUL %x, %y", OPEN)

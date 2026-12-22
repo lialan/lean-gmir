@@ -67,6 +67,9 @@ theorem verified : rewrite.Valid := by
     | done
     | exact True.intro
     | with_reducible rfl
+    | (simp (disch := decide) only [WordFolds.exactAdd, WordFolds.exactSub, WordFolds.exactWord, WordFolds.exactAddLoss,
+         WordFolds.exactSubLoss]
+       done)
     | (simp only [BitVec.saddOverflow_eq, BitVec.ssubOverflow_eq, BitVec.slt_zero_eq_msb, BitVec.msb_and,
          BitVec.msb_xor]
        refine congrArg BitVec.ofBool ?_

@@ -15,8 +15,10 @@ def candidate(dag, layout):
                    or any(n != 1 for n, _ in layout["outputs"])):
         return False
     ops = pairs.ops_of(dag)
+    # The per-bit proof of a merge with many pieces needs much more time than its linear equation.
+    many = any(op == "G_UNMERGE_VALUES" and len(widths) > 8 for op, widths, _ in dag.get("nodes", ()))
     return ("model" not in dag and "freeze" not in dag and dag["guard"] == ["true"] and bool(ops & SPLITS)
-            and bool(ops & {"G_ADD", "G_SUB", "G_MUL", "G_UADDO", "G_USUBO", "G_UADDE", "G_USUBE"})
+            and (many or bool(ops & {"G_ADD", "G_SUB", "G_MUL", "G_UADDO", "G_USUBO", "G_UADDE", "G_USUBE"}))
             and 1 <= len(dag["inputs"]) <= 6 and len(dag["nodes"]) <= 48
             and all(op in OPS or op in ("G_ICMP:eq", "G_ICMP:ne") for op in ops))
 

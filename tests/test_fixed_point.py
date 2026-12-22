@@ -263,11 +263,26 @@ class Lean(unittest.TestCase):
             self.assertEqual([json.loads(s) for s in output.splitlines()], json.loads(json.dumps(want)))
 
 
+def permits(source, target):
+    """Each target result has a source result that permits it."""
+    trap = test_flags.TRAP
+    return all(any(s in (trap, t) or s is None and t != trap for s in source) for t in target)
+
+
+# (edge, a product that does not fit): the points that the pin does not decide (docs/phase27/fields-and-fixed-point.md).
+READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
+
+
 class Readings(test_flags.Pairs):
     """`Pairs` for operations with operands without a result. `test_fields.run` decides in both readings."""
     SHARDS = test_fields.SHARDS
     # Pairs whose source has a choice. `test_fields.run` has one result for each input, so another test decides them.
     CHOSEN = ()
+    READINGS = (None, test_flags.TRAP)
+
+    @staticmethod
+    def permitted(source, target, given, reading):
+        return test_flags.allowed(*(test_fields.run(x, given, reading) for x in (source, target)))
 
     def test_the_verdicts_agree_with_langref(self):
         rng = random.Random(5)
@@ -281,15 +296,20 @@ class Readings(test_flags.Pairs):
                 if expected == flag_cases.REFUTED:
                     # The input of the kernel theorem is a counterexample here too.
                     given = [test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]]
-                for reading in (None, test_flags.TRAP):
-                    bad = [g for g in given if not test_flags.allowed(*(test_fields.run(x, g, reading)
-                                                                        for x in (source, target)))]
+                for reading in self.READINGS:
+                    bad = [g for g in given if not self.permitted(source, target, g, reading)]
                     self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
 
 
 @fx.real_library_check
 class Production(Readings, unittest.TestCase):
+    """An inexact operation has several results, so this class compares the complete sets of results."""
     CASES = fixed_cases
+    READINGS = READINGS
+
+    @staticmethod
+    def permitted(source, target, given, reading):
+        return permits(*(results(x, given, *reading) for x in (source, target)))
 
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(smulfix_is_mul=".fix ⟨true, false, false⟩ 0", umulfixsat_commutes=".fix ⟨false, false, true⟩ 0").items():
@@ -316,18 +336,12 @@ class Production(Readings, unittest.TestCase):
                 p.write_bytes(data)
 
 
-def permits(source, target):
-    """Each target result has a source result that permits it."""
-    trap = test_flags.TRAP
-    return all(any(s in (trap, t) or s is None and t != trap for s in source) for t in target)
-
-
 class RoundingMeaning(unittest.TestCase):
-    """The expected verdicts of rounding_cases.py against the oracle. It uses nothing of the pipeline."""
+    """The expected verdicts of rounding_cases.py and fixed_cases.py against the oracle, without the pipeline."""
 
     def test_the_expected_verdicts(self):
-        values = (None, 0, 1, 2, 3, 5, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
-        for name, (source, target, expected) in rounding_cases.build().items():
+        values = (None, 0, 1, 2, 3, 5, 63, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
+        for name, (source, target, expected) in (rounding_cases.build() | fixed_cases.build()).items():
             if expected == flag_cases.OPEN:
                 continue
             bad = {k: [p for p in itertools.product(values, values) if not permits(*(
@@ -335,9 +349,19 @@ class RoundingMeaning(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual({k: bool(v) for k, v in bad.items()}, dict.fromkeys(READINGS, expected == flag_cases.REFUTED))
 
-
-# (edge, a product that does not fit): the points that the pin does not decide (docs/phase27/fields-and-fixed-point.md).
-READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
+    def test_another_scale_is_wrong_at_five_bits(self):
+        """All operands at five bits, for the scales of the inexact pairs of `fixed_cases.build`."""
+        def ends(op, scale, edge, outside, a, b):
+            return {(test_flags.TRAP if op[1] else outside) if not runs(op, 5, scale, edge, up, a, b) else
+                    None if None in (a, b) else oracle.value(op, 5, scale, edge, up, a, b) for up in (False, True)}
+        values = [None, *range(1 << 5)]
+        for op in itertools.product((False, True), repeat=3):
+            top = 5 - op[0]
+            for old, new in ((0, 1), (2, 3)) if op[1] else ((1, 2), (top, top - 1)):
+                for scales, reading in itertools.product(((old, new), (new, old)), READINGS):
+                    with self.subTest(op=op, scales=scales, reading=reading):
+                        self.assertFalse(all(permits(*(ends(op, s, *reading, a, b) for s in scales))
+                                             for a, b in itertools.product(values, values)))
 
 
 @fx.real_library_check

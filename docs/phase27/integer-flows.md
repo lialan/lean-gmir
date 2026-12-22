@@ -18,7 +18,11 @@ A Legalizer splits a wide sum or difference into 32-bit words with a carry or a 
 [words.py](../../integration/words.py) selects the statements. The strategy is untrusted: the kernel checks each proof.
 
 The strategy covers `G_ADD`, `G_SUB`, `G_UADDO`, `G_USUBO`, `G_UADDE` and `G_USUBE` with merges, unmerges,
-truncations and zero extensions, up to 128 bits. It is linear, so it does not prove a wide product.
+truncations and zero extensions, up to 128 bits. It is linear, so it does not prove a wide product. It also proves
+a merge of the parts of one unmerge if there are more than eight parts.
+
+`G_SADDE` and `G_SSUBE` against the exact sum at a larger width use the lemmas `exactAdd` to `exactSubLoss` of the same
+file, in the strategy `pairs`.
 
 ## Operations with a short lowering
 

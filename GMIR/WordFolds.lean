@@ -164,6 +164,79 @@ theorem lastMod {k : Nat} (h : v ≤ k) (hk : k ≤ w) (x : BitVec v) : (x.setWi
 theorem digitSucc (n k v : Nat) : n / 2 ^ ((k + 1) * v) = n / 2 ^ (k * v) / 2 ^ v := by
   rw [Nat.div_div_eq_div_mul, ← Nat.pow_add, Nat.succ_mul]
 
+/-! A signed sum with a carry, computed at a larger width. The wide result is the exact value, so its low word is the
+result and the loss of a sign extension is the overflow (G_SADDE and G_SSUBE, 27B13). -/
+
+theorem exactAdd (x y : BitVec w) (c : BitVec 1) :
+    x.signExtend v + y.signExtend v + c.setWidth v = BitVec.ofInt v (x.toInt + (y.toInt + c.toNat)) := by
+  rw [← Int.add_assoc, BitVec.ofInt_add, BitVec.ofInt_add, BitVec.ofInt_natCast]
+  simp only [BitVec.signExtend]
+  congr 1
+  apply BitVec.eq_of_toNat_eq
+  simp
+
+theorem exactSub (x y : BitVec w) (c : BitVec 1) :
+    x.signExtend v - y.signExtend v - c.setWidth v = BitVec.ofInt v (x.toInt - (y.toInt + c.toNat)) := by
+  have e : BitVec.setWidth v c = BitVec.ofInt v c.toNat := by
+    rw [BitVec.ofInt_natCast]; apply BitVec.eq_of_toNat_eq; simp
+  rw [e, BitVec.signExtend, BitVec.signExtend]
+  apply BitVec.eq_of_toInt_eq
+  simp only [BitVec.toInt_sub, BitVec.toInt_ofInt, Int.bmod_sub_bmod, Int.sub_bmod_bmod]
+  congr 1
+  omega
+
+theorem exactWord (h : w ≤ v) (z : Int) : (BitVec.ofInt v z).setWidth w = BitVec.ofInt w z := by
+  apply BitVec.eq_of_toNat_eq
+  have d : ((2 ^ w : Nat) : Int) ∣ (2 ^ v : Nat) := by exact_mod_cast Nat.pow_dvd_pow 2 h
+  have p : (0 : Int) < (2 ^ v : Nat) := by exact_mod_cast Nat.two_pow_pos v
+  have q : (0 : Int) < (2 ^ w : Nat) := by exact_mod_cast Nat.two_pow_pos w
+  rw [BitVec.toNat_setWidth, BitVec.toNat_ofInt, BitVec.toNat_ofInt]
+  apply Int.ofNat_inj.mp
+  rw [Int.natCast_emod, Int.toNat_of_nonneg (Int.emod_nonneg _ (by omega)), Int.toNat_of_nonneg (Int.emod_nonneg _ (by omega)),
+    Int.emod_emod_of_dvd _ d]
+
+theorem exactLoss (h : w < v) (z : Int) (low : -2 ^ w ≤ z) (high : z < 2 ^ w) :
+    ((BitVec.ofInt w z).signExtend v != BitVec.ofInt v z) = ((BitVec.ofInt w z).toInt != z) := by
+  obtain ⟨n, rfl⟩ : ∃ n, v = n + 1 := ⟨v - 1, by omega⟩
+  have half : (2 : Int) ^ w ≤ 2 ^ n := by exact_mod_cast Nat.pow_le_pow_right (n := 2) (by decide) (by omega)
+  have lo := BitVec.le_toInt (BitVec.ofInt w z)
+  have hi := BitVec.toInt_lt (x := BitVec.ofInt w z)
+  have small : (2 : Int) ^ (w - 1) ≤ 2 ^ w := by exact_mod_cast Nat.pow_le_pow_right (n := 2) (by decide) (by omega)
+  have cast : ((2 ^ (n + 1) : Nat) : Int) = 2 * 2 ^ n := by rw [Nat.pow_succ]; push_cast; omega
+  have keep (t : Int) (a : -2 ^ n ≤ t) (b : t < 2 ^ n) : t.bmod (2 ^ (n + 1)) = t := by
+    apply Int.bmod_eq_of_le <;> omega
+  have left : ((BitVec.ofInt w z).signExtend (n + 1)).toInt = (BitVec.ofInt w z).toInt := by
+    rw [BitVec.signExtend, BitVec.toInt_ofInt]
+    exact keep _ (by omega) (by omega)
+  have right : (BitVec.ofInt (n + 1) z).toInt = z := by
+    rw [BitVec.toInt_ofInt]
+    exact keep _ (by omega) (by omega)
+  rw [Bool.eq_iff_iff, bne_iff_ne, bne_iff_ne, ne_eq, ne_eq, ← BitVec.toInt_inj, left, right]
+
+theorem signedRange (h : 0 < w) (x : BitVec w) : -(2 : Int) ^ w ≤ 2 * x.toInt ∧ 2 * x.toInt + 2 ≤ 2 ^ w := by
+  obtain ⟨n, rfl⟩ : ∃ n, w = n + 1 := ⟨w - 1, by omega⟩
+  have lo := BitVec.le_toInt x
+  have hi := BitVec.toInt_lt (x := x)
+  rw [Nat.add_sub_cancel] at lo hi
+  rw [Int.pow_succ]
+  omega
+
+theorem exactAddLoss (h : 0 < w ∧ w < v) (x y : BitVec w) (c : BitVec 1) :
+    ((BitVec.ofInt w (x.toInt + (y.toInt + c.toNat))).signExtend v != BitVec.ofInt v (x.toInt + (y.toInt + c.toNat))) =
+      ((BitVec.ofInt w (x.toInt + (y.toInt + c.toNat))).toInt != x.toInt + (y.toInt + c.toNat)) := by
+  have hx := signedRange h.1 x
+  have hy := signedRange h.1 y
+  have hc : c.toNat < 2 := c.isLt
+  exact exactLoss h.2 _ (by omega) (by omega)
+
+theorem exactSubLoss (h : 0 < w ∧ w < v) (x y : BitVec w) (c : BitVec 1) :
+    ((BitVec.ofInt w (x.toInt - (y.toInt + c.toNat))).signExtend v != BitVec.ofInt v (x.toInt - (y.toInt + c.toNat))) =
+      ((BitVec.ofInt w (x.toInt - (y.toInt + c.toNat))).toInt != x.toInt - (y.toInt + c.toNat)) := by
+  have hx := signedRange h.1 x
+  have hy := signedRange h.1 y
+  have hc : c.toNat < 2 := c.isLt
+  exact exactLoss h.2 _ (by omega) (by omega)
+
 open Lean Meta Elab Tactic in
 /-- Add the equation of each step in the goal, one time for each step. -/
 elab "wordFacts" : tactic => withMainContext do
