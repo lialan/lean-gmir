@@ -7,15 +7,15 @@ import subprocess
 import sys
 import tempfile
 
-import float_ops
+import families
 import proof
 import region_convert
 import region_float
 import region_vector
 import verdict
+from family import Source
 from mir import Invalid, Unsupported, read_rewrite
-from region_graph import (Syntax, architecture, build_graph, build_profile, flags_of, little_endian, opcode_table,
-                          pointers, read_functions, table_name, units)
+from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, read_functions
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -49,23 +49,22 @@ def raw_record(function, graph):
 def project(text, name, side, compiler=None, other=None):
     """Parse one snapshot and build the profile and the graph of one function.
 
-    Generation and strict replay start here, so both read a floating-point bit operation in one way.
-    `other` is the snapshot of the other side. It decides which objects the two sides share.
+    `other()` gives the snapshot of the other side, for a family that needs it.
     """
     functions = read_functions(text)
     if name not in functions:
         raise Unsupported("function missing from snapshot: " + name)
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
-    return function, profile, Graph(region_float.projected(
+    return function, profile, Graph(
         build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text),
-                    pointers(text, name, other), little_endian(text)),
-        lambda: region_float.environment(text, name, default=True),
-        lambda: region_float.environment(text, name, conversion=True)))
+                    Source(text, name, side, other)))
 
 
 def semantic_profile(old, new):
-    region_vector.check_views(old.locations, new.locations, units)
+    for family in families.FAMILIES:
+        if family.pair:
+            family.pair(old, new)
     if old.loops or new.loops or old.irreducible or new.irreducible:
         return "gmir-loop-u32-v1"
     return "gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1"
@@ -74,13 +73,10 @@ def semantic_profile(old, new):
 def statement_failure(dag, text, capture, budget):
     """Reproducible pre-solver decisions for the projected GMIR statement."""
     if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
-        stable = {*opcode_table()["stable"], *region_convert.KEYS}
         for op, *_ in dag["nodes"]:
-            if float_ops.known(op):
-                continue  # LangRef.md defines these from the bits of the operands, in each revision.
             if op == "not":
                 op = "G_XOR"
-            if table_name(op) not in stable:
+            if not families.exact(op) or not families.split(op)[0].stable:
                 return dict(status="UNSUPPORTED", reason="opcode-not-revision-stable", detail=op)
     size, limit = len(text.encode()), budget["limits"]["bytes"]
     if size > limit:
@@ -145,7 +141,9 @@ class Adapter:
     def rebuild(self, directory, capture, ident, side):
         text, other = (self.text(directory, capture, ident, s) for s in (side, "new" if side == "old" else "old"))
         try:
-            function, profile, graph = project(text, ident["function"], side, other=other)
+            function, profile, graph = project(
+                text, ident["function"], side,
+                other=lambda: self.text(directory, capture, ident, "new" if side == "old" else "old"))
         except ValueError as exc:
             raise BindingError(f"graph.{side}.json: {exc}") from exc
         return profile, graph, raw_record(function, graph)

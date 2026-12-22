@@ -8,6 +8,7 @@ the repository root.
 - [Legalizer rewrites](#check-a-legalizer-rewrite), [MIR dump analysis](#mir-dump-analysis),
   [MIR snapshots](#compare-two-llvm-mir-snapshots)
   and [live LLVM PRs](#live-llvm-prs) with a [PR reply template](#pr-reply-template)
+- [Instruction families](families.md): one page for each family is in [families/](families)
 - [Results and replay](#results-and-replay), [TableGen rewrites](#check-globalisel-tablegen-rewrites)
 - [Lean library](#run-the-library), [checked results](#checked-results),
   [consumer checks](#reproduce-the-consumer-checks) and [compiler experiments](#reproduce-the-compiler-experiments)

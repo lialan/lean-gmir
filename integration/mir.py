@@ -3,6 +3,7 @@ from collections import deque
 import json
 import re
 
+from families import OPERATIONS, modeled
 from worker import call, canonical, unique
 
 
@@ -270,6 +271,10 @@ FLAGS = {
     "nneg": {"G_ZEXT", "G_UITOFP"},
     "samesign": {"G_ICMP"},
 }
+# A family can state a flag of its operations.
+for _op in OPERATIONS.values():
+    for _flag in _op.flags or ():
+        FLAGS.setdefault(_flag, set()).add(_op.name)
 
 
 ASSERTIONS = {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"}
@@ -567,6 +572,11 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
                 raise Invalid("expected a separate subvector index")
             elif op in ("G_VASHR", "G_VLSHR"):
                 raise Unsupported("AArch64-specific " + op)
+            elif op in EXPANDED and (immediate := EXPANDED[op].immediate):
+                expect(args, "invalid immediate of " + op)
+                match = re.fullmatch(immediate.pattern, args.pop(0 if immediate.place == "first" else -1))
+                expect(match, "invalid immediate of " + op)
+                op += ":" + match[1]
             operands = [operand(a) for a in args]
             types = [t for _,t in operands]
             if profile and op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT"):
@@ -774,6 +784,10 @@ CONVERSIONS = {"G_" + op for op in """
 FPTOSI FPTOUI SITOFP UITOFP FPTOSI_SAT FPTOUI_SAT FPEXT FPTRUNC
 """.split()}
 OPS.update(CONVERSIONS)
+# The operations that a family adds to local statements. GMIR/Decode.lean must read them too.
+OPS.update(op.name for op in OPERATIONS.values() if op.syntax)
+# These have no Lean expression of their own. The reader writes their nodes, as it does for flags, so Lean sees only these.
+EXPANDED = {name: op for name, op in OPERATIONS.items() if op.expand}
 
 
 def check_conversion(op, ws, args, nodes):
@@ -916,6 +930,8 @@ def read_rewrite(text, *, reverse=False):
                 expect(re.fullmatch(r"G_FCMP:[a-z]+", op), "invalid comparison predicate")
             elif op.startswith(INTRINSIC):
                 expect(re.fullmatch("[a-z0-9_.]+", op[len(INTRINSIC):]), "invalid intrinsic")
+            elif op.partition(":")[0] in EXPANDED:
+                expect(modeled(op), "invalid immediate")
             elif op not in OPS and not (layout and op in ("require", "within")):
                 raise Unsupported(op)
             pieces = 64 if op == "G_MERGE_VALUES" else 8
@@ -929,6 +945,30 @@ def read_rewrite(text, *, reverse=False):
             if is_partial(op, args) and not partial:
                 raise Unsupported("variable bitfield range" if op in ("G_SBFX", "G_UBFX") else "range of " + op)
             definitions[x] = (op, ws, args)
+
+        def intern(node):
+            k = canonical(node)
+            if k not in indices:
+                indices[k] = len(nodes)
+                nodes.append(node)
+            return indices[k]
+
+        def expanded(op, ws, args):
+            """The nodes of an operation with `expand`. An operand becomes a node when the tree reaches it."""
+            kinds = [a[1] if type(a) is list else inputs[a][2] if a in inputs else
+                     definitions[a.partition(".")[0]][1][int(a.partition(".")[2] or 0)] for a in args]
+            name, _, extra = op.partition(":")
+            decl = EXPANDED[name]
+            expect(len(ws) == 1 and len(args) == decl.operands and decl.types(ws, kinds, extra), "invalid instruction signature")
+
+            def emit(tree):
+                if tree[0] == "in":
+                    return ref(args[tree[1]])
+                if tree[0] == "lit":
+                    return list(tree)
+                _, key, widths, slot, operands = tree
+                return ["n", intern([key, widths, [emit(x) for x in operands]]), slot]
+            return emit(decl.expand(ws[0], [("in", k, w) for k, w in enumerate(kinds)], extra))
 
         def ref(a):
             if type(a) is list:
@@ -944,16 +984,14 @@ def read_rewrite(text, *, reverse=False):
             op, ws, args = definitions[x]
             slot = int(suffix or 0)
             expect(slot < len(ws), f"invalid result slot {a}")
-            if x not in emitted:
+            if x not in emitted and op.partition(":")[0] in EXPANDED:
+                emitted[x] = expanded(op, ws, args)
+            elif x not in emitted:
                 node = [op, ws, [ref(arg) for arg in args]]
                 if op in CONVERSIONS:
                     check_conversion(op, ws, node[2], nodes)
-                k = canonical(node)
-                if k not in indices:
-                    indices[k] = len(nodes)
-                    nodes.append(node)
-                emitted[x] = indices[k]
-            return ["n", emitted[x], slot]
+                emitted[x] = intern(node)
+            return emitted[x] if type(emitted[x]) is list else ["n", emitted[x], slot]
         return ref, definitions.keys(), emitted.keys()
 
     src, dst = side("source"), side("target")

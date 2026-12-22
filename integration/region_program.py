@@ -21,9 +21,9 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
-import fixed_point
-import float_ops
+import families
 import proof
 import region_asserts
 import region_context
@@ -33,8 +33,9 @@ import region_partial
 import region_schedule
 import region_vector
 import traps
+from family import PARTS, Flagged, atom_width
 from mir import FLAGS
-from region_core.canon import RegionError, canonical, digest, require
+from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
 from region_core.storage import overlapping
 from worker import run_tree
@@ -49,63 +50,21 @@ CLASSES = {k: n for n, k in enumerate(("vgpr", "sgpr", "agpr", "ttmp", "w", "x",
 SPECIAL = {k: n for n, k in enumerate(("scc", "vcc", "vcc_lo", "vcc_hi", "exec", "exec_lo", "exec_hi", "m0", "mode"))}
 CHUNK = 1000
 
-BINARY = {
-    "G_AND": "«and»", "G_OR": "«or»", "G_XOR": "xor", "G_ADD": "add", "G_SUB": "sub", "G_MUL": "mul",
-    "G_SMAX": "smax", "G_SMIN": "smin", "G_UMAX": "umax", "G_UMIN": "umin", "G_UADDSAT": "uaddsat",
-    "G_SADDSAT": "saddsat", "G_USUBSAT": "usubsat", "G_SSUBSAT": "ssubsat", "G_UMULH": "umulh",
-    "G_SMULH": "smulh", "G_UAVGFLOOR": "uavgfloor", "G_UAVGCEIL": "uavgceil", "G_SAVGFLOOR": "savgfloor",
-    "G_SAVGCEIL": "savgceil", "G_ABDS": "abds", "G_ABDU": "abdu", "G_CLMUL": "clmul", "G_CLMULH": "clmulh",
-    "G_CLMULR": "clmulr"}
-COUNT = {"G_CTLZ": "leading", "G_CTTZ": "trailing", "G_CTLZ_ZERO_POISON": "leadingNZ",
-         "G_CTTZ_ZERO_POISON": "trailingNZ", "G_CTLS": "sign", "G_CTPOP": "population"}
-SATURATE = {"G_TRUNC_SSAT_S": "signed", "G_TRUNC_SSAT_U": "signedToUnsigned", "G_TRUNC_USAT_U": "unsigned"}
-SHAPES = {
-    "G_SHL": (2, ".shl {0} {1}"), "G_LSHR": (2, ".lshr {0} {1}"), "G_ASHR": (2, ".ashr {0} {1}"),
-    "G_ROTL": (2, ".rotateBy true {0} {1}"), "G_ROTR": (2, ".rotateBy false {0} {1}"),
-    "G_SSHLSAT": (2, ".shlSat true {0} {1}"), "G_USHLSAT": (2, ".shlSat false {0} {1}"),
-    "G_SCMP": (2, ".cmp3 true {0} {1}"), "G_UCMP": (2, ".cmp3 false {0} {1}"),
-    "G_SELECT": (3, ".select {0} {1} {2}"), "G_ABS": (1, ".abs {0}"), "G_ORC_B": (1, ".orc {0}"),
-    "G_ZEXT": (1, ".resize false {0}"), "G_SEXT": (1, ".resize true {0}"), "G_TRUNC": (1, ".resize false {0}"),
-    "G_BSWAP": (1, ".reverse true {0}"), "G_BITREVERSE": (1, ".reverse false {0}"),
-    "G_FSHL": (3, ".funnelShift true {0} {1} {2}"), "G_FSHR": (3, ".funnelShift false {0} {1} {2}"),
-    "G_SDIV": (2, ".division true false false {0} {1}"), "G_UDIV": (2, ".division false false false {0} {1}"),
-    "G_SREM": (2, ".division true false true {0} {1}"), "G_UREM": (2, ".division false false true {0} {1}"),
-    **{k: (2, f".bin .{v} {{0}} {{1}}") for k, v in BINARY.items()},
-    **{k: (1, f".count .{v} {{0}}") for k, v in COUNT.items()},
-    **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}, **region_convert.SHAPES}
-# The operations with a flag that this model states. A flag makes the value poison when its condition
-# fails: `requireBit condition value`. `flagged` in `integration/fixed.py` states the same condition for a
-# local statement, node for node, and Lean compares the two expressions. GMIR/Flags.lean proves what each
-# condition means. The legal flags of an operation are in `mir.FLAGS`. The key of a flagged instruction is
-# the opcode, then `+flag` for each flag in that order: the first flag is the inner condition.
-FLAGGED = frozenset(("G_ADD", "G_SUB", "G_MUL", "G_SHL", "G_LSHR", "G_ASHR", "G_UDIV", "G_SDIV", "G_TRUNC",
-                     "G_ZEXT", "G_OR"))
-# An operation with two results is two instructions of the Lean program, one for each result (M01). Both read the
-# same operands and stand next to each other, so both values come from one evaluation: `Overflow.eval`, `Carry.eval`
-# or `divRem`. This is correct because these operations are deterministic: an operation with a choice (Package C)
-# must not be split in this way, because the two instructions would choose independently. The key of a result is the
-# opcode, then `#` and the slot. No flag is legal on these operations, so a key has `+` or `#` and never both.
-RESULTS = {
-    **{f"G_{s}{k}O": (2, tuple(f".{f} .{s.lower()}{k.lower()} {{0}} {{1}}" for f in ("wrapped", "overflow")))
-       for s in "US" for k in ("ADD", "SUB", "MUL")},
-    **{f"G_{s}{k}E": (3, tuple(f".{f} .{s.lower()}{k.lower()} {{0}} {{1}} {{2}}" for f in ("carryLow", "carryOut")))
-       for s in "US" for k in ("ADD", "SUB")},
-    **{f"G_{s}DIVREM": (2, tuple(f".division {str(s == 'S').lower()} true {rem} {{0}} {{1}}"
-                                 for rem in ("false", "true"))) for s in "US"}}
-# G_UNMERGE_VALUES (M02) has N equal parts: N instructions `.part a k` of the Lean program, next to each other and
-# with the same operand (`GMIR/Region.lean`: `extractBits (k * w)`). The operation is deterministic, so the parts
-# come from one value as above. Its key is `G_UNMERGE_VALUES#k`.
-UNMERGE = "G_UNMERGE_VALUES"
-# G_UNMERGE_VALUES and G_MERGE_VALUES have at most this many parts (the limit of `Decode.instruction` for local
-# statements). LLVM has no such limit: MachineVerifier compares the sizes only.
-PARTS = 64
-# G_BITCAST between scalars of one width keeps each bit (LangRef: "no bits change"): the Lean instruction is the copy
-# of its operand, as for COPY. So is G_CONSTANT_FOLD_BARRIER: "no other semantics" (GenericOpcode.md). The rule that
-# a combine must not look through it is a contract of the compiler passes, and no theorem here is about it.
-COPIES = ("COPY", "const", "G_BITCAST", "G_CONSTANT_FOLD_BARRIER")
-# The operations with immediate undefined behavior.
-DIVISIONS = traps.DIVISIONS
-PREDICATES = ("eq", "ne", "slt", "sgt", "ugt", "ult", "sge", "sle", "uge", "ule")
+# The families have the Lean text of each operation. Three forms of a key occur in a program:
+#
+# * the opcode, with its immediate as in `G_SEXT_INREG:8`.
+# * `+flag` for each flag, in the order of `mir.FLAGS`: the first flag is the inner condition. A flag makes the value poison
+#   when its condition fails: `requireBit condition value`. `flagged` in `integration/fixed.py` states the same condition
+#   for a local statement, node for node, and Lean compares the two expressions. GMIR/Flags.lean proves what each
+#   condition means.
+# * `#slot` for one result of an operation with several results (M01, M02). Such an operation is one instruction of the
+#   Lean program for each result. They read the same operands and stand next to each other, so all values come from one
+#   evaluation. This is correct because these operations are deterministic: an operation with a choice (Package C) must
+#   not be split in this way, because the instructions would choose independently. No flag is legal on these
+#   operations, so a key has `+` or `#` and never both.
+FLAGGED = frozenset(name for name, op in families.OPERATIONS.items() if op.flags)
+# The operations with two different results: the number of operands and the Lean text of each result.
+RESULTS = {name: (op.operands, op.lean) for name, op in families.OPERATIONS.items() if type(op.lean) is tuple}
 CONTROL = ("phi", "br", "brcond")
 # The register of a rounding direction is named after its instruction.
 UP = "!up"
@@ -127,14 +86,13 @@ def opcode(expr):
     return re.split("[+#]", expr[1])[0] if expr[0] == "op" else None
 
 
-def inexact(key):
-    """The operation has a rounding direction, so its value is a choice."""
-    return fixed_point.parse(key) is not None and not fixed_point.exact(key)
+def declared(key):
+    """The family declaration and the immediate of an operation key, also with flags or a slot."""
+    return families.split(re.split("[+#]", key)[0])
 
 
 def can_trap(inst):
-    op = None if is_site(inst) else opcode(inst[2])
-    return op is not None and (op in DIVISIONS or fixed_point.divides(op))
+    return not is_site(inst) and inst[2][0] == "op" and declared(inst[2][1])[0].traps is not None
 
 
 def signature(key, w, first):
@@ -146,14 +104,13 @@ def signature(key, w, first):
     op, *flags = name.split("+")
     if not slot:
         return op, tuple(flags), (f"i{w}",), 0
-    if op == UNMERGE:
-        return op, tuple(flags), (f"i{w}",) * (first // w), int(slot)
-    return op, tuple(flags), (f"i{first}", f"i{first if op in DIVISIONS else 1}"), int(slot)
+    return op, tuple(flags), tuple(f"i{n}" for n in declared(op)[0].outs(first, w)), int(slot)
 
 
 def is_result(key):
     """The key names one result of an operation with several results."""
-    return key.partition("#")[0] in RESULTS or key.partition("#")[0] == UNMERGE
+    decl = declared(key)[0]
+    return decl is not None and decl.outs is not None
 
 
 def numbering(instrs):
@@ -189,108 +146,63 @@ def lean_atom(atom):
 
 def legal_flags(key):
     """The flags of an operation that this model states, in the order of the statement."""
-    return [flag for flag, keys in FLAGS.items() if key in FLAGGED and key in keys]
+    op = declared(key)[0]
+    return [flag for flag in FLAGS if op and op.flags and flag in op.flags]
 
 
 def flag_tree(key, w, args):
     """A flagged instruction as nested nodes `(op, widths, slot, operands)` over its operand atoms."""
     op, *flags = key.split("+")
-    a, b = args[0], args[-1]
-    iw = a[2] if a[0] == "in" else a[1]
-    zero = ("lit", iw, "0" * ((iw + 3) // 4))
-
-    def node(name, width, *operands):
-        return ("node", name, [width], 0, list(operands))
-
-    def condition(flag):
-        if op in ("G_ADD", "G_SUB", "G_MUL"):
-            name = f"G_{'U' if flag == 'nuw' else 'S'}{op[2:]}O"
-            return node("G_ICMP:eq", 1, ("node", name, [w, 1], 1, args), ("lit", 1, "0"))
-        if op == "G_SHL":
-            return node("G_ICMP:eq", 1, a, node("G_LSHR" if flag == "nuw" else "G_ASHR", w, value, b))
-        if op in ("G_LSHR", "G_ASHR"):
-            return node("G_ICMP:eq", 1, a, node("G_SHL", w, value, b))
-        if op == "G_TRUNC":
-            return node("G_ICMP:eq", 1, a, node("G_ZEXT" if flag == "nuw" else "G_SEXT", iw, value))
-        if op in ("G_UDIV", "G_SDIV"):
-            return node("G_ICMP:eq", 1, node(op[:3] + "REM", w, a, b), zero)
-        if op == "G_ZEXT":
-            return node("G_ICMP:sge", 1, a, zero)
-        return node("G_ICMP:eq", 1, node("G_AND", w, a, b), zero)
-    value = result = node(op, w, *args)
+    conditions, x = declared(op)[0].flags or {}, Flagged(op, w, args)
+    result = x.value
     for flag in flags:
-        require(flag in legal_flags(op), "instruction flag " + key)
-        result = node("require", w, condition(flag), result)
+        require(flag in conditions, "instruction flag " + key)
+        result = ("node", "require", [w], 0, [conditions[flag](x), result])
     return result
 
 
 def result_tree(key, w, args):
-    """One result of an operation with two results. The node has both, and the slot selects one."""
+    """One result of an operation with several results. The node has all of them, and the slot selects one."""
     name, slot = key.split("#")
-    first = args[0][2] if args[0][0] == "in" else args[0][1]
-    if name == UNMERGE:
-        count = first // w if w else 0
-        require(len(args) == 1 and 2 <= count <= PARTS and count * w == first and slot.isdecimal()
-                and str(int(slot)) == slot and int(slot) < count, "instruction result " + key)
-        return ("node", name, [w] * count, int(slot), args)
-    widths = [first, first if name in DIVISIONS else 1]
-    require(name in RESULTS and slot in ("0", "1") and widths[int(slot)] == w, "instruction result " + key)
-    return ("node", name, widths, int(slot), args)
+    op, extra = declared(name)
+    widths = [atom_width(a) for a in args]
+    outs = op.outs(widths[0], w) if op and op.outs and args else []
+    require(2 <= len(outs) <= PARTS and slot.isdecimal() and str(int(slot)) == slot and int(slot) < len(outs)
+            and outs[int(slot)] == w and len(args) == op.operands and op.types(outs, widths, extra), "instruction result " + key)
+    return ("node", name, outs, int(slot), args)
+
+
+def tree_of(key, w, args):
+    """The expression of an instruction as nested nodes, in the form that Lean prints."""
+    if "+" in key:
+        return flag_tree(key, w, args)
+    if "#" in key:
+        return result_tree(key, w, args)
+    op, extra = declared(key)
+    return op.expand(w, args, extra) if op.expand else ("node", key, [w], 0, args)
 
 
 def lean_tree(tree):
     if tree[0] != "node":
         return lean_atom(tree)
-    _, op, widths, slot, operands = tree
+    _, key, widths, slot, operands = tree
     texts = [lean_tree(x) for x in operands]
-    if op == "require":
-        text = ".requireBit {0} {1}"
-    elif op == UNMERGE:
-        text = f".part {{0}} {slot}"
-    elif op.startswith("G_ICMP:"):
-        text = f".cmp .{op[7:]} {{0}} {{1}}"
-    elif op.startswith("G_SEXT_INREG:"):
-        text = f".sextInReg {int(op[13:])} {{0}}"
+    if key == "require":
+        text = ".requireBit {} {}".format(*texts)
     else:
-        text = RESULTS[op][1][slot] if op in RESULTS else SHAPES[op][1]
-    return f"({text.format(*texts)} : Expr {widths[slot]})"
+        op, extra = declared(key)
+        text = families.text(op, texts, operands, extra, slot)
+    return f"({text} : Expr {widths[slot]})"
 
 
 def lean_expr(expr):
     if expr[0] != "op":
         return lean_atom(expr)
     _, key, w, args = expr
-    if "+" in key:
-        return lean_tree(flag_tree(key, w, args))
-    if "#" in key:
-        return lean_tree(result_tree(key, w, args))
-    if region_asserts.size(key):
-        return lean_tree(region_asserts.tree(key, w, args))
-    texts = [lean_atom(a) for a in args]
-    if key.startswith("G_ICMP:"):
-        return f".cmp .{key[7:]} {texts[0]} {texts[1]}"
-    if key.startswith("G_SEXT_INREG:"):
-        return f".sextInReg {int(key[13:])} {texts[0]}"
-    if key.startswith("G_EXTRACT:"):
-        return f".extract {int(key[10:])} {texts[0]}"
-    if key.startswith("G_INSERT:"):
-        return f".insert {int(key[9:])} {texts[0]} {texts[1]}"
-    if fixed_point.parse(key):
-        return fixed_point.lean(key, texts)
-    if region_partial.is_field(expr):
-        # `false`: operands outside the range give poison. GMIR/Reading.lean makes the other reading.
-        return f".field {str(key == 'G_SBFX').lower()} false {' '.join(texts)}"
-    if key in ("G_UBFX", "G_SBFX"):
-        offset, size = (f"0x{a[2]}#{a[1]}" for a in args[1:])
-        return f".bfx {str(key == 'G_SBFX').lower()} {texts[0]} {offset} {size}"
-    if key == "G_MERGE_VALUES":
-        pieces = f".last {texts[-1]}"
-        for text in reversed(texts[:-1]):
-            pieces = f".more {text} ({pieces})"
-        return f".merge ({pieces})"
-    if float_ops.known(key):
-        return float_ops.lean(key, texts)
-    return SHAPES[key][1].format(*texts)
+    op, extra = declared(key)
+    if "+" in key or "#" in key or op.expand:
+        return lean_tree(tree_of(key, w, args))
+    return families.text(op, [lean_atom(a) for a in args], args, extra)
 
 
 def lean_inst(inst):
@@ -314,14 +226,7 @@ def echo_inst(inst):
         if item not in nodes:
             nodes.append(item)
         return ["n", nodes.index(item), slot]
-    tree = (flag_tree if "+" in expr[1] else result_tree if "#" in expr[1] else
-            region_asserts.tree if region_asserts.size(expr[1]) else
-            lambda key, w, args: ("node", key, [w], 0, args))(expr[1], w, expr[3])
-    # `Expr.emit` names these nodes with the offset (GMIR/Region.lean).
-    if tree[1].startswith(("G_EXTRACT:", "G_INSERT:")):
-        name, _, at = tree[1].partition(":")
-        tree = ("node", f"{name}:{int(at)}", *tree[2:])
-    return [w, dst, emit(tree), nodes]
+    return [w, dst, emit(tree_of(expr[1], w, expr[3])), nodes]
 
 
 def lean_list(items):
@@ -359,7 +264,7 @@ class Program:
                          and "imm" in ins["reads"][0]}
         self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
         self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
-        if any(len(ins["defs"]) > 1 and ins["opKey"].split(" ")[0] not in (*RESULTS, UNMERGE) for ins in instrs):
+        if any(len(ins["defs"]) > 1 and not is_result(ins["opKey"].split(" ")[0]) for ins in instrs):
             raise Unsupported("unmodeled-multi-result")
         defined = {f"{ins['id']}#{k}": t for ins in instrs for k, t in enumerate(ins["defs"])}
         plain, self.size = numbering(instrs)
@@ -419,44 +324,24 @@ class Program:
     def instructions(self, ins):
         """The Lean instructions of one MIR instruction: one for each result. `region_choice.py` adds the choice sites."""
         key = ins["opKey"]
-        if key == UNMERGE:
-            return self.parts(ins)
-        if key not in RESULTS:
+        if not is_result(key):
             return [self.instruction(ins)]
+        op, extra = declared(key)
         if ins["flags"]:
             raise Unsupported("instruction-flags")
-        if ins["writes"] or any(v for k, v in (ins["effects"] or {}).items() if k != "mayTrap"):
+        if ins["writes"] or any(v for k, v in (ins["effects"] or {}).items() if k != "mayTrap" or not op.traps):
             raise Unsupported("unmodeled-effect")
         args, results = [self.atom(r) for r in ins["reads"]], [width(t) for t in ins["defs"]]
-        widths = [a[2] if a[0] == "in" else a[1] for a in args]
-        w = results[0] if results else 0
-        if ins["valueIdentity"] != "structural" or results != [w, w if key in DIVISIONS else 1] or \
-                widths != [w, w, 1][:RESULTS[key][0]]:
+        widths = [atom_width(a) for a in args]
+        if ins["valueIdentity"] != "structural" or not families.exact(key) or len(args) != op.operands or \
+                len(results) < 2 or results != op.outs(widths[0], results[0]) or not op.types(results, widths, extra) or \
+                op.limits and not op.limits(results, widths, extra, args):
             raise Unsupported("unmodeled-opcode")
-        # The second instruction runs after the first one, and both must read the same values.
-        targets = [self.names[f"{ins['id']}#{slot}"] for slot in (0, 1)]
+        # Each instruction runs after the earlier ones, and all must read the same values. So none may write an operand.
+        targets = [self.names[f"{ins['id']}#{slot}"] for slot in range(len(results))]
         if any(a[0] == "in" and a[1] in targets for a in args):
             raise Unsupported("operand-type")
-        return [(r, targets[slot], ("op", f"{key}#{slot}", r, args)) for slot, r in enumerate(results)]
-
-    def parts(self, ins):
-        """The equal parts of G_UNMERGE_VALUES, one Lean instruction for each, least significant first."""
-        if ins["flags"]:
-            raise Unsupported("instruction-flags")
-        if ins["writes"] or any(v for k, v in (ins["effects"] or {}).items()):
-            raise Unsupported("unmodeled-effect")
-        if len(ins["reads"]) != 1:
-            raise Unsupported("unmodeled-opcode")
-        source, results = self.atom(ins["reads"][0]), [width(t) for t in ins["defs"]]
-        whole, w = source[2] if source[0] == "in" else source[1], results[0]
-        if ins["valueIdentity"] != "structural" or not 2 <= len(results) <= PARTS or set(results) != {w} or \
-                w * len(results) != whole:
-            raise Unsupported("unmodeled-opcode")
-        # Each part reads the source after the earlier parts are written, so none of them may write it.
-        targets = [self.names[f"{ins['id']}#{slot}"] for slot in range(len(results))]
-        if source[0] == "in" and source[1] in targets:
-            raise Unsupported("operand-type")
-        return [(w, targets[slot], ("op", f"{UNMERGE}#{slot}", w, [source])) for slot in range(len(results))]
+        return [(w, targets[slot], ("op", f"{key}#{slot}", w, args)) for slot, w in enumerate(results)]
 
     def instruction(self, ins):
         effects = ins["effects"] or {}
@@ -477,66 +362,21 @@ class Program:
             raise Unsupported("nondeterministic-value" if ins["defs"] else "unmodeled-instruction")
         w, dst, key = width(ins["defs"][0]), self.names[ins["id"] + "#0"], ins["opKey"]
         reads = ins["reads"]
-        if key in COPIES:
-            if len(reads) != 1 or (key == "const") != ("imm" in reads[0]):
+        op, extra = declared(key)
+        if key == "const" or op and op.copy:
+            if len(reads) != 1 or key != "const" and not families.exact(key) or (key == "const") != ("imm" in reads[0]):
                 raise Unsupported("unmodeled-opcode")
             return (w, dst, self.atom(reads[0], w))
-        if key in ("G_UBFX", "G_SBFX"):
-            # `bfx` takes two constants of the function as literals. `field` reads registers.
-            if len(reads) != 3:
+        if op and op.literals is not None:
+            # Lean takes these operands as literals. Each must be a constant of the function.
+            if len(reads) != op.operands or any(r.get("def") not in self.literals for r in reads[op.literals:]):
                 raise Unsupported("unmodeled-opcode")
-            if all(r.get("def") in self.literals for r in reads[1:]):
-                reads = [reads[0], *(self.literals[r["def"]] for r in reads[1:])]
+            reads = [*reads[:op.literals], *(self.literals[r["def"]] for r in reads[op.literals:])]
         args = [self.atom(r) for r in reads]
-        if fixed_point.exact(key):
-            # The result is exact, so the rounding direction does not count (`FixOp.value_scale_zero`).
-            args.append(("lit", 1, "0"))
-        widths = [a[2] if a[0] == "in" else a[1] for a in args]
-        if key.startswith("G_ICMP:"):
-            ok = key[7:] in PREDICATES and w == 1 and len(args) == 2 and widths[0] == widths[1]
-        elif key.startswith("G_SEXT_INREG:"):
-            ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
-        elif region_asserts.size(key):
-            ok = widths == [w] and region_asserts.legal(key, w) and args[0][0] == "in"
-        elif key == "G_MERGE_VALUES":
-            ok = 2 <= len(args) <= PARTS and len(set(widths)) == 1 and w == widths[0] * len(args)
-        elif key.startswith(("G_EXTRACT:", "G_INSERT:")):
-            # The same limits as `check_operands` and `Decode.instruction`: a smaller part inside the whole.
-            at = key.partition(":")[2]
-            ok = re.fullmatch("0|[1-9][0-9]{0,3}", at) and len(args) == (1 if key[2] == "E" else 2)
-            if ok:
-                whole, part = (widths[0], w) if key[2] == "E" else (w, widths[-1])
-                ok = part < whole and int(at) + part <= whole and (key[2] == "E" or widths[0] == w)
-        elif key in ("G_UBFX", "G_SBFX"):
-            ok = args[0][0] == "in" and widths[0] == w and widths[1] == widths[2]
-            offset, size = (int(a[2], 16) if a[0] == "lit" else None for a in args[1:])
-            if None not in (offset, size) and not 0 < size <= w - offset:
-                # LLVM gives the range of the operands and no result outside it. `bitField` would give one.
-                raise Unsupported("bitfield-range")
-        elif fixed_point.parse(key):
-            ok = len(args) == 3 and widths == [w, w, 1] and fixed_point.legal(key, w)
-        elif key in SHAPES:
-            ok = len(args) == SHAPES[key][0]
-            if key in BINARY or key in ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_ABS", "G_ORC_B", "G_BSWAP",
-                                        "G_BITREVERSE"):
-                ok = ok and all(x == w for x in widths)
-            elif key in ("G_ZEXT", "G_SEXT"):
-                ok = ok and widths[0] < w
-            elif key == "G_TRUNC" or key in SATURATE:
-                ok = ok and widths[0] > w
-            elif key == "G_SELECT":
-                ok = ok and widths == [1, w, w]
-            elif key in ("G_FSHL", "G_FSHR"):
-                ok = ok and widths[:2] == [w, w]
-            elif key in ("G_SCMP", "G_UCMP"):
-                ok = ok and widths[0] == widths[1] and w >= 2
-            elif key in region_convert.KEYS:
-                ok = ok and region_convert.legal(key, w, widths[0])
-            elif key not in COUNT:
-                ok = ok and widths[0] == w
-        else:
-            ok = float_ops.shape(key, w, widths)
-        if not ok:
+        widths = [atom_width(a) for a in args]
+        # `types` is the rule of `check_operands`. `limits` is what the Lean model needs beyond it.
+        if not (op and families.exact(key) and (len(args) == op.operands or op.variadic and len(args) > op.operands)
+                and op.types([w], widths, extra) and (not op.limits or op.limits([w], widths, extra, args))):
             raise Unsupported("unmodeled-opcode")
         return (w, dst, ("op", "+".join([key, *flags]), w, args))
 
@@ -597,9 +437,18 @@ def is_site(inst):
     return type(inst[0]) is str
 
 
+def site_fields(inst):
+    """The family declaration of a choice site and its fields by name."""
+    site = families.SITES[inst[0]]
+    return site, SimpleNamespace(**dict(zip(site.fields, inst[1:], strict=True)))
+
+
 def target(inst):
     """The register `(width, number)` that an instruction or a choice site writes."""
-    return inst[:2] if not is_site(inst) else inst[2:4] if inst[0] == "anyext" else inst[1:3]
+    if not is_site(inst):
+        return inst[:2]
+    fields = site_fields(inst)[1]
+    return fields.w, fields.dst
 
 
 STEPS = ("same", "step", "oldOnly", "newOnly", "region", "congruent", "site", "planned")
@@ -1209,12 +1058,9 @@ def render_refutation(graphs, inputs, ends, contract):
     sides = programs(graphs)
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
-    objects = region_pointer.require_layout(graphs, inputs)
-    region_pointer.require_each_place(sides["old"].blocks, sides["new"].blocks, {location(x): x for x in objects})
-    # The inputs are independent. A proof can use that, because it covers more states. A refutation cannot: two views
-    # of one register, also of two functions, have values that no machine state gives.
-    shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])
-    require(not shared, f"a refutation cannot select registers that share storage: {shared}")
+    for family in families.FAMILIES:
+        if family.refutation:
+            family.refutation(graphs, inputs)
     choices = sides["old"].CHOICES
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.

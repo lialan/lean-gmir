@@ -6,8 +6,7 @@ Two facts about `Expr.eval` that the composition of Phase 2 needs.
 
 * Monotonicity. If each register that an expression reads is refined, the
   value is refined. It holds for the operations of
-  `integration/region_opcodes.json` and `integration/float_ops.py`; `Expr.monoOn` is
-  false for the others.
+  `integration/families/`; `Expr.monoOn` is false for the others.
   `freeze` and `G_IMPLICIT_DEF` are not expressions and are not monotone.
 * Substitution. Symbolic execution of a region gives one expression for each
   output, and its value is the value that the instructions compute.

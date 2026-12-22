@@ -44,17 +44,15 @@ import itertools
 import random
 import re
 
-import fixed_point
-import region_partial
+from family import PARTS
 from region_core.canon import require
 from region_core.exec import POISON
-from region_graph import check_operands, integer, opcode_table, results, table_name
-import region_vector
-from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, UP, Program, Unsupported, echo_inst, echo_term,
-                            lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
+import families
+from region_graph import check_operands, integer, results
+from region_program import (FUEL, LOCATIONS, Program, Unsupported, declared, echo_inst, echo_term, is_result, lean_atom,
+                            lean_inst, lean_list, lean_term, location, signature, site_fields, triples, width)
 from region_semantics import function, traps
 
-SITES = ("G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT")
 REASON = "nondeterministic-value"
 UNDEF = re.compile(r"undef:(\d+):(\w+):(\d+)")
 
@@ -285,31 +283,19 @@ class ChoiceProgram(Program):
             if ins["flags"] or types != ([] if key == "IMPLICIT_DEF" else ins["defs"]):
                 raise Unsupported("unmodeled-opcode")
             return []
-        if key in SITES:
-            want = 0 if key == "G_IMPLICIT_DEF" else 1
-            if ins["flags"] or len(reads) != want:
+        if choice := families.CHOICES.get(key):
+            if ins["flags"] or len(reads) != choice.operands or choice.site is None:
                 raise Unsupported("unmodeled-opcode")
-            if not reads:
-                return [*sites, ("pick", w, dst)]
-            atom = self.atom(reads[0])
-            if atom[0] != "in":
+            atom = self.atom(reads[0]) if reads else None
+            if atom and atom[0] != "in":
                 raise Unsupported("unmodeled-opcode")
-            _, src, v = atom
-            if key == "G_FREEZE" and v == w:
-                return [*sites, ("freeze", w, dst, src)]
-            if key == "G_ANYEXT" and v < w:
-                return [*sites, ("anyext", v, w, dst, src)]
-            raise Unsupported("operand-type")
-        if fixed_point.parse(key) and not fixed_point.exact(key):
-            if ins["flags"] or types != ins["defs"] * 2 or not fixed_point.legal(key, w):
-                raise Unsupported("unmodeled-opcode")
-            # One direction for each execution. All uses of the result read the same value.
-            up = self.fresh(ins["id"] + UP, 1)
-            args = [*map(self.atom, reads), ("in", up, 1)]
-            return [*sites, ("pick", 1, up), (w, dst, ("op", key + ":edge" * self.edge, w, args))]
-        if table_name(key) not in opcode_table()["operations"]:
+            site = choice.site(w, dst, atom)
+            if site is None:
+                raise Unsupported("operand-type")
+            return [*sites, site]
+        if not families.modeled(key):
             raise Unsupported("unmodeled-opcode")
-        if key not in RESULTS and key != UNMERGE:      # `Program.instructions` checks the shape of these operations.
+        if not is_result(key):      # `Program.instructions` checks the shape of the operations with several results.
             check_operands(key, ins["defs"], types)
         # Both results of one instruction read the same choice, because the site stands before the two of them.
         return [*sites, *super().instructions(dict(ins, opKey=key, reads=reads, valueIdentity="structural", effects=None))]
@@ -337,21 +323,14 @@ def lean_site(inst):
 
 def site_reads(inst):
     """The registers `(width, number)` that a site reads."""
-    kind, *rest = inst
-    return [] if kind == "pick" else [(rest[0], rest[2])] if kind == "freeze" else [
-        (rest[0], rest[3])] if kind == "anyext" else [(rest[0], rest[2]), (1, rest[3])]
+    site, fields = site_fields(inst)
+    return site.reads(fields)
 
 
 def written_value(inst):
     """The value that a site writes as a Lean function of the registers and the choice number (`ChoiceInst.Writes`)."""
-    kind, *rest = inst
-    if kind == "pick":
-        return f"fun _ n => .val (BitVec.ofNat {rest[0]} n)"
-    if kind == "freeze":
-        return f"fun s n => GMIR.freeze (s {rest[0]} {rest[2]}) (BitVec.ofNat {rest[0]} n)"
-    if kind == "anyext":
-        return f"fun s n => GMIR.anyext (s {rest[0]} {rest[3]}) (BitVec.ofNat {rest[1]} n)"
-    return f"fun s n => useValue (s 1 {rest[3]}) (s {rest[0]} {rest[2]}) (BitVec.ofNat {rest[0]} n)"
+    site, fields = site_fields(inst)
+    return site.writes(fields)
 
 
 def lean_site_step(old, new):
@@ -364,7 +343,7 @@ def lean_site_step(old, new):
     kinds = old[0], new[0]
     lemma = "pickFreeze" if kinds == ("pick", "freeze") else old[0]
     require(kinds[0] == kinds[1] or lemma == "pickFreeze", "composition site step kinds")
-    return f".{lemma} " + " ".join([test] * dict(pick=1, pickFreeze=1, freeze=2, anyext=2, use=3)[lemma])
+    return f".{lemma} " + " ".join([test] * (1 if lemma == "pickFreeze" else families.SITES[lemma].tests))
 
 
 # A changed region with sites (GMIR/ChoiceRegion.lean)
@@ -377,8 +356,8 @@ def high_bits(v, w):
 
 def plannable(key):
     """A plan can have this operation. Its Lean form needs only the operands."""
-    return key in SHAPES or key.partition("#")[0] in (*RESULTS, UNMERGE) or key.startswith(
-        ("G_ICMP:", "G_SEXT_INREG:", "G_EXTRACT:", "G_INSERT:"))
+    op = declared(key)[0]
+    return op is not None and op.planned and "+" not in key and op.expand is None and ("#" in key) == is_result(key)
 
 
 def lean_plan(expr, w):
@@ -401,30 +380,14 @@ def lean_plan(expr, w):
         require(type(a) is list and len(a) in (3, 4), "composition plan operand")
         # The width is the second field of a literal and the third field of the others.
         texts.append(lean_plan(a, a[1] if a[0] == "lit" else a[2]))
-    if key.startswith("G_ICMP:"):
-        require(key[7:] in PREDICATES and len(texts) == 2, "composition plan operation")
-        return f"(.cmp .{key[7:]} {texts[0]} {texts[1]} : Expr {w})"
-    if key.startswith("G_SEXT_INREG:"):
-        require(re.fullmatch("[1-9][0-9]{0,2}", key[13:]) and len(texts) == 1, "composition plan operation")
-        return f"(.sextInReg {key[13:]} {texts[0]} : Expr {w})"
-    if key.startswith(("G_EXTRACT:", "G_INSERT:")):
-        name, at = key.split(":")
-        require(re.fullmatch("0|[1-9][0-9]{0,2}", at) and len(texts) == (1 if name == "G_EXTRACT" else 2),
-                "composition plan operation")
-        return f"(.{name[2:].lower()} {at} {' '.join(texts)} : Expr {w})"
-    if key.partition("#")[0] == UNMERGE:
-        slot = key.partition("#")[2]
-        require(re.fullmatch("0|[1-9][0-9]?", slot) and int(slot) < PARTS and len(texts) == 1,
-                "composition plan operation")
-        return f"(.part {texts[0]} {slot} : Expr {w})"
-    if "#" in key:
-        op, slot = key.split("#")
-        require(slot in ("0", "1"), "composition plan operation")
-        count, text = RESULTS[op][0], RESULTS[op][1][int(slot)]
-    else:
-        count, text = SHAPES[key]
-    require(len(texts) == count, "composition plan operation")
-    return f"({text.format(*texts)} : Expr {w})"
+    name, _, slot = key.partition("#")
+    op, extra = declared(key)
+    require(families.exact(name) and len(texts) == op.operands, "composition plan operation")
+    if slot:
+        # Lean compares the rule with the certificate, so a slot that the operation does not have fails there too.
+        slots = len(op.lean) if type(op.lean) is tuple else PARTS
+        require(re.fullmatch("0|[1-9][0-9]?", slot) and int(slot) < slots, "composition plan operation")
+    return f"({families.text(op, texts, args, extra, int(slot or 0))} : Expr {w})"
 
 
 def lean_planned(inst, plan):
@@ -598,64 +561,16 @@ def run_one(inst, regs, number):
     if not is_site(inst):
         value = evaluate(inst, regs)
         return None if value is None else {**regs, (inst[0], inst[1]): value}
-    kind, *rest = inst
-    if kind == "pick":
-        w, dst = rest
-        return {**regs, (w, dst): number % (1 << w)}
-    if kind == "freeze":
-        w, dst, src = rest
-        value = regs.get((w, src), POISON)
-        return {**regs, (w, dst): number % (1 << w) if value == POISON else value}
-    if kind == "use":
-        w, dst, src, flag = rest
-        missing = regs.get((1, flag), POISON)
-        value = missing if missing == POISON else number % (1 << w) if missing else regs.get((w, src), POISON)
-        return {**regs, (w, dst): value}
-    if kind == "call":
-        # `GMIR.fpSite`: region_float.py gives the function of the operand and the number.
-        v, w, coins, dst, src, tmp, run = rest
-        number %= 1 << coins
-        value = regs.get((v, src), POISON)
-        return {**regs, (coins, tmp): number, (w, dst): POISON if value == POISON else run(value, number)}
-    if kind == "call2":
-        # `GMIR.fpSite₂`: the same with two operands.
-        v, w, coins, dst, a, b, tmp, run = rest
-        number %= 1 << coins
-        values = [regs.get((v, r), POISON) for r in (a, b)]
-        return {**regs, (coins, tmp): number, (w, dst): POISON if POISON in values else run(*values, number)}
-    if kind == "call3":
-        # `GMIR.fpSite₃`: the same with three operands.
-        v, w, coins, dst, a, b, c, tmp, run = rest
-        number %= 1 << coins
-        values = [regs.get((v, r), POISON) for r in (a, b, c)]
-        return {**regs, (coins, tmp): number, (w, dst): POISON if POISON in values else run(*values, number)}
-    v, w, dst, src = rest
-    value = regs.get((v, src), POISON)
-    high = number % (1 << w) & ~((1 << v) - 1)
-    return {**regs, (w, dst): POISON if value == POISON else value | high}
+    site, fields = site_fields(inst)
+    return {**regs, (fields.w, fields.dst): site.run(fields, lambda w, r: regs.get((w, r), POISON), number)}
 
 
 def numbers(inst, regs):
     """Choice numbers that give each result of the instruction once."""
     if not is_site(inst):
         return range(1)
-    kind, *rest = inst
-    if kind == "pick" or kind == "freeze" and regs.get((rest[0], rest[2]), POISON) == POISON:
-        return range(1 << rest[0])
-    if kind == "use":
-        return range(1 << rest[0] if regs.get((1, rest[3]), POISON) == 1 else 1)
-    if kind == "call":
-        value = regs.get((rest[0], rest[4]), POISON)
-        return range(1) if value == POISON else rest[6].numbers(value)
-    if kind == "call2":
-        values = [regs.get((rest[0], r), POISON) for r in rest[4:6]]
-        return range(1) if POISON in values else rest[7].numbers(*values)
-    if kind == "call3":
-        values = [regs.get((rest[0], r), POISON) for r in rest[4:7]]
-        return range(1) if POISON in values else rest[8].numbers(*values)
-    if kind == "freeze" or regs.get((rest[0], rest[3]), POISON) == POISON:
-        return range(1)
-    return range(0, 1 << rest[1], 1 << rest[0])
+    site, fields = site_fields(inst)
+    return site.numbers(fields, lambda w, r: regs.get((w, r), POISON))
 
 
 def jump(term, regs):
