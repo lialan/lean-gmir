@@ -148,16 +148,18 @@ def setUpModule():
     one_sided = {"cm_order_new": [cm["cm"][0], swap_exit_and_latch(cm["cm"][1])]}
     two = [diamonds(10, new) for new in (False, True)]
     # A shared instruction stands between the members of the changed fragment on the old side only.
-    from test_region_realign import NEW, OLD, ended, run
+    from test_region_realign import APART, NEW, OLD, ended, run
     interleaved = (ended(OLD, "%r %s"), ended(NEW, "%r %s"))
 
     def without_another_order():
         """region_schedule.py can put the two sides in one order. Without it, the composer refuses this pair."""
         with patch.object(region_schedule, "propose", return_value=None):
             return run(Path(tempfile.mkdtemp(dir=STATE["root"])), "inter", interleaved)[2]
+    # A correct change that the composer refuses: a shared instruction stands between the region and its producer.
+    apart = tuple(ended(t, "%r %s") for t in APART)
     unrolled = {"rd04_unrolled": (cm["cm"][0], UNROLLED.splitlines())}
     jobs = dict(
-        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two}),
+        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two, "apart": apart}),
         # `spin` never changes its counter: the total conclusion has no rank for it.
         total=("total", {**cm, **one_sided, "spin": [spin(new, False) for new in (False, True)]}, "--total"),
         limit=("limit", {"diamonds10": two}),
@@ -353,12 +355,14 @@ class RD06(unittest.TestCase):
 
     def test_RD06_composer_failure_name_is_kept(self):
         # region_compose.Failure carries the planner name as args[0]. The log must keep it.
-        # (The one-sided block order no longer fails: see RD02.)
-        for name in ("inter",):
+        # (The one-sided block order no longer fails: see RD02. A shared instruction between the members of a
+        # region no longer fails: see test_region_realign.py.)
+        # `inter` runs without region_schedule.py, so the composer still refuses it.
+        for run, name in (("inter", "inter"), ("default", "apart")):
             with self.subTest(name):
-                row = report("inter")[name]
+                row = report(run)[name]
                 self.assertIn("composition: try-other-cut: ", row["function"]["reason"])
-                self.assertIn(("compose", "try-other-cut"), self.failures("inter", name))
+                self.assertIn(("compose", "try-other-cut"), self.failures(run, name))
 
     def test_RD06_a_retry_keeps_the_contract(self):
         path = evidence_of("default", "rd01_one_consumer")

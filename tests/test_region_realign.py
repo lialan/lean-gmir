@@ -25,6 +25,16 @@ RET = "S_ENDPGM 0, implicit $vgpr0"
 # A shared instruction `s` stands between the two members of the changed fragment on the old side only.
 OLD = "%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %y"
 NEW = "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %x, %y"
+# The composer has no proof for the next three pairs. Each one is a correct change.
+# The changed fragment is `%a` and `%r`. The shared instruction `s` needs `%a`, and `%r` needs `s`.
+CYCLE = ("%a = G_ADD %x, %y\n%s = G_MUL %a, %y\n%r = G_XOR %s, %a",
+         "%a = G_ADD %y, %x\n%s = G_MUL %a, %y\n%r = G_XOR %a, %s")
+# The next plan of the aligner has the same local statement as the first one.
+OTHER = ("%a = G_AND %x, #255\n%s = G_ADD %x, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %s\n%t = G_MUL %s, %r",
+         "%b = G_AND %x, #15\n%s = G_ADD %y, %x\n%r = G_XOR %s, %b\n%t = G_MUL %r, %s")
+# The changed fragment needs the shared `%a`, and the shared `s` stands between them.
+APART = ("%a = G_AND %x, #255\n%s = G_ADD %a, %y\n%b = G_AND %a, #15\n%r = G_XOR %b, %s",
+         "%a = G_AND %x, #255\n%s = G_ADD %a, %y\n%b = G_AND %x, #15\n%r = G_XOR %b, %s")
 # The same change with the shared instruction in the same place on both sides.
 PLAIN = ("%a = G_AND %x, #255\n%b = G_AND %a, #15\n%r = G_XOR %b, %y\n%s = G_ADD %r, %x",
          "%b = G_AND %x, #15\n%r = G_XOR %b, %y\n%s = G_ADD %r, %x")
@@ -58,34 +68,73 @@ class Realign(unittest.TestCase):
         self.root = Path(self.tmp.name)
 
     @fx.real_library_check
-    def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
-        # region_schedule.py can put the two sides in one order. Without it, no later round gives the theorem.
-        with patch.object(region_schedule, "propose", return_value=None):
-            row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
+    def test_a_shared_instruction_between_the_members_is_proved_in_the_first_round(self):
+        """The composer finds an order of the block (region_schedule.py), so no other plan is necessary."""
+        row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
+        self.assertEqual((row["status"], row["basis"], row["function"]["axioms"]),
+                         ("PROVED", "function-theorem", ["Classical.choice", "Quot.sound", "propext"]))
+        self.assertNotIn("alignmentRounds", row)
+        self.assertIn("schedule", loads((path / "composition.json").read_bytes()))
+        answer, = region_replay.strict(out)["manifests"]
+        self.assertEqual((answer["status"], answer["function"]["status"], answer["claim"]["basis"]),
+                         ("ACCEPTED", "PROVED", "function-theorem"))
+
+    def retried(self, pair, outputs, step, schedule=True):
+        """Run a pair that no round proves. Check the budget, the contract and the evidence. Return the rounds.
+
+        `step` gives the second plan: `expand` (a wider region) or `realign` (the next plan of the aligner).
+        Without `schedule`, the composer does not look for another order of the block (region_schedule.py).
+        """
+        pair = tuple(ended(t, outputs) for t in pair)
+        if schedule:
+            row, path, out = run(self.root, "f", pair)
+        else:
+            with patch.object(region_schedule, "propose", return_value=None):
+                row, path, out = run(self.root, "f", pair)
         rounds = row["alignmentRounds"]
+        # SHORTFALL: the change is correct, and no round gives the theorem.
         self.assertEqual((row["status"], row["basis"], row["function"]["status"]),
                          ("REGIONS_PROVED", "regions", "REGIONS_PROVED"))
         self.assertGreaterEqual(len(rounds), 2)
         self.assertLessEqual(len(rounds), 4)
         self.assertEqual([x["round"] for x in rounds], list(range(len(rounds))))
-        self.assertTrue(all("try-other-cut" in x["reason"] for x in rounds))
         # Only the plan changes between the rounds.
         self.assertEqual(len({x["contract"] for x in rounds}), 1)
         self.assertEqual(rounds[0]["contract"], digest(loads((path / "contract.json").read_bytes())))
         self.assertEqual(len({x["alignment"] for x in rounds}), len(rounds))
-        # The local statement of the first round has its answer. The later round proves nothing again.
-        self.assertEqual((rounds[0]["reusedLocalProofs"], rounds[1]["reusedLocalProofs"], rounds[1]["newLocalProofs"]),
-                         (None, 1, 0))
         # The evidence is the one of the first plan, with its local proof.
+        self.assertEqual(row["function"]["reason"], rounds[0]["reason"])
         self.assertEqual(loads((path / "alignment.json").read_bytes())["id"], rounds[0]["alignment"])
         self.assertEqual([x["status"] for x in loads((path / "instances.json").read_bytes())["instances"]], ["PROVED"])
         self.assertFalse((path / "function.json").exists())
         log = [(x["strategy"], x["failure"], x["detail"]) for x in attempts(path)]
-        self.assertIn(("expand", "try-other-cut"), [x[:2] for x in log])
+        self.assertIn((step, "try-other-cut", rounds[0]["reason"]), log)
         self.assertEqual(log[-1], ("realign", "try-other-cut", "no other plan gives the function theorem"))
         answer, = region_replay.strict(out)["manifests"]
         self.assertEqual((answer["status"], answer["function"], answer["claim"]["status"]),
                          ("ACCEPTED", None, "REGIONS_PROVED"))
+        return rounds
+
+    @fx.real_library_check
+    def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
+        rounds = self.retried(CYCLE, "%r %s", "expand")
+        self.assertTrue(rounds[0]["reason"].startswith("composition: try-other-cut: "), rounds[0])
+
+    @fx.real_library_check
+    def test_without_another_order_a_failure_is_retried_and_the_first_plan_comes_back(self):
+        # region_schedule.py can put the two sides in one order. Without it, no later round gives the theorem.
+        rounds = self.retried((OLD, NEW), "%r %s", "expand", schedule=False)
+        self.assertTrue(all("try-other-cut" in x["reason"] for x in rounds))
+        # The local statement of the first round has its answer. The later round proves nothing again.
+        self.assertEqual((rounds[0]["reusedLocalProofs"], rounds[1]["reusedLocalProofs"], rounds[1]["newLocalProofs"]),
+                         (None, 1, 0))
+
+    @fx.real_library_check
+    def test_a_later_round_uses_the_local_proof_of_the_first_round_again(self):
+        rounds = self.retried(OTHER, "%r %t", "realign")
+        # The local statement of the first round has its answer. The later round proves nothing again.
+        self.assertEqual((rounds[0]["reusedLocalProofs"], rounds[1]["reusedLocalProofs"], rounds[1]["newLocalProofs"]),
+                         (None, 1, 0))
 
     def veto(self, times):
         """A composer that refuses the first `times` plans and names one context pair to move."""

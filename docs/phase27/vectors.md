@@ -72,6 +72,12 @@ tries again with an order in which each region is one interval
 in [Reorder.lean](../../GMIR/Reorder.lean) goes back to the printed order. The kernel
 checks that each instruction moves only over instructions that are independent of it.
 
+This order also gives a proof for scalar functions with an independent shared instruction
+between the members of a changed region. There is no such order if the shared instruction
+needs one member and another member needs the shared instruction. Then the composer asks
+for another plan, and without a proof the result stays `REGIONS_PROVED`
+([test_region_realign.py](../../tests/test_region_realign.py)).
+
 Equal lanes, for example of a splat, are one output of a local statement. The optional
 field `slots` of a step names that output for each register, and
 `Rule.Valid.at` or `TrapValid.at` gives the statement with one output for each register.
