@@ -11,7 +11,7 @@ NaN values", `fadd`, `fsub`, `fmul`, `fdiv` and `llvm.sqrt`.
 * An invalid operation, such as 0/0, gives a NaN. It is not undefined behavior.
 * A NaN result has the choices of `nanResult`.
 
-`FPFormat.round` uses `FloatingFold.roundQuotient`. `FloatingFold.pack` selects a format by
+`FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `FloatingFold.pack` selects a format by
 its width, so it has no `bf16`. `round_pack_*` state that the two agree on the other formats.
 -/
 
@@ -29,15 +29,25 @@ def zero (s : Nat) : Nat := s * 2 ^ (f.width - 1)
 def isInf (x : Nat) : Bool := f.exponent x == f.top && f.fraction x == 0
 def isZero (x : Nat) : Bool := f.exponent x == 0 && f.fraction x == 0
 
-/-- The pattern for the magnitude `a / b` in units of the least subnormal: nearest, ties to even. -/
-def round (s a b : Nat) : Nat :=
+/-- The pattern for the magnitude `a / b` in units of the least subnormal: nearest, ties to even. It is
+    `FPFormat.round` with the sign as a number (`roundSign_eq`). -/
+def roundSign (s a b : Nat) : Nat :=
   let shift := (a / b).log2 - f.frac
   let bits := shift * 2 ^ f.frac + FloatingFold.roundQuotient 1 false a (b <<< shift)
   if f.top * 2 ^ f.frac ≤ bits then f.inf s else s * 2 ^ (f.width - 1) + bits
 
+/-- The arithmetic operations and the conversions have one rounding. -/
+theorem roundSign_eq {s : Nat} (hs : s < 2) (a b : Nat) : f.roundSign s a b = f.round (s == 1) a b := by
+  have rq : ∀ d, FloatingFold.roundQuotient 1 (s == 1) a d = FloatingFold.roundQuotient 1 false a d := fun _ => rfl
+  have sg : (if (s == 1) = true then 2 ^ (f.width - 1) else 0) = s * 2 ^ (f.width - 1) := by
+    have : s = 0 ∨ s = 1 := by omega
+    rcases this with rfl | rfl <;> simp
+  simp only [roundSign, round, inf, rq, sg]
+  split <;> omega
+
 end FPFormat
 
-/-- The integer that `round` selects is nearest to `a / b`, and an equal distance gives an even one. -/
+/-- The integer that `roundSign` selects is nearest to `a / b`, and an equal distance gives an even one. -/
 theorem roundQuotient_nearest (neg : Bool) (a : Nat) {b : Nat} (pos : 0 < b) :
     let q := FloatingFold.roundQuotient 1 neg a b
     2 * (q * b) ≤ 2 * a + b ∧ 2 * a ≤ 2 * (q * b) + b ∧
@@ -73,7 +83,7 @@ variable {f : FPFormat}
 /-- A magnitude with a significand of the format has no rounding. -/
 theorem round_normal (s : Nat) {m j b : Nat} (pos : 0 < b) (lo : 2 ^ f.frac ≤ m) (hi : m < 2 * 2 ^ f.frac)
     (fits : j * 2 ^ f.frac + m < f.top * 2 ^ f.frac) :
-    f.round s (m * 2 ^ j * b) b = s * 2 ^ (f.width - 1) + (j * 2 ^ f.frac + m) := by
+    f.roundSign s (m * 2 ^ j * b) b = s * 2 ^ (f.width - 1) + (j * 2 ^ f.frac + m) := by
   have p : 0 < 2 ^ j := Nat.two_pow_pos j
   have h : 0 < 2 ^ f.frac := Nat.two_pow_pos _
   have ne : m * 2 ^ j ≠ 0 := Nat.ne_of_gt (Nat.mul_pos (by omega) p)
@@ -87,19 +97,19 @@ theorem round_normal (s : Nat) {m j b : Nat} (pos : 0 < b) (lo : 2 ^ f.frac ≤ 
   have shift : f.frac + j - f.frac = j := by omega
   have d : b <<< j = 2 ^ j * b := by rw [Nat.shiftLeft_eq, Nat.mul_comm]
   have no : ¬ f.top * 2 ^ f.frac ≤ j * 2 ^ f.frac + m := by omega
-  simp only [round, Nat.mul_div_cancel _ pos, log, shift, d]
+  simp only [roundSign, Nat.mul_div_cancel _ pos, log, shift, d]
   rw [Nat.mul_assoc m, roundQuotient_exact 1 false m (Nat.mul_pos p pos), ite_eq_right no]
 
 /-- A magnitude below the least normal value is a number of least subnormals. -/
 theorem round_small (s : Nat) {m b : Nat} (pos : 0 < b) (hi : m < 2 ^ f.frac) (top : 0 < f.top) :
-    f.round s (m * b) b = s * 2 ^ (f.width - 1) + m := by
+    f.roundSign s (m * b) b = s * 2 ^ (f.width - 1) + m := by
   have shift : m.log2 - f.frac = 0 := by
     by_cases z : m = 0
     · subst z; simp
     · have := (Nat.log2_lt z).2 hi; omega
   have le : 2 ^ f.frac ≤ f.top * 2 ^ f.frac := Nat.le_mul_of_pos_left _ top
   have no : ¬ f.top * 2 ^ f.frac ≤ 0 * 2 ^ f.frac + m := by omega
-  simp only [round, Nat.mul_div_cancel _ pos, shift, Nat.shiftLeft_zero]
+  simp only [roundSign, Nat.mul_div_cancel _ pos, shift, Nat.shiftLeft_zero]
   rw [roundQuotient_exact 1 false m pos, ite_eq_right no, Nat.zero_mul, Nat.zero_add]
 
 theorem top_pos (h : f ∈ all) : 0 < f.top := by
@@ -108,7 +118,7 @@ theorem top_pos (h : f ∈ all) : 0 < f.top := by
 
 /-- Each finite pattern is the rounding of its own value. `b` is a common factor. -/
 theorem round_units (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) (fin : f.exponent x ≠ f.top) {b : Nat}
-    (pos : 0 < b) : f.round (f.sign x) (f.units x * b) b = x := by
+    (pos : 0 < b) : f.roundSign (f.sign x) (f.units x * b) b = x := by
   have e := encode_fields h lt
   have m : f.fraction x < 2 ^ f.frac := Nat.mod_lt _ (Nat.two_pow_pos _)
   have le : f.exponent x ≤ f.top := by
@@ -139,7 +149,7 @@ end FPFormat
 private theorem pack_eq {f : FPFormat} {w : Nat} (hw : f.width = w) (hf : FloatingFold.fraction w = f.frac)
     (hi : FloatingFold.infinity w = f.top * 2 ^ f.frac) (small : f.top * 2 ^ f.frac < 2 ^ (w - 1))
     (two : 2 ^ w = 2 * 2 ^ (w - 1)) {s : Nat} (hs : s < 2) (a b : Nat) :
-    (FloatingFold.pack w 1 (s == 1) a b).1.toNat = f.round s a b := by
+    (FloatingFold.pack w 1 (s == 1) a b).1.toNat = f.roundSign s a b := by
   have neg : ∀ rm n, FloatingFold.roundQuotient rm n a b = FloatingFold.roundQuotient rm n a b := fun _ _ => rfl
   have rq : ∀ n d, FloatingFold.roundQuotient 1 n a d = FloatingFold.roundQuotient 1 false a d := fun _ _ => rfl
   have hid : FloatingFold.hidden w = 2 ^ f.frac := by rw [FloatingFold.hidden, hf]
@@ -150,24 +160,24 @@ private theorem pack_eq {f : FPFormat} {w : Nat} (hw : f.width = w) (hf : Floati
     have : s = 0 ∨ s = 1 := by omega
     rcases this with rfl | rfl <;> simp only [Nat.reduceBEq, Bool.false_eq_true, ite_true, ite_false] <;>
       rw [Nat.mod_eq_of_lt (by omega)] <;> omega
-  simp only [FloatingFold.pack, FPFormat.round, FPFormat.inf, hf, hid, hi, rq (s == 1), hw, ge_iff_le]
+  simp only [FloatingFold.pack, FPFormat.roundSign, FPFormat.inf, hf, hid, hi, rq (s == 1), hw, ge_iff_le]
   split
   · simp only [Nat.reduceBEq, Bool.false_and, Bool.or_self, Bool.false_eq_true, ite_false]
     exact sg _ small
   · next h => exact sg _ (by omega)
 
 theorem round_pack_half {s : Nat} (hs : s < 2) (a b : Nat) :
-    (FloatingFold.pack 16 1 (s == 1) a b).1.toNat = FPFormat.half.round s a b := by
+    (FloatingFold.pack 16 1 (s == 1) a b).1.toNat = FPFormat.half.roundSign s a b := by
   have r := @pack_eq .half 16 (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) s hs a b
   exact r
 theorem round_pack_single {s : Nat} (hs : s < 2) (a b : Nat) :
-    (FloatingFold.pack 32 1 (s == 1) a b).1.toNat = FPFormat.single.round s a b := by
+    (FloatingFold.pack 32 1 (s == 1) a b).1.toNat = FPFormat.single.roundSign s a b := by
   have r := @pack_eq .single 32 (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) s hs a b
   exact r
 theorem round_pack_double {s : Nat} (hs : s < 2) (a b : Nat) :
-    (FloatingFold.pack 64 1 (s == 1) a b).1.toNat = FPFormat.double.round s a b := by
+    (FloatingFold.pack 64 1 (s == 1) a b).1.toNat = FPFormat.double.roundSign s a b := by
   have r := @pack_eq .double 64 (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) s hs a b
   exact r
@@ -241,10 +251,10 @@ variable (f : FPFormat)
 def sum (x t y : Nat) : Option Nat :=
   if f.isInf x then if f.isInf y && f.sign x != t then none else some x
   else if f.isInf y then some (f.inf t)
-  else if f.sign x = t then some (f.round t (f.units x + f.units y) 1)
+  else if f.sign x = t then some (f.roundSign t (f.units x + f.units y) 1)
   else if f.units x = f.units y then some 0
-  else if f.units y < f.units x then some (f.round (f.sign x) (f.units x - f.units y) 1)
-  else some (f.round t (f.units y - f.units x) 1)
+  else if f.units y < f.units x then some (f.roundSign (f.sign x) (f.units x - f.units y) 1)
+  else some (f.roundSign t (f.units y - f.units x) 1)
 
 /-- The result for two operands that are not NaNs, or `none` for an invalid operation. -/
 def arith (op : FPOp) (x y : Nat) : Option Nat :=
@@ -255,12 +265,12 @@ def arith (op : FPOp) (x y : Nat) : Option Nat :=
   | .mul =>
     if f.isInf x && f.isZero y || f.isZero x && f.isInf y then none
     else if f.isInf x || f.isInf y then some (f.inf s)
-    else some (f.round s (f.units x * f.units y) f.one)
+    else some (f.roundSign s (f.units x * f.units y) f.one)
   | .div =>
     if f.isInf x && f.isInf y || f.isZero x && f.isZero y then none
     else if f.isInf x || f.isZero y then some (f.inf s)
     else if f.isInf y then some (f.zero s)
-    else some (f.round s (f.units x * f.one) (f.units y))
+    else some (f.roundSign s (f.units x * f.one) (f.units y))
 
 /-- The square root of a value that is not a NaN. The root of -0 is -0. The magnitude in units is the root
     of `units x * one`. The factor 4 gives half units, because a limit between two results can be one. -/
@@ -268,7 +278,7 @@ def root (x : Nat) : Option Nat :=
   if f.isZero x then some x
   else if f.sign x = 1 then none
   else if f.isInf x then some x
-  else some (f.round 0 (rootProxy (4 * (f.units x * f.one))) 4)
+  else some (f.roundSign 0 (rootProxy (4 * (f.units x * f.one))) 4)
 
 /-- The operands that are NaNs, as `nanResult` reads them. -/
 def nans (xs : List Nat) : List (Nat × Nat) := (xs.filter f.isNaN).map fun x => (f.quietBit x, f.payload x)

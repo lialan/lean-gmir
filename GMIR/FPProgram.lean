@@ -29,6 +29,11 @@ inductive FPInst where
   | arith (op : FPOp) (f : FPFormat) (dst a b tmp : Nat)
   /-- G_FSQRT. -/
   | root (f : FPFormat) (dst src tmp : Nat)
+  /-- `cast` with the input mode `i` and the output mode `o`. The mode is a part of the
+      program, so programs of two modes are different and a proof cannot serve both. -/
+  | castIn (i o : Flush) (a b : FPFormat) (dst src tmp : Nat)
+  /-- `canon` with a denormal mode. -/
+  | canonIn (i o : Flush) (f : FPFormat) (dst src tmp : Nat)
 
 def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .base i => [i]
@@ -36,6 +41,14 @@ def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .canon f dst src tmp => canonSite env f dst src tmp
   | .arith op f dst a b tmp => arithSite env op f dst a b tmp
   | .root f dst src tmp => rootSite env f dst src tmp
+  | .castIn i o a b dst src tmp => castInSite env i o a b dst src tmp
+  | .canonIn i o f dst src tmp => canonInSite env i o f dst src tmp
+
+/-- The two forms of the default mode have one meaning. The importer writes the short one. -/
+theorem FPInst.compile_ieee (env : FPEnv) (a b : FPFormat) (dst src tmp : Nat) :
+    (FPInst.castIn .ieee .ieee a b dst src tmp).compile env = (FPInst.cast a b dst src tmp).compile env ∧
+    (FPInst.canonIn .ieee .ieee a dst src tmp).compile env = (FPInst.canon a dst src tmp).compile env := by
+  simp only [FPInst.compile, castInSite, castSite, canonInSite, canonSite, castIn_ieee, canonIn_ieee, and_self]
 
 def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.flatMap (FPInst.compile env)
 
@@ -71,6 +84,8 @@ def FPInst.separate : FPInst → Bool
   | .cast a b _ src tmp => !(a.width == b.coins && src == tmp)
   | .canon f _ src tmp | .root f _ src tmp => !(f.width == f.coins && src == tmp)
   | .arith _ f _ a b tmp => !(f.width == f.coins && (a == tmp || b == tmp))
+  | .castIn _ _ a b _ src tmp => !(a.width == b.coins && src == tmp)
+  | .canonIn _ _ f _ src tmp => !(f.width == f.coins && src == tmp)
 
 def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .base i => i.run s n
@@ -82,6 +97,10 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
     some (siteRegs₂ f.width f.width f.coins (arithRun env op f) dst a b tmp s (n % 2 ^ f.coins))
   | .root f dst src tmp =>
     some (siteRegs f.width f.width f.coins (rootRun env f) dst src tmp s (n % 2 ^ f.coins))
+  | .castIn i o a b dst src tmp =>
+    some (siteRegs a.width b.width b.coins (GMIR.castIn env i o a b) dst src tmp s (n % 2 ^ b.coins))
+  | .canonIn i o f dst src tmp =>
+    some (siteRegs f.width f.width f.coins (GMIR.canonIn env i o f) dst src tmp s (n % 2 ^ f.coins))
 
 /-- One choice number for each instruction. A missing number is 0. -/
 def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
@@ -128,6 +147,24 @@ theorem FPInst.runs_iff {env : FPEnv} {i : FPInst} (sep : i.separate = true) {s 
     · rintro ⟨n, e⟩
       exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
   | root f dst src tmp =>
+    have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
+      rintro ⟨p, q⟩
+      simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | castIn i o a b dst src tmp =>
+    have ne : ¬ (a.width = b.coins ∧ src = tmp) := by
+      rintro ⟨p, q⟩
+      simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ b.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | canonIn i o f dst src tmp =>
     have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
       rintro ⟨p, q⟩
       simp [FPInst.separate, p, q] at sep
@@ -266,6 +303,16 @@ theorem FPSim.root {D D' : Rel} {f : FPFormat} {d d' x y t u : Nat} (rel : D.rel
   simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
   exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
 
+/-- `FPSim.cast` in a denormal mode. The mode of the two sides is one. -/
+theorem FPSim.castIn {D D' : Rel} {i o : Flush} {a b : FPFormat} {d d' x y t u : Nat}
+    (rel : D.related a.width x y = true) (sep : (!(a.width == b.coins && (x == t || y == u))) = true)
+    (ok : frameOK D [(b.coins, t), (b.width, d)] [(b.coins, u), (b.width, d')] [(b.width, d, d')] [] [] D'
+      = true) : FPSim D [.castIn i o a b d x t] [.castIn i o a b d' y u] D' := by
+  intro env
+  simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
+  simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
+  exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
+
 /-! ## Programs without a choice
 
 A function whose floating-point operations are bit operations has no site. The
@@ -335,6 +382,8 @@ def FPInst.defs : FPInst → List (Nat × Nat)
   | .base i => [i.def]
   | .cast _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
   | .canon f dst _ tmp | .arith _ f dst _ _ tmp | .root f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
+  | .castIn _ _ _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
+  | .canonIn _ _ f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
 
 theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
     (compileAll env A).map ChoiceInst.def = A.flatMap FPInst.defs := by
@@ -427,6 +476,11 @@ def FPInst.json : FPInst → Json
   | .arith op f dst a b tmp =>
     toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
   | .root f dst src tmp => toJson [toJson "root", toJson f.name, toJson dst, toJson src, toJson tmp]
+  | .castIn i o a b dst src tmp =>
+    toJson [toJson "castIn", toJson i.name, toJson o.name, toJson a.name, toJson b.name, toJson dst, toJson src,
+      toJson tmp]
+  | .canonIn i o f dst src tmp =>
+    toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src, toJson tmp]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

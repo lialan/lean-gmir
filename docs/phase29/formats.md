@@ -2,6 +2,7 @@
 
 This document gives the formats, the constants, the bit operations and the NaN
 results in the GMIR program model (Phase 2.9, A1 and A2, 29A01 to 29A08).
+[Rounding, denormal modes and the environment](environment.md) has A3.
 
 | Part | File |
 | --- | --- |
@@ -90,11 +91,9 @@ same bits. Two conversions of the same operand are independent.
 
 ## Environment
 
-A conversion and `G_FCANONICALIZE` need a function whose IR shows the default FP
-environment. These are gaps: `strictfp`, a denormal attribute, an attribute that
-permits fast math, `"amdgpu-ieee"="false"`, a changed mode in
-`machineFunctionInfo`, and a dump without the IR function. An FP flag on an
-instruction is also a gap. The bit operations need no environment.
+A conversion and `G_FCANONICALIZE` need a function whose snapshot shows its FP
+environment. [The environment](environment.md) gives the modes and the gaps. An FP
+flag on an instruction is also a gap. The bit operations need no environment.
 
 ## Expected results
 
@@ -156,7 +155,6 @@ the historical pair.
 
 - Function verdicts and strict replay for `G_FPEXT`, `G_FPTRUNC` and
   `G_FCANONICALIZE`: WAITS FOR 2.6 C2.
-- `f64` to `bf16`, and other denormal modes: WAITS FOR 2.9 A3.
 - FP flags: WAITS FOR 2.9 C2.
 - Vectors: WAITS FOR 2.9 D1.
 

@@ -122,7 +122,7 @@ is thus proved, and it is not evidence for the value 7.
 - A function verdict for `G_FPEXT` and `G_FPTRUNC`: WAITS FOR 2.6 C2.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
 - FP flags and `nneg`: WAITS FOR 2.9 C2.
-- An integer of more than 24 bits to `bf16`, and f64 to `bf16`: WAITS FOR 2.9 A3.
+- An integer of more than 24 bits to `bf16`: WAITS FOR 2.9 A3.
 - Vectors: WAITS FOR 2.9 D1.
 
 ## Commands

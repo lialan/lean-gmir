@@ -23,7 +23,7 @@ from worker import HEADER
 PIN = HEADER["llvm"]
 TOOLS = ("llvm-as", "llvm-dis")
 # One token of a printed function header or attribute group. A printed string has no quote inside.
-TOKEN = re.compile(r'\s+|[@%!]?"[^"]*"|[@%]?[-\w$.]+|#\d+|![-\w$.\\]+|[(){}\[\]<>,=*]|\.\.\.')
+TOKEN = re.compile(r'\s+|[@%!]?"[^"]*"|[@%]?[-\w$.]+|#\d+|![-\w$.\\]+|[(){}\[\]<>,=*|:]|\.\.\.')
 OPEN, CLOSE = ("(", "[", "{", "<"), (")", "]", "}", ">")
 FIELDS = ("target-cpu", "target-features")
 # Metadata nesting and size that a module flag may use. More gives `Unknown`.

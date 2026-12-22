@@ -1,0 +1,139 @@
+"""The floating-point environment of a function, from the text of its snapshot (Phase 2.9, A3).
+
+`read` gives the denormal modes, or it raises `Unsupported` with the reason. It never uses a mode of
+the host, and it has no default for a mode that it cannot read.
+
+Two sources state the modes, and they must agree:
+
+* `denormal_fpenv` of the IR function. LangRef.md, "denormal_fpenv": the output mode, then the input
+  mode, and a second pair for `f32`. A function without the attribute has `ieee|ieee`.
+* `mode` in `machineFunctionInfo`. SIMachineFunctionInfo.h, `SIMode`: a field is false exactly if its
+  mode is `preservesign`. A field with the default value (true) is not printed.
+
+The rounding mode is not in the text. LangRef.md, "Floating-Point Environment": a function without
+`strictfp` runs with round-to-nearest, and exception flags are not observable. A function with
+`strictfp` has no claim, and neither has an instruction that reads or changes the environment.
+
+The model has `ieee`, `preservesign` and `positivezero`. `dynamic` is read, and an operation that
+depends on it has no claim.
+"""
+import re
+from typing import NamedTuple
+
+from region_graph import read_functions
+from region_program import Unsupported
+from target import Unknown, describe
+
+KINDS = ("ieee", "preservesign", "positivezero", "dynamic")
+# Function attributes that give a permission, unless they have the default value.
+FREE_ATTRIBUTES = {"no-nans-fp-math": "false", "no-infs-fp-math": "false", "no-signed-zeros-fp-math": "false",
+                   "unsafe-fp-math": "false", "approx-func-fp-math": "false", "amdgpu-ieee": "true"}
+FIELDS = ("ieee", "dx10-clamp", "fp32-input-denormals", "fp32-output-denormals", "fp64-fp16-input-denormals",
+          "fp64-fp16-output-denormals")
+# AMDGPUBaseInfo.h, `isShader`. SIModeRegisterDefaults.h gives these functions IEEE = false.
+SHADERS = {"amdgpu_vs", "amdgpu_ls", "amdgpu_hs", "amdgpu_es", "amdgpu_gs", "amdgpu_ps", "amdgpu_cs",
+           "amdgpu_cs_chain", "amdgpu_cs_chain_preserve"}
+# TargetOpcodes.def of the model pin: each opcode that reads or changes the environment.
+ACCESS = {"G_GET_FPENV", "G_SET_FPENV", "G_RESET_FPENV", "G_GET_FPMODE", "G_SET_FPMODE", "G_RESET_FPMODE",
+          "G_GET_ROUNDING", "G_SET_ROUNDING"}
+
+
+class Mode(NamedTuple):
+    """`DenormalMode` of FloatingPointMode.h, in the order of the attribute."""
+    output: str = "ieee"
+    input: str = "ieee"
+
+
+class Modes(NamedTuple):
+    """`DenormalFPEnv` of FloatingPointMode.h. `base` is the mode of each format except `f32`."""
+    base: Mode = Mode()
+    single: Mode = Mode()
+
+    def of(self, format_name):
+        return self.single if format_name == "f32" else self.base
+
+
+def limit(key):
+    """The reason if an opcode depends on the environment or changes it, else None. The operand names a
+    rounding mode in G_INTRINSIC_FPTRUNC_ROUND."""
+    if key.startswith("G_STRICT_"):
+        return "fp-strict: " + key
+    if key in ACCESS:
+        return "fp-environment-access: " + key
+    if key == "G_INTRINSIC_FPTRUNC_ROUND":
+        return "fp-rounding-mode: " + key
+    return None
+
+
+def reported(*graphs):
+    """The first reason of `limit` that is an effect in one of the projected graphs, for the report of a gap."""
+    for graph in graphs:
+        for ins in graph["instrs"]:
+            for reason in (ins["effects"] or {}).get("unknowns", ()):
+                if reason.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: ")):
+                    return reason
+    return None
+
+
+def attribute(words):
+    """The modes of the printed attribute `denormal_fpenv(...)` in the tokens of a function header."""
+    places = [k for k, w in enumerate(words) if w == "denormal_fpenv"]
+    if not places:
+        return Modes()
+    text = " ".join(words[places[0] + 1:])
+    kind = "(" + "|".join(KINDS) + ")"
+    pair = rf"{kind}(?: \| {kind})?"
+    m = re.match(rf"\( (?:{pair})?(?P<both> , )?(?:float : {pair})? \)(?: |$)", text)
+    if len(places) > 1 or not m or not (m[1] or m[4]) or bool(m["both"]) != bool(m[1] and m[4]):
+        raise Unsupported("fp-environment-unknown: denormal_fpenv")
+    base = Mode(m[1], m[2] or m[1]) if m[1] else Mode()
+    return Modes(base, Mode(m[4], m[5] or m[4]) if m[4] else base)
+
+
+def machine(function):
+    """The `mode` fields of `machineFunctionInfo` as text, with the defaults that LLVM does not print."""
+    properties = function.get("properties")
+    info = properties.get("machineFunctionInfo", {}) if isinstance(properties, dict) else None
+    mode = info.get("mode", {}) if isinstance(info, dict) else None
+    if not isinstance(mode, dict) or not mode.keys() <= set(FIELDS):
+        raise Unsupported("fp-environment-unknown: machineFunctionInfo")
+    found = {k: str(mode.get(k, "true")).lower() for k in FIELDS}
+    if not set(found.values()) <= {"true", "false"}:
+        raise Unsupported("fp-environment-unknown: machineFunctionInfo")
+    return found
+
+
+def read(text, name, conversion=False):
+    """The denormal modes of one function. Each other property must have its default value.
+
+    `conversion` is for an integer conversion. Its result does not depend on the denormal modes and on the IEEE
+    mode, so these are not read, and the result is None. Each other test is the same.
+    """
+    try:
+        functions = describe(text)["functions"]
+    except Unknown as exc:
+        raise Unsupported(f"fp-environment-unknown: {exc}") from exc
+    if name not in functions:
+        raise Unsupported("fp-environment-unknown: no IR definition of the function")
+    words = functions[name]["header"].split()
+    for k, w in enumerate(words):
+        key = w.strip('"')
+        if key == "strictfp" or key.startswith("denormal-fp-math") and not conversion:
+            raise Unsupported("fp-environment: " + key)
+        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
+            raise Unsupported("fp-environment: " + key)
+    fields = machine(read_functions(text)[name])
+    if conversion:
+        return None
+    modes = attribute(words)
+    if fields["ieee"] != "true" or SHADERS & set(words) and '"amdgpu-ieee"' not in words:
+        raise Unsupported("fp-environment: ieee")
+    stated = {"fp32-input-denormals": modes.single.input, "fp32-output-denormals": modes.single.output,
+              "fp64-fp16-input-denormals": modes.base.input, "fp64-fp16-output-denormals": modes.base.output}
+    for key, kind in stated.items():
+        if (fields[key] == "false") != (kind == "preservesign"):
+            raise Unsupported(f"fp-environment-mismatch: {key} is {fields[key]}, and denormal_fpenv gives {kind}")
+    return modes
+
+
+__all__ = ["Mode", "Modes", "limit", "read", "reported"]

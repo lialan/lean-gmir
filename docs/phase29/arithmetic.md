@@ -78,7 +78,8 @@ an extra payload of the target. The sign is free.
 | `round_pack_half`, `round_pack_single`, `round_pack_double` | the rounding is that of `FloatingFold.pack` |
 | `add_zero_valid`, `sub_zero_valid`, `mul_one_valid`, `div_one_valid` | `x + -0`, `x - +0`, `x * 1` and `x / 1` can become `x`, for each format and each `x` |
 
-`FPFormat.round` uses `FloatingFold.roundQuotient`. It adds the format as an argument,
+`FPFormat.roundSign` uses `FloatingFold.roundQuotient`. `roundSign_eq` states that it is the rounding
+`FPFormat.round` of the conversions. It adds the format as an argument,
 because `FloatingFold.pack` has no `bf16`. This checkout has no dependency on
 lean-rj-arith. `isqrt` has the algorithm of `RjArith.Float.Exact.isqrt`. If a later stage
 adds the dependency, replace `isqrt` with that definition.
@@ -128,7 +129,7 @@ are not a reference. `test_nan_results` has the permitted sets from `LangRef.md`
 
 - Function verdicts and strict replay for arithmetic: WAITS FOR 2.6 C2.
 - A NaN test in a branch as a fact for another block: WAITS FOR 2.7.
-- Other denormal modes: WAITS FOR 2.9 A3. FP flags: WAITS FOR 2.9 C2. Vectors: WAITS FOR
+- Other denormal modes for arithmetic and `G_FCMP`: WAITS FOR 2.9 A3. FP flags: WAITS FOR 2.9 C2. Vectors: WAITS FOR
   2.9 D1. `G_FMA`, `G_FMAD` and the minimum and maximum operations: batch B.
 - `x + y` and `y + x` have no verdict. The set of extra NaN payloads can depend on the
   operands in their order, and the pin does not say that it is symmetric.

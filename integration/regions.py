@@ -12,6 +12,7 @@ import proof
 import region_capture
 import region_choice
 import region_chunks
+import float_env
 import region_compose
 import region_cycle
 import region_facts
@@ -641,7 +642,8 @@ class Case:
             if bad := next((r for r in self.rows if r["status"] == status), None):
                 return status, bad["reason"]
         if blocked := self.blocking():
-            return "UNSUPPORTED", blocked[0]
+            # An instruction that depends on the FP environment has a name in the report, also on one side only.
+            return "UNSUPPORTED", float_env.reported(self.old.doc, self.new.doc) or blocked[0]
         if not states:
             return "UNKNOWN", "no changed region"
         return "REGIONS_PROVED", None

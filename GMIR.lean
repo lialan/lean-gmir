@@ -73,6 +73,8 @@ import GMIR.Relabel
 import GMIR.Rename
 import GMIR.ChoiceMove
 import GMIR.ChoiceRegion
+import GMIR.FPModeTrip
+import GMIR.FPRound
 import GMIR.FPRoundTrip
 import GMIR.Vector
 import GMIR.VectorLanes

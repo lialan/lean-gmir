@@ -41,7 +41,7 @@ theorem bfloat_round {x : Nat} (lt : x < 65536) : castValue .single .bfloat (x *
   have t : (BitVec.ofNat 32 (x * 65536)).toNat = x * 65536 := by
     rw [BitVec.toNat_ofNat]
     exact Nat.mod_eq_of_lt (by omega)
-  rw [castValue, ite_eq_right (by decide), ite_eq_left rfl, BFloat.round, t, BitVec.toNat_ofNat]
+  rw [castValue, ite_eq_right (by decide), ite_eq_left rfl, ite_eq_left rfl, BFloat.round, t, BitVec.toNat_ofNat]
   exact key _ rfl
 
 theorem trip_bfloat {x : Nat} (lt : x < 65536) : tripOK .bfloat .single x = true := by

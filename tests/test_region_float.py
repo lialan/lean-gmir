@@ -168,8 +168,9 @@ class Import(unittest.TestCase):
                  "fp-format-mismatch")
         self.gap(["%0:_(bf16) = G_FCONSTANT half 1.0", "%1:_(i32) = G_ZEXT %0(bf16)", "$vgpr0 = COPY %1(i32)"],
                  "fp-format-mismatch")
-        self.gap(["%0:_(f64) = COPY $vgpr0_vgpr1", "%1:_(bf16) = G_FPTRUNC %0(f64)", "%2:_(i32) = G_ZEXT %1(bf16)",
-                  "$vgpr0 = COPY %2(i32)"], "f64 to bf16")
+        # MachineVerifier.cpp: a conversion changes the width.
+        self.gap(narrow("f16", "%2:_(bf16) = G_FPTRUNC %1(f16)", "%3:_(i32) = G_ZEXT %2(bf16)", result=None, wide="%3"),
+                 "operand-type")
 
     def test_a_flag_or_an_undefined_operand_is_a_gap(self):
         self.gap(narrow("f16", "%2:_(f32) = nnan G_FPEXT %1(f16)", "%3:_(i32) = G_BITCAST %2(f32)", result=None, wide="%3"),
@@ -242,8 +243,8 @@ class Execution(unittest.TestCase):
         """29A04: each NaN of the 16-bit formats, and random NaNs of the others."""
         rng = random.Random(8)
         pairs = [(a, b) for a in FORMATS.values() for b in FORMATS.values()
-                 if a.width != b.width and (a, b) != (DOUBLE, BFLOAT)]
-        self.assertEqual(len(pairs), 9)
+                 if a.width != b.width]
+        self.assertEqual(len(pairs), 10)
         for a, b in pairs:
             fractions = range(1, 1 << a.frac) if a.width == 16 else [1, (1 << a.frac) - 1, 1 << (a.frac - 1), *(
                 rng.randrange(1, 1 << rng.randrange(1, a.frac + 1)) for _ in range(500))]
@@ -394,7 +395,7 @@ class Lean(unittest.TestCase):
         names = {f: "FPFormat" + f.lean for f in FORMATS.values()}
         for a in FORMATS.values():
             for b in FORMATS.values():
-                if a.width == b.width or (a, b) == (DOUBLE, BFLOAT):
+                if a.width == b.width:
                     continue
                 for k in range(60):
                     x = rng.getrandbits(a.width)

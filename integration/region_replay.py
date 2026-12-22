@@ -59,7 +59,7 @@ def project(text, name, side, compiler=None):
     return function, profile, Graph(region_float.projected(
         build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name),
                     little_endian(text)),
-        lambda: region_float.environment(text, name),
+        lambda: region_float.environment(text, name, default=True),
         lambda: region_float.environment(text, name, conversion=True)))
 
 

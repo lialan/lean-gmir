@@ -6,6 +6,8 @@
     ("canon", f, dst, src, tmp)       G_FCANONICALIZE
     ("arith", op, f, dst, a, b, tmp)  G_FADD, G_FSUB, G_FMUL or G_FDIV
     ("root", f, dst, src, tmp)        G_FSQRT
+    ("castIn", i, o, a, b, dst, src, tmp)   `cast` and `canon` with the input mode i and the output mode o,
+    ("canonIn", i, o, f, dst, src, tmp)     if one of the two is not `ieee`
 
 `tmp` is a register that MIR does not have. It holds the choice number. The sign operations, the
 constants and G_BITCAST are bit operations: they have the instructions of region_program.py.
@@ -16,10 +18,14 @@ Rules of this module:
   `i16` identify no format, so an FP operation on them has no meaning here (29A02). Exactly one
   format of this model has 32 bits, and one has 64 bits, so `s32` and `s64` are sufficient there.
 * A constant is read as text, with integers. No value goes through a host float (A1).
-* An operation with a NaN choice and G_FCMP need a function whose IR shows the default environment. A
-  denormal mode, `strictfp` or a missing IR function is a gap. G_FCMP is in this rule because a mode that
-  flushes inputs compares a subnormal value as zero. G_IS_FPCLASS, G_FCOPYSIGN and the other bit operations
-  need no environment (LangRef.md, `llvm.is.fpclass` and "Behavior of Floating-Point NaN values").
+* A conversion, G_FCANONICALIZE, an arithmetic operation, G_FSQRT and G_FCMP need a function whose snapshot shows
+  the environment. A dynamic mode, `strictfp` or a missing IR function is a gap. For a conversion between two
+  formats and for G_FCANONICALIZE, the denormal modes become a part of the program, so a proof about one mode is
+  not a proof about another one. The others (`DEFAULT_ONLY`) have a meaning in the default modes only, and another
+  denormal mode is a gap. G_FCMP is in this rule because a mode that flushes inputs compares a subnormal value as
+  zero. G_IS_FPCLASS, G_FCOPYSIGN and the other bit operations need no environment (LangRef.md,
+  `llvm.is.fpclass` and "Behavior of Floating-Point NaN values").
+* An instruction that reads or changes the environment is a gap, also if nothing uses its result.
 * An instruction flag on an FP operation is a gap.
 
 Production path: `projected` rewrites the graph of one function. Generation and strict replay both
@@ -32,9 +38,8 @@ a sequence.
 
 WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. G_FPEXT,
 G_FPTRUNC, G_FCANONICALIZE, an arithmetic operation or G_FSQRT stays an unmodeled operation there, and it
-blocks each function verdict. WAITS FOR 2.9 A3: other denormal modes, f64 to bf16, and a wide integer to
-bf16. WAITS FOR 2.9 C2:
-flags. WAITS FOR 2.9 D1: vectors.
+blocks each function verdict. WAITS FOR 2.9 A3: denormal modes of arithmetic and G_FCMP, and a wide integer to
+bf16. WAITS FOR 2.9 C2: flags. WAITS FOR 2.9 D1: vectors.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
@@ -48,12 +53,12 @@ from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
 from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
+import float_env
 import region_choice
 import region_convert
 import region_vector
 from region_choice import UNDEF, ChoiceProgram, lean_site
 from region_program import Program, Unsupported, echo_inst, echo_term, lean_list, lean_term, width
-from target import Unknown, describe
 
 
 class Format(NamedTuple):
@@ -135,15 +140,12 @@ BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
 # The operations that have a choice, because they can make a NaN.
 ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT")
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
+# These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
+DEFAULT_ONLY = (*BINARY, "G_FSQRT", "G_FCMP")
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
               *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
 TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
-# Function attributes that give a permission or change a mode, unless they have the default value.
-FREE_ATTRIBUTES = ("no-nans-fp-math", "no-infs-fp-math", "no-signed-zeros-fp-math", "unsafe-fp-math",
-                   "approx-func-fp-math", "amdgpu-ieee")
-MODES = ("ieee", "dx10-clamp", "fp32-input-denormals", "fp32-output-denormals", "fp64-fp16-input-denormals",
-         "fp64-fp16-output-denormals")
 
 
 # Formats and constants
@@ -227,37 +229,24 @@ def constant(f, text):
 # Environment
 
 
-def environment(text, name, conversion=False):
-    """None if the snapshot shows the default FP environment of the function, else the gap.
+def environment(text, name, conversion=False, default=False):
+    """None if the snapshot shows the FP environment of the function, else the gap. See float_env.py.
 
     `conversion` is for the operations of region_convert.py. They need the default rounding mode and no
     permission, but their result is the same in each denormal mode and IEEE mode: a rounded integer is never
     subnormal, and a subnormal operand gives the integer of a zero (`fromInteger_normal` and `toInt_small` in GMIR/FPInteger.lean).
-
-    Two sources must agree. The IR attributes can state a dynamic mode, and `machineFunctionInfo`
-    cannot. A test can change only the second. A printed dump has no IR function, so its
-    environment is not known, and there is no default for that.
+    `default` is for the operations of DEFAULT_ONLY: a denormal mode that is not the default one is also a gap.
     """
     try:
-        functions = describe(text)["functions"]
-    except Unknown as exc:
-        return f"fp-environment-unknown: {exc}"
-    if name not in functions:
-        return "fp-environment-unknown: no IR definition of the function"
-    words = functions[name]["header"].split()
-    for k, w in enumerate(words):
-        key = w.strip('"')
-        if "denormal" in key and not conversion or key == "strictfp":
-            return "fp-environment: " + key
-        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and words[k + 1:k + 3] != ["=", '"' + ("true" if key == "amdgpu-ieee" else "false") + '"']:
-            return "fp-environment: " + key
-    properties = read_functions(text)[name].get("properties")
-    info = properties.get("machineFunctionInfo", {}) if isinstance(properties, dict) else None
-    mode = info.get("mode", {}) if isinstance(info, dict) else None
-    if not isinstance(mode, dict) or not mode.keys() <= set(MODES):
-        return "fp-environment-unknown: machineFunctionInfo"
-    changed = [k for k in MODES if k != "dx10-clamp" and not conversion and str(mode.get(k, "true")) != "true"]
-    return "fp-environment: " + changed[0] if changed else None
+        modes = float_env.read(text, name, conversion)
+    except Unsupported as exc:
+        return str(exc)
+    return other_mode(modes) if default else None
+
+
+def other_mode(modes):
+    """The gap of an operation of DEFAULT_ONLY in the environment `modes`, or None in the default one."""
+    return None if modes == float_env.Modes() else "fp-environment: a denormal mode that is not the default one"
 
 
 # Import
@@ -323,7 +312,13 @@ def imported(graph):
             if place:
                 views.setdefault(place, set()).add(bits(ty))
         new = erased(ins)
-        if key in OPERATIONS:
+        if reason := float_env.limit(key):
+            # The instruction stays, and its effect names the limit. No program can have this effect.
+            old = ins["effects"] or {}
+            new.update(valueIdentity="unique", effects=dict(old, unknowns=[reason, *(
+                u for u in old.get("unknowns", ()) if u not in ("unmodeled-type", "unmodeled-opcode"))]))
+            found[name] = "limit", (), reason
+        elif key in OPERATIONS:
             if ins["flags"]:
                 raise Unsupported("fp-flags: " + key)
             if any(map(UNDEF.fullmatch, extra)):
@@ -414,7 +409,8 @@ def lowered(ins, op, formats, value):
 def has_float(ins):
     """The instruction is an operation of this module, or a value of it has an FP type."""
     types = [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
-    return ins["opKey"].split(" ")[0] in OPERATIONS or any(t in FORMATS for t in types)
+    key = ins["opKey"].split(" ")[0]
+    return key in OPERATIONS or float_env.limit(key) is not None or any(t in FORMATS for t in types)
 
 
 def unknown_environment():
@@ -427,7 +423,9 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
     An operation of ARITHMETIC keeps the effect `unmodeled-opcode`. Its key names the formats, because the
     types do not. The same applies to an integer conversion if `conversion_gap()` is a reason (`environment`
     with `conversion`). Without a reason, `expanded` gives the instructions of a conversion with a bf16 side.
-    `gap()` is the result of `environment` without `conversion`. Only a function with G_FCMP needs it here.
+    `gap()` is the result of `environment` with `default`. Only a function with G_FCMP needs it here.
+    An instruction that reads or changes the environment has the effect of `float_env.limit`, so it is never
+    removed and the report names it.
     """
     if not any(map(has_float, declared(doc)["instrs"])):
         return doc
@@ -446,7 +444,7 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
         elif op in ARITHMETIC or op in region_convert.KEYS:
             ins = dict(ins, opKey=":".join([op, *(f.name for f in formats)]), valueIdentity="unique",
                        effects=dict(effects[ins["id"]], unknowns=["unmodeled-opcode"]))
-        elif op:
+        elif op and op != "limit":
             ins = lowered(ins, op, formats, value)
         instrs.append(ins)
     whole = dict(whole, instrs=instrs)
@@ -507,8 +505,6 @@ def operation(key, extra, out, types, printed=()):
         return key, (a,), None
     if not (a.width < b.width if key == "G_FPEXT" else a.width > b.width):
         raise Unsupported("operand-type")
-    if (a, b) == (DOUBLE, BFLOAT):
-        raise Unsupported("fp-conversion: f64 to bf16")  # WAITS FOR 2.9 A3
     return key, (a, b), None
 
 
@@ -535,15 +531,58 @@ def numeric(key, extra, out, types):
     return key, (first,), m[1]
 
 
-class FPProgram(ChoiceProgram):
-    """One side as `GMIR.FPProgram`. `gap` and `conversion_gap` are the results of `environment`."""
+class Flush(NamedTuple):
+    """`GMIR.Flush`."""
+    name: str
+    lean: str
 
-    def __init__(self, graph, gap="fp-environment-unknown: no snapshot", names=None, order=None,
+    def zero(self, f, x):
+        return x & f.signbit if self.name == "preservesign" else 0
+
+    def flushes(self, f, x):
+        return self.name != "ieee" and not f.exponent(x) and f.fraction(x) != 0
+
+
+IEEE = Flush("ieee", ".ieee")
+FLUSHES = {f.name: f for f in (IEEE, Flush("preservesign", ".preserveSign"), Flush("positivezero", ".positiveZero"))}
+
+
+def flush(kind):
+    if kind not in FLUSHES:
+        raise Unsupported("fp-environment: the denormal mode is " + kind)
+    return FLUSHES[kind]
+
+
+def site(op, formats, modes, *registers):
+    """The instruction of a conversion or of G_FCANONICALIZE in the environment `modes`."""
+    i, o = flush(modes.of(formats[0].name).input), flush(modes.of(formats[-1].name).output)
+    if op == "G_FCANONICALIZE" and i is IEEE and o is not IEEE:
+        # LangRef.md does not decide between "may be flushed" (denormal_fpenv) and "will be flushed" (canonicalize).
+        raise Unsupported("fp-environment: G_FCANONICALIZE with an output flush only")
+    key = "canon" if op == "G_FCANONICALIZE" else "cast"
+    if i is IEEE and o is IEEE:
+        return (key, *formats, *registers)
+    return (key + "In", i, o, *formats, *registers)
+
+
+class FPProgram(ChoiceProgram):
+    """One side as `GMIR.FPProgram`. `modes` is the result of `float_env.read`, or the reason of a gap.
+    `conversion_gap` is the result of `environment` with `conversion`."""
+
+    def __init__(self, graph, modes="fp-environment-unknown: no snapshot", names=None, order=None,
                  conversion_gap="fp-environment-unknown: no snapshot"):
         graph, self.floating = imported(graph)
-        for reason, keys in (gap, (*ARITHMETIC, "G_FCMP")), (conversion_gap, region_convert.KEYS):
-            if reason and any(op in keys for op, *_ in self.floating.values()):
+        self.modes = modes
+        for op, _, reason in self.floating.values():
+            if op == "limit":
                 raise Unsupported(reason)
+        used = {op for op, *_ in self.floating.values()}
+        if isinstance(modes, str) and used & {*ARITHMETIC, "G_FCMP"}:
+            raise Unsupported(modes)
+        if used & set(DEFAULT_ONLY) and (reason := other_mode(modes)):
+            raise Unsupported(reason)
+        if conversion_gap and used & set(region_convert.KEYS):
+            raise Unsupported(conversion_gap)
         graph = expanded(graph, self.floating)
         self.floating = {i: x for i, x in self.floating.items() if not through_single(*x[:2])}
         super().__init__(graph, names, order)
@@ -564,8 +603,9 @@ class FPProgram(ChoiceProgram):
         tmp, sources = self.fresh(ins["id"] + "!nan", formats[-1].coins), [a[1] for a in atoms]
         if op in BINARY:
             return [*sites, ("arith", BINARY[op], *formats, dst, *sources, tmp)]
-        kind = {"G_FCANONICALIZE": "canon", "G_FSQRT": "root"}.get(op, "cast")
-        return [*sites, (kind, *formats, dst, *sources, tmp)]
+        if op == "G_FSQRT":
+            return [*sites, ("root", *formats, dst, *sources, tmp)]
+        return [*sites, site(op, formats, self.modes, dst, *sources, tmp)]
 
     def echo(self):
         """The value that `FPProgram.json` prints."""
@@ -586,18 +626,18 @@ class Compiled(NamedTuple):
 
 
 def is_fp(inst):
-    return inst[0] in ("cast", "canon", "arith", "root")
+    return inst[0] in ("cast", "canon", "arith", "root", "castIn", "canonIn")
 
 
 def echo_site(inst):
     if is_fp(inst):
-        return [x.name if isinstance(x, Format) else x for x in inst]
+        return [x.name if isinstance(x, (Format, Flush)) else x for x in inst]
     return list(inst) if region_choice.is_site(inst) else echo_inst(inst)
 
 
 def lean_fp(inst):
     if is_fp(inst):
-        return "." + " ".join(x.lean if isinstance(x, Format) else "." + x if k and isinstance(x, str) else str(x)
+        return "." + " ".join(x.lean if isinstance(x, (Format, Flush)) else "." + x if k and isinstance(x, str) else str(x)
                               for k, x in enumerate(inst))
     return f".base ({lean_site(inst)})"
 
@@ -610,8 +650,11 @@ def program_of(text, name, side="old"):
     """One side of a claim from raw snapshot text. The environment comes from the same text."""
     if not flags_of(read_functions(text)[name])["isSSA"]:
         raise Unsupported("expected SSA machine code")
-    return FPProgram(graph_of(text, name, side), environment(text, name),
-                     conversion_gap=environment(text, name, conversion=True))
+    try:
+        modes = float_env.read(text, name)
+    except Unsupported as exc:
+        modes = str(exc)
+    return FPProgram(graph_of(text, name, side), modes, conversion_gap=environment(text, name, conversion=True))
 
 
 # Execution. The results are untrusted: tests and searches use them, a proof never does.
@@ -655,14 +698,17 @@ def carried(a, b, payload):
 
 
 class Cast(NamedTuple):
-    """`GMIR.castRun`, and choice numbers that give each result once."""
+    """`GMIR.castIn`, and choice numbers that give each result once."""
     env: Env
     a: Format
     b: Format
+    i: Flush = IEEE
+    o: Flush = IEEE
 
     def __call__(self, x, n):
         if not self.a.is_nan(x):
-            return cast_value(self.a, self.b, x)
+            y = cast_value(self.a, self.b, self.i.zero(self.a, x) if self.i.flushes(self.a, x) else x)
+            return self.o.zero(self.b, y) if self.o.flushes(self.b, y) and n & 1 else y
         return nan_result(self.b, self.extra(x), [(self.a.quiet(x), carried(self.a, self.b, self.a.payload(x)))], n)
 
     def extra(self, x):
@@ -670,20 +716,23 @@ class Cast(NamedTuple):
 
     def numbers(self, x):
         if not self.a.is_nan(x):
-            return (0,)
+            return (0,) if self(x, 0) == self(x, 1) else (0, 1)
         every = [2 * case + s for s in (0, 1) for case in (0, 1, 2)]
         every += [8 * p + 6 + s for s in (0, 1) for p in self.extra(x)]
         return tuple({self(x, n): n for n in reversed(every)}.values())
 
 
 class Canon(NamedTuple):
-    """`GMIR.canonRun`."""
+    """`GMIR.canonIn`."""
     env: Env
     f: Format
+    i: Flush = IEEE
+    o: Flush = IEEE
 
     def __call__(self, x, n):
         if not self.f.is_nan(x):
-            return x
+            y = self.i.zero(self.f, x) if self.i.flushes(self.f, x) else x
+            return self.o.zero(self.f, y) if self.o.flushes(self.f, y) and n & 1 else y
         if self.f.name in self.env.canonical:
             # One constant of the target: the choice has no effect.
             s, p = self.env.canonical[self.f.name]
@@ -691,7 +740,7 @@ class Canon(NamedTuple):
         return self.f.nan(n & 1, 1, self.f.payload(x))
 
     def numbers(self, x):
-        return (0, 1) if self.f.is_nan(x) and self.f.name not in self.env.canonical else (0,)
+        return (0,) if self(x, 0) == self(x, 1) else (0, 1)
 
 
 def arithmetic(op, f, x, y):
@@ -777,25 +826,25 @@ class Root(Choice):
 
 def compiled(inst, env):
     """`FPInst.compile`: a `call` site stands for `GMIR.fpSite`, and `call2` for `GMIR.fpSite₂`."""
+    if not is_fp(inst):
+        return inst
     if inst[0] == "arith":
         _, op, f, dst, a, b, tmp = inst
         return "call2", f.width, f.width, f.coins, dst, a, b, tmp, Arith(env, op, f)
     if inst[0] == "root":
         _, f, dst, src, tmp = inst
         return "call", f.width, f.width, f.coins, dst, src, tmp, Root(env, f)
-    if inst[0] == "cast":
-        _, a, b, dst, src, tmp = inst
-        return "call", a.width, b.width, b.coins, dst, src, tmp, Cast(env, a, b)
-    if inst[0] == "canon":
-        _, f, dst, src, tmp = inst
-        return "call", f.width, f.width, f.coins, dst, src, tmp, Canon(env, f)
-    return inst
+    key, *modes = inst[:3] if inst[0].endswith("In") else (inst[0],)
+    *formats, dst, src, tmp = inst[1 + len(modes):]
+    a, b = formats[0], formats[-1]
+    run = Cast(env, a, b, *modes) if key.startswith("cast") else Canon(env, a, *modes)
+    return "call", a.width, b.width, b.coins, dst, src, tmp, run
 
 
-def permitted(a, b, x, env=Env()):
+def permitted(a, b, x, env=Env(), i=IEEE, o=IEEE):
     """Every result of a conversion of the pattern `x`."""
-    site = Cast(env, a, b)
-    return {site(x, n) for n in site.numbers(x)}
+    run = Cast(env, a, b, i, o)
+    return {run(x, n) for n in run.numbers(x)}
 
 
 __all__ = ["FORMATS", "Env", "FPProgram", "Format", "constant", "environment", "format_of", "program_of", "projected"]

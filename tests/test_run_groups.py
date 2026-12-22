@@ -18,6 +18,10 @@ import unittest
 
 import region_fixtures as fx
 import run_groups
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 HERE = Path(__file__).resolve().parent
 ONE = "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        {}\n"
@@ -162,6 +166,7 @@ class Reuse(Project):
         self.assertFalse((self.root / "integration/new").exists())
 
 
+@real_library_check
 class NoRecord(Project):
     def test_a_failure_a_timeout_and_an_interrupted_group(self):
         flag = self.top / "flag"
@@ -263,6 +268,7 @@ class NoRecord(Project):
         self.assertFalse(list(self.records.glob(".new-*")))
 
 
+@real_library_check
 class Always(Project):
     def test_a_group_that_is_not_in_the_list_always_runs(self):
         self.tool("leanchecker", 'echo "$@"')

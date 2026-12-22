@@ -787,7 +787,8 @@ are bit operations, and a function with them can get a verdict.
 `G_IS_FPCLASS` and `G_FCOPYSIGN`. [Conversions](phase29/conversions.md) defines
 `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI` and the two saturating operations. A
 function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict. `G_FPEXT`,
-`G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic are gaps. Entries in `witnesses` come from a Python interpreter, so
+`G_FPTRUNC`, `G_FCANONICALIZE` and arithmetic are gaps. [The environment](phase29/environment.md) defines the
+rounding, the denormal modes and the reasons for strict operations. Entries in `witnesses` come from a Python interpreter, so
 they have `trusted: false`. A function with such a witness is never
 `REGIONS_PROVED`.
 

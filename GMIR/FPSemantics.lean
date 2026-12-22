@@ -19,8 +19,9 @@ The set contains "extra" payloads that depend on the target, and the pin does
 not give them for AMDGPU. `FPEnv` is thus a parameter. A claim about a program
 must hold for EACH `FPEnv`, and a refutation too. No proof can select one.
 
-The environment is the default one: round to nearest even, subnormals
-preserved. Another denormal mode WAITS FOR 2.9 A3. The importer must reject it.
+Each operation rounds one time, to nearest with ties to even. GMIR/FPRound.lean proves
+that. The operations of this file preserve subnormals. GMIR/FPMode.lean has the
+denormal modes.
 -/
 
 namespace GMIR
@@ -80,6 +81,14 @@ def units (x : Nat) : Nat :=
 
 /-- The number of least subnormals in 1. -/
 def one : Nat := 2 ^ (f.bias - 1 + f.frac)
+
+/-- One rounding, to nearest with ties to even, of the magnitude `a / b` in units of the
+    least subnormal. The primitive is the one of `FloatingFold.pack`. That function
+    selects a format by its width, so it has no `bf16`. -/
+def round (neg : Bool) (a b : Nat) : Nat :=
+  let shift := (a / b).log2 - f.frac
+  let bits := shift * 2 ^ f.frac + FloatingFold.roundQuotient 1 neg a (b <<< shift)
+  (if neg then 2 ^ (f.width - 1) else 0) + min bits (f.top * 2 ^ f.frac)
 
 /-- The exact value of a finite pattern. The two zeros have one value. -/
 def value (x : Nat) : Rat :=
@@ -284,17 +293,19 @@ def carry (a b : FPFormat) (p : Nat) : Nat :=
   if a.frac ≤ b.frac then p * 2 ^ (b.frac - a.frac) else p / 2 ^ (a.frac - b.frac)
 
 /-- The result for an operand that is not a NaN, with the primitives that this
-    repository already has. `bf16` is the upper half of binary32. -/
+    repository already has. `bf16` is the upper half of binary32. `f64` to `bf16` is one
+    rounding: two roundings through binary32 are not one rounding. -/
 def castValue (a b : FPFormat) (x : Nat) : Nat :=
   if a = .bfloat then
     if b = .single then x * 65536 else (FloatingFold.resize b.width (BitVec.ofNat 32 (x * 65536))).toNat
-  else if b = .bfloat then (BFloat.round (BitVec.ofNat 32 x)).toNat
+  else if b = .bfloat then
+    if a = .single then (BFloat.round (BitVec.ofNat 32 x)).toNat
+    else if a.exponent x = a.top then b.encode (a.sign x) b.top 0
+    else b.round (a.sign x == 1) (a.units x * b.one) a.one
   else (FloatingFold.resize b.width (BitVec.ofNat a.width x)).toNat
 
-/-- The conversions that `castValue` states. `f64` to `bf16` WAITS FOR 2.9 A3:
-    two roundings through binary32 are not one rounding. -/
-def castModeled (a b : FPFormat) : Bool :=
-  a.width != b.width && !(a == .double && b == .bfloat)
+/-- The conversions that `castValue` states. -/
+def castModeled (a b : FPFormat) : Bool := a.width != b.width
 
 def castKey (a b : FPFormat) : String :=
   (if a.width < b.width then "G_FPEXT:" else "G_FPTRUNC:") ++ a.name ++ ":" ++ b.name

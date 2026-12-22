@@ -1,5 +1,5 @@
 import GMIR.Choice
-import GMIR.FPSemantics
+import GMIR.FPMode
 
 /-!
 Floating-point operations with a choice, in programs (Phase 2.9, A2).
@@ -67,5 +67,13 @@ def castSite (env : FPEnv) (a b : FPFormat) (dst src tmp : Nat) : List ChoiceIns
 
 def canonSite (env : FPEnv) (f : FPFormat) (dst src tmp : Nat) : List ChoiceInst :=
   fpSite f.width f.width f.coins (canonRun env f) dst src tmp
+
+/-! The sites with a denormal mode: the input mode, then the output mode. -/
+
+def castInSite (env : FPEnv) (i o : Flush) (a b : FPFormat) (dst src tmp : Nat) : List ChoiceInst :=
+  fpSite a.width b.width b.coins (castIn env i o a b) dst src tmp
+
+def canonInSite (env : FPEnv) (i o : Flush) (f : FPFormat) (dst src tmp : Nat) : List ChoiceInst :=
+  fpSite f.width f.width f.coins (canonIn env i o f) dst src tmp
 
 end GMIR
