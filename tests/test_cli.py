@@ -4,9 +4,9 @@ import subprocess
 import tempfile
 import unittest
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
-    from .library_isolation import real_library_check
+    from .library_isolation import COMMAND_LIMIT, real_library_check
 else:
-    from library_isolation import real_library_check
+    from library_isolation import COMMAND_LIMIT, real_library_check
 
 if __package__:
     from .bench_wordsym import cases as wordsym_inputs
@@ -89,7 +89,7 @@ class Commands(unittest.TestCase):
     def cli(self, *args, code=0):
         # The library check of the command has a limit of 1800 s (LIBRARY_LIMIT in integration/worker.py).
         result = subprocess.run([BIN, *args], cwd=self.work, capture_output=True,
-                                timeout=1920, text=True)
+                                timeout=COMMAND_LIMIT, text=True)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         return json.loads(result.stdout if code != 1 else result.stderr)
 
@@ -1514,15 +1514,24 @@ ret i16 0
             self.assertEqual(self.cli("check", self.path, code=3)["status"], "UNSUPPORTED")
         self.assertEqual(self.cli("check", EX/"bitcast-bf16.mir")["status"], "CHECKED")
 
-    @real_library_check
-    def test_legalizer_replay(self):
-        for name in ("udivfix-zero", "sdivfix-zero", "freeze-trunc", "splat-class",
-                     "si64-bf16", "ui64-bf16", "sdivfix-sext", "sdivfix-constant",
-                     "frexp-trunc", "frexp-sext", "ldexp-sext", "wave-counter",
-                     "readanylane", "bf16-aarch64", "sqadd-gpr", "volatile-v3i16",
-                     "sqadd-mixed", "uqadd-gpr"):
+    # Three tests, because each case makes two library checks. The matrix runs the tests at the same time.
+    def legalizer_replay(self, *names):
+        for name in names:
             with self.subTest(name=name):
                 self.check_replay((EX/(name+".mir")).read_text(), "PROVED")
+
+    @real_library_check
+    def test_legalizer_replay_fixed_point(self):
+        self.legalizer_replay("udivfix-zero", "sdivfix-zero", "sdivfix-sext", "sdivfix-constant", "freeze-trunc",
+                              "splat-class")
+
+    @real_library_check
+    def test_legalizer_replay_conversions(self):
+        self.legalizer_replay("si64-bf16", "ui64-bf16", "frexp-trunc", "frexp-sext", "ldexp-sext", "bf16-aarch64")
+
+    @real_library_check
+    def test_legalizer_replay_registers(self):
+        self.legalizer_replay("wave-counter", "readanylane", "sqadd-gpr", "sqadd-mixed", "uqadd-gpr", "volatile-v3i16")
 
     def test_neon_banks(self):
         mixed = (EX/"sqadd-mixed.mir").read_text()

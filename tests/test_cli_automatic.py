@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 import unittest
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
-    from .library_isolation import real_library_check
+    from .library_isolation import COMMAND_LIMIT, real_library_check
 else:
-    from library_isolation import real_library_check
+    from library_isolation import COMMAND_LIMIT, real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
@@ -36,7 +36,7 @@ class Automatic(unittest.TestCase):
 
     def cli(self, *args, code=0):
         # A command rechecks the library in the kernel up to two times (proof.LIBRARY_LIMIT).
-        p = subprocess.run([BIN, *args], cwd=self.work, capture_output=True, text=True, timeout=2400)
+        p = subprocess.run([BIN, *args], cwd=self.work, capture_output=True, text=True, timeout=COMMAND_LIMIT)
         self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
         return json.loads(p.stderr if code == 1 else p.stdout)
 

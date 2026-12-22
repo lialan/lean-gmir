@@ -6,9 +6,9 @@ import subprocess
 import tempfile
 import unittest
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
-    from .library_isolation import real_library_check
+    from .library_isolation import COMMAND_LIMIT, real_library_check
 else:
-    from library_isolation import real_library_check
+    from library_isolation import COMMAND_LIMIT, real_library_check
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / ".lake/build/bin/gmir"
@@ -31,7 +31,7 @@ class Analysis(unittest.TestCase):
         self.row = self.path.with_suffix(".json")
 
     def cli(self, *args, code=0, raw=False):
-        run = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=360)
+        run = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=COMMAND_LIMIT)
         self.assertEqual(run.returncode, code, (run.stdout, run.stderr))
         return run.stdout if raw else json.loads(run.stdout if code != 1 else run.stderr)
 

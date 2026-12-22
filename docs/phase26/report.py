@@ -8,6 +8,9 @@ OLD and NEW are output directories of `measure.py corpus` or `measure.py perf`. 
 with another verdict or reason. With `--check` the exit code is 1 if a function claim of OLD is lost or contradicted in
 NEW, if NEW has a claim without function evidence, or if a strict replay in NEW failed. The two runs must have the same
 inputs, the same functions and the same direction.
+
+Strict replay refuses an output without region evidence, because it has nothing to check. That is not a failure if the
+output also claims nothing. `nothing_to_replay` decides this from the files of the run, and the table counts these outputs.
 """
 import argparse
 from collections import Counter
@@ -18,6 +21,7 @@ import statistics
 import sys
 
 BASES = dict(PROVED="function-theorem", REFUTED="function-refutation")
+NO_CLAIM = {"UNSUPPORTED", "UNKNOWN", "NO_GMIR_CHANGE"}
 # Reasons of a gap in the capture or the text of a snapshot. Each other reason is about the semantic model.
 CAPTURE = ("untrusted-capture", "missing", "incompatible targets", "invalid", "unknown-token")
 
@@ -85,6 +89,19 @@ def classify(a, b):
     return "no function claim in either run"
 
 
+def nothing_to_replay(root, name):
+    """True if the output NAME has no claim and no region evidence, and strict replay refused it for that reason only."""
+    lines = (root / (name + ".replay.log")).read_text(errors="replace").splitlines()
+    answers = [json.loads(x) for x in lines if x.startswith("{")]
+    if len(answers) != 1 or answers[0].get("diagnostic") != "REPLAY_REJECTED" or \
+            not answers[0].get("reason", "").startswith("no region evidence below "):
+        return False
+    rows = json.loads((root / name / "report.json").read_text())["functions"].values()
+    manifests = [json.loads(p.read_text()) for p in (root / name).rglob("manifest.json")]
+    return bool(rows and manifests) and all(r["status"] in NO_CLAIM for r in rows) and \
+        all(m["schema"] != "RegionStatement/v1" and m.get("contractHash") is None for m in manifests)
+
+
 def table(head, rows):
     print("| " + " | ".join(head) + " |\n|" + "---|" * len(head))
     for row in rows:
@@ -100,8 +117,12 @@ def corpus(args):
     a, b = metrics([r[2] for r in rows]), metrics([r[3] for r in rows])
     replays = {n: r for n, r in new_runs["runs"].items() if n.endswith(".replay")}
     failed = sorted(n for n, r in replays.items() if r["code"] or r.get("replay") != "ACCEPTED")
+    empty = [n for n in failed if replays[n]["code"] == 1 and nothing_to_replay(args.new, n.removesuffix(".replay"))]
+    failed = [n for n in failed if n not in empty]
     commands = [n for n, r in new_runs["runs"].items() if r["code"] and n not in replays]
     a["Replay failures"], b["Replay failures"] = "not run", f"{len(failed)} of {len(replays)}" if replays else "not run"
+    a["Outputs without a claim and without evidence to replay"] = "not run"
+    b["Outputs without a claim and without evidence to replay"] = len(empty) if replays else "not run"
     for label, field, function in (("Sum of the wall times, s", "seconds", sum), ("Sum of the CPU times, s", "cpu", sum),
                                    ("Peak memory of one process, MB", "peakKB", lambda x: max(x) / 1000)):
         for out, runs in ((a, old_runs), (b, new_runs)):
@@ -126,7 +147,7 @@ def corpus(args):
             for name, f, x, y in rows:
                 if (x["status"], reason(x)) != (y["status"], reason(y)):
                     writer.writerow((name, f, x["status"], reason(x), y["status"], reason(y), classify(x, y)))
-    return bool(args.check and (lost or unfounded or commands or failed or not replays))
+    return bool(args.check and (lost or unfounded or commands or failed or len(replays) == len(empty)))
 
 
 def perf(args):

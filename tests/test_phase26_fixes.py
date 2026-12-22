@@ -1150,5 +1150,39 @@ class Package(Folder):
         self.assertIn("ACCEPTED", self.run_in(unpacked, *cli, "replay", "--evidence", evidence, "--strict"))
 
 
+@fx.real_library_check
+class GateTools(Folder):
+    """The two tools of the Integration gate that failed on a busy machine or on an output without evidence."""
+
+    def output(self, name, status, contract, reason, schema="GMIRRegionEvidence/v1"):
+        path = self.root / name / "evidence/0000-f"
+        path.mkdir(parents=True)
+        (self.root / name / "report.json").write_text(json.dumps(dict(functions=dict(f=dict(status=status)))))
+        (path / "manifest.json").write_text(json.dumps(dict(schema=schema, contractHash=contract)))
+        (self.root / f"{name}.replay.log").write_text(json.dumps(dict(diagnostic="REPLAY_REJECTED", reason=reason)) + "\n")
+        return self.report.nothing_to_replay(self.root, name)
+
+    def test_only_an_output_without_a_claim_has_nothing_to_replay(self):
+        sys.path.insert(0, str(fx.ROOT / "docs/phase26"))
+        self.addCleanup(sys.path.remove, str(fx.ROOT / "docs/phase26"))
+        import report
+        self.report, none = report, "no region evidence below /x"
+        self.assertTrue(self.output("empty", "UNSUPPORTED", None, none))
+        for status in ("PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED", "SLICE_PROVED", "SLICE_REFUTED"):
+            self.assertFalse(self.output(status, status, None, none), status)
+        self.assertFalse(self.output("bound", "UNSUPPORTED", "0" * 64, none))
+        self.assertFalse(self.output("statement", "UNSUPPORTED", None, none, schema="RegionStatement/v1"))
+        self.assertFalse(self.output("other", "UNSUPPORTED", None, "no evidence manifest below /x"))
+        self.assertFalse(self.output("forged", "UNSUPPORTED", None, "/x: manifest.trust"))
+        (self.root / "empty.replay.log").write_text("Traceback\n")
+        self.assertFalse(report.nothing_to_replay(self.root, "empty"))
+
+    def test_a_command_of_a_test_has_time_for_a_library_check(self):
+        self.assertGreater(fx.COMMAND_LIMIT, proof.replay_limit(1))
+        for name in ("cli", "cli_automatic", "analysis"):
+            text = (fx.ROOT / f"tests/test_{name}.py").read_text()
+            self.assertRegex(text, r"subprocess\.run\(\[BIN, \*args\][^)]*timeout=COMMAND_LIMIT", name)
+
+
 if __name__ == "__main__":
     unittest.main()

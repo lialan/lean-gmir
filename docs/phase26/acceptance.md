@@ -131,8 +131,13 @@ group. The commands for the groups 13 and 16 are [below](#commands).
 
 The gate prints the number of jobs, tests and skipped tests of each group, and the
 name of each skipped test. It fails if a group fails, if a claim of the baseline is
-lost or if a strict replay fails. Its log is `.build/phase26/Integration.gate.log`,
-and the log of each job is below `.build/phase26/Integration-gate/`.
+lost or if a strict replay fails. For 10 of the 81 corpus pairs each function is
+`UNSUPPORTED`, so the output has no region evidence and strict replay refuses it with
+that reason. `report.py` counts these outputs separately. It accepts this only if the
+report has no claim and no manifest of the output has a contract.
+
+The log of the gate is `.build/phase26/Integration.gate.log`, and the log of each job is
+below `.build/phase26/Integration-gate/`.
 
 The legalizer functions have these results on both processors: 9 `PROVED`, 7
 unchanged, and 9 without a verdict. Eight of the last ones are operations on `i8`.
@@ -177,6 +182,9 @@ build of `a704fd0`.
 | `UNSUPPORTED`: capture failures | 2 | 0 |
 | `UNSUPPORTED`: semantic modeling failures | 466 | 418 |
 | Proof search failures (`UNKNOWN` and `REGIONS_PROVED`) | 13 | 13 |
+| Strict replays that failed | not run | 0 |
+| Strict replays that accepted the output | not run | 71 |
+| Outputs without a claim and without evidence to replay | not run | 10 |
 | Verdicts that need an investigation | | 0 |
 
 [verdict-changes.csv](verdict-changes.csv) has one row for each function with another
@@ -285,8 +293,28 @@ linear in time and in memory. The memory is the cost of one kernel check of all
 instructions (`readsOK`). A division of this check into one theorem for each chunk
 would remove most of it. That is open work and changes no verdict.
 
+Functions with many blocks, [diamonds.py](diamonds.py), one Lean check of the function
+theorem. The time is the smaller CPU time of two runs. The load was between 33 and 44:
+
+| Diamonds | Blocks | CPU 2.5, s | CPU 2.6, s | Ratio |
+| --- | --- | --- | --- | --- |
+| 25 | 76 | 8.7 | 8.7 | 1.00 |
+| 50 | 151 | 16.4 | 18.2 | 1.11 |
+| 100 | 301 | 35.4 | 41.9 | 1.18 |
+| 200 | 601 | 87.3 | 118.6 | 1.36 |
+
+From 50 to 100 diamonds the cost grows by 2.2 in Phase 2.5 and by 2.3 in Phase 2.6.
+`test_a_hundred_diamonds_scale_linearly` permits 3. It compares CPU times now: the wall
+time of the busy gate host gave 3.2 for the same proofs. From 100 to 200 diamonds the cost
+grows by 2.5 and by 2.8, so neither version is linear in the number of blocks. In Phase
+2.6 the largest single addition is the kernel check of the register numbers (theorem
+`top`): the Lean profiler gives 6 s for 100 diamonds and 26 s for 200.
+
 ## Open limits
 
+- **Functions with hundreds of blocks.** The [table](#performance) shows that the cost of
+  the function theorem grows faster than the number of blocks. This changes no verdict
+  below the time limit of 600 s.
 - **Memory of very long functions.** The proof of 100,009 instructions needs the memory
   that the [table](#performance) shows.
 - **Memory, floating point, vectors and most target instructions** have no function
@@ -339,6 +367,8 @@ python3 docs/phase26/measure.py perf . .build/chain --only large
 python3 docs/phase26/measure.py perf <baseline> .build/perf-old
 python3 docs/phase26/measure.py perf . .build/perf-new
 python3 docs/phase26/report.py perf .build/perf-old .build/perf-new
+python3 docs/phase26/diamonds.py <baseline> 25 50 100 200
+python3 docs/phase26/diamonds.py . 25 50 100 200
 
 # Replay of the evidence of any command.
 .lake/build/bin/gmir replay --evidence <output> --strict

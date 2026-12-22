@@ -27,7 +27,7 @@ GROUPS = {
 # Module to (group, number of parallel parts). Another module of tests/ is in group 2 with one part.
 MODULES = dict(
     test_logic_audit=(1, 1), test_library_cache=(1, 4), test_run_groups=(1, 3),
-    test_cli=(2, 102), test_cli_automatic=(2, 12), test_pipeline=(2, 4), test_regions=(2, 2), test_live_extraction=(2, 2),
+    test_cli=(2, 104), test_cli_automatic=(2, 12), test_pipeline=(2, 4), test_regions=(2, 2), test_live_extraction=(2, 2),
     test_region_report=(2, 2), test_region_capture=(2, 3), test_region_lean_binding=(2, 2), test_gisel=(2, 2),
     test_region_compose=(3, 16), test_region_repairs=(3, 3), test_region_choice=(3, 6),
     test_region_alignment=(4, 3), test_region_realign=(4, 3), test_region_handover=(4, 1), test_autoalign=(4, 1),

@@ -7,9 +7,9 @@ import shutil
 import sys
 
 if __package__:  # loaded as tests.region_fixtures
-    from .library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
+    from .library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
 else:
-    from library_isolation import real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
+    from library_isolation import COMMAND_LIMIT, real_library_check, real_library_checks  # noqa: F401 (used as fx.<name>)
 
 ROOT = Path(__file__).resolve().parents[1]
 # The compiler for the tests that run one. A check script sets LLC, because llc is often not on PATH.

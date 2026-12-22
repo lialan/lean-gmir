@@ -28,6 +28,9 @@ from unittest import mock
 
 # The two variables of integration/library_cache.py. This module imports nothing from integration/.
 NAMES = ("GMIR_TEST_LIBRARY_CACHE", "GMIR_TEST_LIBRARY_CACHE_REPLAY")
+# Seconds for one `gmir` command of a test. A command can make a real library check, and production gives that check
+# up to worker.LIBRARY_LIMIT. A smaller limit here fails on a busy machine. A command that reaches the limit fails.
+COMMAND_LIMIT = 2400
 PROTECTED = re.compile(r"tamper|forg|strict|replay|audit|damaged|corrupt|wrong_cache")
 # Source text (as ast.unparse writes it) of a strict replay, an argument `replay` or `verify` of a command, a
 # rejection, the audit or a direct library check. A key such as result['replay'] does not match.

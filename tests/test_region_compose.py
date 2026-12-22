@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
+import sys
 import tempfile
 import unittest
 
@@ -111,6 +113,11 @@ class Composition(unittest.TestCase):
         jobs = {x["certificate"]: ((path / x["certificate"]).read_bytes(), (path / x["rewrite"]).read_bytes())
                 for x in records}
         return graphs, loads((path / "coverage.json").read_bytes()), records, jobs
+
+    @staticmethod
+    def child_cpu():
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return used.ru_utime + used.ru_stime
 
     def rejected(self, path, field):
         with self.assertRaises(proof.Rejected) as caught:
@@ -541,8 +548,11 @@ pair),
 
     @unittest.skipUnless(os.environ.get("GMIR_LONG"), "set GMIR_LONG=1 for the scale test")
     def test_a_hundred_diamonds_scale_linearly(self):
-        """The proof has one step per instruction and one relation per join. No path is listed."""
-        cost = {}
+        """The proof has one step per instruction and one relation per join. No path is listed.
+
+        The cost is the CPU time of the Lean process. The wall time (`leanMs`) also depends on the other jobs of the host.
+        """
+        size, work = {}, {}
         for n in (50, 100):
             for k, which in enumerate(("before", "after")):
                 (self.root / (which + ".mir")).write_text(fx.module(dict(diamonds=diamonds(n, bool(k)))))
@@ -552,9 +562,18 @@ pair),
             row = next(r for r in rows(json.loads((out / "report.json").read_bytes())) if r["regions"])
             self.assertEqual((row["status"], row["scope"], len(row["regions"])), ("PROVED", "Function", n))
             evidence, = out.glob("evidence/*")
-            cost[n] = (row["function"]["leanMs"], len((evidence / "composition.json").read_bytes()))
-        self.assertLessEqual(cost[100][0], 3 * cost[50][0], cost)
-        self.assertLessEqual(cost[100][1], 3 * cost[50][1], cost)
+            doc = (evidence / "composition.json").read_bytes()
+            graphs, _, _, jobs = self.load(evidence)
+            size[n], work[n] = len(doc), (loads(doc), graphs, jobs, loads((evidence / "contract.json").read_bytes()))
+        cost = {n: [] for n in work}
+        for n in (50, 100, 50, 100):     # In turn, so a change of the load meets both sizes.
+            start = self.child_cpu()
+            region_program.check(*work[n][:3], contract=work[n][3])
+            cost[n].append(self.child_cpu() - start)
+        print("CPU seconds", cost, "bytes", size, file=sys.stderr)
+        self.assertGreater(min(cost[50]), 0)
+        self.assertLessEqual(min(cost[100]), 3 * min(cost[50]), cost)
+        self.assertLessEqual(size[100], 3 * size[50], size)
 
 
 if __name__ == "__main__":
