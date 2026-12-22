@@ -140,7 +140,8 @@ def certificates(directory):
 def replayed(done, answer):
     """True if strict replay accepted the output, or if the output has nothing to replay and claims nothing."""
     try:
-        result = json.loads(done.stdout.strip().splitlines()[-1])
+        # `gmir replay` prints an answer to stdout and a rejection to stderr.
+        result = json.loads((done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()[-1])
     except (ValueError, IndexError):
         return False
     if done.returncode == 0:

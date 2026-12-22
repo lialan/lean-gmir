@@ -18,6 +18,7 @@ import region_fixtures as fx
 import dependencies
 import families
 import region_graph
+import verdicts
 from test_region_report import environment
 
 ROOT = fx.ROOT
@@ -435,6 +436,47 @@ class Records(unittest.TestCase):
             rows = json.loads((top / "out/verdicts.json").read_text())
         self.assertEqual(rows["a"]["answer"]["functions"], {})
         self.assertEqual((rows["b"]["answer"]["status"], rows["b"]["answer"]["results"]), ("PROVED", []))
+
+    def test_strict_replay_of_each_output_is_checked(self):
+        """The real command accepts on stdout and rejects on stderr. An output without a claim has nothing to replay."""
+        pair = ("%r = G_ADD %x, %y", "%r = G_ADD %y, %x")
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            (top / "in").mkdir()
+            jobs = {}
+            # A function without an observable output is UNSUPPORTED, and it has no region evidence.
+            for name, outputs in (("claim", "%r"), ("none", "")):
+                files = [f"{name}.{side}.mir" for side in ("before", "after")]
+                for file, text in zip(files, pair, strict=True):
+                    (top / "in" / file).write_text(fx.module({"f": fx.block(text, outputs)}))
+                jobs[name] = dict(command=["diff", *files, "--forward"])
+            (top / "in/jobs.json").write_text(json.dumps(jobs))
+            run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT),
+                                  str(top / "in"), str(top / "out"), "--jobs", "1", "--replay"],
+                                 capture_output=True, text=True, env=environment({}))
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("replay failures: none", run.stdout)
+            rows = json.loads((top / "out/verdicts.json").read_text())
+            answers = {name: rows[name]["answer"] for name in jobs}
+            self.assertEqual({n: a["functions"]["f"]["status"] for n, a in answers.items()},
+                             dict(claim="PROVED", none="UNSUPPORTED"))
+
+            def replay(name):
+                return subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out" / name),
+                                       "--strict"], capture_output=True, text=True, env=environment({}))
+            empty = replay("none")
+            self.assertEqual((empty.returncode, empty.stdout), (1, ""), empty.stderr)
+            self.assertTrue(verdicts.replayed(empty, answers["none"]), empty.stderr)
+            # A claim without evidence is a failure, and so is a rejection for another reason.
+            self.assertFalse(verdicts.replayed(empty, answers["claim"]))
+            manifests = list((top / "out/claim").rglob("manifest.json"))
+            self.assertTrue(manifests)
+            for path in manifests:
+                path.write_text("{}")
+            stale = replay("claim")
+            self.assertNotEqual(stale.returncode, 0)
+            for answer in answers.values():
+                self.assertFalse(verdicts.replayed(stale, answer), stale.stderr)
 
 
 class Merge(unittest.TestCase):
