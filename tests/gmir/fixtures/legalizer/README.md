@@ -13,7 +13,8 @@ functions of the source files are left out.
 ## Limits
 
 - The output is a recorded text, not a MIR dump. `tests/legalizer_cases.py` replaces the FileCheck names of the registers
-  with numbers and changes nothing else. Nobody ran `llc` for these files in this repository.
+  with numbers and changes nothing else. Nobody ran `llc` for these files in this repository. The untouched capture of
+  a real run is in `../24.0.0git/legalizer-integer`.
 - The files are not compared with the model pin (`HEADER["llvm"]` in integration/worker.py).
 
 ## Verdicts

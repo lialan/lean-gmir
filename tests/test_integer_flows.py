@@ -4,9 +4,12 @@
 inputs. `Wide`, `Legalizer` and `Combiner` run the pairs through `gmir diff` and strict replay.
 
 The Combiner input is the frozen capture tests/gmir/fixtures/24.0.0git/combine-binop. Its two files are untouched output
-of `llc`. The Legalizer input is in legalizer_cases.py. A mutant changes one operand, opcode or literal of the output.
+of `llc`. `RealLegalizer` has the same for the Legalizer: tests/gmir/fixtures/24.0.0git/legalizer-integer, with the dump
+frames of the pass and the identity of the compiler. `Legalizer` has more functions, from the recorded output in the tests
+of LLVM (legalizer_cases.py). A mutant changes one operand, opcode or literal of the output.
 """
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
 import random
@@ -16,6 +19,7 @@ import unittest
 
 import legalizer_cases
 import region_fixtures as fx
+import region_capture
 import test_flags
 import wide_cases
 from flag_cases import PROVED, REFUTED
@@ -43,6 +47,24 @@ UNCHANGED = {"test_and_mask_hi_16bit_mask_rhs"}
 # Correct changes without a function proof. In the first one the region reads a producer that is not next to it
 # (`try-other-cut`). In the second one the search leaves an open goal for the local statement.
 UNPROVED = {"test_and_mask_hi_with_merge_unmerge", "test_or_mask_hi_with_merge_unmerge"}
+
+# The same for the frozen Legalizer capture.
+LEGALIZED = fx.FROZEN / "legalizer-integer"
+LEGALIZED_MUTANTS = {
+    "add_i17": ("G_SEXT_INREG %8, 17", "G_SEXT_INREG %8, 16"),
+    "and_i8": ("i32 255", "i32 127"),
+    "select_i8": ("%7, %8", "%8, %7"),
+    "saddo": ("G_XOR %8, %7", "G_OR %8, %7"),  # The overflow bit. The sum stays correct.
+    "ssubo": ("intpred(slt), %0(i32), %1", "intpred(sle), %0(i32), %1"),
+    "umulo": ("G_UMULH", "G_SMULH"),
+    "smulo": ("i32 31", "i32 30"),
+    "insert_i32": ("%3(i32), %1(i32)", "%4(i32), %1(i32)"),  # The low half.
+    "unmerge_i8": ("i32 16", "i32 8"),
+}
+# The Legalizer does not change these functions.
+LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
+# Correct changes without a function proof: free bits of a G_ANYEXT after arithmetic, and one `register-alias`.
+LEGALIZED_UNPROVED = {"add_i8", "sub_i8", "mul_i8", "add_nuw_i8", "shl_i8", "lshr_i8", "ashr_i8", "freeze_i8", "extract_i16"}
 
 
 def width(ty):
@@ -107,6 +129,16 @@ def apply(op, flags, out, args, widths, code, choose):
     if op == "G_UNMERGE_VALUES":
         assert sum(out) == widths[0], code
         return [None if args[0] is None else args[0] >> w * k & (1 << w) - 1 for k in range(len(out))]
+    if op in ("G_SEXT_INREG", "G_EXTRACT", "G_INSERT"):
+        if None in args:
+            return [None]
+        n = int(code.rpartition(", ")[2])
+        if op == "G_SEXT_INREG":
+            low = args[0] & (1 << n) - 1
+            return [(low - (low >> n - 1 << n)) % (1 << w)]
+        if op == "G_EXTRACT":
+            return [args[0] >> n & (1 << w) - 1]
+        return [args[0] & ~((1 << widths[1]) - 1 << n) | args[1] << n]
     if flags:
         assert op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL"), code
         return [test_flags.value(op, flags, w, args, widths)]
@@ -156,11 +188,11 @@ def functions(path):
     return out
 
 
-def combiner():
-    """name: (input body, output body, expected verdict), with the mutants."""
-    before, after = functions(CAPTURE / "before.mir"), functions(CAPTURE / "after.mir")
+def captured(directory, mutants):
+    """name: (input body, output body, expected verdict) of a frozen capture, with the mutants."""
+    before, after = functions(directory / "before.mir"), functions(directory / "after.mir")
     out = {n: (before[n], after[n], PROVED) for n in before}
-    for name, (old, new) in MUTANTS.items():
+    for name, (old, new) in mutants.items():
         assert sum(s.count(old) for s in after[name]) == 1, (name, old)
         out[name + "_mutant"] = before[name], [s.replace(old, new) for s in after[name]], REFUTED
     return out
@@ -169,7 +201,8 @@ def combiner():
 class Reference(unittest.TestCase):
     def test_the_expected_verdicts(self):
         rng = random.Random(7)
-        for group in (wide_cases.build(), legalizer_cases.build(), combiner()):
+        for group in (wide_cases.build(), legalizer_cases.build(), captured(CAPTURE, MUTANTS),
+                      captured(LEGALIZED, LEGALIZED_MUTANTS)):
             for name, (source, target, expected) in group.items():
                 if name in ("barrier_is_no_freeze", "undef_high_half"):
                     continue  # `test_choices` has these pairs. Their source has a choice.
@@ -226,52 +259,64 @@ class Legalizer(Pairs, unittest.TestCase):
 
 
 @fx.real_library_check
-class Combiner(unittest.TestCase):
-    """The untouched capture, and the same capture with one changed operand in some functions."""
+class Captured:
+    """An untouched capture, and the same capture with one changed operand in some functions."""
+    DIRECTORY = MUTANTS = UNCHANGED = UNPROVED = None
+    # Functions whose mutant has a refutation, although the correct change has no proof.
+    MUTANTS_OF_UNPROVED = frozenset()
+    PREFIX = ""
+
+    @classmethod
+    def verify(cls, key, after, out):
+        """Run the production command on the file before the pass and the file `after`."""
+        raise NotImplementedError
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        text = (CAPTURE / "after.mir").read_text()
-        docs = re.split(r"(?m)^(?=---\n)", text)
+        docs = re.split(r"(?m)^(?=---\n)", (cls.DIRECTORY / "after.mir").read_text())
         for k, doc in enumerate(docs):
             name = re.search(r"^name: +(\S+)$", doc, re.M)
-            if name and name[1] in MUTANTS:
-                old, new = MUTANTS[name[1]]
+            if name and name[1] in cls.MUTANTS:
+                old, new = cls.MUTANTS[name[1]]
                 assert doc.count(old) == 1, name[1]
                 docs[k] = doc.replace(old, new)
         (cls.root / "mutant.mir").write_text("".join(docs))
 
         def side(key, after):
             out = cls.root / key
-            done = gmir("diff", CAPTURE / "before.mir", after, "--forward", "--output", out, env=environment({}))
+            done = cls.verify(key, after, out)
             if done.returncode:
                 raise AssertionError(done.stdout + done.stderr)
             code, answer, err = replay(out)
             if code:
                 raise AssertionError(err)
             rows = json.loads((out / "report.json").read_text())["functions"]
-            return rows, {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+            return ({n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)},
+                    {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]})
         with ThreadPoolExecutor(2) as pool:
-            found = list(pool.map(side, ("real", "mutant"), (CAPTURE / "after.mir", cls.root / "mutant.mir")))
+            found = list(pool.map(side, ("real", "mutant"), (cls.DIRECTORY / "after.mir", cls.root / "mutant.mir")))
         cls.rows, cls.replays = (dict(zip(("real", "mutant"), x)) for x in zip(*found))
 
     def test_the_real_transformations_are_proved(self):
-        rows = self.rows["real"]
-        self.assertEqual(set(functions(CAPTURE / "after.mir")) - UNCHANGED, {n for n in rows if n not in UNCHANGED})
+        rows, names = self.rows["real"], set(functions(self.DIRECTORY / "after.mir"))
+        self.assertEqual(names - self.UNCHANGED, rows.keys() - self.UNCHANGED)
+        self.assertLessEqual(self.MUTANTS.keys(), names - self.UNCHANGED - self.UNPROVED | self.MUTANTS_OF_UNPROVED)
         for name, row in rows.items():
-            if name in UNPROVED:
-                self.assertNotIn(row["status"], (PROVED, REFUTED), name)
-            elif name not in UNCHANGED:
-                with self.subTest(name):
+            with self.subTest(name):
+                if name in self.UNPROVED:
+                    self.assertNotIn(row["status"], (PROVED, REFUTED))
+                elif name in self.UNCHANGED:
+                    self.assertNotEqual(row["status"], REFUTED)
+                else:
                     self.assertEqual((row["status"], row["scope"], row["function"]["axioms"]),
                                      (PROVED, "Function", test_flags.AXIOMS), row.get("reason"))
 
     def test_each_mutant_is_refuted(self):
-        before, after = functions(CAPTURE / "before.mir"), functions(self.root / "mutant.mir")
-        for name in MUTANTS:
+        before, after = functions(self.DIRECTORY / "before.mir"), functions(self.root / "mutant.mir")
+        for name in self.MUTANTS:
             with self.subTest(name):
                 row = self.rows["mutant"][name]
                 self.assertEqual((row["status"], row["function"]["status"]), (REFUTED, REFUTED), row.get("reason"))
@@ -283,15 +328,67 @@ class Combiner(unittest.TestCase):
 
     def test_strict_replay(self):
         for key, rows in self.rows.items():
-            for name in set(rows) - UNCHANGED:
+            for name in set(rows) - self.UNCHANGED:
                 with self.subTest(key=key, name=name):
-                    again, want = self.replays[key][name], REFUTED if key == "mutant" and name in MUTANTS else PROVED
-                    if name in UNPROVED and want == PROVED:
+                    again, want = self.replays[key][name], REFUTED if key == "mutant" and name in self.MUTANTS else PROVED
+                    if name in self.UNPROVED and want == PROVED:
                         self.assertEqual(again["claim"]["status"], rows[name]["status"])
                         self.assertFalse(again["function"])
                         continue
                     self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]),
                                      ("ACCEPTED", want, want))
+
+
+@fx.real_library_check
+class Combiner(Captured, unittest.TestCase):
+    """The two files of the capture through `gmir diff`."""
+    DIRECTORY, MUTANTS, UNCHANGED, UNPROVED = CAPTURE, MUTANTS, UNCHANGED, UNPROVED
+    MUTANTS_OF_UNPROVED = frozenset({"test_and_mask_hi_with_merge_unmerge"})
+
+    @classmethod
+    def verify(cls, key, after, out):
+        return gmir("diff", CAPTURE / "before.mir", after, "--forward", "--output", out, env=environment({}))
+
+
+@fx.real_library_check
+class RealLegalizer(Captured, unittest.TestCase):
+    """The complete capture through `gmir offline`. The evidence has the compiler identity of identity.json.
+
+    The untouched side includes the log, so the tool compares both files with the dump frames of the pass. A mutant has
+    no log, because no pass wrote it.
+    """
+    DIRECTORY, MUTANTS, UNCHANGED, UNPROVED = LEGALIZED, LEGALIZED_MUTANTS, LEGAL, LEGALIZED_UNPROVED
+    PREFIX = "base.after_refines_base.before:"
+
+    @classmethod
+    def verify(cls, key, after, out):
+        sides = dict(before=(LEGALIZED / "before.mir").read_text(), after=after.read_text())
+        if key == "real":
+            sides["log"] = (LEGALIZED / "pass.log").read_text()
+        source = fx.offline(cls.root / ("in-" + key), dict(base=sides), name="legalizer")
+        return gmir("offline", source, "--output", out, env=environment({}))
+
+    def test_the_capture_is_one_run_of_the_legalizer(self):
+        lines = (LEGALIZED / "SHA256SUMS").read_text().splitlines()
+        self.assertEqual({x.split()[1] for x in lines}, {"input.mir", "before.mir", "after.mir", "pass.log"})
+        for line in lines:
+            sha, file = line.split()
+            self.assertEqual(hashlib.sha256((LEGALIZED / file).read_bytes()).hexdigest(), sha, file)
+        texts = fx.saved("legalizer-integer")
+        before, after = functions(LEGALIZED / "before.mir"), functions(LEGALIZED / "after.mir")
+        for name in before:
+            with self.subTest(name):
+                found = region_capture.pair_check(texts["before"], texts["after"], texts["log"], name, passes=["legalizer"])
+                self.assertEqual(found["status"], "pass", found)
+                self.assertEqual(before[name] != after[name], name not in LEGAL)
+        # The evidence names this compiler, and its own pair check has the same result.
+        compiler = json.loads((fx.FROZEN / "identity.json").read_text())["llc"]
+        records = [json.loads(x.read_text()) for x in (self.root / "real/evidence").glob("*/capture.json")]
+        records = {r["pairing"]["function"]: r for r in records if r["pairing"]["function"] in before}
+        self.assertEqual(records.keys(), before.keys())
+        for name, r in records.items():
+            with self.subTest(name):
+                self.assertEqual((r["captureCompiler"]["sha256"], r["pairCheck"]["status"]), (compiler["sha256"], "pass"))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,728 @@
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function add_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_ADD %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function add_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function add_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_ADD %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function add_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function sub_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_SUB %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function sub_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function sub_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_SUB %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function sub_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function and_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_AND %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function and_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function and_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_AND %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function and_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function xor_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_XOR %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function xor_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function xor_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i64) = COPY $vgpr2_vgpr3
+  %2:_(i64) = G_XOR %0:_, %1:_
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function xor_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function add_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_ADD %2:_, %3:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function add_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %6:_(i16) = G_TRUNC %0:_(i32)
+  %7:_(i16) = G_TRUNC %1:_(i32)
+  %8:_(i16) = G_ADD %6:_, %7:_
+  %9:_(i32) = G_ANYEXT %8:_(i16)
+  %10:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %9:_, %10:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function sub_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_SUB %2:_, %3:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function sub_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function sub_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %6:_(i16) = G_TRUNC %0:_(i32)
+  %7:_(i16) = G_TRUNC %1:_(i32)
+  %8:_(i16) = G_SUB %6:_, %7:_
+  %9:_(i32) = G_ANYEXT %8:_(i16)
+  %10:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %9:_, %10:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function sub_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function mul_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_MUL %2:_, %3:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function mul_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function mul_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %6:_(i16) = G_TRUNC %0:_(i32)
+  %7:_(i16) = G_TRUNC %1:_(i32)
+  %8:_(i16) = G_MUL %6:_, %7:_
+  %9:_(i32) = G_ANYEXT %8:_(i16)
+  %10:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %9:_, %10:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function mul_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function and_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_AND %2:_, %3:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function and_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function and_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %8:_(i32) = G_AND %0:_, %1:_
+  %9:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %8:_, %9:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function and_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function add_nuw_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = nuw G_ADD %2:_, %3:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_nuw_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function add_nuw_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %6:_(i16) = G_TRUNC %0:_(i32)
+  %7:_(i16) = G_TRUNC %1:_(i32)
+  %8:_(i16) = G_ADD %6:_, %7:_
+  %9:_(i32) = G_ANYEXT %8:_(i16)
+  %10:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %9:_, %10:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_nuw_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function shl_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_SHL %2:_, %3:_(i8)
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function shl_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function shl_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %11:_(i16) = G_TRUNC %1:_(i32)
+  %12:_(i16) = G_CONSTANT i16 255
+  %6:_(i16) = G_AND %11:_, %12:_
+  %8:_(i16) = G_TRUNC %0:_(i32)
+  %9:_(i16) = G_SHL %8:_, %6:_(i16)
+  %13:_(i32) = G_ANYEXT %9:_(i16)
+  %14:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %13:_, %14:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function shl_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function lshr_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_LSHR %2:_, %3:_(i8)
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function lshr_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function lshr_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %13:_(i16) = G_TRUNC %1:_(i32)
+  %12:_(i16) = G_CONSTANT i16 255
+  %6:_(i16) = G_AND %13:_, %12:_
+  %11:_(i16) = G_TRUNC %0:_(i32)
+  %8:_(i16) = G_AND %11:_, %12:_
+  %9:_(i16) = G_LSHR %8:_, %6:_(i16)
+  %14:_(i32) = G_ANYEXT %9:_(i16)
+  %15:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %14:_, %15:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function lshr_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function ashr_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_ASHR %2:_, %3:_(i8)
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function ashr_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function ashr_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %12:_(i16) = G_TRUNC %1:_(i32)
+  %13:_(i16) = G_CONSTANT i16 255
+  %6:_(i16) = G_AND %12:_, %13:_
+  %17:_(i32) = G_SEXT_INREG %0:_, 8
+  %8:_(i16) = G_TRUNC %17:_(i32)
+  %9:_(i16) = G_ASHR %8:_, %6:_(i16)
+  %14:_(i32) = G_ANYEXT %9:_(i16)
+  %15:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %14:_, %15:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function ashr_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function shl_i16: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i16) = G_TRUNC %0:_(i32)
+  %3:_(i16) = G_TRUNC %1:_(i32)
+  %4:_(i16) = G_SHL %2:_, %3:_(i16)
+  %5:_(i32) = G_ZEXT %4:_(i16)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function shl_i16.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function shl_i16: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i16) = G_TRUNC %0:_(i32)
+  %3:_(i16) = G_TRUNC %1:_(i32)
+  %4:_(i16) = G_SHL %2:_, %3:_(i16)
+  %5:_(i32) = G_ZEXT %4:_(i16)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function shl_i16.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function add_i17: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i17) = G_TRUNC %0:_(i32)
+  %3:_(i17) = G_TRUNC %1:_(i32)
+  %4:_(i17) = G_ADD %2:_, %3:_
+  %5:_(i32) = G_SEXT %4:_(i17)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_i17.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function add_i17: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %8:_(i32) = G_ADD %0:_, %1:_
+  %5:_(i32) = G_SEXT_INREG %8:_, 17
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function add_i17.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function zext_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i64) = G_ZEXT %0:_(i32)
+  $vgpr0_vgpr1 = COPY %1:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function zext_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function zext_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i64) = G_ZEXT %0:_(i32)
+  $vgpr0_vgpr1 = COPY %1:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function zext_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function sext_i64: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i64) = G_SEXT %0:_(i32)
+  $vgpr0_vgpr1 = COPY %1:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function sext_i64.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function sext_i64: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i64) = G_SEXT %0:_(i32)
+  $vgpr0_vgpr1 = COPY %1:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function sext_i64.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function freeze_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i8) = G_FREEZE %2:_
+  %5:_(i32) = G_ZEXT %4:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function freeze_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function freeze_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %7:_(i32) = G_FREEZE %0:_
+  %8:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %7:_, %8:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function freeze_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function select_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i8) = G_TRUNC %0:_(i32)
+  %3:_(i8) = G_TRUNC %1:_(i32)
+  %4:_(i1) = G_ICMP intpred(ult), %0:_(i32), %1:_
+  %5:_(i8) = G_SELECT %4:_(i1), %2:_, %3:_
+  %6:_(i32) = G_ZEXT %5:_(i8)
+  $vgpr0 = COPY %6:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function select_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function select_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %4:_(i1) = G_ICMP intpred(ult), %0:_(i32), %1:_
+  %7:_(i16) = G_TRUNC %0:_(i32)
+  %8:_(i16) = G_TRUNC %1:_(i32)
+  %9:_(i16) = G_SELECT %4:_(i1), %7:_, %8:_
+  %10:_(i32) = G_ANYEXT %9:_(i16)
+  %11:_(i32) = G_CONSTANT i32 255
+  %6:_(i32) = G_AND %10:_, %11:_
+  $vgpr0 = COPY %6:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function select_i8.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function saddo: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i32), %3:_(i1) = G_SADDO %0:_, %1:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function saddo.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function saddo: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %5:_(i32) = G_ADD %0:_, %1:_
+  %6:_(i32) = G_CONSTANT i32 0
+  %7:_(i1) = G_ICMP intpred(slt), %5:_(i32), %0:_
+  %8:_(i1) = G_ICMP intpred(slt), %1:_(i32), %6:_
+  %3:_(i1) = G_XOR %8:_, %7:_
+  %2:_(i32) = COPY %5:_(i32)
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function saddo.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function ssubo: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i32), %3:_(i1) = G_SSUBO %0:_, %1:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function ssubo.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function ssubo: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %5:_(i32) = G_SUB %0:_, %1:_
+  %6:_(i32) = G_CONSTANT i32 0
+  %7:_(i1) = G_ICMP intpred(slt), %0:_(i32), %1:_
+  %8:_(i1) = G_ICMP intpred(slt), %5:_(i32), %6:_
+  %3:_(i1) = G_XOR %7:_, %8:_
+  %2:_(i32) = COPY %5:_(i32)
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function ssubo.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function umulo: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i32), %3:_(i1) = G_UMULO %0:_, %1:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function umulo.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function umulo: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %5:_(i32) = G_UMULH %0:_, %1:_
+  %6:_(i32) = G_CONSTANT i32 0
+  %2:_(i32) = G_MUL %0:_, %1:_
+  %3:_(i1) = G_ICMP intpred(ne), %5:_(i32), %6:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function umulo.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function smulo: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %2:_(i32), %3:_(i1) = G_SMULO %0:_, %1:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function smulo.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function smulo: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i32) = COPY $vgpr1
+  %5:_(i32) = G_SMULH %0:_, %1:_
+  %2:_(i32) = G_MUL %0:_, %1:_
+  %7:_(i32) = G_CONSTANT i32 31
+  %8:_(i32) = G_ASHR %2:_, %7:_(i32)
+  %3:_(i1) = G_ICMP intpred(ne), %5:_(i32), %8:_
+  %4:_(i32) = G_ZEXT %3:_(i1)
+  $vgpr0 = COPY %2:_(i32)
+  $vgpr1 = COPY %4:_(i32)
+  SI_RETURN implicit $vgpr0, implicit $vgpr1
+
+# End machine code for function smulo.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function extract_i16: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i16) = G_EXTRACT %0:_(i64), 32
+  %2:_(i32) = G_ZEXT %1:_(i16)
+  $vgpr0 = COPY %2:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function extract_i16.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function extract_i16: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %5:_(i32) = G_CONSTANT i32 32
+  %4:_(i64) = G_LSHR %0:_, %5:_(i32)
+  %6:_(i32) = G_TRUNC %4:_(i64)
+  %7:_(i32) = G_CONSTANT i32 65535
+  %2:_(i32) = G_AND %6:_, %7:_
+  $vgpr0 = COPY %2:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function extract_i16.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function insert_i32: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i32) = COPY $vgpr2
+  %2:_(i64) = G_INSERT %0:_, %1:_(i32), 32
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function insert_i32.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function insert_i32: IsSSA, Legalized
+
+bb.0:
+  %0:_(i64) = COPY $vgpr0_vgpr1
+  %1:_(i32) = COPY $vgpr2
+  %3:_(i32), %4:_(i32) = G_UNMERGE_VALUES %0:_(i64)
+  %2:_(i64) = G_MERGE_VALUES %3:_(i32), %1:_(i32)
+  $vgpr0_vgpr1 = COPY %2:_(i64)
+  SI_RETURN implicit $vgpr0_vgpr1
+
+# End machine code for function insert_i32.
+
+# *** IR Dump Before Legalizer (legalizer) ***:
+# Machine code for function unmerge_i8: IsSSA, NoPHIs
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %1:_(i8), %2:_(i8), %3:_(i8), %4:_(i8) = G_UNMERGE_VALUES %0:_(i32)
+  %5:_(i32) = G_ZEXT %3:_(i8)
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function unmerge_i8.
+
+# *** IR Dump After Legalizer (legalizer) ***:
+# Machine code for function unmerge_i8: IsSSA, Legalized
+
+bb.0:
+  %0:_(i32) = COPY $vgpr0
+  %8:_(i32) = G_CONSTANT i32 16
+  %9:_(i32) = G_LSHR %0:_, %8:_(i32)
+  %12:_(i32) = G_CONSTANT i32 255
+  %5:_(i32) = G_AND %9:_, %12:_
+  $vgpr0 = COPY %5:_(i32)
+  SI_RETURN implicit $vgpr0
+
+# End machine code for function unmerge_i8.
+

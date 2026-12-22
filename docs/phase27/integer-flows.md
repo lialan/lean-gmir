@@ -44,9 +44,15 @@ a pair that removes a barrier does not permit a pass to remove it. The tool does
 | Input | Origin | Evidence |
 |---|---|---|
 | Combiner | `tests/gmir/fixtures/24.0.0git/combine-binop`: the untouched dumps before and after `amdgpu-postlegalizer-combiner` | 16 changed functions, 14 of them PROVED. One mutant for each of 9 functions, all REFUTED |
-| Legalizer | `tests/gmir/fixtures/legalizer`: complete functions of the LLVM tests with the recorded output of `-run-pass=legalizer` | 14 functions, 7 of them PROVED. 9 mutants, all REFUTED |
+| Legalizer, capture | `tests/gmir/fixtures/24.0.0git/legalizer-integer`: the untouched files and dump frames of one run of `-run-pass=legalizer` on gfx1250 | 18 changed functions, 9 of them PROVED. One mutant for each of these 9 functions, all REFUTED |
+| Legalizer, recorded | `tests/gmir/fixtures/legalizer`: complete functions of the LLVM tests with the recorded output of `-run-pass=legalizer` | 14 functions, 7 of them PROVED. 9 mutants, all REFUTED |
 
-The Legalizer output is the text in the `CHECK` lines, not a dump. The
+The capture is the evidence for 27B18. `gmir offline` compares its files with the dump frames of the pass and records the
+identity of the compiler. The [README](../../tests/gmir/fixtures/24.0.0git/legalizer-integer/README.md) gives the
+commands and each function without a proof.
+
+The recorded output is the text in the `CHECK` lines, not a dump. It adds the chains of carries (`add_s96`, `sub_s96`)
+and the large merges, which the capture does not have. Its
 [README](../../tests/gmir/fixtures/legalizer/README.md) gives the source, the limits and the seven functions without a
 proof. A mutant changes one operand, opcode or literal.
 
@@ -81,7 +87,7 @@ The scope of each production row is a function verdict of `gmir diff` or `gmir o
 | 27B15 | `barrier_*` in wide_cases.py, and the section about the barrier above |
 | 27B16 | `test_an_illegal_form_is_rejected` and the legal forms in test_scalar_forms.py, test_flags.py |
 | 27B17 | test_scalar_domains.py, test_bcore_semantics.py, test_bits.py, test_multi_result.py |
-| 27B18 | `Combiner` and `Legalizer` in test_integer_flows.py |
+| 27B18 | `Combiner` and `RealLegalizer` in test_integer_flows.py, on untouched captures. `Legalizer` adds the recorded functions |
 
 ## Limits
 
@@ -92,7 +98,7 @@ These correct pairs have no proof. They never get a wrong verdict.
 - `test_and_mask_hi_with_merge_unmerge` and `test_or_mask_hi_with_merge_unmerge` of the Combiner input. In the first
   one the region reads a producer that is not next to it (`try-other-cut`). In the second one the local statement
   has no proof.
-- A `G_ANYEXT` whose high bits become a part of a chain of words.
+- A `G_ANYEXT` whose high bits become a part of a chain of words, or that has arithmetic before the mask that removes them.
 - A refutation needs every choice of the source. The search ends if there are more than about a thousand
   choices, so a wrong pair with a 16-bit or 32-bit choice in the source has no verdict.
 - An output register that is a part of an input register, or the reverse (`register-alias`).
@@ -102,7 +108,7 @@ These correct pairs have no proof. They never get a wrong verdict.
 
     python3 tests/test_scalar_domains.py
     python3 tests/test_integer_flows.py Reference
-    python3 tests/test_integer_flows.py Wide Legalizer Combiner
+    python3 tests/test_integer_flows.py Wide Legalizer RealLegalizer Combiner
     python3 tests/test_fixed_point.py RoundingMeaning Rounding
     python3 tests/test_scalar_pairs.py Pinned
     python3 tests/test_special_folds.py
