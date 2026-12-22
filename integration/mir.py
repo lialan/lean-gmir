@@ -594,15 +594,6 @@ UNDEFINED = "undefined division"
 GIVEN = re.compile(r"given ([1-9][0-9]?)")
 
 
-def trapping_text(text):
-    """True if `parse_text` reads the line `undefined division` in the text."""
-    stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
-    lines = [line for line in stripped if line]
-    if lines and lines[0].startswith("target "):
-        del lines[0]
-    return lines[:1] == [UNDEFINED]
-
-
 # The next line of a statement with an operation that has no result for some operands. The statement gives
 # poison there. LLVM does not say that, so only `integration/region_partial.py` can use such a statement
 # for a verdict, and a text without this line is unsupported.
@@ -615,9 +606,28 @@ def is_partial(op, args):
         op in ("G_SMULFIX:0", "G_UMULFIX:0")
 
 
-def parse_text(text, *, input_types=None):
+def statement_lines(text):
     stripped = (line.partition(";")[0].strip().expandtabs() for line in text.splitlines())
-    lines = deque((i, line) for i, line in enumerate(stripped, 1) if line)
+    return deque((i, line) for i, line in enumerate(stripped, 1) if line)
+
+
+def conditions(text):
+    """The first lines of the text as `parse_text` reads them: a line `undefined division`, and the N of `given N` or 0.
+
+    With one of them, the two directions of the statement have different conditions.
+    """
+    lines = statement_lines(text)
+    if lines and lines[0][1].startswith("target "):
+        lines.popleft()
+    trapping = bool(lines) and lines[0][1] == UNDEFINED
+    if trapping:
+        lines.popleft()
+    given = GIVEN.fullmatch(lines[0][1]) if lines else None
+    return trapping, int(given[1]) if given else 0
+
+
+def parse_text(text, *, input_types=None):
+    lines = statement_lines(text)
     profile = None
     if lines and lines[0][1].startswith("target "):
         triple, cpu, mode = array(lines.popleft()[1].split()[1:], 3)
@@ -783,7 +793,9 @@ def lower(text):
     return names, dag
 
 
-def read_rewrite(text):
+def read_rewrite(text, *, reverse=False):
+    """Decode a statement. `reverse` gives the other direction of a text with `conditions`."""
+    expect(not reverse or any(conditions(text)), "only a conditional statement has its own reverse encoding")
     expect(len(text.encode()) <= 65536, "rewrite too large")
     layout, partial = None, False
     if text.lstrip().startswith("{"):
@@ -875,7 +887,7 @@ def read_rewrite(text):
                 return decode(obj, layout)
         if trapping or given:
             from traps import expand
-            obj, layout = expand(obj, layout, trapping, given)
+            obj, layout = expand(obj, layout, trapping, given, reverse)
     expect(type(obj) is dict and obj.keys() == {"inputs","guard","source","target","outputs"},
            "expected inputs, guard, source, target and outputs")
     inputs = {}

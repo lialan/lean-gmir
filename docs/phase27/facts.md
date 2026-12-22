@@ -72,6 +72,13 @@ statement has the form `guardRule` ([Traps.lean](../../GMIR/Traps.lean)). A cert
 of a statement with premises is a conditional result. It becomes a part of a function
 theorem only through `InstsSimUnder.context`, which asks for the fact of each premise.
 
+`--equiv` also checks the other direction of a local statement. Its premises are the same:
+the context gives them, and not one of the sides. The conditions of divisions change with
+the direction, so the outputs count where no division of the old target traps, and then no
+division of the old source traps. [traps.py](../../integration/traps.py) encodes the text
+again for this direction. If a premise reads a division that can trap, the result of the
+direction is `UNSUPPORTED`.
+
 ## Pipeline
 
 1. The pipeline first tries the function theorem without facts. A function that this
@@ -112,6 +119,7 @@ lake build
 lake env lean tests/RegionFacts.lean
 python3 -B tests/test_facts.py Expectations Meaning
 python3 -B tests/test_facts.py Production
+python3 -B tests/test_fact_directions.py
 ```
 
 `Expectations` compares each case with an interpreter of the MIR text. It uses nothing of

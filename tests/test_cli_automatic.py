@@ -35,7 +35,8 @@ class Automatic(unittest.TestCase):
         return path
 
     def cli(self, *args, code=0):
-        p = subprocess.run([BIN, *args], cwd=self.work, capture_output=True, text=True, timeout=300)
+        # A command rechecks the library in the kernel up to two times (proof.LIBRARY_LIMIT).
+        p = subprocess.run([BIN, *args], cwd=self.work, capture_output=True, text=True, timeout=2400)
         self.assertEqual(p.returncode, code, (p.stdout, p.stderr))
         return json.loads(p.stderr if code == 1 else p.stdout)
 

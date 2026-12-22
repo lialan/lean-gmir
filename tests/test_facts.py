@@ -14,10 +14,12 @@ import random
 import re
 import shutil
 import unittest
+from unittest.mock import patch
 
 import fact_cases
 import region_facts
 import region_fixtures as fx
+import proof
 import region_program
 import region_replay
 import test_flags
@@ -134,6 +136,38 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
             found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
             self.assertTrue(found, name)
             self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+
+    def test_a_false_statement_is_an_open_goal(self):
+        """The enumeration of a false statement gives no certificate and no tool error, for one to three operands."""
+        items, expected = [], []
+        for count in (1, 2, 3):
+            names = ("%x", "%y", "%z")[:count]
+            total, last = "", names[0]
+            for k, name in enumerate(names[1:]):
+                total += f"%s{k}:_(i3) = G_ADD {last}, {name}\n"
+                last = f"%s{k}"
+            head = "inputs " + ", ".join(f"{n}:_(i3)" for n in names) + "\n" + total
+            for value in (1, 2):
+                # `v + 1` against `v + 1` or `v + 2`. The first form has another operand order, so it is not trivial.
+                text = (f"{head}%r:_(i3) = G_ADD {last}, i3 1\nret %r\n=>\n{total}%r:_(i3) = G_ADD i3 {value}, {last}\nret %r\n")
+                items.append((text, *read_rewrite(text)))
+                expected.append(value == 1)
+        for _, _, dag, layout in items:
+            self.assertTrue(proof.small_operands(dag, layout))
+        sources = [proof.certify(text, names, dag, {"enumerate": True}, layout)[0] for text, names, dag, layout in items]
+        for (_, error), true in zip(proof.bounded_cases(sources), expected, strict=True):
+            if true:
+                self.assertIsNone(error)
+            else:
+                self.assertIn("Tactic `decide` proved that the proposition", error)
+        # A witness refutes these statements before the search comes to the enumeration, so the test selects it.
+        wrong = [x for x, true in zip(items, expected) if not true]
+        traces = [[] for _ in wrong]
+        with patch("proof.candidates", lambda *args, **options: iter([{"enumerate": True}])):
+            results = proof.prove_batch(wrong, traces)
+        for (_, certificate), trace in zip(results, traces, strict=True):
+            self.assertIsNone(certificate)
+            self.assertIn(("enumerate", "open"), [(x["candidate"], x["outcome"]) for x in trace])
 
 
 @fx.real_library_check

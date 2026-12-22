@@ -19,7 +19,7 @@ import models
 import pairs
 import traps
 from dependencies import checker_files
-from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, is_partial, read_rewrite, parse, sample, trapping_text
+from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, is_partial, read_rewrite, parse, sample
 from verdict import equivalence
 from worker import HEADER, LIBRARIES, LIBRARY_LIMIT, ROOT, call, canonical, digest, run_tree, toolchain
 
@@ -993,7 +993,11 @@ def small_operands(dag, layout):
 
 
 def enumerate_theorem(dag, layout):
-    """Each operand is poison or one of a few bit vectors. The kernel evaluates the statement on each of them."""
+    """Each operand is poison or one of a few bit vectors. The kernel evaluates the statement on each of them.
+
+    `first` reports the error of its last alternative. For a false statement, `decide` reports an open goal, and
+    `prove_batch` tries the next strategy.
+    """
     steps = []
     for i, w, n in small_operands(dag, layout):
         read = f"e.read {w} {i}" if n == w else f"resizeVal false (e.read {w} {i})"
@@ -1017,10 +1021,7 @@ theorem verified : rewrite.Valid := by
     {cases}
   all_goals first
     | trivial
-    | decide +kernel
-    | (rename_i x; revert x; decide +kernel)
-    | (rename_i x y; revert x y; decide +kernel)
-    | (rename_i x y z; revert x y z; decide +kernel)
+    | decide +kernel +revert
 """
 
 
@@ -1722,7 +1723,17 @@ def obligations(item):
     text, names, dag, layout = item
     yield item
     try:
-        yield text, names, reverse_dag(dag, trapping_text(text)), layout
+        trapping, given = conditions(text)
+        if trapping or given:
+            # The conditions depend on the direction, so the text is decoded again (integration/traps.py) with all
+            # limits of `read_rewrite`.
+            back = read_rewrite(text, reverse=True)
+            if not given:
+                # The exchange of the decoded conditions has its own node limit.
+                reverse_dag(dag, trapping)
+            yield text, *back
+        else:
+            yield text, names, reverse_dag(dag), layout
     except Unsupported as exc:
         yield exc
 

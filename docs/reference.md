@@ -427,7 +427,8 @@ The line `given N` says that the first `N` values of the source `ret` are premis
 Each one is an `i1` value, and the target has `i1 true` in its place. The other
 outputs count only where each premise is a defined 1. It comes after the line
 `undefined division`. [Contextual facts](phase27/facts.md) defines how a function
-theorem supplies the premises.
+theorem supplies the premises. With `--equiv`, both directions have the same premises, and
+each direction has the division conditions of its own two sides.
 
 ### Integral pointer addresses
 

@@ -18,6 +18,12 @@ example a branch condition. They have the place of the first conditions of
 has `i1 true` in the place of a premise, so it computes nothing for it. A premise
 that no context gives does not become true here: `InstsSimUnder.context` in
 GMIR/Facts.lean asks for the fact of each condition.
+
+The other direction of a statement is not the exchange of the written outputs, because the
+conditions of the two sides have different places. It is the exchange of the two sides before
+the conditions are written: the outputs count where the premises hold and no division of the
+new source (the old target) traps. The premises are conditions of the context, so both
+directions have the same ones.
 """
 from mir import UNDEFINED as HEADER, Unsupported, expect
 from worker import canonical
@@ -85,10 +91,45 @@ class Side:
         return value
 
 
-def expand(obj, layout, trapping=True, given=0):
+def used(rows, refs):
+    """The names of the statements that the references read."""
+    defined = {row[0]: row for row in rows}
+    found, todo = set(), [r for r in refs if isinstance(r, str)]
+    while todo:
+        x = todo.pop().partition(".")[0]
+        if x in defined and x not in found:
+            found.add(x)
+            todo.extend(a for a in defined[x][3] if isinstance(a, str))
+    return found
+
+
+def carry(rows, premises, taken):
+    """The statements that compute the premises, with new names, so that the other side can compute them too."""
+    needed, names = used(rows, premises), {}
+
+    def renamed(a):
+        x, dot, slot = a.partition(".") if isinstance(a, str) else (None, "", "")
+        return names[x] + dot + slot if x in names else a
+    out = []
+    for x, op, widths, args in rows:
+        if x not in needed:
+            continue
+        if op in DIVISIONS and not safe(op, widths[0], int(args[1][2], 16) if isinstance(args[1], list) else None):
+            raise Unsupported("premise that reads a division that can trap")
+        args = [renamed(a) for a in args]
+        names[x] = f"%given{len(taken)}"
+        while names[x] in taken:
+            names[x] += "_"
+        taken.add(names[x])
+        out.append([names[x], op, widths, args])
+    return out, [renamed(p) for p in premises]
+
+
+def expand(obj, layout, trapping=True, given=0, reverse=False):
     """Write the conditions of each side into the scalar statement. Return it with its layout.
 
     `trapping` says that the text has the line `undefined division`, and `given` is the number of premises.
+    `reverse` gives the other direction: the target of the text is the source, under the same premises.
     """
     if layout is None:
         widths = {x: w for x, w in obj["inputs"]}
@@ -102,7 +143,14 @@ def expand(obj, layout, trapping=True, given=0):
     expect(rest and all(w == 1 for _, w in layout["outputs"][:given]) and all(t == literal(1, 1) for _, t in premises),
            "a premise is an i1 value of the source with i1 true on the target")
     taken = {x for x, _ in obj["inputs"]} | {x for side in ("source", "target") for x, *_ in obj[side]}
-    source = Side(obj["source"], taken, trapping, [s for s, _ in premises])
+    conditions = [s for s, _ in premises]
+    if reverse:
+        # A statement that only a premise reads moves to the other side. `carry` permits no division there that can trap.
+        moved = used(obj["source"], conditions) - used(obj["source"], [s for s, _ in rest])
+        carried, conditions = carry(obj["source"], conditions, taken)
+        obj = dict(obj, source=[*carried, *obj["target"]], target=[row for row in obj["source"] if row[0] not in moved])
+        rest = [(t, s) for s, t in rest]
+    source = Side(obj["source"], taken, trapping, conditions)
     target = Side(obj["target"], taken, trapping)
     expect(not trapping or len(source.conditions) > given or target.conditions, "no division of the statement can trap")
     outputs = [[source.under(s, w, source.conditions), t]
@@ -115,7 +163,7 @@ def expand(obj, layout, trapping=True, given=0):
 
 
 def reverse(dag):
-    """The statement of the other direction, in the same form.
+    """The statement of the other direction, in the same form. The statement has no premises: `expand` reverses those.
 
     `expand` gives the conditions of the source to each source value. In the other direction, the target
     is the source: its values get its conditions, and the values of the old source lose theirs. The result
