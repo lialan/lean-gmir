@@ -437,6 +437,7 @@ class Records(unittest.TestCase):
         self.assertEqual(rows["a"]["answer"]["functions"], {})
         self.assertEqual((rows["b"]["answer"]["status"], rows["b"]["answer"]["results"]), ("PROVED", []))
 
+    @fx.real_library_check
     def test_strict_replay_of_each_output_is_checked(self):
         """The real command accepts on stdout and rejects on stderr. An output without a claim has nothing to replay."""
         pair = ("%r = G_ADD %x, %y", "%r = G_ADD %y, %x")
