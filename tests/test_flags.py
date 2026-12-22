@@ -318,6 +318,8 @@ class Pairs:
     SHARDS = SHARDS
     # The results of a correct pair that the tool does not prove.
     UNDECIDED = ("PROVED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
+    # The pairs that end before the contract. Strict replay must report that they have no evidence.
+    NO_CONTRACT = frozenset()
 
     @classmethod
     def setUpClass(cls):
@@ -353,7 +355,8 @@ class Pairs:
         for name, (_, _, expected) in self.cases.items():
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
-                self.assertEqual((again["status"], again["claim"]["status"]), ("ACCEPTED", row["status"]))
+                replayed = "NO_EVIDENCE" if name in self.NO_CONTRACT else "ACCEPTED"
+                self.assertEqual((again["status"], again["claim"]["status"]), (replayed, row["status"]))
                 function = row.get("function") or {}
                 if expected == flag_cases.OPEN:
                     self.assertNotIn(row["status"], ("PROVED", "REFUTED"))

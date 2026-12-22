@@ -56,7 +56,7 @@ def project(text, name, side, compiler=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(region_float.projected(
-        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text)),
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name)),
         lambda: region_float.environment(text, name)))
 
 

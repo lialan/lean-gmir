@@ -51,6 +51,9 @@ support for such a space.
 To form an address outside an object is defined. Only an access needs the object
 (`form_outside_object`).
 
+A cast with `nonnull` gives poison for null (LangRef, `addrspacecast`). The model
+has no such rule yet, so the cast gives no verdict.
+
 ### Aperture
 
 The aperture is the high half of `$src_shared_base`. The hardware fixes it and
@@ -67,11 +70,20 @@ The address of a frame object or a global is an unknown input. Its name in the
 evidence holds the declaration:
 
 ```text
-$object.frame.0.size16.align16.strong
+$object.frame.a.<digest of the alloca>.size16.align16.strong
 $object.global.a.<digest of the declaration>.size64.align16.strong
 ```
 
+- The digest covers the declaration in the IR module and each type, attribute group
+  and metadata node that it refers to. The numbers of the nodes and the debug
+  location are not part of it. Thus two captures with `!absolute_symbol !0` have one
+  input only if `!0` has the same content.
 - One name with two declarations gives two inputs.
+- The identity of a frame object is its alloca. The number is not an identity: each
+  compiler numbers the objects of its function again. An object without a name in the
+  `stack` table, or without an alloca of that name in the IR, has no model. A compiler
+  that discards value names (`clang` without `-fno-discard-value-names`) gives such
+  objects.
 - The address is a multiple of the declared alignment. A proof uses nothing else.
   Thus it holds if two names have one address.
 - A refutation needs a possible place of the objects. `require_layout` checks the
@@ -80,9 +92,24 @@ $object.global.a.<digest of the declaration>.size64.align16.strong
   a constant that can merge. A refutation cannot compare it with another object.
 - `fixed` marks an object whose address the compiler can select, for example local
   memory. It is never part of a refutation.
+- Local memory has an address only in a module entry function: a kernel, a shader,
+  `amdgpu_gfx` or `amdgpu_cs_chain`. In another function the legalizer writes a trap,
+  so the use has no model. `@llvm.amdgcn.module.lds` is the exception.
 
 These forms have no model: a fixed or dead frame object, an object on another
 stack, an alias, a thread-local variable and a symbol with an offset.
+
+## Registers that share storage
+
+`$vgpr2_vgpr3` in one function and `$vgpr2` in the other function are two inputs of
+the claim. A proof holds for each pair of values, thus also for the possible ones. A
+refutation can select values that no machine state gives. Therefore
+`render_refutation` rejects two inputs that share storage or that have an unknown
+register name. The search and the strict replay use this function. The lanes of one
+vector shape are separate storage. The two halves of one register (`_lo16` and
+`_hi16`) get no refutation. `check_views` (`region_vector.py`) stops each other pair
+of views before the search: `register-view`. Such a pair has no contract, so strict
+replay reports `NO_EVIDENCE` for it.
 
 ## Alignment
 
@@ -99,7 +126,7 @@ alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
 | 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
 | 28A04 | `frame_*`, `global_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ` |
 | 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
-| 28A06 | `narrow_cast_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces` | |
+| 28A06 | `narrow_cast_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
 | 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |
 | 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `assertAlign_shifts` |
 
@@ -119,9 +146,7 @@ python3 tests/test_objects.py
 ## Sources
 
 The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The head of
-`region_pointer.py` lists the files and lines. `MIRPrinter.cpp:471-473` counts dead
-frame objects, so the number of a frame object does not change if another object
-dies.
+`region_pointer.py` lists the files and lines.
 
 The LLVM text on `G_PTR_ADD` does not define `nuw`. The rule here is the one of
 `getelementptr` in LangRef.

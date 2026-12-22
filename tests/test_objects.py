@@ -23,9 +23,10 @@ from test_region_replay import edit, reseal
 SOURCE = (fx.ROOT / "GMIR/Pointer.lean").read_text()
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 WIDE = "$vgpr0_vgpr1"
-# Size and alignment in bytes. The objects of one list have no common byte.
-FRAME = {"%stack.0": (16, 16), "%stack.1": (8, 4)}
-GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32), "@l": (4, 4)}
+# Size and alignment in bytes. The objects of one list have no common byte. The alloca names a frame object.
+FRAME = {"%a": (16, 16), "%b": (8, 4)}
+GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32), "@l": (4, 4), "@u": (128, 16),
+          "@llvm.amdgcn.module.lds": (8, 8)}
 
 
 def width(ty):
@@ -76,7 +77,10 @@ def run(lines, inputs, objects):
         elif op == "G_CONSTANT":
             regs[name] = int(text.split()[-1]) % size
         elif op in ("G_FRAME_INDEX", "G_GLOBAL_VALUE"):
-            regs[name] = objects[text.split()[1]]
+            regs[name] = objects[re.sub(r"^%stack\.\d+\.", "%", text.split()[1])]
+        elif op == "G_SELECT":
+            # Poison of the other operand has no effect.
+            regs[name] = None if values[0] is None else values[1] if values[0] else values[2]
         elif None in values:
             regs[name] = None
         elif op == "G_PTR_ADD":
@@ -88,8 +92,6 @@ def run(lines, inputs, objects):
         elif op == "G_ICMP":
             assert "intpred(eq)" in text or "intpred(ne)" in text
             regs[name] = int((values[0] == values[1]) == ("intpred(eq)" in text))
-        elif op == "G_SELECT":
-            regs[name] = values[1] if values[0] else values[2]
         elif op == "G_LSHR":
             regs[name] = values[0] >> values[1]
         elif op == "G_MERGE_VALUES":
@@ -127,7 +129,7 @@ class Theorems(test_flags.Comparison, unittest.TestCase):
             inner = region_program.lean_expr(("op", "G_LSHR+exact", 32, [("in", 7, 32), amount]))
             body.append(f"example (e : Env) : (Expr.shl ({inner} : Expr 32) (.lit 0x{k:08x}#32) : Expr 32).eval e = "
                         f"assertAlign {k} ((.input 7 : Expr 32).eval e) := assertAlign_shifts e (.input 7) (by decide)")
-            name = f"$object.frame.0.size4.align{1 << k}.strong"
+            name = f"$object.frame.a.0123456789ab.size4.align{1 << k}.strong"
             copy, mask, both = region_pointer.address(name, "i32")
             self.assertEqual((copy, both), (("COPY", [], [dict(loc=name, type="i32")]), ("G_AND", [], [0, 1])))
             body.append(f"example (x : BitVec 32) : x &&& 0x{mask[2][0]['imm']}#32 = alignDown {k} x := and_mask {k} x")
@@ -167,7 +169,7 @@ class Production(test_flags.Pairs):
                 if expected != REFUTED:
                     continue
                 given = self.rows[name]["function"]["inputs"]
-                objects = {("%stack." if d[0] == "frame" else "@") + d[1]: v & -d[3]
+                objects = {("%" if d[0] == "frame" else "@") + d[1]: v & -d[3]
                            for x, v in given.items() if (d := region_pointer.described(x))}
                 self.assertTrue(differs(source, target, ({"$vgpr2": 0, **given}, objects)), given)
                 # The addresses of the witness are possible.
@@ -186,8 +188,9 @@ class Production(test_flags.Pairs):
 
 class Frames(Production, unittest.TestCase):
     CASES = Group("frame_.*")
-    GAPS = dict(frame_apart="", frame_declared_twice="two declarations of frame object 0",
-                frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object")
+    GAPS = dict(frame_apart="REGIONS_REFUTED", frame_declared_twice="two declarations of frame object a",
+                frame_undeclared="unmodeled-object", frame_sgpr_spill="unmodeled-object",
+                frame_unnamed="unmodeled-object")
 
 
 @fx.real_library_check
@@ -196,7 +199,8 @@ class Globals(Production, unittest.TestCase):
     GAPS = dict(global_weak="can have one address", global_external="can have one address",
                 global_mergeable="can have one address", global_alias="unmodeled-object",
                 global_declared_twice="two declarations of global object h",
-                global_local="the compiler can know the address", global_absolute="the compiler can know the address")
+                global_local="the compiler can know the address", global_absolute="the compiler can know the address",
+                global_metadata="the compiler can know the address", global_callee_trap="unmodeled-object")
 
     def test_forged_layouts_are_rejected(self):
         """A witness with an impossible place of the objects, or another object name, does not pass strict replay."""
@@ -254,8 +258,8 @@ class Import(unittest.TestCase):
         return [r["loc"] for i in doc["instrs"] for r in i["reads"] if "loc" in r]
 
     def test_the_input_names_state_the_declarations(self):
-        self.assertEqual(self.locations(self.graph("frame_offsets")), ["$object.frame.0.size16.align16.strong"])
-        for name, want in dict(global_offsets=r"\$object\.global\.a\.[0-9a-f]{12}\.size64\.align16\.strong",
+        for name, want in dict(frame_offsets=r"\$object\.frame\.a\.[0-9a-f]{12}\.size16\.align16\.strong",
+                               global_offsets=r"\$object\.global\.a\.[0-9a-f]{12}\.size64\.align16\.strong",
                                global_weak_chain=r"\$object\.global\.w\.[0-9a-f]{12}\.size8\.align8\.weak",
                                global_mergeable=r"\$object\.global\.m\.[0-9a-f]{12}\.size8\.align8\.weak",
                                global_local=r"\$object\.global\.l\.[0-9a-f]{12}\.size4\.align4\.fixed",
@@ -263,7 +267,41 @@ class Import(unittest.TestCase):
             with self.subTest(name):
                 found, = self.locations(self.graph(name))
                 self.assertRegex(found, f"^{want}$")
-        self.assertNotEqual(*(self.locations(self.graph("global_declared_twice", k)) for k in (0, 1)))
+        for name in ("global_declared_twice", "global_metadata", "frame_renumbered_wrong"):
+            self.assertNotEqual(*(self.locations(self.graph(name, k)) for k in (0, 1)), name)
+        for name in ("global_metadata_same", "frame_renumbered"):
+            self.assertEqual(*(self.locations(self.graph(name, k)) for k in (0, 1)), name)
+
+    def test_a_declaration_holds_what_it_refers_to(self):
+        """The number of a node, a group or a debug location is no part of the identity. The content is."""
+        def digest(lines, name="@g"):
+            text = f"--- |\n  target datalayout = \"{fx.LAYOUT}\"\n  target triple = \"amdgcn-amd-amdhsa\"\n" + "".join(f"  {x}\n" for x in sorted(lines)) + "...\n"
+            rows, _, _ = region_pointer.declarations(text)
+            return rows[name]["digest"]
+        plain = "@g = internal addrspace(3) global %t poison, align 8, !absolute_symbol !{}"
+        base = [plain.format(0), "%t = type { %n, i32 }", "%n = type { i32 }", "!0 = !{i32 16, i32 17}"]
+        want = digest(base)
+        more = ["@f = internal addrspace(3) global i32 poison, align 8, !absolute_symbol !0", plain.format(1), *base[1:3],
+                "!0 = !{i32 64, i32 65}", "!1 = !{i32 16, i32 17}"]
+        self.assertEqual(digest(more), want)
+        for k, line in ((3, "!0 = !{i32 32, i32 33}"), (2, "%n = type { i64 }"), (0, plain.format(0).replace("8,", "16,"))):
+            with self.subTest(line):
+                self.assertNotEqual(digest([*base[:k], line, *base[k + 1:]]), want)
+
+    def test_local_memory_needs_a_module_entry(self):
+        """AMDGPUBaseInfo.h, isModuleEntryFunctionCC."""
+        for convention, known in (("amdgpu_kernel ", True), ("spir_kernel ", True), ("amdgpu_cs ", True),
+                                  ("amdgpu_gfx ", True), ("", False), ("fastcc ", False), ("amdgpu_gfx_whole_wave ", False)):
+            for name, want in (("l", known), ("llvm.amdgcn.module.lds", True)):
+                lines = object_cases.Side([f"%0:_(p3) = G_GLOBAL_VALUE @{name}", "$vgpr0 = COPY %0(p3)",
+                                           "S_ENDPGM 0, implicit $vgpr0"])
+                lines.convention = convention
+                with self.subTest(convention=convention, name=name):
+                    text = object_cases.module({"f": lines})
+                    if convention == "amdgpu_gfx_whole_wave ":  # Its first argument is the original exec mask.
+                        text = text.replace("@f()", "@f(i1 %x)")
+                    doc = region_graph.graph_of(text, "f", "old").doc
+                    self.assertEqual(not doc["instrs"][0]["effects"], want)
 
     def test_the_legalized_casts_are_the_same_graph(self):
         """The tool reports NO_GMIR_CHANGE for these pairs, because both opcodes only keep the bits."""
@@ -275,7 +313,7 @@ class Import(unittest.TestCase):
 
     def test_forms_without_a_model(self):
         for line, gap in (("%0:_(p5) = G_FRAME_INDEX %fixed-stack.0", "unmodeled-object"),
-                          ("%0:_(p5) = G_FRAME_INDEX %stack.7", "unmodeled-object"),
+                          ("%0:_(p5) = G_FRAME_INDEX %stack.7.a", "unmodeled-object"),
                           ("%0:_(p1) = G_GLOBAL_VALUE @a + 4", "unmodeled-opcode"),
                           ("%0:_(p1) = G_GLOBAL_VALUE @none", "unmodeled-object"),
                           ("%0:_(p4) = G_GLOBAL_VALUE @a", "unmodeled-object"),
@@ -309,7 +347,7 @@ class Layout(unittest.TestCase):
         region_pointer.require_layout(dict(old=graph, new=dict(instrs=[])), inputs)
 
     def test_possible_places(self):
-        a, b = "$object.frame.0.size16.align16.strong", "$object.frame.1.size8.align4.strong"
+        a, b = "$object.frame.a.0123456789ab.size16.align16.strong", "$object.frame.b.0123456789ab.size8.align4.strong"
         g, w = "$object.global.g.0123456789ab.size8.align8.strong", "$object.global.w.0123456789ab.size8.align8.weak"
         other = "$object.global.g.ba9876543210.size8.align8.strong"
         fixed = "$object.global.l.0123456789ab.size4.align4.fixed"
@@ -331,7 +369,7 @@ class Layout(unittest.TestCase):
             self.check({a: 4096}, [b])
 
     def test_the_samples_are_possible_places(self):
-        names = ["$object.frame.0.size16.align16.strong", "$object.frame.1.size8.align4.strong",
+        names = ["$object.frame.a.0123456789ab.size16.align16.strong", "$object.frame.b.0123456789ab.size8.align4.strong",
                  "$object.global.g.0123456789ab.size64.align32.strong"]
         rng, seen = random.Random(1), set()
         for _ in range(100):

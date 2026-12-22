@@ -766,9 +766,10 @@ def architecture(text):
     return (machine["triple"] if machine else "").partition("-")[0]
 
 
-def pointers(text):
+def pointers(text, name):
+    """What the module says about the pointers of the function `name`."""
     machine = embedded_target(text)[0]
-    return region_pointer.Machine(architecture(text), machine["layout"], text) if machine else None
+    return region_pointer.Machine(architecture(text), machine["layout"], text, name) if machine else None
 
 
 def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmir-pure-int-v1"):
@@ -830,4 +831,4 @@ def graph_of(text, name, side, profile=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             architecture(text), pointers(text)))
+                             architecture(text), pointers(text, name)))

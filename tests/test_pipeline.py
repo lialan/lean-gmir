@@ -190,6 +190,26 @@ class Pipeline(unittest.TestCase):
                 proof.check_sources([sources[0], broken], replaying=True)
 
     @real_library_check
+    def test_library_time_limit_gives_no_verdict(self):
+        """A library recheck that does not finish is an error. No proof is elaborated or accepted after it."""
+        names, dag, layout = proof.read_rewrite((ROOT / "examples/xor.mir").read_text())
+        source, calls = proof.proof_source(names, dag, proof.direct(names, dag), layout), []
+
+        def slow(command, *, timeout, **kw):
+            calls.append((command[2], timeout))
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        adapter, checks = region_replay.Adapter(), proof.STATS["library_check_count"]
+        with patch.object(proof, "run_tree", side_effect=slow):
+            for attempt in (lambda: proof.kernel(source), lambda: proof.kernel(source, replaying=True), adapter.audit):
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    attempt()
+        self.assertEqual(calls, [("leanchecker", proof.LIBRARY_LIMIT)] * 3)
+        self.assertEqual((adapter.audited, proof.STATS["library_check_count"]), (False, checks))
+        # The process that replays certificates has time for a complete library check.
+        self.assertGreater(proof.replay_limit(0), proof.LIBRARY_LIMIT)
+
+    @real_library_check
     def test_directions_and_adapters(self):
         old, new = fx.pairs()["two_adjacent"]
         wrong = fx.pairs()["two_consumers_wrong"]

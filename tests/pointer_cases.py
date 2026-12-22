@@ -86,6 +86,11 @@ def build():
             body(a, [], "%p"), PROVED)
         add(f"cast_{a}_{b}_wrong", there, body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", "%2:_(i64) = G_CONSTANT i64 1",
                                                    f"%3:_(p{b}) = G_PTR_ADD %1, %2(i64)"], "%3", f"p{b}"), REFUTED)
+    # Two views of one register in the two captures. The target reads the low half that the source computes, so an
+    # entry state with two values for that half is not possible.
+    half = ["$vgpr0 = COPY {}(i32)", "S_ENDPGM 0, implicit $vgpr0"]
+    add("views_shared", ["%0:_(p1) = COPY $vgpr2_vgpr3", "%1:_(i64) = G_PTRTOINT %0(p1)", "%2:_(i32) = G_TRUNC %1(i64)",
+                         half[0].format("%2"), half[1]], ["%0:_(i32) = COPY $vgpr2", half[0].format("%0"), half[1]], OPEN)
     for a, b in ((5, 0),):
         add(f"cast_{a}_{b}_state", body(a, [f"%1:_(p{b}) = G_ADDRSPACE_CAST %p(P)", f"%2:_(P) = G_ADDRSPACE_CAST %1(p{b})"], "%2"),
             body(a, [], "%p"), OPEN)

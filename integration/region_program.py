@@ -29,10 +29,12 @@ import region_context
 import region_pointer
 import region_partial
 import region_schedule
+import region_vector
 import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
+from region_graph import overlapping
 from worker import run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1072,6 +1074,18 @@ def decisive(graphs, contract):
     return test
 
 
+def shared_storage(names):
+    """A location that shares storage with another one or whose register is unknown, or None.
+
+    The lanes of one vector shape are separate storage. Each other pair of views of one register is rejected.
+    """
+    views = {}
+    for register, form in sorted(map(region_vector.location_view, names), key=str):
+        if views.setdefault(register, form) != form:
+            return register
+    return overlapping(views)
+
+
 def render_refutation(graphs, inputs, ends, contract):
     """Lean text that refutes the claim on one entry state. `inputs` maps a location to a number.
 
@@ -1086,6 +1100,10 @@ def render_refutation(graphs, inputs, ends, contract):
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
     region_pointer.require_layout(graphs, inputs)
+    # The inputs are independent. A proof can use that, because it covers more states. A refutation cannot: two views
+    # of one register, also of two functions, have values that no machine state gives.
+    shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])
+    require(not shared, f"a refutation cannot select registers that share storage: {shared}")
     choices = sides["old"].CHOICES
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.

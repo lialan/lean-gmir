@@ -87,8 +87,9 @@ class Commands(unittest.TestCase):
         self.path = self.work / "case.mir"
 
     def cli(self, *args, code=0):
+        # The library check of the command has a limit of 1800 s (LIBRARY_LIMIT in integration/worker.py).
         result = subprocess.run([BIN, *args], cwd=self.work, capture_output=True,
-                                timeout=180, text=True)
+                                timeout=1920, text=True)
         self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
         return json.loads(result.stdout if code != 1 else result.stderr)
 

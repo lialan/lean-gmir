@@ -3,6 +3,7 @@
 Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means
 that the function must get no verdict. A line `stack: ...` declares a frame object of its function, and
 `GLOBALS` are the declarations of each module. The outputs are address bits. No pair reads memory.
+Each function is a kernel, except a `Side` with another `convention`.
 """
 import re
 
@@ -10,7 +11,8 @@ import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED
 
 PLACE = {0: "$vgpr0_vgpr1", 1: "$vgpr0_vgpr1", 3: "$vgpr0", 4: "$vgpr0_vgpr1", 5: "$vgpr0"}
-GLOBALS = """@a = protected addrspace(1) global [16 x i32] zeroinitializer, align 16
+GLOBALS = """%pair = type { i32, i32 }
+@a = protected addrspace(1) global [16 x i32] zeroinitializer, align 16
 @b = internal addrspace(1) global i64 0, align 8
 @w = weak addrspace(1) global i64 0, align 8
 @e = external addrspace(1) global i64, align 8
@@ -20,19 +22,26 @@ GLOBALS = """@a = protected addrspace(1) global [16 x i32] zeroinitializer, alig
 @l = internal addrspace(3) global i32 undef, align 4
 @s = internal addrspace(1) global i64 0, align 8, !absolute_symbol !0
 @al = alias i64, ptr addrspace(1) @b
+@llvm.amdgcn.module.lds = internal addrspace(3) global %pair poison, align 8, !absolute_symbol !2
+@u = internal addrspace(3) global [128 x i8] poison, align 16, !absolute_symbol !2
+@t = internal addrspace(3) global [128 x i8] poison, align 16, !absolute_symbol !1
 !0 = !{i64 0, i64 256}
+!2 = !{i32 16, i32 17}
 """
-# The declaration of @h is different in the two captures.
-CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n", "@h = internal addrspace(1) global i64 0, align 16\n")
+# The declaration of @h is different in the two captures. For @t only the content of the metadata is different: the
+# compiler places it at 16 in one capture and at 32 in the other.
+CHANGED = ("@h = internal addrspace(1) global i64 0, align 8\n!1 = !{i32 16, i32 17}\n",
+           "@h = internal addrspace(1) global i64 0, align 16\n!1 = !{i32 32, i32 33}\n")
 
 
 class Side(list):
-    """The lines of one function. `side` selects the declaration of @h."""
+    """The lines of one function. `side` selects the declarations of @h and @t."""
     side = 0
+    convention = "amdgpu_kernel "
 
 
 def module(functions):
-    """fx.module with the frame objects of each function and the globals."""
+    """fx.module with the calling convention and the frame objects of each function, and the globals."""
     side = next(iter(functions.values())).side
     bodies = {n: [x for x in lines if not x.startswith("stack: ")] for n, lines in functions.items()}
     text = fx.module(bodies)
@@ -41,6 +50,12 @@ def module(functions):
     text = text[:at] + "".join(f"  {x}\n" for x in (GLOBALS + CHANGED[side]).splitlines()) + text[at:]
     for name, lines in functions.items():
         rows = [x.removeprefix("stack: ") for x in lines if x.startswith("stack: ")]
+        # The MIR parser needs the alloca of each name.
+        found = [re.search(r"name: ([^,']+), .*size: (\d+), alignment: (\d+)", x) for x in rows]
+        slots = "".join(f"    %{m[1]} = alloca [{m[2]} x i8], align {m[3]}, addrspace(5)\n" for m in found if m)
+        head = f"  define void @{name}() #0 {{\n"
+        assert text.count(head) == 1, name
+        text = text.replace(head, head.replace("void", lines.convention + "void") + slots)
         if rows:
             start = text.index(f"\nname:            {name}\n")
             at = text.index("\nbody:", start) + 1
@@ -48,8 +63,8 @@ def module(functions):
     return text
 
 
-def frame(k, size, align, extra=""):
-    return f"stack: id: {k}, name: '', type: default, offset: 0, size: {size}, alignment: {align}{extra}"
+def frame(k, name, size, align, extra=""):
+    return f"stack: id: {k}, name: {name}, type: default, offset: 0, size: {size}, alignment: {align}{extra}"
 
 
 def numbered(text):
@@ -117,9 +132,9 @@ def build():
         source, target = Side(source), Side(target)
         target.side = 1
         out[name] = source, target, expected
-    first, second = frame(0, 16, 16), frame(1, 8, 4)
-    zero = "%f:_(P) = G_FRAME_INDEX %stack.0\n"
-    one = "%g:_(P) = G_FRAME_INDEX %stack.1\n"
+    first, second = frame(0, "a", 16, 16), frame(1, "b", 8, 4)
+    zero = "%f:_(P) = G_FRAME_INDEX %stack.0.a\n"
+    one = "%g:_(P) = G_FRAME_INDEX %stack.1.b\n"
 
     def stack(text, result="%r", **kw):
         return code(5, f"{first}\n{second}\n{text}", result, **kw)
@@ -131,10 +146,20 @@ def build():
     compare = "%c:_(i1) = G_ICMP intpred(eq), %f(P), %g\n%r:_(N) = G_ZEXT %c(i1)"
     add("frame_apart", stack(zero + one + compare, ty="N"), stack("%r:_(N) = G_CONSTANT N 0", ty="N"), OPEN)
     # One name, and another declaration in the other capture.
-    add("frame_declared_twice", code(5, first + "\n" + zero, "%f"), code(5, frame(0, 8, 8) + "\n" + zero, "%f"), OPEN)
+    add("frame_declared_twice", code(5, first + "\n" + zero, "%f"),
+        code(5, frame(0, "a", 8, 8) + "\n" + zero, "%f"), OPEN)
     add("frame_undeclared", code(5, zero, "%f"), code(5, zero + "%r = %f + 0"), OPEN)
-    add("frame_sgpr_spill", code(5, frame(0, 8, 8, ", stack-id: sgpr-spill") + "\n" + zero, "%f"),
-        code(5, frame(0, 8, 8, ", stack-id: sgpr-spill") + "\n" + zero + "%r = %f + 4"), OPEN)
+    spill = frame(0, "a", 8, 8, ", stack-id: sgpr-spill") + "\n" + zero
+    add("frame_sgpr_spill", code(5, spill, "%f"), code(5, spill + "%r = %f + 4"), OPEN)
+    # The two captures number two equal objects in another order. The name of the alloca is the identity.
+    ab, ba = (f"{frame(0, x, 16, 16)}\n{frame(1, y, 16, 16)}\n" for x, y in ("ab", "ba"))
+    dead = "%d:_(N) = G_CONSTANT N 0\n"
+    here, there, other = (f"%f:_(P) = G_FRAME_INDEX %stack.{x}\n" for x in ("0.a", "1.a", "0.b"))
+    add("frame_renumbered", code(5, ab + here + "%q = %f + 4\n%r = %q + 4"), code(5, ba + there + "%r = %f + 8"), PROVED)
+    add("frame_renumbered_wrong", code(5, ab + here, "%f"), code(5, ba + dead + other, "%f"), REFUTED)
+    # Without a name nothing says which alloca an object is.
+    unnamed = frame(0, "''", 16, 16) + "\n%f:_(P) = G_FRAME_INDEX %stack.0\n"
+    add("frame_unnamed", code(5, unnamed, "%f"), code(5, unnamed + "%r = %f + 0"), OPEN)
     # 28A04: globals.
     a, b, w, e, h = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "abweh")
     add("global_chain", code(1, a + "%q = %a + 4\n%r = %q + 8"), code(1, a + "%r = %a + 12"), PROVED)
@@ -154,6 +179,19 @@ def build():
     add("global_local_chain", code(3, local + "%q = %l + 4\n%r = %q + 4"), code(3, local + "%r = %l + 8"), PROVED)
     add("global_absolute", code(1, "%s:_(P) = G_GLOBAL_VALUE @s", "%s"),
         code(1, "%s:_(P) = G_GLOBAL_VALUE @s\n%r = %s + 8"), OPEN)
+    # Only the content of the metadata is different: the addresses are 24 and 40.
+    fixed, moved = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "ut")
+    add("global_metadata", code(3, moved + "%q = %t + 4\n%r = %q + 4"), code(3, moved + "%r = %t + 8"), OPEN)
+    add("global_metadata_same", code(3, fixed + "%q = %u + 4\n%r = %q + 4"), code(3, fixed + "%r = %u + 8"), PROVED)
+    # The legalizer writes a trap for local memory in a function that is not a module entry.
+    seven = "%r:_(P) = G_CONSTANT i32 7"
+    add("global_local_dead", code(3, seven), code(3, local + seven), PROVED)
+    add("global_callee_trap", code(3, seven), code(3, local + seven), OPEN)
+    module_lds = "%l:_(P) = G_GLOBAL_VALUE @llvm.amdgcn.module.lds\n"
+    add("global_callee_module", code(3, module_lds + "%q = %l + 4\n%r = %q + 4"), code(3, module_lds + "%r = %l + 8"), PROVED)
+    for name in ("global_callee_trap", "global_callee_module"):
+        for side in out[name][:2]:
+            side.convention = ""
     # 28A08: the alignment of an object.
     add("frame_mask", stack(zero + "%r = %f & -16"), stack(zero, "%f"), PROVED)
     add("frame_mask_after_add", stack(zero + "%q = %f + 4\n%r = %q & -16"), stack(zero + "%r = %f + 4"), REFUTED)

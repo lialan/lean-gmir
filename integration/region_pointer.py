@@ -12,12 +12,20 @@ two pointers with equal bits can replace each other in a memory access. Memory
 instructions keep their effect, so no function with one gets a verdict here.
 
 Objects. The address of a frame object or a global is an unknown input of the
-function, `$object.CLASS.NAME.sizeN.alignN.KIND`. The name holds the
-declaration, so one name with two declarations is two inputs. The address is the
-input with its low bits cleared to the declared alignment, and nothing else is
+function, `$object.CLASS.NAME.DIGEST.sizeN.alignN.KIND`. The digest is the one of
+the declaration in the IR module with each type, attribute group and metadata node
+that it refers to, so one name with two declarations is two inputs. The address is
+the input with its low bits cleared to the declared alignment, and nothing else is
 known. Thus a proof holds for each place of each object, and two names never
 count as two addresses. A refutation also needs a possible place of the objects:
 `require_layout` checks this.
+
+The number of a frame object is no identity: each compiler numbers the objects of
+its own function. The identity is the alloca, which the printer names. An object
+without a name has no model.
+
+Local memory has an address only in a module entry function. The legalizer writes
+a trap for a use in another function, so such a use has no model.
 
 `G_ASSERT_ALIGN` gives poison if the promise is false. It says nothing about its
 operand, so another use of the operand on another path gets no alignment.
@@ -33,6 +41,10 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
   the high half of $src_shared_base, which is an input here.
 * AMDGPULegalizerInfo.cpp:2628-2763: each other cast reads the scratch base, the lane number or function
   information, or has no defined result.
+* AMDGPULegalizerInfo.cpp:3410-3427: local memory in a function that is not a module entry.
+* AMDGPUBaseInfo.h:1419-1466: the calling conventions of a module entry.
+* AMDGPUMachineFunctionInfo.cpp:98-132, 196-213: `!absolute_symbol` gives the address of local memory.
+* MIRPrinter.cpp:470-495: the number and the alloca name of a frame object.
 * legalize-addrspacecast.mir: the legalizer writes the casts that keep the bits as G_BITCAST.
 * GISelValueTracking.cpp:61-68, 422-427, 849-858: the immediate of G_ASSERT_ALIGN is the alignment in
   bytes, and a frame index has the alignment of its object.
@@ -62,7 +74,16 @@ NAMED = re.compile(r"(G_FRAME_INDEX|G_GLOBAL_VALUE|G_ASSERT_ALIGN|G_CONSTANT [is
 # The gaps that a pointer type alone causes. Any other gap of an instruction stays.
 CAUSED = (["unmodeled-type"], ["unmodeled-opcode"], ["unmodeled-flag"])
 
-FRAME = re.compile(r"%stack\.(0|[1-9][0-9]*)(?:\.[-\w$.]+)?")
+FRAME = re.compile(r"%stack\.(0|[1-9][0-9]*)\.([-\w$.]+)")
+ALLOCA = re.compile(r"  %([-\w$.]+) = alloca (.*)")
+TYPE = re.compile(r'(%(?:"[^"]*"|[-\w$.]+)) = type (.*)')
+# What a declaration refers to: a debug location, a string, a metadata node, an attribute group or a type.
+REFERENCE = re.compile(r', !dbg !\d+|%"[^"]*"|"[^"]*"|(?<![\w$.])[!#]\d+\b|%[-\w$.]+')
+# The calling conventions of a module entry function (isModuleEntryFunctionCC).
+ENTRY = {"amdgpu_kernel", "spir_kernel", "amdgpu_vs", "amdgpu_gs", "amdgpu_ps", "amdgpu_cs", "amdgpu_es", "amdgpu_hs",
+         "amdgpu_ls", "amdgpu_gfx", "amdgpu_cs_chain"}
+# The only local memory that another function can use.
+MODULE_LDS = "@llvm.amdgcn.module.lds"
 OBJECT = re.compile(r"\$object\.(frame|global)\.([-\w$.]+)\.size([0-9]+)\.align([0-9]+)\.(strong|weak|fixed)")
 GLOBAL = re.compile(r"(@[-\w$.]+) = ((?:[a-z_]+(?:\([^()]*\))? )*?)(global|constant) (.*)")
 # The witness of a refutation places each object below this address. It is less than the scratch limit of a lane
@@ -107,21 +128,67 @@ def size_of(ty):
     return None, ty
 
 
-@lru_cache(maxsize=16)
-def globals_of(text):
-    """The global variables of the printed module of a snapshot: `@name` -> space, size, align, kind and digest.
+def declaration(module, types, text):
+    """The digest of one declaration with everything that it refers to, except the debug location.
 
-    An alias, a quoted name and a thread-local variable have no row.
+    The numbers of metadata nodes and attribute groups belong to one printed module, and the content of a node can
+    decide the address (`!absolute_symbol`). Raises target.Unknown if a reference has no readable content.
+    """
+    used = {}
+
+    def content(m):
+        ref = m[0]
+        if ref.startswith(", !dbg"):
+            return ""
+        if ref[0] == "!":
+            return "(" + module.expand(ref) + ")"
+        if ref[0] == "#":
+            if ref[1:] not in module.groups:
+                raise target.Unknown("attribute group " + ref)
+            return "{" + module.groups[ref[1:]] + "}"
+        if ref in types:
+            used.setdefault(ref)
+        return ref
+    parts, done = [REFERENCE.sub(content, text)], 0
+    while done < len(used):
+        name = list(used)[done]
+        parts.append(name + " = " + REFERENCE.sub(content, types[name]))
+        done += 1
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:12]
+
+
+@lru_cache(maxsize=16)
+def declarations(text):
+    """What the printed module of a snapshot declares: (globals, allocas, module entry functions).
+
+    `@name` -> space, size, align, kind and digest. (function, name of the alloca) -> digest. An alias, a quoted
+    name, a thread-local variable and a declaration that refers to something unreadable have no row.
     """
     try:
         found = set(target.modules(text))
         printed = target.canonical(found.pop()) if len(found) == 1 else ""
+        module = target.Module(printed)
     except target.Unknown:
-        return {}
-    rows = {}
-    for line in printed.split("\n"):
-        m = GLOBAL.fullmatch(line)
-        if not m or "thread_local" in m[2]:
+        return {}, {}, frozenset()
+    lines = printed.split("\n")
+    types = {m[1]: m[2] for m in map(TYPE.fullmatch, lines) if m}
+    # The words before the name of a function hold its calling convention.
+    entries = frozenset(n for n, f in module.functions.items() if ENTRY & set(f["header"].partition(" @ ")[0].split()))
+    rows, allocas, names, function = {}, {}, iter(module.functions), None
+    for line in lines:
+        if line.startswith("define "):
+            function = next(names)
+        elif line == "}":
+            function = None
+        a, m = ALLOCA.fullmatch(line), GLOBAL.fullmatch(line)
+        if not (a and function is not None) and (not m or "thread_local" in m[2]):
+            continue
+        try:
+            bound = declaration(module, types, a[2] if a else line)
+        except target.Unknown:
+            continue
+        if a:
+            allocas[function, a[1]] = bound
             continue
         words, rest = m[2].split(), re.sub(r'"[^"]*"', '""', m[4])
         space = next((int(w[10:-1]) for w in words if re.fullmatch(r"addrspace\(\d+\)", w)), 0)
@@ -132,35 +199,44 @@ def globals_of(text):
         if "absolute_symbol" in rest:
             kind = "fixed"
         rows[m[1]] = dict(space=space, size=size_of(rest)[0], align=int(aligns[0]) if len(aligns) == 1 else None,
-                          kind=kind, digest=hashlib.sha256(line.encode()).hexdigest()[:12])
-    return rows
+                          kind=kind, digest=bound)
+    return rows, allocas, entries
 
 
 class Machine:
-    """What one snapshot says about pointers: the supported spaces and the declarations of the globals."""
+    """What one snapshot says about the pointers of the function `name`: the supported spaces and the declarations."""
 
-    def __init__(self, arch, layout, text):
-        self.spaces, self.text = spaces(arch, layout), text
+    def __init__(self, arch, layout, text, name):
+        self.spaces, self.text, self.name = spaces(arch, layout), text, name
 
-    @staticmethod
-    def frame(function, operand, space):
-        """The input name of a frame object, or None. A fixed object can overlap another one, so it has no model."""
+    def frame(self, function, operand, space):
+        """The input name of a frame object, or None. A fixed object can overlap another one, so it has no model.
+
+        The alloca is the identity. The number only finds the row of this capture.
+        """
         m, stated = FRAME.fullmatch(operand), function.get("properties")
         # Only the YAML form comes with the IR module that states the machine.
         rows = stated.get("stack") or () if isinstance(stated, dict) else ()
-        found = [x for x in rows if m and space == 5 and isinstance(x, dict) and x.get("id") == m[1]]
-        if len(found) != 1 or found[0].get("type", "default") not in ("default", "spill-slot") or \
+        if not m or space != 5 or not all(isinstance(x, dict) for x in rows):
+            return None
+        names = [str(x.get("name", "")).strip("'\"") for x in rows]
+        found = [x for x, name in zip(rows, names) if x.get("id") == m[1] and name == m[2]]
+        digest = declarations(self.text)[1].get((self.name, m[2]))
+        if len(found) != 1 or names.count(m[2]) != 1 or not digest or found[0].get("type", "default") != "default" or \
                 found[0].get("stack-id", "default") != "default":
             return None
         size, align = (str(found[0].get(k, "")) for k in ("size", "alignment"))
         if not all(re.fullmatch("[1-9][0-9]{0,9}", x) for x in (size, align)) or int(align) & (int(align) - 1):
             return None
-        return f"$object.frame.{m[1]}.size{size}.align{align}.strong"
+        return f"$object.frame.{m[2]}.{digest}.size{size}.align{align}.strong"
 
     def symbol(self, operand, space):
         """The input name of a global variable, or None. An offset in the operand has no model."""
-        row = globals_of(self.text).get(operand)
+        rows, _, entries = declarations(self.text)
+        row = rows.get(operand)
         if not row or row["space"] != space:
+            return None
+        if space == 3 and self.name not in entries and operand != MODULE_LDS:
             return None
         # The compiler places local memory itself and can then use each address as a constant.
         kind = "fixed" if space == 3 or not row["align"] or not row["size"] else row["kind"]
@@ -173,8 +249,8 @@ def described(name):
     m = OBJECT.fullmatch(name)
     if not m:
         return None
-    # The digest of the declaration follows the name of a global.
-    return m[1], m[2] if m[1] == "frame" else m[2].rpartition(".")[0], int(m[3]), int(m[4]), m[5]
+    # The digest of the declaration follows the name.
+    return m[1], m[2].rpartition(".")[0], int(m[3]), int(m[4]), m[5]
 
 
 def place(row):
@@ -253,7 +329,7 @@ def meaning(op, flags, defs, reads, known):
     if any(s is None and bits(t) is None for s, t in zip((out, *given), (*defs, *reads))):
         return "unmodeled-type"
     if op in ("G_ADDRSPACE_CAST", "G_BITCAST"):
-        # Also `nonnull`: the pin does not define its result for null.
+        # Also `nonnull`: null gives poison (LangRef, addrspacecast), and this model has no such rule yet.
         if op == "G_ADDRSPACE_CAST" and {out, given[0]} == {0, 3} and not flags:
             return "local-cast"
         return ("COPY", []) if {out, given[0]} <= SAME_BITS and not flags else "unmodeled-address-space-cast"
