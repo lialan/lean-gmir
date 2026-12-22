@@ -16,6 +16,7 @@ if str(ROOT / "region-core/python") not in sys.path:
 
 import analysis  # noqa: E402
 import fixed_point  # noqa: E402
+import region_convert  # noqa: E402
 import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
 import traps  # noqa: E402
@@ -133,7 +134,7 @@ def check_operands(key, defs, reads):
     op, _, extra = key.partition(":")
     if len(defs) != results(op, defs):
         raise Invalid(f"{op} needs {results(op, defs)} results, found {len(defs)}")
-    want = 1 if op in UNARY else 3 if op in TERNARY or op in CARRY else 2
+    want = 1 if op in UNARY or op in region_convert.KEYS else 3 if op in TERNARY or op in CARRY else 2
     if len(reads) < want or len(reads) > want and op != "G_MERGE_VALUES":
         raise Invalid(f"{op} needs {want} operands, found {len(reads)}")
     out, ins = int(defs[0][1:]), [int(t[1:]) for t in reads]
@@ -146,6 +147,8 @@ def check_operands(key, defs, reads):
         good = ins[0] > out
     elif op in COUNTS:
         good = True
+    elif op in region_convert.KEYS:
+        good = region_convert.legal(op, out, ins[0])
     elif op == "G_SEXT_INREG":
         good = ins[0] == out and extra.isdecimal() and 0 < int(extra) < out
     elif op in ("G_ICMP", "G_UCMP", "G_SCMP"):

@@ -9,6 +9,7 @@ import re
 import fixed_point
 import float_ops
 from mir import Invalid
+import region_convert
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
 import region_pointer
 from region_core.exec import POISON, Unsupported
@@ -270,6 +271,8 @@ def function(op, flags, ins, outs):
     elif name in ("G_UCMP", "G_SCMP") and widths[0] == widths[1]:
         less, w = PREDICATES["ult" if name == "G_UCMP" else "slt"], widths[0]
         f = lambda a, b: less(b, a, w) - less(a, b, w)  # noqa: E731
+    elif name in region_convert.KEYS:
+        f = region_convert.function(name, out, widths[0])
     elif len(ins) == 1:
         f = unary(name, widths[0], out)
     elif len(ins) == 2:

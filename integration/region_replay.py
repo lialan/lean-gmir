@@ -9,6 +9,7 @@ import tempfile
 
 import float_ops
 import proof
+import region_convert
 import region_float
 import region_vector
 import verdict
@@ -57,7 +58,8 @@ def project(text, name, side, compiler=None):
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(region_float.projected(
         build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text, name)),
-        lambda: region_float.environment(text, name)))
+        lambda: region_float.environment(text, name),
+        lambda: region_float.environment(text, name, conversion=True)))
 
 
 def semantic_profile(old, new):
@@ -70,7 +72,7 @@ def semantic_profile(old, new):
 def statement_failure(dag, text, capture, budget):
     """Reproducible pre-solver decisions for the projected GMIR statement."""
     if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
-        stable = set(opcode_table()["stable"])
+        stable = {*opcode_table()["stable"], *region_convert.KEYS}
         for op, *_ in dag["nodes"]:
             if float_ops.known(op):
                 continue  # LangRef.md defines these from the bits of the operands, in each revision.

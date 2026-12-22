@@ -1,0 +1,457 @@
+import GMIR.FPConvert
+import GMIR.BFloat
+
+/-!
+Conversions between integers and floating point (Phase 2.9, C1: 29C04 to 29C07).
+
+Model pin: LLVM 37a1706d0eac1774701a0a44d9fb4fa542f56fde, LangRef.md, `fptoui`,
+`fptosi`, `uitofp`, `sitofp`, `llvm.fptoui.sat.*` and `llvm.fptosi.sat.*`.
+
+These operations are deterministic, so a function with them is a `Program`.
+`Expr.toFP`, `Expr.fromFP` and `Expr.fromFPSat` have the meaning. This module
+connects the three primitives with one rounding (`fromInteger_eq`,
+`truncate_eq`) and proves the steps of `region_convert.rule`: `saturate`,
+`trip_width`, `trip_masked`, and the same two for bf16.
+-/
+
+namespace GMIR.FPConvert
+open FloatingFold FPBits FPRound
+
+set_option exponentiation.threshold 1100
+
+/-! ## One rounding for integers and for floating point -/
+
+theorem round_scaled (neg : Bool) {n F G : Nat} :
+    roundQuotient 1 neg (n * 2 ^ (G + F)) (1 <<< (n.log2 + G)) =
+      (if 2 * (n % 2 ^ (n.log2 - F)) > 2 ^ (n.log2 - F) ∨ (2 * (n % 2 ^ (n.log2 - F)) = 2 ^ (n.log2 - F) ∧
+        n / 2 ^ (n.log2 - F) % 2 = 1) then n / 2 ^ (n.log2 - F) + 1 else n / 2 ^ (n.log2 - F)) * 2 ^ (F - n.log2) := by
+  rw [Nat.one_shiftLeft]
+  rcases Nat.le_total F n.log2 with le | le
+  · have P := Nat.two_pow_pos (G + F)
+    have T := Nat.two_pow_pos (n.log2 - F)
+    have d : 2 ^ (n.log2 + G) = 2 ^ (n.log2 - F) * 2 ^ (G + F) := by rw [← Nat.pow_add]; congr 1; omega
+    rw [d, show F - n.log2 = 0 by omega, Nat.pow_zero, Nat.mul_one]
+    generalize 2 ^ (n.log2 - F) = t at *
+    generalize 2 ^ (G + F) = p at *
+    have dv : n * p / (t * p) = n / t := Nat.mul_div_mul_right _ _ P
+    have md : n * p % (t * p) = n % t * p := Nat.mul_mod_mul_right _ _ _
+    have a : 2 * (n % t * p) > t * p ↔ 2 * (n % t) > t := by
+      rw [← Nat.mul_assoc]; exact Nat.mul_lt_mul_right P
+    have b : 2 * (n % t * p) = t * p ↔ 2 * (n % t) = t := by
+      rw [← Nat.mul_assoc]; exact Nat.mul_right_cancel_iff P
+    have c : n % t * p = 0 ↔ n % t = 0 := by
+      rw [Nat.mul_eq_zero]; omega
+    simp only [roundQuotient, dv, md]
+    simp only [bne_iff_ne, ne_eq, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq, a, b, c]
+    by_cases h : 2 * (n % t) > t ∨ 2 * (n % t) = t ∧ n / t % 2 = 1
+    · rw [ite_eq_left h, ite_eq_left]
+      refine ⟨by omega, ?_⟩
+      rcases h with h | h
+      · exact .inl h
+      · exact .inr ⟨h.1, .inr h.2⟩
+    · rw [ite_eq_right h, ite_eq_right]
+      rintro ⟨_, k | ⟨k, l | l⟩⟩
+      · exact h (.inl k)
+      · exact absurd l (by decide)
+      · exact h (.inr ⟨k, l⟩)
+  · have d : n * 2 ^ (G + F) = n * 2 ^ (F - n.log2) * 2 ^ (n.log2 + G) := by
+      rw [Nat.mul_assoc, ← Nat.pow_add]; congr 2; omega
+    have dv := Nat.mul_div_cancel (n * 2 ^ (F - n.log2)) (Nat.two_pow_pos (n.log2 + G))
+    have md := Nat.mul_mod_left (2 ^ (n.log2 + G)) (n * 2 ^ (F - n.log2))
+    rw [Nat.mul_comm (2 ^ (n.log2 + G))] at md
+    rw [d]
+    simp [roundQuotient, dv, show n.log2 - F = 0 by omega, Nat.mod_one]
+
+/-- G_SITOFP and G_UITOFP round like each other operation: `pack` with the mode "to nearest, ties to even". -/
+theorem fromInteger_eq {w : Nat} (hw : w = 16 ∨ w = 32 ∨ w = 64) (i : Int) :
+    fromInteger w i = (pack w 1 (decide (i < 0)) (i.natAbs * scale w) 1).1 := by
+  by_cases z : i = 0
+  · subst z; rcases hw with rfl | rfl | rfl <;> decide +kernel
+  have nz : i.natAbs ≠ 0 := by omega
+  have l : ∀ S, (i.natAbs * 2 ^ S).log2 = i.natAbs.log2 + S := fun S =>
+    log2_scaled S (Nat.log2_self_le nz) (by rw [← Nat.pow_succ']; exact Nat.lt_log2_self)
+  have key : ∀ F G inf top, (if i < 0 then top else 0) + min inf ((1 + G + i.natAbs.log2 - 1) * 2 ^ F +
+      (if 2 * (i.natAbs % 2 ^ (i.natAbs.log2 - F)) > 2 ^ (i.natAbs.log2 - F) ∨
+        (2 * (i.natAbs % 2 ^ (i.natAbs.log2 - F)) = 2 ^ (i.natAbs.log2 - F) ∧
+          i.natAbs / 2 ^ (i.natAbs.log2 - F) % 2 = 1) then i.natAbs / 2 ^ (i.natAbs.log2 - F) + 1
+        else i.natAbs / 2 ^ (i.natAbs.log2 - F)) * 2 ^ (F - i.natAbs.log2)) =
+      (let bits := (i.natAbs.log2 + G) * 2 ^ F +
+        roundQuotient 1 (decide (i < 0)) (i.natAbs * 2 ^ (G + F)) (1 <<< (i.natAbs.log2 + G))
+       if bits ≥ inf then (if decide (i < 0) then inf + top else inf) else if decide (i < 0) then bits + top else bits) := by
+    intro F G inf top
+    rw [round_scaled _, show 1 + G + i.natAbs.log2 - 1 = i.natAbs.log2 + G by omega]
+    dsimp only
+    generalize (i.natAbs.log2 + G) * 2 ^ F + _ = bits
+    simp only [decide_eq_true_eq]
+    repeat' split
+    all_goals omega
+  rcases hw with rfl | rfl | rfl
+  · have k := key 10 14 31744 32768
+    simp only [pack, Nat.div_one, show scale 16 = 2 ^ (14 + 10) by decide +kernel, l, show fraction 16 = 10 from rfl,
+      show i.natAbs.log2 + (14 + 10) - 10 = i.natAbs.log2 + 14 by omega, show hidden 16 = 2 ^ 10 from rfl,
+      show infinity 16 = 31744 from rfl]
+    simp [fromInteger, z, withSign] at k ⊢
+    rw [k]
+    split <;> rfl
+  · have k := key 23 126 2139095040 2147483648
+    simp only [pack, Nat.div_one, show scale 32 = 2 ^ (126 + 23) by decide +kernel, l, show fraction 32 = 23 from rfl,
+      show i.natAbs.log2 + (126 + 23) - 23 = i.natAbs.log2 + 126 by omega, show hidden 32 = 2 ^ 23 from rfl,
+      show infinity 32 = 2139095040 from rfl]
+    simp [fromInteger, z, withSign] at k ⊢
+    rw [k]
+    split <;> rfl
+  · have k := key 52 1022 9218868437227405312 9223372036854775808
+    simp only [pack, Nat.div_one, show scale 64 = 2 ^ (1022 + 52) by decide +kernel, l, show fraction 64 = 52 from rfl,
+      show i.natAbs.log2 + (1022 + 52) - 52 = i.natAbs.log2 + 1022 by omega, show hidden 64 = 2 ^ 52 from rfl,
+      show infinity 64 = 9218868437227405312 from rfl]
+    simp [fromInteger, z, withSign] at k ⊢
+    rw [k]
+    split <;> rfl
+
+/-! ## 29C04 and 29C05: one truncation for the ordinary and the saturating conversion -/
+
+/-- The operation of `FloatingFold.integer` for each signedness. -/
+def name (s : Bool) : String := if s then "FPTOSI" else "FPTOUI"
+
+/-- The integer that the result represents. -/
+def number (s : Bool) {w : Nat} (x : BitVec w) : Int := if s then x.toInt else (x.toNat : Int)
+
+theorem integer_eq (w : Nat) (s : Bool) {v : Nat} (x : BitVec v) : integer w (name s) x =
+    if nan x then none else if number s (sat w s (toInt w 0 x)) = toInt w 0 x then some (sat w s (toInt w 0 x))
+    else none := by
+  cases s <;> cases h : nan x <;> simp [integer, name, number, h]
+
+/-- 29C05: each defined ordinary result is the saturating result. -/
+theorem integer_saturating {v w : Nat} {s : Bool} {x : BitVec v} {y : BitVec w} (h : integer w (name s) x = some y) :
+    saturatingInteger w s x = y := by
+  rw [integer_eq] at h
+  cases n : nan x with
+  | true => simp [n] at h
+  | false =>
+    simp only [n, Bool.false_eq_true, ite_false] at h
+    split at h
+    · simpa [saturatingInteger, n] using h
+    · cases h
+
+/-- `Binary32.decodeInt` is the truncation of each finite binary32 value. -/
+theorem decodeInt_eq (v : Nat) (x : BitVec 32) (fin : Binary32.magnitude x < 255 * Binary32.unit) :
+    Binary32.decodeInt x = toInt v 0 x := by
+  have m : magnitude x = Binary32.magnitude x := rfl
+  have i : inf x = false := by
+    rw [inf, m]; simp only [beq_eq_false_iff_ne, ne_eq]
+    rw [show infinity 32 = 255 * 2 ^ 23 by decide +kernel]
+    unfold Binary32.unit at fin; omega
+  have sg : (x.toNat < Binary32.sign) ↔ x.msb = false := by
+    rw [BitVec.msb_eq_decide]; simp [Binary32.sign]
+  have rq : ∀ a b, roundQuotient 0 x.msb a b = a / b := fun a b => by simp [roundQuotient]
+  have q : units x / scale 32 = if Binary32.magnitude x < 127 * Binary32.unit then 0
+      else Binary32.scaled (Binary32.magnitude x) / Binary32.unit := by
+    rw [show scale 32 = 2 ^ 149 by decide +kernel, units, m, show hidden 32 = 2 ^ 23 from rfl]
+    unfold Binary32.scaled Binary32.unit
+    generalize Binary32.magnitude x = a
+    have r : a % 2 ^ 23 < 2 ^ 23 := Nat.mod_lt _ (by decide)
+    by_cases s : a < 2 ^ 23
+    · rw [ite_eq_left s, ite_eq_left (by omega)]
+      exact Nat.div_eq_of_lt (Nat.lt_trans s (by decide +kernel))
+    · rw [ite_eq_right s, Nat.shiftLeft_eq]
+      by_cases l : a < 127 * 2 ^ 23
+      · rw [ite_eq_left l]
+        apply Nat.div_eq_of_lt
+        calc (2 ^ 23 + a % 2 ^ 23) * 2 ^ (a / 2 ^ 23 - 1) < 2 ^ 24 * 2 ^ (a / 2 ^ 23 - 1) :=
+              Nat.mul_lt_mul_of_pos_right (by omega) (Nat.two_pow_pos _)
+          _ ≤ 2 ^ 24 * 2 ^ 125 := Nat.mul_le_mul_left _ (Nat.pow_le_pow_right (by decide) (by omega))
+          _ = 2 ^ 149 := by decide +kernel
+      · rw [ite_eq_right l, show a / 2 ^ 23 - 1 = (a / 2 ^ 23 - 127) + 126 by omega, Nat.pow_add, ← Nat.mul_assoc,
+          show (2 : Nat) ^ 149 = 2 ^ 23 * 2 ^ 126 by decide +kernel]
+        exact Nat.mul_div_mul_right _ _ (Nat.two_pow_pos _)
+  simp only [toInt, i, Bool.false_eq_true, ite_false, rq, q, signed, Binary32.decodeInt, sg]
+  cases x.msb <;> simp
+
+/-- `truncateFP` has a separate path for 32 bits. It is the same function. -/
+theorem truncate_eq {v w : Nat} (s : Bool) (x : BitVec v) : truncateFP (w := w) s (.val x) =
+    match integer w (name s) x with
+    | none => .poison
+    | some y => .val y := by
+  unfold truncateFP
+  split
+  · next hv =>
+    subst hv
+    split
+    · next hw =>
+      subst hw
+      have ne : 255 * Binary32.unit = infinity 32 := by decide +kernel
+      have m : magnitude x = Binary32.magnitude x := rfl
+      simp only [Binary32.toInteger, integer_eq]
+      by_cases fin : Binary32.magnitude x < 255 * Binary32.unit
+      · have n : nan x = false := by rw [nan_iff, m]; simp; omega
+        rw [decodeInt_eq 32 x fin]
+        generalize toInt 32 0 x = i
+        simp only [fin, n, true_and, Bool.false_eq_true, ite_false]
+        cases s
+        · by_cases r : 0 ≤ i ∧ i < 4294967296
+          · have e : sat 32 false i = BitVec.ofInt 32 i := by simp only [sat]; congr 1; simp; omega
+            have k : number false (BitVec.ofInt 32 i) = i := by
+              simp only [number, Bool.false_eq_true, ite_false, BitVec.toNat_ofInt]; omega
+            simp [r, e, k]
+          · have k : ¬ number false (sat 32 false i) = i := by
+              have := (sat 32 false i).isLt
+              simp only [number, Bool.false_eq_true, ite_false]; omega
+            simp [k]; omega
+        · by_cases r : -2147483648 ≤ i ∧ i < 2147483648
+          · have e : sat 32 true i = BitVec.ofInt 32 i := by simp only [sat]; congr 1; simp; omega
+            have k : number true (BitVec.ofInt 32 i) = i := by
+              simp only [number, ite_true, BitVec.toInt_ofInt]
+              exact Int.bmod_eq_of_le (by omega) (by omega)
+            simp [r, e, k]
+          · have k : ¬ number true (sat 32 true i) = i := by
+              have a := BitVec.toInt_lt (x := sat 32 true i)
+              have b := BitVec.le_toInt (x := sat 32 true i)
+              simp only [number, ite_true]; omega
+            simp [k]; omega
+      · simp only [fin, false_and, ite_false]
+        by_cases n : nan x = true
+        · simp [n]
+        · have i : inf x = true := by
+            rw [nan_iff, m] at n; rw [inf, m]
+            simp at n ⊢; omega
+          have big : ¬ number s (sat 32 s (toInt 32 0 x)) = toInt 32 0 x := by
+            have v : toInt 32 0 x = if x.msb then -4294967296 else 4294967296 := by
+              simp only [toInt, i, ite_true, signed]; cases x.msb <;> rfl
+            generalize sat 32 s (toInt 32 0 x) = z
+            have h1 := z.isLt
+            have h2 := BitVec.toInt_lt (x := z)
+            have h3 := BitVec.le_toInt (x := z)
+            rw [v]; unfold number
+            cases s <;> cases x.msb <;> simp <;> omega
+          simp [n, big]
+    · unfold truncateFP.generic name; rfl
+  · unfold truncateFP.generic name; rfl
+
+/-- 29C05: the saturating conversion refines the ordinary one. The converse is false. -/
+theorem saturate (e : Env) (s : Bool) {v w : Nat} (x : Expr v) :
+    Refines ((Expr.fromFP s x : Expr w).eval e) ((Expr.fromFPSat s x : Expr w).eval e) := by
+  simp only [Expr.eval]
+  cases x.eval e with
+  | poison => rw [truncateFP_poison]; trivial
+  | val x =>
+    rw [truncate_eq]
+    cases h : integer w (name s) x with
+    | none => trivial
+    | some y => simp only [integer_saturating h]; exact .refl _
+
+/-! ## 29C06 and 29C07: an integer without rounding -/
+
+/-- The significand of the format of width `f` holds each integer up to this one. -/
+def exactLimit (f : Nat) : Nat := 2 ^ (fraction f + 1)
+
+theorem exact_fits {f n S : Nat} (h : n ≤ exactLimit f) : Fits f (n * 2 ^ S) := by
+  rcases Nat.lt_or_eq_of_le h with l | l
+  · exact fits_scaled S (by rw [hidden, ← Nat.pow_succ']; exact l)
+  · subst l
+    rw [exactLimit, ← Nat.pow_add, ← Nat.one_mul (2 ^ _)]
+    exact fits_scaled _ (by have := hidden_pos f; omega)
+
+theorem exact_pattern {f n S : Nat} (h : n ≤ exactLimit f) (sc : scale f = 2 ^ S)
+    (room : (S + 3) * hidden f ≤ infinity f) : pattern f (n * scale f) < infinity f := by
+  rw [sc]
+  have lt : n * 2 ^ S < 2 ^ (fraction f + 2 + S) := by
+    rw [Nat.pow_add]
+    refine Nat.mul_lt_mul_of_pos_right (Nat.lt_of_le_of_lt h ?_) (Nat.two_pow_pos _)
+    exact Nat.pow_lt_pow_right (by decide) (by omega)
+  refine Nat.lt_of_lt_of_le (pattern_lt (exact_fits h) lt) (Nat.le_trans (Nat.mul_le_mul_right _ ?_) room)
+  omega
+
+/-- 29C06: each integer up to the limit has an exact value, and truncation gives it back. -/
+theorem exact_integer {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int} (h : i.natAbs ≤ exactLimit f) (v : Nat) :
+    nan (fromInteger f i) = false ∧ toInt v 0 (fromInteger f i) = i := by
+  have ⟨S, sc, room, fp, top⟩ : ∃ S, scale f = 2 ^ S ∧ (S + 3) * hidden f ≤ infinity f ∧ 0 < f ∧ 0 < scale f := by
+    rcases hf with rfl | rfl | rfl
+    · exact ⟨24, by decide +kernel⟩
+    · exact ⟨149, by decide +kernel⟩
+    · exact ⟨1074, by decide +kernel⟩
+  have fit : Fits f (i.natAbs * scale f) := by rw [sc]; exact exact_fits h
+  have lt := exact_pattern h sc room
+  have e : fromInteger f i = withSign (decide (i < 0)) (pattern f (i.natAbs * scale f)) := by
+    have p := pack_fits (decide (i < 0)) (b := 1) (by decide) fit lt
+    rw [Nat.mul_one] at p
+    rw [fromInteger_eq hf, p]
+  have m := withSign_magnitude fp (decide (i < 0)) (infinity_lt f lt)
+  have n : inf (withSign (decide (i < 0)) (pattern f (i.natAbs * scale f)) : BitVec f) = false := by
+    rw [inf, m]; simp; omega
+  rw [e]
+  refine ⟨by rw [nan_iff, m]; simp; omega, ?_⟩
+  rw [toInt, n, withSign_msb fp _ (infinity_lt f lt), units_pattern fp _ fit lt]
+  simp only [roundQuotient, Nat.mul_div_cancel _ top, Nat.mul_mod_left, signed, Bool.false_eq_true, ite_false]
+  by_cases z : i < 0 <;> simp [z] <;> omega
+
+theorem sat_number (s : Bool) {v : Nat} (x : BitVec v) : sat v s (number s x) = x := by
+  by_cases z : v = 0
+  · subst z; exact Subsingleton.elim _ _
+  have q : (2 : Int) ^ (v - 1) = ((2 ^ (v - 1) : Nat) : Int) := by simp
+  have two := two_top (Nat.pos_of_ne_zero z)
+  cases s
+  · have l := x.isLt
+    have : sat v false (number false x) = BitVec.ofInt v (x.toNat : Int) := by
+      simp only [sat, number, Bool.false_eq_true, ite_false, q]; congr 1; omega
+    rw [this]; simp
+  · have a := BitVec.toInt_lt (x := x)
+    have b := BitVec.le_toInt (x := x)
+    have : sat v true (number true x) = BitVec.ofInt v x.toInt := by
+      simp only [sat, number, ite_true]; congr 1; omega
+    rw [this]; simp
+
+/-- The conversion back to an integer, with or without saturation. -/
+def back (sat s : Bool) {f v : Nat} (x : Expr f) : Expr v := if sat then .fromFPSat s x else .fromFP s x
+
+/-- 29C07, the interface for an integer fact: the magnitude of `x` is at most the limit of the format.
+
+WAITS FOR 2.7 A: a fact of an edge or of another block gives `fact`. The theorems below get it from the
+width of the integer and from the mask of a G_AND. -/
+theorem trip_bounded (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (hf : f = 16 ∨ f = 32 ∨ f = 64)
+    (fact : ∀ y, x.eval e = .val y → (number s y).natAbs ≤ exactLimit f) :
+    (back sat s (.toFP s x : Expr f) : Expr v).eval e = x.eval e := by
+  cases h : x.eval e with
+  | poison => cases sat <;> simp [back, Expr.eval, h, convert, truncateFP_poison]
+  | val y =>
+    obtain ⟨n, i⟩ := exact_integer hf (fact y h) v
+    have c : (if s then y.toInt else (y.toNat : Int)) = number s y := rfl
+    cases sat <;>
+      simp only [back, Bool.false_eq_true, ite_false, ite_true, Expr.eval, h, convert, c, truncate_eq, integer_eq,
+        saturatingInteger, n, i, sat_number]
+
+/-- The width of an integer bounds its magnitude. -/
+theorem width_fact (s : Bool) {v k : Nat} (y : BitVec v) (small : v ≤ k + s.toNat) : (number s y).natAbs ≤ 2 ^ k := by
+  cases s
+  · refine Nat.le_trans (Nat.le_of_lt ?_) (Nat.pow_le_pow_right (by decide) small)
+    simp only [number, Bool.false_eq_true, ite_false, Int.natAbs_natCast]
+    exact y.isLt
+  · have a := BitVec.toInt_lt (x := y)
+    have b := BitVec.le_toInt (x := y)
+    have q : (2 : Int) ^ (v - 1) = ((2 ^ (v - 1) : Nat) : Int) := by simp
+    refine Nat.le_trans (m := 2 ^ (v - 1)) ?_ (Nat.pow_le_pow_right (by decide) (by simp at small; omega))
+    simp only [number, ite_true]; omega
+
+/-- So does the mask of a G_AND. For a signed integer the mask must also clear the sign bit. -/
+theorem mask_fact (e : Env) (s : Bool) {v : Nat} (x : Expr v) (m : BitVec v) (sign : s = false ∨ 2 * m.toNat < 2 ^ v)
+    (y : BitVec v) (h : (Expr.bin .and x (.lit m)).eval e = .val y) : (number s y).natAbs ≤ m.toNat := by
+  have le : y.toNat ≤ m.toNat := by
+    simp only [Expr.eval, Op.eval] at h
+    cases k : x.eval e with
+    | poison => rw [k] at h; cases h
+    | val z =>
+      rw [k] at h
+      simp only [band, strict, Value.val.injEq] at h
+      rw [← h, BitVec.toNat_and]; exact Nat.and_le_right
+  rcases sign with rfl | l
+  · simpa [number] using le
+  · have : y.toInt = y.toNat := BitVec.toInt_eq_toNat_of_lt (by omega)
+    cases s <;> simp [number, this] <;> exact le
+
+/-- The width of the integer is the fact. -/
+theorem trip_width (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (hf : f = 16 ∨ f = 32 ∨ f = 64)
+    (small : v ≤ fraction f + 1 + s.toNat) : (back sat s (.toFP s x : Expr f) : Expr v).eval e = x.eval e :=
+  trip_bounded e sat s x hf fun y _ => width_fact s y small
+
+/-- The mask of a G_AND is the fact. -/
+theorem trip_masked (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (m : BitVec v) (hf : f = 16 ∨ f = 32 ∨ f = 64)
+    (small : m.toNat ≤ exactLimit f) (sign : s = false ∨ 2 * m.toNat < 2 ^ v) :
+    (back sat s (.toFP s (.bin .and x (.lit m)) : Expr f) : Expr v).eval e = (Expr.bin .and x (.lit m)).eval e :=
+  trip_bounded e sat s _ hf fun y h => Nat.le_trans (mask_fact e s x m sign y h) small
+
+/-- A binary32 value to bf16 and back to binary32: the instructions of `region_convert.bfloat_steps`. -/
+def throughBFloat (x : Expr 32) : Expr 32 :=
+  .shl (.resize false (.resize false (.lshr (.bin .add (.bin .add x (.lit 0x7fff#32))
+    (.bin .and (.lshr x (.lit 16#32)) (.lit 1#32))) (.lit 16#32) : Expr 32) : Expr 16)) (.lit 16#32)
+
+/-- The significand of bf16 has 8 bits, so it holds each integer up to 256. -/
+theorem bfloat_exact {i : Int} (h : i.natAbs ≤ 256) :
+    ((((fromInteger 32 i + 0x7fff#32 + ((fromInteger 32 i >>> 16) &&& 1#32)) >>> 16).setWidth 16).setWidth 32 <<< 16 :
+      BitVec 32) = fromInteger 32 i := by
+  have key : ∀ (n : Fin 257) (s : Bool), ((((fromInteger 32 (if s then -(n.val : Int) else n.val) + 0x7fff#32 +
+      ((fromInteger 32 (if s then -(n.val : Int) else n.val) >>> 16) &&& 1#32)) >>> 16).setWidth 16).setWidth 32 <<< 16 :
+      BitVec 32) = fromInteger 32 (if s then -(n.val : Int) else n.val) := by decide +kernel
+  have k := key ⟨i.natAbs, by omega⟩ (decide (i < 0))
+  have e : (if decide (i < 0) then -((i.natAbs : Nat) : Int) else (i.natAbs : Nat)) = i := by
+    simp only [decide_eq_true_eq]; split <;> omega
+  simpa only [e] using k
+
+/-- 29C07 for bf16, the interface for an integer fact: the magnitude of `x` is at most 256. -/
+theorem trip_bfloat_bounded (e : Env) (sat s : Bool) {v : Nat} (x : Expr v)
+    (fact : ∀ y, x.eval e = .val y → (number s y).natAbs ≤ 256) :
+    (back sat s (throughBFloat (.toFP s x)) : Expr v).eval e = x.eval e := by
+  have same : (throughBFloat (.toFP s x)).eval e = (Expr.toFP s x : Expr 32).eval e := by
+    cases h : x.eval e with
+    | poison => simp [throughBFloat, Expr.eval, h, convert, Op.eval, add, band, strict, shift, resizeVal]
+    | val y =>
+      have c : (if s then y.toInt else (y.toNat : Int)) = number s y := rfl
+      have k := bfloat_exact (fact y h)
+      simp only [throughBFloat, Expr.eval, h, convert, c, Op.eval, add, band, strict, shift, resizeVal]
+      simpa using k
+  rw [← trip_bounded e sat s (f := 32) x (.inr (.inl rfl)) fun y h => Nat.le_trans (fact y h) (by decide)]
+  cases sat <;> simp only [back, Bool.false_eq_true, ite_false, ite_true, Expr.eval, same]
+
+theorem trip_bfloat_width (e : Env) (sat s : Bool) {v : Nat} (x : Expr v) (small : v ≤ 8 + s.toNat) :
+    (back sat s (throughBFloat (.toFP s x)) : Expr v).eval e = x.eval e :=
+  trip_bfloat_bounded e sat s x fun y _ => width_fact s y small
+
+theorem trip_bfloat_masked (e : Env) (sat s : Bool) {v : Nat} (x : Expr v) (m : BitVec v) (small : m.toNat ≤ 256)
+    (sign : s = false ∨ 2 * m.toNat < 2 ^ v) :
+    (back sat s (throughBFloat (.toFP s (.bin .and x (.lit m)))) : Expr v).eval e = (Expr.bin .and x (.lit m)).eval e :=
+  trip_bfloat_bounded e sat s _ fun y h => Nat.le_trans (mask_fact e s x m sign y h) small
+
+/-! ## The denormal mode
+
+A denormal mode changes a subnormal operand to a zero, or a subnormal result to a zero. These two theorems say
+that it has no effect on a conversion between an integer and floating point. -/
+
+/-- A subnormal operand and a zero give the integer 0. -/
+theorem toInt_small {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {x : BitVec f} (h : magnitude x < hidden f) (v : Nat) :
+    toInt v 0 x = 0 := by
+  have ⟨a, b⟩ : hidden f ≤ scale f ∧ hidden f ≤ infinity f := by rcases hf with rfl | rfl | rfl <;> decide +kernel
+  have i : inf x = false := by rw [inf]; simp; omega
+  simp only [toInt, i, Bool.false_eq_true, ite_false, units, h, ite_true, roundQuotient,
+    Nat.div_eq_of_lt (Nat.lt_of_lt_of_le h a), Bool.and_false, signed]
+  cases x.msb <;> rfl
+
+/-- The result for an integer that is not zero is not subnormal. -/
+theorem fromInteger_normal {f : Nat} (hf : f = 16 ∨ f = 32 ∨ f = 64) {i : Int} (nz : i ≠ 0) :
+    hidden f ≤ magnitude (fromInteger f i) := by
+  have ⟨S, sc, le, fp, top⟩ : ∃ S, scale f = 2 ^ S ∧ fraction f + 1 ≤ S ∧ 0 < f ∧ hidden f ≤ infinity f := by
+    rcases hf with rfl | rfl | rfl
+    · exact ⟨24, by decide +kernel⟩
+    · exact ⟨149, by decide +kernel⟩
+    · exact ⟨1074, by decide +kernel⟩
+  have n : i.natAbs ≠ 0 := by omega
+  have l : (i.natAbs * 2 ^ S).log2 = i.natAbs.log2 + S :=
+    log2_scaled S (Nat.log2_self_le n) (by rw [← Nat.pow_succ']; exact Nat.lt_log2_self)
+  have inf_lt : infinity f < 2 ^ (f - 1) := Nat.sub_lt (Nat.two_pow_pos _) (hidden_pos f)
+  rw [fromInteger_eq hf, sc]
+  simp only [pack, Nat.div_one, l]
+  have ge : hidden f ≤ (i.natAbs.log2 + S - fraction f) * hidden f := Nat.le_mul_of_pos_left _ (by omega)
+  split
+  · simp only [Nat.reduceBEq, Bool.false_and, Bool.or_self, Bool.false_eq_true, ite_false]
+    rw [withSign_magnitude fp _ inf_lt]; exact top
+  · next lt =>
+    dsimp only
+    rw [withSign_magnitude fp _ (infinity_lt f (by omega))]
+    omega
+
+/-! ## The sequences of `region_convert.bfloat_steps` -/
+
+/-- The integer instructions after the conversion to binary32 are `BFloat.round`. -/
+theorem bfloatFrom_eq (x : BitVec 32) :
+    ((x + 0x7fff#32 + ((x >>> 16) &&& 1#32)) >>> 16).setWidth 16 = BFloat.round x := by
+  apply BitVec.eq_of_toNat_eq
+  have l := x.isLt
+  simp only [BFloat.round, BitVec.toNat_setWidth, BitVec.toNat_ushiftRight, BitVec.toNat_add, BitVec.toNat_and,
+    BitVec.toNat_ofNat, Nat.shiftRight_eq_div_pow, Nat.reducePow, Nat.reduceMod, Nat.and_one_is_mod]
+  omega
+
+/-- A bf16 value is the upper half of a binary32 value. -/
+theorem bfloatTo_eq (x : BitVec 16) : x.setWidth 32 <<< 16 = BitVec.ofNat 32 (x.toNat * 65536) := by
+  apply BitVec.eq_of_toNat_eq
+  have l := x.isLt
+  simp only [BitVec.toNat_shiftLeft, BitVec.toNat_setWidth, BitVec.toNat_ofNat, Nat.shiftLeft_eq, Nat.reducePow]
+  omega
+
+end GMIR.FPConvert

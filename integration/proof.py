@@ -17,6 +17,7 @@ import frozen
 import library_cache
 import models
 import pairs
+import region_convert
 import traps
 from dependencies import checker_files
 from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, is_partial, read_rewrite, parse, sample
@@ -660,7 +661,8 @@ def narrow_div(dag, src, dst):
 def specialized_step(dag, src, dst):
     for step, term in (("narrowDiv", narrow_div(dag,src,dst)),
                        ("bufferMask", buffer_mask(dag["nodes"],src,dst)),
-                       ("bitField", field_step(dag["nodes"],src,dst))):
+                       ("bitField", field_step(dag["nodes"],src,dst)),
+                       ("conversion", region_convert.rule(dag["nodes"],src,dst))):
         if term:
             return step, term
     return None, None
@@ -1312,7 +1314,7 @@ theorem verified : rewrite.Valid := by
                 demand(term)
                 source += f"  · exact {term}\n"
                 continue
-            if step in ("narrowDiv", "bufferMask", "bitField"):
+            if step in ("narrowDiv", "bufferMask", "bitField", "conversion"):
                 kind, term = specialized_step(dag, src, dst)
                 demand(kind == step)
                 source += f"  · exact {term}\n"

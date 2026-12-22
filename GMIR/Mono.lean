@@ -143,12 +143,26 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .copySign x y => x.monoOn ok && y.monoOn ok
   | _, .fpClass _ x => x.monoOn ok
   | _, .fcmp _ x y => x.monoOn ok && y.monoOn ok
+  | _, .fromFPSat _ x => x.monoOn ok
+  | _, .fromFP _ x => x.monoOn ok
+  | _, .toFP _ x => x.monoOn ok
   | _, _ => false
 
 def Pieces.monoOn (ok : Nat → Nat → Bool) : {v : Nat} → Pieces v → Bool
   | _, .last x => x.monoOn ok
   | _, .more x rest => x.monoOn ok && rest.monoOn ok
 end
+
+/-- A conversion of poison is poison on each path of `truncateFP`. -/
+theorem truncateFP_poison {v w : Nat} (s : Bool) : truncateFP (w := w) s (.poison : Value v) = .poison := by
+  unfold truncateFP
+  split
+  · next h =>
+    subst h
+    split
+    · next h => subst h; rfl
+    · rfl
+  · rfl
 
 /-- The new environment refines the old one on the permitted registers. -/
 def EnvRefines (ok : Nat → Nat → Bool) (e e' : Env) : Prop :=
@@ -319,10 +333,24 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.eval]
     exact mono2 (fun u => by cases u <;> rfl) (fun u => by cases u <;> rfl)
       (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .fromFPSat _ x, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    rcases refines_iff.1 (Expr.eval_mono x m) with p | p
+    · rw [p]; trivial
+    · rw [p]; exact .refl _
+  | _, .fromFP _ x, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    exact mono1 (truncateFP_poison _) (Expr.eval_mono x m)
+  | _, .toFP _ x, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    exact mono1 rfl (Expr.eval_mono x m)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
   | _, .fpSign .., m
-  | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m => by
+  | _, .fpResize .., m => by
     simp [Expr.monoOn] at m
 
 theorem Pieces.eval_mono : {v w : Nat} → (xs : Pieces v) → xs.monoOn ok = true →
@@ -386,11 +414,12 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
   | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
-  | _, .fpClass .., _, _ | _, .fcmp .., _, _ => rfl
+  | _, .fpClass .., _, _ | _, .fcmp .., _, _ | _, .fromFPSat .., _, _
+  | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
-  | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _ => by
+  | _, .fpResize .., m, _ => by
     simp [Expr.monoOn] at m
 end
 

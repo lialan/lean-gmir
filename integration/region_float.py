@@ -27,10 +27,13 @@ call it, in `region_replay.project`. The sign operations, G_FCONSTANT and G_BITC
 instructions, so a function without another FP operation gets a normal function verdict. The claim
 about that `Program` is the claim of GMIR/FPProgram.lean (`fpProgram_det`). G_FCMP, G_IS_FPCLASS and
 G_FCOPYSIGN are deterministic and have an expression of their own (float_ops.py), so they get a verdict too.
+The same applies to the integer conversions of region_convert.py: `expanded` writes one with a bf16 side as
+a sequence.
 
-WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. A
-conversion, G_FCANONICALIZE, an arithmetic operation or G_FSQRT stays an unmodeled operation there, and
-it blocks each function verdict. WAITS FOR 2.9 A3: other denormal modes, and f64 to bf16. WAITS FOR 2.9 C2:
+WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. G_FPEXT,
+G_FPTRUNC, G_FCANONICALIZE, an arithmetic operation or G_FSQRT stays an unmodeled operation there, and it
+blocks each function verdict. WAITS FOR 2.9 A3: other denormal modes, f64 to bf16, and a wide integer to
+bf16. WAITS FOR 2.9 C2:
 flags. WAITS FOR 2.9 D1: vectors.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
@@ -46,6 +49,7 @@ from mir import Invalid
 from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
 import region_choice
+import region_convert
 import region_vector
 from region_choice import UNDEF, ChoiceProgram, lean_site
 from region_program import Program, Unsupported, echo_inst, echo_term, lean_list, lean_term, width
@@ -131,7 +135,8 @@ BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
 # The operations that have a choice, because they can make a NaN.
 ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT")
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
-OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST")
+OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
+              *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
 TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_SELECT", "phi")
 # Function attributes that give a permission or change a mode, unless they have the default value.
@@ -222,8 +227,12 @@ def constant(f, text):
 # Environment
 
 
-def environment(text, name):
+def environment(text, name, conversion=False):
     """None if the snapshot shows the default FP environment of the function, else the gap.
+
+    `conversion` is for the operations of region_convert.py. They need the default rounding mode and no
+    permission, but their result is the same in each denormal mode and IEEE mode: a rounded integer is never
+    subnormal, and a subnormal operand gives the integer of a zero (`fromInteger_normal` and `toInt_small` in GMIR/FPInteger.lean).
 
     Two sources must agree. The IR attributes can state a dynamic mode, and `machineFunctionInfo`
     cannot. A test can change only the second. A printed dump has no IR function, so its
@@ -238,16 +247,16 @@ def environment(text, name):
     words = functions[name]["header"].split()
     for k, w in enumerate(words):
         key = w.strip('"')
-        if "denormal" in key or key == "strictfp":
+        if "denormal" in key and not conversion or key == "strictfp":
             return "fp-environment: " + key
-        if key in FREE_ATTRIBUTES and words[k + 1:k + 3] != ["=", '"' + ("true" if key == "amdgpu-ieee" else "false") + '"']:
+        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and words[k + 1:k + 3] != ["=", '"' + ("true" if key == "amdgpu-ieee" else "false") + '"']:
             return "fp-environment: " + key
     properties = read_functions(text)[name].get("properties")
     info = properties.get("machineFunctionInfo", {}) if isinstance(properties, dict) else None
     mode = info.get("mode", {}) if isinstance(info, dict) else None
     if not isinstance(mode, dict) or not mode.keys() <= set(MODES):
         return "fp-environment-unknown: machineFunctionInfo"
-    changed = [k for k in MODES if k != "dx10-clamp" and str(mode.get(k, "true")) != "true"]
+    changed = [k for k in MODES if k != "dx10-clamp" and not conversion and str(mode.get(k, "true")) != "true"]
     return "fp-environment: " + changed[0] if changed else None
 
 
@@ -412,11 +421,13 @@ def unknown_environment():
     return "fp-environment-unknown: no snapshot"
 
 
-def projected(doc, gap=unknown_environment):
+def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
     """The graph of the production path. A graph with an FP form that this module cannot read is unchanged.
 
     An operation of ARITHMETIC keeps the effect `unmodeled-opcode`. Its key names the formats, because the
-    types do not. `gap()` is the result of `environment`. Only a function with G_FCMP needs it here.
+    types do not. The same applies to an integer conversion if `conversion_gap()` is a reason (`environment`
+    with `conversion`). Without a reason, `expanded` gives the instructions of a conversion with a bf16 side.
+    `gap()` is the result of `environment` without `conversion`. Only a function with G_FCMP needs it here.
     """
     if not any(map(has_float, declared(doc)["instrs"])):
         return doc
@@ -426,16 +437,33 @@ def projected(doc, gap=unknown_environment):
         return doc
     if any(op == "G_FCMP" for op, *_ in found.values()) and gap():
         return doc
+    blocked = any(op in region_convert.KEYS for op, *_ in found.values()) and conversion_gap()
     instrs, effects = [], {i["id"]: i["effects"] for i in doc["instrs"]}
     for ins in whole["instrs"]:
         op, formats, value = found.get(ins["id"], (None, (), None))
-        if op in ARITHMETIC:
+        if op in region_convert.KEYS and not blocked:
+            ins = dict(ins, opKey=op, effects=None, valueIdentity="structural")
+        elif op in ARITHMETIC or op in region_convert.KEYS:
             ins = dict(ins, opKey=":".join([op, *(f.name for f in formats)]), valueIdentity="unique",
                        effects=dict(effects[ins["id"]], unknowns=["unmodeled-opcode"]))
         elif op:
             ins = lowered(ins, op, formats, value)
         instrs.append(ins)
-    return dict(whole, instrs=instrs)
+    whole = dict(whole, instrs=instrs)
+    return whole if blocked else expanded(whole, found)
+
+
+def through_single(op, formats):
+    """An integer conversion with a bf16 side. `region_convert.bfloat_steps` gives its instructions."""
+    return op in region_convert.KEYS and BFLOAT in formats
+
+
+def expanded(graph, found):
+    """The graph with a sequence for each conversion with a bf16 side. The production path and `FPProgram` use it."""
+    steps = {ins["id"]: region_convert.bfloat_steps(ins, found[ins["id"]][0])
+             if ins["id"] in found and through_single(*found[ins["id"]][:2]) else [ins] for ins in graph["instrs"]}
+    return dict(graph, instrs=[x for ins in graph["instrs"] for x in steps[ins["id"]]],
+                blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in steps[i]]) for b in graph["blocks"]])
 
 
 def operation(key, extra, out, types, printed=()):
@@ -456,6 +484,14 @@ def operation(key, extra, out, types, printed=()):
         return numeric(key, extra, out, types)
     if extra or len(types) != 1:
         raise Unsupported("unmodeled-opcode")
+    if key in region_convert.KEYS:
+        whole, fp = region_convert.sides(key, out, types[0])
+        f = format_of(fp)
+        if not integer(whole) or not region_convert.legal(key, width(bits(out)), width(bits(types[0]))):
+            raise Unsupported("operand-type")
+        if f is BFLOAT and key in region_convert.FROM_INTEGER and width(whole) > region_convert.BFLOAT_INTEGER:
+            raise Unsupported("fp-conversion: integer to bf16")  # WAITS FOR 2.9 A3
+        return key, (f,), None
     if key == "G_BITCAST":
         if not all(integer(bits(t)) for t in (out, types[0])) or bits(out) != bits(types[0]):
             raise Unsupported("unmodeled-type")
@@ -500,12 +536,16 @@ def numeric(key, extra, out, types):
 
 
 class FPProgram(ChoiceProgram):
-    """One side as `GMIR.FPProgram`. `gap` is the result of `environment`."""
+    """One side as `GMIR.FPProgram`. `gap` and `conversion_gap` are the results of `environment`."""
 
-    def __init__(self, graph, gap="fp-environment-unknown: no snapshot", names=None, order=None):
+    def __init__(self, graph, gap="fp-environment-unknown: no snapshot", names=None, order=None,
+                 conversion_gap="fp-environment-unknown: no snapshot"):
         graph, self.floating = imported(graph)
-        if gap and any(op in ARITHMETIC or op == "G_FCMP" for op, *_ in self.floating.values()):
-            raise Unsupported(gap)
+        for reason, keys in (gap, (*ARITHMETIC, "G_FCMP")), (conversion_gap, region_convert.KEYS):
+            if reason and any(op in keys for op, *_ in self.floating.values()):
+                raise Unsupported(reason)
+        graph = expanded(graph, self.floating)
+        self.floating = {i: x for i, x in self.floating.items() if not through_single(*x[:2])}
         super().__init__(graph, names, order)
 
     def instructions(self, ins):
@@ -513,6 +553,9 @@ class FPProgram(ChoiceProgram):
             return super().instructions(ins)
         op, formats, value = self.floating[ins["id"]]
         sites, reads = self.uses(ins["id"], ins["reads"])
+        if op in region_convert.KEYS:
+            ins = dict(ins, opKey=op, reads=reads, effects=None, valueIdentity="structural")
+            return [*sites, Program.instruction(self, ins)]
         if op not in ARITHMETIC:
             return [*sites, Program.instruction(self, lowered(dict(ins, reads=reads), op, formats, value))]
         dst, atoms = self.names[ins["id"] + "#0"], [self.atom(r) for r in reads]
@@ -567,7 +610,8 @@ def program_of(text, name, side="old"):
     """One side of a claim from raw snapshot text. The environment comes from the same text."""
     if not flags_of(read_functions(text)[name])["isSSA"]:
         raise Unsupported("expected SSA machine code")
-    return FPProgram(graph_of(text, name, side), environment(text, name))
+    return FPProgram(graph_of(text, name, side), environment(text, name),
+                     conversion_gap=environment(text, name, conversion=True))
 
 
 # Execution. The results are untrusted: tests and searches use them, a proof never does.

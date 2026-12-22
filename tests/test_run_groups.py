@@ -42,7 +42,8 @@ unittest.main(None, argv=["watch", sys.argv[1]])
 
 
 def setUpModule():
-    # Some tests have a stand-in for leanchecker or damaged records. No test may see the library cache.
+    # Some tests have a stand-in for leanchecker or damaged records, or are about the groups of the library audit.
+    # No test may see the library cache.
     fx.real_library_checks()
 
 

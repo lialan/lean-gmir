@@ -26,6 +26,7 @@ import fixed_point
 import float_ops
 import proof
 import region_context
+import region_convert
 import region_pointer
 import region_partial
 import region_schedule
@@ -64,7 +65,7 @@ SHAPES = {
     "G_SREM": (2, ".division true false true {0} {1}"), "G_UREM": (2, ".division false false true {0} {1}"),
     **{k: (2, f".bin .{v} {{0}} {{1}}") for k, v in BINARY.items()},
     **{k: (1, f".count .{v} {{0}}") for k, v in COUNT.items()},
-    **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}}
+    **{k: (1, f".truncSat .{v} {{0}}") for k, v in SATURATE.items()}, **region_convert.SHAPES}
 # The operations with a flag that this model states. A flag makes the value poison when its condition
 # fails: `requireBit condition value`. `flagged` in `integration/fixed.py` states the same condition for a
 # local statement, node for node, and Lean compares the two expressions. GMIR/Flags.lean proves what each
@@ -493,6 +494,8 @@ class Program:
                 ok = ok and widths[:2] == [w, w]
             elif key in ("G_SCMP", "G_UCMP"):
                 ok = ok and widths[0] == widths[1] and w >= 2
+            elif key in region_convert.KEYS:
+                ok = ok and region_convert.legal(key, w, widths[0])
             elif key not in COUNT:
                 ok = ok and widths[0] == w
         else:
