@@ -392,7 +392,8 @@ The trusted reader lowers flags into ordinary scalar operations and
 [Arithmetic flags](phase26/flags.md) defines the integer flags in the theorem
 about a whole function. [Shifts](phase26/shifts.md) defines the shifts, their
 amounts and their flags. [Control flow](phase26/control.md) defines select, branches,
-PHIs and returns with poison.
+PHIs and returns with poison. [Fixed-length vectors](phase27/vectors.md) defines the
+lanes, the vector structure operations, dynamic indices and shuffles.
 
 A statement that uses a division which can trap needs the first line
 `undefined division`. Such a division has a divisor that can be zero, or a signed

@@ -139,7 +139,7 @@ class Case:
         self.planner = self.witness = self.relations = self.function = self.composed = self.refuted = None
         self.plan = None
         self.sampled = 0
-        self.attempts, self.rounds, self.release, self.divided = [], [], [], None
+        self.attempts, self.rounds, self.release, self.divided, self.joined = [], [], [], None, set()
         self.unchanged = False
         try:
             self.prepare()
@@ -240,7 +240,7 @@ class Case:
 
     def settle(self, answers):
         """Attach proof results, check each binding and fill the region rows."""
-        self.rows = []
+        self.rows, self.joined = [], set()
         if not self.planner:
             return
         failures = self.planner.closed.failures
@@ -286,6 +286,9 @@ class Case:
                 row["instanceKey"] = x["instanceKey"]
                 if not skip:
                     row["status"], row["reason"] = self.planner.settle(r, answer["status"])
+                    if row["reason"] == "local-counterexample":
+                        # The sampler of the planner did not find it, so no wider region was tried.
+                        self.joined |= self.planner.wider(r)
                 if answer["status"] == "REFUTED":
                     row["counterexample"] = answer["counterexample"]
                     slot = answer["counterexample"]["output"]
@@ -444,6 +447,7 @@ class Case:
         # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
         status, reason = self.summary()
         if proposal is None and status != "REGIONS_PROVED" and reason != "no changed region" and not ready:
+            self.release = sorted(self.joined) if reason == "local-counterexample" else []
             return
         records = self.files["instances.json"]["instances"]
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
@@ -473,7 +477,8 @@ class Case:
                                      leanMs=seen["leanMs"], nativeAxioms=seen["nativeAxioms"])
                 self.planner.log("compose", detail="compiled-transport")
                 return
-            if (cached := os.environ.get("GMIR_CHUNK_CACHE")) and not {"blockOrder", "facts"} & doc.keys() and not ready:
+            if (cached := os.environ.get("GMIR_CHUNK_CACHE")) and not ready and \
+                    not {"blockOrder", "facts", "schedule"} & doc.keys():
                 # Opt-in incremental mode: the same theorem, built as modules with an .olean cache.
                 checked = region_chunks.check_cached(doc, graphs, jobs, cached, contract=self.contract)
             else:
@@ -526,6 +531,8 @@ class Case:
     def wants_other_plan(self):
         """The composition failed for a reason that another alignment can remove, and one is left."""
         f = self.function
+        if self.planner and not f and self.release:
+            return self.planner.expansions < self.budget["maxExpansions"]
         if not (self.planner and f and not (self.composed or self.refuted) and f["status"] == "REGIONS_PROVED"
                 and f.get("reason", "").startswith("composition: ")
                 and not f["reason"].startswith("composition: internal")):
@@ -550,6 +557,7 @@ class Case:
         kept = dict({k: getattr(self, k) for k in self.KEPT}, plan=p.plan, closed=p.closed, local=p.local,
                     failed=p.failed)
         before = digest(self.contract)
+        reason = self.function["reason"][:300] if self.function else "local-counterexample"
         p.failed = {}
         if self.divided:
             # A region has instructions in two blocks. Each part becomes a region with a port between them.
@@ -559,11 +567,11 @@ class Case:
             p.retry()
         elif self.release and p.expansions < self.budget["maxExpansions"]:
             # The composer named context pairs that stand inside a region. They join the changed part.
-            p.log("expand", failure="try-other-cut", detail=self.function["reason"][:300])
+            p.log("expand", failure="try-other-cut", detail=reason)
             p.expansions += 1
             p.retry(self.release, p.plan)
         else:
-            p.log("realign", failure="try-other-cut", detail=self.function["reason"][:300])
+            p.log("realign", failure="try-other-cut", detail=reason)
             p.plan = p.others.pop(0)
             p.retry()
         self.files = {k: v for k, v in self.files.items()

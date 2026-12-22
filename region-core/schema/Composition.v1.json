@@ -54,6 +54,20 @@
    "facts": {
     "list": "any"
    },
+   "schedule": {
+    "object": {
+     "new": {
+      "list": {
+       "list": "int"
+      }
+     },
+     "old": {
+      "list": {
+       "list": "int"
+      }
+     }
+    }
+   },
    "termination": {
     "object": {
      "facts": {

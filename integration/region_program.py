@@ -27,6 +27,7 @@ import proof
 import region_context
 import region_pointer
 import region_partial
+import region_schedule
 import traps
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
@@ -677,6 +678,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if choices and "facts" in doc:
         # The theorems of GMIR/Facts.lean are about `Program`.
         raise Unsupported("nondeterministic-value: contextual facts")
+    if choices and "schedule" in doc:
+        # The theorem of GMIR/Reorder.lean is about `Program`.
+        raise Unsupported("nondeterministic-value: another order of the instructions")
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     size = sum(real[s].size for s in ("old", "new"))
@@ -688,6 +692,11 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     order = doc.get("blockOrder")
     require(order is None or order != sorted(order), "composition.blockOrder is the identity")
     sides = dict(old=real["old"], new=type(real["new"])(graphs["new"], aligned, order))
+    # The steps can also read the instructions of a block in another order (`Program.reorder`).
+    schedule = doc.get("schedule")
+    if schedule is not None:
+        require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
+        sides = {s: region_schedule.arranged(sides[s], schedule[s]) for s in ("old", "new")}
     numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
     renamed = any(a != b for a, b in numbers.items())
     count = len(sides["old"].blocks)
@@ -828,7 +837,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 count_outs = len(step["outs"])
                 keep, slots = step.get("keep", 0) if kind == "region" else 0, step.get("slots")
                 require(type(keep) is int and 0 <= keep < max(count_outs, 1), "composition step keep")
-                require(slots is None or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
+                require("slots" not in step or kind == "region" and type(slots) is list and len(slots) == count_outs - keep
                         and all(type(n) is int for n in slots) and slots == sorted(slots)
                         and sorted(set(slots)) == list(range(len(set(slots)))) and len(set(slots)) < len(slots),
                         "composition step slots")
@@ -922,10 +931,16 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
     kind = "ChoiceProgram" if choices else "Program"
-    out.append(f"def old : {kind} := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
+    first = "Steps" if schedule is not None else ""
+    out.append(f"def old{first} : {kind} := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
     # Each stage has a name for its program and for its theorem. The last one is the claim.
     stages = ["Aligned"] * (order is not None or renamed) + ["Placed"] * (order is not None and renamed) + [""]
-    out.append(f"def new{stages[0]} : {kind} := ⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
+    out.append(f"def new{first or stages[0]} : {kind} := ⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
+    if schedule is not None:
+        back_to = {s: lean_list(lean_list(map(str, row)) for row in region_schedule.codes(schedule[s]))
+                   for s in ("old", "new")}
+        out.append(f"def old : Program := oldSteps.reorder {back_to['old']}")
+        out.append(f"def new{stages[0]} : Program := newSteps.reorder {back_to['new']}")
     if order is not None:
         back = [order.index(k) for k in range(count)]
         out.append(f"def new{stages[1]} : {kind} := newAligned.relabel "
@@ -941,7 +956,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
     lift = f"{kind}.refines_of_factBlocks P G rfl" if facts else f"{kind}.refines_of_blocks G"
-    out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := {lift} (by decide +kernel) {spine}")
+    out.append(f"theorem top{first or stages[0]} : old{first}.Refines new{first or stages[0]} := "
+               f"{lift} (by decide +kernel) {spine}")
+    if schedule is not None:
+        # The kernel checks that each moved instruction is independent of those that it passes.
+        out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := "
+                   "Program.Refines.reorder topSteps (by decide +kernel) (by decide +kernel)")
     if order is not None:
         # The kernel checks that the two lists are inverse and keep the entry block first.
         out.append(f"theorem top{stages[1]} : old.Refines new{stages[1]} := "

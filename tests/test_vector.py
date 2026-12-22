@@ -1,0 +1,589 @@
+"""Fixed-length integer vectors: acceptance cases 27C01 to 27C09.
+
+`run` interprets MIR text from the rules of MachineVerifier.cpp, LangRef and GenericOpcode.md. It uses
+nothing of the pipeline. `Meaning` compares it with the typed operations of GMIR/Vector.lean, and the
+instructions of the importer with `VectorOp.lower`. `Import` checks forms without a claim. `Choices` checks
+the correlation of lanes with the model of region_choice.py. `Production` runs the pairs of vector_cases.py
+through `gmir diff` and strict replay.
+"""
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+import unittest
+
+import flag_cases
+import region_choice
+import region_compose
+import region_fixtures as fx
+import region_graph
+import region_program
+import region_replay
+import region_schedule
+import region_vector
+import test_flags
+import vector_cases
+from mir import Invalid, Unsupported
+from region_core.canon import RegionError, digest, loads
+from region_core.exec import POISON
+from test_region_choice import refines, registers as entry_registers
+from test_region_replay import edit, reseal
+
+AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+OPCODE = re.compile(r"(?:[a-z]+ )*(G_[A-Z_]+|COPY)")
+
+
+def lanes_of(ty):
+    m = re.fullmatch(r"<(\d+) x i(\d+)>", ty)
+    return (int(m[1]), int(m[2])) if m else (None, int(ty[1:]))
+
+
+def split_mask(code):
+    m = re.search(r"shufflemask\((.*)\)", code)
+    return [None if x.strip() in ("undef", "-1") else int(x) for x in m[1].split(",")] if m else None
+
+
+def vector_op(op, ty, args, numbers, mask):
+    """One vector instruction. A vector is a list, and None is poison."""
+    n, w = lanes_of(ty)
+    if op == "G_BUILD_VECTOR":
+        return list(args)
+    if op == "G_BUILD_VECTOR_TRUNC":
+        return [None if x is None else x % (1 << w) for x in args]
+    if op == "G_SPLAT_VECTOR":
+        return [None if args[0] is None else args[0] % (1 << w)] * n
+    if op == "G_CONCAT_VECTORS":
+        return [x for part in args for x in part]
+    if op == "G_EXTRACT_SUBVECTOR":
+        return args[0][numbers[-1]:numbers[-1] + n]
+    if op == "G_INSERT_SUBVECTOR":
+        at = numbers[-1]
+        return [args[1][k - at] if at <= k < at + len(args[1]) else x for k, x in enumerate(args[0])]
+    if op == "G_SHUFFLE_VECTOR":
+        both = args[0] + args[1]
+        return [None if k is None else both[k] for k in mask]
+    index, vector = args[-1], args[0]
+    legal = index is not None and index < len(vector)
+    if op == "G_EXTRACT_VECTOR_ELT":
+        return vector[index] if legal else None
+    assert op == "G_INSERT_VECTOR_ELT", op
+    return [args[1] if k == index else x for k, x in enumerate(vector)] if legal else [None] * n
+
+
+def run(lines, inputs, choose=None):
+    """Execute one function. Return the observed values by register, or TRAP. `choose(w)` gives an unspecified value."""
+    blocks, here = {}, "bb.0"
+    for s in lines:
+        if re.fullmatch(r"bb\.\d+:", s):
+            here = s[:-1]
+        else:
+            blocks.setdefault(here, []).append(s)
+    regs, types, came, here = {}, {}, None, "bb.0"
+
+    def get(name):
+        return inputs[name] if name[0] == "$" and name not in regs else regs[name]
+    for _ in range(100):
+        jump, phis = None, {}
+        for s in blocks[here]:
+            if s.startswith("successors"):
+                continue
+            if s.startswith("S_ENDPGM"):
+                return {x: get(x) for x in re.findall(r"implicit ([$%]\w+)", s)}
+            if s.startswith("G_BRCOND"):
+                condition = get(re.search(r"%\d+", s)[0])
+                if condition is None:
+                    return test_flags.TRAP
+                if condition:
+                    jump = re.search(r"%(bb\.\d+)", s)[1]
+                    break
+                continue
+            if s.startswith("G_BR "):
+                jump = re.search(r"%(bb\.\d+)", s)[1]
+                break
+            left, _, code = s.partition(" = ")
+            place, _, typ = left.partition(":")
+            names = re.findall(r"%\d+|\$\w+", code)
+            op = OPCODE.match(code)[1]
+            if op == "G_PHI":
+                pairs = re.findall(r"(%\d+)(?:\([^)]*\))?, %(bb\.\d+)", code)
+                phis[place] = regs[next(v for v, b in pairs if b == came)]
+                types[place] = re.search(r"\((.*)\)", typ)[1]
+                continue
+            regs.update(phis)
+            phis = {}
+            ty = re.search(r"\((.*)\)", typ)[1] if typ else re.search(r"\((.*)\)", code)[1]
+            types[place] = ty
+            n, w = lanes_of(ty)
+            if op == "COPY":
+                regs[place] = get(names[0])
+            elif op == "G_CONSTANT":
+                regs[place] = int(code.split()[-1]) % (1 << w)
+            elif op == "G_IMPLICIT_DEF":
+                regs[place] = choose(w) if n is None else [choose(w) for _ in range(n)]
+            elif op == "G_FREEZE":
+                old = get(names[0])
+                regs[place] = [choose(w) if x is None else x for x in old] if n else choose(w) if old is None else old
+            elif "VECTOR" in op:
+                numbers = [int(x) for x in re.findall(r", (-?\d+)(?=,|$)", code)]
+                regs[place] = vector_op(op, ty, [get(x) for x in names], numbers, split_mask(code))
+            else:
+                assert n is None and ("G_ICMP" not in op or "intpred(ult)" in code), code
+                flags = code.split(op)[0].split()
+                regs[place] = test_flags.value(op, flags, w, [get(x) for x in names], [lanes_of(types[x])[1] for x in names])
+                assert regs[place] != test_flags.TRAP
+        came, here = here, jump
+    raise AssertionError("the reference needs a terminating program")
+
+
+def flat(x):
+    return x if type(x) is list else [x]
+
+
+def allowed(source, target):
+    """The refinement of all lanes together."""
+    if source == test_flags.TRAP:
+        return True
+    return target != test_flags.TRAP and source.keys() == target.keys() and all(
+        a in (None, b) for k in source for a, b in zip(flat(source[k]), flat(target[k]), strict=True))
+
+
+def entry_types(*sides):
+    return {m[2]: m[1] for lines in sides for s in lines if (m := re.search(r"_\((.*)\) = COPY (\$\w+)$", s))}
+
+
+def graph(lines, side="old"):
+    return region_graph.graph_of(fx.module({"f": lines}), "f", side).doc
+
+
+def lean(body):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "Vectors.lean"
+        path.write_text("import GMIR\nopen GMIR\nset_option maxRecDepth 8192\n" + body)
+        done = subprocess.run(["lake", "env", "lean", str(path)], cwd=fx.ROOT, capture_output=True, text=True,
+                              env={"LEAN_NUM_THREADS": "4", **os.environ})
+    if done.returncode:
+        raise AssertionError(done.stdout[:3000] + done.stderr[:1000])
+    return done.stdout
+
+
+# Each row has the operand types, the code of %r, its type and the operation of GMIR/Vector.lean. In the last one,
+# `{k}` is the list of the registers of operand `k`, and `{k[0]}` is a scalar register.
+def forms():
+    out = []
+    for n, w in ((2, 1), (2, 16), (3, 32), (4, 8), (4, 32), (8, 16), (5, 64)):
+        v, s, wide = f"<{n} x i{w}>", f"i{w}", f"i{2 * w + 1}"
+        many = ", ".join(f"%o{k}" for k in range(n))
+        regs = "[" + ", ".join(f"{{{k}[0]}}" for k in range(n)) + "]"
+        out += [([s] * n, f"G_BUILD_VECTOR {many}", v, f".build {w} {regs}"),
+                ([wide] * n, f"G_BUILD_VECTOR_TRUNC {many}", v, f".buildTrunc {2 * w + 1} {w} {regs}"),
+                ([s], "G_SPLAT_VECTOR %o0", v, f".splat {w} {n} {{0[0]}}"),
+                ([wide], "G_SPLAT_VECTOR %o0", v, f".splatTrunc {2 * w + 1} {w} {n} {{0[0]}}"),
+                ([v, v], "G_CONCAT_VECTORS %o0, %o1", f"<{2 * n} x i{w}>", f".concat {w} [{{0}}, {{1}}]"),
+                ([v, v, v], "G_CONCAT_VECTORS %o2, %o0, %o1", f"<{3 * n} x i{w}>", f".concat {w} [{{2}}, {{0}}, {{1}}]"),
+                ([f"<{2 * n} x i{w}>"], f"G_EXTRACT_SUBVECTOR %o0, {n}", v, f".extractSub {w} {{0}} {n} {n}"),
+                ([f"<{3 * n} x i{w}>", v], f"G_INSERT_SUBVECTOR %o0, %o1, {n}", f"<{3 * n} x i{w}>",
+                 f".insertSub {w} {{0}} {{1}} {n}"),
+                ([v, "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", s, f".extractElt {w} 32 {{0}} {{1[0]}}"),
+                ([v, s, "i32"], "G_INSERT_VECTOR_ELT %o0, %o1, %o2", v, f".insertElt {w} 32 {{0}} {{1[0]}} {{2[0]}}")]
+        for k in (0, n - 1, n, n + 1, (1 << 32) - 1):
+            out += [([v], f"G_EXTRACT_VECTOR_ELT %o0, %k{k}", s, f".extractAt {w} {{0}} {k}"),
+                    ([v, s], f"G_INSERT_VECTOR_ELT %o0, %o1, %k{k}", v, f".insertAt {w} {{0}} {{1[0]}} {k}")]
+        for mask in ([*range(n)], [*range(n, 2 * n)], [2 * n - 1, None, 0], [None, None], [0] * (n + 1), [n, 0, None, n - 1, 1]):
+            text = ", ".join("undef" if x is None else str(x) for x in mask)
+            shown = ", ".join("none" if x is None else f"some {x}" for x in mask)
+            out.append(([v, v], f"G_SHUFFLE_VECTOR %o0, %o1, shufflemask({text})", f"<{len(mask)} x i{w}>",
+                        f".shuffle {w} {{0}} {{1}} [{shown}]"))
+    return out
+
+
+def function_of(types, code, to):
+    lines = [f"%o{k}:_({t}) = COPY $vgpr{40 * k}" for k, t in enumerate(types)]
+    lines += [f"%k{k}:_(i32) = G_CONSTANT i32 {int(k)}" for k in re.findall(r"%k(\d+)", code)]
+    return fx.number([*lines, f"%r:_({to}) = {code}", f"S_ENDPGM 0, implicit %r({to})"])
+
+
+class Meaning(unittest.TestCase):
+    BASE = 200
+
+    def test_the_theorems(self):
+        """The theorems use the standard axioms only, and the files have no unproved part."""
+        names, text = [], ""
+        for file in ("Vector", "Reorder", "Indexed"):
+            source = (fx.ROOT / f"GMIR/{file}.lean").read_text()
+            self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source))
+            space = []
+            for m in re.finditer(r"^(namespace|end|theorem) ([\w.]+)", source, re.M):
+                if m[1] == "namespace":
+                    space.append(m[2])
+                elif m[1] == "end":
+                    space.pop()
+                else:
+                    names.append(".".join([*space, m[2]]))
+        for name in ("GMIR.VectorOp.lower_sound", "GMIR.Lanes.splat_freeze_to_freeze_splat", "GMIR.Program.Refines.reorder"):
+            self.assertIn(name, names)
+        text = lean("\n".join(f"#print axioms {n}" for n in names))
+        for name in names:
+            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", text)
+            self.assertTrue(found, name)
+            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, AXIOMS, name)
+
+    def test_the_importer_writes_the_proved_instructions(self):
+        """`rfl` between the instructions of each vector operation and `VectorOp.lower`, and between the result registers."""
+        body = []
+        for types, code, to, op in forms():
+            doc = graph(function_of(types, code, to))
+            order = [i["id"] for i in doc["instrs"]]
+            seen = [o["read"]["def"][:-2] for o in doc["exits"][0]["observes"]]
+            # The last definition before the operation is an entry copy or a constant.
+            first = max(k for k, i in enumerate(doc["instrs"]) if i["opKey"] == "const" and ":" not in i["id"]
+                        or any("loc" in r for r in i["reads"])) + 1
+            mine = [i for i in order[first:] if doc["instrs"][order.index(i)]["defs"]]
+            names = {i + "#0": k for k, i in enumerate(order[:first])}
+            names |= {i + "#0": self.BASE + k for k, i in enumerate(mine)}
+            p = region_program.Program(doc, names)
+            insts = [i for i in p.blocks[0][0] if i[1] >= self.BASE]
+            self.assertEqual([i[1] for i in insts], [*range(self.BASE, self.BASE + len(mine))], code)
+            operands, at = [], 0
+            for t in types:
+                n = lanes_of(t)[0] or 1
+                operands.append([*range(at, at + n)])
+                at += n
+            term = f"VectorOp{op.format(*operands)}".replace("VectorOp.", "(VectorOp.", 1) + ")"
+            body += [f"example : VectorOp.lower {self.BASE} {term} = {region_program.lean_list(map(region_program.lean_inst, insts))} := by rfl",
+                     f"example : VectorOp.results {self.BASE} {term} = {[names[x + '#0'] for x in seen]} := by rfl",
+                     f"example : VectorOp.Formed {term} := by simp [VectorOp.Formed]"]
+        self.assertGreater(len(body), 500)
+        lean("\n".join(body))
+
+    def test_the_typed_operations_agree_with_langref(self):
+        """`VectorOp.eval` and `vector_op` on defined and poison lanes, and on each kind of index."""
+        rng, body, want = random.Random(7), [
+            "def given (rows : List (Nat × List (Option Nat))) : Regs := fun w r =>",
+            "  match (rows.flatMap fun row => row.2.map fun x => (row.1, x))[r]? with",
+            "  | some (v, some x) => if v = w then .val (BitVec.ofNat w x) else .poison",
+            "  | _ => .poison",
+            "def shown {w : Nat} (xs : Lanes w) : String := \" \".intercalate (xs.map fun x =>",
+            "  match x with | .poison => \"p\" | .val y => toString y.toNat)"], []
+        for types, code, to, op in forms():
+            n = lanes_of(types[0])[0]
+            for sample in range(6):
+                rows, values = [], []
+                for t in types:
+                    m, w = lanes_of(t)
+                    # The index is a position, the lane count, another large number or poison.
+                    index = t == "i32" and "VECTOR_ELT" in code and len(values) == len(types) - 1 and "%k" not in code
+                    row = [rng.choice((0, n - 1, n, n + 1, (1 << 32) - 1, None)) if index else
+                           None if rng.random() < .2 else rng.getrandbits(w) for _ in range(m or 1)]
+                    rows.append(f"({w}, [{', '.join('none' if x is None else f'some {x}' for x in row)}])")
+                    values.append(row if m else row[0])
+                operands, at = [], 0
+                for x in values:
+                    operands.append([*range(at, at + len(flat(x)))])
+                    at += len(flat(x))
+                body.append(f"#eval IO.println (shown (VectorOp.eval (given [{', '.join(rows)}]) ({op.format(*operands)})))")
+                by_name = {f"$vgpr{40 * k}": x for k, x in enumerate(values)}
+                result, = run(function_of(types, code, to), by_name).values()
+                want.append(" ".join("p" if x is None else str(x) for x in flat(result)))
+        self.assertEqual(lean("\n".join(body)).splitlines(), want)
+
+
+class Import(unittest.TestCase):
+    V = "<4 x i32>"
+
+    def program(self, types, code, to):
+        return region_program.Program(graph(function_of(types, code, to)))
+
+    def test_illegal_forms_are_rejected(self):
+        """27C06, 27C07 and 27C09: forms that MachineVerifier.cpp rejects at the pin."""
+        v, half = self.V, "<2 x i32>"
+        for types, code, to in (
+                (["i32"] * 3, "G_BUILD_VECTOR %o0, %o1, %o2", v), (["i32"] * 5, "G_BUILD_VECTOR %o0, %o1, %o2, %o3, %o4", v),
+                (["i16"] * 4, "G_BUILD_VECTOR %o0, %o1, %o2, %o3", v), (["i64"] * 4, "G_BUILD_VECTOR %o0, %o1, %o2, %o3", v),
+                (["i32"] * 4, "G_BUILD_VECTOR_TRUNC %o0, %o1, %o2, %o3", v),
+                (["i16"], "G_SPLAT_VECTOR %o0", v), ([half], "G_CONCAT_VECTORS %o0", half),
+                ([half, half], "G_CONCAT_VECTORS %o0, %o1", "<3 x i32>"), ([half, v], "G_CONCAT_VECTORS %o0, %o1", "<6 x i32>"),
+                ([v], "G_EXTRACT_SUBVECTOR %o0, 1", half), ([v], "G_EXTRACT_SUBVECTOR %o0, 4", half),
+                ([v], "G_EXTRACT_SUBVECTOR %o0, -2", half), ([v, half], "G_INSERT_SUBVECTOR %o0, %o1, 1", v),
+                ([v, half], "G_INSERT_SUBVECTOR %o0, %o1, 4", v), ([v, "<2 x i16>"], "G_INSERT_SUBVECTOR %o0, %o1, 0", v),
+                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2)", v),
+                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2, 8)", v),
+                ([v, half], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 2, 3)", v),
+                # The index has the type VectorIdxTy, which has 32 bits for AMDGPU.
+                ([v, "i64"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32"), ([v, "i16"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32"),
+                ([v, "i32", "i64"], "G_INSERT_VECTOR_ELT %o0, %o1, %o2", v)):
+            with self.subTest(code=code, types=types), self.assertRaises(Invalid):
+                self.program(types, code, to)
+
+    def test_other_forms_have_no_program(self):
+        v = self.V
+        for types, code, to in (
+                ([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, -2, 2, 3)", v), ([v, v], "G_ADD %o0, %o1", v),
+                (["<4 x f32>"], "COPY %o0", "<4 x f32>"), (["<vscale x 4 x i32>"], "COPY %o0", "<vscale x 4 x i32>"),
+                (["<4 x p1>"], "COPY %o0", "<4 x p1>"), ([v], "G_IMPLICIT_DEF", v), ([v], "G_FREEZE %o0", v),
+                (["i32"], "G_SPLAT_VECTOR %o0", "<vscale x 4 x i32>"), ([v], "G_BITCAST %o0", "<2 x i64>"),
+                ([f"<{region_vector.MAX_LANES + 1} x i32>"], "COPY %o0", f"<{region_vector.MAX_LANES + 1} x i32>"),
+                ([v, "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i16"),
+                (["i32", "i32"], "G_EXTRACT_VECTOR_ELT %o0, %o1", "i32")):
+            with self.subTest(code=code), self.assertRaises((Unsupported, region_program.Unsupported)):
+                self.program(types, code, to)
+
+    def test_an_opaque_operation_keeps_its_vector_types(self):
+        """The same lanes in another vector shape are another operation."""
+        keys = [next(i["opKey"] for i in graph(function_of([t], "G_BITCAST %o0", "<2 x i32>"))["instrs"] if "G_BITCAST" in i["opKey"])
+                for t in ("<4 x i16>", "<8 x i8>")]
+        self.assertNotEqual(*keys)
+
+    def test_a_function_without_vectors_does_not_change(self):
+        doc = graph(fx.block("%r = G_XOR %x, %y", "%r"))
+        self.assertIs(region_vector.lower(doc), doc)
+
+    def test_two_shapes_of_one_register(self):
+        """The inputs would have different names. So the pair has no claim, and in particular no counterexample."""
+        def check(old, new):
+            region_vector.check_views(old, new, region_graph.units)
+        pair = "$vgpr0_vgpr1"
+        check([pair + "[0:2xi32]", "$vgpr2_lo16"], [pair + "[1:2xi32]", "$vgpr2_hi16", "$sgpr0"])
+        for old, new in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", pair), (pair + "[0:2xi32]", "$vgpr1"),
+                         (pair, "$vgpr0"), ("$vgpr2", "$vgpr2_lo16"), (pair, "$vgpr1_vgpr2")):
+            with self.subTest(old=old, new=new):
+                for sides in (([old], [new]), ([new], [old]), ([old, new], [])):
+                    with self.assertRaisesRegex(Unsupported, "register-view"):
+                        check(*sides)
+
+
+class Schedule(unittest.TestCase):
+    def test_the_way_back(self):
+        """`codes` undoes an order with the rule of `pullInsts`."""
+        rng = random.Random(3)
+        for size in range(8):
+            for _ in range(20):
+                row = rng.sample(range(size), size)
+                rest, out = list(row), []
+                for k in region_schedule.codes([row])[0]:
+                    out.append(rest.pop(k))
+                self.assertEqual(out + rest, [*range(size)])
+
+    def test_dependencies(self):
+        """A read, a write after a read and a second write keep their order."""
+        insts = [(32, 1, "a"), (32, 2, "b"), (32, 1, "c"), (32, 3, "d")]
+        reads = dict(a=[(32, 9)], b=[(32, 1)], c=[(32, 8)], d=[(32, 8)])
+        self.assertEqual(region_schedule.depends(insts, lambda i: reads[i[2]]), [set(), {0}, {0, 1}, set()])
+
+
+class Slots(unittest.TestCase):
+    def test_a_congruent_step_has_no_slots(self):
+        """Only a region can name shared outputs. The field itself is rejected, also with the value null."""
+        def side(extra, read):
+            return fx.number(["%x:_(i32) = COPY $vgpr0", "%c:_(i32) = G_CONSTANT i32 5", *extra,
+                              f"%r:_(i32) = G_XOR %x, {read}", "S_ENDPGM 0, implicit %r(i32)"])
+        graphs = dict(old=graph(side([], "%c")), new=graph(side(["%d:_(i32) = G_CONSTANT i32 5"], "%d"), "new"))
+        coverage = dict(deletions=[], contextBlocks=[
+            dict(map=[[0, 0], [1, 1], [2, 3], [3, 4]], oldNodes=[[0, 4]], newNodes=[[0, 5]])])
+        doc = region_compose.compose(graphs, coverage, [])
+        region_program.render(doc, graphs, {})
+        step, = [s for b in doc["blocks"] for s in b["steps"] if s["kind"] == "congruent"]
+        for value in (None, [], [0], [0, 0]):
+            step["slots"] = value
+            with self.subTest(slots=value), self.assertRaisesRegex(RegionError, "composition step slots"):
+                region_program.render(doc, graphs, {})
+
+
+class Choices(unittest.TestCase):
+    """27C03 in the model. `Production.test_pairs_with_choices` checks the verdicts of the same pairs."""
+
+    def test_the_model_and_the_reference(self):
+        for name, (source, target, good) in vector_cases.waiting().items():
+            a, b = (region_choice.ChoiceProgram(graph(x)) for x in (source, target))
+            answers = []
+            for x in (None, 0, 1, 2, 3):
+                entry = entry_registers({"$vgpr0": (2, x)})
+                found = [region_choice.behaviors(p, entry) for p in (a, b)]
+                for lines, seen in zip((source, target), found):
+                    self.assertEqual({tuple(None if v == POISON else v for *_, v in r[2]) for r in seen}, self.results(lines, x),
+                                     (name, x))
+                self.assertEqual(refines(*found), all(any(all(p in (None, q) for p, q in zip(s, t)) for s in self.results(source, x))
+                                                      for t in self.results(target, x)))
+                answers.append(refines(*found))
+            with self.subTest(name):
+                self.assertEqual(all(answers), good)
+
+    def results(self, lines, x):
+        out = set()
+        for coins in itertools.product(range(4), repeat=2):
+            rest = iter(coins)
+            out.add(tuple(flat(*run(lines, {"$vgpr0": x}, lambda w: next(rest)).values())))
+        return out
+
+    def test_each_lane_alone_is_not_enough(self):
+        source, target, _ = vector_cases.waiting()["c03_splat_to_two_freezes"]
+        old, new = self.results(source, None), self.results(target, None)
+        for k in (0, 1):
+            self.assertEqual({r[k] for r in old}, {r[k] for r in new})
+        self.assertFalse(new <= old)
+
+    def test_an_undefined_vector_operand_has_no_program(self):
+        """IMPLICIT_DEF gives one value to all operands of one instruction. The lanes are several instructions."""
+        lines = fx.number(["%u:sreg_32(i32) = IMPLICIT_DEF", "%r:_(<2 x i32>) = G_BUILD_VECTOR %u(i32), %u(i32)",
+                           "S_ENDPGM 0, implicit %r(<2 x i32>)"])
+        with self.assertRaisesRegex((Unsupported, region_program.Unsupported), "undefined-vector-operand"):
+            region_choice.ChoiceProgram(graph(lines))
+
+
+INDEXES = (0, 1, 2, 3, 4, 5, 7, 8, 1 << 20, (1 << 32) - 1, (1 << 32) - 2, 65536, 65537, 65540, None)
+
+
+@fx.real_library_check
+class Production(test_flags.Pairs, unittest.TestCase):
+    CASES = vector_cases
+    # Each shard checks the library twice, so more shards cost more than they save.
+    SHARDS = 8
+
+    # The refutation of a local statement is no claim about the function.
+    UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
+
+    def test_verdicts_and_strict_replay(self):
+        same = {n for n, c in self.cases.items() if c[2] == vector_cases.SAME}
+        for name in sorted(same):
+            with self.subTest(name):
+                row = self.rows[name]
+                self.assertEqual((row["status"], row["scope"]), (vector_cases.SAME, None))
+                self.assertFalse(row["regionInstances"])
+        everything = self.cases, self.rows
+        self.cases, self.rows = ({n: x for n, x in part.items() if n not in same} for part in everything)
+        super().test_verdicts_and_strict_replay()
+
+    def points(self, types):
+        """Values for the inputs of a pair. Each scalar can be an index."""
+        rng = random.Random(11)
+        for k in range(600):
+            def number(w):
+                if rng.random() < .05:
+                    return None
+                x = rng.choice(INDEXES if rng.random() < .5 else test_flags.SAMPLES) if rng.random() < .5 else rng.getrandbits(32)
+                return x if x is None else x % (1 << w)
+            yield {name: number(w) if n is None else [number(w) for _ in range(n)]
+                   for name, (n, w) in ((name, lanes_of(t)) for name, t in types.items())}
+
+    def test_the_verdicts_agree_with_langref(self):
+        for name, (source, target, expected) in self.cases.items():
+            types = entry_types(source, target)
+            bad = [p for p in self.points(types) if not allowed(run(source, p), run(target, p))]
+            with self.subTest(name):
+                if expected != flag_cases.OPEN:
+                    self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
+                if expected == flag_cases.REFUTED:
+                    given = self.given(name, types)
+                    self.assertFalse(allowed(run(source, given), run(target, given)), given)
+
+    def given(self, name, types):
+        """The input of the kernel theorem. A register that it does not name is poison."""
+        out = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in types.items()}
+        for place, x in self.rows[name]["function"]["inputs"].items():
+            register, form = region_vector.location_view(place)
+            if form is None:
+                out[register] = x
+            else:
+                out[register][int(re.search(r"\[(\d+):", place)[1])] = x
+        return out
+
+    def evidence(self, name):
+        path, = self.root.glob(f"*/out/evidence/*-{name}")
+        return path
+
+    def test_the_counterexamples(self):
+        """27C06: the index of the theorem is no position. 27C01: a wrong lane shows on defined unequal lanes."""
+        for name in ("c06_register_wraps_back", "c06_insert_register_outside_back", "c05_unbounded_same_back"):
+            with self.subTest(name):
+                given = self.rows[name]["function"]["inputs"]
+                self.assertGreaterEqual(given["$vgpr9"], 4)
+        given = self.rows["c01_wrong_index"]["function"]["inputs"]
+        self.assertNotEqual(given["$vgpr10"], given["$vgpr9"])
+
+    def test_an_order_is_checked(self):
+        """A composition that moves an instruction over one that it depends on is rejected."""
+        path = self.composed(lambda doc: "schedule" in doc)
+
+        def reverse(doc):
+            row = max((row for side in doc["schedule"].values() for row in side), key=len)
+            row.reverse()
+
+        def repeat(doc):
+            row = max((row for side in doc["schedule"].values() for row in side), key=len)
+            row[0] = row[1]
+        self.rejects(path, reverse=reverse, repeat=repeat, missing=lambda d: d.pop("schedule"),
+                     one_side=lambda d: d["schedule"].pop("new"))
+
+    def test_equal_outputs_are_checked(self):
+        """Equal lanes have one output of the local statement. The composition names it for each lane."""
+        def steps(doc):
+            return [s for b in doc["blocks"] for s in b["steps"] if "slots" in s]
+        path = self.composed(steps)
+        self.rejects(path, missing=lambda d: steps(d)[0].pop("slots"), short=lambda d: steps(d)[0]["slots"].pop(),
+                     other=lambda d: steps(d)[0].update(slots=[*range(len(steps(d)[0]["slots"]))]),
+                     no_output=lambda d: steps(d)[0].update(slots=[1] * len(steps(d)[0]["slots"])))
+
+    def composed(self, wanted):
+        """The evidence of the first function proof whose composition has a property."""
+        for name in self.rows:
+            file = self.evidence(name) / "composition.json"
+            if file.is_file() and wanted(loads(file.read_bytes())):
+                return file.parent
+        self.fail("no such composition")
+
+    def rejects(self, path, **changes):
+        before = {p: p.read_bytes() for p in path.rglob("*") if p.is_file()}
+        for name, change in changes.items():
+            try:
+                edit(path, "composition.json", change)
+                edit(path, "function.json", lambda d: d.update(composition=digest(loads((path / "composition.json").read_bytes()))))
+                reseal(path)
+                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
+                    region_replay.strict(path)
+            finally:
+                for p, data in before.items():
+                    p.write_bytes(data)
+        self.assertEqual(region_replay.strict(path)["status"], "ACCEPTED")
+
+    def diff(self, folder, cases):
+        """The output directory and the report rows of one more run."""
+        here = self.root / folder
+        here.mkdir()
+        for side, which in enumerate(("before", "after")):
+            (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
+        done = test_flags.gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
+                               env=test_flags.environment({}))
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        return here / "out", json.loads((here / "out/report.json").read_text())["functions"]
+
+    def test_pairs_with_choices(self):
+        """27C03: each verdict is the result of the contract, and strict replay accepts each claim."""
+        cases = vector_cases.waiting()
+        out, rows = self.diff("waiting", cases)
+        self.assertEqual(set(rows), set(cases))
+        code, answer, err = test_flags.replay(out)
+        self.assertFalse(code, err)
+        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+        for name, (_, _, good) in cases.items():
+            with self.subTest(name):
+                want = vector_cases.UNDECIDED.get(name, vector_cases.PROVED if good else vector_cases.REFUTED)
+                self.assertEqual(rows[name]["status"], want)
+                if name in vector_cases.UNDECIDED:
+                    self.assertNotIn((rows[name].get("function") or {}).get("status"), ("PROVED", "REFUTED"))
+                else:
+                    self.assertEqual((replays[name]["status"], replays[name]["claim"]["status"]), ("ACCEPTED", want))
+
+    def test_pairs_without_a_claim(self):
+        """The functions have no meaning here."""
+        _, rows = self.diff("rejected", vector_cases.rejected())
+        for name, row in rows.items():
+            with self.subTest(name):
+                self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
+                self.assertNotIn((row.get("function") or {}).get("status"), ("PROVED", "REFUTED"))
+
+
+if __name__ == "__main__":
+    unittest.main()

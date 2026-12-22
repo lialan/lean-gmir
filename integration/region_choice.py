@@ -48,6 +48,7 @@ import fixed_point
 from region_core.canon import require
 from region_core.exec import POISON
 from region_graph import check_operands, integer, opcode_table, results, table_name
+import region_vector
 from region_program import (FUEL, LOCATIONS, PARTS, PREDICATES, RESULTS, SHAPES, UNMERGE, Program, Unsupported, echo_inst, echo_term,
                             lean_atom, lean_inst, lean_list, lean_term, location, signature, triples, width)
 from region_semantics import function, traps
@@ -141,6 +142,11 @@ class ChoiceProgram(Program):
         # Instructions with a rounding direction. This program has one reading of `edge` only.
         self.rounded = [ins["id"] for ins in graph["instrs"] if fixed_point.parse(key := ins["opKey"].split(" ")[0])
                         and not fixed_point.exact(key)]
+        # All operands of one MIR instruction with one register read one value (`uses`). The lanes of a
+        # vector operation are several instructions here, so this rule would not hold.
+        if any(source(r) in self.always | self.sometimes for ins in graph["instrs"] if region_vector.computes(ins)
+               for r in ins["reads"]):
+            raise Unsupported("undefined-vector-operand")
         self.flags, self.tails = {}, {}
         super().__init__(graph, names, order)
         for b, sites in self.tails.items():

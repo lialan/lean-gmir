@@ -1,0 +1,211 @@
+"""Generate a kernel-checked proof for values that an index or a condition selects.
+
+A dynamic access to a vector is a chain of G_SELECT and G_ICMP with each position
+(region_vector.py). The other strategies split on the poison of each input, so the
+cost is exponential in the number of lanes. This one splits only on the inputs that
+decide a condition, and on the constants that they are compared with. In each case
+one lane is left and both sides read it, so the lanes stay arbitrary values.
+
+The result is a proof attempt. Lean can reject it, and then the next strategy runs.
+"""
+
+SCALAR = {"G_AND": "&&&", "G_OR": "|||", "G_XOR": "^^^", "G_ADD": "+", "G_SUB": "-"}
+MAX_CASES = 160
+MAX_NODES = 400
+MEANING = ("choose, compareVal, requireBit, shift, strict, add, sub, band, bor, bxor, resizeVal, "
+           "Refines.refl, Indexed.poison_refines, BitVec.ofBool")
+
+
+def literal(ref):
+    return int(ref[2], 16) if ref[0] == "lit" else None
+
+
+def conditions(dag):
+    """The nodes and the inputs that decide a condition of a G_SELECT."""
+    todo = [args[0] for op, _, args in dag["nodes"] if op == "G_SELECT"]
+    nodes, inputs = set(), set()
+    while todo:
+        ref = todo.pop()
+        if ref[0] == "in":
+            inputs.add(ref[1])
+        elif ref[0] == "n" and ref[1] not in nodes:
+            nodes.add(ref[1])
+            todo += dag["nodes"][ref[1]][2]
+    return nodes, sorted(inputs)
+
+
+def width_of(dag, ref):
+    return ref[2] if ref[0] == "in" else ref[1] if ref[0] == "lit" else dag["nodes"][ref[1]][1][ref[2]]
+
+
+def term(dag, ref):
+    """The number that Lean shows for a reference if no input is poison, or None."""
+    if ref[0] == "in":
+        return f"v{ref[1]}"
+    if ref[0] == "lit":
+        return f"{literal(ref)}#{ref[1]}"
+    op, _, args = dag["nodes"][ref[1]]
+    parts = [term(dag, a) for a in args]
+    return f"({parts[0]} {SCALAR[op]} {parts[1]})" if op in SCALAR and None not in parts else None
+
+
+def atom(dag, ref):
+    """Follow operations that can be undone. Return the reference and the way back from a value to its value."""
+    w, back = width_of(dag, ref), []
+    while ref[0] == "n":
+        op, _, args = dag["nodes"][ref[1]]
+        value = literal(args[1]) if len(args) == 2 else None
+        if value is None or op not in ("G_XOR", "G_ADD", "G_SUB"):
+            break
+        back.append((op, value))
+        ref = args[0]
+
+    def undo(number):
+        for op, value in back:
+            number = number ^ value if op == "G_XOR" else number - value if op == "G_ADD" else number + value
+        return number % (1 << w)
+    return ref, undo, not back
+
+
+def atoms(dag):
+    """List (term, width, points, bound, mask) for each number to split on, or None.
+
+    The points below `bound` are complete. `mask` says that the number has the form `x &&& mask`.
+    """
+    nodes, inputs = conditions(dag)
+    table = {}
+    for i in inputs:
+        if dag["inputs"][i] == 1:
+            table[f"v{i}"] = [1, {0, 1}, None]
+    for k in nodes:
+        op, _, args = dag["nodes"][k]
+        if not op.startswith("G_ICMP:"):
+            continue
+        value = [literal(a) for a in args]
+        if value.count(None) != 1:
+            return None
+        ref, undo, direct = atom(dag, args[value.index(None)])
+        name, w = term(dag, ref), width_of(dag, ref)
+        if name is None:
+            return None
+        number, predicate = next(v for v in value if v is not None), op.partition(":")[2]
+        row = table.setdefault(name, [w, set(), None])
+        if predicate in ("eq", "ne"):
+            row[1].add(undo(number))
+        elif predicate == "ult" and value[0] is None and number <= 64:
+            row[1].update(undo(x) for x in range(number))
+        else:
+            return None
+        if ref[0] == "n":
+            inner, _, parts = dag["nodes"][ref[1]]
+            mask = literal(parts[1])
+            if inner == "G_AND" and mask is not None and mask < 64 and mask & (mask + 1) == 0:
+                row[1].update(range(mask + 1))
+                row[2] = mask
+    # A plain input first: its value decides the numbers that are computed from it.
+    return [(name, w, sorted(points), next(k for k in range(len(points) + 1) if k not in points), mask)
+            for name, (w, points, mask) in sorted(table.items(), key=lambda x: (x[0][0] == "(", x[0]))]
+
+
+def candidate(dag, layout):
+    if layout is not None or dag["guard"] != ["true"] or len(dag["nodes"]) > MAX_NODES or "freeze" in dag or "model" in dag:
+        return False
+    if not any(op == "G_SELECT" for op, _, _ in dag["nodes"]):
+        return False
+    found = atoms(dag)
+    if not found:
+        return False
+    cases = len(dag["outputs"])
+    for _, _, points, _, _ in found:
+        cases *= len(points) + 1
+    return cases <= MAX_CASES
+
+
+def computed(dag, limit=2):
+    """The first inputs that an operation outside the conditions reads. Their poison can also need a case."""
+    nodes, inputs = conditions(dag)
+    found = {a[1] for k, (op, _, args) in enumerate(dag["nodes"]) if k not in nodes and op != "G_SELECT"
+             for a in args if a[0] == "in"}
+    return sorted(found - set(inputs))[:limit]
+
+
+class Script:
+    """The tactic lines. `data` lists the reads that need a case for poison in the last step."""
+
+    def __init__(self, dag):
+        self.dag = dag
+        self.data = [f"cases e.read {dag['inputs'][i]} {i}" for i in computed(dag)]
+
+    def finish(self, facts):
+        simp = f"simp [{', '.join([*facts, MEANING])}]"
+        cases = "".join(f" | ({' <;> '.join([*self.data[:k + 1], simp])} <;> done)" for k in range(len(self.data)))
+        return f"(first | ({simp} <;> done){cases})"
+
+
+def split(finish, rows, facts, pad, depth=0):
+    """Tactic lines for the remaining numbers. `facts` names what is known."""
+    if not rows:
+        return [pad + finish(facts)]
+    (name, w, points, bound, mask), rest = rows[0], rows[1:]
+    out, names = [], []
+    for k, p in enumerate(points):
+        c = f"c{depth}_{k}"
+        names.append(c)
+        out.append(f"{pad}by_cases {c} : {name} = {p}#{w}")
+        out.append(f"{pad}· first")
+        out.append(f"{pad}  | {finish([*facts, c])}")
+        if rest:
+            out.append(f"{pad}  | skip")
+            out += split(finish, rest, [*facts, c], pad + "    ", depth + 1)
+    known = [*facts, *names]
+    if bound:
+        cases = " | ".join(["rfl"] * bound)
+        equal = " ∨ ".join(f"k = {k}" for k in range(bound))
+        out.append(f"{pad}have r{depth} : ∀ k, k < {bound} → {name} ≠ BitVec.ofNat {w} k := by")
+        out.append(f"{pad}  intro k hk")
+        out.append(f"{pad}  have : {equal} := by omega")
+        out.append(f"{pad}  rcases this with {cases}")
+        out += [f"{pad}  · exact c{depth}_{points.index(k)}" for k in range(bound)]
+        if mask is not None and bound == mask + 1:
+            return [*out, f"{pad}exact (Indexed.mask_absurd r{depth}).elim"]
+        if bound >= 1 << w:
+            return [*out, f"{pad}exact (Indexed.width_absurd (by decide) r{depth}).elim"]
+        out.append(f"{pad}have u{depth} := Indexed.ult_false r{depth}")
+        known.append(f"u{depth}")
+    out.append(f"{pad}first")
+    out.append(f"{pad}| {finish(known)}")
+    if rest:
+        out.append(f"{pad}| skip")
+        out += split(finish, rest, known, pad + "  ", depth + 1)
+    return out
+
+
+def inputs_of(script, inputs, rows, pad):
+    """Split on the poison of each input that decides a condition."""
+    dag, finish = script.dag, script.finish
+    if not inputs:
+        return split(finish, rows, [], pad)
+    i, rest = inputs[0], inputs[1:]
+    out = [f"{pad}cases e.read {dag['inputs'][i]} {i} with", f"{pad}| poison =>", f"{pad}  first",
+           f"{pad}  | {finish([])}"]
+    if rest:
+        # No number reads this input after that, so the split on it is left out.
+        left = [r for r in rows if f"v{i}" not in r[0].replace("(", " ").replace(")", " ").split()]
+        out += [f"{pad}  | skip", *inputs_of(script, rest, left, pad + "    ")]
+    return [*out, f"{pad}| val v{i} =>", *inputs_of(script, rest, rows, pad + "  ")]
+
+
+def theorem(dag):
+    _, inputs = conditions(dag)
+    head = f"""
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 1000000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Pieces.eval, Op.eval]
+"""
+    return head + "\n".join(inputs_of(Script(dag), inputs, atoms(dag), "    ")) + "\n"

@@ -9,10 +9,11 @@ import tempfile
 
 import proof
 import region_float
+import region_vector
 import verdict
 from mir import Invalid, Unsupported, read_rewrite
 from region_graph import (Syntax, architecture, build_graph, build_profile, flags_of, opcode_table, pointers,
-                          read_functions, table_name)
+                          read_functions, table_name, units)
 from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
@@ -58,6 +59,7 @@ def project(text, name, side, compiler=None):
 
 
 def semantic_profile(old, new):
+    region_vector.check_views(old.locations, new.locations, units)
     if old.loops or new.loops or old.irreducible or new.irreducible:
         return "gmir-loop-u32-v1"
     return "gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1"

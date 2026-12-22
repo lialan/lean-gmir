@@ -17,6 +17,7 @@ import region_fixtures as fx
 import gisel
 import region_compose
 import region_replay
+import region_schedule
 from region_core.canon import digest, expand, loads
 from worker import BIN
 
@@ -58,9 +59,10 @@ class Realign(unittest.TestCase):
 
     @fx.real_library_check
     def test_a_real_failure_is_retried_within_the_budget_and_the_first_plan_comes_back(self):
-        row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
+        # region_schedule.py can put the two sides in one order. Without it, no later round gives the theorem.
+        with patch.object(region_schedule, "propose", return_value=None):
+            row, path, out = run(self.root, "inter", (ended(OLD, "%r %s"), ended(NEW, "%r %s")))
         rounds = row["alignmentRounds"]
-        # SHORTFALL: no later round gives the theorem. The composer needs the two sides in one order.
         self.assertEqual((row["status"], row["basis"], row["function"]["status"]),
                          ("REGIONS_PROVED", "regions", "REGIONS_PROVED"))
         self.assertGreaterEqual(len(rounds), 2)

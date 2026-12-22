@@ -159,6 +159,33 @@ class Planner:
                     pairs.add((i, j))
         return pairs
 
+    def chain(self, region, limit=128):
+        """All context pairs that the region reads or that read it, directly or not."""
+        partner = dict(pairs_of(self.plan.context, self.old, self.new))
+        found = set()
+        for start, following in ((self.writers(region), self.before), (self.readers(region), self.after)):
+            todo, seen = sorted(start), set()
+            while todo and len(found) < limit:
+                i, j = todo.pop()
+                if (i, j) in seen:
+                    continue
+                seen.add((i, j))
+                found.add((i, j))
+                for k in following(i):
+                    if k in partner and self.movable(self.old.instrs[k]["id"], self.new.instrs[partner[k]]["id"]):
+                        todo.append((k, partner[k]))
+        return found
+
+    def wider(self, region):
+        """The context pairs to release if the solver refutes a region that later instructions still read."""
+        return self.chain(region) & set(pairs_of(self.plan.context, self.old, self.new))
+
+    def before(self, i):
+        return [k for v in self.old.operands[i] if (k := self.old.producer(v)) is not None]
+
+    def after(self, i):
+        return [k for v in self.old.results[i] for k, _ in self.old.uses[v]]
+
     def movable(self, a, b):
         i, j = self.old.index[a], self.new.index[b]
         ins = self.old.instrs[i]
@@ -191,6 +218,13 @@ class Planner:
             tried.append((failure, release, self.plan, self.closed, self.local, good))
             if good:
                 break
+        if tried and not tried[-1][5]:
+            # A chain of operations can be longer than the number of expansions.
+            release = self.chain(region) & context
+            if release and release not in [t[1] for t in tried]:
+                self.retry(release, before[0])
+                if not self.local and not self.closed.failures:
+                    tried.append(("needs-expansion", release, self.plan, self.closed, self.local, True))
         if not tried:
             self.failed[region["id"]] = found
             return True

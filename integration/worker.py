@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ("GMIR", "RegionCore")
 # Seconds for that recheck. The time depends on the load of the machine: a shared one can need several minutes.
 # A recheck that does not finish raises an error and is never a verdict, so the limit does not change what is accepted.
-LIBRARY_LIMIT = 900
+LIBRARY_LIMIT = 1800
 # GMIR_WORKER names the executable. `gmir-core` is built without a hardware library.
 WORKER = os.environ.get("GMIR_WORKER", "gmir")
 if WORKER not in ("gmir", "gmir-core"):

@@ -14,8 +14,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import region_fixtures as fx
+import region_schedule
 import regions
 from region_core import evidence
 from region_core.canon import digest, loads
@@ -146,18 +148,25 @@ def setUpModule():
     one_sided = {"cm_order_new": [cm["cm"][0], swap_exit_and_latch(cm["cm"][1])]}
     two = [diamonds(10, new) for new in (False, True)]
     # A shared instruction stands between the members of the changed fragment on the old side only.
-    from test_region_realign import NEW, OLD, ended
+    from test_region_realign import NEW, OLD, ended, run
     interleaved = (ended(OLD, "%r %s"), ended(NEW, "%r %s"))
+
+    def without_another_order():
+        """region_schedule.py can put the two sides in one order. Without it, the composer refuses this pair."""
+        with patch.object(region_schedule, "propose", return_value=None):
+            return run(Path(tempfile.mkdtemp(dir=STATE["root"])), "inter", interleaved)[2]
     unrolled = {"rd04_unrolled": (cm["cm"][0], UNROLLED.splitlines())}
     jobs = dict(
-        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two, "inter": interleaved}),
+        default=("default", {**cm, **one_sided, **rd01_pairs(), **unrolled, "diamonds10": two}),
         # `spin` never changes its counter: the total conclusion has no rank for it.
         total=("total", {**cm, **one_sided, "spin": [spin(new, False) for new in (False, True)]}, "--total"),
         limit=("limit", {"diamonds10": two}),
     )
     envs = dict(limit=dict(GMIR_LEAN_SECONDS="1"))
     # Each run starts its own Lean processes. The runs share nothing.
-    STATE["out"] = dict(zip(jobs, each(lambda k: run_diff(*jobs[k], env=envs.get(k)), jobs)))
+    names = [*jobs, "inter"]
+    STATE["out"] = dict(zip(names, each(
+        lambda k: run_diff(*jobs[k], env=envs.get(k)) if k in jobs else without_another_order(), names)))
 
 
 def report(run):
@@ -347,9 +356,9 @@ class RD06(unittest.TestCase):
         # (The one-sided block order no longer fails: see RD02.)
         for name in ("inter",):
             with self.subTest(name):
-                row = report("default")[name]
+                row = report("inter")[name]
                 self.assertIn("composition: try-other-cut: ", row["function"]["reason"])
-                self.assertIn(("compose", "try-other-cut"), self.failures("default", name))
+                self.assertIn(("compose", "try-other-cut"), self.failures("inter", name))
 
     def test_RD06_a_retry_keeps_the_contract(self):
         path = evidence_of("default", "rd01_one_consumer")

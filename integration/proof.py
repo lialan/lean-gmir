@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import bitwise
+import indexed
 import frozen
 import library_cache
 import models
@@ -820,6 +821,8 @@ def tactics(dag, layout, trace):
         yield dict(scalar=True)
     if premised and not guarded_form(dag):
         yield dict(premises=True)
+    if indexed.candidate(dag, layout):
+        yield dict(indexed=True)
 
 
 def semantic_scope(dag):
@@ -1209,6 +1212,9 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
+    elif proof.keys() == {"indexed"}:
+        demand(proof["indexed"] is True and indexed.candidate(dag, layout))
+        source += indexed.theorem(dag)
     elif proof.keys() == {"registry"}:
         index = proof["registry"]
         demand(type(index) is int and 0 <= index < 100000)
@@ -1631,7 +1637,7 @@ def prove_batch(items, traces=None):
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
             elif not proof.keys() & {"division", "pairs", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
-                                     "fields", "semantics"}:
+                                     "fields", "semantics", "indexed"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

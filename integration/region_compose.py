@@ -20,6 +20,7 @@ is the invariant.
 from region_core.canon import digest, expand
 
 import region_program
+import region_schedule
 import region_traps
 from region_choice import site_reads
 from region_program import CHUNK, CONCLUSION, Unsupported, can_trap, is_site, numbering, opcode, target
@@ -72,7 +73,11 @@ def matching(block, graphs):
     spare = {s: [i for i in expand(block[s + "Nodes"], len(graphs[s]["instrs"])) if i not in used[s]]
              for s in ("old", "new")}
     if any(graphs[s]["instrs"][i]["opKey"] != "const" for s in spare for i in spare[s]):
-        fail("needs-expansion", "context map is not parallel")
+        # An instruction with several partners can join the changed part with all of them, for example equal lanes.
+        rows = sorted(set(map(tuple, block["map"])))
+        left, right = ([p[k] for p in rows] for k in (0, 1))
+        fail("needs-expansion", "context map is not parallel",
+             [p for p in rows if left.count(p[0]) > 1 or right.count(p[1]) > 1])
     return dict(old=[a for a, _ in pairs], new=[b for _, b in pairs]), spare
 
 
@@ -108,7 +113,7 @@ def classify(graphs, coverage, instances, side):
 class Composer:
     PLANS = False   # `region_plan.PlannedComposer` finds its units itself.
 
-    def __init__(self, graphs, coverage, instances):
+    def __init__(self, graphs, coverage, instances, scheduled=False):
         self.graphs, self.instances = graphs, instances
         # The unit of the alignment is one result: (instruction index, result slot). An instruction
         # without a result has slot 0.
@@ -135,6 +140,15 @@ class Composer:
             fail("try-other-cut", "the block counts differ")
         self.block_order = self.block_map()
         new = self.new = type(old)(graphs["new"], names, self.block_order)
+        self.schedule = None
+        if scheduled:
+            if old.CHOICES:
+                fail("try-other-cut", "no rule for another order of nondeterministic values")
+            self.schedule = region_schedule.propose(old, new, self.kinds, self.partner, reads)
+            if self.schedule is None:
+                fail("try-other-cut", "no other order of the instructions")
+            old = self.old = region_schedule.arranged(old, self.schedule["old"])
+            new = self.new = region_schedule.arranged(new, self.schedule["new"])
         self.order = {}
         for side, prog in (("old", old), ("new", new)):
             rows = [[] for _ in prog.blocks]
@@ -759,7 +773,8 @@ class Composer:
                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")}, names=dict(new=self.names),
                     kill=[list(x) for x in sorted(self.kill)], relations=relations,
                     gamma=[rel(g) for g in gamma], blocks=blocks,
-                    **(dict(blockOrder=self.block_order) if self.block_order else {}))
+                    **(dict(blockOrder=self.block_order) if self.block_order else {}),
+                    **(dict(schedule=self.schedule) if self.schedule else {}))
 
 
 def block_of(graph):
@@ -770,4 +785,11 @@ def block_of(graph):
 
 def compose(graphs, coverage, instances):
     """Return a composition document, or raise `Failure` or `Unsupported`."""
-    return Composer(graphs, coverage, instances).document()
+    try:
+        return Composer(graphs, coverage, instances).document()
+    except Failure as first:
+        # The regions of a block can be interleaved. Try again with each region as one interval.
+        try:
+            return Composer(graphs, coverage, instances, scheduled=True).document()
+        except Failure:
+            raise first from None

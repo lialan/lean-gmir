@@ -39,6 +39,7 @@ from mir import Invalid
 from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
 from region_graph import graph_of as integer_graph
 import region_choice
+import region_vector
 from region_choice import UNDEF, ChoiceProgram, lean_site
 from region_program import Program, Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 from target import Unknown, describe
@@ -279,6 +280,12 @@ def imported(graph):
                 raise Unsupported("fp-flags: " + key)
             if any(map(UNDEF.fullmatch, extra)):
                 raise Unsupported("fp-undef-operand: " + key)
+            if vector := region_vector.untyped(ins["opKey"]):
+                # `region_vector.lower` gave this operation one result for each lane. Its vector types name the gap.
+                whole, operands, out = vector
+                if plain_form(ins) and len(out) == 1 and not ins["writes"]:
+                    operation(key, whole.split(" ")[1:], out[0], operands, ins["origin"]["types"])
+                raise Unsupported("unmodeled-opcode")
             if not plain_form(ins) or len(ins["defs"]) != 1 or ins["writes"]:
                 raise Unsupported("unmodeled-opcode")
             found[name] = operation(key, extra, ins["defs"][0], [r["type"] for r in reads], ins["origin"]["types"])

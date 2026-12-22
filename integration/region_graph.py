@@ -17,6 +17,7 @@ if str(ROOT / "region-core/python") not in sys.path:
 import analysis  # noqa: E402
 import fixed_point  # noqa: E402
 import region_pointer  # noqa: E402
+import region_vector  # noqa: E402
 import traps  # noqa: E402
 from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
@@ -505,6 +506,10 @@ class Builder:
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
         elif not formatted and self.rounded(record, left, flags, key, extra, ident):
             pass
+        elif formatted and op in region_vector.STRUCTURE and any(
+                map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
+            # `types` has the integer type of a floating-point register, so `region_vector` cannot see the difference.
+            record["effects"] = effects(unknowns=["unmodeled-type"])
         elif name not in modeled or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
@@ -738,7 +743,8 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, ma
         raise Unsupported("expected SSA machine code")
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
-    return region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), function, machine)
+    doc = region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), function, machine)
+    return region_vector.lower(doc)
 
 
 @lru_cache(maxsize=8)

@@ -1,0 +1,120 @@
+# Fixed-length integer vectors (C1 to C3)
+
+This document defines vector values, their structure operations, dynamic indices
+and shuffles in the theorem about a whole function. The typed operations and their
+proofs are in [Vector.lean](../../GMIR/Vector.lean). The importer is
+[region_vector.py](../../integration/region_vector.py).
+
+## Model
+
+A vector is the list of its lanes, first lane first. Each lane is an integer with its
+own poison. A vector lane is not a lane of a wave.
+
+The importer gives each lane a register and writes ordinary instructions. The search,
+the certificates, the function theorem, the refutation and strict replay then need no
+rule for vectors, and a lane operation has the meaning of the scalar operation.
+`VectorOp.lower_sound` proves that the instructions compute the typed operation for
+each number of lanes, each width and each poison lane, and that they change no other
+register. `test_the_importer_writes_the_proved_instructions` compares the instructions
+of the importer with `VectorOp.lower` in Lean.
+
+A shape has 2 to 64 lanes with elements of 1 to 256 bits. A vector with pointer or
+floating-point elements, a scalable vector and a longer vector are opaque. An opaque
+operation keeps its vector types in its key, and a function with one gets no verdict.
+
+## Operations
+
+| Operation | Result |
+| --- | --- |
+| `G_BUILD_VECTOR` | Lane `k` is operand `k` |
+| `G_BUILD_VECTOR_TRUNC` | Lane `k` has the low bits of operand `k` |
+| `G_SPLAT_VECTOR` | Each lane is the operand, or its low bits |
+| `G_CONCAT_VECTORS` | The lanes of the operands, in order |
+| `G_EXTRACT_SUBVECTOR` | The lanes from the index |
+| `G_INSERT_SUBVECTOR` | The first vector, with the lanes from the index replaced |
+| `G_EXTRACT_VECTOR_ELT` | The lane at the index, or poison |
+| `G_INSERT_VECTOR_ELT` | The vector with one lane replaced, or a vector of poison lanes |
+| `G_SHUFFLE_VECTOR` | Lane `k` is the lane at mask element `k` of both vectors together |
+
+`COPY` and `G_PHI` of a vector move each lane.
+
+**Index.** The index is unsigned. If it is poison, or not less than the number of
+lanes, the element of an extraction is poison and each lane of an insertion is poison.
+No rule here reduces an index modulo the number of lanes. A constant index follows the
+same rule. An index register has 32 bits for AMDGPU.
+
+**Mask.** An `undef` element, which is also written as -1, gives a poison lane. It is not zero, and it says
+nothing about the other lanes. Another negative element has no meaning at the pin, so
+there is no verdict.
+
+**Illegal forms.** A form that `MachineVerifier.cpp` rejects at the pin gives
+`INVALID_INPUT`. Examples are a mask element outside both vectors, a subvector index
+that is not a multiple of the part, and an index register of 64 bits.
+
+The header of the importer names the source of each rule at the model pin
+`37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
+
+## Registers
+
+Lane `k` of the register `$r` with the type `<n x iw>` is the location `$r[k:nxiw]`.
+If the two functions use a register with two shapes, or a tuple and a part of it, the
+result is `UNSUPPORTED` with the reason `register-view`. Without this rule, one
+register would be two independent inputs, and equal functions could get a
+counterexample. The rule also applies to scalar tuples.
+
+## Composition
+
+The instructions of different lanes are independent, so the changed regions of a block
+can be interleaved. Then no interval of the block has only one region. The composer
+tries again with an order in which each region is one interval
+([region_schedule.py](../../integration/region_schedule.py)). `Program.Refines.reorder`
+in [Reorder.lean](../../GMIR/Reorder.lean) goes back to the printed order. The kernel
+checks that each instruction moves only over instructions that are independent of it.
+
+Equal lanes, for example of a splat, are one output of a local statement. The optional
+field `slots` of a step names that output for each register, and
+`Rule.Valid.at` or `TrapValid.at` gives the statement with one output for each register.
+
+[indexed.py](../../integration/indexed.py) proves local statements about an index
+register. It makes one case for each position and one for all other values, so the lanes
+stay arbitrary. The result is a proof attempt that Lean checks.
+
+## Limits
+
+- `G_IMPLICIT_DEF` and `G_FREEZE` of a vector have one independent choice for each
+  lane. The importer writes these sites, and production decides the pairs of 27C03 with
+  the rules of [choices.md](../phase26/choices.md). `c03_two_freezes_to_splat` is
+  correct, but it gets no verdict. A composition with choices has no other order of the
+  instructions (`Program.reorder`).
+- An `IMPLICIT_DEF` register as an operand of a vector operation has the reason
+  `undefined-vector-operand` in that model. All operands of one instruction read one
+  value, and the lanes are several instructions.
+- Lane-wise arithmetic, comparisons, reductions and `G_BITCAST` are later stages (C4
+  to C7). They are opaque.
+- A refinement can depend on an index that is not poison. The refutation search uses
+  inputs, and an input does not always show such a difference
+  (`c05_bounded_same_back`).
+
+## Acceptance cases
+
+The pairs are in [vector_cases.py](../../tests/vector_cases.py).
+[test_vector.py](../../tests/test_vector.py) runs them through `gmir diff` and strict
+replay, and compares each verdict with an interpreter of the MIR text that uses nothing
+of the pipeline.
+
+| Case | Pairs |
+| --- | --- |
+| 27C01 | `c01_*`, `phi_*` |
+| 27C02 | `c02_*`, `splat_trunc*` |
+| 27C03 | `c03_*` in `waiting`, `Lanes.freeze_splat_to_splat_freeze`, `Lanes.splat_freeze_to_freeze_splat` |
+| 27C04 | `c04_*` |
+| 27C05 | `c05_*` |
+| 27C06 | `c06_*` |
+| 27C07 | `c07_*`, `test_illegal_forms_are_rejected` |
+| 27C08 | `c08_*` |
+| 27C09 | `c09_*`, `test_illegal_forms_are_rejected`, `test_other_forms_have_no_program` |
+
+```sh
+lake build
+python3 -B tests/test_vector.py
+```
