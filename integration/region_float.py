@@ -674,10 +674,7 @@ class FPProgram(ChoiceProgram):
             dict(insts=[echo_site(i) for i in insts], term=echo_term(term)) for insts, term in self.blocks])
 
     def licences(self):
-        """[block, position, flags] for each operation with a rewrite flag, in the order of the program.
-
-        `checked` in the flags is not a permission: see float_flags.py.
-        """
+        """[block, position, flags] for each operation with a rewrite flag, in the order of the program."""
         rows = []
         for name, flags in self.licence.items():
             b, k = self.where[self.index[name], 0]

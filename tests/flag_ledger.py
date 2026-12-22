@@ -72,9 +72,10 @@ LEDGER = {
                  missing=[LICENCE, "section E: a source for an accuracy limit"]),
     # `ui_nneg` and `nneg_*` are the flag of G_UITOFP. No ID names it, and the import must not drop it.
     "29C15": row([*names(PAIRS, "both_", "one_", "nneg_"), "ui_nneg"], ["nnan_nsz_mul_zero", "nnan_mul_zero"],
-                 licences=["no_union", "intersection", "fuse_fast", "reassociate_ninf", "reciprocal_nnan"],
-                 undecided=["nofpexcept", "nneg_signed", "reassociate_ninf_moved", "reciprocal_nnan_moved"],
-                 mathematics=["guarded_refines", "Permitted.not_forbidden", "Steps.checked"],
+                 licences=["no_union", "intersection", "fuse_fast", "reassociate_ninf", "reassociate_three", "reciprocal_nnan"],
+                 undecided=["nofpexcept", "nneg_signed", "reassociate_ninf_moved", "reassociate_three_moved", "reciprocal_nnan_moved"],
+                 mathematics=["guarded_refines", "Permitted.not_forbidden", "Steps.apart", "Allowed.poison",
+                              "Allowed.keeps_poison", "copy_allowed"],
                  tests=["test_region_fastmath.Execution.test_a_rewrite_does_not_move_a_value_flag",
                         "test_region_fastmath.Import.test_fast_is_the_seven_flags", "test_region_fastmath.Import.test_the_environment",
                         "test_region_fastmath.Import.test_each_flag_is_modeled_or_a_gap"], missing=[C2, LICENCE]),

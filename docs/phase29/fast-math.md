@@ -8,7 +8,7 @@ model (Phase 2.9, C2, 29C08 to 29C15), and the operations that have no model
 | --- | --- |
 | Legal pairs of a flag and an operation, instructions of a value flag, licences | [float_flags.py](../../integration/float_flags.py) |
 | Meaning of the value flags | [FPFlags.lean](../../GMIR/FPFlags.lean), [FPFlip.lean](../../GMIR/FPFlip.lean) |
-| Claims for the rewrite flags | [FPLicence.lean](../../GMIR/FPLicence.lean) |
+| Copy of a computation, claims for the rewrite flags | [FPCopy.lean](../../GMIR/FPCopy.lean), [FPLicence.lean](../../GMIR/FPLicence.lean) |
 | Proof tactic of the production path | [FPFold.lean](../../GMIR/FPFold.lean), [float_proof.py](../../integration/float_proof.py) |
 | Classes of the operations without a model | [float_boundary.py](../../integration/float_boundary.py) |
 | Cases, written before the first run | [fastmath_cases.py](../../tests/fastmath_cases.py) |
@@ -49,8 +49,8 @@ result sees the same sign.
 each instruction of the expression has the flag. `FPProgram.licences` gives the
 flags of each instruction. There are two claims:
 
-- `Licence.Permitted`: some permitted rewrites, then an ordinary refinement. The
-  flags of the new function permit nothing more.
+- `Licence.Permitted`: the old function or a permitted program of it, then an
+  ordinary refinement. The flags of the new function permit nothing more.
 - `Licence.Forbidden`: the flags of the old function permit nothing, and the new
   function is wrong.
 
@@ -59,22 +59,45 @@ pair has both claims.
 
 **A rewrite does not move a value flag.** The pin says that `nnan` is on a
 rewritten instruction only if that instruction cannot have a NaN, "given the
-original flags". So `nnan` and `ninf` stay conditions of the original value:
+original flags". So `nnan` and `ninf` stay conditions of the original values:
 
 | Old function | Original value | Permitted new value | The flag on the new instruction |
 | --- | --- | --- | --- |
 | `arcp nnan` +0 / 2⁻¹⁴⁹ | +0 | +0 * (1 / 2⁻¹⁴⁹), a NaN | poison, not permitted |
 | `reassoc`, then `reassoc ninf`: (−M + M) + M, with the largest number M | M | −M + (M + M), an infinity | poison, not permitted |
+| `reassoc` three times, the last one with `ninf`: t + x with t = (x + y) + y, x = −M and y = M | +0 | the operand t as −M + (M + M), an infinity | poison, not permitted |
 
-`FPProgram.licences` gives the mark `checked` to an instruction with a rewrite
-flag and `nnan`, `ninf` or `nneg`. The rule for such an instruction
-(`Put.guarded`) keeps the original instruction and its tests, and only the last
-`G_SELECT` returns the new value. `Steps.checked` proves that no rewrite removes
-the original instruction. `ninf_not_moved`, `ninf_tests_stay` and
-`nnan_tests_stay` in `RegionLicence.lean` are the regression theorems.
+A permitted program (`Licence.Allowed`) has three parts, so that no test can read
+a rewritten value:
 
-The new value can be the operand of another instruction. A value flag of that
-instruction tests the new value, because it is an operand of the instruction.
+1. A copy of the computation, with new registers and without tests
+   (`Licence.copy`). The rewrites change only the copy.
+2. The complete original function, without a change. It is the only source of
+   poison.
+3. One instruction that gives the result: poison if the original result is
+   poison, else the value of the copy.
+
+| Theorem | Statement |
+| --- | --- |
+| `Steps.apart` | No sequence of rewrites writes a register that the original function reads or writes. |
+| `Allowed.poison`, `Allowed.keeps_poison` | For each sequence of rewrites, the result is poison in the same executions as the original result. |
+| `copy_allowed` | A copy without a rewrite gives only results of the original function. |
+| `not_permitted_of_poison` | If the original result is a number, a new function with a poison result is not permitted. |
+
+`nnan_not_moved`, `ninf_not_moved`, `ninf_not_moved_twice` and
+`three_steps_not_moved` in `RegionLicence.lean` are the regression theorems for
+the three rows above. The first three theorems cover each sequence of rewrites.
+
+This set of programs is smaller than the text of the pin permits. There is no
+claim after a rewrite in these conditions:
+
+- The function has more than one observed register. The tests of one result could
+  go with the value of another execution for the other result.
+- The result depends on an instruction that is not a floating-point operation, a
+  constant or a COPY. Examples are `G_FNEG`, `G_FCMP` with `G_SELECT`, and `freeze`.
+
+A value flag of a later instruction also tests its original operand, not the
+rewritten one.
 
 ## Cases of each flag
 
@@ -97,7 +120,7 @@ Each result was written from `LangRef.md` before the first run.
 - Two value flags can permit more than each one: `x * +0` to +0 needs `nnan` and
   `nsz` (`nnan_nsz_mul_zero`).
 - `fast` on a product and on a sum permits the fused operation (`fuse_fast`). The
-  tests of both original instructions stay.
+  tests of both original instructions stay in the original function.
 - A value flag on an instruction with an undefined operand is a gap. All operands
   with one undefined register share a value, and the tests of the flag would each
   have a value of their own.
@@ -134,7 +157,8 @@ from a device is not a source.
 
 - Function verdicts for a choice or a rewrite flag: WAITS FOR 2.6 C2.
 - The search for an edge fact: WAITS FOR 2.7 A. Vectors: WAITS FOR 2.9 D1.
-- `Licence` has functions with one block, and only the rewrites of the table.
+- `Licence` has functions with one block and one observed register, and only the
+  rewrites of the table.
 - The composition of a function can fail if a changed region has other code between
   its instructions. The result is then `REGIONS_PROVED`, not `PROVED`.
 

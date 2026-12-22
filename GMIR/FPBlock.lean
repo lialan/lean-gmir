@@ -4,7 +4,8 @@ import GMIR.FPProgram
 Claims about functions with one block and floating-point sites, from their executions (Phase 2.9, C2).
 
 `refines_of_runs` needs, for each choice list of the new function, one choice list of the old function that serves ALL
-observed registers. `refuted_of_run` needs one execution of the new function that no choice list of the old function
+observed registers. `refines_of_entry` is the same with one entry state for both functions, and it has no limit for the
+register numbers. `refuted_of_run` needs one execution of the new function that no choice list of the old function
 allows. Both compare the complete function, so there is no relation between register numbers to give.
 -/
 
@@ -33,6 +34,37 @@ theorem refines_of_runs {tag : String} {obs ins : List (Nat × Nat)} {A B : List
   refine ⟨tn, eb, fun o m => ?_⟩
   obtain ⟨p, mp, rfl⟩ := List.mem_map.1 m
   exact out p mp
+
+theorem related_seen {to tn : Regs} : ∀ {os : List (Nat × Nat)}, (∀ o ∈ os, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) →
+    SeenAll (os.map fun (w, r) => ⟨w, r, to w r⟩) (os.map fun (w, r) => ⟨w, r, tn w r⟩)
+  | [], _ => trivial
+  | _ :: _, h => ⟨⟨rfl, rfl, h _ (.head _)⟩, related_seen fun o m => h o (.tail _ m)⟩
+
+/-- Both functions start from one register file `s`. The old function can have undefined behavior there. -/
+theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst} (sa : A.all FPInst.separate = true)
+    (sb : B.all FPInst.separate = true)
+    (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
+      fpRun env B ns s = some tn ∧ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
+    (oneBlock tag obs A).Refines (oneBlock tag obs B) := by
+  intro env
+  refine ChoiceProgram.refines_of_steps (fun c c' => c' = c) (fun _ => rfl) fun {c c'} e u r' st => ?_
+  subst e
+  rcases st with ⟨g, _⟩ | ⟨b, m, g, run, rfl⟩
+  · refine absurd (.inl ⟨?_, rfl⟩) u
+    cases h : c'.pc with
+    | zero => rw [h] at g; cases g
+    | succ n => rfl
+  · cases h : c'.pc with
+    | succ n => rw [h] at g; cases g
+    | zero =>
+      rw [h] at g
+      cases g
+      obtain ⟨ns, e⟩ := (runs_fpRun sb).1 run
+      obtain ⟨ms, bad | ⟨to, tn, ra, rb, ok⟩⟩ := H env c'.regs ns
+      · exact absurd (.inr ⟨_, none, by rw [h]; rfl, (runs_fpRun sa).2 ⟨ms, bad⟩, rfl⟩) u
+      · refine ⟨_, .inr ⟨_, some to, by rw [h]; rfl, (runs_fpRun sa).2 ⟨ms, ra⟩, rfl⟩, ?_⟩
+        rw [← e, rb]
+        exact ⟨_, rfl, rfl, related_seen ok⟩
 
 theorem seen_related {to tn : Regs} : ∀ {os : List (Nat × Nat)},
     SeenAll (os.map fun (w, r) => ⟨w, r, to w r⟩) (os.map fun (w, r) => ⟨w, r, tn w r⟩) →

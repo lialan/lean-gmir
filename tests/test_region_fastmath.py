@@ -186,7 +186,7 @@ class Execution(unittest.TestCase):
                             self.assertEqual(refines(*(behaviors(p.at(env), entry(x, y, 0)) for p in sides)), expected)
 
     def test_a_rewrite_does_not_move_a_value_flag(self):
-        """`Put.guarded` in GMIR/FPLicence.lean. No permitted value is poison here, so a flag on the new instruction is wrong."""
+        """`Allowed.poison` in GMIR/FPLicence.lean. No permitted value is poison here, so a flag on the new instruction is wrong."""
         for name, xs in LOST.items():
             old, new, _ = LICENCES[name]
             for env in ENVS:
@@ -244,7 +244,7 @@ class Import(unittest.TestCase):
         self.assertEqual(set(FAST_WORDS.split()), set(float_flags.FAST))
         p = program(binary(FAST_WORDS + "G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
         (_, _, flags), = p.licences()
-        self.assertEqual(flags, [*float_flags.REWRITE, float_flags.CHECKED])
+        self.assertEqual(flags, list(float_flags.REWRITE))
         values = program(binary("nnan ninf nsz G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
         self.assertEqual((p.echo(), values.licences()), (values.echo(), []))
         self.gap(binary("fast G_FADD", "COPY $vgpr0", "COPY $vgpr1"), ".")
@@ -253,7 +253,7 @@ class Import(unittest.TestCase):
         """The value flags add instructions. The licence stays at the operation."""
         p = program(separate("nnan contract ", "nsz arcp "))
         kinds = {tuple(flags): p.blocks[b][0][k][0:2] for b, k, flags in p.licences()}
-        self.assertEqual(kinds, {("contract", "checked"): ("arith", "mul"), ("arcp",): ("arith", "add")})
+        self.assertEqual(kinds, {("contract",): ("arith", "mul"), ("arcp",): ("arith", "add")})
 
     def test_the_environment(self):
         """29C15: a flag does not replace the evidence for the environment."""
@@ -278,6 +278,52 @@ class Import(unittest.TestCase):
                     self.assertEqual(production(lines).echo()["blocks"], program(lines).echo()["blocks"])
 
 
+# The operands and results of the operations of section E, from GenericOpcodes.td, SIInstructions.td and
+# IntrinsicsAMDGPU.td at the pin. `f` is an f32 register, `i` an i32 register, `b` an i1 register and `0` an immediate.
+# An operation that is not here has one f32 operand and one f32 result.
+OPERANDS = {
+    **dict.fromkeys(("G_FATAN2", "G_FPOW", "G_FREM", "G_STRICT_FADD", "G_STRICT_FSUB", "G_STRICT_FMUL", "G_STRICT_FDIV",
+                     "G_STRICT_FREM", "G_AMDGPU_FMAX_LEGACY", "G_AMDGPU_FMIN_LEGACY", "llvm.amdgcn.fdiv.fast",
+                     "llvm.amdgcn.fmul.legacy"), "ff"),
+    **dict.fromkeys(("G_STRICT_FMA", "G_AMDGPU_FMED3", "G_AMDGPU_FMAX3", "G_AMDGPU_FMIN3", "G_AMDGPU_FMAXIMUM3",
+                     "G_AMDGPU_FMINIMUM3", "llvm.amdgcn.div.fixup", "llvm.amdgcn.fma.legacy"), "fff"),
+    **dict.fromkeys(("G_FPOWI", "G_FLDEXP", "G_STRICT_FLDEXP", "llvm.amdgcn.trig.preop", "llvm.amdgcn.class"), "fi"),
+    **dict.fromkeys(("G_AMDGPU_CVT_F32_UBYTE0", "G_AMDGPU_CVT_F32_UBYTE1", "G_AMDGPU_CVT_F32_UBYTE2",
+                     "G_AMDGPU_CVT_F32_UBYTE3"), "i"),
+    "G_STRICT_FCMP": "ff", "G_STRICT_FCMPS": "ff", "G_INTRINSIC_FPTRUNC_ROUND": "f0", "llvm.amdgcn.div.scale": "ff0",
+    "llvm.amdgcn.div.fmas": "fffb"}
+RESULTS = {
+    **dict.fromkeys(("G_INTRINSIC_LRINT", "G_LROUND", "llvm.amdgcn.frexp.exp"), ("i32",)),
+    **dict.fromkeys(("G_INTRINSIC_LLRINT", "G_LLROUND"), ("i64",)),
+    **dict.fromkeys(("G_STRICT_FCMP", "G_STRICT_FCMPS", "llvm.amdgcn.class"), ("i1",)),
+    "G_INTRINSIC_FPTRUNC_ROUND": ("f16",), "G_FSINCOS": ("f32", "f32"), "G_FMODF": ("f32", "f32"), "G_FFREXP": ("f32", "i32"),
+    "llvm.amdgcn.div.scale": ("f32", "i1")}
+# The first operand has its own type index, so MIR prints its type.
+TYPED = ("G_INTRINSIC_LRINT", "G_INTRINSIC_LLRINT", "G_LROUND", "G_LLROUND", "G_INTRINSIC_FPTRUNC_ROUND", "G_AMDGPU_RCP_IFLAG",
+         "G_STRICT_FCMP", "G_STRICT_FCMPS")
+
+
+def without_model(name, flags=""):
+    """A function that returns the first result of the operation, in the form that llc prints."""
+    intrinsic, lines, operands = not name.startswith("G_"), [], []
+    for k, kind in enumerate(OPERANDS.get(name, "f")):
+        if kind == "0":
+            operands.append("0" if name.startswith("G_") else "-1")
+            continue
+        ty = {"f": "f32", "i": "i32", "b": "i1"}[kind]
+        lines.append(f"%{k}:_({ty}) = " + ("G_CONSTANT i1 true" if kind == "b" else f"COPY $vgpr{k}"))
+        operands.append(f"%{k}" + (f"({ty})" if intrinsic or kind != "f" or name in TYPED and k == 0 else ""))
+    first, *rest = RESULTS.get(name, ("f32",))
+    results = ", ".join(f"%{k}:_({ty})" for k, ty in enumerate((first, *rest), 5))
+    called = f"G_INTRINSIC intrinsic(@{name}), " if intrinsic else name + (" floatpred(oeq), " if "FCMP" in name else " ")
+    lines.append(f"{results} = {flags}{called}{', '.join(operands)}")
+    if first in ("f32", "i32"):
+        return [*lines, f"$vgpr0 = COPY %5({first})"]
+    if first == "i64":
+        return [*lines, "$vgpr2_vgpr3 = COPY %5(i64)"]
+    return [*lines, f"%7:_(i32) = G_ZEXT %5({first})", "$vgpr0 = COPY %7(i32)"]
+
+
 class Boundary(unittest.TestCase):
     """Section E: a class for each operation without a model, and no meaning."""
     FLOATING = re.compile(r"G_(F(?!SH[LR]$|ENCE$|RAME_INDEX$|REEZE$)|STRICT_F|VECREDUCE_(SEQ_)?F|ATOMICRMW_F|IS_FPCLASS|[SU]ITOFP|"
@@ -294,12 +340,11 @@ class Boundary(unittest.TestCase):
 
     def test_each_class_is_refused(self):
         """Both readers stop. The reason names the operation and its class."""
-        for name in (n for k in ("approximate", "strict", "exact", "target") for n in float_boundary.CLASSES[k]):
-            if name in ("G_STRICT_FCMP", "G_STRICT_FCMPS", "G_FSINCOS", "G_FFREXP", "G_FMODF", "llvm.amdgcn.class", "llvm.amdgcn.div.scale"):
-                continue  # Another result type, or two results. The class is the same.
+        names = [n for k in ("approximate", "strict", "exact", "target") for n in float_boundary.CLASSES[k]]
+        self.assertLessEqual({*OPERANDS, *RESULTS, *TYPED}, set(names))
+        for name in names:
             for flags in ("", "afn ") if float_boundary.CLASS[name] == "approximate" else ("",):
-                op = f"{flags}{name} %0" if name.startswith("G_") else f"{flags}G_INTRINSIC intrinsic(@{name}), %0(f32)"
-                lines = ["%0:_(f32) = COPY $vgpr0", f"%1:_(f32) = {op}", "$vgpr0 = COPY %1(f32)"]
+                lines = without_model(name, flags)
                 # float_env.py names a strict operation first (LIMITS in mode_cases.py). The class is in the report.
                 reason = float_env.limit(name) or f"fp-boundary: {name} ({float_boundary.CLASS[name]})"
                 with self.subTest(name=name, flags=flags):
@@ -475,7 +520,7 @@ class Lean(unittest.TestCase):
             name: [expected, program(old).echo(), program(new).echo()] for name, (old, new, expected, _) in CHOICES.items()})
 
     def test_licences(self):
-        self.assertEqual(self.table("tests/RegionLicence.lean", 9), {
+        self.assertEqual(self.table("tests/RegionLicence.lean", 13), {
             name: [expected, *(x for p in map(program, (old, new)) for x in (p.echo(), p.licences()))]
             for name, (old, new, expected) in LICENCES.items()})
 

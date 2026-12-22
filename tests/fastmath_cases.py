@@ -202,6 +202,24 @@ def right(inner="", outer=""):
     return three(f"%3:_(f32) = {inner}G_FADD %1, %2", f"%4:_(f32) = {outer}G_FADD %0, %3")
 
 
+def twice(first="", second="", third=""):
+    """((x + y) + y) + x."""
+    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", f"%2:_(f32) = {first}G_FADD %0, %1",
+            f"%3:_(f32) = {second}G_FADD %2, %1", f"%4:_(f32) = {third}G_FADD %3, %0", "$vgpr0 = COPY %4(f32)"]
+
+
+def nested():
+    """x + (y + (y + x))."""
+    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = G_FADD %1, %0", "%3:_(f32) = G_FADD %1, %2",
+            "%4:_(f32) = G_FADD %0, %3", "$vgpr0 = COPY %4(f32)"]
+
+
+def twice_moved():
+    """(x + (y + y)) + x, with `ninf` on the last sum. Its operand is a rewritten value."""
+    return ["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = COPY $vgpr1", "%2:_(f32) = G_FADD %1, %1", "%3:_(f32) = G_FADD %0, %2",
+            "%4:_(f32) = ninf G_FADD %3, %0", "$vgpr0 = COPY %4(f32)"]
+
+
 def divide(flags=""):
     return binary(f"{flags}G_FDIV", ARG0, ARG1)
 
@@ -252,6 +270,9 @@ LICENCES = {
     # With the largest number M, (-M + M) + M is M, and -M + (M + M) is an infinity. The new sum has no `ninf`.
     "reassociate_ninf": (left(R, R + "ninf "), right(), True),
     "reassociate_ninf_moved": (left(R, R + "ninf "), right("", "ninf "), None),
+    # Three rewrites, one after the other. With x = -M and y = M each original value is finite, and x + (y + y) is an infinity.
+    "reassociate_three": (twice(R, R, R + "ninf "), nested(), True),
+    "reassociate_three_moved": (twice(R, R, R + "ninf "), twice_moved(), None),
     # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
     "reciprocal_nnan": (divide(A + "nnan "), reciprocal(), True),
     "reciprocal_nnan_moved": (divide(A + "nnan "), reciprocal("", "nnan "), None),
@@ -259,7 +280,7 @@ LICENCES = {
 
 
 # name -> the arguments for which the original value is a number, and the rewritten value is not.
-LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reciprocal_nnan": (ZERO, 1, ZERO)}
+LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reassociate_three": (0xFF7FFFFF, HUGE, ZERO), "reciprocal_nnan": (ZERO, 1, ZERO)}
 
 
 def undefined(flags):
