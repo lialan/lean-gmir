@@ -324,6 +324,8 @@ are outside the compiler sample total.
 See the [examples](examples/), [MIR syntax](docs/reference.md#standalone-mir-syntax),
 [certificate replay](docs/reference.md#results-and-replay) and
 [full reference](docs/reference.md) for more.
+[Verification scope](docs/verification-scope.md) says what a verdict covers: one
+execution context, and no claim about concurrent waves.
 
 The optional [five-library proof check](tests/unified/) tests GMIR alongside
 RjArith, RjIsa, Nano LLVM and LLVM TV in a separate Lake workspace.

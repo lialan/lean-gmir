@@ -13,6 +13,13 @@ renders states the contract. Evidence names it `behavioral_refinement`.
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` (`integration/region_opcodes.json`) |
 | Lean | 4.37.0 |
 
+## Scope
+
+The contract is about one execution context. The nondeterminism in it is the choice of a
+value: `undef`, `freeze` and unspecified bits. It is not the choice of a scheduler between
+several agents, and a verdict makes no claim about a concurrent environment.
+[Verification scope](../verification-scope.md) has the boundary of Phases 2.6 to 2.9.
+
 ## Definition
 
 For each admissible input, a program has a set of behaviors (`Outcome`):

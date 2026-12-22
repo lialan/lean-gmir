@@ -147,7 +147,8 @@ is not a semantics. `gmir diff` shows the classes in `floatBoundary`.
 | `environment` | `G_GET_FPENV`, `G_SET_FPMODE` and others | They read or write the environment. An unused one stays an effect |
 | `exact` | `G_FREM`, `G_FLDEXP`, `G_FFLOOR` and others | The pin defines one value. No stage has a model |
 | `vector` | `G_VECREDUCE_F*` | WAITS FOR 2.9 D1 |
-| `memory` | `G_ATOMICRMW_F*`, `G_FPEXTLOAD`, `G_FPTRUNCSTORE` | WAITS FOR 2.9 D2 |
+| `memory` | `G_FPEXTLOAD`, `G_FPTRUNCSTORE` | WAITS FOR 2.9 D2 |
+| `memory` | `G_ATOMICRMW_F*` | No model of concurrent atomics. [Deferred to multi-wave verification](../verification-scope.md#deferred-to-multi-wave-verification) |
 | `target` | `G_AMDGPU_FMED3`, `llvm.amdgcn.div.fixup` and others | AMDGPU rules |
 
 A later stage needs a formal source for the accuracy of each function. A sample
