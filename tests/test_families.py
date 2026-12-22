@@ -408,6 +408,34 @@ class Records(unittest.TestCase):
         rows["case"]["answer"]["evidence"] = {}
         self.assertEqual(self.compare(rows, rows)[0], 1)
 
+    def test_a_command_in_one_record_only_is_a_difference(self):
+        one = self.record()
+        both = one | dict(other=one["case"])
+        for old, new in ((one, both), (both, one)):
+            code, text, _ = self.compare(old, new)
+            self.assertEqual((code, "differences: 1" in text), (1, True), text)
+
+    def test_a_record_has_the_answers_of_both_commands(self):
+        """`gmir diff` and `gmir verify` write a report.json with different content."""
+        stub = ("#!{}\nimport json, pathlib, sys\nout = pathlib.Path(sys.argv[sys.argv.index('--output') + 1])\n"
+                "out.mkdir()\ndoc = dict(functions={{}}) if sys.argv[1] == 'diff' else dict(status='PROVED', results=[])\n"
+                "(out / 'report.json').write_text(json.dumps(doc))\nprint(json.dumps(doc))\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            path = top / "checkout/.lake/build/bin/gmir"
+            path.parent.mkdir(parents=True)
+            path.write_text(stub.format(sys.executable))
+            path.chmod(0o755)
+            (top / "in").mkdir()
+            (top / "in/jobs.json").write_text(json.dumps(dict(a=dict(command=["diff", "a.mir", "b.mir"]),
+                                                              b=dict(command=["verify", "c.mir"]))))
+            run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(top / "checkout"),
+                                  str(top / "in"), str(top / "out")], capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            rows = json.loads((top / "out/verdicts.json").read_text())
+        self.assertEqual(rows["a"]["answer"]["functions"], {})
+        self.assertEqual((rows["b"]["answer"]["status"], rows["b"]["answer"]["results"]), ("PROVED", []))
+
 
 class Merge(unittest.TestCase):
     def test_two_branches_with_a_family_each_merge(self):

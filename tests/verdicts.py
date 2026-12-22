@@ -169,7 +169,8 @@ def record(args):
             done = subprocess.run(command, cwd=checkout, env=env, capture_output=True, text=True)
         (out / (name + ".log")).write_text(done.stdout + done.stderr)
         report = target / "report.json"
-        if report.is_file():
+        # `gmir verify` also writes a report.json, with the text that it prints. Only `gmir diff` has a table of functions.
+        if kind == "diff" and report.is_file():
             answer = dict(functions=json.loads(report.read_text())["functions"], evidence=evidence(target))
         else:
             try:
