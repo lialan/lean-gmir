@@ -16,15 +16,15 @@ import indexed
 import frozen
 import library_cache
 import models
+import pairs
+import region_convert
+import special
 import traps
 import words
 from dependencies import checker_files
-from families import STEPS, STRATEGIES
-from family import atoms, semantic_scope
-from library_check import STATS, Rejected, check_library, count, replay_limit
-from mir import INTRINSIC, Invalid, Unsupported, evaluate, group_inputs, read_rewrite, parse, sample, trapping_text
+from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, is_partial, read_rewrite, parse, sample
 from verdict import equivalence
-from worker import HEADER, ROOT, call, canonical, digest, run_tree, toolchain
+from worker import HEADER, LIBRARIES, LIBRARY_LIMIT, ROOT, call, canonical, digest, run_tree, toolchain
 
 
 def dependencies():
@@ -224,6 +224,15 @@ def congruence_steps(dag):
             or reverse_neutral(dag["nodes"], s, t)
             or ("refineExpr" if refine_expr(dag["nodes"], s, t) else None)
             for s, t in dag["outputs"]]
+
+
+def atoms(guard, h="hg"):
+    if guard[0] != "and":
+        yield guard, h
+        return
+    pair = f"(Bool.and_eq_true_iff.mp {h})"
+    yield guard[1], pair + ".1"
+    yield from atoms(guard[2], pair + ".2")
 
 
 def trials(widths, guard):
@@ -539,10 +548,125 @@ def transfer_step(dag, src, dst):
     return f"Transfer.preserve {flags} {' '.join(values)} ({prop}) {' '.join(terms)}"
 
 
+def field_step(nodes, src, dst):
+    if src[0] != "n":
+        return None
+    op, widths, args = nodes[src[1]]
+    if op not in ("G_UBFX", "G_SBFX", INTRINSIC+"ubfe", INTRINSIC+"sbfe"):
+        return None
+    w, = widths
+    x, off, size = args
+    if x[0] != "in" or size[0] != "lit":
+        return None
+    k = int(size[2],16)
+    val = f"(e.read {w} {x[1]})"
+    if op.startswith(INTRINSIC):
+        if k % w or dst[0] != "lit" or int(dst[2],16) or off[0] == "n":
+            return None
+        offset = f"(e.read 32 {off[1]})" if off[0] == "in" else f"(.val 0x{off[2]})"
+        signed = str(op.endswith("sbfe")).lower()
+        return (f"zeroMaskedField {signed} {val} {offset} (.val {k}) "
+                "(by intro v h; cases h; decide)")
+    if off[0] != "lit" or int(off[2],16):
+        return None
+    if k == w and x == dst:
+        return f"fullBitField {str(op == 'G_SBFX').lower()} {val}"
+    if op != "G_UBFX" or dst[0] != "n":
+        return None
+    kind, _, operands = nodes[dst[1]]
+    if kind != "G_AND" or operands[0] != x:
+        return None
+    mask = operands[1]
+    if mask[0] == "n":
+        shift, _, refs = nodes[mask[1]]
+        if shift != "G_LSHR" or refs[0][0] != "lit" or refs[1][0] != "n":
+            return None
+        sub, _, amounts = nodes[refs[1][1]]
+        if (int(refs[0][2],16) != (1 << w)-1 or sub != "G_SUB" or w >= 1 << size[1] or
+                amounts[0][0] != "lit" or int(amounts[0][2],16) != w or amounts[1] != size):
+            return None
+    elif mask[0] != "lit" or int(mask[2],16) != (1 << k)-1:
+        return None
+    return f"refineEq (lowField {val} {k} {(1 << k)-1} (by decide))"
+
+
+def buffer_mask(nodes, src, dst):
+    def match(ref, op, widths, slot=0):
+        if ref[0] == "n" and ref[2] == slot and nodes[ref[1]][:2] == [op,widths]:
+            return nodes[ref[1]][2]
+
+    lhs = match(src, "G_AND", [128])
+    rhs = match(dst, "G_MERGE_VALUES", [128])
+    if not lhs or not rhs or len(rhs) != 2 or lhs[0][0] != "in":
+        return None
+    p, padded = lhs
+    low, high = rhs
+    wide = match(padded, "G_OR", [128])
+    masked = match(low, "G_AND", [64])
+    if not wide or wide[1] != ["lit",128,"ffffffffffffffffffff000000000000"] or not masked:
+        return None
+    if match(high, "G_UNMERGE_VALUES", [64,64], 1) != [p] or masked[0] != ["n",high[1],0]:
+        return None
+    ext = match(wide[0], "G_ZEXT", [128])
+    pad = match(masked[1], "G_OR", [64])
+    if not ext or not pad or pad[1] != ["lit",64,"ffff000000000000"]:
+        return None
+    m = pad[0]
+    if ext[0][0] == "in" and ext[0][2] == 48 and match(m, "G_ZEXT", [64]) == ext:
+        return f"bufferIndexMask e (.input {p[1]}) (.input {ext[0][1]})"
+    if m[0] == "in" and match(ext[0], "G_TRUNC", [48]) == [m]:
+        mask = f"(.input {m[1]})"
+    elif m[0] == "lit" and ext[0] == ["lit",48,m[2][-12:]]:
+        mask = f"(.lit 0x{m[2]})"
+    else:
+        return None
+    return f"bufferMask e (.input {p[1]}) {mask}"
+
+
+def narrow_div(dag, src, dst):
+    if src[0] != "n" or dst[0] != "n":
+        return None
+    nodes = dag["nodes"]
+    op, _, args = nodes[src[1]]
+    ext, _, refs = nodes[dst[1]]
+    halves = ext == "G_MERGE_VALUES" and refs[1:] == [["lit",32,"00000000"]]
+    if (not halves and ext not in ("G_SEXT", "G_ZEXT")) or refs[0][0] != "n":
+        return None
+    narrow, _, parts = nodes[refs[0][1]]
+    signed = ext == "G_SEXT"
+    prefix = "G_S" if signed else "G_U"
+    pair = prefix + "DIVREM"
+    rem = op == prefix + "REM" or src[2] == 1
+    single = prefix + ("REM" if rem else "DIV")
+    if op not in (single, pair) or narrow not in (single, pair):
+        return None
+    if narrow == pair and refs[0][2] != int(rem):
+        return None
+    for atom, h in atoms(dag["guard"]):
+        if atom[0] != ("sdivfits" if signed else "udivfits"):
+            continue
+        _, w, i, j, k = atom
+        if args != [["in",i,w],["in",j,w]]:
+            continue
+        split = ["G_UNMERGE_VALUES",[32,32]] if halves else ["G_TRUNC",[k]]
+        if not all(p[0] == "n" and p[2] == 0 and nodes[p[1]] == [*split,[a]]
+                   for p,a in zip(parts,args,strict=True)):
+            continue
+        flags = " ".join(str(b).lower() for b in (op == pair, narrow == pair, rem))
+        if halves:
+            if (w,k) == (64,32):
+                return f"unsignedHalves e {i} {j} {flags} {h}"
+        else:
+            return f"narrowDiv e {w} {k} {i} {j} {str(signed).lower()} {flags} (by decide) {h}"
+
+
 def specialized_step(dag, src, dst):
-    for step in STEPS.values():
-        if term := step.rule(dag, src, dst):
-            return step.name, term
+    for step, term in (("narrowDiv", narrow_div(dag,src,dst)),
+                       ("bufferMask", buffer_mask(dag["nodes"],src,dst)),
+                       ("bitField", field_step(dag["nodes"],src,dst)),
+                       ("conversion", region_convert.rule(dag["nodes"],src,dst))):
+        if term:
+            return step, term
     return None, None
 
 
@@ -672,7 +796,24 @@ def tactics(dag, layout, trace):
                 yield dict(wordSym=kind)
     else:
         event(trace, "wordSym", "ineligible", "operations or layout outside WordSym")
-    yield from family_tactics(dag, layout, range(0, 50))
+    if small_operands(dag, layout):
+        yield dict(enumerate=True)
+    if division_candidate(dag, layout):
+        yield dict(division=True)
+    if pairs.candidate(dag, layout):
+        yield dict(pairs=True)
+    # A statement with premises gets the folds that use them first. Another flagged statement gets them last.
+    premised = premise_candidate(dag, layout)
+    if premised and guarded_form(dag):
+        yield dict(premises=True)
+    if range_candidate(dag, layout):
+        yield dict(ranges=True)
+    if float_proof.candidate(dag, layout):
+        yield dict(float=True)
+    if words.candidate(dag, layout):
+        yield dict(words=True)
+    if special.candidate(dag, layout):
+        yield dict(special=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -681,7 +822,8 @@ def tactics(dag, layout, trace):
         yield dict(facts=True)
     else:
         event(trace, "facts", "ineligible", "no applicable value facts")
-    yield from family_tactics(dag, layout, range(50, 100))
+    if fields_candidate(dag, layout):
+        yield dict(fields=True)
     if semantic_scope(dag):
         yield dict(semantics=True)
     else:
@@ -694,11 +836,9 @@ def tactics(dag, layout, trace):
         yield dict(indexed=True)
 
 
-def family_tactics(dag, layout, orders):
-    """The strategies of the families, in the order that `family.Strategy` describes."""
-    for name, x in STRATEGIES.items():
-        if x.order in orders and x.candidate(dag, layout):
-            yield {name: True}
+def semantic_scope(dag):
+    return ("nodes" in dag and len(dag["nodes"]) <= 32 and
+            len(dag["inputs"]) <= 4 and len(dag["outputs"]) * 2**len(dag["inputs"]) <= 64)
 
 
 def semantic_theorem(dag):
@@ -720,6 +860,46 @@ theorem verified : rewrite.Valid := by
         FPBits.compare, FPBits.orderBit, BitVec.ult, BitVec.ule, BitVec.slt,
         BitVec.sle, BitVec.ofBool] at hg ⊢
   all_goals first | rfl | grind
+"""
+
+
+FIELD_OPS = {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_INSERT"}
+# The rewrite lemmas of GMIR/Fields.lean. None of them has a `match` on its right side, so `split` finds each `if`
+# of a poison condition, also below a merge or an insertion.
+FIELD_LEMMAS = """extractBits_val, extractBits_poison, insertBits_val, insertBits_left, insertBits_right,
+        resizeVal_val, resizeVal_poison, mergeStep_val, mergeStep_left, mergeStep_right,
+        refines_poison, refines_val, refines_val_poison, Bool.false_eq_true, ite_false, ite_true, true_implies"""
+
+
+def fields_candidate(dag, layout):
+    """Bit-level composition (M02): merges, parts, extractions and insertions in the budget of `semantic_scope`."""
+    return (not (layout and "scalable" in layout) and semantic_scope(dag)
+            and bool({op.partition(":")[0] for op, _, _ in dag["nodes"]} & FIELD_OPS))
+
+
+def fields_theorem(dag):
+    """Each poison case, then each bit (`getLsbD_insertWord`). The theorem does not use the guard or the facts."""
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.unusedSimpArgs false in
+set_option maxHeartbeats 4000000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Pieces.eval_more, Pieces.eval_last, Op.eval]
+    {cases} <;>
+      simp only [{FIELD_LEMMAS}, band, bor, bxor, add, sub, strict, requireBit, choose, compareVal, Overflow.eval]
+  all_goals repeat' (split <;> simp only [{FIELD_LEMMAS}])
+  all_goals try trivial
+  all_goals
+    apply BitVec.eq_of_getLsbD_eq
+    intro k hk
+    simp [getLsbD_insertWord, getElem_insertWord, BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight,
+      BitVec.getLsbD_shiftLeft, BitVec.getLsbD_or, BitVec.getLsbD_and, hk]
+    try grind
 """
 
 
@@ -773,6 +953,159 @@ def bitwise_candidate(dag, layout):
                  or {"G_MERGE_VALUES", "G_TRUNC"} <= ops)
             and ops <= {"G_MERGE_VALUES", "G_TRUNC", "G_SEXT", "G_ZEXT", "G_SHL", "G_ASHR", "G_LSHR",
                         "G_OR", "G_AND", "G_XOR", "G_ICMP:eq", "require"})
+
+
+def division_candidate(dag, layout):
+    """The folds of GMIR/DivisionFolds.lean. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(op in traps.DIVISIONS for op, _, _ in dag["nodes"]))
+
+
+def guarded_form(dag):
+    """The last output of `guardRule` (GMIR/Traps.lean): one under the conditions of the source."""
+    ref = dag["outputs"][-1][0]
+    if ref[0] != "n" or dag["nodes"][ref[1]][0] != "require":
+        return False
+    while ref[0] == "n" and dag["nodes"][ref[1]][0] == "require":
+        ref = dag["nodes"][ref[1]][2][1]
+    return ref[:2] == ["lit", 1] and int(ref[2], 16) == 1
+
+
+def premise_candidate(dag, layout):
+    """The folds of GMIR/FactFolds.lean. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(op == "require" for op, _, _ in dag["nodes"]))
+
+
+SMALL = 10  # bits: the kernel evaluates at most 1024 rows.
+
+
+def small_operands(dag, layout):
+    """The operands of a statement that the kernel can enumerate, as `(input, width, narrow width)`.
+
+    An input counts with its own width, or with the width of the one truncation that reads it.
+    """
+    if layout and "scalable" in layout or "nodes" not in dag or dag["guard"] != ["true"]:
+        return None
+    found = []
+    for i, w in enumerate(dag["inputs"]):
+        uses = [(op, widths) for op, widths, args in dag["nodes"] if ["in", i, w] in args]
+        direct = any(["in", i, w] in pair for pair in dag["outputs"])
+        if not uses and not direct:
+            continue
+        narrow = {widths[0] if op == "G_TRUNC" else w for op, widths in uses} | ({w} if direct else set())
+        if len(narrow) != 1:
+            return None
+        found.append((i, w, narrow.pop()))
+    return found if found and len(found) <= 3 and sum(n for *_, n in found) <= SMALL else None
+
+
+def enumerate_theorem(dag, layout):
+    """Each operand is poison or one of a few bit vectors. The kernel evaluates the statement on each of them.
+
+    `first` reports the error of its last alternative. For a false statement, `decide` reports an open goal, and
+    `prove_batch` tries the next strategy.
+    """
+    steps = []
+    for i, w, n in small_operands(dag, layout):
+        read = f"e.read {w} {i}" if n == w else f"resizeVal false (e.read {w} {i})"
+        steps.append(f"""    obtain ⟨v{i}, h{i}⟩ : ∃ v : Value {n}, {read} = v := ⟨_, rfl⟩
+    try simp only [h{i}]
+    clear h{i}""")
+    cases = " <;> ".join(f"cases v{i}" for i, *_ in small_operands(dag, layout))
+    body = "\n".join(steps)
+    return f"""
+open GMIR.FactFolds in
+set_option linter.all false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+{body}
+    clear e
+    {cases}
+  all_goals first
+    | trivial
+    | decide +kernel +revert
+"""
+
+
+def premise_theorem(dag):
+    return division_theorem(dag).replace("open GMIR.DivisionFolds in", "open GMIR.DivisionFolds GMIR.FactFolds in").replace(
+        "all_goals divisionFold", "all_goals factFold")
+
+
+def division_theorem(dag):
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+open GMIR.DivisionFolds in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases}
+  all_goals divisionCases
+  all_goals divisionFold
+"""
+
+
+def range_candidate(dag, layout):
+    """The folds of GMIR/RangeFolds.lean. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(is_partial(op, args) or op in ("G_SMULFIXSAT:0", "G_UMULFIXSAT:0")
+                    for op, _, args in dag["nodes"]))
+
+
+def range_theorem(dag):
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval, Pieces.eval]
+    {cases}
+  all_goals rangeFold
+"""
+
+
+SCALAR_OPS = {"G_" + op for op in """ADD SUB AND OR XOR ABS SMIN SMAX UMIN UMAX SELECT ZEXT SEXT TRUNC SHL LSHR ASHR
+ROTL ROTR FSHL FSHR CTPOP CTLZ CTTZ BITREVERSE BSWAP MUL SMULH UADDSAT SADDSAT USUBSAT SSUBSAT MERGE_VALUES""".split()}
+
+
+def scalar_candidate(dag, layout):
+    """The folds of GMIR/ScalarFolds.lean, for small statements. Each input adds a poison case."""
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 3
+            and 1 <= len(dag["nodes"]) <= 8
+            and all(op in SCALAR_OPS or op.startswith(("G_ICMP:", "G_EXTRACT:", "G_INSERT:")) for op, _, _ in dag["nodes"]))
+
+
+def scalar_theorem(dag):
+    ranges = any(op.startswith(("G_EXTRACT:", "G_INSERT:")) for op, _, _ in dag["nodes"])
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+set_option maxHeartbeats 1000000 in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval, Pieces.eval]
+    {cases}
+  all_goals {"insertFold" if ranges else "scalarFold"}
+"""
 
 
 def splat_witness(layout, proof):
@@ -832,6 +1165,10 @@ def proposition : Prop := {goal}
 '''
 
 
+class Rejected(Exception):
+    pass
+
+
 def demand(ok):
     if not ok:
         raise Rejected("inconsistent or stale evidence")
@@ -860,13 +1197,39 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"semantics"}:
         demand(proof["semantics"] is True and semantic_scope(dag))
         source += semantic_theorem(dag)
+    elif proof.keys() == {"fields"}:
+        demand(proof["fields"] is True and fields_candidate(dag, layout))
+        source += fields_theorem(dag)
     elif proof.keys() == {"facts"}:
         demand(proof["facts"] is True and fact_candidate(dag))
         source += fact_theorem(dag)
-    elif len(proof) == 1 and proof.keys() <= STRATEGIES.keys():
-        (name, value), = proof.items()
-        demand(value is True and STRATEGIES[name].candidate(dag, layout))
-        source += STRATEGIES[name].theorem(dag)
+    elif proof.keys() == {"division"}:
+        demand(proof["division"] is True and division_candidate(dag, layout))
+        source += division_theorem(dag)
+    elif proof.keys() == {"pairs"}:
+        demand(proof["pairs"] is True and pairs.candidate(dag, layout))
+        source += pairs.theorem(dag)
+    elif proof.keys() == {"enumerate"}:
+        demand(proof["enumerate"] is True and small_operands(dag, layout))
+        source += enumerate_theorem(dag, layout)
+    elif proof.keys() == {"premises"}:
+        demand(proof["premises"] is True and premise_candidate(dag, layout))
+        source += premise_theorem(dag)
+    elif proof.keys() == {"ranges"}:
+        demand(proof["ranges"] is True and range_candidate(dag, layout))
+        source += range_theorem(dag)
+    elif proof.keys() == {"scalar"}:
+        demand(proof["scalar"] is True and scalar_candidate(dag, layout))
+        source += scalar_theorem(dag)
+    elif proof.keys() == {"float"}:
+        demand(proof["float"] is True and float_proof.candidate(dag, layout))
+        source += float_proof.theorem(dag)
+    elif proof.keys() == {"words"}:
+        demand(proof["words"] is True and words.candidate(dag, layout))
+        source += words.theorem(dag)
+    elif proof.keys() == {"special"}:
+        demand(proof["special"] is True and special.candidate(dag, layout))
+        source += special.theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -963,7 +1326,7 @@ theorem verified : rewrite.Valid := by
                 demand(term)
                 source += f"  · exact {term}\n"
                 continue
-            if step in STEPS:
+            if step in ("narrowDiv", "bufferMask", "bitField", "conversion"):
                 kind, term = specialized_step(dag, src, dst)
                 demand(kind == step)
                 source += f"  · exact {term}\n"
@@ -1047,6 +1410,50 @@ run_cmd do
 
 def kernel(source, *, replaying=False):
     return check_sources([source], replaying=replaying)[0]
+
+
+# `library_reuse_*` counts the stored successes that replaced a library check. They are not checks.
+# `library_replay_reuse_count` is the part of them in the replay of new certificates.
+STATS = dict(lean_processes=0, library_check_count=0, library_check_ms=0, lean_elab_ms=0,
+             library_reuse_count=0, library_reuse_ms=0, library_replay_reuse_count=0)
+
+
+def count(field, start):
+    STATS["lean_processes"] += 1
+    STATS[field] += round(1000 * (time.monotonic() - start))
+
+
+def check_library(source, *, replaying=False, reuse=False):
+    """Recheck the compiled library in the kernel. Nothing that uses a library that fails is accepted.
+
+    `leanchecker` rechecks only the declarations under the module prefixes that it gets. GMIR imports
+    the behavior semantics and the divergence theorems from the separate library RegionCore, so both
+    go to the same run. Tests can reuse a stored success (library_cache.py). Replay runs the
+    check, unless `checked_results` asks for a reuse and both variables of the cache allow it.
+    """
+    modules = [*LIBRARIES, "AMDGCN"] if "import AMDGCN" in source else list(LIBRARIES)
+    command, env = ["lake","env","leanchecker",*modules], {"LEAN_NUM_THREADS": "4", **os.environ}
+
+    def recheck():
+        start = time.monotonic()
+        run = run_tree(command, cwd=ROOT, text=True, timeout=LIBRARY_LIMIT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        if run.returncode:
+            detail = " ".join(run.stderr.split())[-600:]
+            raise (Rejected if replaying else RuntimeError)(
+                f"library: the kernel recheck returned {run.returncode}: {detail}")
+        STATS["library_check_count"] += 1
+        count("library_check_ms", start)
+
+    cached = (reuse and library_cache.replays()) if replaying else library_cache.directory() is not None
+    if not cached:
+        recheck()
+        return
+    start = time.monotonic()
+    if library_cache.reuse(command, env, recheck):
+        STATS["library_reuse_count"] += 1
+        STATS["library_replay_reuse_count"] += replaying
+        STATS["library_reuse_ms"] += round(1000 * (time.monotonic() - start))
 
 
 def namespaced(i, body, extra):
@@ -1143,6 +1550,11 @@ def elaborate(sources, *, replaying):
             for r in reports):
         raise RuntimeError("missing kernel report")
     return [sorted(r["checked"]) for r in reports]
+
+
+def replay_limit(count):
+    """Seconds for one replay process: the library check, then 90 s per proof at worst."""
+    return LIBRARY_LIMIT + 120 + 90 * count
 
 
 def certify(text, names, dag, proof, layout=None):
@@ -1245,7 +1657,8 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"bitwise", "facts", "semantics", *STRATEGIES}:
+            elif not proof.keys() & {"division", "float", "pairs", "words", "special", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
+                                     "fields", "semantics", "indexed"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

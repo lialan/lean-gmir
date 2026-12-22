@@ -22,7 +22,7 @@ import region_program
 import region_rank
 from dependencies import search_digest
 from mir import Invalid, Unsupported
-from region_graph import Syntax
+from region_graph import Syntax, opcode_table
 from region_replay import function_key, identity, project, raw_record, semantic_profile, statement_failure
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
@@ -162,7 +162,7 @@ class Case:
         graphs, self.functions, self.profiles = [], [], []
         with clock("parse_ms"):
             for side, text, other in zip(("old", "new"), self.texts, self.texts[::-1], strict=True):
-                function, profile, graph = project(text, self.name, side, other=lambda text=other: text)
+                function, profile, graph = project(text, self.name, side, other=other)
                 self.functions.append(function)
                 self.profiles.append(profile)
                 self.files.update({f"profile.{side}.json": profile, f"graph.{side}.json": graph.doc})

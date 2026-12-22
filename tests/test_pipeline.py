@@ -71,7 +71,7 @@ class Pipeline(unittest.TestCase):
             self.assertFalse(hasattr(gisel, name), name)
         # Only the batch engine and the source export may start a proof search.
         callers = set()
-        for path in (ROOT / "integration").rglob("*.py"):
+        for path in (ROOT / "integration").glob("*.py"):
             names = {n.rpartition(".")[2] for n in called(ast.parse(path.read_text()))}
             if names & search:
                 callers.add(path.name)

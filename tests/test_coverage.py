@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / "docs/phase26/coverage.json"
 FIELDS = ["opcode", "issue", "operandShapes", "resultShapes", "flags", "semanticSource", "poisonAndUB",
           "nondeterminism", "parsing", "functionProof", "refutation", "replay", "limitations", "acceptance", "tests"]
-# Opcodes that the program model has without a deterministic operation in integration/families/: control flow and choice sites.
+# Opcodes that the program model has without an entry in region_opcodes.json: control flow and choice sites.
 OUTSIDE = {"G_BR", "G_BRCOND", "G_PHI", "G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}
 # The definitions with a choice site. A function with one of them, or with an undef operand, is a `ChoiceProgram`.
 SITES = {"G_IMPLICIT_DEF", "IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT"}

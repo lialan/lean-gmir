@@ -22,7 +22,6 @@ import regions
 from region_core import evidence
 from region_core.canon import digest, loads
 from region_core.planner import FAILURES
-from region_graph import opcode_table
 from region_program import program
 from slots import each
 from test_region_compose import diamonds, spin
@@ -302,11 +301,11 @@ class RD02(unittest.TestCase):
 
 class RD03(unittest.TestCase):
     def test_RD03_per_lane_masked_writes(self):
-        ops = opcode_table()["operations"]
+        ops = loads((fx.ROOT / "integration/region_opcodes.json").read_bytes())["operations"]
         # The region model has scalar values only: no vector type, no lane mask, no masked write.
         self.assertFalse([k for k in ops if "VECTOR" in k or "SHUFFLE" in k])
         self.skipTest("GMIR region pipeline has no per-lane vector value and no EXEC-masked write "
-                      "(the families of integration/families/ are scalar only); see region-core/tests/test_relfind.py RD03")
+                      "(integration/region_opcodes.json is scalar only); see region-core/tests/test_relfind.py RD03")
 
 
 class RD04(unittest.TestCase):
@@ -325,10 +324,10 @@ class RD04(unittest.TestCase):
 
 class RD05(unittest.TestCase):
     def test_RD05_slot_fallback(self):
-        ops = opcode_table()["operations"]
+        ops = loads((fx.ROOT / "integration/region_opcodes.json").read_bytes())["operations"]
         self.assertFalse({"G_LOAD", "G_STORE"} & {k.split(":")[0] for k in ops})
         self.skipTest("GMIR region pipeline has no memory model (G_LOAD/G_STORE are outside "
-                      "integration/families/), so the slot fallback relation cannot be stated; "
+                      "integration/region_opcodes.json), so the slot fallback relation cannot be stated; "
                       "see region-core/tests/test_relfind.py RD05")
 
 

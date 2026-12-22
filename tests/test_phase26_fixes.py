@@ -1464,7 +1464,7 @@ class GateTools(Folder):
                               ("test_phase26_fixes", "EqualOutputs")}, parallel)
         self.assertLessEqual({"test_refinement", "test_regions", "test_library_cache"}, {m for m, _ in readers})
         self.assertFalse(parallel & readers)
-        calls = [p.name for p in sorted((fx.ROOT / "integration").rglob("*.py")) for x in ast.walk(ast.parse(p.read_text()))
+        calls = [p.name for p in sorted((fx.ROOT / "integration").glob("*.py")) for x in ast.walk(ast.parse(p.read_text()))
                  if isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", None)) == "strict"]
         self.assertEqual(calls, ["cli.py"])
 

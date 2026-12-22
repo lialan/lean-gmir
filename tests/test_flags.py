@@ -16,7 +16,6 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
-import families
 import flag_cases
 import region_program
 import region_replay
@@ -259,11 +258,7 @@ class Meaning(Comparison, unittest.TestCase):
     def test_the_model_has_each_legal_combination(self):
         """No legal flag of section 5.2 is missing, and no illegal one is present."""
         combinations = set()
-        # The flags of another family are the subject of its own tests.
-        here = {op.name for f in families.FAMILIES if {"test_flags", "test_divisions"} & set(f.tests)
-                for op in f.operations if op.flags}
-        self.assertLessEqual(here, region_program.FLAGGED - set(SHIFTS))
-        for op in here:
+        for op in region_program.FLAGGED - set(SHIFTS):
             flags = region_program.legal_flags(op)
             combinations |= {"+".join((op, *some)) for n in range(1, len(flags) + 1)
                              for some in itertools.combinations(flags, n)}
