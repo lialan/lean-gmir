@@ -1,4 +1,4 @@
-import GMIR.FPArithSite
+import GMIR.FPFusedSite
 
 /-!
 Programs with floating-point sites that Lean can print (Phase 2.9, A2).
@@ -34,6 +34,10 @@ inductive FPInst where
   | castIn (i o : Flush) (a b : FPFormat) (dst src tmp : Nat)
   /-- `canon` with a denormal mode. -/
   | canonIn (i o : Flush) (f : FPFormat) (dst src tmp : Nat)
+  /-- G_FMA or G_FMAD on registers `a`, `b` and `c`. -/
+  | fused (k : FPFused) (f : FPFormat) (dst a b c tmp : Nat)
+  /-- One of the eight minimum and maximum operations on registers `a` and `b`. -/
+  | extreme (op : FPExtreme) (f : FPFormat) (dst a b tmp : Nat)
 
 def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .base i => [i]
@@ -43,6 +47,8 @@ def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .root f dst src tmp => rootSite env f dst src tmp
   | .castIn i o a b dst src tmp => castInSite env i o a b dst src tmp
   | .canonIn i o f dst src tmp => canonInSite env i o f dst src tmp
+  | .fused k f dst a b c tmp => fusedSite env k f dst a b c tmp
+  | .extreme op f dst a b tmp => extremeSite env op f dst a b tmp
 
 /-- The two forms of the default mode have one meaning. The importer writes the short one. -/
 theorem FPInst.compile_ieee (env : FPEnv) (a b : FPFormat) (dst src tmp : Nat) :
@@ -74,7 +80,7 @@ def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refi
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
-  fun r => h ⟨fun _ _ _ => false, fun _ => none⟩ (r _)
+  fun r => h ⟨fun _ _ _ => false, fun _ => none, false, false⟩ (r _)
 
 /-! ## Execution with listed choices -/
 
@@ -86,6 +92,8 @@ def FPInst.separate : FPInst → Bool
   | .arith _ f _ a b tmp => !(f.width == f.coins && (a == tmp || b == tmp))
   | .castIn _ _ a b _ src tmp => !(a.width == b.coins && src == tmp)
   | .canonIn _ _ f _ src tmp => !(f.width == f.coins && src == tmp)
+  | .fused k f _ a b c tmp => !(f.width == k.coins f && (a == tmp || b == tmp || c == tmp))
+  | .extreme _ f _ a b tmp => !(f.width == FPExtreme.coins f && (a == tmp || b == tmp))
 
 def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .base i => i.run s n
@@ -101,6 +109,10 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
     some (siteRegs a.width b.width b.coins (GMIR.castIn env i o a b) dst src tmp s (n % 2 ^ b.coins))
   | .canonIn i o f dst src tmp =>
     some (siteRegs f.width f.width f.coins (GMIR.canonIn env i o f) dst src tmp s (n % 2 ^ f.coins))
+  | .fused k f dst a b c tmp =>
+    some (siteRegs₃ f.width f.width (k.coins f) (fusedRun env k f) dst a b c tmp s (n % 2 ^ k.coins f))
+  | .extreme op f dst a b tmp =>
+    some (siteRegs₂ f.width f.width (FPExtreme.coins f) (extremeRun env op f) dst a b tmp s (n % 2 ^ FPExtreme.coins f))
 
 /-- One choice number for each instruction. A missing number is 0. -/
 def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
@@ -173,6 +185,23 @@ theorem FPInst.runs_iff {env : FPEnv} {i : FPInst} (sep : i.separate = true) {s 
       exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
     · rintro ⟨n, e⟩
       exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | fused k f dst a b c tmp =>
+    have ne : ¬ (f.width = k.coins f ∧ a = tmp) ∧ ¬ (f.width = k.coins f ∧ b = tmp) ∧
+        ¬ (f.width = k.coins f ∧ c = tmp) := by
+      refine ⟨?_, ?_, ?_⟩ <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite₃ ne.1 ne.2.1 ne.2.2).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ k.coins f, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | extreme op f dst a b tmp =>
+    have ne : ¬ (f.width = FPExtreme.coins f ∧ a = tmp) ∧ ¬ (f.width = FPExtreme.coins f ∧ b = tmp) := by
+      constructor <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite₂ ne.1 ne.2).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ FPExtreme.coins f, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
 
 /-- The lists of choice numbers give all results of the instructions and no others. -/
 theorem runs_fpRun {env : FPEnv} : ∀ {A : List FPInst}, A.all FPInst.separate = true → ∀ {s : Regs}
@@ -340,7 +369,7 @@ theorem Program.withFP_at (p : Program) (env : FPEnv) : p.withFP.at env = p.with
 theorem fpProgram_det {old new : Program} : old.withFP.Refines new.withFP ↔ old.Refines new := by
   constructor
   · intro h
-    have x := h ⟨fun _ _ _ => false, fun _ => none⟩
+    have x := h ⟨fun _ _ _ => false, fun _ => none, false, false⟩
     rw [Program.withFP_at, Program.withFP_at] at x
     exact Program.withChoices_refines.1 x
   · intro h env
@@ -359,23 +388,33 @@ theorem fpProgram_det_refuted {old new : Program} : old.withFP.Refuted new.withF
 def FPValid (A B : List FPInst) (ins outs : List (Nat × Nat × Nat)) : Prop :=
   ∀ env, ChoiceValid (compileAll env A) (compileAll env B) ins outs
 
-/-- `ns` are the new choices. One list `ms` of old choices must serve all outputs. -/
-theorem FPValid.of_coins {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
+/-- The claim for one environment. `ns` are the new choices. One list `ms` of old choices must serve all outputs. -/
+theorem ChoiceValid.of_fpRun {env : FPEnv} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
     (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
-    (H : ∀ env (so sn : Regs), (∀ x ∈ ins, GMIR.Refines (so x.1 x.2.1) (sn x.1 x.2.2)) → ∀ ns : List Nat,
+    (H : ∀ so sn : Regs, (∀ x ∈ ins, GMIR.Refines (so x.1 x.2.1) (sn x.1 x.2.2)) → ∀ ns : List Nat,
       ∃ ms : List Nat, match fpRun env A ms so with
         | none => True
         | some to => ∃ tn, fpRun env B ns sn = some tn ∧
-            ∀ o ∈ outs, GMIR.Refines (to o.1 o.2.1) (tn o.1 o.2.2)) : FPValid A B ins outs := by
-  intro env so sn hin _ _ rn run
+            ∀ o ∈ outs, GMIR.Refines (to o.1 o.2.1) (tn o.1 o.2.2)) :
+    ChoiceValid (compileAll env A) (compileAll env B) ins outs := by
+  intro so sn hin _ _ rn run
   obtain ⟨ns, e⟩ := (runs_fpRun sb).1 run
-  obtain ⟨ms, h⟩ := H env so sn hin ns
+  obtain ⟨ms, h⟩ := H so sn hin ns
   cases o : fpRun env A ms so with
   | none => exact .inl ((runs_fpRun sa).2 ⟨ms, o⟩)
   | some to =>
     rw [o] at h
     obtain ⟨tn, en, out⟩ := h
     exact .inr ⟨to, tn, (runs_fpRun sa).2 ⟨ms, o⟩, e.symm.trans en, out⟩
+
+theorem FPValid.of_coins {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
+    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+    (H : ∀ env (so sn : Regs), (∀ x ∈ ins, GMIR.Refines (so x.1 x.2.1) (sn x.1 x.2.2)) → ∀ ns : List Nat,
+      ∃ ms : List Nat, match fpRun env A ms so with
+        | none => True
+        | some to => ∃ tn, fpRun env B ns sn = some tn ∧
+            ∀ o ∈ outs, GMIR.Refines (to o.1 o.2.1) (tn o.1 o.2.2)) : FPValid A B ins outs :=
+  fun env => ChoiceValid.of_fpRun sa sb (H env)
 
 /-- The registers that an instruction writes. They do not depend on the environment. -/
 def FPInst.defs : FPInst → List (Nat × Nat)
@@ -384,6 +423,8 @@ def FPInst.defs : FPInst → List (Nat × Nat)
   | .canon f dst _ tmp | .arith _ f dst _ _ tmp | .root f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
   | .castIn _ _ _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
   | .canonIn _ _ f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
+  | .fused k f dst _ _ _ tmp => [(k.coins f, tmp), (f.width, dst)]
+  | .extreme _ f dst _ _ tmp => [(FPExtreme.coins f, tmp), (f.width, dst)]
 
 theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
     (compileAll env A).map ChoiceInst.def = A.flatMap FPInst.defs := by
@@ -399,33 +440,43 @@ def fpRegionOK (D : Rel) (A B : List FPInst) (ins outs : List (Nat × Nat × Nat
   ins.all (fun x => D.related x.1 x.2.1 x.2.2) &&
   frameOK D (A.flatMap FPInst.defs) (B.flatMap FPInst.defs) outs [] [] D'
 
-theorem FPSim.region {D D' : Rel} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
-    (valid : FPValid A B ins outs) (ok : fpRegionOK D A B ins outs D' = true) : FPSim D A B D' := by
-  intro env
-  refine .region (valid env) ?_
+theorem ChoicesSim.fpRegion {env : FPEnv} {D D' : Rel} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
+    (valid : ChoiceValid (compileAll env A) (compileAll env B) ins outs) (ok : fpRegionOK D A B ins outs D' = true) :
+    ChoicesSim D (compileAll env A) (compileAll env B) D' := by
+  refine .region valid ?_
   simp only [fpRegionOK, Bool.and_eq_true] at ok
   simp only [choiceRegionOK, compileAll_defs, ok.1, ok.2, subsetOf, List.all_nil, Bool.and_self]
+
+theorem FPSim.region {D D' : Rel} {A B : List FPInst} {ins outs : List (Nat × Nat × Nat)}
+    (valid : FPValid A B ins outs) (ok : fpRegionOK D A B ins outs D' = true) : FPSim D A B D' :=
+  fun env => .fpRegion (valid env) ok
+
+theorem FPProgram.refines_at_of_block {env : FPEnv} {A B : List FPInst} {D : Rel} {ja jb : Jump}
+    {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
+    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
+    (sim : ChoicesSim {} (compileAll env A) (compileAll env B) D) (term : termOK (fun _ => {}) D ja jb = true) :
+    ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) :=
+  ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide) (.cons (.mk sim term) (.nil _))
 
 theorem FPProgram.refines_of_block {A B : List FPInst} {D : Rel} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
     (sim : FPSim {} A B D) (term : termOK (fun _ => {}) D ja jb = true) :
     (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refines ⟨[⟨B, jb⟩], hb⟩ :=
-  fun env => ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide) (.cons (.mk (sim env) term) (.nil _))
+  fun env => FPProgram.refines_at_of_block (sim env) term
 
 /-! ## Refutation -/
 
 /-- One target execution from `z`, and a proof that no source execution from `z`
     allows it. `ns` is arbitrary: the proof covers each source choice. -/
-theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
+theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
     (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
-    (H : ∀ env, ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
+    (H : ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
-    (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb⟩ := by
-  intro env
-  obtain ⟨ms, tn, o', run, done, src⟩ := H env
+    ¬ ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) := by
+  obtain ⟨ms, tn, o', run, done, src⟩ := H
   have only : ∀ r, ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).StepTo (Program.init z) r →
       ∃ o, r = .done o ∧ ¬ ObsRefines o o' := by
     rintro r (⟨g, _⟩ | ⟨b, m, g, rs, e⟩)
@@ -445,6 +496,15 @@ theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
     · obtain ⟨_, e, _⟩ := only _ st; cases e
   · refine ⟨Program.init z, ⟨0, .refl _⟩, Or.inr ⟨_, some tn, rfl, (runs_fpRun sb).2 ⟨ms, run⟩, ?_⟩, rfl⟩
     exact done.symm
+
+theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
+    {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
+    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
+    (sa : A.all FPInst.separate = true) (sb : B.all FPInst.separate = true)
+    (H : ∀ env, ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
+      ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
+    (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb⟩ :=
+  fun env => FPProgram.not_refines_of_block z sa sb (H env)
 
 /-! ## Bit operations
 
@@ -481,6 +541,10 @@ def FPInst.json : FPInst → Json
       toJson tmp]
   | .canonIn i o f dst src tmp =>
     toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src, toJson tmp]
+  | .fused k f dst a b c tmp =>
+    toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c, toJson tmp]
+  | .extreme op f dst a b tmp =>
+    toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

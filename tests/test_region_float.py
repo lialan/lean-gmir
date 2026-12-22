@@ -37,8 +37,8 @@ EXTRA = Env({("G_FPEXT:f16:f32", 0x7C01): (5, 1 << 21), ("G_FPTRUNC:f32:f16", 0x
 # Two imaginary targets with one canonical NaN: a positive one without a payload, and a negative one with a payload.
 SINGLE_NAN = Env(canonical={"f16": (0, 0), "bf16": (0, 0)}), Env(canonical={"f16": (1, 0x1FF), "bf16": (1, 0x3F)})
 ENVS = (Env(), *SINGLE_NAN, EXTRA)
-# An operation without a meaning here (batch B).
-FMA = wide("f32", "$vgpr0", "%1:_(f32) = G_FMA %0, %0, %0", result="%1")
+# An operation without a meaning here.
+REMAINDER = wide("f32", "$vgpr0", "%1:_(f32) = G_FREM %0, %0", result="%1")
 # The cases without a conversion and without G_FCANONICALIZE.
 DETERMINISTIC = ("double_neg", "drop_abs", "bitcasts", "zero_sign")
 
@@ -146,7 +146,7 @@ class Import(unittest.TestCase):
 
     def test_a_graph_with_an_unread_form_is_unchanged(self):
         """The projection is for complete functions. An integer function has the same graph as before."""
-        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], FMA, HISTORY[0], fx.LOOP):
+        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], REMAINDER, HISTORY[0], fx.LOOP):
             doc = rf.graph_of(fx.module({"f": lines}), "f", "old")
             self.assertIs(rf.projected(doc), doc)
 
@@ -178,7 +178,7 @@ class Import(unittest.TestCase):
         self.gap(narrow("f16", "%2:_(f16) = nsz G_FNEG %1", result="%2"), "fp-flags")
         self.gap(narrow("f16", "%2:_(f16) = G_FNEG undef %1(f16)", result="%2"), "fp-undef-operand")
         self.gap(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_ADD %0, %0", "$vgpr0 = COPY %1(f32)"], "fp-operand")
-        self.gap(FMA, "fp-operand")
+        self.gap(REMAINDER, "fp-operand")
 
     def test_the_environment_must_be_shown(self):
         text = fx.module({"f": trip("f16")})
@@ -413,8 +413,8 @@ class Lean(unittest.TestCase):
                 rows += [f"canonRun env {names[a]} {x} {n}", f"canonRun one {names[a]} {x} {n}", f"{names[a]}.classBit {x}"]
                 want += [rf.Canon(Env(), a)(x, n), rf.Canon(Env(canonical={a.name: (1, 5)}), a)(x, n), a.class_bit(x)]
         text = ("import GMIR.FPSemantics\nopen GMIR Lean\n"
-                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none⟩\n"
-                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5)⟩\n"
+                "def env : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, false, false⟩\n"
+                "def one : FPEnv := ⟨fun _ _ _ => false, fun _ => some (1, 5), false, false⟩\n"
                 f"#eval IO.println (toJson ([{', '.join(rows)}] : List Nat)).compress\n")
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

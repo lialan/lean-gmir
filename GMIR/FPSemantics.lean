@@ -193,6 +193,11 @@ structure FPEnv where
       target keeps payloads. The encoding is one constant of the target, so two
       executions of `canonicalize` cannot give two NaNs. The pin does not name it. -/
   canonical : FPFormat → Option (Nat × Nat)
+  /-- The two points of `G_FMINNUM` and `G_FMAXNUM` on which the sources of the pin do not agree:
+      the result for -0 and +0 can be either one, and a signaling NaN with a number can give a NaN.
+      GMIR/FPExtreme.lean has the texts. -/
+  zeros : Bool
+  signaling : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

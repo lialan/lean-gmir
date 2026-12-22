@@ -8,6 +8,8 @@
     ("root", f, dst, src, tmp)        G_FSQRT
     ("castIn", i, o, a, b, dst, src, tmp)   `cast` and `canon` with the input mode i and the output mode o,
     ("canonIn", i, o, f, dst, src, tmp)     if one of the two is not `ieee`
+    ("fused", k, f, dst, a, b, c, tmp)   G_FMA or G_FMAD
+    ("extreme", op, f, dst, a, b, tmp)   one of the eight minimum and maximum operations
 
 `tmp` is a register that MIR does not have. It holds the choice number. The sign operations, the
 constants and G_BITCAST are bit operations: they have the instructions of region_program.py.
@@ -37,9 +39,10 @@ The same applies to the integer conversions of region_convert.py: `expanded` wri
 a sequence.
 
 WAITS FOR 2.6 C2: production proof, refutation and strict replay for programs with choices. G_FPEXT,
-G_FPTRUNC, G_FCANONICALIZE, an arithmetic operation or G_FSQRT stays an unmodeled operation there, and it
+G_FPTRUNC, G_FCANONICALIZE or another operation of ARITHMETIC stays an unmodeled operation there, and it
 blocks each function verdict. WAITS FOR 2.9 A3: denormal modes of arithmetic and G_FCMP, and a wide integer to
-bf16. WAITS FOR 2.9 C2: flags. WAITS FOR 2.9 D1: vectors.
+bf16. WAITS FOR 2.9 C2: flags. WAITS FOR 2.9 D1: vectors. WAITS FOR 29G: a source for the rounding of G_FMA and
+G_FMAD in bf16.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
@@ -48,7 +51,9 @@ from math import isqrt
 import re
 from typing import NamedTuple
 
+import float_fused
 import float_ops
+from float_fused import EXTREMA, FUSED
 from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
 from region_graph import check_operands, flags_of, integer, opcode_table, read_functions
@@ -138,10 +143,10 @@ UNIQUE = {"i32": SINGLE, "i64": DOUBLE}
 # G_FADD and the others: the name in `GMIR.FPOp`.
 BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
 # The operations that have a choice, because they can make a NaN.
-ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT")
+ARITHMETIC = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
-DEFAULT_ONLY = (*BINARY, "G_FSQRT", "G_FCMP")
+DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP")
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
               *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
@@ -478,7 +483,7 @@ def operation(key, extra, out, types, printed=()):
         if out not in (f.name, f"i{f.width}"):
             raise Unsupported("fp-format-mismatch: constant")
         return key, (f,), constant(f, text)
-    if key in COMPARISONS or key == "G_FCOPYSIGN" or key in BINARY:
+    if key in COMPARISONS or key == "G_FCOPYSIGN" or key in BINARY or key in FUSED or key in EXTREMA:
         return numeric(key, extra, out, types)
     if extra or len(types) != 1:
         raise Unsupported("unmodeled-opcode")
@@ -509,9 +514,19 @@ def operation(key, extra, out, types, printed=()):
 
 
 def numeric(key, extra, out, types):
-    """`operation` for a comparison, a class test, G_FCOPYSIGN and an operation of BINARY."""
-    if len(types) != (1 if key == "G_IS_FPCLASS" else 2):
+    """`operation` for a comparison, a class test, G_FCOPYSIGN and an operation of BINARY, FUSED or EXTREMA."""
+    if len(types) != (1 if key == "G_IS_FPCLASS" else 3 if key in FUSED else 2):
         raise Unsupported("unmodeled-opcode")
+    if key in FUSED or key in EXTREMA:
+        if extra:
+            raise Unsupported("unmodeled-opcode")
+        f, *others = map(format_of, (out, *types))
+        if any(g != f for g in others):
+            raise Unsupported("fp-format-mismatch: " + key)
+        # LangRef.md, "Floating-Point Semantics", names the IEEE formats. bf16 is not one of them.
+        if key in FUSED and f is BFLOAT:
+            raise Unsupported("fp-rounding-unknown: bf16")
+        return key, (f,), None
     first, last = format_of(types[0]), format_of(types[-1])
     if key == "G_FCOPYSIGN" or key in BINARY:
         if extra:
@@ -600,7 +615,13 @@ class FPProgram(ChoiceProgram):
         dst, atoms = self.names[ins["id"] + "#0"], [self.atom(r) for r in reads]
         if any(a[0] != "in" for a in atoms):
             raise Unsupported("unmodeled-opcode")
-        tmp, sources = self.fresh(ins["id"] + "!nan", formats[-1].coins), [a[1] for a in atoms]
+        coins = (float_fused.fused_coins(formats[0], FUSED[op]) if op in FUSED else
+                 float_fused.extreme_coins(formats[0]) if op in EXTREMA else formats[-1].coins)
+        tmp, sources = self.fresh(ins["id"] + "!nan", coins), [a[1] for a in atoms]
+        if op in FUSED:
+            return [*sites, ("fused", FUSED[op], *formats, dst, *sources, tmp)]
+        if op in EXTREMA:
+            return [*sites, ("extreme", EXTREMA[op], *formats, dst, *sources, tmp)]
         if op in BINARY:
             return [*sites, ("arith", BINARY[op], *formats, dst, *sources, tmp)]
         if op == "G_FSQRT":
@@ -626,7 +647,7 @@ class Compiled(NamedTuple):
 
 
 def is_fp(inst):
-    return inst[0] in ("cast", "canon", "arith", "root", "castIn", "canonIn")
+    return inst[0] in ("cast", "canon", "arith", "root", "castIn", "canonIn", "fused", "extreme")
 
 
 def echo_site(inst):
@@ -662,9 +683,12 @@ def program_of(text, name, side="old"):
 
 class Env(NamedTuple):
     """`GMIR.FPEnv` with finite tables: (operation key, operand) to its extra payloads, and the name of a
-    format to the (sign, payload) of its only canonical NaN."""
+    format to the (sign, payload) of its only canonical NaN. `zeros` and `signaling` are the open points of
+    G_FMINNUM and G_FMAXNUM."""
     extra: dict = {}
     canonical: dict = {}
+    zeros: bool = False
+    signaling: bool = False
 
 
 def nan_result(f, extra, ins, n):
@@ -824,10 +848,76 @@ class Root(Choice):
         return square_root(self.f, x)
 
 
+class Fma(Choice):
+    """`GMIR.fmaRun`."""
+
+    def __init__(self, env, f):
+        self.env, self.f, self.key = env, f, "G_FMA:" + f.name
+
+    def result(self, x, y, z):
+        return float_fused.fused(self.f, x, y, z, rounded)
+
+
+class Fmad:
+    """`GMIR.fmadRun`: G_FMUL with the low half of the choice, then G_FADD with the high half."""
+
+    def __init__(self, env, f):
+        self.f, self.mul, self.add = f, Arith(env, "mul", f), Arith(env, "add", f)
+
+    def __call__(self, x, y, z, n):
+        return self.add(self.mul(x, y, n % (1 << self.f.coins)), z, n >> self.f.coins)
+
+    def numbers(self, x, y, z):
+        every = [i | j << self.f.coins for i in self.mul.numbers(x, y) for j in self.add.numbers(self.mul(x, y, i), z)]
+        return tuple({self(x, y, z, n): n for n in reversed(every)}.values())
+
+
+class Extreme(Choice):
+    """`GMIR.extremeRun`. The top bit of a choice selects the NaN if G_FMINNUM or G_FMAXNUM permits the number too."""
+
+    def __init__(self, env, op, f):
+        self.env, self.op, self.f, self.rule = env, op, f, float_fused.rule(op)
+
+    def extra(self, xs):
+        sets = [self.env.extra.get((f"{float_fused.OPCODES[op]}:{self.f.name}", *xs), ())
+                for op in (self.op, float_fused.WIDER.get(self.op, self.op))]
+        return tuple(p for p in sets[0] if p in sets[1])
+
+    def inputs(self, xs):
+        found = super().inputs(xs)
+        return [(1, p) for _, p in found] if self.rule == float_fused.IEEE else found
+
+    def __call__(self, x, y, n):
+        f, high = self.f, n >> self.f.coins & 1
+        nans = [v for v in (x, y) if f.is_nan(v)]
+        if not nans:
+            free = self.rule == float_fused.EITHER and self.env.zeros and not (x | y) & ~f.signbit and n & 1
+            return float_fused.pick(f, float_fused.is_max(self.op) != bool(free), x, y)
+        if len(nans) == 1:
+            number, quiet = y if f.is_nan(x) else x, f.quiet(nans[0])
+            if (self.rule == float_fused.NUMBER or self.rule == float_fused.IEEE and quiet
+                    or self.rule == float_fused.EITHER and (quiet or not (self.env.signaling and high))):
+                return number
+        return nan_result(f, self.extra((x, y)), self.inputs((x, y)), n % (1 << f.coins))
+
+    def numbers(self, x, y):
+        every = [0, 1, *(8 * k + 2 * case + s for s in (0, 1) for case in (1, 2) for k in (0, 1))]
+        every += [8 * p + 6 + s for s in (0, 1) for p in self.extra((x, y))]
+        every += [n | 1 << self.f.coins for n in every]
+        return tuple({self(x, y, n): n for n in reversed(every)}.values())
+
+
 def compiled(inst, env):
-    """`FPInst.compile`: a `call` site stands for `GMIR.fpSite`, and `call2` for `GMIR.fpSite₂`."""
+    """`FPInst.compile`: `call`, `call2` and `call3` sites stand for `GMIR.fpSite`, `fpSite₂` and `fpSite₃`."""
     if not is_fp(inst):
         return inst
+    if inst[0] == "fused":
+        _, kind, f, dst, a, b, c, tmp = inst
+        return ("call3", f.width, f.width, float_fused.fused_coins(f, kind), dst, a, b, c, tmp,
+                Fma(env, f) if kind == "fma" else Fmad(env, f))
+    if inst[0] == "extreme":
+        _, op, f, dst, a, b, tmp = inst
+        return "call2", f.width, f.width, float_fused.extreme_coins(f), dst, a, b, tmp, Extreme(env, op, f)
     if inst[0] == "arith":
         _, op, f, dst, a, b, tmp = inst
         return "call2", f.width, f.width, f.coins, dst, a, b, tmp, Arith(env, op, f)
