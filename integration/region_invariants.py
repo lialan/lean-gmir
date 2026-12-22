@@ -8,6 +8,7 @@ region_facts.py writes one local statement for each edge into the block, and Lea
 from collections import Counter
 from typing import NamedTuple
 
+import region_asserts
 import region_joins
 from region_program import LOCATIONS
 
@@ -107,8 +108,8 @@ def transfer(key, w, args, widths):
         return a if a.high <= m else bits(a.may & m, a.ones & m)
     if op == "G_SEXT_INREG" and not a.may >> (int(extra) - 1) & 1:
         return bits(a.may & ((1 << int(extra)) - 1), a.ones & ((1 << int(extra)) - 1))
-    if op == "G_ASSERT_ZEXT":
-        return meet(a, bits((1 << int(extra)) - 1, 0))
+    if op in ("G_ASSERT_ZEXT", "G_ASSERT_ALIGN"):
+        return meet(a, bits(region_asserts.mask(f"{op}:{extra}", w), 0))
     if op in ("G_CTPOP", "G_CTLZ", "G_CTTZ") and widths[0] <= m:
         return interval(0, widths[0])
     return top

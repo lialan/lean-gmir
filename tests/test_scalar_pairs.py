@@ -144,9 +144,9 @@ class Inventory(unittest.TestCase):
         # test_bits.py runs these pairs. They count for the two instructions that no other case file has.
         for source, _, expected in bit_cases.build().values():
             found[expected] |= {"G_UNMERGE_VALUES", "G_BITCAST"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
-        # test_joins.py runs these pairs. They count for the two assertions only.
+        # test_joins.py runs these pairs. They count for the three assertions only.
         for source, _, expected in join_cases.build().values():
-            found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
+            found[expected] |= {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"} & set(re.findall(r"G_[A-Z0-9_]+", " ".join(source)))
         ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
         self.assertLessEqual(PAIRS, ops)
         newer = {"G_" + op for op in scalar_cases.NEWER}

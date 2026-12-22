@@ -20,13 +20,16 @@ import tempfile
 import unittest
 
 import join_cases
+import region_asserts
 import region_fixtures as fx
 import region_joins
 import region_program
 import test_facts
 import test_flags
 from flag_cases import OPEN, PROVED, REFUTED
+from mir import Invalid, assertion_size
 from region_core.canon import RegionError, expand
+from region_graph import check_operands
 from test_control import AXIOMS, run
 from test_flags import SAMPLES, TRAP, allowed, registers
 from test_region_report import environment, replay
@@ -40,10 +43,11 @@ def lower(lines):
     """Write the operations that the interpreter does not have with other ones, from their definitions.
 
     An assertion is two shifts: the flag of the first one gives poison if a bit is lost, and the second one gives the
-    value back.
+    value back. For an alignment the first shift goes right and is exact. A pointer is its 64-bit address.
     """
     out = []
     for line in test_facts.lower(lines):
+        line = re.sub(r"G_(?:INTTOPTR|PTRTOINT) ", "COPY ", line.replace("(p0)", "(i64)"))
         if m := re.fullmatch(r"(%\d+):_\(i32\) = G_UMIN (%\d+), (%\d+)", line):
             out += [f"%9002:_(i1) = G_ICMP intpred(ult), {m[2]}(i32), {m[3]}",
                     f"{m[1]}:_(i32) = G_SELECT %9002(i1), {m[2]}, {m[3]}"]
@@ -51,6 +55,10 @@ def lower(lines):
             flag, back = dict(Z=("nuw", "G_LSHR"), S=("nsw", "G_ASHR"))[m[2]]
             out += [f"%9003:_(i32) = G_CONSTANT i32 {32 - int(m[4])}", f"%9004:_(i32) = {flag} G_SHL {m[3]}, %9003(i32)",
                     f"{m[1]}:_(i32) = {back} %9004, %9003(i32)"]
+        elif m := re.fullmatch(r"(%\d+):_\((i\d+)\) = G_ASSERT_ALIGN (%\d+), (\d+)", line):
+            _, ty, value, n = m.groups()
+            out += [f"%9003:_({ty}) = G_CONSTANT {ty} {int(n).bit_length() - 1}",
+                    f"%9004:_({ty}) = exact G_LSHR {value}, %9003({ty})", f"{m[1]}:_({ty}) = G_SHL %9004, %9003({ty})"]
         else:
             assert "G_ASSERT" not in line and "G_UMIN" not in line, line
             out.append(line)
@@ -73,8 +81,7 @@ def compare(name):
 
 class Expectations(unittest.TestCase):
     def test_each_expectation_agrees_with_langref(self):
-        # The interpreter has no pointers.
-        cases = {n: c[2] for n, c in join_cases.build().items() if not n.startswith("assert_align")}
+        cases = {n: c[2] for n, c in join_cases.build().items()}
         with ProcessPoolExecutor(4) as pool:
             for (name, expected), (known, bad) in zip(cases.items(), pool.map(compare, cases), strict=True):
                 with self.subTest(name):
@@ -86,6 +93,8 @@ class Expectations(unittest.TestCase):
         cases = join_cases.build()
         for name, point in dict(join_and_15=(0, 32), join_edge_only=(100, 0), loop_wrong_latch=(0, 0),
                                 upstream_first_changed=(256, 257), assert_zext_itself=(256, 0), assert_sext_itself=(128, 0),
+                                assert_align_itself=(1, 0), assert_align_amount=(4, 0), assert_align_too_large=(1, 0),
+                                assert_align_i64_amount=(16, 0), assert_align_join_one_edge=(8, 4),
                                 zero_of_poison_back=((1 << 32) - 1, 0), arm_reachable=(4, 9)).items():
             source, target, expected = cases[name]
             with self.subTest(name):
@@ -95,6 +104,30 @@ class Expectations(unittest.TestCase):
         source, target, _ = cases["branch_on_zero_of_poison_back"]
         self.assertEqual(run(lower(target), registers(((1 << 32) - 1, 0))), TRAP)
         self.assertNotEqual(run(lower(source), registers(((1 << 32) - 1, 0))), TRAP)
+
+
+class Alignments(unittest.TestCase):
+    """The immediate of the integer form of G_ASSERT_ALIGN."""
+
+    def test_the_graph_and_the_statement_accept_the_same_immediates(self):
+        for w in (1, 8, 32, 64, 128):
+            for n in {0, 1, 2, 3, 4, 6, 8, 12, (1 << w) // 2, 1 << w, 2 << w, 1 << 31, 1 << 62, (1 << 62) + 1, 1 << 63}:
+                key = f"G_ASSERT_ALIGN:{n}"
+                try:
+                    assertion_size("G_ASSERT_ALIGN", w, str(n))
+                    good = True
+                except Invalid:
+                    good = False
+                with self.subTest(w=w, n=n):
+                    self.assertEqual(region_asserts.legal(key, w), good)
+                    if not good:
+                        with self.assertRaises(Invalid):
+                            check_operands(key, [f"i{w}"], [f"i{w}"])
+                        continue
+                    check_operands(key, [f"i{w}"], [f"i{w}"])
+                    f = region_asserts.evaluate(key, w)
+                    for x in {k * 4 % (1 << w) for k in range(9)} | {0, 1, 1 << (w - 1), (1 << w) - 1}:
+                        self.assertEqual(f(x), None if x % n else x)
 
 
 class Meaning(test_flags.Comparison, unittest.TestCase):
@@ -125,7 +158,7 @@ def evidence(path):
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = join_cases
     # Each shard is two processes, and each process rechecks the library in the kernel once.
-    SHARDS = 4
+    SHARDS = 8
     UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
 
     def load(self, name):
@@ -143,7 +176,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
     def test_each_edge_has_its_reason(self):
         """A fact about a PHI has one reason for each edge into its block. An assertion is a definition."""
         for name, blocks in dict(join_and_63=[1, 2], join_umin_63=[1, 2], join_masked_operands=[1, 2],
-                                 join_known_one=[1, 2], loop_mask=[0, 2], loop_induction=[0, 2]).items():
+                                 join_known_one=[1, 2], assert_align_join=[1, 2], loop_mask=[0, 2], loop_induction=[0, 2]).items():
             with self.subTest(name):
                 doc = self.load(name)[0]
                 reasons = {}
@@ -155,7 +188,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         # The edge condition `x < 16` is in the reason of one edge only.
         rows = self.load("join_edge_and_mask")[0]["joins"]
         self.assertTrue(any(r["conds"] for r in rows) or any(r["defs"] for r in rows))
-        for name in ("upstream_two", "assert_in_arm"):
+        for name in ("upstream_two", "assert_in_arm", "assert_align_in_arm"):
             self.assertTrue(any(self.load(name)[0]["facts"]), name)
 
     def test_the_upstream_facts_are_two(self):
@@ -235,9 +268,10 @@ class Production(test_flags.Pairs, unittest.TestCase):
 @fx.real_library_check
 class Combiner(unittest.TestCase):
     """27A18: `gmir pass` runs the combiner and checks its change. Nothing in the evidence comes from this file."""
-    USED = "byte_in_arm", "masked_join", "masked_loop"
+    USED = "byte_in_arm", "aligned_in_arm", "masked_join", "masked_loop"
     # One legal change of the code before the region, in both snapshots. The change of the combiner is then wrong.
     CHANGED = dict(byte_in_arm=("G_CONSTANT i32 24\n", "G_CONSTANT i32 23\n"),
+                   aligned_in_arm=("G_ASSERT_ALIGN %0, 16\n", "G_ASSERT_ALIGN %0, 8\n"),
                    masked_join=("%6(i32), %bb.2\n", "%1(i32), %bb.2\n"),
                    masked_loop=("G_PHI %2(i32), %bb.0", "G_PHI %1(i32), %bb.0"))
 
@@ -294,8 +328,8 @@ class Combiner(unittest.TestCase):
                 self.assertEqual(region_program.check(doc, graphs, jobs)["theorem"], region_program.THEOREM)
                 step, = [s for b in doc["blocks"] for s in b["steps"] if "context" in s]
                 self.assertTrue(step["context"]["defs"])
-                if name == "byte_in_arm":
-                    continue  # The planner can take the shift into this region. It never takes a PHI of another block.
+                if name.endswith("_in_arm"):
+                    continue  # The planner can take the definition into this region. It never takes a PHI of another block.
                 region, = [x for x in row["regions"] if x["id"] == step["context"]["region"]]
                 self.assertEqual((region["status"], region["context"]), ("REGION_REFUTED", "PROVED"))
                 # The producer is unchanged code outside the region: the fact is about a PHI.

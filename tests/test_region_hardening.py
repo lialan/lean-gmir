@@ -257,7 +257,8 @@ class Operands(unittest.TestCase):
             "%r:_(i8) = G_CONSTANT i8 4096", "%r = G_SEXT_INREG %x, 99", "%r = G_SEXT_INREG %x, 0", "%r = G_ZEXT %x",
             "%r:_(i64) = G_TRUNC %x", "%r:_(i64) = G_ADD %x, %y", "%r = G_BSWAP", "%r = G_MERGE_VALUES %x, %y",
             "%r = G_SELECT %x, %y, %x, %y", "%r = G_FSHL %x, %y", "%r:_(i1) = G_ICMP intpred(bad), %x, %y",
-            "%r:_(i1) = G_ICMP %x, %y", "%r = G_SEXT_INREG %x, %y", "%r = G_CONSTANT i32 1.5")
+            "%r:_(i1) = G_ICMP %x, %y", "%r = G_SEXT_INREG %x, %y", "%r = G_CONSTANT i32 1.5",
+            "%r = G_ASSERT_ALIGN %x, 3", "%r = G_ASSERT_ALIGN %x, 0", "%r = G_ASSERT_ALIGN %x", "%r = G_ASSERT_ALIGN %x, 8589934592")
 
     def test_diagnostics(self):
         good = fx.module(dict(f=fx.block("%r = G_ADD %x, %y", "%r")))

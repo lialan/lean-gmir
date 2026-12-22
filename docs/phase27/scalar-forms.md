@@ -30,7 +30,7 @@ pair. The pairs of `G_UNMERGE_VALUES` and the scalar `G_BITCAST` are in [bit_cas
   that revision (`opcode-not-revision-stable`). They are the ABD, AVG, CLMUL, three-way comparison and saturating
   truncation operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`. A proof WAITS FOR B4. It needs a
   capture that the pinned compiler wrote.
-- The pairs of `G_ASSERT_ZEXT` and `G_ASSERT_SEXT` are in [join_cases.py](../../tests/join_cases.py)
+- The pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
   ([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation.
 
 `GMIR/ScalarFolds.lean` has the tactics for the rewrites that the earlier strategies do not prove: `insertFold`
@@ -42,7 +42,6 @@ for a statement with `G_EXTRACT` or `G_INSERT`, and `scalarFold` for the other s
 |---|---|---|
 | `G_SMULFIX`, `G_UMULFIX`, `G_SMULFIXSAT`, `G_UMULFIXSAT` | `PARTIAL` | The scale 0 is supported. Each other scale has a choice model only. A verdict needs the two readings of `edge` (`fixed-point-rounding`) |
 | The four fixed-point divisions | `OPEN` | A choice model only. A verdict needs the two readings of `edge` (`fixed-point-rounding`) |
-| `G_ASSERT_ALIGN` | `OPEN` | Assertions about pointers in the function model (F0 and A5) |
 | `G_CONSTANT_FOLD_BARRIER` | `OPEN` | B5 |
 | `G_UMULL`, `G_SMULL` | `ABSENT` | None |
 

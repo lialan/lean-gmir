@@ -50,10 +50,11 @@ that the block is not reachable. `arm_reachable` has almost the same conditions,
 ```text
 G_ASSERT_ZEXT x, k = x if x is the zero extension of its low k bits, else poison
 G_ASSERT_SEXT x, k = x if x is the sign extension of its low k bits, else poison
+G_ASSERT_ALIGN x, n = x if x is a multiple of n, else poison
 ```
 
-LLVM says that the destination can always be replaced by the source. It does not say what a wrong promise means. Poison for
-the one result is the weakest meaning that lets a transformation use the promise.
+The selector of LLVM replaces the destination of each of these hints with the source. LLVM does not say what a wrong
+promise means. Poison for the one result is the weakest meaning that lets a transformation use the promise.
 
 | Change | Result |
 | --- | --- |
@@ -65,10 +66,12 @@ the one result is the weakest meaning that lets a transformation use the promise
 The meaning gives poison to the result of the assertion. It says nothing about the source register, so a new assertion
 cannot limit the inputs of the old program.
 
-`G_ASSERT_ALIGN` is a promise about a pointer. The program model has no pointers, so a function with it is `UNSUPPORTED`.
-A01 is not closed for alignment.
+The value of `G_ASSERT_ALIGN` can be an integer or a pointer. The AMDGPU rules have S32, S64 and the pointer types
+(`AMDGPURegBankLegalizeRules.cpp`). The integer form is in the model. The alignment is a power of two and at most 2^w, as in
+a local statement. For the pointer form, `region_pointer.py` writes other operations with the same meaning
+([Pointers](../phase28/pointers.md)).
 
-The list `stable` in `region_opcodes.json` now has both scalar assertions. A saved pair without a compiler identity can thus
+The list `stable` in `region_opcodes.json` now has the three assertions. A saved pair without a compiler identity can thus
 use them. This relies on the meaning above for all LLVM revisions that have these operations.
 
 ## Poison and choices
@@ -95,15 +98,17 @@ so the tests of LLVM itself give no such case here.
 | Function | What the combiner knows | Where the producer is |
 | --- | --- | --- |
 | `byte_in_arm` | A shift by 24 leaves 8 bits | The block before the branch |
+| `aligned_in_arm` | `G_ASSERT_ALIGN` promises a multiple of 16 | The block before the branch |
 | `masked_join` | Both operands of a PHI have at most 6 bits | The two arms |
 | `masked_loop` | The state is zero at the entry and has 4 bits after each round | The loop |
 
 In `masked_join` and `masked_loop` the region is `REGION_REFUTED` for free inputs, and only the facts give the proof. In
-`byte_in_arm` the planner can take the shift into the region, so the region also has a proof without facts.
+`byte_in_arm` and `aligned_in_arm` the planner can take the definition into the region, so the region can also have a proof
+without facts.
 
 In `byte_in_arm_wide` the shift is 23. The combiner then keeps the mask. The test makes the same change in both snapshots of
-`byte_in_arm`, so that the mask is removed although it counts. The result is `REFUTED`. The two other functions have a
-similar change of the code before the region.
+`byte_in_arm`, so that the mask is removed although it counts. The result is `REFUTED`. The other functions have a similar
+change of the code before the region. In `aligned_in_arm` the promise is then 8 and not 16.
 
 ### Worked trace: `masked_join`
 
@@ -146,7 +151,7 @@ then reachable, and the function is `REFUTED`.
 ```sh
 lake build
 lake env lean tests/RegionJoins.lean
-python3 -B tests/test_joins.py Expectations Meaning
+python3 -B tests/test_joins.py Expectations Alignments Meaning
 python3 -B tests/test_joins.py Production
 GMIR_LLC=/path/to/llc python3 -B tests/test_joins.py Combiner
 gmir pass tests/codegen/context-facts.mir --llc /path/to/llc --output out
@@ -164,5 +169,7 @@ nothing of the pipeline.
   the plans have equal gaps, and `align` keeps the first one. A second criterion, for example fewer changed instructions,
   would select it.
 - An interval at a loop header goes to the next power of two after three rounds.
+- An unused instruction that stays between the instructions of a changed region can stop the composition ("interleaved with
+  other code"). The result is then `REGIONS_PROVED` and not a verdict of the function.
 - A region that changes several blocks, and a definition that contains a division, give no contextual proof.
 - Vector lanes have no facts (WAITS FOR 27-Bcore).

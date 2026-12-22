@@ -468,8 +468,8 @@ class Program:
             ok = key[7:] in PREDICATES and w == 1 and len(args) == 2 and widths[0] == widths[1]
         elif key.startswith("G_SEXT_INREG:"):
             ok = re.fullmatch(r"[1-9][0-9]{0,2}", key[13:]) and len(args) == 1 and widths == [w] and int(key[13:]) < w
-        elif k := region_asserts.size(key):
-            ok = widths == [w] and k < w and args[0][0] == "in"
+        elif region_asserts.size(key):
+            ok = widths == [w] and region_asserts.legal(key, w) and args[0][0] == "in"
         elif key == "G_MERGE_VALUES":
             ok = 2 <= len(args) <= 8 and len(set(widths)) == 1 and w == widths[0] * len(args)
         elif key.startswith(("G_EXTRACT:", "G_INSERT:")):

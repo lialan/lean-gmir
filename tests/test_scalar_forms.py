@@ -31,7 +31,6 @@ ABSENT = {"G_UMULL", "G_SMULL"}
 # No function verdict. Each value is the stage or the work that is missing.
 ROUNDING = "A function verdict for a rounding direction: it needs the two readings of `edge` (fixed-point-rounding)"
 OPEN = {
-    "G_ASSERT_ALIGN": "F0 and A5: assertions in the function model",
     "G_CONSTANT_FOLD_BARRIER": "B5",
     **dict.fromkeys(["G_SDIVFIX", "G_UDIVFIX", "G_SDIVFIXSAT", "G_UDIVFIXSAT"], ROUNDING)}
 # Only a part of the legal forms can get a function verdict.
@@ -87,6 +86,8 @@ def legal(op, w):
         return [(a + f"%r:_(i{v}) = {op} %a(i{w})", v) for v in {1, w - 1} if 0 < v < w]
     if op in ("G_SEXT_INREG", "G_ASSERT_SEXT", "G_ASSERT_ZEXT"):
         return [(a + r + f"%a, {k}", w) for k in {1, w - 1} if 0 < k < w]
+    if op == "G_ASSERT_ALIGN":
+        return [(a + r + f"%a, {n}", w) for n in {1, 1 << min(w, 62)}]
     if op in ("G_FSHL", "G_FSHR"):
         return [(a + b + amount + r + "%a, %b, %n(i8)", w)]
     if op in ("G_UBFX", "G_SBFX"):
@@ -130,6 +131,8 @@ def illegal(op):
         return a + f"%r:_(i8) = {op} %a(i8)", 8
     if op in ("G_SEXT_INREG", "G_ASSERT_SEXT", "G_ASSERT_ZEXT"):
         return a + f"%r:_(i8) = {op} %a, 8", 8
+    if op == "G_ASSERT_ALIGN":
+        return a + "%r:_(i8) = G_ASSERT_ALIGN %a, 512", 8
     if op in ("G_FSHL", "G_FSHR"):
         return a + b + f"%r:_(i8) = {op} %a, %b, %a(i8)", 8
     if op in ("G_UBFX", "G_SBFX"):

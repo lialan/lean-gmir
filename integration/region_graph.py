@@ -46,9 +46,10 @@ ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64"
                  "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
 # An operation with an immediate has the key `OPCODE:IMMEDIATE`. The table lists the opcode only.
-# The immediate of G_SEXT_INREG and of an assertion is a width below the width of the value: `G_SEXT_INREG:8`.
+# The immediate of G_SEXT_INREG is a width below the width of the value: `G_SEXT_INREG:8`. `region_asserts.size` has the
+# rule for an assertion.
 IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,2}", "G_INSERT": "0|[1-9][0-9]{0,2}",
-             **dict.fromkeys(region_asserts.OPERATIONS, "[1-9][0-9]{0,2}")}
+             **dict.fromkeys(region_asserts.OPERATIONS)}
 
 
 @cache
@@ -59,7 +60,7 @@ def opcode_table():
 def table_name(key):
     """The name of an operation key in the opcode table."""
     op, colon, extra = key.partition(":")
-    return op if colon and op in IMMEDIATE and re.fullmatch(IMMEDIATE[op], extra) else key
+    return op if colon and immediate(op, extra) else key
 
 
 def scalar(ty):
@@ -82,6 +83,13 @@ def results(key, defs=None):
     if op == "G_UNMERGE_VALUES":
         return max(2, len(defs or ()))
     return 2 if op in PAIRS else 1
+
+
+def immediate(op, text):
+    """Whether `text` is an immediate that the key of `op` can hold. `check_operands` compares it with the width."""
+    if op in region_asserts.OPERATIONS:
+        return region_asserts.size(f"{op}:{text}") is not None
+    return op in IMMEDIATE and re.fullmatch(IMMEDIATE[op], text) is not None
 
 
 class Syntax:
@@ -153,7 +161,9 @@ def check_operands(key, defs, reads):
         good = True
     elif op in region_convert.KEYS:
         good = region_convert.legal(op, out, ins[0])
-    elif op == "G_SEXT_INREG" or op in region_asserts.OPERATIONS:
+    elif op in region_asserts.OPERATIONS:
+        good = ins[0] == out and region_asserts.legal(key, out)
+    elif op == "G_SEXT_INREG":
         good = ins[0] == out and extra.isdecimal() and 0 < int(extra) < out
     elif op in ("G_ICMP", "G_UCMP", "G_SCMP"):
         good = ins[0] == ins[1]
@@ -494,7 +504,7 @@ class Builder:
         key = op
         if op == "G_ICMP" and extra and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
             key, extra = "G_ICMP:" + m[1], extra[1:]
-        elif op in IMMEDIATE and extra and re.fullmatch(IMMEDIATE[op], extra[-1]) and all(
+        elif extra and immediate(op, extra[-1]) and all(
                 x.startswith("undef:") for x in extra[:-1]):
             # The offset of G_EXTRACT and G_INSERT is an immediate (MachineVerifier: "offset must be a constant").
             key, extra = op + ":" + extra[-1], extra[:-1]

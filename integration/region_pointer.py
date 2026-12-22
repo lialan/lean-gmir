@@ -71,6 +71,8 @@ OPERATIONS = ("G_PTR_ADD", "G_PTRMASK", "G_PTRTOINT", "G_INTTOPTR", "G_ADDRSPACE
 # These operations read a pointer as its address, or pass it on.
 RETYPED = re.compile(r"COPY|G_SELECT|G_ICMP:(eq|ne|ugt|uge|ult|ule|sgt|sge|slt|sle)")
 NAMED = re.compile(r"(G_FRAME_INDEX|G_GLOBAL_VALUE|G_ASSERT_ALIGN|G_CONSTANT [is][1-9][0-9]*) (\S+)")
+# The opcode table has the integer form of G_ASSERT_ALIGN. So a legal immediate is in the key, and only the type is a gap.
+PROMISE = re.compile(r"(G_ASSERT_ALIGN):(\S+)")
 # The gaps that a pointer type alone causes. Any other gap of an instruction stays.
 CAUSED = (["unmodeled-type"], ["unmodeled-opcode"], ["unmodeled-flag"])
 
@@ -435,8 +437,9 @@ def lower(doc, function, machine):
                 continue
             if type(done) is str:
                 effects["unknowns"] = [done]
-        elif gap == ["unmodeled-opcode"] and supported and len(defs) == 1 and not ins["flags"] and (
-                m := NAMED.fullmatch(op)):
+        elif supported and len(defs) == 1 and not ins["flags"] and (
+                m := NAMED.fullmatch(op) if gap == ["unmodeled-opcode"] else
+                PROMISE.fullmatch(op) if gap == ["unmodeled-type"] else None):
             ty, space = plain(defs[0]), space_of(defs[0])
             if m[1] == "G_ASSERT_ALIGN":
                 if reads != defs:

@@ -2,6 +2,7 @@
 
 The format and the expectations are those of flag_cases.py.
 """
+import region_fixtures as fx
 from control_cases import HEAD, END, branch, diamond, graph, loop, straight
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID
 from fact_cases import constant, less
@@ -103,9 +104,49 @@ def assertions(out):
     for name, start, expected in (("in_arm", entry, PROVED), ("absent", entry.replace("G_ASSERT_ZEXT %x, 8", "COPY %x(i32)"), REFUTED)):
         out[f"assert_{name}"] = (diamond(other, "%b:_(i32) = G_AND %w, %m255\n", phi, start),
                                  diamond(other, "%b:_(i32) = COPY %w(i32)\n", phi, start), expected)
-    # An alignment is a fact about a pointer. The scalar model has no pointer.
+    alignments(out)
+    # region_pointer.py gives a pointer its address, so the promise about a pointer has a verdict too.
     align = "%p:_(p0) = G_INTTOPTR %q(i64)\n%w:_(p0) = G_ASSERT_ALIGN %p, 16\n%t:_(i64) = G_PTRTOINT %w(p0)\n%r = G_TRUNC %t(i64)"
-    straight(out, "assert_align", "%q:_(i64) = G_ZEXT %x(i32)\n" + align + TAIL, "%r = G_XOR %x, #0" + TAIL, OPEN, OPEN)
+    straight(out, "assert_align_pointer", "%q:_(i64) = G_ZEXT %x(i32)\n" + align + TAIL, "%r = G_XOR %x, #0" + TAIL, PROVED, REFUTED)
+
+
+def alignments(out):
+    """27A14. The integer form of `G_ASSERT_ALIGN`: the low bits are zero."""
+    keep, claim, mask = "%s = G_XOR {}, %y", "%w = G_ASSERT_ALIGN {}, {}\n", "%r = G_AND {}, #{}" + TAIL
+    here = claim.format("%x", 16)
+    straight(out, "assert_align_used", here + mask.format("%w", -16), here + keep.format("%w"), PROVED, VALID)
+    straight(out, "assert_align_dropped", here + keep.format("%w"), keep.format("%x"), PROVED, REFUTED)
+    # An alignment of 1 promises nothing.
+    straight(out, "assert_align_1", claim.format("%x", 1) + keep.format("%w"), keep.format("%x"), PROVED, PROVED)
+    # A new assertion needs a reason in the old program: a shift by 4 gives 16 and not 32.
+    made, new = "%z = G_SHL %x, #4\n", claim.format("%z", 16)
+    straight(out, "assert_align_with_reason", made + keep.format("%z"), made + new + keep.format("%w"), PROVED, PROVED)
+    straight(out, "assert_align_too_large", made + keep.format("%z"),
+             made + claim.format("%z", 32) + keep.format("%w"), REFUTED, PROVED)
+    free = "%z = G_XOR %x, #0\n"
+    straight(out, "assert_align_itself", free + mask.format("%z", -16), free + new + mask.format("%w", -16), REFUTED, PROVED)
+    # The amount counts: a multiple of 4 is not always a multiple of 8.
+    here = claim.format("%x", 4)
+    straight(out, "assert_align_amount", here + mask.format("%w", -8), here + keep.format("%w"), REFUTED, REFUTED)
+    # AMDGPU also has the form for 64 bits.
+    wide = ("%k:_(i64) = G_CONSTANT i64 {}\n%q:_(i64) = G_ZEXT %x(i32)\n%w:_(i64) = G_ASSERT_ALIGN %q, 16\n"
+            "{}%r = G_TRUNC {}(i64)" + TAIL)
+    for name, value, expected in (("i64", -16, PROVED), ("i64_amount", -32, REFUTED)):
+        out[f"assert_align_{name}"] = (fx.block(wide.format(value, "%v:_(i64) = G_AND %w, %k\n", "%v"), "%s"),
+                                       fx.block(wide.format(value, "", "%w"), "%s"), expected)
+    # The assertion is in the entry block and the change is in one arm.
+    high = constant("high", "i32", -16) + less("ult", "x", "y", "i32")
+    other, phi = "%a:_(i32) = COPY %y(i32)\n", "%r:_(i32) = G_PHI %a(i32), %bb.1, %b(i32), %bb.2\n"
+    for name, value, expected in (("in_arm", "G_ASSERT_ALIGN %x, 16", PROVED), ("too_small_in_arm", "G_ASSERT_ALIGN %x, 8", REFUTED),
+                                  ("absent", "COPY %x(i32)", REFUTED)):
+        start = f"%w:_(i32) = {value}\n" + high
+        out[f"assert_align_{name}"] = (diamond(other, "%b:_(i32) = G_AND %w, %high\n", phi, start),
+                                       diamond(other, "%b:_(i32) = COPY %w(i32)\n", phi, start), expected)
+    # The join has the fact only if both edges give it.
+    for name, n, expected in (("join", 16, PROVED), ("join_one_edge", 8, REFUTED)):
+        arms = f"%a:_(i32) = G_ASSERT_ALIGN %x, {n}\n", "%b:_(i32) = G_ASSERT_ALIGN %y, 32\n"
+        out[f"assert_align_{name}"] = (diamond(*arms, PHI + "%r:_(i32) = G_AND %p, %high\n", high),
+                                       diamond(*arms, PHI + KEEP, high), expected)
 
 
 def poison(out):
