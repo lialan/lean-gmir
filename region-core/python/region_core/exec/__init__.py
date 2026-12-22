@@ -288,6 +288,13 @@ def boundary_rows(inputs, graphs, semantics=None):
     rows += [[top if j == i else rest for j, rest in enumerate(others)]
              for i, w in first for top in ((1 << w - 1) - 1, (1 << w) - 1)
              for others in ([2 % (1 << v) for v in widths], [(1 << v) - 1 for v in widths])]
+    # The semantics can name patterns of an operation. Each input takes each of them, with an equal other input
+    # and with some different ones. The last input also changes, because it can be the condition.
+    corners = getattr(semantics, "corners", lambda key, types: [])
+    special = list(dict.fromkeys(x for g in graphs for i in g.instrs for x in corners(
+        i["opKey"], tuple(r["type"] for r in i["reads"]))))
+    rows += [[(x if j == i else y) % (1 << v) for j, v in enumerate(widths)] for i, _ in first
+             for x, after in zip(special, special[1:] + special[:1]) for y in dict.fromkeys((x, 0, 1, after))]
     return [{x["location"]: v for x, v in zip(inputs, row, strict=True)} for row in rows]
 
 

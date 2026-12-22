@@ -6,7 +6,8 @@ Two facts about `Expr.eval` that the composition of Phase 2 needs.
 
 * Monotonicity. If each register that an expression reads is refined, the
   value is refined. It holds for the operations of
-  `integration/region_opcodes.json`; `Expr.monoOn` is false for the others.
+  `integration/region_opcodes.json` and `integration/float_ops.py`; `Expr.monoOn` is
+  false for the others.
   `freeze` and `G_IMPLICIT_DEF` are not expressions and are not monotone.
 * Substitution. Symbolic execution of a region gives one expression for each
   output, and its value is the value that the instructions compute.
@@ -138,6 +139,9 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .wrapped _ x y => x.monoOn ok && y.monoOn ok
   | _, .carryLow _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .carryOut _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .copySign x y => x.monoOn ok && y.monoOn ok
+  | _, .fpClass _ x => x.monoOn ok
+  | _, .fcmp _ x y => x.monoOn ok && y.monoOn ok
   | _, _ => false
 
 def Pieces.monoOn (ok : Nat → Nat → Bool) : {v : Nat} → Pieces v → Bool
@@ -296,9 +300,23 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     exact mono3 (f := fun u v c => (op.eval u v c).2) (fun v c => by simp only [Carry.eval_poison1])
       (fun u c => by simp only [Carry.eval_poison2]) (fun u v => by simp only [Carry.eval_poison3])
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .copySign x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono2 (fun u => by cases u <;> rfl) (fun u => by cases u <;> rfl)
+      (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
+  | _, .fpClass _ x, m => by
+    simp only [Expr.monoOn] at m
+    simp only [Expr.eval]
+    exact mono1 rfl (Expr.eval_mono x m)
+  | _, .fcmp _ x y, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact mono2 (fun u => by cases u <;> rfl) (fun u => by cases u <;> rfl)
+      (Expr.eval_mono x m.1) (Expr.eval_mono y m.2)
   | _, .within .., m | _, .mulLow .., m | _, .maskedField .., m
   | _, .classMask .., m | _, .fraction .., m | _, .exponent .., m | _, .scaledNibble .., m
-  | _, .fpSign .., m | _, .copySign .., m | _, .fpClass .., m | _, .fcmp .., m
+  | _, .fpSign .., m
   | _, .fpResize .., m | _, .fromFPSat .., m | _, .fromFP .., m | _, .toFP .., m => by
     simp [Expr.monoOn] at m
 
@@ -366,11 +384,11 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .bfx .., _, _ | _, .field .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
-  | _, .carryLow .., _, _ | _, .carryOut .., _, _ => rfl
+  | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
+  | _, .fpClass .., _, _ | _, .fcmp .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
   | _, .exponent .., m, _ | _, .scaledNibble .., m, _ | _, .fpSign .., m, _
-  | _, .copySign .., m, _ | _, .fpClass .., m, _ | _, .fcmp .., m, _
   | _, .fpResize .., m, _ | _, .fromFPSat .., m, _ | _, .fromFP .., m, _ | _, .toFP .., m, _ => by
     simp [Expr.monoOn] at m
 end

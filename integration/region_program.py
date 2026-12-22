@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 import fixed_point
+import float_ops
 import proof
 import region_context
 import region_pointer
@@ -252,6 +253,8 @@ def lean_expr(expr):
         for text in reversed(texts[:-1]):
             pieces = f".more {text} ({pieces})"
         return f".merge ({pieces})"
+    if float_ops.known(key):
+        return float_ops.lean(key, texts)
     return SHAPES[key][1].format(*texts)
 
 
@@ -490,7 +493,7 @@ class Program:
             elif key not in COUNT:
                 ok = ok and widths[0] == w
         else:
-            ok = False
+            ok = float_ops.shape(key, w, widths)
         if not ok:
             raise Unsupported("unmodeled-opcode")
         return (w, dst, ("op", "+".join([key, *flags]), w, args))

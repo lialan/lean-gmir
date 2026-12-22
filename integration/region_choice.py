@@ -640,6 +640,12 @@ def run_one(inst, regs, number):
         number %= 1 << coins
         value = regs.get((v, src), POISON)
         return {**regs, (coins, tmp): number, (w, dst): POISON if value == POISON else run(value, number)}
+    if kind == "call2":
+        # `GMIR.fpSite₂`: the same with two operands.
+        v, w, coins, dst, a, b, tmp, run = rest
+        number %= 1 << coins
+        values = [regs.get((v, r), POISON) for r in (a, b)]
+        return {**regs, (coins, tmp): number, (w, dst): POISON if POISON in values else run(*values, number)}
     v, w, dst, src = rest
     value = regs.get((v, src), POISON)
     high = number % (1 << w) & ~((1 << v) - 1)
@@ -658,6 +664,9 @@ def numbers(inst, regs):
     if kind == "call":
         value = regs.get((rest[0], rest[4]), POISON)
         return range(1) if value == POISON else rest[6].numbers(value)
+    if kind == "call2":
+        values = [regs.get((rest[0], r), POISON) for r in rest[4:6]]
+        return range(1) if POISON in values else rest[7].numbers(*values)
     if kind == "freeze" or regs.get((rest[0], rest[3]), POISON) == POISON:
         return range(1)
     return range(0, 1 << rest[1], 1 << rest[0])

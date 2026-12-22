@@ -15,8 +15,8 @@ results in the GMIR program model (Phase 2.9, A1 and A2, 29A01 to 29A08).
 
 | Function | `gmir diff` and strict replay |
 | --- | --- |
-| It has only `G_FCONSTANT`, `G_BITCAST`, `G_FNEG`, `G_FABS` and integer operations | `PROVED` or `REFUTED`, by the function theorem |
-| It has `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` | no function verdict: WAITS FOR 2.6 C2 |
+| It has only `G_FCONSTANT`, `G_BITCAST`, `G_FNEG`, `G_FABS`, the comparisons of [arithmetic.md](arithmetic.md) and integer operations | `PROVED` or `REFUTED`, by the function theorem |
+| It has `G_FPEXT`, `G_FPTRUNC`, `G_FCANONICALIZE` or arithmetic | no function verdict: WAITS FOR 2.6 C2 |
 | It has a form of the section Limits, a flag, or `s16` as an FP type | no function verdict |
 
 `region_replay.project` calls `region_float.projected`. Generation and strict

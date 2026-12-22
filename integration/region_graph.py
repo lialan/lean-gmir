@@ -97,7 +97,9 @@ class Syntax:
             return "G_XOR " + ", ".join([*args, "i1 true"])
         if name == "G_ICMP":
             args = [f"intpred({extra})", *args]
-        elif name in IMMEDIATE or name in fixed_point.NAMES:
+        elif name == "G_FCMP":
+            args = [f"floatpred({extra})", *args]
+        elif name in IMMEDIATE or name in fixed_point.NAMES or name == "G_IS_FPCLASS":
             args = [*args, extra]
         elif name == "G_BITCAST":
             # A legal scalar G_BITCAST changes the type and keeps each bit. Both types of the statement have the
@@ -421,7 +423,7 @@ class Builder:
             return record
         return None
 
-    def undef(self, text, slots):
+    def undef(self, text, slots, op):
         """Name an undef use of a virtual register as `undef:SLOT:TYPE:SHARE`, or return None.
 
         SLOT is the position among the value operands. The use does not read its register, so it is
@@ -434,8 +436,11 @@ class Builder:
         m = VREG.fullmatch(text.removeprefix("undef ")) if text.startswith("undef ") else None
         if not m:
             return None
-        slot, ty = len(slots), scalar(m[3]) or self.types.get(m[1], "untyped")
-        if m[3] and self.types.get(m[1], ty) != ty:
+        # The key keeps a floating-point type, so `region_float.imported` can reject an operation that does not accept it.
+        slot, ty = len(slots), scalar(m[3]) or self.floats.get(m[1]) or self.types.get(m[1], "untyped")
+        # An operation without an integer meaning gives no program here. `region_float` names its gap.
+        named = op not in opcode_table()["operations"] and op not in CHOICES and self.floats.get(m[1]) == ty
+        if m[3] and self.types.get(m[1], ty) != ty and not named:
             raise Unsupported("inconsistent type for " + m[1])
         slots.append((m[1], True))
         return f"undef:{slot}:{ty}:"
@@ -460,7 +465,7 @@ class Builder:
                 extra.append(a)
             elif "undef " in a:
                 problems.append("nondeterministic-value")
-                extra.append(self.undef(a, slots) or re.sub(r"%\w+", "%", a))
+                extra.append(self.undef(a, slots, op) or re.sub(r"%\w+", "%", a))
             elif x and x[0] == "v":
                 reads.append(self.read(a, ident))
                 slots.append((x[1], False))

@@ -1,4 +1,4 @@
-import GMIR.FPSite
+import GMIR.FPArithSite
 
 /-!
 Programs with floating-point sites that Lean can print (Phase 2.9, A2).
@@ -25,11 +25,17 @@ inductive FPInst where
   | cast (a b : FPFormat) (dst src tmp : Nat)
   /-- G_FCANONICALIZE. -/
   | canon (f : FPFormat) (dst src tmp : Nat)
+  /-- G_FADD, G_FSUB, G_FMUL or G_FDIV on registers `a` and `b`. -/
+  | arith (op : FPOp) (f : FPFormat) (dst a b tmp : Nat)
+  /-- G_FSQRT. -/
+  | root (f : FPFormat) (dst src tmp : Nat)
 
 def FPInst.compile (env : FPEnv) : FPInst → List ChoiceInst
   | .base i => [i]
   | .cast a b dst src tmp => castSite env a b dst src tmp
   | .canon f dst src tmp => canonSite env f dst src tmp
+  | .arith op f dst a b tmp => arithSite env op f dst a b tmp
+  | .root f dst src tmp => rootSite env f dst src tmp
 
 def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.flatMap (FPInst.compile env)
 
@@ -63,7 +69,8 @@ theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new
 def FPInst.separate : FPInst → Bool
   | .base _ => true
   | .cast a b _ src tmp => !(a.width == b.coins && src == tmp)
-  | .canon f _ src tmp => !(f.width == f.coins && src == tmp)
+  | .canon f _ src tmp | .root f _ src tmp => !(f.width == f.coins && src == tmp)
+  | .arith _ f _ a b tmp => !(f.width == f.coins && (a == tmp || b == tmp))
 
 def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .base i => i.run s n
@@ -71,6 +78,10 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
     some (siteRegs a.width b.width b.coins (castRun env a b) dst src tmp s (n % 2 ^ b.coins))
   | .canon f dst src tmp =>
     some (siteRegs f.width f.width f.coins (canonRun env f) dst src tmp s (n % 2 ^ f.coins))
+  | .arith op f dst a b tmp =>
+    some (siteRegs₂ f.width f.width f.coins (arithRun env op f) dst a b tmp s (n % 2 ^ f.coins))
+  | .root f dst src tmp =>
+    some (siteRegs f.width f.width f.coins (rootRun env f) dst src tmp s (n % 2 ^ f.coins))
 
 /-- One choice number for each instruction. A missing number is 0. -/
 def fpRun (env : FPEnv) : List FPInst → List Nat → Regs → Option Regs
@@ -100,6 +111,23 @@ theorem FPInst.runs_iff {env : FPEnv} {i : FPInst} (sep : i.separate = true) {s 
     · rintro ⟨n, e⟩
       exact ⟨n % 2 ^ b.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
   | canon f dst src tmp =>
+    have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
+      rintro ⟨p, q⟩
+      simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite ne).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | arith op f dst a b tmp =>
+    have ne : ¬ (f.width = f.coins ∧ a = tmp) ∧ ¬ (f.width = f.coins ∧ b = tmp) := by
+      constructor <;> rintro ⟨p, q⟩ <;> simp [FPInst.separate, p, q] at sep
+    refine (Runs.fpSite₂ ne.1 ne.2).trans ⟨?_, ?_⟩
+    · rintro ⟨n, lt, e⟩
+      exact ⟨n, by rw [e, FPInst.step, Nat.mod_eq_of_lt lt]⟩
+    · rintro ⟨n, e⟩
+      exact ⟨n % 2 ^ f.coins, Nat.mod_lt _ (Nat.two_pow_pos _), e.symm⟩
+  | root f dst src tmp =>
     have ne : ¬ (f.width = f.coins ∧ src = tmp) := by
       rintro ⟨p, q⟩
       simp [FPInst.separate, p, q] at sep
@@ -196,6 +224,48 @@ theorem FPSim.cast {D D' : Rel} {a b : FPFormat} {d d' x y t u : Nat} (rel : D.r
   simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
   exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
 
+theorem siteValue₂_refines {v w : Nat} {run : Nat → Nat → Nat → Nat} (n : Nat) {x x' y y' : Value v}
+    (r : GMIR.Refines x x') (s : GMIR.Refines y y') :
+    GMIR.Refines (siteValue₂ w run n x y) (siteValue₂ w run n x' y') := by
+  rcases refines_iff.1 r with p | p
+  · rw [p]; exact True.intro
+  · rcases refines_iff.1 s with q | q
+    · rw [q]; cases x <;> exact True.intro
+    · rw [p, q]; exact Refines.refl _
+
+/-- One arithmetic operation on both sides with related operands. -/
+theorem FPSim.arith {D D' : Rel} {op : FPOp} {f : FPFormat} {d d' a a' b b' t u : Nat}
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (sa : (FPInst.arith op f d a b t).separate = true) (sb : (FPInst.arith op f d' a' b' u).separate = true)
+    (ok : frameOK D [(f.coins, t), (f.width, d)] [(f.coins, u), (f.width, d')] [(f.width, d, d')] [] [] D'
+      = true) : FPSim D [.arith op f d a b t] [.arith op f d' a' b' u] D' := by
+  intro env so sn hd rn r
+  have one : ∀ i : FPInst, compileAll env [i] = i.compile env := fun i => List.append_nil _
+  rw [one] at r ⊢
+  obtain ⟨n, e⟩ := (FPInst.runs_iff sb).1 r
+  have ro := (FPInst.runs_iff (env := env) (s := so) sa).2 ⟨n, rfl⟩
+  simp only [FPInst.step] at e ro
+  rw [← e] at r
+  refine .inr ⟨_, _, ro, e.symm, ?_⟩
+  have ro' : Runs (arithSite env op f d a b t) so _ := ro
+  have r' : Runs (arithSite env op f d' a' b' u) sn _ := r
+  refine hd.frame ok (fun _ _ no => ro'.keep no) (fun _ _ no => r'.keep no) ?_ (by simp) (by simp)
+  intro w' x y mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  simp only [siteRegs₂, Regs.set_same]
+  exact siteValue₂_refines _ (hd.related ra) (hd.related rb)
+
+/-- One square root on both sides with related operands. -/
+theorem FPSim.root {D D' : Rel} {f : FPFormat} {d d' x y t u : Nat} (rel : D.related f.width x y = true)
+    (sep : (!(f.width == f.coins && (x == t || y == u))) = true)
+    (ok : frameOK D [(f.coins, t), (f.width, d)] [(f.coins, u), (f.width, d')] [(f.width, d, d')] [] [] D'
+      = true) : FPSim D [.root f d x t] [.root f d' y u] D' := by
+  intro env
+  simp only [Bool.not_eq_true', Bool.and_eq_false_iff, beq_eq_false_iff_ne, Bool.or_eq_false_iff] at sep
+  simp only [compileAll, List.flatMap_cons, List.flatMap_nil, List.append_nil, FPInst.compile]
+  exact .fpSite rel (fun ⟨p, q⟩ => sep.elim (· p) (·.1 q)) (fun ⟨p, q⟩ => sep.elim (· p) (·.2 q)) ok
+
 /-! ## Programs without a choice
 
 A function whose floating-point operations are bit operations has no site. The
@@ -264,7 +334,7 @@ theorem FPValid.of_coins {A B : List FPInst} {ins outs : List (Nat × Nat × Nat
 def FPInst.defs : FPInst → List (Nat × Nat)
   | .base i => [i.def]
   | .cast _ b dst _ tmp => [(b.coins, tmp), (b.width, dst)]
-  | .canon f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
+  | .canon f dst _ tmp | .arith _ f dst _ _ tmp | .root f dst _ tmp => [(f.coins, tmp), (f.width, dst)]
 
 theorem compileAll_defs (env : FPEnv) (A : List FPInst) :
     (compileAll env A).map ChoiceInst.def = A.flatMap FPInst.defs := by
@@ -354,6 +424,9 @@ def FPInst.json : FPInst → Json
   | .cast a b dst src tmp =>
     toJson [toJson "cast", toJson a.name, toJson b.name, toJson dst, toJson src, toJson tmp]
   | .canon f dst src tmp => toJson [toJson "canon", toJson f.name, toJson dst, toJson src, toJson tmp]
+  | .arith op f dst a b tmp =>
+    toJson [toJson "arith", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson tmp]
+  | .root f dst src tmp => toJson [toJson "root", toJson f.name, toJson dst, toJson src, toJson tmp]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

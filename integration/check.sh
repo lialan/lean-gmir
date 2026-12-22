@@ -40,7 +40,7 @@ lake env lean tests/RegionDiscoveryGiven.lean
 lake env lean tests/RegionGaps.lean
 lake env lean tests/RegionRelabel.lean
 lake env lean tests/RegionChoice.lean
-for suite in behavior setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay region_repairs region_compose region_loop_mutants region_chunks region_incremental region_core_exe region_realign region_hardening region_discovery region_isolated_core region_handover region_lean_binding region_choice region_float region_report regions multi_result pipeline cli_automatic; do
+for suite in behavior setup access oracle_boundary generic logic_audit ordinary_check joint_check worker history queries fact_implication synthesis dominance inventory recheck clients discovery roundtrips pilot egraph fold_regions opcheck amdgcn lanes vectors siblings recipes projections results compare eval_timing mibench region_baseline region_alignment region_capture region_mutants region_replay region_repairs region_compose region_loop_mutants region_chunks region_incremental region_core_exe region_realign region_hardening region_discovery region_isolated_core region_handover region_lean_binding region_choice region_float region_arith region_report regions multi_result pipeline cli_automatic; do
   python3 -S -m unittest discover -s tests -p "test_$suite.py"
 done
 lake env leanchecker RegionCore

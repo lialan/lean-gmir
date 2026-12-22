@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 
+import float_ops
 import proof
 import region_float
 import region_vector
@@ -55,7 +56,8 @@ def project(text, name, side, compiler=None):
     function = functions[name]
     profile = build_profile(function, text, name, compiler)
     return function, profile, Graph(region_float.projected(
-        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text))))
+        build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), pointers(text)),
+        lambda: region_float.environment(text, name)))
 
 
 def semantic_profile(old, new):
@@ -70,6 +72,8 @@ def statement_failure(dag, text, capture, budget):
     if (capture["captureCompiler"] or {}).get("commit") != HEADER["llvm"]:
         stable = set(opcode_table()["stable"])
         for op, *_ in dag["nodes"]:
+            if float_ops.known(op):
+                continue  # LangRef.md defines these from the bits of the operands, in each revision.
             if op == "not":
                 op = "G_XOR"
             if table_name(op) not in stable:

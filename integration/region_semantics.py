@@ -7,6 +7,7 @@ from functools import cache
 import re
 
 import fixed_point
+import float_ops
 from mir import Invalid
 from region_graph import DIVREM, PAIRS, TRAPS, check_operands, results as result_count
 import region_pointer
@@ -177,6 +178,11 @@ def function(op, flags, ins, outs):
             y = None if POISON in xs else fixed_point.value(op, w, *xs)
             return (POISON if y is None else y,)
         return rounded
+    if float_ops.known(op):
+        f = float_ops.function(op, [int(t[1:]) for t in ins], int(outs[0][1:]))
+        if f is None or flags:
+            raise Unsupported(op)
+        return lambda *xs: (POISON if POISON in xs else f(*xs),)
     try:
         check_operands(op, outs, ins)
     except Invalid as exc:
@@ -305,4 +311,5 @@ class Semantics:
     function = staticmethod(function)
     limit = staticmethod(limit)
     place = staticmethod(region_pointer.place)
+    corners = staticmethod(float_ops.corners)
     traps = staticmethod(traps)

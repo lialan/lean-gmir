@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 import bitwise
+import float_proof
 import indexed
 import frozen
 import library_cache
@@ -803,6 +804,8 @@ def tactics(dag, layout, trace):
         yield dict(premises=True)
     if range_candidate(dag, layout):
         yield dict(ranges=True)
+    if float_proof.candidate(dag, layout):
+        yield dict(float=True)
     if bitwise_candidate(dag, layout):
         yield dict(bitwise=True)
     else:
@@ -1209,6 +1212,9 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"scalar"}:
         demand(proof["scalar"] is True and scalar_candidate(dag, layout))
         source += scalar_theorem(dag)
+    elif proof.keys() == {"float"}:
+        demand(proof["float"] is True and float_proof.candidate(dag, layout))
+        source += float_proof.theorem(dag)
     elif proof.keys() == {"bitwise"}:
         demand(proof["bitwise"] is True and bitwise_candidate(dag, layout))
         source += bitwise.BIT_TACTICS + bitwise.theorem(dag)
@@ -1636,7 +1642,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"division", "pairs", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
+            elif not proof.keys() & {"division", "float", "pairs", "enumerate", "premises", "ranges", "scalar", "bitwise", "facts",
                                      "fields", "semantics", "indexed"}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",

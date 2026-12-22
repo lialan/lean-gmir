@@ -22,6 +22,7 @@ import region_fixtures as fx
 import dependencies
 import region_float as rf
 from float_cases import BITS, CANON_TWICE, CASES, GAPS, HISTORY, keep, narrow, trip, wide
+from mir import Invalid
 from region_choice import behaviors, paths, refines, run_one
 from region_float import BFLOAT, DOUBLE, FORMATS, HALF, SINGLE, Env, Unsupported
 from region_program import Program, location
@@ -36,6 +37,8 @@ EXTRA = Env({("G_FPEXT:f16:f32", 0x7C01): (5, 1 << 21), ("G_FPTRUNC:f32:f16", 0x
 # Two imaginary targets with one canonical NaN: a positive one without a payload, and a negative one with a payload.
 SINGLE_NAN = Env(canonical={"f16": (0, 0), "bf16": (0, 0)}), Env(canonical={"f16": (1, 0x1FF), "bf16": (1, 0x3F)})
 ENVS = (Env(), *SINGLE_NAN, EXTRA)
+# An operation without a meaning here (batch B).
+FMA = wide("f32", "$vgpr0", "%1:_(f32) = G_FMA %0, %0, %0", result="%1")
 # The cases without a conversion and without G_FCANONICALIZE.
 DETERMINISTIC = ("double_neg", "drop_abs", "bitcasts", "zero_sign")
 
@@ -143,14 +146,19 @@ class Import(unittest.TestCase):
 
     def test_a_graph_with_an_unread_form_is_unchanged(self):
         """The projection is for complete functions. An integer function has the same graph as before."""
-        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], GAPS["double_add"][0], HISTORY[0], fx.LOOP):
+        for lines in (GAPS["neg_s16"][0], GAPS["neg_nnan"][0], FMA, HISTORY[0], fx.LOOP):
             doc = rf.graph_of(fx.module({"f": lines}), "f", "old")
             self.assertIs(rf.projected(doc), doc)
 
     def test_a_bitcast_changes_the_type(self):
         """MachineVerifier.cpp rejects a G_BITCAST with one type. `s32` and `i32` are two types."""
-        self.gap(wide("f32", "$vgpr0", "%1:_(f32) = G_BITCAST %0(f32)", result="%1"), "fp-bitcast")
-        self.gap(wide("i32", "$vgpr0", "%1:_(i32) = G_BITCAST %0", result="%1"), "fp-bitcast")
+        for ty, use in (("f32", "%0(f32)"), ("i32", "%0")):
+            # The graph reader rejects the function, before region_float.py reads the operation.
+            with self.subTest(ty=ty), self.assertRaisesRegex(Invalid, "bitcast must change the type"):
+                program(wide(ty, "$vgpr0", f"%1:_({ty}) = G_BITCAST {use}", result="%1"))
+        for ty in ("f32", "i32"):
+            with self.subTest(ty=ty), self.assertRaisesRegex(Unsupported, "fp-bitcast"):
+                rf.operation("G_BITCAST", [], ty, [ty], [ty, ty])
         program(wide("s32", "$vgpr0", "%1:_(i32) = G_BITCAST %0(s32)", result="%1", out="i32"))
 
     def test_formats_must_agree(self):
@@ -169,7 +177,7 @@ class Import(unittest.TestCase):
         self.gap(narrow("f16", "%2:_(f16) = nsz G_FNEG %1", result="%2"), "fp-flags")
         self.gap(narrow("f16", "%2:_(f16) = G_FNEG undef %1(f16)", result="%2"), "fp-undef-operand")
         self.gap(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_ADD %0, %0", "$vgpr0 = COPY %1(f32)"], "fp-operand")
-        self.gap(["%0:_(f32) = COPY $vgpr0", "%1:_(f32) = G_FADD %0, %0", "$vgpr0 = COPY %1(f32)"], "fp-operand")
+        self.gap(FMA, "fp-operand")
 
     def test_the_environment_must_be_shown(self):
         text = fx.module({"f": trip("f16")})

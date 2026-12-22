@@ -777,7 +777,12 @@ accesses, unknown implicit writes, irreducible loops and nondeterministic
 values are gaps. For the last item, the gap stays in the list, but the function
 can be `PROVED` or `REFUTED`:
 [Nondeterministic values](phase26/choices.md#production) gives the rules and the
-limits. Entries in `witnesses` come from a Python interpreter, so
+limits. [Floating-point formats](phase29/formats.md) defines the formats, the
+constants and the NaN results. `G_FNEG`, `G_FABS`, `G_FCONSTANT` and `G_BITCAST`
+are bit operations, and a function with them can get a verdict.
+[Comparison and arithmetic](phase29/arithmetic.md) does the same for `G_FCMP`,
+`G_IS_FPCLASS` and `G_FCOPYSIGN`. Conversions, `G_FCANONICALIZE` and arithmetic are
+gaps. Entries in `witnesses` come from a Python interpreter, so
 they have `trusted: false`. A function with such a witness is never
 `REGIONS_PROVED`.
 
