@@ -436,7 +436,10 @@ libraries `GMIR` and `RegionCore` (`LIBRARIES` in `integration/worker.py`):
 records the modules of the run and fails if one is missing. If this check fails,
 replay rejects the evidence. `rechecked` lists `certificates` and `library` only
 if replay checked them. `libraryChecks` counts the checks of one replay, also
-when one process replays more than once.
+when one process replays more than once, one after the other. The number is defined
+for one replay at a time: replays in parallel threads of one process share the
+counter. `gmir replay` makes one replay in each process, so its number is exact. No
+verdict and no acceptance depends on this number.
 
 ### Identity
 
@@ -568,5 +571,6 @@ python3 docs/phase25/measure.py <new-output> <corpus>
 
 Phase 2.5 has open items in [its record](../phase25/acceptance.md#open-items).
 None blocks the contract. For the function claims of `gmir diff`,
-`test_refinement.py` adds forgeries of the new evidence (U05, U07). Tampering
-tests for `pass`, `review` and live PR output stay open.
+`test_refinement.py` adds forgeries of the new evidence (U05, U07). The
+[acceptance record](acceptance.md#open-items-of-phase-25) has the present state of
+each item.

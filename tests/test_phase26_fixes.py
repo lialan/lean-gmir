@@ -2,6 +2,7 @@
 
 F26-008 has its test in test_live_extraction.py: that file must run alone.
 """
+import ast
 import io
 import json
 import os
@@ -1275,6 +1276,46 @@ class GateTools(Folder):
                                                      runs.update(pairs=2), (root / "b/report.json").unlink()))).items():
             with self.subTest(name), self.assertRaisesRegex(SystemExit, "differ"):
                 compare(**change)
+
+        # F26-059: a failed command of either run stops the check. The verdicts of both runs are equal here.
+        def failed(name, code=1):
+            return lambda runs, root: runs["runs"][name].update(code=code)
+        self.assertTrue(compare(old=failed("b")))
+        self.assertTrue(compare(new=failed("b")))
+        self.assertTrue(compare(new=failed("b.replay", code=2)))
+
+    def test_the_replay_counter_is_used_for_one_replay_at_a_time(self):
+        """F26-060: `libraryChecks` is the difference of a counter of the process. Production makes one replay in each
+        process, and a test class that replays in several threads does not read the number."""
+        def names(node):
+            return {getattr(x, "attr", getattr(x, "id", None)) for x in ast.walk(node)}
+
+        def replays(node, functions, seen=()):
+            """Does this code use `region_replay.strict`, also through functions of its file?"""
+            if any(isinstance(x, ast.Attribute) and x.attr == "strict" for x in ast.walk(node)):
+                return True
+            return any(replays(f, functions, (*seen, n)) for n in names(node) - set(seen) for f in functions.get(n, ()))
+        parallel, readers = set(), set()
+        for path in sorted((fx.ROOT / "tests").glob("test_*.py")):
+            tree, functions = ast.parse(path.read_text()), {}
+            for x in ast.walk(tree):
+                if isinstance(x, ast.FunctionDef):
+                    functions.setdefault(x.name, []).append(x)
+            for part in tree.body:
+                name = path.stem, getattr(part, "name", None)
+                for x in ast.walk(part):
+                    if isinstance(x, ast.Call) and names(x.func) & {"each", "map", "submit", "Thread"} and \
+                            any(replays(a, functions) for a in (*x.args, *(k.value for k in x.keywords))):
+                        parallel.add(name)
+                    if isinstance(x, ast.Subscript) and getattr(x.slice, "value", None) == "libraryChecks":
+                        readers.add(name)
+        self.assertLessEqual({("test_entry_parity", "Examples"), ("test_legalizer", "Legalizer"),
+                              ("test_phase26_fixes", "EqualOutputs")}, parallel)
+        self.assertLessEqual({"test_refinement", "test_regions", "test_library_cache"}, {m for m, _ in readers})
+        self.assertFalse(parallel & readers)
+        calls = [p.name for p in sorted((fx.ROOT / "integration").glob("*.py")) for x in ast.walk(ast.parse(p.read_text()))
+                 if isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", None)) == "strict"]
+        self.assertEqual(calls, ["cli.py"])
 
     def test_a_command_of_a_test_has_time_for_a_library_check(self):
         self.assertGreater(fx.COMMAND_LIMIT, proof.replay_limit(1))

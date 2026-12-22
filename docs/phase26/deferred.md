@@ -1,9 +1,10 @@
 # Deferred review findings of Phase 2.6
 
-The reviews of Phase 2.6 recorded 58 findings that did not block their stage: 55 in the
-stages A1 to D2 and three in Integration. This table has the result of each one. "Fixed" means that the code, the test
-or the document changed. "Not a defect" means that the tool gives no wrong result, and
-the last column has the evidence. "Open" means that the user decides.
+The reviews of Phase 2.6 recorded 61 findings that did not block their stage: 55 in the
+stages A1 to D2 and six in Integration. This table has the result of each one. "Fixed"
+means that the code, the test or the document changed. "Not a defect" means that the tool
+gives no wrong result, and the last column has the evidence. "Moved" means that the user
+moved the work to a later phase. No finding is open for Phase 2.6.
 
 Without another file name, a test class is in
 [test_phase26_fixes.py](../../tests/test_phase26_fixes.py).
@@ -67,7 +68,10 @@ Without another file name, a test class is in
 | F26-055 | An axiom test compared only a prefix | Fixed | `Rendered` in `test_bits.py` compares the full set |
 | F26-056 | The corpus comparison accepted missing replay records | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
 | F26-057 | The parity test did not replay each output or compare the theorem of a refutation | Fixed | `test_entry_parity.py` |
-| F26-058 | Memory and time of the register number check for very long functions | Open | A performance limit; [measured](acceptance.md#performance) |
+| F26-058 | Memory and time of the register number check for very long functions | Moved | Phase 2.7, stage D, by a decision of the user on 2026-12-22. A performance limit; [measured](acceptance.md#performance) |
+| F26-059 | The corpus comparison ignored a failed command of the baseline | Fixed | `GateTools.test_a_missing_record_stops_the_comparison` |
+| F26-060 | Parallel replays in one process share the counter of library checks | Not a defect | [Below](#findings-that-are-not-defects) |
+| F26-061 | The text about choices gave limits that no longer exist | Fixed | [choices.md](choices.md#production) |
 
 ## Overlapping registers
 
@@ -99,8 +103,9 @@ the statement `firstLocation = 1048576`, which the kernel checks.
 
 ## Findings that are not defects
 
-In each of these cases the status is `UNSUPPORTED` or `REGIONS_PROVED`. No verdict is
-wrong, and strict replay accepts no claim for them.
+In the first four cases the status is `UNSUPPORTED` or `REGIONS_PROVED`. No verdict is
+wrong, and strict replay accepts no claim for them. The last case is about a number in
+the answer of strict replay.
 
 - **F26-028.** A refutation must show that no source execution gives the target
   result. `allDoneB` enumerates the source choices, and the kernel evaluates it. For
@@ -123,3 +128,12 @@ wrong, and strict replay accepts no claim for them.
   value a select between -1 and 0, and another reads only bit 0. A model with a fixed
   extension can thus give a wrong `PROVED`, and a model with free bits a wrong
   `REFUTED`. The status is `unmodeled-type`.
+- **F26-060.** `libraryChecks` is the difference of a counter of the process before and
+  after the replay. Two replays in parallel threads of one process thus count the checks
+  of each other. Production has one caller, `gmir replay` in
+  [cli.py](../../integration/cli.py), and it makes one replay in each process, so its
+  number is exact. Several test classes replay in parallel threads, for example those of
+  `test_entry_parity.py` and `test_legalizer.py`, and none of them reads the number.
+  `GateTools.test_the_replay_counter_is_used_for_one_replay_at_a_time` fails if production
+  gets another caller or if such a class reads it. No verdict depends on the number, and
+  [refinement.md](refinement.md#library-audit) declares its scope.

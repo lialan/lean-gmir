@@ -6,7 +6,8 @@
 
 OLD and NEW are output directories of `measure.py corpus` or `measure.py perf`. `--csv` writes one row for each function
 with another verdict or reason. With `--check` the exit code is 1 if a function claim of OLD is lost or contradicted in
-NEW, if NEW has a claim without function evidence, or if a strict replay in NEW failed. The two runs must have the same
+NEW, if NEW has a claim without function evidence, if a command of OLD or NEW failed, or if a strict replay in NEW failed.
+A replay of OLD has no effect, because the comparison does not use it. The two runs must have the same
 inputs, the same functions and the same direction. Each run must have a record and a report for each fixture, and with
 `--check` NEW must also have one replay record for each fixture. A missing or an additional record stops the comparison.
 
@@ -128,7 +129,8 @@ def corpus(args):
     failed = sorted(n for n, r in replays.items() if r["code"] or r.get("replay") != "ACCEPTED")
     empty = [n for n in failed if replays[n]["code"] == 1 and nothing_to_replay(args.new, n.removesuffix(".replay"))]
     failed = [n for n in failed if n not in empty]
-    commands = [n for n, r in new_runs["runs"].items() if r["code"] and n not in replays]
+    commands = [f"{side} {n}" for side, runs in (("old", old_runs), ("new", new_runs))
+                for n, r in sorted(runs["runs"].items()) if r["code"] and not n.endswith(".replay")]
     a["Replay failures"], b["Replay failures"] = "not run", f"{len(failed)} of {len(replays)}" if replays else "not run"
     a["Outputs without a claim and without evidence to replay"] = "not run"
     b["Outputs without a claim and without evidence to replay"] = len(empty) if replays else "not run"
@@ -148,7 +150,7 @@ def corpus(args):
     for name, f, x, y in lost:
         print(f"- `{name}/{f}`: {x['status']} -> {y['status']} ({reason(y) or 'no reason'})")
     print(f"Verdicts to investigate: {len(lost)}. Claims without function evidence: {len(unfounded)}. "
-          f"Failed commands: {len(commands)}. Failed replays: {', '.join(failed) or 'none'}.")
+          f"Failed commands: {', '.join(commands) or 'none'}. Failed replays: {', '.join(failed) or 'none'}.")
     if args.csv:
         with args.csv.open("w", newline="") as out:
             writer = csv.writer(out, lineterminator="\n")

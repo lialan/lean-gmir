@@ -155,7 +155,7 @@ A correct pair without a verdict has one of these reasons:
 | `nondeterministic-value` | the search found no composition and no refutation |
 | `ambiguous-undefined-value` | the pin permits two readings of an undefined value |
 | `implicit-def-copy` | the pinned pass does not change this `COPY` or PHI to `IMPLICIT_DEF` |
-| `implicit-def-undef-operand` | the graph does not say if an `undef` operand names the register of another operand |
+| `implicit-def-undef-operand` | an instruction has an `undef` operand and an ordinary use of a register without a value, and the pin does not say that both read one value |
 
 ### Changed regions with sites
 
@@ -193,10 +193,12 @@ plan is as before. Strict replay makes the plan again from the composition.
 The rule needs the same blocks on both sides. A function with fewer blocks, or a
 freeze that moves out of a loop, has no proof.
 
-A changed region cannot contain a write of a physical register. If the changed code
-ends at the copies to several output registers, the function can have the gap
-`kill-set-id`. The pair `d03_choice_merged` has an unchanged instruction before the
-copies for this reason.
+A changed region can end directly at the copies to several output registers. The class
+`PhysicalOutputs` of [test_phase26_fixes.py](../../tests/test_phase26_fixes.py) proves
+such pairs, and the pair `d03_choice_merged` has an unchanged instruction before the
+copies. The gap `kill-set-id` is left for a physical register that has no number of its
+class in `region_program.location`, for example `$vgpr2_lo16`: the kill set cannot hold
+it, so the function has no verdict.
 
 [choice_flows.py](../../tests/choice_flows.py) has 32-bit pairs with several blocks,
 a loop and several changed regions. [test_choice_production.py](../../tests/test_choice_production.py)

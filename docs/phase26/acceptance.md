@@ -6,8 +6,12 @@ performance results.
 
 - No function claim of Phase 2.5 is lost: all 80 `PROVED` and 10 `REFUTED` functions
   of the corpus have the same verdict. There are 50 new function proofs.
-- The gate of the Integration stage runs the 16 regression groups. The stage has a
-  commit only if the gate passes.
+- The gate of the Integration stage ran the 16 regression groups on the source of commit
+  `71c34e5`: 300 jobs with 991 tests, no failure and no reused result. Four of the tests
+  skipped themselves.
+- The eight P0 issues and the 77 acceptance cases have a [ledger](#deliverables) with
+  their results. [deferred.md](deferred.md) has the 61 review findings: no finding is
+  open for Phase 2.6, and one moved to Phase 2.7.
 - 21 test modules, 11 single tests and one Lean file need another repository and were
   not run. The [list](#tests-that-were-not-run) has their names.
 - The [open limits](#open-limits) are part of this record.
@@ -17,8 +21,10 @@ performance results.
 | Item | Value |
 | --- | --- |
 | Baseline | `a704fd0c63369949e9a23ded543e273e39407c59`, the consolidated Phase 2.5 revision |
-| Stage base of Integration | `2cb1a300ec86e2de2cb77afbacad4ca3c18bd1bd` |
-| Measured source | The stage base plus the change of the Integration stage, which is one commit on it |
+| Delivered change | `fa6ce1d6272fe07edb164d431e341ffcab2e110b` to the commit of the Release stage, which is the commit that has this text |
+| Measured source | `71c34e50cb80d9248f8ef9e37d15adff5c554bba`, the commit of the Integration stage. The runs were before the commit, so their records name its parent `2cb1a30` with the mark `-dirty` |
+| Checker digest | `c289270d60254e66885cd2b36f32f31d5364c606043babc14d62b59d0305e44e`. Each manifest of the measured evidence has it, and the delivered source has it |
+| Release stage | Changes documents, `report.py` and one test module. No Lean file, no file of the pipeline and no other test changes, so the results of Integration stay valid |
 | LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` |
 | Lean | `leanprover/lean4:v4.37.0`, no packages |
 | Corpus | The 81 pairs of Phase 2.5 with 771 functions. `report.py` stops if an input hash, a triple or a data layout differs between the two runs |
@@ -27,10 +33,12 @@ The packages have these commits:
 
 | Package | Commits |
 | --- | --- |
+| Phase 2.5, the consolidated pipeline | `3b47eca`, `035fb00`, `feabda2`, `a704fd0` |
 | A | `10df00d`, `9f63b3e` |
 | B | `7fb0104`, `0eccce6`, `8c976fb`, `1ce62bf` |
 | C | `547bd3d`, `83dcaa6` |
 | D | `4858ba1`, `2cb1a30` |
+| Integration, and the corrections of the review findings | `71c34e5` |
 
 ## Deliverables
 
@@ -113,24 +121,24 @@ no contradiction, and no option selects another meaning.
 [matrix.py](../../tests/matrix.py) puts each test of the repository into exactly one
 group. The commands for the groups 13 and 16 are [below](#commands).
 
-| Group | Subject | Where |
-| --- | --- | --- |
-| 1 | Lean builds and proof audits | `lake build`, `leanchecker` on all three libraries, 14 Lean files, `tests/TrustProbe.lean`, `integration/reflection.sh`, the audits |
-| 2 | Verification pipeline | `test_cli.py` (complete), `test_pipeline.py`, `test_regions.py` and others |
-| 3 | Region composition | `test_region_compose.py`, `test_region_repairs.py`, `test_region_choice.py` |
-| 4 | Semantic alignment | `test_region_alignment.py`, `test_region_realign.py`, `test_autoalign.py` |
-| 5 | Relation discovery | `test_region_discovery.py`, `test_relfind.py` |
-| 6 | CFG and PHI | `test_cfg.py`, `test_dominance.py`, `test_control.py` |
-| 7 | Real `count_mask` loop | `test_region_baseline.py` and the tests of this loop in other files |
-| 8 | Loop mutations | `test_region_loop_mutants.py`, `test_region_mutants.py` |
-| 9 | Incremental verification | `test_region_incremental.py`, `test_region_chunks.py` |
-| 10 | Strict replay and tampering | `test_region_replay.py`, `test_region_hardening.py`, `test_forgery.py`, `test_hardening.py` |
-| 11 | Isolated RegionCore | `test_region_isolated_core.py`, `test_region_core_exe.py` and the suite of `region-core` |
-| 12 | P0 acceptance cases | The tests of the packages A to D, the parity test and the findings test |
-| 13 | AMDGPU corpus | `measure.py corpus` with a strict replay of each output |
-| 14 | Integer legalizer | `test_legalizer.py`: 25 functions on `gfx900` and `gfx1250` |
-| 15 | Other targets | The tests for AArch64, MIPS and RISC-V, and `test_live_pr.py` |
-| 16 | Long chains | `test_region_alignment.FixedMachine`: 29, 209, 10,009 and 100,009 instructions, in two modes. `measure.py perf --only large`: 512 instructions, cold and warm |
+| Group | Subject | Where | Tests that ran in the gate |
+| --- | --- | --- | --- |
+| 1 | Lean builds and proof audits | `lake build`, `leanchecker` on all three libraries, 14 Lean files, `tests/TrustProbe.lean`, `integration/reflection.sh`, the audits | 59 |
+| 2 | Verification pipeline | `test_cli.py` (complete), `test_pipeline.py`, `test_regions.py` and others | 436 |
+| 3 | Region composition | `test_region_compose.py`, `test_region_repairs.py`, `test_region_choice.py` | 52 |
+| 4 | Semantic alignment | `test_region_alignment.py`, `test_region_realign.py`, `test_autoalign.py` | 30, and 1 skipped |
+| 5 | Relation discovery | `test_region_discovery.py`, `test_relfind.py` | 38, and 3 skipped |
+| 6 | CFG and PHI | `test_cfg.py`, `test_dominance.py`, `test_control.py` | 14 |
+| 7 | Real `count_mask` loop | `test_region_baseline.py` and the tests of this loop in other files | 19 |
+| 8 | Loop mutations | `test_region_loop_mutants.py`, `test_region_mutants.py` | 8 |
+| 9 | Incremental verification | `test_region_incremental.py`, `test_region_chunks.py` | 8 |
+| 10 | Strict replay and tampering | `test_region_replay.py`, `test_region_hardening.py`, `test_forgery.py`, `test_hardening.py` | 70 |
+| 11 | Isolated RegionCore | `test_region_isolated_core.py`, `test_region_core_exe.py` and the suite of `region-core` | 37 |
+| 12 | P0 acceptance cases | The tests of the packages A to D, the parity test and the findings test | 188 |
+| 13 | AMDGPU corpus | `measure.py corpus` with a strict replay of each output | 81 pairs and 81 replays |
+| 14 | Integer legalizer | `test_legalizer.py`: 25 functions on `gfx900` and `gfx1250` | 2 |
+| 15 | Other targets | The tests for AArch64, MIPS and RISC-V, and `test_live_pr.py` | 26 |
+| 16 | Long chains | `test_region_alignment.FixedMachine`: 29, 209, 10,009 and 100,009 instructions, in two modes. `measure.py perf --only large`: 512 instructions, cold and warm | 8 chain rows, and 4 commands of `measure.py` |
 
 The gate prints the number of jobs, tests and skipped tests of each group, and the
 name of each skipped test. It fails if a group fails, if a claim of the baseline is
@@ -146,8 +154,9 @@ holds a slot of [slots.py](../../tests/slots.py). `Schedule` in
 [test_phase26_fixes.py](../../tests/test_phase26_fixes.py) runs the parallel parts of the
 gate with the real tools and counts the jobs.
 
-The log of the gate is `.build/phase26/Integration.gate.log`, and the log of each job is
-below `.build/phase26/Integration-gate/`.
+The log of the gate is `.build/phase26/Integration.gate.log` (SHA-256
+`83ad7cf13fd3c9472b84c7cab5cda6d6f33b0a7f84221d6d64da8cee401c1d10`), and the log of each
+job is below `.build/phase26/Integration-gate/`. These files are not in the repository.
 
 The legalizer functions have these results on both processors: 9 `PROVED`, 7
 unchanged, and 9 without a verdict. Eight of the last ones are operations on `i8`.
@@ -232,6 +241,26 @@ had. Their present state:
 The present regional refutations say nothing about the function, so they are no
 evidence of a compiler issue. No row is a contradiction of two function claims.
 
+### Open items of Phase 2.5
+
+The [record of Phase 2.5](../phase25/acceptance.md#open-items) left nine items. Their
+present state:
+
+| Item | State | Evidence |
+| --- | --- | --- |
+| 1 Committed source | Closed | The gate ran the complete matrix, the corpus and the isolated RegionCore build on the source of `71c34e5` |
+| 2 Lost claims (U04) | Open for the owner | [The table above](#claims-that-phase-25-gave-up): 20 of the 49 function proofs are back. No record has a personal approval of the other losses |
+| 3 Requests of more commands (U02) | Closed, except for the keys of `review` | [Entry points](#entry-points) compares 13 pairs, the output of a real pass and live requests. `review` gives its pairs to the same batch and gets function theorems (`test_report` in `test_gisel.py`), but no test compares its semantic keys |
+| 4 Tampering and `--strict-ci` (U05, U07, U09) | Partly open | Strict replay accepts the 8 outputs of [entry points](#entry-points). The tests forge the evidence of `diff` and `offline`. All commands write one format, and one function reads it. No test forges the output of `pass`, `review` or a live request, or runs `--strict-ci` with them |
+| 5 All tests of `test_cli.py` | Closed | Group 2 runs the complete module |
+| 6 RD03, RD04, RD05 (U06) | Open | They need a memory model, values for each lane and another plan for loops |
+| 7 Reachability from each command (U10) | Partly open | `test_entry_points` in `test_pipeline.py` checks the route of each command in the source, and that only four files start a proof search. It is not an exhaustive check |
+| 8 Timing on a quiet host (U11) | Partly open | Three runs for each workload and the CPU times, but the host was not quiet |
+| 9 Two invalid example files | Explained | `narrow-shl-nsw.mir` and `value-tracking.mir` are inputs of `review` and `analyze`, and not of `verify` ([reference.md](../reference.md)) |
+
+None of the open items describes a wrong verdict. They are missing evidence, declared
+limits or a decision of the owner.
+
 ## Performance
 
 [measure.py](measure.py) ran each workload with both trees. The runs of Phase 2.6 are from
@@ -301,7 +330,8 @@ additional cost. Its first version was quadratic: with 100,009 instructions both
 passed the limit of 600 s, so this stage replaced the table. The remaining cost is
 linear in time and in memory. The memory is the cost of one kernel check of all
 instructions (`readsOK`). A division of this check into one theorem for each chunk
-would remove most of it. That is open work and changes no verdict.
+would remove most of it. The user moved this work to Phase 2.7, stage D (F26-058 in
+[deferred.md](deferred.md)). It changes no verdict.
 
 Functions with many blocks, [diamonds.py](diamonds.py), one Lean check of the function
 theorem. The time is the smaller CPU time of two runs. The load was between 33 and 44:
@@ -326,7 +356,8 @@ grows by 2.5 and by 2.8, so neither version is linear in the number of blocks. I
   the function theorem grows faster than the number of blocks. This changes no verdict
   below the time limit of 600 s.
 - **Memory of very long functions.** The proof of 100,009 instructions needs the memory
-  that the [table](#performance) shows.
+  that the [table](#performance) shows. Phase 2.7, stage D, has the work for this limit
+  and for the previous one.
 - **Memory, floating point, vectors and most target instructions** have no function
   model. These are non-goals of this phase (spec section 14). `no observable output`
   (167 functions) and `unmodeled-opcode` (170) are the most frequent reasons in the
