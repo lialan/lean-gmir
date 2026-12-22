@@ -87,6 +87,14 @@ def choices():
                 pair(f"{key}_exchanged", w, [code.format(2)], [f"%r = {name} %y, %x, 2"], False)
                 pair(f"{key}_divisor_zero", w, ["%z = G_XOR %x, %x", f"%r = {name} %y, %z, 1"], ["%r = G_XOR %x, %y"], True)
                 pair(f"{key}_new_division", w, ["%r = G_XOR %x, %y"], [f"%d = {name} %x, %y, 1", "%r = G_XOR %x, %y"], False)
+                # A quotient that does not fit is undefined behavior too, also if nothing or only the other arm of a
+                # select reads it. With saturation it is a value.
+                big, plain = "4" if sign == "S" else "-8", not op.endswith("SAT")
+                over = [f"%a = G_CONSTANT i4 {big}", "%o = G_CONSTANT i4 1", f"%d = {name} %a, %o, 1"]
+                pair(f"{key}_overflow_dead", w, [*over, "%r = G_XOR %x, %y"], ["%r = G_SUB %x, %y"], plain)
+                pair(f"{key}_overflow_masked", w, [*over, "%c:_(i1) = G_CONSTANT i1 0", "%r = G_SELECT %c(i1), %d, %y"],
+                     ["%r = G_XOR %x, %y"], plain)
+                pair(f"{key}_dead", w, [f"%d = {name} %x, %y, 1", "%r = G_XOR %x, %y"], ["%r = G_XOR %x, %y"], True)
             # One direction for each execution: two executions of the operation can differ, one cannot differ from itself.
             once, twice = [code.format(1), "%s = G_SUB %r, %r"], [code.format(1), f"%q = {name} %x, %y, 1", "%s = G_SUB %r, %q"]
             out[f"{key}_twice_to_once"] = body(w, *twice, output="%s"), body(w, *once, output="%s"), True

@@ -254,14 +254,14 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
     if let some (f, scale, edge) := fixOf op then
       if f.div then throw "unsupported"
       if !f.scaleOK w scale then throw "fixed-point scale"
-      return [⟨w,.fix f scale edge (← c.atWidth w) (← a.atWidth w) (← b.atWidth 1),cost⟩]
+      return [⟨w,.fix f scale edge false (← c.atWidth w) (← a.atWidth w) (← b.atWidth 1),cost⟩]
     if op == "G_SBFX" || op == "G_UBFX" then
       let size ← b.atWidth a.w
       let literals := match a.term, size with
         | .lit _, .lit _ => true
         | _, _ => false
       if !literals then
-        return [⟨w,.field (op == "G_SBFX") (← c.atWidth w) a.term size,cost⟩]
+        return [⟨w,.field (op == "G_SBFX") false (← c.atWidth w) a.term size,cost⟩]
       -- The LLVM operand contract requires an in-bounds, nonempty range.
       let .lit i := a.term | throw "unsupported"
       let .lit k := (← b.atWidth a.w) | throw "unsupported"

@@ -129,8 +129,9 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .extract _ x => x.monoOn ok
   | _, .insert _ x y => x.monoOn ok && y.monoOn ok
   | _, .part x _ => x.monoOn ok
-  | _, .field _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
-  | _, .fix _ _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .field _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .fix _ _ _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
+  | _, .fixRuns _ _ _ x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
   | _, .merge xs => xs.monoOn ok
   | _, .count _ x => x.monoOn ok
   | _, .reverse _ x => x.monoOn ok
@@ -250,12 +251,16 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
-  | _, .field s x y z, m => by
+  | _, .field s _ x y z, m => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.eval]
     exact mono3 (dynamicField_source s) (fun u v => dynamicField_offset s u v) (fun u v => dynamicField_size s u v)
       (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
-  | _, .fix op n g x y z, m => by
+  | _, .fixRuns op n g x y z, m => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.eval]
+    exact op.runs_mono n g (Expr.eval_mono x m.1.1) (Expr.eval_mono y m.1.2) (Expr.eval_mono z m.2)
+  | _, .fix op n g _ x y z, m => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.eval]
     exact mono3 (op.value_left n g) (op.value_right n g) (op.value_choice n g)
@@ -360,19 +365,15 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
         rw [ex] at hx t
         rw [hx.eq_of_val]
         exact t
-  | _, .fix op _ _ x y z, m, t => by
+  | _, .fix op n g ub x y z, m, t => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
-    have hy := Expr.eval_mono h y m.1.2
-    simp only [Expr.traps] at t ⊢
-    cases d : op.div with
-    | false => rfl
-    | true =>
-      cases ey : y.eval e with
-      | poison => simp [d, ey] at t
-      | val yv =>
-        rw [ey] at hy t
-        rw [hy.eq_of_val]
-        simpa [d] using t
+    have r := op.runs_mono n g (Expr.eval_mono h x m.1.1) (Expr.eval_mono h y m.1.2) (Expr.eval_mono h z m.2)
+    simp only [Expr.traps, Bool.and_eq_false_iff, Bool.not_eq_false'] at t ⊢
+    exact t.imp id (Value.isOne_mono r)
+  | _, .field _ ub x y z, m, t => by
+    simp only [Expr.monoOn, Bool.and_eq_true] at m
+    simp only [Expr.traps, Bool.and_eq_false_iff, Bool.not_eq_false'] at t ⊢
+    exact t.imp id (fieldRuns_mono (Expr.eval_mono h y m.1.2) (Expr.eval_mono h z m.2))
   | _, .requireBit _ x, m, t => by
     simp only [Expr.monoOn, Bool.and_eq_true] at m
     simp only [Expr.traps] at t ⊢
@@ -381,7 +382,7 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .rotateBy .., _, _ | _, .shlSat .., _, _ | _, .cmp3 .., _, _ | _, .shl .., _, _
   | _, .lshr .., _, _ | _, .ashr .., _, _ | _, .sextInReg .., _, _ | _, .resize .., _, _
   | _, .cmp .., _, _ | _, .abs _, _, _ | _, .select .., _, _ | _, .truncSat .., _, _
-  | _, .bfx .., _, _ | _, .field .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
+  | _, .bfx .., _, _ | _, .fixRuns .., _, _ | _, .merge _, _, _ | _, .count .., _, _ | _, .reverse .., _, _
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
   | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
@@ -436,8 +437,9 @@ def Expr.subst (σ : Sym) : {w : Nat} → Expr w → Expr w
   | _, .extract i x => .extract i (x.subst σ)
   | _, .insert i x y => .insert i (x.subst σ) (y.subst σ)
   | _, .bfx s x i k => .bfx s (x.subst σ) i k
-  | _, .field s x y z => .field s (x.subst σ) (y.subst σ) (z.subst σ)
-  | _, .fix op n g x y z => .fix op n g (x.subst σ) (y.subst σ) (z.subst σ)
+  | _, .field s ub x y z => .field s ub (x.subst σ) (y.subst σ) (z.subst σ)
+  | _, .fix op n g ub x y z => .fix op n g ub (x.subst σ) (y.subst σ) (z.subst σ)
+  | _, .fixRuns op n g x y z => .fixRuns op n g (x.subst σ) (y.subst σ) (z.subst σ)
   | _, .merge xs => .merge (xs.subst σ)
   | _, .part x i => .part (x.subst σ) i
   | _, .count op x => .count op (x.subst σ)
@@ -499,9 +501,9 @@ theorem Expr.eval_subst (σ : Sym) (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .extract _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .insert _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .bfx _ x _ _ => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
-  | _, .field _ x y z => by
+  | _, .field _ _ x y z => by
     simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y, Expr.eval_subst σ e z]
-  | _, .fix _ _ _ x y z => by
+  | _, .fix _ _ _ _ x y z | _, .fixRuns _ _ _ x y z => by
     simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y, Expr.eval_subst σ e z]
   | _, .merge xs => by simp only [Expr.subst, Expr.eval, Pieces.eval_subst σ e xs]
   | _, .part x _ => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]

@@ -63,6 +63,23 @@ end
 
 /-! ## The condition as an expression -/
 
+/-- The operands of a field are defined and in the range: a defined 1. The field of zero is zero there,
+    and it is poison for each other pair of operands. -/
+def inField (w : Nat) {v : Nat} (o k : Expr v) : Expr 1 :=
+  .cmp .eq (.field false false (.lit (0 : BitVec w)) o k) (.lit 0)
+
+theorem inField_iff (e : Env) (w : Nat) {v : Nat} (o k : Expr v) :
+    (inField w o k).eval e = .val 1 ↔ fieldRuns w (o.eval e) (k.eval e) = true := by
+  simp only [inField, Expr.eval]
+  cases o.eval e with
+  | poison => cases k.eval e <;> simp [dynamicField, fieldRuns, compareVal]
+  | val a =>
+    cases k.eval e with
+    | poison => simp [dynamicField, fieldRuns, compareVal]
+    | val b =>
+      simp only [dynamicField, fieldRuns]
+      cases fieldRange w a.toNat b.toNat <;> simp [compareVal, bitField]
+
 /-- The condition that an instruction does not trap: a defined 1. A zero or a
     poison bit means that it traps. `none` is an instruction that never traps. -/
 def Expr.runs : {w : Nat} → Expr w → Option (Expr 1)
@@ -71,7 +88,8 @@ def Expr.runs : {w : Nat} → Expr w → Option (Expr 1)
     some (if signed then
       .select (.cmp .eq b (.lit (BitVec.allOnes w))) (.cmp .ne a (.lit (BitVec.intMin w))) nonzero
     else nonzero)
-  | w, .fix op _ _ _ b _ => if op.div then some (.cmp .ne b (.lit (0 : BitVec w))) else none
+  | _, .fix op scale edge ub a b up => if op.div || ub then some (.fixRuns op scale edge a b up) else none
+  | w, .field _ ub _ o k => if ub then some (inField w o k) else none
   | _, .requireBit _ a => a.runs
   | _, _ => none
 
@@ -121,15 +139,19 @@ theorem Expr.runs_iff (e : Env) : {w : Nat} → (x : Expr w) →
           · have z' : ¬y = 0#w := z
             simp only [choose]
             simp [z', ofBool_iff, m]
-  | _, .fix op _ _ _ b _ => by
+  | _, .fix op scale edge ub a b up => by
     simp only [Expr.runs, Expr.traps]
-    cases d : op.div with
+    cases op.div || ub with
     | false => simp
     | true =>
-      simp only [ite_true, Option.some.injEq, forall_eq', Bool.true_and, Expr.eval, compareVal]
-      cases b.eval e with
-      | poison => simp
-      | val y => simp [ofBool_iff]
+      simp only [ite_true, Option.some.injEq, forall_eq', Bool.true_and, Expr.eval, Bool.not_eq_false',
+        Value.isOne_iff]
+  | w, .field _ ub _ o k => by
+    simp only [Expr.runs, Expr.traps]
+    cases ub with
+    | false => simp
+    | true =>
+      simp only [ite_true, Option.some.injEq, forall_eq', Bool.true_and, Bool.not_eq_false', inField_iff]
   | _, .requireBit _ a => by
     simp only [Expr.runs, Expr.traps]
     exact Expr.runs_iff e a
@@ -138,7 +160,7 @@ theorem Expr.runs_iff (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .rotateBy .. | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr ..
   | _, .fpSign .. | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize ..
   | _, .fromFPSat .. | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp ..
-  | _, .abs .. | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .field ..
+  | _, .abs .. | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .fixRuns ..
   | _, .merge .. | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift ..
   | _, .carryLow .. | _, .carryOut .. | _, .wrapped .. | _, .overflow .. => by
     simp [Expr.runs, Expr.traps]

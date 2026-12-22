@@ -49,7 +49,7 @@ def Expr.noWithin : {w : Nat} → Expr w → Bool
   | _, .shl a b | _, .lshr a b | _, .ashr a b | _, .copySign a b
   | _, .fcmp _ a b | _, .cmp _ a b | _, .insert _ a b | _, .wrapped _ a b
   | _, .overflow _ a b => Expr.noWithin a && Expr.noWithin b
-  | _, .select a b c | _, .funnelShift _ a b c | _, .field _ a b c | _, .fix _ _ _ a b c | _, .carryLow _ a b c
+  | _, .select a b c | _, .funnelShift _ a b c | _, .field _ _ a b c | _, .fix _ _ _ _ a b c | _, .fixRuns _ _ _ a b c | _, .carryLow _ a b c
   | _, .carryOut _ a b c => Expr.noWithin a && Expr.noWithin b && Expr.noWithin c
   | _, .merge xs => Pieces.noWithin xs
 

@@ -43,7 +43,8 @@ def legal(key, w):
 def lean(key, args):
     signed, div, sat, scale, edge = parse(key)
     flags = ", ".join(str(x).lower() for x in (signed, div, sat))
-    return f".fix ⟨{flags}⟩ {scale} {str(edge).lower()} {' '.join(args)}"
+    # `false`: a product that does not fit is poison. GMIR/Reading.lean makes the other reading from this one.
+    return f".fix ⟨{flags}⟩ {scale} {str(edge).lower()} false {' '.join(args)}"
 
 
 def number(x, w, signed):
@@ -69,7 +70,19 @@ def value(key, w, a, b, up=0):
     return result % (1 << w)
 
 
-def traps(key, divisor):
-    """`Expr.traps`: a zero divisor is undefined behavior, also with saturation. None is a poison divisor."""
-    form = parse(key)
-    return form is not None and form[1] and divisor in (None, 0)
+def runs(key, w, a, b, up=0):
+    """`FixOp.runs`: the operation has no undefined behavior. None is a poison operand, which can be each value.
+
+    The exact result is monotonic in each operand, so the two limits decide (`fits_between`).
+    """
+    signed, div, sat, *_ = parse(key)
+    if up is None or div and b in (None, 0):
+        return False
+    limits = (1 << (w - 1), (1 << (w - 1)) - 1) if signed else (0, (1 << w) - 1)
+    return sat or all(value(key, w, x, y, up) is not None
+                      for x in (limits if a is None else (a,)) for y in (limits if b is None else (b,)))
+
+
+def traps(key, w, a, b, up=0):
+    """`Expr.traps`: a zero divisor, also with saturation, or a quotient that does not fit, without it."""
+    return parse(key)[1] and not runs(key, w, a, b, up)

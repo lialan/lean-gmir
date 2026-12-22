@@ -16,10 +16,11 @@ intrinsic to the opcode with the same name and scale.
   error is less than one unit. `within_unit` proves that floor and ceiling are
   all the integers with this property, so `up` covers the complete set.
 * A saturating operation clamps the rounded result.
-* For the other operations, a result that does not fit is undefined behavior. The
-  multiplications are also speculatable (Intrinsics.td), and the two statements do
-  not agree. `FixOp.value` gives poison there and `FixOp.runs` is the condition
-  that there is no undefined behavior. A function verdict must use both.
+* For the other operations, a result that does not fit is undefined behavior.
+  `FixOp.runs` is the condition that there is none, and `Expr.traps` uses it for
+  the divisions. The multiplications are also speculatable (Intrinsics.td), and
+  the two statements do not agree. There `FixOp.value` gives poison in one reading
+  and `FixOp.runs` decides in the other one (GMIR/Reading.lean).
 * A zero divisor is undefined behavior, also with saturation.
 
 If floor fits and ceiling does not (or the reverse), the pin does not say if the
@@ -106,6 +107,17 @@ def FixOp.runs {w : Nat} (op : FixOp) (scale : Nat) (edge : Bool) :
       | .poison => if good then .val 1 else .poison
     | .poison => if !op.div && (op.sat || ok limits) then .val 1 else .poison
   | _, _, .poison => .poison
+
+/-- A defined 1. -/
+def Value.isOne : Value 1 → Bool
+  | .val x => x == 1#1
+  | .poison => false
+
+theorem Value.isOne_iff {x : Value 1} : x.isOne = true ↔ x = .val 1 := by
+  cases x <;> simp [Value.isOne]
+
+theorem Value.isOne_mono {x y : Value 1} (r : Refines x y) (h : x.isOne = true) : y.isOne = true := by
+  cases x <;> cases y <;> simp_all [Value.isOne, Refines]
 
 /-! ## The permitted set -/
 
@@ -376,6 +388,29 @@ theorem FixOp.runs_mono {a a' b b' : Value w} {r r' : Value 1} (ha : Refines a a
       have eb : b = b' := (same hb).resolve_left fun h => p (.inr h)
       subst ea eb
       exact refl _
+
+/-- The order of the factors of a product does not count. -/
+theorem FixOp.runs_comm {op : FixOp} (mul : op.div = false) (a b : Value w) (r : Value 1) :
+    op.runs scale edge a b r = op.runs scale edge b a r := by
+  have one : ∀ (r : BitVec 1) (a b : Value w), op.runs scale edge a b (.val r) = .val 1 →
+      op.runs scale edge b a (.val r) = .val 1 := by
+    intro r a b h
+    obtain ⟨_, fit⟩ := FixOp.runs_one.1 h
+    refine FixOp.runs_one.2 ⟨fun d => by simp [mul] at d, fit.imp id fun fit x hx y hy => ?_⟩
+    rw [FixOp.fits_comm scale edge mul]
+    exact fit y hy x hx
+  cases r with
+  | poison => cases a <;> cases b <;> rfl
+  | val r =>
+    by_cases p : a = .poison ∨ b = .poison
+    · by_cases h : op.runs scale edge a b (.val r) = .val 1
+      · rw [h, one r a b h]
+      · have h' : op.runs scale edge b a (.val r) ≠ .val 1 := fun g => h (one r b a g)
+        rw [(FixOp.runs_poison p).resolve_right h, (FixOp.runs_poison p.symm).resolve_right h']
+    · cases a <;> cases b <;> simp at p
+      simp only [FixOp.runs, mul, Bool.false_and, Bool.not_false, Bool.true_and, List.all_cons, List.all_nil,
+        Bool.and_true]
+      rw [FixOp.fits_comm scale edge mul]
 end
 
 /-! ## Forms without a choice -/

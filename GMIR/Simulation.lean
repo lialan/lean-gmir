@@ -264,7 +264,8 @@ theorem InstsSim.same {D : Rel} {c : List Inst} (ok : chunkOK D c = true) : Inst
 /-- Only an instruction that can trap needs the old side as a witness. -/
 def Expr.canTrap : {w : Nat} → Expr w → Bool
   | _, .division .. => true
-  | _, .fix op .. => op.div
+  | _, .fix op _ _ ub .. => op.div || ub
+  | _, .field _ ub .. => ub
   | _, .requireBit _ a => a.canTrap
   | _, _ => false
 
@@ -275,7 +276,7 @@ theorem Expr.traps_of_not_canTrap {w : Nat} (x : Expr w) (e : Env) (h : x.canTra
     simp only [Expr.canTrap] at h
     simp only [Expr.traps]
     exact Expr.traps_of_not_canTrap a e h
-  case fix =>
+  case fix | field =>
     simp only [Expr.canTrap] at h
     simp only [Expr.traps, h, Bool.false_and]
   all_goals first | rfl | simp [Expr.canTrap] at h
@@ -419,6 +420,14 @@ theorem symExec_eval (A : List Inst) (σ : Sym) (s : Regs) (read : (w i : Nat) �
   | nil => exact h
   | cons x A ih => exact ih _ _ (Sym.Describes.set h x)
 
+/-- The value of a literal. Each other expression has no known value. -/
+def Expr.known : {w : Nat} → Expr w → Value w
+  | _, .lit x => .val x
+  | _, _ => .poison
+
+theorem Expr.known_refines {w : Nat} (x : Expr w) (e : Env) : Refines x.known (x.eval e) := by
+  cases x <;> first | exact Refines.refl (.val _) | trivial
+
 /-- The instruction traps for no input. Its divisor, if it has one, is a known
     literal that is not zero, and not minus one for a signed division. A `false`
     says nothing: a divisor that is not a literal needs the old side as a witness. -/
@@ -427,9 +436,9 @@ def Expr.safeAt (σ : Sym) : {w : Nat} → Expr w → Bool
     match b.subst σ with
     | .lit y => y != 0 && !(signed && y == BitVec.allOnes w)
     | _ => false
-  | _, .fix op _ _ _ b _ => !op.div || match b.subst σ with
-    | .lit y => y != 0
-    | _ => false
+  | _, .fix op scale edge ub a b up => !(op.div || ub) ||
+    (op.runs scale edge (a.subst σ).known (b.subst σ).known (up.subst σ).known).isOne
+  | w, .field _ ub _ o k => !ub || fieldRuns w (o.subst σ).known (k.subst σ).known
   | _, .requireBit _ a => a.safeAt σ
   | _, _ => true
 
@@ -441,21 +450,18 @@ theorem Expr.safeAt_spec {σ : Sym} {read : (w i : Nat) → Value w} {s : Regs}
     simp only [Expr.safeAt] at ok
     simp only [Expr.traps]
     exact Expr.safeAt_spec h a ok
-  case fix op scale edge up a b =>
-    have v := Expr.eval_subst σ (plainEnv read) b
-    rw [h.env] at v
-    simp only [Expr.safeAt] at ok
-    cases d : op.div with
-    | false => simp [Expr.traps, d]
-    | true =>
-      simp only [d, Bool.not_true, Bool.false_or] at ok
-      split at ok
-      · rename_i y e
-        rw [e] at v
-        simp only [Expr.eval] at v
-        have nz : (y == 0) = false := by simpa using ok
-        simp only [Expr.traps, ← v, nz, Bool.and_false]
-      · cases ok
+  case fix op scale edge ub up a b =>
+    have known : ∀ {v : Nat} (x : Expr v), Refines (x.subst σ).known (x.eval s.env) := fun x => by
+      rw [← h.env, ← Expr.eval_subst]; exact Expr.known_refines _ _
+    simp only [Expr.safeAt, Bool.or_eq_true, Bool.not_eq_true'] at ok
+    simp only [Expr.traps, Bool.and_eq_false_iff, Bool.not_eq_false']
+    exact ok.imp id (Value.isOne_mono (op.runs_mono scale edge (known a) (known b) (known up)))
+  case field signed ub a o k =>
+    have known : ∀ {v : Nat} (x : Expr v), Refines (x.subst σ).known (x.eval s.env) := fun x => by
+      rw [← h.env, ← Expr.eval_subst]; exact Expr.known_refines _ _
+    simp only [Expr.safeAt, Bool.or_eq_true, Bool.not_eq_true'] at ok
+    simp only [Expr.traps, Bool.and_eq_false_iff, Bool.not_eq_false']
+    exact ok.imp id (fieldRuns_mono (known _) (known _))
   case division signed paired rem a b =>
     have v := Expr.eval_subst σ (plainEnv read) b
     rw [h.env] at v

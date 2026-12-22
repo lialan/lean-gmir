@@ -41,14 +41,22 @@ def rounded(name, directions=None, edge=False):
 
     def value(w, given, sizes, code):
         scale = int(code.rpartition(", ")[2])
-        if div and given[1] in (None, 0):
-            return test_flags.TRAP
-        if None in given:
-            return None if sat else test_fields.OUTSIDE
         up = next(directions) if directions else False
-        r = oracle.value((signed, div, sat), w, scale, edge, up, *given)
-        return test_fields.OUTSIDE if r is None else r
+        if not runs((signed, div, sat), w, scale, edge, up, *given):
+            return test_flags.TRAP if div else test_fields.OUTSIDE
+        return None if None in given else oracle.value((signed, div, sat), w, scale, edge, up, *given)
     return value
+
+
+def runs(op, w, scale, edge, up, a, b):
+    """The oracle: no undefined behavior for each value of a poison operand (None).
+
+    `Oracle.test_limits_decide_poison` shows that the limits decide. A poison divisor can be zero.
+    """
+    if op[1] and b is None:
+        return False
+    xs, ys = (oracle.limits(w, op[0]) if v is None else [oracle.read(w, op[0], v)] for v in (a, b))
+    return all(oracle.good(op, w, scale, edge, up, x, y) for x in xs for y in ys)
 
 
 test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
@@ -64,11 +72,20 @@ class Meaning(unittest.TestCase):
                 key = f"{name}:{scale}" + ":edge" * edge
                 execute = Semantics.function(key, (), (f"i{w}", f"i{w}", "i1"), (f"i{w}",))
                 for a, b, up in itertools.product(values, values, (0, 1)):
-                    trap = div and b in (POISON, 0)
+                    trap = div and not runs(op, w, scale, edge, bool(up), *(None if v == POISON else v for v in (a, b)))
                     self.assertEqual(Semantics.traps(key, (f"i{w}", f"i{w}", "i1"), [a, b, up]), trap)
                     if not trap:
                         want = None if POISON in (a, b) else oracle.value(op, w, scale, edge, bool(up), a, b)
                         self.assertEqual(execute(a, b, up), (POISON if want is None else want,), (key, w, a, b, up))
+
+    def test_a_quotient_that_does_not_fit_is_undefined_behavior(self):
+        """LangRef.md:19976 and 20029. With saturation the quotient is a limit. A product does not trap here."""
+        types = ("i32", "i32", "i1")
+        for sign, a in (("S", 1 << 30), ("U", 1 << 31)):
+            for tail, want in ((":1", True), (":1:edge", True), (":0", False)):
+                self.assertEqual(Semantics.traps(f"G_{sign}DIVFIX{tail}", types, [a, 1, 0]), want)
+            self.assertFalse(Semantics.traps(f"G_{sign}DIVFIXSAT:1", types, [a, 1, 0]))
+            self.assertFalse(Semantics.traps(f"G_{sign}MULFIX:0", types, [a, 4, 0]))
 
     def test_the_examples_of_the_assignment(self):
         for sign in "SU":

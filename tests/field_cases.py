@@ -3,7 +3,8 @@
 The format and the four expectations are those of flag_cases.py. An OPEN pair must get no verdict:
 constant operands are outside the range that LLVM gives, or the verdict depends on the meaning of such operands.
 READS_MORE is also OPEN: the new side reads one more input. The local statement is false, because this input can
-be poison there. An input register of a function is defined, so no counterexample for the function exists.
+be poison. The default contract of a function also permits poison at the entry, so the function does not refine
+either. The search uses defined entry values only, so the tool gives no function verdict.
 """
 from flag_cases import OPEN, PROVED, REFUTED, TAIL, add
 

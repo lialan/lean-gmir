@@ -295,7 +295,7 @@ def traps(op, types, values):
     a poison dividend can be the signed minimum.
     """
     if fixed_point.parse(op):
-        return fixed_point.traps(op, None if values[1] == POISON else values[1])
+        return fixed_point.traps(op, int(types[0][1:]), *(None if v == POISON else v for v in values))
     if op not in TRAPS:
         return False
     (a, b), w = values, int(types[1][1:])

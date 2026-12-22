@@ -35,6 +35,10 @@ result, in units of the last place, is `x * y / 2^s` for a multiplication and `x
 | Without saturation, a result that does not fit is undefined behavior | LangRef.md:19748, 19801, 19976, 20029 |
 | A zero divisor is undefined behavior, also with saturation | LangRef.md:19976, 20029, 20085, 20145 |
 
+For a division, `Expr.traps` uses `FixOp.runs`: a zero divisor, and a quotient that does not fit without
+saturation. This is immediate undefined behavior, also if nothing reads the result. For a multiplication, see
+the section about the readings.
+
 The permitted set is each integer that differs from the exact result by less than one unit. `within_unit`
 states that this set is the floor and the ceiling. Each execution takes one direction. All uses of the result
 read the same value. The model never selects a direction for the user:
@@ -56,19 +60,32 @@ read the same value. The model never selects a direction for the user:
 
 ## Verdicts for operations without a result (points 3 and 4)
 
-The Lean model gives poison. The other reading is immediate undefined behavior.
-`integration/region_partial.py` permits a function verdict only if the readings agree. It can only remove a
-verdict.
+A field outside its range, and a product that does not fit, are poison or immediate undefined behavior. A
+`Reading` (`GMIR/Reading.lean`) selects one of the two for each family, and `Program.read` is the program in that
+reading. The rendered program has the poison reading (`Program.read_plain`).
 
-- PROVED: each such operation of the new side has the operands of one on the old side, in the same step of the
-  composition. Thus the new side has a result in each execution where the old side has one.
-- REFUTED: on the input of the counterexample, each such operation of the old side has a result. A field on the
-  new side must also be in its range.
+If a program has such an operation, the theorem is about each reading. The kernel checks all of it:
 
-The search prefers a counterexample that has this property (`decisive` in region_program.py).
+| Verdict | Statement | Evidence |
+|---|---|---|
+| PROVED | `Program.RefinesInEach old new` | In a changed step, each such operation of the new side has the condition of one on the old side. The search names the pairs, and the kernel compares the expressions (`EachSim.region`) |
+| REFUTED | `¬ Program.RefinesInSome old new` | The kernel runs both sides on one entry state in each of the four readings |
+| REFUTED with `--total` | `¬ Program.TotalInSome old new` | The same, on an admissible entry state |
+| PROVED with `--total` | None | The rank certificate has no fact about the range of an operand. In one reading, the old side can be undefined, so there is no verdict |
 
-If this condition is false, the reason is `unspecified-result`. For example, the replacement of a dynamic field
-by its shifts is PROVED, and the opposite replacement has no verdict.
+A program without such an operation is the same in each reading (`Program.refinesInEach_iff`). Its statement is
+`Program.Refines`, as before.
+
+A function with a nondeterministic value is a `ChoiceProgram`, and `GMIR/Reading.lean` does not cover it. If it
+also has such an operation, its theorem is about the poison reading. The renderer, also in strict replay, gives a
+proof only if `region_partial.matches` finds the pairs for each step, and it gives no refutation.
+
+`integration/region_partial.py` finds the evidence. It also withholds a refutation if a field of the new side is
+outside its range on that input, because a field with an unspecified defined value could give the correct result.
+
+If the evidence does not exist, the reason is `unspecified-result`. For example, the replacement of a dynamic field
+by its shifts is PROVED, and the opposite replacement has no verdict. The search prefers a counterexample with this
+evidence (`decisive` in region_program.py).
 
 A local statement with such an operation starts with the line `partial results`. A text without this line is
 unsupported.
@@ -78,11 +95,14 @@ unsupported.
     python3 tests/test_bcore_semantics.py
     python3 tests/test_fields.py
     python3 tests/test_fixed_point.py
+    python3 tests/test_readings.py
 
 - `test_bcore_semantics.py` has the oracle: exact fractions and lists of bits. It compares the Lean definitions
   with the oracle for all operands and legal scales at small widths, and for samples at widths up to 128.
 - `Production` in the other two files runs the pairs of `field_cases.py` and `fixed_cases.py` through
   `gmir diff` and strict replay.
+- `test_readings.py` checks the statements above, with `--total` and in the chunk mode, and the theorems of
+  `tests/RegionReading.lean`.
 - `Choices` and `Lean` in `test_fixed_point.py` cover the inexact forms at four bits. They compare all behaviors
   with the oracle, and the kernel checks a refutation of each wrong pair. This is model evidence. It is not a
   function verdict of `gmir diff`.

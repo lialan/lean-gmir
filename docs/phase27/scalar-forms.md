@@ -57,8 +57,9 @@ a negative number, gives no verdict. The model never changes a width.
 
 If an operand is poison, the complete result is poison. Thus the replacement of a direct use of `%b`
 by an insertion of `%b` and an extraction is not a refinement of the local statement: the new code also reads
-the base value. If the base value is an input register of the function, it is defined, so there is no
-counterexample for the function. The state is then `REGIONS_REFUTED`, and the function has no verdict.
+the base value. The default contract of a function permits poison in an input register, so the function does not
+refine either. The search uses defined entry values only. The state is then `REGIONS_REFUTED`, and the tool gives no
+verdict for the function.
 
 ## Run the tests
 

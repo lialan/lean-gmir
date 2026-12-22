@@ -85,17 +85,17 @@ class Facts:
                 out.append(f".before {before.index(ref)}")
         return "[" + ", ".join(out) + "]"
 
-    def step(self, b, k, at, count, before, step, contextual, relations, names):
-        """The step theorem with the facts before and after it."""
+    def step(self, b, k, at, count, before, step, contextual, relations, names, each):
+        """The step theorem with the facts before and after it. `each`: in each reading (GMIR/Reading.lean)."""
         def made(ref):
             return ref[2] - at if ref[0] == "def" and ref[1] == b and at <= ref[2] < at + count else None
         why = self.origins(before, step["facts"], made)
         sim = f"s_{b}_{k}" if contextual else f"(s_{b}_{k}.under _)"
-        return (f"theorem f_{b}_{k} : InstsSimOn {self.list(before)} {relations[0]} {names['old']} {names['new']} "
+        return (f"theorem f_{b}_{k} : {'EachSimOn' if each else 'InstsSimOn'} {self.list(before)} {relations[0]} {names['old']} {names['new']} "
                 f"{relations[1]} {self.list(step['facts'])} := .step {sim} (.mk {why} (by decide +kernel) rfl)")
 
-    def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text):
-        """The theorem of a changed region that uses facts."""
+    def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text, lifted):
+        """The theorem of a changed region that uses facts. `lifted`: the caller lifts it to each reading."""
         context, plan, a, c = step["context"], step["traps"], names["old"], names["new"]
         base = "[" + ", ".join(self.pair(x) for x in context["base"]) + "]"
         for ref in context["defs"]:
@@ -118,7 +118,7 @@ class Facts:
             f"theorem b_{b}_{k} : {f'guardRule {cs} {ct} {rule}' if guard else rule} = {case}.rewrite := rfl",
             f"theorem v_{b}_{k} : TrapValid {cs} {ct} {rule} := "
             + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
-            f"theorem s_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
+            f"theorem {'i' if lifted else 's'}_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
             f".context (qs := {rows([before.index(r) for r in used], 'facts')}) "
             f"(us := {rows(plan['shared'], 'composition step traps')}) (ks := {rows(plan['all'], 'composition step traps')}) "
             f"rfl v_{b}_{k} rfl (by decide +kernel)"]

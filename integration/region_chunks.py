@@ -38,12 +38,14 @@ from region_program import Rejected
 ROOT = Path(__file__).resolve().parents[1]
 TOP = "FnTop"
 SIZE = 1 << 19  # bytes of step text in a chunk module, about. GMIR_CHUNK_BYTES changes it.
-STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : InstsSim (R\w+) (\S+) (\S+) (R\w+) :=")
+# A function with an operation of region_partial.py has `EachSim` steps (GMIR/Reading.lean).
+STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : (?:InstsSim|EachSim) (R\w+) (\S+) (\S+) (R\w+) :=")
 BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( \(by decide \+kernel\))$")
 OPTIONS = "open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n"
 TAIL = ("def G ", "def old ", "def new ", "def newAligned ", "def numbers ", "theorem blk_", "theorem topAligned ",
         "theorem top ", "def T ", "theorem total ")
 LOCAL = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
+EACH = "attribute [local irreducible] BlockSim InstsSim Program.Refines EachBlock EachSim Program.RefinesInEach\n"
 
 
 def sha(*parts):
@@ -94,13 +96,14 @@ def split(source, cuts):
     """Turn one rendered file into modules. Return {module name: text} in build order."""
     head, sep, rest = source.partition("namespace Composition\n")
     body, sep2, trailer = rest.partition("end Composition\n")
-    if not (sep and sep2 and head.startswith("import GMIR\nopen GMIR\n") and head.endswith(LOCAL)):
+    local, relation = (EACH, "EachSim") if head.endswith(EACH) else (LOCAL, "InstsSim")
+    if not (sep and sep2 and head.startswith("import GMIR\nopen GMIR\n") and head.endswith(local)):
         raise Rejected("chunks: the rendered file has an unknown shape")
     cases = {}
     for m in re.finditer(r"^namespace (Case\d+)\n(.*?)^end \1\n", head, re.M | re.S):
         cases[m[1]] = "Case_" + sha(m[2])[:12], m[2]
     # The blank line after each certificate goes too: the head is then the same for any number of them.
-    modules = {"FnBase": re.sub(r"^namespace (Case\d+)\n.*?^end \1\n\n*", "", head, flags=re.M | re.S)[:-len(LOCAL)]}
+    modules = {"FnBase": re.sub(r"^namespace (Case\d+)\n.*?^end \1\n\n*", "", head, flags=re.M | re.S)[:-len(local)]}
     for name, text in cases.values():
         modules["Fn" + name] = f"import FnBase\n{OPTIONS}namespace {name}\n{text}end {name}\n"
     relations = {}
@@ -117,7 +120,7 @@ def split(source, cuts):
         text = "\n".join(lines)
         used = sorted(set(re.findall(r"\bR_[0-9a-f]{12}\b", text)))
         certs = sorted(set(re.findall(r"\b(Case_[0-9a-f]{12})\.", text)))
-        return "\n".join([*imports, *(f"import Fn{c}" for c in certs), OPTIONS + LOCAL + "namespace Composition",
+        return "\n".join([*imports, *(f"import Fn{c}" for c in certs), OPTIONS + local + "namespace Composition",
                           *(f"private def {r} : Rel := {by_name[r]}" for r in used), *lines, "end Composition\n"])
 
     lines = body.splitlines()
@@ -139,8 +142,8 @@ def split(source, cuts):
             for step in reversed(group):
                 term = f"({step['name']}.append {term})"
             out.append(f"theorem {name} {{xs ys : List Inst}} {{D : Rel}} "
-                       f"(h : InstsSim {STEP.match(group[-1]['lines'][-1])[7]} xs ys D) : "
-                       f"InstsSim {STEP.match(group[0]['lines'][-1])[4]} {chain_of(group, 5, 'xs')} "
+                       f"(h : {relation} {STEP.match(group[-1]['lines'][-1])[7]} xs ys D) : "
+                       f"{relation} {STEP.match(group[0]['lines'][-1])[4]} {chain_of(group, 5, 'xs')} "
                        f"{chain_of(group, 6, 'ys')} D := {term}")
             links.setdefault(b, []).append(name)
         text = module(["import FnKill"], out)

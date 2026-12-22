@@ -11,8 +11,9 @@ G_UBFX; GenericOpcodes.td, "Bitfield extraction"):
 
 `dynamicField` is `bitField` in this range and poison outside it. The range uses
 natural numbers, so the sum cannot wrap in the type of the operands. A size of
-zero is outside the range. docs/phase27/fields-and-fixed-point.md records that the
-poison result is an interpretation of the pin.
+zero is outside the range. The poison result is one reading of the pin. In the
+other reading, `fieldRuns` is the condition that there is no undefined behavior.
+A function verdict must hold for both (GMIR/Reading.lean).
 -/
 
 namespace GMIR
@@ -26,6 +27,15 @@ theorem fieldRange_iff {w o s : Nat} : fieldRange w o s = true ↔ o < o + s ∧
 def dynamicField {w v : Nat} (signed : Bool) (a : Value w) : Value v → Value v → Value w
   | .val o, .val s => if fieldRange w o.toNat s.toNat then bitField signed o.toNat s.toNat a else .poison
   | _, _ => .poison
+
+/-- The operands are defined and in the range. A poison operand can be each value, so the answer is no. -/
+def fieldRuns {v : Nat} (w : Nat) : Value v → Value v → Bool
+  | .val o, .val s => fieldRange w o.toNat s.toNat
+  | _, _ => false
+
+theorem fieldRuns_mono {w v : Nat} {o o' s s' : Value v} (ho : Refines o o') (hs : Refines s s')
+    (h : fieldRuns w o s = true) : fieldRuns w o' s' = true := by
+  cases o <;> cases s <;> cases o' <;> cases s' <;> simp_all [fieldRuns, Refines]
 
 section
 variable {w v : Nat}

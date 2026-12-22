@@ -9,11 +9,17 @@ rejected there.
 """
 from region_compose import reads
 from region_core.exec import POISON, run
+from region_partial import partial
 from region_program import LOCATIONS, Program, Unsupported, can_trap, location, stop
 
 ROWS = 4  # Entry states to examine for one function.
 SPAN = 64  # Visits to the header within one cycle.
 LIMIT = 2000
+
+
+def may_trap(inst):
+    """In one of the readings of GMIR/Reading.lean."""
+    return can_trap(inst) or partial(inst[2])
 
 
 def control_slice(blocks, visited):
@@ -28,7 +34,7 @@ def control_slice(blocks, visited):
             keep.add((1, term[1]))
             insts += [*term[3], *term[5]]
     for inst in insts:
-        if can_trap(inst):
+        if may_trap(inst):
             keep.update(reads(inst))
     changed = True
     while changed:

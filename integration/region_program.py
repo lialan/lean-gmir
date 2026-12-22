@@ -246,7 +246,8 @@ def lean_expr(expr):
     if fixed_point.parse(key):
         return fixed_point.lean(key, texts)
     if region_partial.is_field(expr):
-        return f".field {str(key == 'G_SBFX').lower()} {' '.join(texts)}"
+        # `false`: operands outside the range give poison. GMIR/Reading.lean makes the other reading.
+        return f".field {str(key == 'G_SBFX').lower()} false {' '.join(texts)}"
     if key in ("G_UBFX", "G_SBFX"):
         offset, size = (f"0x{a[2]}#{a[1]}" for a in args[1:])
         return f".bfx {str(key == 'G_SBFX').lower()} {texts[0]} {offset} {size}"
@@ -689,6 +690,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     size = sum(real[s].size for s in ("old", "new"))
+    # An operation can have operands for which the pin does not decide the behavior. Then the claim and each
+    # step hold in all readings (GMIR/Reading.lean). Without one, all readings are the same program.
+    # GMIR/Reading.lean is about `Program`. For a `ChoiceProgram`, `region_partial.matches` below is the only check.
+    each = not choices and region_partial.needs_check(*real.values())
+    if each and total:
+        raise Unsupported("unspecified-result: no proof that each operand is in the range, so the old side can be undefined")
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
@@ -722,7 +729,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # instruction list, with a recursion as deep as the function is long. The kernel is not affected.
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
                + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
-               + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else ""))
+               + " EachBlock EachSim Program.RefinesInEach" * each
+               + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else "")
+               + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc))
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
     if any(i >= 1 << 20 for _, i in doc["kill"]):
@@ -767,7 +776,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     raise Unsupported("unspecified-result: a choice step with an operation without a result for some operands")
             else:
                 try:
-                    region_partial.check_step(kind, lists, step)
+                    needs = region_partial.matches(kind, lists, step)
                 except LookupError as exc:
                     raise Unsupported(f"unspecified-result: {exc}") from exc
             if kind == "planned":
@@ -817,7 +826,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 if side == "old" or not shared:
                     out.append(f"def {names[side]} : List Inst := {lean_list(map(lean_inst, lists[side]))}")
                 parts[side].append(f"({names[side]}.map ChoiceInst.det)" if choices else names[side])
-            head = f"theorem s_{b}_{k} : InstsSim {rel(current)} {names['old']} {names['new']} {rel(step['to'])} :="
+            claim = f"{rel(current)} {names['old']} {names['new']} {rel(step['to'])} :="
+            # In each reading, a shared step has its own rule. Each other step starts from the plain reading.
+            lifted = each and not shared
+            head = f"theorem {'i' if lifted else 's'}_{b}_{k} : {'EachSim' if each and shared else 'InstsSim'} {claim}"
             if kind == "same":
                 require(step["to"] == current, "composition same step relation")
                 out.append(f"{head} .same (by decide +kernel)")
@@ -862,7 +874,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     out.extend(facts.region(
                         b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
                         marked([[f, *r] for f, r in zip(flips or [False] * len(step["outs"]), step["outs"], strict=True)]),
-                        f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1]))
+                        f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
                 lemma, given = "region" if flips is None else "flipRegion", ""
                 if "context" in step:
                     pass
@@ -915,9 +927,18 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     out.append(f"theorem v_{b}_{k} : ({rule}).Valid := regionRule_refl rfl")
                 if "context" not in step:
                     out.append(f"{head} .{lemma}{given} v_{b}_{k} {'rfl ' if given else ''}(by decide +kernel)")
+            if lifted:
+                under = f"EachSimUnder {facts.list(known)}" if "context" in step else "EachSim"
+                if needs is None:
+                    out.append(f"theorem s_{b}_{k} : {under} {claim} .plain i_{b}_{k} (by decide +kernel)")
+                else:
+                    # The kernel compares each condition of the new side with the named condition of the old side.
+                    pairs = lean_list(f"({n}, {str(swap).lower()})" for n, swap in needs)
+                    out.append(f"theorem s_{b}_{k} : {under} {claim} .region (ins := {ins}) (ca := {ca}) (cb := {cb}) "
+                               f"(ks := {pairs}) i_{b}_{k} rfl (by decide +kernel)")
             if facts:
                 out.append(facts.step(b, k, at["old"] - take["old"], take["old"], known, step, "context" in step,
-                                      (rel(current), rel(step["to"])), names))
+                                      (rel(current), rel(step["to"])), names, each))
                 known = step["facts"]
             chain.append(f"f_{b}_{k}" if facts else f"(ChoicesSim.det s_{b}_{k})" if choices else f"s_{b}_{k}")
             current = step["to"]
@@ -930,8 +951,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         term = "(.nil _ _)" if facts else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        claim, jump = (f"BlockSimOn P G (P {b})", facts.jump(sides["old"].blocks[b][1], known) + " ") \
-            if facts else (f"{'Choice' * choices}BlockSim G", "")
+        claim, jump = (f"{'EachBlockOn' if each else 'BlockSimOn'} P G (P {b})",
+                       facts.jump(sides["old"].blocks[b][1], known) + " ") \
+            if facts else ("EachBlock G" if each else f"{'Choice' * choices}BlockSim G", "")
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
@@ -960,23 +982,26 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
+    refines = "RefinesInEach" if each else "Refines"
     lift = f"{kind}.refines_of_factBlocks P G rfl" if facts else f"{kind}.refines_of_blocks G"
-    out.append(f"theorem top{first or stages[0]} : old{first}.Refines new{first or stages[0]} := "
+    if each:
+        lift = f"{kind}.refinesInEach_of_factBlocks P G rfl" if facts else f"{kind}.refinesInEach_of_blocks G"
+    out.append(f"theorem top{first or stages[0]} : old{first}.{refines} new{first or stages[0]} := "
                f"{lift} (by decide +kernel) {spine}")
     if schedule is not None:
         # The kernel checks that each moved instruction is independent of those that it passes.
-        out.append(f"theorem top{stages[0]} : old.Refines new{stages[0]} := "
-                   "Program.Refines.reorder topSteps (by decide +kernel) (by decide +kernel)")
+        out.append(f"theorem top{stages[0]} : old.{refines} new{stages[0]} := "
+                   f"Program.{refines}.reorder topSteps (by decide +kernel) (by decide +kernel)")
     if order is not None:
         # The kernel checks that the two lists are inverse and keep the entry block first.
-        out.append(f"theorem top{stages[1]} : old.Refines new{stages[1]} := "
-                   f"{kind}.Refines.relabel topAligned (by decide +kernel)")
+        out.append(f"theorem top{stages[1]} : old.{refines} new{stages[1]} := "
+                   f"{kind}.{refines}.relabel topAligned (by decide +kernel)")
     if renamed:
         # The kernel checks that the table is a permutation, and that the old side reads no unwritten register.
-        out.append(f"theorem top : old.Refines new := {kind}.Refines.rename top{stages[-2]} (U := {again}) "
+        out.append(f"theorem top : old.{refines} new := {kind}.{refines}.rename top{stages[-2]} (U := {again}) "
                    f"(W := {lean_list(f'({w}, {hex(m)})' for w, m in widths)}) "
                    f"(G := {lean_list(map(hex, entry))}) (by decide +kernel) (by decide +kernel)")
-    statement, proved = f"{kind}.Refines Composition.old Composition.new", "top"
+    statement, proved = f"{kind}.{refines} Composition.old Composition.new", "top"
     if total:
         # The old side returns on each admissible input. The kernel decides the rank certificate.
         ins = admissible(contract)
@@ -1067,7 +1092,8 @@ def decisive(graphs, contract):
             return True
         types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
         try:
-            region_partial.check_runs(found[0], {(width(types[n]), location(n)): v for n, v in inputs.items()})
+            region_partial.new_ends_by_product(
+                found[0], {(width(types[n]), location(n)): v for n, v in inputs.items()})
         except (LookupError, Unsupported):
             return False
         return True
@@ -1120,13 +1146,14 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
+    each = not choices and region_partial.needs_check(*sides.values())
     if choices:
         # region_partial.py reads no choice site, so it cannot check this refutation.
         if any(partial_ops(insts) for side in sides.values() for insts, _ in side.blocks):
             raise Unsupported("unspecified-result: a choice program with an operation without a result for some operands")
-    elif region_partial.needs_check(*sides.values()):
+    elif each:
         try:
-            region_partial.check_runs(sides, state)
+            by_product = region_partial.new_ends_by_product(sides, state)
         except LookupError as exc:
             raise Unsupported(f"unspecified-result: {exc}") from exc
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0",
@@ -1152,7 +1179,19 @@ def render_refutation(graphs, inputs, ends, contract):
                "by decide +kernel")
     given_ends = f"(eo := {evidence['old']}) (en := {evidence['new']})"
     statement = "Program.Refines Refutation.old Refutation.new"
-    if contract["conclusion"] == TOTAL:
+    total = contract["conclusion"] == TOTAL
+    if each:
+        # The kernel runs both sides in each reading. No reading of the operations gives a refinement.
+        end = f"if r.product then {lean_ending(stop('undefined'))} else {evidence['new']}" if by_product else evidence["new"]
+        given_ends = f"(eo := {evidence['old']}) (ends := fun {'r' if by_product else '_'} => {end})"
+        given = lean_list(f"({w}, {i})" for w, i in admissible(contract)) if total else None
+        statement = "Program.RefinesInSome Refutation.old Refutation.new" if not total else \
+            f"Program.TotalInSome Refutation.old Refutation.new (GMIR.DefinedOn {given})"
+        out.append(f"theorem top : ¬ old.TotalInSome new (DefinedOn {given}) := Program.not_totalInSome "
+                   f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)" if total else
+                   f"theorem top : ¬ old.RefinesInSome new := Program.not_refinesInSome (z := entryRegs "
+                   f"{lean_list(entry)}) {given_ends} (by decide +kernel)")
+    elif total:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
         statement = f"Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
