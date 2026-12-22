@@ -15,6 +15,7 @@ import sys
 import unittest
 
 import region_fixtures  # noqa: F401 (sets the module path)
+import families
 
 HERE = Path(__file__).resolve().parent
 sys.path.append(str(HERE.parent))     # As in `python3 -m unittest` from the root: some tests import `bot` and `tests`.
@@ -24,23 +25,62 @@ GROUPS = {
     9: "Incremental verification", 10: "Strict replay and tampering", 11: "Isolated RegionCore",
     12: "New P0 acceptance cases", 13: "Historical AMDGPU MIR corpus", 14: "Integer Legalizer cases",
     15: "Non-AMDGPU GMIR", 16: "Long chains"}
-# Module to (group, number of parallel parts). Another module of tests/ is in group 2 with one part.
+# Module to (group, number of parallel parts), one in each line. A module that a family declares needs no line: it is in
+# group 12 with one part (`place`). Another module of tests/ is in group 2 with one part.
 MODULES = dict(
-    test_logic_audit=(1, 1), test_library_cache=(1, 4), test_run_groups=(1, 3),
-    test_cli=(2, 104), test_cli_automatic=(2, 12), test_pipeline=(2, 4), test_regions=(2, 2), test_live_extraction=(2, 2),
-    test_region_report=(2, 2), test_region_capture=(2, 3), test_region_lean_binding=(2, 2), test_gisel=(2, 2),
-    test_region_compose=(3, 16), test_region_repairs=(3, 3), test_region_choice=(3, 6),
-    test_region_alignment=(4, 3), test_region_realign=(4, 3), test_region_handover=(4, 1), test_autoalign=(4, 1),
-    test_region_discovery=(5, 6), test_relfind=(5, 1),
-    test_cfg=(6, 4), test_dominance=(6, 1), test_control=(6, 1),
-    test_region_baseline=(7, 2), test_region_loop_mutants=(8, 3), test_region_mutants=(8, 2),
-    test_region_incremental=(9, 2), test_region_chunks=(9, 3),
-    test_region_replay=(10, 5), test_region_hardening=(10, 3), test_forgery=(10, 1), test_hardening=(10, 1),
-    test_region_isolated_core=(11, 1), test_region_core_exe=(11, 1), test_conformance=(11, 1), test_fuzz=(11, 1),
-    test_graph=(11, 1), test_phases=(11, 1), test_schema=(11, 1),
-    test_refinement=(12, 8), test_flags=(12, 1), test_shifts=(12, 1), test_divisions=(12, 1), test_choice_production=(12, 1),
-    test_multi_result=(12, 1), test_bits=(12, 1), test_coverage=(12, 1), test_phase26_fixes=(12, 12),
-    test_entry_parity=(12, 1), test_legalizer=(14, 1), test_live_pr=(15, 3))
+    test_logic_audit=(1, 1),
+    test_library_cache=(1, 4),
+    test_run_groups=(1, 3),
+    test_cli=(2, 104),
+    test_cli_automatic=(2, 12),
+    test_pipeline=(2, 4),
+    test_regions=(2, 2),
+    test_live_extraction=(2, 2),
+    test_region_report=(2, 2),
+    test_region_capture=(2, 3),
+    test_region_lean_binding=(2, 2),
+    test_gisel=(2, 2),
+    test_region_compose=(3, 16),
+    test_region_repairs=(3, 3),
+    test_region_choice=(3, 6),
+    test_region_alignment=(4, 3),
+    test_region_realign=(4, 3),
+    test_region_handover=(4, 1),
+    test_autoalign=(4, 1),
+    test_region_discovery=(5, 6),
+    test_relfind=(5, 1),
+    test_cfg=(6, 4),
+    test_dominance=(6, 1),
+    test_control=(6, 1),
+    test_region_baseline=(7, 2),
+    test_region_loop_mutants=(8, 3),
+    test_region_mutants=(8, 2),
+    test_region_incremental=(9, 2),
+    test_region_chunks=(9, 3),
+    test_region_replay=(10, 5),
+    test_region_hardening=(10, 3),
+    test_forgery=(10, 1),
+    test_hardening=(10, 1),
+    test_region_isolated_core=(11, 1),
+    test_region_core_exe=(11, 1),
+    test_conformance=(11, 1),
+    test_fuzz=(11, 1),
+    test_graph=(11, 1),
+    test_phases=(11, 1),
+    test_schema=(11, 1),
+    test_refinement=(12, 8),
+    test_flags=(12, 1),
+    test_shifts=(12, 1),
+    test_divisions=(12, 1),
+    test_choice_production=(12, 1),
+    test_multi_result=(12, 1),
+    test_bits=(12, 1),
+    test_coverage=(12, 1),
+    test_phase26_fixes=(12, 12),
+    test_entry_parity=(12, 1),
+    test_legalizer=(14, 1),
+    test_live_pr=(15, 3),
+)
 # These modules and tests need the consumer checkout `.consumer` of integration/setup.sh, or the compiler plugin that
 # integration/build.sh makes from it. That is another repository, and the matrix does not make it. The report lists
 # each one, so nobody can read it as a pass. integration/check.sh runs them.
@@ -52,7 +92,8 @@ CONSUMER = {"test_" + m for m in (
     "test_pilot.Pilot.test_descriptors", "test_pilot.Pilot.test_direct_emission", "test_pilot.Pilot.test_domain",
     "test_pilot.Pilot.test_selection", "test_recheck.Recheck.test_fixed_compiler_inputs",
     "test_recheck.Recheck.test_replay_only", "test_recheck.Recheck.test_wrong_database"}
-# These classes make the evidence of all their tests in `setUpClass`, so a class is one job.
+# These classes make the evidence of all their tests in `setUpClass`, so a class is one job. The class `Production` of a
+# module that a family declares needs no entry.
 WHOLE = {("test_" + m, c) for m, c in (
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
@@ -60,13 +101,23 @@ WHOLE = {("test_" + m, c) for m, c in (
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)
-# The generated Lean files of the P0 acceptance cases. Each other file of tests/ is in group 1.
+# The generated Lean files of the P0 acceptance cases, with those that a family declares (`p0_lean`). Each other file of
+# tests/ is in group 1.
 P0_LEAN = {"RegionBehavior", "RegionFlags", "RegionShifts", "RegionDivisions", "RegionControl", "RegionChoice"}
 # Reflection.lean writes a proof file next to itself, so integration/reflection.sh runs a copy of it.
 # TrustProbe.lean shows that the audit finds bad proofs, so its output names `sorryAx`: the gate runs it directly.
 # Veir.lean needs the VeIR checkout of integration/veir.sh and is not run.
 OTHER_LEAN = {"Reflection", "TrustProbe", "Veir"}
 TARGET_LEAN = {"RegionLoop": 7, "RegionTotal": 7, "RegionComposition": 3, "RegionDiscovery": 5, "RegionDiscoveryGiven": 5}
+
+
+def place(module):
+    """The group and the number of parts of a test module."""
+    return MODULES.get(module) or ((12, 1) if module in families.tests() else (2, 1))
+
+
+def p0_lean():
+    return P0_LEAN | {Path(x).stem for x in families.tests() if x.endswith(".lean")}
 
 
 def cases(suite):
@@ -82,19 +133,20 @@ def jobs():
     libraries = ("GMIR", "RegionCore", "AMDGCN")
     yield "leanchecker-g01", " ".join(libraries)     # run_groups.py knows this command by its name.
     for path in sorted(p for p in HERE.glob("*.lean") if p.stem not in OTHER_LEAN):
-        group = 12 if path.stem in P0_LEAN else TARGET_LEAN.get(path.stem, 1)
+        group = 12 if path.stem in p0_lean() else TARGET_LEAN.get(path.stem, 1)
         yield f"g{group:02d}-lean-{path.stem}", f"tests/{path.name}"
     for name in ("Context", "Intrinsic", "VectorIndex"):     # The Lean files of integration/check.sh
         yield f"g01-lean-integration-{name}", f"integration/{name}.lean"
     modules = [p.stem for d in (HERE, HERE.parent / "region-core/tests") for p in sorted(d.glob("test_*.py"))]
     if unknown := MODULES.keys() - set(modules):
         sys.exit(f"unknown modules: {sorted(unknown)}")
+    declared = {*families.tests(), "test_families"}
     if (HERE.parent / ".consumer").is_dir():
         sys.exit("the matrix is for a checkout without .consumer; use integration/check.sh")
     for module in modules:
         if module in CONSUMER:
             continue
-        group, count = MODULES.get(module, (2, 1))
+        group, count = place(module)
         tests = list(cases(unittest.defaultTestLoader.loadTestsFromName(module)))
         names = sorted({x.id() for x in tests} - CONSUMER)
         for x in tests:
@@ -103,7 +155,7 @@ def jobs():
         parts = defaultdict(list)
         for name in names:
             cls = name.split(".")[1]
-            if (module, cls) in WHOLE:
+            if (module, cls) in WHOLE or cls == "Production" and module in declared:
                 parts[group, cls.lower() + "-heavy"].append(name)
             elif COUNT_MASK.search(name):
                 parts[7, "0"].append(name)

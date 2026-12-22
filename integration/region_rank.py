@@ -6,22 +6,15 @@ registers that hold a defined value, known literals, registers that are not zero
 and a rank `(stage, counter, pos)` that decreases on each edge. The Lean function
 `Program.countdownOK` decides the proposal. A wrong proposal fails there.
 """
+import families
 from region_partial import is_field
-from region_program import BINARY, COUNT, DIVISIONS, RESULTS, SATURATE, UNMERGE, Unsupported, can_trap
-
-
-# `Expr.defd` accepts these operations: defined operands give a defined result.
-DEFINED = {*BINARY, *(k for k in COUNT if not k.endswith("_ZERO_POISON")), *SATURATE, "G_ABS", "G_BITREVERSE", "G_BSWAP",
-           "G_MERGE_VALUES", "G_SBFX", "G_SCMP", "G_SELECT", "G_SEXT", "G_TRUNC", "G_UBFX", "G_UCMP", "G_ZEXT"}
-PREFIXES = ("G_ICMP:", "G_EXTRACT:", "G_INSERT:", "G_SEXT_INREG:")
+from region_program import Unsupported, can_trap
 
 
 def total(key):
     """Defined operands give a defined result. A flag, a shift and a division can give poison or trap."""
-    name, _, slot = key.partition("#")
-    if slot:
-        return name == UNMERGE or name in RESULTS and name not in DIVISIONS
-    return name in DEFINED or name.startswith(PREFIXES)
+    name = key.partition("#")[0]
+    return "+" not in name and families.split(name)[0].defined
 
 
 class NoRank(Exception):

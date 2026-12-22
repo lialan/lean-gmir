@@ -7,11 +7,14 @@ gives the meaning of each state.
 import unittest
 
 import region_fixtures as fx
+import families
+from families import compare
 import region_choice
 import region_program
 import region_replay
 from mir import Invalid, Unsupported
 from region_graph import opcode_table
+import traps
 
 FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
     "Values and assertions": "CONSTANT IMPLICIT_DEF FREEZE ANYEXT ASSERT_SEXT ASSERT_ZEXT ASSERT_ALIGN CONSTANT_FOLD_BARRIER",
@@ -39,7 +42,7 @@ FORMATS = {16: ("f16", "bf16"), 32: ("f32",), 64: ("f64",), 128: ("f128", "ppcf1
 
 def two_results(op, w, a, b):
     """An instruction with two results. The second one has the type of the first one only for a division."""
-    second = w if op in region_program.DIVISIONS else 1
+    second = w if op in traps.DIVISIONS else 1
     carry = ", %c(i1)" if region_program.RESULTS[op][0] == 3 else ""
     return value("c", 1) * bool(carry) + f"%r:_(i{w}), %o:_(i{second}) = {op} {a}, {b}{carry}"
 
@@ -72,7 +75,7 @@ def legal(op, w):
     if op == "G_IMPLICIT_DEF":
         return [(r.rstrip(), w)]
     if op == "G_ICMP":
-        return [(a + b + f"%r:_(i1) = G_ICMP intpred({p}), %a(i{w}), %b", 1) for p in region_program.PREDICATES]
+        return [(a + b + f"%r:_(i1) = G_ICMP intpred({p}), %a(i{w}), %b", 1) for p in compare.PREDICATES]
     if op in ("G_SCMP", "G_UCMP"):
         return [(a + b + f"%r:_(i{v}) = {op} %a(i{w}), %b", v) for v in (2, 32)]
     if op == "G_SELECT":
@@ -181,7 +184,7 @@ class Forms(unittest.TestCase):
         table = {k.partition(":")[0] for k in opcode_table()["operations"]}
         self.assertEqual({op for op in self.supported() if op not in table},
                          # A quotient can be inexact at each scale, so these divisions always have a choice.
-                         {"G_CONSTANT", *region_choice.SITES, *(op for op in FIXED if "DIV" in op)})
+                         {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF"}), *(op for op in FIXED if "DIV" in op)})
         self.assertFalse(OPEN.keys() & table)
 
     def test_the_model_accepts_each_legal_form(self):

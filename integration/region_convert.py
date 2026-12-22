@@ -18,10 +18,10 @@ Semantic sources at the model pin: LangRef.md, `fptoui`, `fptosi`, `uitofp`, `si
 FROM_INTEGER = ("G_SITOFP", "G_UITOFP")
 TO_INTEGER = ("G_FPTOSI", "G_FPTOUI")
 SATURATING = ("G_FPTOSI_SAT", "G_FPTOUI_SAT")
-# The meaning of these keys does not depend on the LLVM revision. They are not in region_opcodes.json, because the
-# types of a graph do not name a floating-point format: only region_float.py reads them.
+# The meaning of these keys does not depend on the LLVM revision. families/conversions.py declares them as
+# `derived`, because the types of a graph do not name a floating-point format: only region_float.py reads them.
 KEYS = (*FROM_INTEGER, *TO_INTEGER, *SATURATING)
-# The constructors of `GMIR.Expr`, in the notation of `region_program.SHAPES`.
+# The constructors of `GMIR.Expr`, as (operands, `Operation.lean`).
 SHAPES = {
     "G_SITOFP": (1, ".toFP true {0}"), "G_UITOFP": (1, ".toFP false {0}"),
     "G_FPTOSI": (1, ".fromFP true {0}"), "G_FPTOUI": (1, ".fromFP false {0}"),

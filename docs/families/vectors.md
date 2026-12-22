@@ -1,0 +1,13 @@
+# Fixed-length vectors
+
+Declaration: [vectors.py](../../integration/families/vectors.py). Manual: [Instruction families](../families.md).
+
+The family declares no operation. The hook `lower` gives each lane the scalar operation of its family
+(`region_vector.py`, `region_vector_ops.py`). It runs after the hook of the family [pointers](pointers.md). The byte order
+of a conversion comes from the data layout of the module, and only the little-endian order has a meaning.
+
+The hook `pair` refuses two functions that use the register of a vector with different shapes. The strategy `indexed` proves
+a statement with a variable index. It runs after all general tactics.
+
+[Vectors](../phase27/vectors.md), [Vector operations](../phase27/vector-operations.md) and
+[Vectors across blocks](../phase27/vector-flow.md) have the sources and the limits.

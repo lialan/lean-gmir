@@ -25,6 +25,7 @@ import region_fixtures as fx
 import library_cache
 import library_isolation
 from library_isolation import real_library_check
+import library_check
 import proof
 import region_replay
 from library_cache import REPLAY, VARIABLE
@@ -409,13 +410,13 @@ class Fake(unittest.TestCase):
                 self.check()
         self.assertEqual((self.ran(), self.entries()), (2, []))
         fail.unlink()
-        run = proof.run_tree
+        run = library_check.run_tree
 
         def slow(command, **kw):
             if "leanchecker" in command:
                 raise subprocess.TimeoutExpired(command, kw["timeout"])
             return run(command, **kw)
-        with mock.patch.object(proof, "run_tree", side_effect=slow), \
+        with mock.patch.object(library_check, "run_tree", side_effect=slow), \
                 self.assertRaises(subprocess.TimeoutExpired):
             proof.check_library("")
         self.assertEqual(self.entries(), [])
@@ -665,7 +666,7 @@ class Fake(unittest.TestCase):
                     self.assertEqual(strict[5:], [])
                     # A replay can wait for the check of another process before its own check.
                     self.assertEqual(limit - base, library_cache.WAIT if expected else 0)
-                    self.assertGreater(base, proof.LIBRARY_LIMIT)
+                    self.assertGreater(base, library_check.LIBRARY_LIMIT)
                     commands.clear()
 
     def test_the_strict_modules_and_the_gates_turn_the_cache_off(self):

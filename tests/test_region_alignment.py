@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 import region_fixtures as fx
+import families
 import region_graph
 import regions
 from region_replay import project
@@ -38,6 +39,14 @@ class Projection(unittest.TestCase):
         for name, doc in fx.projected():
             path = fx.ROOT / "region-core/conformance" / name
             self.assertEqual(digest(json.loads(path.read_text())), digest(doc), name)
+
+    def test_the_profile_names_the_families(self):
+        """The conformance files have a fixed digest. A real profile has the digest of integration/families/."""
+        s = fx.saved("diamond")
+        f, = region_graph.read_functions(s["before"])
+        table = project(s["before"], f, "old")[1]["provenance"]["opcodeTable"]
+        self.assertEqual(table, region_graph.declarations())
+        self.assertNotEqual(table, fx.SAMPLE_TABLE)
 
     def test_diamond(self):
         # E30: a cut at the join, with one port value per incoming edge.
@@ -122,7 +131,8 @@ class Evaluator(unittest.TestCase):
                 # `i32=7` is a constant operand.
                 fixed = [int(t.partition("=")[2]) if "=" in t else None for t in shape]
                 types = tuple(t.partition("=")[0] for t in shape)
-                key = op + (":5" if shape[0] == "i8" else ":8") if op in region_graph.IMMEDIATE else op
+                immediate = families.split(op)[0].immediate
+                key = op + (":5" if shape[0] == "i8" else ":8") if immediate and not immediate.values else op
                 flags = rng.choice([(), ("nuw",), ("nsw",)]) if op in ("G_ADD", "G_SUB", "G_MUL", "G_SHL") else ()
                 args = [f"%x{k}" if c is None else region_graph.Syntax.literal(t, f"{c:x}")
                         for k, (t, c) in enumerate(zip(types, fixed))]
@@ -151,8 +161,9 @@ class Evaluator(unittest.TestCase):
                                                for n, x, w in zip(names, [row[k] for k in free],
                                                                   [widths[k] for k in free])}) for row in rows]
                 jobs.append((op, types, flags, f, rows, dict(dag=dag, samples=samples)))
-        self.assertLessEqual(len(jobs), 256)
-        answers = [x for x, in exchange([("evalBatch", [j[-1]]) for j in jobs], timeout=60)]
+        # The worker takes at most 256 requests at a time.
+        answers = [x for k in range(0, len(jobs), 256)
+                   for x, in exchange([("evalBatch", [j[-1]]) for j in jobs[k:k + 256]], timeout=60)]
         checked = set()
         for (op, types, flags, f, rows, _), answer in zip(jobs, answers, strict=True):
             if "diagnostic" in answer:
@@ -167,6 +178,8 @@ class Evaluator(unittest.TestCase):
         self.assertEqual(missing, set())
 
     def shapes(self, op):
+        if samples := families.split(op)[0].samples:
+            return samples
         widths = ("i8", "i16", "i32", "i64")
         if op.startswith("G_ICMP"):
             return [((w, w), "i1") for w in widths]
@@ -186,7 +199,7 @@ class Evaluator(unittest.TestCase):
             return [(("i32", "i32=3", "i32=9"), "i32")]
         if op in ("G_UCMP", "G_SCMP"):
             return [(("i32", "i32"), "i8"), (("i16", "i16"), "i32")]
-        if op in region_graph.IMMEDIATE and op not in ("G_EXTRACT", "G_INSERT"):
+        if op in families.OPERATIONS and families.OPERATIONS[op].immediate and op not in ("G_EXTRACT", "G_INSERT"):
             return [(("i32",), "i32")]
         if op.startswith("G_TRUNC"):
             return [(("i32",), "i8"), (("i64",), "i16"), (("i32",), "i1")]

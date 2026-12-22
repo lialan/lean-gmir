@@ -1,0 +1,22 @@
+"""Conversions between integers and floating point. integration/region_convert.py has the rules and the sources.
+
+The types of a graph do not name a floating-point format, so only the family `floats` writes these keys (`derived`).
+"""
+import region_convert
+from family import Family, Operation, Step
+
+
+def operation(name):
+    return Operation(
+        name, 1, lambda outs, ins, extra: region_convert.legal(name, outs[0], ins[0]), region_convert.SHAPES[name][1],
+        lambda shape: region_convert.function(name, shape.outs[0], shape.ins[0]), True, derived=True)
+
+
+FAMILY = Family(
+    name="conversions",
+    operations=tuple(map(operation, region_convert.KEYS)),
+    steps=(Step("conversion", lambda dag, src, dst: region_convert.rule(dag["nodes"], src, dst)),),
+    tests=("test_region_convert",),
+    document="docs/families/conversions.md",
+    lemmas=("GMIR/FPInteger.lean", "GMIR/FPConvert.lean"),
+)

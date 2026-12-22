@@ -20,6 +20,7 @@ import region_graph
 import region_program
 from region_choice import ChoiceProgram, Exhausted, Unsupported, behaviors, execute, refines, sharing
 from mir import Invalid
+from region_core.canon import RegionError
 from region_core.exec import POISON
 from region_program import location
 
@@ -372,6 +373,22 @@ S_ENDPGM 0, implicit {output}"""
                      "%r:_(i32) = G_ZEXT undef %x"):
             with self.subTest(code=code), self.assertRaises(Invalid):
                 program(choice_cases.block(code, ("%r", 32), entry=entry))
+
+    def test_a_plan_names_each_result_slot(self):
+        # The keys of a plan come from the certificate. An empty slot is not slot 0.
+        def planned(key, count):
+            expr = ["op", key, 8, [["in", k, 8] for k in range(count)]]
+            step = dict(plans=[dict(expr=expr, mask=0)], coins=[], ins=[], oldConst=[], newConst=[], outs=[])
+            return region_choice.lean_planned_step("0_0", step, [("pick", 8, 3)], [], "case")[0]
+        operations = [op for op in region_choice.families.OPERATIONS.values() if op.outs]
+        self.assertEqual(len(operations), 13)
+        for op in operations:
+            slots = len(op.lean) if type(op.lean) is tuple else region_choice.PARTS
+            texts = [planned(f"{op.name}#{slot}", op.operands)[0] for slot in range(slots)]
+            self.assertEqual(len(set(texts)), slots)
+            for slot in ("", "#", "#00", "#01", "#+0", "#-1", "# 0", "#0 ", "#0#", "##0", "#0#0", "#x", f"#{slots}"):
+                with self.subTest(key=op.name + slot), self.assertRaises(RegionError):
+                    planned(op.name + slot, op.operands)
 
 
 class Execution(unittest.TestCase):

@@ -19,7 +19,7 @@ flags, the shifts and the divisions. `Inventory` in `test_scalar_pairs.py` fails
 pair. The other pairs are in the case files of the instructions with two results, the bits, the choices, the wide integers
 and the real Legalizer functions.
 
-The 17 opcodes that are in `operations` but not in `stable` (integration/region_opcodes.json) are an exception. Their
+The 17 opcodes that are not `stable` in [integration/families](../families.md) are an exception. Their
 meaning can depend on the LLVM revision. They are the ABD, AVG, CLMUL, three-way comparison and saturating truncation
 operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`:
 

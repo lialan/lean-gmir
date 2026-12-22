@@ -53,6 +53,7 @@ from math import isqrt
 import re
 from typing import NamedTuple
 
+import families
 import float_boundary
 import float_flags
 import float_fused
@@ -375,7 +376,7 @@ def imported(graph):
                 raise Unsupported("fp-format-change: G_SELECT")
             new["opKey"] = " ".join([key, *(f"undef:{m[1]}:{bits(m[2])}:{m[3]}" if (m := UNDEF.fullmatch(x)) else x
                                             for x in extra)])
-            if not extra and key != "phi" and key not in region_choice.SITES and key != "IMPLICIT_DEF" and plain_form(ins):
+            if not extra and key != "phi" and key not in families.CHOICES and plain_form(ins):
                 if key != "COPY":
                     if key not in opcode_table()["operations"] or not all(
                             map(integer, [*new["defs"], *(r["type"] for r in new["reads"])])):

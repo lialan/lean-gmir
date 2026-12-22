@@ -259,7 +259,7 @@ def casts(add, both):
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, OPEN)
 
 
-# region_opcodes.json: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
+# `Operation.stable`: an LLVM revision can give these opcodes another meaning. A proof needs a capture of the pinned
 # compiler, for a scalar as for a vector (stage B4). A refutation does not need it.
 UNSTABLE = ("ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S TRUNC_SSAT_U "
             "TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP").split()

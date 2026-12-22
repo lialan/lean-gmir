@@ -7,6 +7,7 @@ legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir
 put it on PATH.
 """
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import fnmatch
 import hashlib
 import itertools
@@ -21,6 +22,7 @@ import unittest
 from unittest import mock
 
 import region_fixtures as fx
+import families
 import region_graph
 import region_semantics
 import region_vector_ops
@@ -174,7 +176,6 @@ class Scalar(unittest.TestCase):
     def test_a_scalar_change_reaches_the_vector(self):
         """Change the scalar rule of G_SMIN in the executor. The lanes of a vector follow."""
         code = function_of(["<2 x i8>", "<2 x i8>"], "G_SMIN %o0, %o1", "<2 x i8>")
-        original = region_semantics.binary
 
         def results():
             region_semantics.function.cache_clear()
@@ -182,11 +183,10 @@ class Scalar(unittest.TestCase):
                     for i in graph(code)["instrs"] if i["opKey"] == "G_SMIN"]
             return [region_semantics.function(*k)(0x80, 1) for k in keys]
 
-        def changed(name, w, flags):
-            return original("G_UMIN" if name == "G_SMIN" else name, w, flags)
+        changed = replace(families.OPERATIONS["G_SMIN"], run=families.OPERATIONS["G_UMIN"].run)
         self.addCleanup(region_semantics.function.cache_clear)
         self.assertEqual(results(), [(0x80,)] * 2)
-        with mock.patch.object(region_semantics, "binary", changed):
+        with mock.patch.dict(families.OPERATIONS, G_SMIN=changed):
             self.assertEqual(results(), [(1,)] * 2)
 
     def test_no_rule_has_a_vector_type(self):

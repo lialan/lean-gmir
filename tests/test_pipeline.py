@@ -16,6 +16,7 @@ for p in ("tests", "integration", "region-core/python"):
         sys.path.insert(0, str(ROOT / p))
 
 import gisel
+import library_check
 import live_pr
 import proof
 import region_fixtures as fx
@@ -71,7 +72,7 @@ class Pipeline(unittest.TestCase):
             self.assertFalse(hasattr(gisel, name), name)
         # Only the batch engine and the source export may start a proof search.
         callers = set()
-        for path in (ROOT / "integration").glob("*.py"):
+        for path in (ROOT / "integration").rglob("*.py"):
             names = {n.rpartition(".")[2] for n in called(ast.parse(path.read_text()))}
             if names & search:
                 callers.add(path.name)
@@ -200,14 +201,14 @@ class Pipeline(unittest.TestCase):
             raise subprocess.TimeoutExpired(command, timeout)
 
         adapter, checks = region_replay.Adapter(), proof.STATS["library_check_count"]
-        with patch.object(proof, "run_tree", side_effect=slow):
+        with patch.object(library_check, "run_tree", side_effect=slow):
             for attempt in (lambda: proof.kernel(source), lambda: proof.kernel(source, replaying=True), adapter.audit):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     attempt()
-        self.assertEqual(calls, [("leanchecker", proof.LIBRARY_LIMIT)] * 3)
+        self.assertEqual(calls, [("leanchecker", library_check.LIBRARY_LIMIT)] * 3)
         self.assertEqual((adapter.audited, proof.STATS["library_check_count"]), (False, checks))
         # The process that replays certificates has time for a complete library check.
-        self.assertGreater(proof.replay_limit(0), proof.LIBRARY_LIMIT)
+        self.assertGreater(proof.replay_limit(0), library_check.LIBRARY_LIMIT)
 
     @real_library_check
     def test_directions_and_adapters(self):

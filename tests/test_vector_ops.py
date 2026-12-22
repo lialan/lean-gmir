@@ -13,6 +13,8 @@ import unittest
 
 import flag_cases
 import region_fixtures as fx
+import families
+from families import compare
 import region_graph
 from pairs import CARRY, DIVREM, PAIRS
 import region_program
@@ -43,6 +45,11 @@ OTHERS = {f"G_{x}" for x in (
     "TRUNC_SSAT_U TRUNC_USAT_U").split()}
 FOLDS = dict(ADD=lambda x, y: x + y, MUL=lambda x, y: x * y, AND=lambda x, y: x & y, OR=lambda x, y: x | y,
              XOR=lambda x, y: x ^ y, UMIN=min, UMAX=max)
+
+
+def constructor(name):
+    """The name of `Op` in the Lean text `.bin .NAME {0} {1}` of the family."""
+    return families.OPERATIONS["G_" + name].lean.split()[1].removeprefix(".")
 
 
 def clamp(x, low, high):
@@ -221,7 +228,7 @@ def lane_forms():
         out += [([v], f"{op} %o0", v) for op in ("G_ABS", "G_BITREVERSE", *(["G_BSWAP"] if w % 16 == 0 else []))]
         out += [([v], f"{op} %o0", down) for op in ("G_TRUNC", "nuw nsw G_TRUNC", "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U", "G_TRUNC_USAT_U")]
         out += [([v], f"{op} %o0", up) for op in ("G_ZEXT", "G_SEXT", "nneg G_ZEXT")]
-        out += [([v, v], f"G_ICMP intpred({p}), %o0, %o1", b) for p in region_program.PREDICATES]
+        out += [([v, v], f"G_ICMP intpred({p}), %o0, %o1", b) for p in compare.PREDICATES]
         out += [([v, v], f"{op} %o0, %o1", down) for op in ("G_SCMP", "G_UCMP")]
         out += [([v, a], f"{op} %o0, %o1", v) for op in ("G_SHL", "G_LSHR", "G_ASHR", "G_ROTL", "G_ROTR", "G_USHLSAT", "G_SSHLSAT",
                                                          "nuw nsw G_SHL", "exact G_LSHR") for a in (v, down)]
@@ -358,7 +365,7 @@ class Meaning(unittest.TestCase):
         for name in vector_ops_cases.REDUCTIONS:
             for n, w in ((2, 1), (2, 16), (3, 32), (4, 8), (7, 16), (16, 64)):
                 insts, seen = self.instructions(function_of([f"<{n} x i{w}>"], f"G_VECREDUCE_{name} %o0", f"i{w}"), 1)
-                key = region_program.BINARY["G_" + name]
+                key = constructor(name)
                 term = f"(Reduction.mk {w} .{key} {[*range(n)]})"
                 body += [f"example : Reduction.lower {self.BASE} {term} = {insts} := by rfl",
                          f"example : [Reduction.result {self.BASE} {term}] = {seen} := by rfl",
@@ -402,7 +409,7 @@ class Meaning(unittest.TestCase):
             for name in vector_ops_cases.REDUCTIONS:
                 for n, v in ((2, 1), (3, 32), (4, 8), (5, 16)):
                     row = [None if rng.random() < .05 else rng.choice((0, 1, (1 << v) - 1, 1 << (v - 1), rng.getrandbits(v))) for _ in range(n)]
-                    body.append(f"#eval IO.println (shown [Lanes.reduce .{region_program.BINARY['G_' + name]} (lanes {v} {text(row)})])")
+                    body.append(f"#eval IO.println (shown [Lanes.reduce .{constructor(name)} (lanes {v} {text(row)})])")
                     want.append(numbers(operation("G_VECREDUCE_" + name, [], [f"i{v}"], [row], [f"<{n} x i{v}>"])))
         self.assertEqual(lean("\n".join(body)).splitlines(), want)
 
@@ -501,22 +508,29 @@ class Import(unittest.TestCase):
             with self.subTest(op=op, types=types, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
                 region_program.Program(graph(pair_code(types, op, to)))
 
+    @staticmethod
+    def source(text):
+        return region_graph.Source(text, "f", "old", None)
+
     def test_the_layout(self):
         """27C16: the byte order comes from the data layout of the module. No other order has a program."""
         lines = cast_code("<4 x i8>", ["i32"])
         text = fx.module({"f": lines})
         self.assertIs(region_graph.little_endian(text), True)
+        big = text.replace('datalayout = "e-', 'datalayout = "E-')
+        self.assertIs(region_graph.little_endian(big), False)
         function = region_graph.read_functions(text)["f"]
-        keys = [i["opKey"] for i in region_graph.build_graph(function, "old", little=True)["instrs"]]
+        keys = [i["opKey"] for i in region_graph.build_graph(function, "old", source=self.source(text))["instrs"]]
         self.assertIn("G_MERGE_VALUES", keys)
         with self.assertRaisesRegex(Unsupported, "vector-layout"):
-            region_graph.build_graph(function, "old", little=False)
+            region_graph.build_graph(function, "old", source=self.source(big))
         with self.assertRaises(region_program.Unsupported):
             region_program.Program(region_graph.build_graph(function, "old"))
         # A lane-wise operation and a conversion without another lane width do not depend on it.
         for code in (function_of([self.V, self.V], "G_ADD %o0, %o1", self.V), cast_code(self.V, ["i32"] * 4)):
-            function = region_graph.read_functions(fx.module({"f": code}))["f"]
-            graphs = [region_graph.build_graph(function, "old", little=x) for x in (True, False, None)]
+            text = fx.module({"f": code})
+            big, function = text.replace('datalayout = "e-', 'datalayout = "E-'), region_graph.read_functions(text)["f"]
+            graphs = [region_graph.build_graph(function, "old", source=x) for x in (self.source(text), self.source(big), None)]
             self.assertEqual(graphs[0], graphs[1])
             self.assertEqual(graphs[0], graphs[2])
 

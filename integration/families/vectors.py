@@ -1,0 +1,33 @@
+"""Fixed-length integer vectors: one value for each lane. integration/region_vector.py is the reader and has the sources.
+
+The family declares no operation: `lower` gives each lane the scalar operation of its family. It runs after the family
+`pointers`, because the hooks run in the order of the names.
+"""
+import indexed
+from family import Family, Strategy
+
+
+def lower(graph, source):
+    import region_graph     # Both read the families.
+    import region_vector
+    return region_vector.lower(graph, None if source is None else region_graph.little_endian(source.text))
+
+
+def pair(old, new):
+    """Both functions use the register of a vector with one name and one shape."""
+    import region_vector
+    from region_core.storage import units
+    region_vector.check_views(old.locations, new.locations, units)
+
+
+FAMILY = Family(
+    name="vectors",
+    operations=(),
+    # It runs after all general tactics (`Strategy.order`).
+    strategies=(Strategy("indexed", 110, indexed.candidate, indexed.theorem),),
+    tests=("test_vector", "test_vector_ops", "test_vector_flow"),
+    document="docs/families/vectors.md",
+    lemmas=("GMIR/Vector.lean", "GMIR/VectorLanes.lean", "GMIR/VectorCast.lean", "GMIR/VectorPairs.lean", "GMIR/Indexed.lean"),
+    lower=lower,
+    pair=pair,
+)

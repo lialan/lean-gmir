@@ -5,7 +5,6 @@ operation key that no profile accepts. Register names never enter the graph.
 """
 from functools import cache, lru_cache
 import hashlib
-import json
 from pathlib import Path
 import re
 import sys
@@ -15,53 +14,47 @@ if str(ROOT / "region-core/python") not in sys.path:
     sys.path.insert(0, str(ROOT / "region-core/python"))
 
 import analysis  # noqa: E402
-import fixed_point  # noqa: E402
-import region_asserts  # noqa: E402
-import region_convert  # noqa: E402
+import families  # noqa: E402
 import region_pointer  # noqa: E402
 import region_vector  # noqa: E402
 import region_vector_ops  # noqa: E402
 import traps  # noqa: E402
-from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402
+from dependencies import digests  # noqa: E402
+from family import Source  # noqa: E402
+from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read these names here.
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
 from region_core.storage import overlapping, units  # noqa: E402, F401 (region_replay.py uses `units`)
 from target import Unknown, byte_order, describe  # noqa: E402
-from worker import HEADER  # noqa: E402
+from worker import HEADER, digest  # noqa: E402
 
-TABLE = Path(__file__).with_name("region_opcodes.json")
 RETURNS = ("S_ENDPGM", "SI_RETURN", "SI_RETURN_TO_EPILOG", "RET_ReallyLR", "PseudoRET", "RetRA")
 TYPE = r"(?:<[^<>]+>|[\w]+)"
 # Scalar floating-point types of the model pin (LLT::getFloatingPoint). A register of such a type holds a bit
-# pattern of that width. Only operations that do not read the format can use it here: COPY, phis, returns and
-# G_BITCAST. Each other operation with such a register is `unmodeled-type`.
+# pattern of that width. Only operations that do not read the format can use it here: COPY, phis, returns and the
+# operations with `formats` in their family. Each other operation with such a register is `unmodeled-type`.
 FLOATS = {"f16": 16, "bf16": 16, "f32": 32, "f64": 64, "f80": 80, "f128": 128, "ppcf128": 128}
 VREG = re.compile(rf"(?:(?:killed|dead|renamable) )*(%[\w]+)(?::([\w]+))?(?:\(({TYPE})\))?")
 PREG = re.compile(r"(?:(?:killed|dead|renamable) )*(\$\w+)")
-TRAPS = frozenset(traps.DIVISIONS)
-CHOICES = {"G_IMPLICIT_DEF", "G_FREEZE", "G_ANYEXT", "IMPLICIT_DEF"}
+CHOICES = frozenset(families.CHOICES)
 # Architectures whose triple this reader recognizes. Being on this list gives
 # no operation a machine meaning. Every modeled operation is generic.
 ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64", "i386", "i686", "mips", "powerpc", "ppc",
                  "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
-# An operation with an immediate has the key `OPCODE:IMMEDIATE`. The table lists the opcode only.
-# The immediate of G_SEXT_INREG is a width below the width of the value: `G_SEXT_INREG:8`. `region_asserts.size` has the
-# rule for an assertion.
-IMMEDIATE = {"G_SEXT_INREG": "[1-9][0-9]{0,2}", "G_EXTRACT": "0|[1-9][0-9]{0,3}", "G_INSERT": "0|[1-9][0-9]{0,3}",
-             **dict.fromkeys(region_asserts.OPERATIONS)}
 
 
 @cache
 def opcode_table():
-    return json.loads(TABLE.read_text())
+    """The names of all modeled operations, and of those whose meaning does not depend on the LLVM revision."""
+    return dict(operations=families.listed(), stable=families.listed(lambda op: op.stable))
 
 
-def table_name(key):
-    """The name of an operation key in the opcode table."""
-    op, colon, extra = key.partition(":")
-    return op if colon and immediate(op, extra) else key
+@cache
+def declarations():
+    """The identity of the declarations of all operations."""
+    return digest(digests(("integration/family.py", "integration/families/*.py")))
 
 
 def scalar(ty):
@@ -79,18 +72,11 @@ def payload(ty):
 
 
 def results(key, defs=None):
-    """The number of results of a modeled operation. `G_UNMERGE_VALUES` has as many as its definitions."""
-    op = key.partition(":")[0]
-    if op == "G_UNMERGE_VALUES":
-        return max(2, len(defs or ()))
-    return 2 if op in PAIRS else 1
-
-
-def immediate(op, text):
-    """Whether `text` is an immediate that the key of `op` can hold. `check_operands` compares it with the width."""
-    if op in region_asserts.OPERATIONS:
-        return region_asserts.size(f"{op}:{text}") is not None
-    return op in IMMEDIATE and re.fullmatch(IMMEDIATE[op], text) is not None
+    """The number of results of a modeled operation. The parts of a value are as many as the definitions."""
+    op, _ = families.split(key)
+    if op is None or op.outs is None:
+        return 1
+    return len(op.lean) if type(op.lean) is tuple else max(2, len(defs or ()))
 
 
 class Syntax:
@@ -109,17 +95,13 @@ class Syntax:
         if name == "not":
             # The complement of a branch condition. It is part of a statement and never an instruction.
             return "G_XOR " + ", ".join([*args, "i1 true"])
-        if name == "G_ICMP":
-            args = [f"intpred({extra})", *args]
-        elif name == "G_FCMP":
-            args = [f"floatpred({extra})", *args]
-        elif name in IMMEDIATE or name in fixed_point.NAMES or name == "G_IS_FPCLASS":
-            args = [*args, extra]
-        elif name == "G_BITCAST":
-            # A legal scalar G_BITCAST changes the type and keeps each bit. Both types of the statement have the
-            # width of the payload, so the checker reads it as the copy that it is (`mir.COPIES`).
-            name = "COPY"
-        return " ".join([*flags, name, ", ".join(args)])
+        decl = families.OPERATIONS.get(name)
+        if decl and callable(decl.statement):
+            return " ".join([*flags, decl.statement(args, extra)])
+        if decl and decl.immediate:
+            shown = decl.immediate.text.format(extra)
+            args = [shown, *args] if decl.immediate.place == "first" else [*args, shown]
+        return " ".join([*flags, decl and decl.statement or name, ", ".join(args)])
 
     @staticmethod
     def header(dag):
@@ -128,71 +110,21 @@ class Syntax:
         return [traps.HEADER] * traps.needs_header(dag) + [PARTIAL] * partial
 
 
-UNARY = {"COPY", "G_ABS", "G_BITCAST", "G_BITREVERSE", "G_BSWAP", "G_CONSTANT_FOLD_BARRIER", "G_CTLS", "G_CTLZ",
-         "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON", "G_EXTRACT", "G_ORC_B", "G_SEXT", "G_SEXT_INREG", "G_TRUNC",
-         "G_TRUNC_SSAT_S", "G_TRUNC_SSAT_U", "G_TRUNC_USAT_U", "G_UNMERGE_VALUES", "G_ZEXT",
-         *region_asserts.OPERATIONS}
-TERNARY = {"G_FSHL", "G_FSHR", "G_SBFX", "G_SELECT", "G_UBFX"}
-COUNTS = {"G_CTLS", "G_CTLZ", "G_CTLZ_ZERO_POISON", "G_CTPOP", "G_CTTZ", "G_CTTZ_ZERO_POISON"}
-# The last operands of these operations are amounts of any width.
-AMOUNTS = {"G_SHL": 1, "G_LSHR": 1, "G_ASHR": 1, "G_USHLSAT": 1, "G_SSHLSAT": 1, "G_ROTL": 1, "G_ROTR": 1,
-           "G_FSHL": 1, "G_FSHR": 1, "G_UBFX": 2, "G_SBFX": 2}
-
-
 def check_operands(key, defs, reads):
     """Reject a modeled integer operation with a wrong operand list.
 
     `defs` and `reads` hold integer types. Every later step, the interpreter
-    and the proof statement rely on this shape.
+    and the proof statement rely on this shape. The family has the rule for the types.
     """
-    op, _, extra = key.partition(":")
-    if len(defs) != results(op, defs):
-        raise Invalid(f"{op} needs {results(op, defs)} results, found {len(defs)}")
-    want = 1 if op in UNARY or op in region_convert.KEYS else 3 if op in TERNARY or op in CARRY else 2
-    if len(reads) < want or len(reads) > want and op != "G_MERGE_VALUES":
-        raise Invalid(f"{op} needs {want} operands, found {len(reads)}")
-    out, ins = int(defs[0][1:]), [int(t[1:]) for t in reads]
-    if op in PAIRS:
-        second = out if op in DIVREM else 1
-        good = ins[:2] == [out, out] and int(defs[1][1:]) == second and ins[2:] == [1] * (op in CARRY)
-    elif op in ("G_SEXT", "G_ZEXT"):
-        good = ins[0] < out
-    elif op.startswith("G_TRUNC"):
-        good = ins[0] > out
-    elif op in COUNTS:
-        good = True
-    elif op in region_convert.KEYS:
-        good = region_convert.legal(op, out, ins[0])
-    elif op in region_asserts.OPERATIONS:
-        good = ins[0] == out and region_asserts.legal(key, out)
-    elif op == "G_SEXT_INREG":
-        good = ins[0] == out and extra.isdecimal() and 0 < int(extra) < out
-    elif op in ("G_ICMP", "G_UCMP", "G_SCMP"):
-        good = ins[0] == ins[1]
-    elif op == "G_SELECT":
-        good = ins[1] == ins[2] == out
-    elif op == "G_MERGE_VALUES":
-        good = len(set(ins)) == 1 and sum(ins) == out
-    elif op == "G_UNMERGE_VALUES":
-        # MachineVerifier: equal destination types whose sizes add up to the source.
-        good = len(set(defs)) == 1 and out * len(defs) == ins[0]
-    elif op in ("G_EXTRACT", "G_INSERT"):
-        # MachineVerifier: the part is smaller than the whole and lies inside it. The offset counts bits from the
-        # least significant one.
-        whole, part = (ins[0], out) if op == "G_EXTRACT" else (out, ins[1])
-        good = (extra.isdecimal() and str(int(extra)) == extra and part < whole and int(extra) + part <= whole
-                and (op == "G_EXTRACT" or ins[0] == out))
-    elif op == "G_BITCAST":
-        # The sizes match. `Builder.operation` checks that the declared types differ.
-        good = ins[0] == out
-    elif op in ("G_UBFX", "G_SBFX"):
-        # GenericOpcodes.td gives one type to the offset and the size.
-        good = ins[0] == out and ins[1] == ins[2]
-    elif op == "G_BSWAP":
-        good = ins[0] == out and out % 16 == 0
-    else:
-        good = all(w == out for w in ins[:len(ins) - AMOUNTS.get(op, 0)])
-    if not good:
+    op, extra = families.split(key)
+    name = key.partition(":")[0]
+    if op is None:
+        raise Unsupported(key)
+    if len(defs) != results(name, defs):
+        raise Invalid(f"{name} needs {results(name, defs)} results, found {len(defs)}")
+    if len(reads) < op.operands or len(reads) > op.operands and not op.variadic:
+        raise Invalid(f"{name} needs {op.operands} operands, found {len(reads)}")
+    if not op.types([int(t[1:]) for t in defs], [int(t[1:]) for t in reads], extra):
         raise Invalid(f"{key} operand types {', '.join([*defs, *reads])}")
 
 
@@ -476,36 +408,34 @@ class Builder:
         key = op
         # An immediate operand has a fixed place. In another place it stays in `extra`, and no rule reads it.
         first, last = (args[0], args[-1]) if args else (None, None)
-        if op == "G_ICMP" and extra and extra[0] == first and (m := re.fullmatch(r"intpred\((\w+)\)", extra[0])):
-            key, extra = "G_ICMP:" + m[1], extra[1:]
-        elif extra and extra[-1] == last and immediate(op, extra[-1]) and all(
-                x.startswith("undef:") for x in extra[:-1]):
-            # The offset of G_EXTRACT and G_INSERT is an immediate (MachineVerifier: "offset must be a constant").
-            key, extra = op + ":" + extra[-1], extra[:-1]
-        elif op in fixed_point.NAMES and extra and extra[-1] == last and re.fullmatch(fixed_point.SCALE, extra[-1]) and all(
-                x.startswith("undef:") for x in extra[:-1]):
-            key, extra = op + ":" + extra[-1], extra[:-1]
-        modeled = opcode_table()["operations"]
-        name = table_name(key)
-        # A register of a floating-point type holds bits whose meaning only G_BITCAST, COPY and phis keep.
+        decl = families.OPERATIONS.get(op)
+        # An immediate of a `derived` operation stays in the text for the hook of its family.
+        if decl and decl.immediate and not decl.derived and extra:
+            place, pattern = decl.immediate.place, decl.immediate.pattern
+            if place == "first" and extra[0] == first and (m := re.fullmatch(pattern, extra[0])):
+                key, extra = f"{op}:{m[1]}", extra[1:]
+            elif place == "last" and extra[-1] == last and (m := re.fullmatch(pattern, extra[-1])) and all(
+                    x.startswith("undef:") for x in extra[:-1]):
+                key, extra = f"{op}:{m[1]}", extra[:-1]
+        # A register of a floating-point type holds bits whose meaning only COPY, phis and `formats` operations keep.
         formatted = any(s in FLOATS for s in spelled)
         if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
             record["effects"] = effects(events=[dict(kind="memory-effect", volatile="volatile" in (memory or ""))])
         elif problems:
-            if op == "G_BITCAST" and len(spelled) == 2 and len(set(spelled)) != 2:
-                raise Invalid(f"bitcast must change the type at {ident}")
+            if decl and decl.declared and len(spelled) == 1 + decl.operands and (wrong := decl.declared(spelled)):
+                raise Invalid(f"{wrong} at {ident}")
             # `region_float.TRANSPARENT`: these operations have the same meaning for a floating-point register.
-            if formatted and op not in {"G_BITCAST", "COPY", "G_TRUNC", "G_ZEXT", "G_SELECT", *CHOICES}:
+            if formatted and op not in CHOICES and not (decl and (decl.formats or decl.transparent)):
                 problems.append("unmodeled-type")
             record["effects"] = effects(unknowns=list(dict.fromkeys(problems)))
         elif op in CHOICES:
             record["effects"] = effects(unknowns=["nondeterministic-value"])
-        elif op.startswith("G_AMDGPU_"):
+        elif op.startswith("G_AMDGPU_") and not decl:
             record["effects"] = effects(unknowns=["unmodeled-target-opcode"])
-        elif len(left) > 1 and op not in PAIRS and op != "G_UNMERGE_VALUES":
+        elif len(left) > 1 and not (decl and decl.outs):
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
-        elif not formatted and self.rounded(record, left, flags, key, extra, ident):
+        elif decl and decl.rounding and not formatted and self.rounded(decl, record, left, flags, key, extra, ident):
             pass
         elif formatted and op in region_vector.STRUCTURE and any(
                 map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
@@ -515,25 +445,25 @@ class Builder:
                 map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
             # The same for region_vector_ops.py, which accepts an instruction with one of these gaps alone.
             record["effects"] = effects(unknowns=["unmodeled-type", "unmodeled-opcode"])
-        elif name not in modeled or extra or not left:
+        elif not families.modeled(key) or extra or not left:
             record["effects"] = effects(unknowns=["unmodeled-opcode"])
         elif any(f not in FLAGS or op not in FLAGS[f] for f in flags):
             record["effects"] = effects(unknowns=["unmodeled-flag"])
         elif not all(integer(t) for t in [*record["defs"], *(r["type"] for r in reads)]) or \
-                formatted and op != "G_BITCAST":
+                formatted and not decl.formats:
             record["effects"] = effects(unknowns=["unmodeled-type"])
-        elif op in OVERFLOW | CARRY and any(t != "i1" for t in [*record["defs"][1:], *(r["type"] for r in reads[2:])]):
-            # AMDGPU register banks can hold a carry in 32 bits. That MIR is valid, but the generic opcode does not
-            # say what the high bits are, so this model has no value for it.
-            record["effects"] = effects(unknowns=["unmodeled-type"])
+        elif decl.gap and (reason := decl.gap(*([int(t[1:]) for t in ts] for ts in (
+                record["defs"], [r["type"] for r in reads])))):
+            # Valid MIR that this model gives no value.
+            record["effects"] = effects(unknowns=[reason])
         else:
             try:
                 check_operands(key, record["defs"], [r["type"] for r in reads])
-                if op == "G_BITCAST" and len(set(spelled)) != 2:
-                    raise Invalid("bitcast must change the type")
+                if decl.declared and (wrong := decl.declared(spelled)):
+                    raise Invalid(wrong)
             except Invalid as exc:
                 raise Invalid(f"{exc} at {ident}") from exc
-            if op in TRAPS:
+            if decl.traps:
                 record["effects"] = dict(effects(), mayTrap=True)
         if record["effects"] and not record["effects"].get("mayTrap"):
             record["valueIdentity"] = "unique"
@@ -542,20 +472,19 @@ class Builder:
         return record
 
     @staticmethod
-    def rounded(record, left, flags, key, extra, ident):
-        """Mark a fixed-point operation that the deterministic model does not have. Say if it is one."""
-        types = [*record["defs"], *(r["type"] for r in record["reads"])]
-        if not fixed_point.parse(key) or extra or flags or len(left) != 1 or not all(map(integer, types)):
+    def rounded(decl, record, left, flags, key, extra, ident):
+        """Mark an operation whose rounding direction the deterministic model does not have. Say if it is one."""
+        types, scale = [*record["defs"], *(r["type"] for r in record["reads"])], key.partition(":")[2]
+        if not scale or extra or flags or len(left) != 1 or not all(map(integer, types)):
             return False
-        legal = fixed_point.legal(key, int(types[0][1:]))
-        if legal and fixed_point.exact(key):
+        reason = decl.rounding(scale, int(types[0][1:]))
+        if reason is None:
             return False
         try:
             check_operands(key, types[:1], types[1:])
         except Invalid as exc:
             raise Invalid(f"{exc} at {ident}") from exc
-        # The rounding direction is a choice of each execution.
-        record["effects"] = effects(unknowns=["nondeterministic-value" if legal else "fixed-point-scale"])
+        record["effects"] = effects(unknowns=[reason])
         return True
 
     @staticmethod
@@ -738,11 +667,8 @@ def flags_of(function):
                 selected="Selected" in names, failedISel="FailedISel" in names)
 
 
-def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, machine=None, little=None):
-    """`machine` is the result of `pointers`. Without it no pointer has a meaning.
-
-    `little` is the result of `little_endian`. Without it no operation that depends on the byte order has a meaning.
-    """
+def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, source=None):
+    """`source` is a `family.Source`. Without it no pointer and no operation that depends on the byte order has a meaning."""
     stage = flags_of(function)
     for k in ("isSSA", "failedISel"):
         if stage[k] is None:
@@ -751,8 +677,11 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, ma
         raise Unsupported("expected SSA machine code")
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
-    doc = region_pointer.lower(Builder(function, side, raw_digest, profile_ref, arch).build(), machine)
-    return region_vector.lower(doc, little)
+    graph = Builder(function, side, raw_digest, profile_ref, arch).build()
+    for family in families.FAMILIES:
+        if family.lower:
+            graph = family.lower(graph, source)
+    return graph
 
 
 @lru_cache(maxsize=8)
@@ -831,7 +760,7 @@ def build_profile(function, snapshot_text, name, compiler, semantic_profile="gmi
         effects="pure", model=na, capabilities=["parse", "execute", "prove-local"],
         gaps=[k + " not set" for k in ("target-cpu", "target-features") if k not in attributes] + problems,
         # The complete machine: the contract compares it, and each difference blocks each function claim.
-        provenance=dict(layout=target["layout"], opcodeTable=hashlib.sha256(TABLE.read_bytes()).hexdigest(),
+        provenance=dict(layout=target["layout"], opcodeTable=declarations(),
                         machine=dict(triple=target["triple"], datalayout=target["layout"],
                                      moduleFlags=target["moduleFlags"], function=target["functions"][name]["header"])),
         observationRule=dict(version=1, inputs="entry physical copies",
@@ -848,4 +777,4 @@ def graph_of(text, name, side, profile=None, other=None):
         raise Unsupported("function missing from snapshot: " + name)
     return Graph(build_graph(functions[name], side, hashlib.sha256(text.encode()).hexdigest(),
                              None if profile is None else digest(profile),
-                             architecture(text), pointers(text, name, other), little_endian(text)))
+                             architecture(text), Source(text, name, side, other)))

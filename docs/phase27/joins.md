@@ -71,7 +71,7 @@ The value of `G_ASSERT_ALIGN` can be an integer or a pointer. The AMDGPU rules h
 a local statement. For the pointer form, `region_pointer.py` writes other operations with the same meaning
 ([Pointers](../phase28/pointers.md)).
 
-The list `stable` in `region_opcodes.json` now has the three assertions. A saved pair without a compiler identity can thus
+The three assertions are `stable` ([Assertions](../families/assertions.md)). A saved pair without a compiler identity can thus
 use them. This relies on the meaning above for all LLVM revisions that have these operations.
 
 ## Poison and choices

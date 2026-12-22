@@ -25,11 +25,13 @@ the conditions are written: the outputs count where the premises hold and no div
 new source (the old target) traps. The premises are conditions of the context, so both
 directions have the same ones.
 """
+from families import OPERATIONS
 from mir import UNDEFINED as HEADER, Unsupported, expect
 from worker import canonical
 
-# The two results of a combined operation have the condition of the separate ones: `rem_traps` in Traps.lean.
-DIVISIONS = ("G_SDIV", "G_UDIV", "G_SREM", "G_UREM", "G_SDIVREM", "G_UDIVREM")
+# The operations with immediate undefined behavior. The conditions below are those of an integer division, so a
+# fixed-point division, whose condition also depends on the scale and the rounding direction, is not one of them.
+DIVISIONS = tuple(name for name, op in OPERATIONS.items() if op.traps and not op.rounding)
 
 
 def safe(op, width, divisor):

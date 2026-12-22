@@ -79,7 +79,7 @@ the Lean evaluator.
 | Layer | Place | Authority |
 | --- | --- | --- |
 | Meaning | `Expr` and `Program` in `GMIR/`, and `ChoiceProgram` for functions with a free choice | The kernel evaluates it. Each function theorem and each refutation is about it |
-| Import | `region_graph.py` with the one table `region_opcodes.json` | Reads the snapshot. An operation without an entry is `unmodeled-opcode` |
+| Import | `region_graph.py` with the declarations of `integration/families/` | Reads the snapshot. An operation without a family is `unmodeled-opcode` |
 | Rendering | `region_program.py`, `region_choice.py` | Writes the Lean term. Lean prints the program back, and strict replay renders it again |
 | Search | `region_semantics.py`, `proof.py` | Untrusted. It proposes proofs and counterexamples only |
 

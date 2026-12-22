@@ -10,7 +10,7 @@ renders states the contract. Evidence names it `behavioral_refinement`.
 | Item | Revision |
 | --- | --- |
 | lean-gmir base | `a704fd0c63369949e9a23ded543e273e39407c59` |
-| LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` (`integration/region_opcodes.json`) |
+| LLVM model pin | `37a1706d0eac1774701a0a44d9fb4fa542f56fde` (`HEADER` in `integration/worker.py`) |
 | Lean | 4.37.0 |
 
 ## Scope

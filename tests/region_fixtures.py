@@ -288,8 +288,15 @@ def saved(name):
             (("before", "before.mir"), ("after", "after.mir"), ("log", "pass.log"))}
 
 
+# The profile of a graph has the digest of all instruction families. The conformance files show the format and not the
+# families, so they have this fixed digest. A new family thus does not change them.
+SAMPLE_TABLE = "0805420073d885f5800f78127029cb9447226a5eb679e553125ed45493c52ea0"
+
+
 def projected():
     """Graph pairs that come from real or frozen MIR, for the public package."""
+    from unittest import mock
+    import region_graph
     from region_replay import project
     small = pairs()
     sources = {"SA01/chain": saved("chain-n10"), "SA01/count_mask": saved("count-mask")}
@@ -298,7 +305,9 @@ def projected():
     for path, texts in sources.items():
         for side, key in (("old", "before"), ("new", "after")):
             name = re.search(r"^name: +(\S+)", texts[key], re.M)[1]
-            yield f"{path}.{side}.json", project(texts[key], name, side)[2].doc
+            with mock.patch.object(region_graph, "declarations", return_value=SAMPLE_TABLE):
+                doc = project(texts[key], name, side)[2].doc
+            yield f"{path}.{side}.json", doc
 
 
 def extract(pair, **kw):

@@ -115,7 +115,7 @@ PAIRS = {
                      "%r = G_FSHR %y, %x, #16", "%r = G_FSHR %x, %y, #16"),
 }
 PAIRS |= {f"ICMP_{p}": (compare(p), compare(SWAPPED[p], "%y", "%x"), compare(WRONG[p])) for p in SWAPPED}
-# The meaning of these opcodes can depend on the LLVM revision (`stable` in region_opcodes.json). `gmir diff` on two
+# The meaning of these opcodes can depend on the LLVM revision (`Operation.stable` of the family). `gmir diff` on two
 # supplied files does not know the revision that wrote them, so it gives no proof. The correct pairs are VALID.
 # `pinned` has the same pairs for a capture whose record names the pinned compiler. They have a proof there.
 NEWER = set("""ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S

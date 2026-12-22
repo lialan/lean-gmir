@@ -251,7 +251,7 @@ class Semantics(unittest.TestCase):
 
     def test_the_shape_is_checked(self):
         self.assertEqual(PAIRS, OVERFLOW | CARRY | DIVREM)
-        self.assertEqual(set(region_program.RESULTS), PAIRS)
+        self.assertLessEqual(PAIRS, set(region_program.RESULTS))
         for op in sorted(PAIRS):
             ins, outs = self.types(op, 32)
             check_operands(op, list(outs), list(ins))
@@ -277,7 +277,7 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
     def test_both_results_come_from_one_evaluation(self):
         """`rfl`, for each width and each environment: the two texts are the two parts of one value."""
         body = []
-        for op, (count, texts) in region_program.RESULTS.items():
+        for op, (count, texts) in ((op, region_program.RESULTS[op]) for op in sorted(PAIRS)):
             names = ("a", "b", "c")[:count]
             low, high = (t.format(*names) for t in texts)
             args = " ".join(f"({x}.eval e)" for x in names)

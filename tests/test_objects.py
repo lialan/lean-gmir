@@ -298,7 +298,7 @@ class Import(unittest.TestCase):
 
     def graph(self, name, side=0):
         one, two = (object_cases.module({"f": x}) for x in object_cases.build()[name][:2])
-        return region_graph.graph_of(two if side else one, "f", "old", other=one if side else two).doc
+        return region_graph.graph_of(two if side else one, "f", "old", other=lambda: one if side else two).doc
 
     def locations(self, doc):
         return [r["loc"] for i in doc["instrs"] for r in i["reads"] if "loc" in r]
@@ -366,7 +366,7 @@ class Import(unittest.TestCase):
 
         def graphs(name):
             old, new = (object_cases.module({"f": x}) for x in object_cases.build()[name][:2])
-            return {s: region_replay.project(a, "f", s, other=b)[2].doc for s, a, b in (("old", old, new), ("new", new, old))}
+            return {s: region_replay.project(a, "f", s, other=lambda b=b: b)[2].doc for s, a, b in (("old", old, new), ("new", new, old))}
 
         def witness(found, inputs):
             rows = [dict(location=x, type=t) for x, t in inputs]
@@ -399,7 +399,7 @@ class Import(unittest.TestCase):
         adapter.audited = True  # The library check is not the subject.
         for name in ("llc_distance", "llc_distance_back", "llc_local", "llc_local_back"):
             old, new = (object_cases.llc_module({"f": x}) for x in pairs[name][:2])
-            graphs = {s: region_replay.project(a, "f", s, other=b)[2].doc for s, a, b in (("old", old, new), ("new", new, old))}
+            graphs = {s: region_replay.project(a, "f", s, other=lambda b=b: b)[2].doc for s, a, b in (("old", old, new), ("new", new, old))}
             found = sorted({r["loc"] for g in graphs.values() for i in g["instrs"] for r in i["reads"] if "loc" in r})
             self.assertEqual(len(found), 2 * name.startswith("llc_distance"))
             with self.subTest(name), self.assertRaisesRegex((BindingError, region_program.Unsupported), "place of the objects|unmodeled-effect"):
@@ -461,7 +461,7 @@ class Import(unittest.TestCase):
                     text = object_cases.module({"f": lines})
                     if convention == "amdgpu_gfx_whole_wave ":  # Its first argument is the original exec mask.
                         text = text.replace("@f()", "@f(i1 %x)")
-                    doc = region_graph.graph_of(text, "f", "old", other=text).doc
+                    doc = region_graph.graph_of(text, "f", "old", other=lambda text=text: text).doc
                     self.assertEqual(not doc["instrs"][0]["effects"], want)
 
     def test_the_legalized_casts_are_the_same_graph(self):
@@ -484,7 +484,7 @@ class Import(unittest.TestCase):
             lines = object_cases.Side([line, f"{place} = COPY %0({ty})", f"S_ENDPGM 0, implicit {place}"])
             with self.subTest(line):
                 text = object_cases.module({"f": lines})
-                doc = region_graph.graph_of(text, "f", "old", other=text).doc
+                doc = region_graph.graph_of(text, "f", "old", other=lambda text=text: text).doc
                 self.assertEqual(doc["instrs"][0]["effects"]["unknowns"], [gap])
 
     def test_an_assertion_needs_a_power_of_two(self):
