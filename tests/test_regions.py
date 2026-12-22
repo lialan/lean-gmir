@@ -174,14 +174,21 @@ class Batch(unittest.TestCase):
 
     def test_effects(self):
         # E06
-        for name, gap in (("extra_store", "memory-effect"), ("volatile_op", "volatile-effect"),
-                          ("unknown_implicit_write", "unknown-implicit-write"), ("irreducible_loop", "irreducible-loop")):
+        for name, gap in (("volatile_op", "volatile-effect"), ("unknown_implicit_write", "unknown-implicit-write"),
+                          ("irreducible_loop", "irreducible-loop")):
             row = self.rows[name]
             with self.subTest(name=name):
                 self.assertIn(row["status"], ("UNSUPPORTED", "UNKNOWN"))
                 self.assertIn(gap, [g["name"] for g in row["gaps"]])
                 self.assertEqual(row["coverage"], "partial")
-        self.assertEqual(self.region("extra_store")["status"], "REGION_PROVED")
+        # Phase 2.8: memory is observed at a return, so an additional plain store is a difference of the functions.
+        # The changed region is still correct. test_strict_replay replays this refutation.
+        row = self.expect("extra_store", "REFUTED", 1)
+        self.assertEqual((row["scope"], row["basis"]), ("Function", "function-refutation"))
+        self.assertEqual(row["function"]["ends"], dict(old="returns", new="returns"))
+        self.assertEqual(self.document("extra_store", "contract.json")["memory"], row["memory"])
+        self.assertEqual([row["memory"][k] for k in ("model", "scope", "interference", "spaces")],
+                         ["sequential", "one-execution-context", "no-other-agent", [1]])
         # Phase 2.6: both sides have the same undefined value, with one use. The theorem includes it, and the gap stays listed.
         row = self.rows["nondeterministic_value"]
         self.assertEqual((row["status"], row["coverage"], row["scope"]), ("PROVED", "partial", "Function"))
@@ -253,6 +260,10 @@ class Batch(unittest.TestCase):
         answer = json.loads(run.stdout)
         self.assertEqual((answer["status"], answer["libraryChecks"]), ("ACCEPTED", 1))
         self.assertTrue(all(m["status"] in ("ACCEPTED", "NO_EVIDENCE") for m in answer["manifests"]))
+        store, = (m for m in answer["manifests"] if m["evidence"].endswith("-extra_store"))
+        self.assertEqual((store["status"], store["claim"]["status"], store["claim"]["basis"]),
+                         ("ACCEPTED", "REFUTED", "function-refutation"))
+        self.assertEqual(store["function"]["memory"]["interference"], "no-other-agent")
 
 
 if __name__ == "__main__":
