@@ -311,7 +311,15 @@ def declared(graph):
 def without_flags(graph):
     """(graph with the declared formats, licence) of float_flags.py. A flag without a stated meaning is a gap.
 
-    The formats come first: float_flags.py writes a class test or a choice with the type of the operand."""
+    The formats come first: float_flags.py writes a class test or a choice with the type of the operand.
+    All operands of ONE instruction with an undefined register share a value (region_choice.py). A value flag gives several
+    instructions, and each one would have a value of its own. So this form is a gap too.
+    """
+    if flagged := [ins for ins in graph["instrs"] if float_flags.expands(ins)]:
+        always, sometimes = region_choice.undefined_values(graph)
+        for ins in flagged:
+            if any(region_choice.source(r) in always | sometimes for r in ins["reads"]):
+                raise Unsupported("fp-flags: undefined operand of " + ins["opKey"])
     try:
         return float_flags.expanded(declared(graph))
     except float_flags.Gap as exc:
@@ -666,7 +674,10 @@ class FPProgram(ChoiceProgram):
             dict(insts=[echo_site(i) for i in insts], term=echo_term(term)) for insts, term in self.blocks])
 
     def licences(self):
-        """[block, position, rewrite flags] for each operation with a rewrite flag, in the order of the program."""
+        """[block, position, flags] for each operation with a rewrite flag, in the order of the program.
+
+        `checked` in the flags is not a permission: see float_flags.py.
+        """
         rows = []
         for name, flags in self.licence.items():
             b, k = self.where[self.index[name], 0]

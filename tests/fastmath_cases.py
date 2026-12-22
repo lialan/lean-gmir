@@ -17,6 +17,7 @@ from float_cases import F32, narrow, wide
 FALSE = test("f32", "%9:_(i1) = G_CONSTANT i1 false")
 INF = "%4:_(f32) = G_FCONSTANT float 0x7FF0000000000000"
 ONE_INPUT = ("f32", "$vgpr0")
+FAST_WORDS = "nnan ninf nsz arcp contract afn reassoc "
 
 
 def cmp(p, flags="", a="%2", b="%3", to="%9", ty="f32"):
@@ -44,7 +45,7 @@ NEVER = ["%1:_(i32) = COPY $vgpr0", "%4:_(i32) = G_CONSTANT i32 0", "$vgpr0 = CO
 
 def select(flags, second="%3"):
     return ["%2:_(f32) = COPY $vgpr0", "%3:_(f32) = COPY $vgpr1", "%0:_(i32) = COPY $vgpr2", "%1:_(i1) = G_TRUNC %0(i32)",
-            "%5:_(f32) = G_FCONSTANT float +qnan", f"%9:_(f32) = {flags}G_SELECT %1(i1), %2, {second}", "$vgpr0 = COPY %9(f32)"]
+            "%5:_(f32) = G_FCONSTANT float f0x7FC00000", f"%9:_(f32) = {flags}G_SELECT %1(i1), %2, {second}", "$vgpr0 = COPY %9(f32)"]
 
 
 FIRST = ["%2:_(f32) = COPY $vgpr0", "$vgpr0 = COPY %2(f32)"]
@@ -246,7 +247,24 @@ LICENCES = {
     # 29C15: flags of two instructions do not add up.
     "no_union": (separate(C, A), fused(), False),
     "intersection": (separate(C + A, C + R), fused(C), True),
+    # 29C15: a value flag and a rewrite flag on one instruction. The value flag is a condition of the ORIGINAL value.
+    "fuse_fast": (separate(FAST_WORDS, FAST_WORDS), fused(), True),
+    # With the largest number M, (-M + M) + M is M, and -M + (M + M) is an infinity. The new sum has no `ninf`.
+    "reassociate_ninf": (left(R, R + "ninf "), right(), True),
+    "reassociate_ninf_moved": (left(R, R + "ninf "), right("", "ninf "), None),
+    # +0 / 2^-149 is +0, and +0 * (1 / 2^-149) is a NaN. The new product has no `nnan`.
+    "reciprocal_nnan": (divide(A + "nnan "), reciprocal(), True),
+    "reciprocal_nnan_moved": (divide(A + "nnan "), reciprocal("", "nnan "), None),
 }
+
+
+# name -> the arguments for which the original value is a number, and the rewritten value is not.
+LOST = {"reassociate_ninf": (0xFF7FFFFF, HUGE, HUGE), "reciprocal_nnan": (ZERO, 1, ZERO)}
+
+
+def undefined(flags):
+    """One register without a value at the two operands. Both operands have one value."""
+    return ["%0:_(f32) = IMPLICIT_DEF", f"%1:_(f32) = {flags}G_FSUB %0, %0", "$vgpr0 = COPY %1(f32)"]
 
 
 def estimate(op):
@@ -259,6 +277,8 @@ GAPS = {
     "nsz_minnum": (binary("nsz G_FMINNUM", ARG0, ARG1), "fp-flags: nsz on G_FMINNUM"),
     "nsz_select": (select("nsz "), "fp-flags: nsz on G_SELECT"),
     "nnan_fmad": (three("%4:_(f32) = nnan G_FMAD %0, %1, %2"), "fp-flags: nnan on G_FMAD"),
+    "nsz_undefined": (undefined("nsz "), "fp-flags: undefined operand of G_FSUB"),
+    "nnan_undefined": (undefined("nnan "), "fp-flags: undefined operand of G_FSUB"),
     "nneg_signed": (convert("nneg G_SITOFP"), "fp-flags: nneg on G_SITOFP"),
     "nnan_s16": (half_sign("s16", "%9:_(s16) = nnan G_FNEG %2", result="%9"), "fp-format-unknown"),
     # Section E: an approximation has no meaning here, with or without a flag.
@@ -267,5 +287,4 @@ GAPS = {
     "reciprocal_estimate": (estimate("G_INTRINSIC intrinsic(@llvm.amdgcn.rcp), %0(f32)"), "llvm.amdgcn.rcp"),
 }
 
-__all__ = ["CHOICES", "F32", "FAST_WORDS", "GAPS", "LICENCES", "PAIRS", "wide"]
-FAST_WORDS = "nnan ninf nsz arcp contract afn reassoc "
+__all__ = ["CHOICES", "F32", "FAST_WORDS", "GAPS", "LICENCES", "LOST", "PAIRS", "wide"]

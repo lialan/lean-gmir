@@ -16,6 +16,9 @@ condition. GMIR/FPFlags.lean proves the meaning (`guard_eval`).
 
 A REWRITE flag (contract, reassoc, arcp, afn) changes no result. It permits another expression, and only if EACH
 instruction of the expression has the flag. `expanded` returns these flags as the licence of the function.
+The mark `checked` in a licence is not a permission. It says that the instruction also has nnan, ninf or nneg, so
+instructions around it test its result. A rewrite must keep these tests on the ORIGINAL result, because the new
+expression can give a NaN or an infinity where the original one gives a number.
 GMIR/FPLicence.lean has the claim for them. A function with a licence gets no verdict from the production path.
 
 G_FCMP: LangRef.md says that only `nnan`, `ninf` and `reassoc` have an effect. The first two are above. The effect
@@ -31,6 +34,9 @@ REWRITE = ("contract", "reassoc", "arcp", "afn")
 FAST = ("nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc")
 # The class bits that make a value poison: signaling and quiet NaN, negative and positive infinity.
 CLASSES = {"nnan": 3, "ninf": 516}
+# The flags that can make a result poison, and the mark of an instruction that has one of them and a rewrite flag.
+POISON = (*CLASSES, "nneg")
+CHECKED = "checked"
 # The operand choice of `nsz`. The reader of the text cannot make this key.
 FLIP = "nsz:flip"
 
@@ -65,8 +71,14 @@ def flagged(ins):
     return bool(ins["flags"]) and ins["opKey"].split(" ")[0] in LEGAL
 
 
+def expands(ins):
+    """The instruction has a value flag with an effect, so several instructions read its operands."""
+    key = ins["opKey"].split(" ")[0]
+    return flagged(ins) and bool(set(VALUE) & set(ins["flags"]) - set(WITHOUT_EFFECT.get(key, ())))
+
+
 def expanded(graph):
-    """(graph without FP flags, licence). The licence maps the name of an instruction to its rewrite flags."""
+    """(graph without FP flags, licence). The licence maps the name of an instruction to its rewrite flags and `checked`."""
     if not any(map(flagged, graph["instrs"])):
         return graph, {}
     steps, licence = {}, {}
@@ -76,7 +88,8 @@ def expanded(graph):
             steps[ins["id"]], rewrites = instruction(ins)
             if rewrites:
                 # The operation itself has the licence, not the instructions around it.
-                licence[operation_name(steps[ins["id"]], ins)] = rewrites
+                checked = (CHECKED,) if set(POISON) & set(ins["flags"]) else ()
+                licence[operation_name(steps[ins["id"]], ins)] = (*rewrites, *checked)
     return dict(graph, instrs=[x for ins in graph["instrs"] for x in steps[ins["id"]]],
                 blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in steps[i]]) for b in graph["blocks"]]), licence
 
@@ -147,4 +160,4 @@ def common(licences, *names):
     return tuple(f for f in REWRITE if all(f in licences.get(n, ()) for n in names))
 
 
-__all__ = ["FAST", "FLIP", "Gap", "LEGAL", "REWRITE", "VALUE", "common", "expanded", "flagged"]
+__all__ = ["CHECKED", "FAST", "FLIP", "Gap", "LEGAL", "REWRITE", "VALUE", "common", "expanded", "expands", "flagged"]

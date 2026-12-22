@@ -57,6 +57,25 @@ flags of each instruction. There are two claims:
 A pair with neither claim is undecided. `Permitted.not_forbidden` proves that no
 pair has both claims.
 
+**A rewrite does not move a value flag.** The pin says that `nnan` is on a
+rewritten instruction only if that instruction cannot have a NaN, "given the
+original flags". So `nnan` and `ninf` stay conditions of the original value:
+
+| Old function | Original value | Permitted new value | The flag on the new instruction |
+| --- | --- | --- | --- |
+| `arcp nnan` +0 / 2⁻¹⁴⁹ | +0 | +0 * (1 / 2⁻¹⁴⁹), a NaN | poison, not permitted |
+| `reassoc`, then `reassoc ninf`: (−M + M) + M, with the largest number M | M | −M + (M + M), an infinity | poison, not permitted |
+
+`FPProgram.licences` gives the mark `checked` to an instruction with a rewrite
+flag and `nnan`, `ninf` or `nneg`. The rule for such an instruction
+(`Put.guarded`) keeps the original instruction and its tests, and only the last
+`G_SELECT` returns the new value. `Steps.checked` proves that no rewrite removes
+the original instruction. `ninf_not_moved`, `ninf_tests_stay` and
+`nnan_tests_stay` in `RegionLicence.lean` are the regression theorems.
+
+The new value can be the operand of another instruction. A value flag of that
+instruction tests the new value, because it is an operand of the instruction.
+
 ## Cases of each flag
 
 Each result was written from `LangRef.md` before the first run.
@@ -77,6 +96,11 @@ Each result was written from `LangRef.md` before the first run.
   intersection (`intersection`).
 - Two value flags can permit more than each one: `x * +0` to +0 needs `nnan` and
   `nsz` (`nnan_nsz_mul_zero`).
+- `fast` on a product and on a sum permits the fused operation (`fuse_fast`). The
+  tests of both original instructions stay.
+- A value flag on an instruction with an undefined operand is a gap. All operands
+  with one undefined register share a value, and the tests of the flag would each
+  have a value of their own.
 - A flag does not replace the environment. `strictfp`, a fast-math attribute and
   another denormal mode stay gaps (`Import.test_the_environment`). The flags are in
   the graph, and the graph is in each evidence file. So evidence for one set of

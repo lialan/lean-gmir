@@ -23,7 +23,7 @@ import float_env
 import float_flags
 import region_float as rf
 from convert_cases import CASES as ROUNDINGS, OPEN, PAIRS as CONVERSIONS
-from fastmath_cases import CHOICES, FAST_WORDS, GAPS, LICENCES, PAIRS, binary, cmp, literal, separate, three
+from fastmath_cases import CHOICES, FAST_WORDS, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
 from flag_ledger import AXIOM_LISTS, LEDGER, MINIMUM
 from float_arith_cases import test as compare
 from region_choice import behaviors, refines
@@ -185,6 +185,16 @@ class Execution(unittest.TestCase):
                         with self.subTest(name=name, x=hex(x), y=hex(y)):
                             self.assertEqual(refines(*(behaviors(p.at(env), entry(x, y, 0)) for p in sides)), expected)
 
+    def test_a_rewrite_does_not_move_a_value_flag(self):
+        """`Put.guarded` in GMIR/FPLicence.lean. No permitted value is poison here, so a flag on the new instruction is wrong."""
+        for name, xs in LOST.items():
+            old, new, _ = LICENCES[name]
+            for env in ENVS:
+                with self.subTest(name=name, env=env):
+                    permitted = outcomes(program(old), *xs, env=env) | outcomes(program(new), *xs, env=env)
+                    self.assertNotIn("poison", permitted)
+                    self.assertEqual(outcomes(program(LICENCES[name + "_moved"][1]), *xs, env=env), {"poison"})
+
     def test_pairs(self):
         """A pair that the production path proves has no counterexample here, and a refuted one has one."""
         # 0x7FF80000 is the upper half of a NaN in f64.
@@ -234,7 +244,7 @@ class Import(unittest.TestCase):
         self.assertEqual(set(FAST_WORDS.split()), set(float_flags.FAST))
         p = program(binary(FAST_WORDS + "G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
         (_, _, flags), = p.licences()
-        self.assertEqual(flags, list(float_flags.REWRITE))
+        self.assertEqual(flags, [*float_flags.REWRITE, float_flags.CHECKED])
         values = program(binary("nnan ninf nsz G_FADD", "COPY $vgpr0", "COPY $vgpr1"))
         self.assertEqual((p.echo(), values.licences()), (values.echo(), []))
         self.gap(binary("fast G_FADD", "COPY $vgpr0", "COPY $vgpr1"), ".")
@@ -243,7 +253,7 @@ class Import(unittest.TestCase):
         """The value flags add instructions. The licence stays at the operation."""
         p = program(separate("nnan contract ", "nsz arcp "))
         kinds = {tuple(flags): p.blocks[b][0][k][0:2] for b, k, flags in p.licences()}
-        self.assertEqual(kinds, {("contract",): ("arith", "mul"), ("arcp",): ("arith", "add")})
+        self.assertEqual(kinds, {("contract", "checked"): ("arith", "mul"), ("arcp",): ("arith", "add")})
 
     def test_the_environment(self):
         """29C15: a flag does not replace the evidence for the environment."""
@@ -465,7 +475,7 @@ class Lean(unittest.TestCase):
             name: [expected, program(old).echo(), program(new).echo()] for name, (old, new, expected, _) in CHOICES.items()})
 
     def test_licences(self):
-        self.assertEqual(self.table("tests/RegionLicence.lean", 5), {
+        self.assertEqual(self.table("tests/RegionLicence.lean", 9), {
             name: [expected, *(x for p in map(program, (old, new)) for x in (p.echo(), p.licences()))]
             for name, (old, new, expected) in LICENCES.items()})
 

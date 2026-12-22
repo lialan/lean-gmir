@@ -56,10 +56,10 @@ LEDGER = {
     "29C07": row(TRIPS, functions=["guarded_trip", "guarded_trip_wide"],
                  mathematics=["trip_bounded", "trip_width", "trip_masked", "trip_rule", "needs_the_fact"],
                  missing=["2.7 A: the search for a fact of an edge in the production path"]),
-    "29C08": flag("nnan_", undecided=["nnan_fmad", "nnan_s16"], mathematics=["guard_select", "nan_mask"],
+    "29C08": flag("nnan_", undecided=["nnan_fmad", "nnan_s16", "nnan_undefined"], mathematics=["guard_select", "nan_mask"],
                   tests=[MEANING + "test_arithmetic", MEANING + "test_extrema"], missing=[C2]),
     "29C09": flag("ninf_", mathematics=["inf_mask", "isInf_class"], tests=[MEANING + "test_arithmetic"], missing=[C2]),
-    "29C10": row(["compare_without_effect", "compare_nsz_self"], names(CHOICES, "nsz_"), undecided=["nsz_minnum", "nsz_select"],
+    "29C10": row(["compare_without_effect", "compare_nsz_self"], names(CHOICES, "nsz_"), undecided=["nsz_minnum", "nsz_select", "nsz_undefined"],
                  mathematics=["flipRun_other"], tests=[MEANING + "test_arithmetic", MEANING + "test_fused"], missing=[C2]),
     "29C11": row(licences=["fuse", "fuse_keeps_flag", "fuse_without", "fuse_only_mul", "fuse_only_add", "fuse_not_required",
                            "contract_added", "contract_is_not_reassoc"], mathematics=["Step.not_idle"], missing=[LICENCE]),
@@ -72,9 +72,11 @@ LEDGER = {
                  missing=[LICENCE, "section E: a source for an accuracy limit"]),
     # `ui_nneg` and `nneg_*` are the flag of G_UITOFP. No ID names it, and the import must not drop it.
     "29C15": row([*names(PAIRS, "both_", "one_", "nneg_"), "ui_nneg"], ["nnan_nsz_mul_zero", "nnan_mul_zero"],
-                 licences=["no_union", "intersection"], undecided=["nofpexcept", "nneg_signed"],
-                 mathematics=["guarded_refines", "Permitted.not_forbidden"],
-                 tests=["test_region_fastmath.Import.test_fast_is_the_seven_flags", "test_region_fastmath.Import.test_the_environment",
+                 licences=["no_union", "intersection", "fuse_fast", "reassociate_ninf", "reciprocal_nnan"],
+                 undecided=["nofpexcept", "nneg_signed", "reassociate_ninf_moved", "reciprocal_nnan_moved"],
+                 mathematics=["guarded_refines", "Permitted.not_forbidden", "Steps.checked"],
+                 tests=["test_region_fastmath.Execution.test_a_rewrite_does_not_move_a_value_flag",
+                        "test_region_fastmath.Import.test_fast_is_the_seven_flags", "test_region_fastmath.Import.test_the_environment",
                         "test_region_fastmath.Import.test_each_flag_is_modeled_or_a_gap"], missing=[C2, LICENCE]),
 }
 # These two CHOICES show the two flags together, so they are in the row 29C15 only.

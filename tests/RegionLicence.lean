@@ -1,3 +1,4 @@
+import GMIR.FPFlags
 import GMIR.FPFusedRules
 import GMIR.FPLicence
 import Lean.Elab.Tactic.ElabTerm
@@ -64,6 +65,38 @@ def third (g : Flags) : Flagged := [arg0, lit 1 0x40400000, (.arith .div S 2 0 1
 def product : Flagged := [arg0, lit 1 0x3eaaaaaa, (.arith .mul S 2 0 1 4, N), write 2]
 def root (g : Flags) : Flagged := [arg0, (.root S 1 0 3, g), write 1]
 
+/-! With a value flag. `mask` is 3 for `nnan`, 516 for `ninf` and 519 for both. -/
+
+def AN : Flags := { arcp := true, checked := true }
+def RI : Flags := { reassoc := true, checked := true }
+def FAST : Flags := { contract := true, reassoc := true, arcp := true, afn := true, checked := true }
+
+/-- The tests of an operation with the operands `x` and `y` and the result `v`. `r` is the first new register, and `r + 5`
+    is the condition. -/
+def tests (mask x y v r : Nat) : Flagged :=
+  [det ⟨1, r, .fpClass mask (.input x : Expr 32)⟩, det ⟨1, r + 1, .fpClass mask (.input y : Expr 32)⟩,
+   det ⟨1, r + 2, .fpClass mask (.input v : Expr 32)⟩, det ⟨1, r + 3, .bin .or (.input r) (.input (r + 1))⟩,
+   det ⟨1, r + 4, .bin .or (.input (r + 3)) (.input (r + 2))⟩, det ⟨1, r + 5, guardExpr (.input (r + 4))⟩]
+
+def divideChecked : Flagged :=
+  [arg0, arg1, (.arith .div S 2 0 1 11, AN)] ++ (tests 3 0 1 2 3 ++ select 32 9 8 2 :: [write 9])
+/-- `nnan` moved to the new product. -/
+def reciprocalMoved : Flagged :=
+  [arg0, arg1, lit 2 ONE, (.arith .div S 3 2 1 13, N), (.arith .mul S 4 0 3 14, N)] ++
+    (tests 3 0 3 4 5 ++ select 32 11 10 4 :: [write 11])
+def leftChecked : Flagged :=
+  [arg0, arg1, arg2, (.arith .add S 3 0 1 13, R), (.arith .add S 4 3 2 14, RI)] ++
+    (tests 516 3 2 4 5 ++ select 32 11 10 4 :: [write 11])
+/-- `ninf` moved to the new outer sum. -/
+def rightMoved : Flagged :=
+  [arg0, arg1, arg2, (.arith .add S 3 1 2 13, N), (.arith .add S 4 0 3 14, N)] ++
+    (tests 516 0 3 4 5 ++ select 32 11 10 4 :: [write 11])
+/-- `fast` on both instructions. -/
+def separateFast : Flagged :=
+  [arg0, arg1, arg2, (.flip S 3 0 24, N), (.flip S 4 1 25, N), (.arith .mul S 5 3 4 26, FAST)] ++
+    ((tests 519 0 1 5 6 ++ select 32 12 11 5 :: [(.flip S 13 12 27, N), (.flip S 14 2 28, N)]) ++
+      (.arith .add S 15 13 14 29, FAST) :: (tests 519 12 2 15 16 ++ select 32 22 21 15 :: [write 22]))
+
 def Claim (expected : Option Bool) (old new : Flagged) : Prop :=
   match expected with
   | some true => Permitted tag obs old new
@@ -117,10 +150,10 @@ theorem site_value (env : FPEnv) (op : FPOp) (n : Nat) {x y : BitVec 32} {r : Na
 /-! ## 29C11: `contract` -/
 
 /-- One rewrite, and then the same operation with other register numbers. The product stays for its other uses. -/
-theorem fuse (g h k : Flags) (hg : g.contract = true) (hh : h.contract = true) (hk : idle (fused k) = true) :
+theorem fuse (g h k : Flags) (hg : g.contract = true) (hh : h.contract = true) (free : h.checked = false) (hk : idle (fused k) = true) :
     Permitted tag obs (separate g h) (fused k) := by
-  refine ⟨hk, _, .step (.contract (pre := [arg0, arg1, arg2]) (mid := []) (post := [write 4]) (v := 5) rfl (by decide)
-    ⟨hg, hh⟩ (by decide +kernel) (by kernel_rfl)) (.refl _), ?_⟩
+  refine ⟨hk, _, .step (.contract (pre := [arg0, arg1, arg2]) (mid := []) (v := 5) rfl
+    (.plain (post := [write 4]) free) (by decide) ⟨hg, hh⟩ (by decide +kernel) (.here rfl) (by kernel_rfl)) (.refl _), ?_⟩
   refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
   exact ⟨[0, 0, 0, 0, ns.tail.tail.tail.headD 0], _, _, rfl, rfl, siteValue₃_refines _ r0 r1 r2⟩
 
@@ -135,8 +168,8 @@ theorem no_fuse (g h : Flags) (i : idle (separate g h) = true) : Forbidden tag o
 
 /-- The new flags permit a fusion that the old function does not permit. -/
 theorem contract_added : Forbidden tag obs (separate N N) (separate C C) := by
-  refine ⟨by decide, _, .step (.contract (pre := [arg0, arg1, arg2]) (mid := []) (post := [write 4]) (v := 5) rfl
-    (by decide) ⟨rfl, rfl⟩ (by decide +kernel) (by kernel_rfl)) (.refl _), ?_⟩
+  refine ⟨by decide, _, .step (.contract (pre := [arg0, arg1, arg2]) (mid := []) (v := 5) rfl
+    (.plain (post := [write 4]) rfl) (by decide) ⟨rfl, rfl⟩ (by decide +kernel) (.here rfl) (by kernel_rfl)) (.refl _), ?_⟩
   exact differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32 rfl rfl
     (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
@@ -159,8 +192,8 @@ theorem no_order (g h k l : Flags) (i : idle (left g h) = true) : Forbidden tag 
   ⟨i, _, .refl _, order_differs g h k l⟩
 
 theorem reassociate : Permitted tag obs (left R R) (right N N) := by
-  refine ⟨by decide, _, .step (.reassoc (pre := [arg0, arg1, arg2]) (mid := []) (post := [write 4]) (s' := 9) (v := 10)
-    (v' := 11) rfl (by decide) ⟨rfl, rfl⟩ (by decide +kernel)
+  refine ⟨by decide, _, .step (.reassoc (pre := [arg0, arg1, arg2]) (mid := []) (s' := 9) (v := 10) (v' := 11) rfl
+    (.plain (post := [write 4]) rfl) (by decide) ⟨rfl, rfl⟩ (by decide +kernel) (.here rfl)
     ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩) (.refl _), ?_⟩
   refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
   exact ⟨[0, 0, 0, 0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
@@ -169,8 +202,8 @@ theorem reassociate : Permitted tag obs (left R R) (right N N) := by
 /-! ## 29C13: `arcp` -/
 
 theorem reciprocal_permitted : Permitted tag obs (divide A) (reciprocal N N) := by
-  refine ⟨by decide, _, .step (.reciprocal (pre := [arg0, arg1]) (post := [write 2]) (k := 10) (q := 11) (v := 12)
-    (v' := 13) rfl (by decide) rfl (by decide) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩) (.refl _), ?_⟩
+  refine ⟨by decide, _, .step (.reciprocal (pre := [arg0, arg1]) (k := 10) (q := 11) (v := 12) (v' := 13) rfl
+    (.plain (post := [write 2]) rfl) (by decide) rfl (by decide) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩) (.refl _), ?_⟩
   refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
   exact ⟨[0, 0, 0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₂_refines _ r0 (siteValue₂_refines _ (.refl _) r1)⟩
@@ -186,12 +219,140 @@ theorem reciprocal_without : Forbidden tag obs (divide N) (reciprocal N N) :=
         (by kernel_rfl) (site_value (r := 0x3fd55555) env .div _ (by decide +kernel) (by decide +kernel) (by decide +kernel))⟩⟩)
     (by decide)⟩
 
+/-! ## 29C15: a rewrite flag and a value flag on one instruction
+
+The tests of `nnan` and `ninf` read the original result. A finite original value stays without poison. -/
+
+/-- The result of the tests of a value flag. The tests read `x`, `y` and `v`, and the returned value is `e`. -/
+def checkedValue (mask : Nat) (x y v e : Value 32) : Value 32 :=
+  let bad := Op.or.eval (Op.or.eval (FPBits.classify mask x) (FPBits.classify mask y)) (FPBits.classify mask v)
+  choose (GMIR.requireBit (compareVal .eq (Overflow.uadd.eval bad bad).2 (.val 0#1)) (Op.add.eval bad bad)) e e
+
+theorem choose_refines (c : Value 1) (e : Value 32) : Refines (choose c e e) e := by
+  cases c with
+  | poison => trivial
+  | val b => simp only [choose]; split <;> exact .refl _
+
+theorem checked_refines (mask : Nat) (x y v : Value 32) {e e' : Value 32} (h : Refines e e') :
+    Refines (checkedValue mask x y v e) e' := (choose_refines _ e).trans h
+
+theorem cast_refines {x x' y y' : Value 32} (h : Refines x y) (p : x = x') (q : y = y') : Refines x' y' := by
+  rw [← p, ← q]; exact h
+
+def flipped (n : Nat) (x : Value 32) : Value 32 := siteValue 32 (flipRun S) (n % 2 ^ 1) x
+theorem flipped_zero (x : Value 32) : flipped 0 x = x := by
+  cases x with
+  | poison => rfl
+  | val b => simp only [flipped, siteValue, Nat.zero_mod, flipRun_even, BitVec.ofNat_toNat, BitVec.setWidth_eq]
+
+/-- `a * (1 / b)` in the place of `a / b`. The tests still read the quotient. -/
+def divideRewritten : Flagged :=
+  [arg0, arg1, lit 40 ONE, (.arith .div S 41 40 1 43, A), (.arith .mul S 42 0 41 44, A), (.arith .div S 2 0 1 11, AN)] ++
+    (tests 3 0 1 2 3 ++ select 32 9 8 42 :: [write 9])
+theorem divide_step : Step obs divideChecked divideRewritten :=
+  .reciprocal (pre := [arg0, arg1]) rfl
+    (.guarded (chk := tests 3 0 1 2 3) (post := [write 9]) (r := 9) (g := 8) (e := 42) rfl (by decide +kernel) (by kernel_rfl))
+    (by decide) rfl (by decide) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
+
+theorem reciprocal_checked : Permitted tag obs divideChecked (reciprocal N N) := by
+  refine ⟨by decide, _, .step divide_step (.refl _), ?_⟩
+  refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
+  refine ⟨[0, 0, 0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
+  exact cast_refines (checked_refines 3 (so 32 vgpr0) (so 32 vgpr1) (site env .div 0 (so 32 vgpr0) (so 32 vgpr1))
+    (siteValue₂_refines (run := arithRun env .mul S) (ns.tail.tail.tail.tail.headD 0 % 2 ^ S.coins) r0
+      (siteValue₂_refines (run := arithRun env .div S) (ns.tail.tail.tail.headD 0 % 2 ^ S.coins) (.refl (.val 0x3f800000#32)) r1)))
+    (by kernel_rfl) (by kernel_rfl)
+
+/-- `a + (b + c)` in the place of `(a + b) + c`. The tests still read the original sum. -/
+def leftRewritten : Flagged :=
+  [arg0, arg1, arg2, (.arith .add S 3 0 1 13, R), (.arith .add S 41 1 2 43, R), (.arith .add S 42 0 41 44, R),
+    (.arith .add S 4 3 2 14, RI)] ++ (tests 516 3 2 4 5 ++ select 32 11 10 42 :: [write 11])
+theorem left_step : Step obs leftChecked leftRewritten :=
+  .reassoc (pre := [arg0, arg1, arg2]) (mid := []) rfl
+    (.guarded (chk := tests 516 3 2 4 5) (post := [write 11]) (r := 11) (g := 10) (e := 42) rfl (by decide +kernel) (by kernel_rfl))
+    (by decide) ⟨rfl, rfl⟩ (by decide +kernel) (.here rfl) ⟨by kernel_rfl, by kernel_rfl, by kernel_rfl⟩
+
+theorem reassociate_checked : Permitted tag obs leftChecked (right N N) := by
+  refine ⟨by decide, _, .step left_step (.refl _), ?_⟩
+  refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
+  refine ⟨[0, 0, 0, 0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
+  exact cast_refines (checked_refines 516 (site env .add 0 (so 32 vgpr0) (so 32 vgpr1)) (so 32 vgpr2)
+      (site env .add 0 (site env .add 0 (so 32 vgpr0) (so 32 vgpr1)) (so 32 vgpr2))
+    (siteValue₂_refines (run := arithRun env .add S) (ns.tail.tail.tail.tail.headD 0 % 2 ^ S.coins) r0
+      (siteValue₂_refines (run := arithRun env .add S) (ns.tail.tail.tail.headD 0 % 2 ^ S.coins) r1 r2)))
+    (by kernel_rfl) (by kernel_rfl)
+
+/-- With the largest number M, (-M + M) + M is M, and -M + (M + M) is an infinity. The rewritten function returns the
+    infinity. A function with `ninf` on the new sum returns poison, so this rewrite does not permit it. -/
+theorem ninf_not_moved : (oneBlock tag obs (erase leftRewritten)).Refuted (oneBlock tag obs (erase rightMoved)) := by
+  refine refuted_of_run (entry 0xff7fffff 0x7f7fffff 0x7f7fffff) [] rfl rfl fun env => ?_
+  have inner (n : Nat) : site env .add n (.val 0x7f7fffff#32) (.val 0x7f7fffff#32) = .val 0x7f800000#32 :=
+    site_value (r := 0x7f800000) env .add n (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have outer (n : Nat) : site env .add n (.val 0xff7fffff#32) (.val 0x7f800000#32) = .val 0x7f800000#32 :=
+    site_value (r := 0x7f800000) env .add n (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have zero (n : Nat) : site env .add n (.val 0xff7fffff#32) (.val 0x7f7fffff#32) = .val 0#32 :=
+    site_value (r := 0) env .add n (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have last (n : Nat) : site env .add n (.val 0#32) (.val 0x7f7fffff#32) = .val 0x7f7fffff#32 :=
+    site_value (r := 0x7f7fffff) env .add n (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  refine ⟨_, rfl, fun ns => ⟨_, rfl, fun h => ?_⟩⟩
+  refine not_refines_poison (a := 0x7f800000#32) ?_ ?_ (h (32, vgpr0) (by decide))
+  · refine Eq.trans (b := checkedValue 516 (site env .add (ns.tail.tail.tail.headD 0) (.val 0xff7fffff#32) (.val 0x7f7fffff#32))
+      (.val 0x7f7fffff#32) (site env .add (ns.tail.tail.tail.tail.tail.tail.headD 0)
+        (site env .add (ns.tail.tail.tail.headD 0) (.val 0xff7fffff#32) (.val 0x7f7fffff#32)) (.val 0x7f7fffff#32))
+      (site env .add (ns.tail.tail.tail.tail.tail.headD 0) (.val 0xff7fffff#32)
+        (site env .add (ns.tail.tail.tail.tail.headD 0) (.val 0x7f7fffff#32) (.val 0x7f7fffff#32)))) (by kernel_rfl) ?_
+    rw [inner, outer, zero, last]
+    kernel_rfl
+  · refine Eq.trans (b := checkedValue 516 (.val 0xff7fffff#32) (site env .add 0 (.val 0x7f7fffff#32) (.val 0x7f7fffff#32))
+      (site env .add 0 (.val 0xff7fffff#32) (site env .add 0 (.val 0x7f7fffff#32) (.val 0x7f7fffff#32)))
+      (site env .add 0 (.val 0xff7fffff#32) (site env .add 0 (.val 0x7f7fffff#32) (.val 0x7f7fffff#32)))) (by kernel_rfl) ?_
+    rw [inner, outer]
+    kernel_rfl
+
+/-- The tests of `ninf` around the new sum. No sequence of rewrites gives this function. -/
+def leftWrong : Flagged :=
+  [arg0, arg1, arg2, (.arith .add S 3 0 1 13, R), (.arith .add S 41 1 2 43, R), (.arith .add S 4 0 41 44, R)] ++
+    (tests 516 3 2 4 5 ++ select 32 11 10 4 :: [write 11])
+theorem ninf_tests_stay : ¬ Steps obs leftChecked leftWrong := fun h => by
+  have := h.checked (x := (.arith .add S 4 3 2 14, RI)) rfl (by simp [leftChecked])
+  simp [leftWrong, arg0, arg1, arg2, det, tests, select, write, R, RI] at this
+
+/-- The same for `nnan` and `arcp`: +0 / 2^-149 is +0, and the product of +0 and the infinite inverse is a NaN. -/
+def divideWrong : Flagged :=
+  [arg0, arg1, lit 40 ONE, (.arith .div S 41 40 1 43, A), (.arith .mul S 2 0 41 44, A)] ++
+    (tests 3 0 1 2 3 ++ select 32 9 8 2 :: [write 9])
+theorem nnan_tests_stay : ¬ Steps obs divideChecked divideWrong := fun h => by
+  have := h.checked (x := (.arith .div S 2 0 1 11, AN)) rfl (by simp [divideChecked])
+  simp [divideWrong, arg0, arg1, lit, litInst, det, tests, select, write, A, AN] at this
+
+/-- `fast` on a product and a sum permits the fused operation. The tests of both instructions stay. -/
+theorem fuse_checked : Permitted tag obs separateFast (fused N) := by
+  refine ⟨by decide, _, .step (.contract (pre := [arg0, arg1, arg2, (.flip S 3 0 24, N), (.flip S 4 1 25, N)])
+    (mid := tests 519 0 1 5 6 ++ select 32 12 11 5 :: [(.flip S 13 12 27, N), (.flip S 14 2 28, N)]) (v := 43) rfl
+    (.guarded (chk := tests 519 12 2 15 16) (post := [write 22]) (r := 22) (g := 21) (e := 42) rfl (by decide +kernel)
+      (by kernel_rfl)) (by decide) ⟨rfl, rfl⟩ (by decide +kernel)
+    (.select (chk := tests 519 0 1 5 6) (mid := [(.flip S 13 12 27, N), (.flip S 14 2 28, N)]) (by decide +kernel)
+      (.flip (chk := []) (mid := [(.flip S 14 2 28, N)]) rfl (.here (by decide +kernel)))) (by kernel_rfl)) (.refl _), ?_⟩
+  refine refines rfl rfl (by kernel_rfl) fun env so sn r0 r1 r2 ns => ?_
+  refine ⟨List.replicate 15 0 ++ [ns.tail.tail.tail.headD 0], _, _, rfl, rfl, ?_⟩
+  let m := checkedValue 519 (so 32 vgpr0) (so 32 vgpr1)
+    (site env .mul 0 (flipped 0 (so 32 vgpr0)) (flipped 0 (so 32 vgpr1)))
+    (site env .mul 0 (flipped 0 (so 32 vgpr0)) (flipped 0 (so 32 vgpr1)))
+  have value : Refines
+      (siteValue₃ 32 (fusedRun env .fma S) (ns.tail.tail.tail.headD 0 % 2 ^ FPFused.fma.coins S) (flipped 0 (so 32 vgpr0))
+        (flipped 0 (so 32 vgpr1)) (flipped 0 (so 32 vgpr2)))
+      (siteValue₃ 32 (fusedRun env .fma S) (ns.tail.tail.tail.headD 0 % 2 ^ FPFused.fma.coins S) (sn 32 vgpr0) (sn 32 vgpr1)
+        (sn 32 vgpr2)) := by
+    simp only [flipped_zero]; exact siteValue₃_refines _ r0 r1 r2
+  exact cast_refines (checked_refines 519 m (so 32 vgpr2) (site env .add 0 (flipped 0 m) (flipped 0 (so 32 vgpr2))) value)
+    (by kernel_rfl) (by kernel_rfl)
+
 /-! ## Report -/
 
 /-- tests/test_region_fastmath.py compares this table with the import of `LICENCES`. -/
 def cases : List Case :=
-  [⟨"fuse", some true, separate C C, fused N, fuse C C N rfl rfl (by decide)⟩,
-   ⟨"fuse_keeps_flag", some true, separate C C, fused C, fuse C C C rfl rfl (by decide)⟩,
+  [⟨"fuse", some true, separate C C, fused N, fuse C C N rfl rfl rfl (by decide)⟩,
+   ⟨"fuse_keeps_flag", some true, separate C C, fused C, fuse C C C rfl rfl rfl (by decide)⟩,
    ⟨"fuse_without", some false, separate N N, fused N, no_fuse N N (by decide)⟩,
    ⟨"fuse_only_mul", some false, separate C N, fused N, no_fuse C N (by decide)⟩,
    ⟨"fuse_only_add", some false, separate N C, fused N, no_fuse N C (by decide)⟩,
@@ -210,9 +371,18 @@ def cases : List Case :=
    ⟨"afn_other_value", none, divide F, reciprocal N N, .inl (by decide)⟩,
    ⟨"afn_added", none, root N, root F, .inr (by decide)⟩,
    ⟨"no_union", some false, separate C A, fused N, no_fuse C A (by decide)⟩,
-   ⟨"intersection", some true, separate CA CR, fused C, fuse CA CR C rfl rfl (by decide)⟩]
+   ⟨"intersection", some true, separate CA CR, fused C, fuse CA CR C rfl rfl rfl (by decide)⟩,
+   ⟨"fuse_fast", some true, separateFast, fused N, fuse_checked⟩,
+   ⟨"reassociate_ninf", some true, leftChecked, right N N, reassociate_checked⟩,
+   ⟨"reassociate_ninf_moved", none, leftChecked, rightMoved, .inl (by decide)⟩,
+   ⟨"reciprocal_nnan", some true, divideChecked, reciprocal N N, reciprocal_checked⟩,
+   ⟨"reciprocal_nnan_moved", none, divideChecked, reciprocalMoved, .inl (by decide)⟩]
 
 #print axioms cases
+#print axioms Steps.checked
+#print axioms ninf_not_moved
+#print axioms ninf_tests_stay
+#print axioms nnan_tests_stay
 #print axioms Step.not_idle
 #print axioms Permitted.not_forbidden
 #print axioms refines_of_runs
@@ -224,7 +394,8 @@ def flags (P : Flagged) : Json :=
   toJson (P.zipIdx.filterMap fun ((_, G), k) =>
     let names := (if G.contract then ["contract"] else []) ++ (if G.reassoc then ["reassoc"] else []) ++
       (if G.arcp then ["arcp"] else []) ++ (if G.afn then ["afn"] else [])
-    if names.isEmpty then none else some (toJson [toJson 0, toJson k, toJson names]))
+    if names.isEmpty then none
+    else some (toJson [toJson 0, toJson k, toJson (names ++ if G.checked then ["checked"] else [])]))
 
 open Lean in
 #eval IO.println (Json.mkObj (cases.map fun c => (c.name, toJson [toJson c.expected,
