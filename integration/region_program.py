@@ -598,12 +598,11 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # registers that MIR does not have get no number from the document.
     ups = {s: [n for name, n in real[s].names.items() if name.endswith(UP)] for s in ("old", "new")}
     size = max([real["old"].size, *(n + 1 for n in ups["old"])]) + real["new"].size + len(ups["new"])
-    # An operation can have operands for which the pin does not decide the behavior. Then the claim and each
-    # step hold in all readings (GMIR/Reading.lean, GMIR/ChoiceReading.lean). Without one, all readings are the
-    # same program.
+    # LLVM gives some operations a result on a range of operands only. Then the claim holds in all readings of a
+    # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and both sides stay in the range (GMIR/InRange.lean).
     each = region_partial.needs_check(*real.values())
     if each and total:
-        raise Unsupported("unspecified-result: no proof that each operand is in the range, so the old side can be undefined")
+        raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
     if each and choices and "facts" in doc:
         # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program.
         raise Unsupported("nondeterministic-value: contextual facts in each reading")
@@ -613,6 +612,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if floats and (each or "facts" in doc or "schedule" in doc):
         # The theorems of GMIR/FPProgram.lean are about one reading and one order of the instructions, without facts.
         raise Unsupported("nondeterministic-value: a conversion with facts, in each reading or in another order")
+    ranges = {}
+    if each:
+        try:
+            ranges = {s: region_partial.range_proof(real[s], target) for s in ("old", "new")}
+        except LookupError as exc:
+            raise Unsupported(region_partial.REASON + str(exc)) from exc
     aligned = doc["names"]["new"]
     require(type(aligned) is dict and all(type(n) is int and 0 <= n < size for n in aligned.values()),
             "composition.names range")
@@ -717,7 +722,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 for side, text in zip(("old", "new"), texts, strict=True):
                     parts[side].append(text)
                 if each and not region_partial.settled(lists):
-                    raise Unsupported("unspecified-result: a changed region with a choice and an operation "
+                    raise Unsupported(region_partial.REASON + "a changed region with a choice and an operation "
                                       "without a result for some operands")
                 claim = f"{rel(current)} {texts[0]} {texts[1]} {rel(step['to'])} :="
                 out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} "
@@ -750,9 +755,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 continue
             require(kind != "site", "composition site step")
             try:
-                needs = region_partial.matches(kind, lists, step)
+                needs = region_partial.matches(kind, lists, step) if each else None
             except LookupError as exc:
-                raise Unsupported(f"unspecified-result: {exc}") from exc
+                raise Unsupported(region_partial.REASON + str(exc)) from exc
             shared = kind in ("same", "step")
             if shared:
                 require(lists["old"] == lists["new"] and take["old"] >= 1, "composition shared step")
@@ -763,8 +768,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
             # answer has its own lists and its own theorem.
             edges = choices and lifted and any(region_partial.on_edge(i[2]) for s in lists.values() for i in s)
             if edges and kind == "region":
-                raise Unsupported("unspecified-result: the local certificate has one answer for a result "
-                                  "that fits on one side only")
+                raise Unsupported(region_partial.REASON + "the local certificate has one answer for a result that fits on one side only")
             by_edge = {}
             for edge in (False, True) if edges else (False,):
                 tag = f"{'x' * edge}_{b}_{k}"
@@ -971,7 +975,15 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         out.append(f"theorem top : old.{refines} new := {kind}.{refines}.rename top{stages[-2]} "
                    f"(W := {lean_list(f'({w}, {hex(m)})' for w, m in widths)}) "
                    f"(G := {lean_list(map(hex, entry))}) (by decide +kernel) (by decide +kernel)")
-    statement, proved = f"{kind}.{refines} Composition.old Composition.new", "top"
+    statement, proved = f"{kind}.Refines Composition.old Composition.new", "top"
+    if each:
+        # The kernel computes the bounds again from the certificate, for the two programs of the claim.
+        for side, (registers, bounds) in ranges.items():
+            shown = side if choices else side + ".withChoices"
+            out.append(f"theorem range_{side} : {shown}.InRange := ChoiceProgram.inRange_of_rangesOK "
+                       f"(T := {registers}) (Γ := {bounds}) (by decide +kernel)")
+        out.append(f"theorem inRange : {kind}.RefinesInRange old new := ⟨top, range_old, range_new⟩")
+        statement, proved = f"{kind}.RefinesInRange Composition.old Composition.new", "inRange"
     if total:
         # The old side returns on each admissible input. The kernel decides the rank certificate.
         ins = admissible(contract)
@@ -1045,7 +1057,7 @@ def lean_ending(end):
 
 
 def decisive(graphs, contract):
-    """Return a test of the inputs of a counterexample: do the readings of region_partial.py agree there?
+    """Return a test of the inputs of a counterexample: is each operation with a range decided there on both sides?
 
     It only helps the search. `render_refutation` decides. The programs are built at the first use.
     """
@@ -1054,16 +1066,14 @@ def decisive(graphs, contract):
     def test(inputs):
         if not found:
             try:
-                sides = {s: Program(graphs[s]) for s in ("old", "new")}
-                found.append(sides if region_partial.needs_check(*sides.values()) else None)
+                sides = [Program(graphs[s]) for s in ("old", "new")]
+                found.append(sides if region_partial.needs_check(*sides) else [])
             except (Unsupported, RegionError):
-                found.append(None)
-        if found[0] is None:
-            return True
+                found.append([])
         types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
         try:
-            region_partial.new_ends_by_product(
-                found[0], {(width(types[n]), location(n)): v for n, v in inputs.items()})
+            for side in found[0]:
+                region_partial.require_decided(side, {(width(types[n]), location(n)): v for n, v in inputs.items()})
         except (LookupError, Unsupported):
             return False
         return True
@@ -1101,7 +1111,7 @@ def render_refutation(graphs, inputs, ends, contract):
     # of one register, also of two functions, have values that no machine state gives.
     shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])
     require(not shared, f"a refutation cannot select registers that share storage: {shared}")
-    choices = sides["old"].CHOICES
+    choices, each = sides["old"].CHOICES, region_partial.needs_check(*sides.values())
     if above and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
@@ -1120,22 +1130,20 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
-    each = region_partial.needs_check(*sides.values())
     if above and each:
         raise Unsupported("unspecified-result: a refutation for each value of a register")
     if each and choices and floats:
         # `FPProgram.Refuted` is about one reading of the program.
         raise Unsupported("unspecified-result: a conversion in each reading")
-    if each and choices:
+    if each:
         try:
-            region_partial.require_fields(sides["new"], state, ends["new"]["coins"])
+            # The kernel decides it again. This gives the reason, and it examines one source execution only.
+            for side in ("old", "new"):
+                if not choices or side == "new":
+                    region_partial.require_decided(sides[side], state, ends["new"]["coins"] if choices else None)
         except LookupError as exc:
-            raise Unsupported(f"unspecified-result: {exc}") from exc
-    elif each:
-        try:
-            by_product = region_partial.new_ends_by_product(sides, state)
-        except LookupError as exc:
-            raise Unsupported(f"unspecified-result: {exc}") from exc
+            raise Unsupported(region_partial.REASON + str(exc)) from exc
+    start = f"(entryRegs {lean_list(entry)})"
     out = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option maxHeartbeats 0", PLACES,
            "namespace Refutation"]
     if choices:
@@ -1143,26 +1151,28 @@ def render_refutation(graphs, inputs, ends, contract):
         out += [f"def {side} : {kind} := {sides[side].lean()}" for side in ("old", "new")]
         if floats:
             # The pin leaves a part of the NaN results to the target. The refutation holds for each target.
-            negation, claim = "", "Refuted"
+            statement = "GMIR.FPProgram.Refuted Refutation.old Refutation.new"
             out.append(f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "
                        f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
+        elif each:
+            # The same execution refutes the claim in each reading, because each operand in it is in its range.
+            statement = f"GMIR.ChoiceProgram.RefutedInRange Refutation.old Refutation.new (GMIR.{start[1:]} {coins}"
+            out.append(f"theorem top : old.RefutedInRange new {start} {coins} := ⟨ChoiceProgram.not_refinesInSome "
+                       f"(z := {start}) (fuel := fun _ _ => {fuel}) (coins := fun _ _ => {coins}) (by decide +kernel), "
+                       f"ChoiceProgram.decidedAt_of_decides (fuel := {fuel}) (by decide +kernel), "
+                       "by decide +kernel, by decide +kernel⟩")
         else:
-            # The same execution refutes the claim for each answer to an open question of the pin.
-            given, claim, lemma = ("fun _ _ => ", "RefinesInSome", "not_refinesInSome") if each else (
-                "", "Refines", "not_refines_of_refutes")
-            negation = "¬ "
-            out.append(f"theorem top : ¬ old.{claim} new := ChoiceProgram.{lemma} (z := entryRegs {lean_list(entry)}) "
-                       f"(fuel := {given}{fuel}) (coins := {given}{coins}) (by decide +kernel)")
+            statement = "¬ GMIR.ChoiceProgram.Refines Refutation.old Refutation.new"
+            out.append("theorem top : ¬ old.Refines new := ChoiceProgram.not_refines_of_refutes "
+                       f"(z := entryRegs {lean_list(entry)}) (fuel := {fuel}) (coins := {coins}) (by decide +kernel)")
         # The recorded kind of the target end is part of the evidence, so the kernel checks it too.
         ending = ".done _" if ends["new"]["kind"] == "returns" else ".undef"
         run = "(new.at .none)" if floats else "new"
         out.append(f"theorem ends : (match {run}.follow {coins} (Program.init (entryRegs {lean_list(entry)})) with "
                    f"| {ending} => true | _ => false) = true := by decide +kernel")
         out.append("end Refutation")
-        statement = f"{kind}.{claim} Refutation.old Refutation.new"
-        out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
-                                   f"{negation}_root_.GMIR.{statement} := Refutation.top").replace("Composition.", "Refutation."))
-        return "\n".join(out) + "\n", sides, f"{negation}GMIR.{statement}"
+        out.append(refuted(statement))
+        return "\n".join(out) + "\n", sides, statement
     for side in ("old", "new"):
         blocks = [f"⟨{lean_list(map(lean_inst, insts))}, {lean_term(term)}⟩" for insts, term in sides[side].blocks]
         out.append(f"def {side} : Program := ⟨{lean_list(blocks)}, by decide +kernel⟩")
@@ -1170,22 +1180,22 @@ def render_refutation(graphs, inputs, ends, contract):
                f"new.endsAs (entryRegs {lean_list(entry)}) {evidence['new']} .{ends['new']['kind']}) = true := "
                "by decide +kernel")
     given_ends = f"(eo := {evidence['old']}) (en := {evidence['new']})"
-    statement = "Program.Refines Refutation.old Refutation.new"
-    total = contract["conclusion"] == TOTAL
+    statement = "¬ GMIR.Program.Refines Refutation.old Refutation.new"
     if each:
-        # The kernel runs both sides in each reading. No reading of the operations gives a refinement.
-        end = f"if r.product then {lean_ending(stop('undefined'))} else {evidence['new']}" if by_product else evidence["new"]
-        given_ends = f"(eo := {evidence['old']}) (ends := fun {'r' if by_product else '_'} => {end})"
-        given = lean_list(f"({w}, {i})" for w, i in admissible(contract)) if total else None
-        statement = "Program.RefinesInSome Refutation.old Refutation.new" if not total else \
-            f"Program.TotalInSome Refutation.old Refutation.new (GMIR.DefinedOn {given})"
-        out.append(f"theorem top : ¬ old.TotalInSome new (DefinedOn {given}) := Program.not_totalInSome "
-                   f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)" if total else
-                   f"theorem top : ¬ old.RefinesInSome new := Program.not_refinesInSome (z := entryRegs "
-                   f"{lean_list(entry)}) {given_ends} (by decide +kernel)")
-    elif total:
+        # The kernel runs both sides, and it examines the operands of each operation with a range.
+        given_ends = f"(eo := {evidence['old']}) (ends := fun _ => {evidence['new']})"
+        decided = ", ".join("ChoiceProgram.decidedAt_of_decides (fuel := {}) (by decide +kernel)".format(
+            ends[s].get("fuel", 1)) for s in ("old", "new"))
+        kind, given, lemma = "RefutedInRange", "", f"Program.not_refinesInSome (z := entryRegs {lean_list(entry)}) {given_ends}"
+        if contract["conclusion"] == TOTAL:
+            given = f"(GMIR.DefinedOn {lean_list(f'({w}, {i})' for w, i in admissible(contract))}) "
+            kind, lemma = "Total" + kind, f"Program.not_totalInSome (xs := {lean_list(entry)}) {given_ends} (by decide +kernel)"
+        out.append(f"theorem top : old.{kind} new {given.replace('GMIR.', '')}{start} := "
+                   f"⟨{lemma} (by decide +kernel), {decided}⟩")
+        statement = f"GMIR.Program.{kind} Refutation.old Refutation.new {given}(GMIR.{start[1:]}"
+    elif contract["conclusion"] == TOTAL:
         given = lean_list(f"({w}, {i})" for w, i in admissible(contract))
-        statement = f"Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
+        statement = f"¬ GMIR.Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
                    f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)")
     elif above:
@@ -1196,10 +1206,15 @@ def render_refutation(graphs, inputs, ends, contract):
         out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
                    f"{lean_list(entry)}) {given_ends} (by decide +kernel)")
     out.append("end Refutation")
-    out.append(TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
-                               f"¬ _root_.GMIR.{statement.replace('(GMIR.', '(_root_.GMIR.')} := Refutation.top")
-               .replace("Composition.", "Refutation."))
-    return "\n".join(out) + "\n", sides, "¬ GMIR." + statement
+    out.append(refuted(statement))
+    return "\n".join(out) + "\n", sides, statement
+
+
+def refuted(statement):
+    """The last lines of a refutation: the claim with complete names, and the report."""
+    return TRAILER.replace("_root_.GMIR.Program.Refines Composition.old Composition.new := Composition.top",
+                           re.sub(r"(?<![\w.])GMIR\.", "_root_.GMIR.", statement) + " := Refutation.top").replace(
+                               "Composition.", "Refutation.")
 
 
 def check_refutation(graphs, inputs, ends, contract, *, timeout=300):

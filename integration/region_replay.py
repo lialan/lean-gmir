@@ -12,7 +12,7 @@ import proof
 import region_pointer
 import verdict
 from family import Source
-from mir import Invalid, Unsupported, read_rewrite
+from mir import Invalid, Unsupported, partial_text, read_rewrite
 from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, read_functions
 import region_memory
 import region_program
@@ -325,6 +325,8 @@ def prepare_statement(directory, manifest):
     text = (directory / rewrite).read_bytes()
     demand(sha256(text) + ".mir" == rewrite, "statement rewrite hash")
     try:
+        if partial_text(text.decode()):
+            raise Unsupported("unspecified-result")     # As in `verify_batch`.
         names, dag, layout = read_rewrite(text.decode())
         key = proof.semantic_key(dag, layout, entry["conclusion"])
         status = "UNKNOWN"

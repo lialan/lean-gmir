@@ -395,7 +395,7 @@ Pointers:
 - `integration/region_program.py:{render}` `render`: writes the two programs and the function theorem as Lean
   source. Line {top} applies `Program.refines_of_blocks`. If a side has a nondeterministic value, both sides
   are a `ChoiceProgram`, and the line applies `ChoiceProgram.refines_of_blocks` (`GMIR/Choice.lean:{choice}`).
-  The two theorems `refinesInEach_of_blocks` are for operations whose pinned text has more than one reading.
+  If an operation has a result on a range of operands only, `render` applies `refinesInEach_of_blocks` of the same type.
 - `integration/region_replay.py:{adapter}` `Adapter`: what strict replay needs to know about GMIR (syntax,
   capture check, semantic profile, checker and search digests).
 

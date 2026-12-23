@@ -60,5 +60,6 @@ FAMILY = Family(
     strategies=(Strategy("ranges", 30, range_candidate, range_theorem),),
     tests=("test_fixed_point", "test_readings"),
     document="docs/families/fixedpoint.md",
-    lemmas=("GMIR/FixedPoint.lean", "GMIR/RangeFolds.lean", "GMIR/Reading.lean", "GMIR/ChoiceReading.lean"),
+    lemmas=("GMIR/FixedPoint.lean", "GMIR/RangeFolds.lean", "GMIR/Reading.lean", "GMIR/ChoiceReading.lean",
+            "GMIR/Interval.lean", "GMIR/InRange.lean"),
 )

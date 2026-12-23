@@ -1,4 +1,5 @@
 """Composition and extraction of bit fields (M02). The least significant part comes first."""
+from families import _scalars
 from family import NUMBER, PARTS, Family, Operation, Step, Strategy, semantic_scope, signed
 
 
@@ -66,11 +67,10 @@ def field_text(sign):
 def field_limits(outs, ins, extra, args):
     """`bfx` takes the offset and the size as literals if each one is a constant of the function (`literals`). `field` reads registers.
 
-    LLVM gives the range of the two operands and no result outside it, and `bitField` of the Lean model would give one.
-    So constants outside the range are refused (`AMB.BFX_RANGE`). An operand from a register is the mandatory form `S.BFX` of
-    package B. Its range is not known here: `region_partial` permits only a verdict that holds in each reading."""
+    LLVM gives the range of the two operands and no result outside it, and `bitField` of the Lean model would give one. So
+    constants outside the range are refused. An operand from a register needs the range proof of `region_partial`."""
     offset, size = (int(a[2], 16) if a[0] == "lit" else None for a in args[1:])
-    if None not in (offset, size) and not 0 < size <= outs[0] - offset:
+    if size == 0 or (offset or 0) + (size or 1) > outs[0]:
         return False
     return args[0][0] == "in" and ins[1] == ins[2]
 
@@ -209,13 +209,15 @@ FAMILY = Family(
         Operation("G_INSERT", 2, lambda outs, ins, extra: ins[0] == outs[0] and inside(outs[0], ins[1], extra),
                   ".insert {extra} {0} {1}", insert, True, defined=True, immediate=NUMBER),
         # GenericOpcodes.td gives one type to the offset and the size.
-        *(Operation(name, 3, lambda outs, ins, extra: ins[0] == outs[0] and ins[1] == ins[2], field_text(str(sign).lower()), field(sign), True,
+        *(Operation(name, 3, lambda outs, ins, extra: ins[0] == outs[0] and ins[1] == ins[2],
+                    field_text(str(sign).lower()), field(sign), True,
                     defined=True, planned=False, literals=1, limits=field_limits)
           for name, sign in (("G_UBFX", False), ("G_SBFX", True))),
     ),
-    strategies=(Strategy("fields", 60, candidate, theorem),),
+    strategies=(Strategy("fields", 60, candidate, theorem),
+                Strategy("scalars", 110, _scalars.candidate, _scalars.theorem)),
     steps=(Step("bufferMask", buffer_mask), Step("bitField", field_step)),
-    tests=("test_bits",),
+    tests=("test_bits", "test_fields"),
     document="docs/families/fields.md",
-    lemmas=("GMIR/Fields.lean", "GMIR/Parts.lean", "GMIR/FieldRules.lean", "GMIR/BitFieldBounds.lean"),
+    lemmas=("GMIR/Fields.lean", "GMIR/Parts.lean", "GMIR/FieldRules.lean", "GMIR/BitFieldBounds.lean", "GMIR/ScalarFolds.lean"),
 )

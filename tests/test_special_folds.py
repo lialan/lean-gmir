@@ -1,4 +1,4 @@
-"""The strategy `special` (integration/special.py) at 8, 16 and 64 bits, for the lowered forms of LegalizerHelper.
+"""The strategy `special` (integration/families/_special.py) at 8, 16 and 64 bits, for the lowered forms of LegalizerHelper.
 
 The pinned pairs of scalar_cases.py have 32 bits and go through the complete pipeline. This file gives the generated
 theorems directly to Lean. Each correct form must have a proof with the allowed axioms, and each wrong form must not.
@@ -8,17 +8,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "integration"))
 import pairs  # noqa: E402
 import proof  # noqa: E402
-import special  # noqa: E402
+from families import _special as special  # noqa: E402
 from mir import read_rewrite  # noqa: E402
+from slots import each  # noqa: E402
 
-JOBS, LIMIT = 8, 300
 AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 TWO, ONE = "inputs %x:_(i{w}), %y:_(i{w})\n\n", "inputs %x:_(i{w})\n\n"
 AVERAGE = TWO + """%a:_(i{w}) = {op} %x, %y
@@ -91,24 +90,26 @@ def build():
 
 
 def check(path):
-    run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True, timeout=LIMIT)
+    """The heartbeats of Lean limit each proof."""
+    run = subprocess.run(["lake", "env", "lean", str(path)], cwd=ROOT, capture_output=True, text=True)
     return run.returncode, run.stdout + run.stderr
 
 
 class Folds(unittest.TestCase):
     def test_correct_forms_have_a_proof_and_wrong_forms_do_not(self):
         cases = build()
-        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(JOBS) as pool:
-            answers = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
             for name, (text, _) in cases.items():
                 _, dag, layout = read_rewrite(text)
                 self.assertTrue(special.candidate(dag, layout), name)
                 path = Path(tmp) / f"{name}.lean"
                 path.write_text(proof.statement(dag, layout) + special.theorem(dag) + "\n#print axioms verified\n")
-                answers[name] = pool.submit(check, path)
+                paths.append(path)
+            answers = dict(zip(cases, each(check, paths)))
             for name, (_, good) in cases.items():
                 with self.subTest(name):
-                    code, out = answers[name].result()
+                    code, out = answers[name]
                     axioms = re.search(r"'verified' depends on axioms: \[(.*?)\]", out, re.S)
                     if good:
                         self.assertEqual(code, 0, out[:1500])

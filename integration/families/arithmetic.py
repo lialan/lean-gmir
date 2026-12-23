@@ -1,5 +1,5 @@
 """Integer arithmetic with one result of the operand type: sums, products, minimum, maximum, saturation and averages."""
-import special
+from families import _special
 from family import Family, Operation, Strategy, clamp, node, same, signed
 
 
@@ -85,7 +85,7 @@ FAMILY = Family(
                   defined=True),
     ),
     # The strategy also proves statements with the saturating truncations, the three-way comparisons and G_CTLS.
-    strategies=(Strategy("special", 45, special.candidate, special.theorem),),
+    strategies=(Strategy("special", 45, _special.candidate, _special.theorem),),
     tests=("test_flags", "test_region_alignment", "test_special_folds", "tests/RegionFlags.lean"),
     document="docs/families/arithmetic.md",
     lemmas=("GMIR/Integer.lean", "GMIR/Flags.lean", "GMIR/Folds.lean", "GMIR/SpecialFolds.lean"),

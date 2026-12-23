@@ -1,12 +1,14 @@
 """MIR pairs for `G_EXTRACT`, `G_INSERT` and the bit fields (Phase 2.7, 27B02 to 27B04).
 
 The format and the four expectations are those of flag_cases.py. An OPEN pair must get no verdict:
-constant operands are outside the range that LLVM gives, or the verdict depends on the meaning of such operands.
+constant operands are outside the range that LLVM gives, nothing proves that operands from registers are inside it,
+or the verdict depends on the meaning of a poison operand.
 READS_MORE is also OPEN: the new side reads one more input. The local statement is false, because this input can
 be poison. The default contract of a function also permits poison at the entry, so the function does not refine
 either. The search uses defined entry values only, so the tool gives no function verdict.
 """
-from flag_cases import OPEN, PROVED, REFUTED, TAIL, add
+import region_fixtures as fx
+from flag_cases import OPEN, PROVED, REFUTED, TAIL, VALID, add
 
 READS_MORE = ("extract_high_back", "extract_i96_back", "insert_extract_0_back", "insert_extract_8_back",
               "insert_extract_24_back")
@@ -96,41 +98,103 @@ def build():
     return out
 
 
+# Operands of a field that are in the range for each input: an offset from 0 to 15 and a size from 1 to 16.
+LOW = "%o = G_AND %y, #15\n"
+SIZE = "%h = G_LSHR %y, #28\n%z = G_ADD %h, #1\n"
+# The comparison of a branch bounds the offset in one of the two arms.
+GUARD = """bb.0:
+%x:_(i32) = COPY $vgpr0
+%y:_(i32) = COPY $vgpr1
+%k:_(i32) = G_CONSTANT i32 {}
+%n:_(i32) = G_CONSTANT i32 4
+%m:_(i32) = G_CONSTANT i32 15
+%l:_(i32) = G_CONSTANT i32 28
+%c:_(i1) = G_ICMP intpred({}), %y(i32), %k
+G_BRCOND %c(i1), %bb.2
+G_BR %bb.1
+bb.1:
+$vgpr0 = COPY %y(i32)
+S_ENDPGM 0, implicit $vgpr0
+bb.2:
+{}
+$vgpr0 = COPY %r(i32)
+S_ENDPGM 0, implicit $vgpr0"""
+
+
+def guarded(pred, limit, code):
+    return fx.number(GUARD.format(limit, pred, code).splitlines())
+
+
 def dynamic(out):
     """27B02 and 27B03: an offset or a size from a register.
 
-    A pair whose verdict depends on the reading of an operand outside the range is OPEN
-    (integration/region_partial.py). For example, only the new side has the field.
+    A claim about such a function also says that no execution leaves the range (integration/region_partial.py). So a
+    pair with an operand that the program does not bound is OPEN, also if the two sides are equal in each reading.
+    A pair is also OPEN if only the new side has the field: its operand can be poison.
     """
     for op, right in (("UBFX", "LSHR"), ("SBFX", "ASHR")):
         key, code = op.lower() + "_dynamic", f"%r = G_{op} %x, {{}}, {{}}"
         clear = f"%n = G_SUB #32, {{1}}\n%a = G_{right} %x, {{0}}\n%b = G_SHL %a, %n\n%r = G_{right} %b, %n"
-        for name, at, size in (("offset", "%y", "#1"), ("size", "#0", "%y"), ("inner_size", "#7", "%y")):
-            both(out, f"{key}_{name}", code.format(at, size), clear.format(at, size), PROVED, OPEN)
+        any_bit, any_size = "%o = G_AND %y, #31\n", "%h = G_AND %y, #31\n%z = G_ADD %h, #1\n"
+        for name, parts, at, size in (("offset", LOW, "%o", "#4"), ("one_bit", any_bit, "%o", "#1"),
+                                      ("size", any_size, "#0", "%z"), ("inner_size", SIZE, "#7", "%z"),
+                                      ("both", LOW + SIZE, "%o", "%z")):
+            both(out, f"{key}_{name}", parts + code.format(at, size), parts + clear.format(at, size), PROVED, OPEN)
+        # The same pairs without a bound, and with a bound that is too large.
+        for name, parts, at, size in (("offset_unbounded", "", "%y", "#1"), ("size_unbounded", "", "#0", "%y"),
+                                      ("offset_bound_too_large", LOW, "%o", "#18"),
+                                      ("size_can_be_zero", "%z = G_AND %y, #15\n", "#0", "%z"),
+                                      ("sum_too_large", any_bit + SIZE, "%o", "%z")):
+            both(out, f"{key}_{name}", parts + code.format(at, size), parts + clear.format(at, size), OPEN)
+            both(out, f"{key}_{name}_same", parts + "%a = G_ADD %x, #0\n" + code.format(at, size).replace("%x", "%a"),
+                 parts + code.format(at, size), OPEN)
+        # In each of these counterexamples, all operands are defined and in the range.
         both(out, f"{key}_offset_wrong_size", code.format("%y", "#1"), code.format("%y", "#2"), REFUTED)
         both(out, f"{key}_size_wrong_offset", code.format("#1", "%y"), code.format("#2", "%y"), REFUTED)
         both(out, f"{key}_operands_exchanged", code.format("%y", "#4"), code.format("#4", "%y"), REFUTED)
-        # The offset and the size come from other instructions, which the change does not touch.
-        parts = "%o = G_AND %y, #31\n%z = G_LSHR %y, #16\n"
-        both(out, f"{key}_both", parts + code.format("%o", "%z"), parts + clear.format("%o", "%z"), PROVED, OPEN)
-        # The change is in the producer of the offset, and the field is on both sides.
-        both(out, f"{key}_producer", "%o = G_ADD %y, #0\n" + code.format("%o", "#4"),
-             "%o = G_XOR %y, #0\n" + code.format("%o", "#4"), PROVED)
-        both(out, f"{key}_producer_wrong", "%o = G_ADD %y, #1\n" + code.format("%o", "#4"),
-             "%o = G_XOR %y, #1\n" + code.format("%o", "#4"), REFUTED)
-        # The new side adds a field that nothing reads, or a field in the place of a defined value.
-        dead = f"%d = G_{op} %x, %y, #1\n%r = G_XOR %x, #0"
-        both(out, f"{key}_dead", dead, "%r = G_XOR %x, #0", PROVED, OPEN)
-        # The offset is 32 or more on each input, so the field of the new side never has a result.
-        add(out, f"{key}_never_in_range", "%r = G_XOR %x, #0" + TAIL,
-            "%o = G_OR %y, #32\n" + code.format("%o", "#1") + TAIL, OPEN)
-    both(out, "dynamic_field_sign", "%r = G_UBFX %x, %y, #4", "%r = G_SBFX %x, %y, #4", REFUTED)
-    # AMDGPURegisterBankInfo::applyMappingBFE for a vector register of 64 bits and a size that is no constant.
+        both(out, f"{key}_off_by_one", LOW + code.format("%o", "#4"),
+             LOW + "%w = G_ADD %o, #1\n" + code.format("%w", "#4"), REFUTED)
+        both(out, f"{key}_wrong_shift", LOW + SIZE + code.format("%o", "%z"),
+             LOW + SIZE + clear.format("%o", "%z").replace("#32", "#31"), REFUTED)
+        # The change is in the producer of the offset, and the field is on both sides. If only one side has a producer,
+        # the two conditions are equal but have other expressions, and the search has no proof.
+        both(out, f"{key}_producer", LOW + "%w = G_ADD %o, #0\n" + code.format("%w", "#4"),
+             LOW + "%w = G_XOR %o, #0\n" + code.format("%w", "#4"), PROVED)
+        both(out, f"{key}_no_producer", LOW + "%w = G_ADD %o, #0\n" + code.format("%w", "#4"),
+             LOW + code.format("%o", "#4"), VALID)
+        both(out, f"{key}_producer_wrong", "%w = G_ADD %y, #1\n%o = G_AND %w, #15\n" + code.format("%o", "#4"),
+             "%w = G_XOR %y, #1\n%o = G_AND %w, #15\n" + code.format("%o", "#4"), REFUTED)
+        # A field that nothing reads. Only the old side can have it.
+        dead = f"%d = G_{op} %x, {{}}, #1\n%r = G_XOR %x, #0"
+        both(out, f"{key}_dead", LOW + dead.format("%o"), LOW + "%r = G_XOR %x, #0", PROVED, OPEN)
+        both(out, f"{key}_dead_unbounded", dead.format("%y"), "%r = G_XOR %x, #0", OPEN)
+        # The offset is 32 or more on each input, so the field of one side never has a result.
+        both(out, f"{key}_never_in_range", "%r = G_XOR %x, #0", "%o = G_OR %y, #32\n" + code.format("%o", "#1"), OPEN)
+        # The bound comes from an earlier block: y <= 28 in the arm with the field.
+        new = f"%a:_(i32) = G_{right} %x, %y(i32)\n" + ("%r:_(i32) = G_AND %a, %m" if op == "UBFX" else
+                                                       "%b:_(i32) = G_SHL %a, %l(i32)\n%r:_(i32) = G_ASHR %b, %l(i32)")
+        old = f"%r:_(i32) = G_{op} %x, %y(i32), %n"
+        for name, pred, limit, want in (("guard", "ule", 28, PROVED), ("guard_strict", "ult", 29, PROVED),
+                                        ("guard_too_large", "ule", 29, OPEN), ("guard_other_arm", "ugt", 28, OPEN),
+                                        ("guard_signed", "sle", 28, OPEN)):
+            out[f"{key}_{name}"] = guarded(pred, limit, old), guarded(pred, limit, new), want
+        out[f"{key}_guard_wrong"] = guarded("ule", 28, old), guarded("ule", 28, new.replace("%y(i32)", "%n(i32)")), REFUTED
+    both(out, "dynamic_field_sign", LOW + "%r = G_UBFX %x, %o, #4", LOW + "%r = G_SBFX %x, %o, #4", REFUTED)
+    both(out, "dynamic_field_mask", LOW + "%r = G_UBFX %x, %o, #4", LOW + "%a = G_LSHR %x, %o\n%r = G_AND %a, #15",
+         PROVED, OPEN)
+    both(out, "dynamic_field_wrong_mask", LOW + "%r = G_UBFX %x, %o, #4", LOW + "%a = G_LSHR %x, %o\n%r = G_AND %a, #7",
+         REFUTED)
+    # AMDGPURegisterBankInfo::applyMappingBFE for a vector register of 64 bits and a size that is no constant. Five more
+    # instructions bound the operands. Without them a correct pair has no verdict.
     head = ["bb.0:", "liveins: $vgpr0_vgpr1, $vgpr2, $vgpr3", "%0:_(i64) = COPY $vgpr0_vgpr1",
             "%1:_(i32) = COPY $vgpr2", "%2:_(i32) = COPY $vgpr3"]
+    bound = ["%10:_(i32) = G_CONSTANT i32 31", "%11:_(i32) = G_AND %1, %10", "%12:_(i32) = G_AND %2, %10",
+             "%13:_(i32) = G_CONSTANT i32 1", "%14:_(i32) = G_ADD %12, %13"]
     for op, right in (("UBFX", "LSHR"), ("SBFX", "ASHR")):
-        new = head + [f"%3:_(i64) = G_{right} %0, %1(i32)", "%4:_(i32) = G_CONSTANT i32 {}", "%5:_(i32) = G_SUB %4, %2",
-                      "%6:_(i64) = G_SHL %3, %5(i32)", f"%9:_(i64) = G_{right} %6, %5(i32)"] + END
-        old = head + [f"%9:_(i64) = G_{op} %0, %1(i32), %2"] + END
-        out[f"real_{op.lower()}_s64"] = old, [x.format(64) for x in new], PROVED
-        out[f"real_{op.lower()}_s64_wrong_width"] = old, [x.format(63) for x in new], REFUTED
+        for name, parts, at, size in (("", bound, "%11", "%14"), ("_unbounded", [], "%1", "%2")):
+            new = head + parts + [f"%3:_(i64) = G_{right} %0, {at}(i32)", "%4:_(i32) = G_CONSTANT i32 {}",
+                                  f"%5:_(i32) = G_SUB %4, {size}", "%6:_(i64) = G_SHL %3, %5(i32)",
+                                  f"%9:_(i64) = G_{right} %6, %5(i32)"] + END
+            old = head + parts + [f"%9:_(i64) = G_{op} %0, {at}(i32), {size}"] + END
+            out[f"real_{op.lower()}_s64{name}"] = old, [x.format(64) for x in new], OPEN if name else PROVED
+            out[f"real_{op.lower()}_s64{name}_wrong_width"] = old, [x.format(63) for x in new], REFUTED

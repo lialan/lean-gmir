@@ -520,6 +520,8 @@ class Case:
             self.release = list(getattr(exc, "release", ()))
             if (region := getattr(exc, "divide", None)) and self.planner.expansions < self.budget["maxExpansions"]:
                 self.divided = self.planner.divide(region)
+            elif (joints := getattr(exc, "joints", None)) and self.planner.expansions < self.budget["maxExpansions"]:
+                self.divided = self.planner.cut(joints)
             # Past the budget the kernel-only mode reports UNKNOWN. It never falls back to compiled code.
             self.function = dict(status="UNKNOWN" if limit and not compiled else status,
                                  reason=("" if limit else "compiled-transport: " if compiled else "composition: ")
@@ -635,7 +637,8 @@ class Case:
         reason = self.function["reason"][:300] if self.function else "local-counterexample"
         p.failed = {}
         if self.divided:
-            # A region has instructions in two blocks. Each part becomes a region with a port between them.
+            # A region has instructions in two blocks, or an operation with a range whose operands need their own
+            # proof. Each part becomes a region with a port between them.
             p.log("divide", failure="try-other-cut", detail=self.function["reason"][:300])
             p.expansions += 1
             p.plan = self.divided
@@ -891,7 +894,7 @@ class Batch:
                     hits = {t: self.store.get(keys[t], dict(rewrite=t)) for t in sorted(texts, key=keys.get)}
                 known = {t: hit["certificate"] for t, hit in hits.items() if hit}
                 with self.clock("prove_ms"):
-                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=set())
+                    rows = verify_batch(self.directory, texts, {}, known=known, submitted=set(), regions=True)
                 for text, answer in zip(texts, rows, strict=True):
                     if answer.get("certificate"):
                         data = (self.directory / answer["certificate"]).read_bytes()
@@ -963,7 +966,8 @@ class Batch:
                 submitted = set()
                 rows = verify_batch(self.directory, texts, {}, known=known,
                                     submitted=submitted, equiv=self.equiv, explain=self.explain,
-                                    reverse_diagnostics=self.reverse_diagnostics) if texts else []
+                                    reverse_diagnostics=self.reverse_diagnostics,
+                                    regions=not self.leaves) if texts else []
             self.rewrites = {name: rewrite_stats(group, submitted) for name, group in
                              (("local", local), ("distinct", texts))}
             self.answers = dict(zip(texts, rows, strict=True))

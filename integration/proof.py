@@ -688,11 +688,9 @@ def tactics(dag, layout, trace):
         yield dict(semantics=True)
     else:
         event(trace, "semantics", "budget", "DAG exceeds node or poison case budget")
-    if scalar_candidate(dag, layout):
-        yield dict(scalar=True)
+    yield from family_tactics(dag, layout, range(100, 150))
     if not early:
         yield from premises
-    yield from family_tactics(dag, layout, range(100, 150))
 
 
 def family_tactics(dag, layout, orders):
@@ -866,35 +864,6 @@ theorem verified : rewrite.Valid := by
 """
 
 
-SCALAR_OPS = {"G_" + op for op in """ADD SUB AND OR XOR ABS SMIN SMAX UMIN UMAX SELECT ZEXT SEXT TRUNC SHL LSHR ASHR
-ROTL ROTR FSHL FSHR CTPOP CTLZ CTTZ BITREVERSE BSWAP MUL SMULH UADDSAT SADDSAT USUBSAT SSUBSAT MERGE_VALUES""".split()}
-
-
-def scalar_candidate(dag, layout):
-    """The folds of GMIR/ScalarFolds.lean, for small statements. Each input adds a poison case."""
-    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 3
-            and 1 <= len(dag["nodes"]) <= 8
-            and all(op in SCALAR_OPS or op.startswith(("G_ICMP:", "G_EXTRACT:", "G_INSERT:")) for op, _, _ in dag["nodes"]))
-
-
-def scalar_theorem(dag):
-    ranges = any(op.startswith(("G_EXTRACT:", "G_INSERT:")) for op, _, _ in dag["nodes"])
-    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
-    return f"""
-set_option linter.all false in
-set_option maxHeartbeats 1000000 in
-theorem verified : rewrite.Valid := by
-  intro e he hg o ho
-  clear he hg
-  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
-  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
-  all_goals
-    simp only [Expr.eval, Op.eval, Pieces.eval]
-    {cases}
-  all_goals {"insertFold" if ranges else "scalarFold"}
-"""
-
-
 def splat_witness(layout, proof):
     # Exhibit a concrete counterexample at vscale = 1, with identical lanes.
     factor = layout["scalable"]
@@ -989,9 +958,6 @@ theorem verified : rewrite.Valid :=
     elif proof.keys() == {"premises"}:
         demand(proof["premises"] is True and premise_candidate(dag, layout))
         source += premise_theorem(dag)
-    elif proof.keys() == {"scalar"}:
-        demand(proof["scalar"] is True and scalar_candidate(dag, layout))
-        source += scalar_theorem(dag)
     elif len(proof) == 1 and proof.keys() <= STRATEGIES.keys():
         (name, value), = proof.items()
         demand(value is True and STRATEGIES[name].candidate(dag, layout))
@@ -1377,7 +1343,7 @@ def prove_batch(items, traces=None):
                 del choices[i]
             elif exhausted(error):
                 event(traces[i], strategy(proof), "budget", "Lean budget exhausted")
-            elif not proof.keys() & {"enumerate", "premises", "scalar", "bitwise", "facts", "semantics", *STRATEGIES}:
+            elif not proof.keys() & {"enumerate", "premises", "bitwise", "facts", "semantics", *STRATEGIES}:
                 raise RuntimeError("Lean returned 1 for a fixed proof: " + error[:1200])
             elif any(msg in error for msg in ("unsolved goals", "has failed", "tactic failed",
                                               "Tactic `", "made no progress", "could not prove",

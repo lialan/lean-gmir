@@ -130,9 +130,7 @@ class ChoiceProgram(Program):
     """
     CHOICES = True
 
-    def __init__(self, graph, names=None, order=None, edge=False):
-        # `edge` selects one of two readings of a fixed-point result. A verdict needs both.
-        self.edge = edge
+    def __init__(self, graph, names=None, order=None):
         self.ambiguous = sharing(graph)
         self.always, self.sometimes = undefined_values(graph)
         # The locations, and the PHIs that ProcessImplicitDefs.cpp does not change to IMPLICIT_DEF.
@@ -146,7 +144,7 @@ class ChoiceProgram(Program):
                for r in ins["reads"]):
             raise Unsupported("undefined-vector-operand")
         self.flags, self.tails = {}, {}
-        # A composition can also number the rounding directions, so that both sides use one number for one choice.
+        # A composition also numbers the rounding directions, so that both sides use one number for one choice.
         given = {} if names is None else {k: n for k, n in names.items() if k.endswith(UP)}
         require(all(type(n) is int and 0 <= n < LOCATIONS for n in given.values()) and
                 len(set(names.values() if names else ())) == len(names or ()), "composition.names must be distinct")
@@ -302,7 +300,7 @@ class ChoiceProgram(Program):
             # One direction for each execution. All uses of the result read the same value.
             up = self.fresh(ins["id"] + UP, 1)
             args = [*map(self.atom, reads), ("in", up, 1)]
-            return [*sites, ("pick", 1, up), (w, dst, ("op", key + ":edge" * self.edge, w, args))]
+            return [*sites, ("pick", 1, up), (w, dst, ("op", key, w, args))]
         if not families.modeled(key):
             raise Unsupported("unmodeled-opcode")
         if not is_result(key):      # `Program.instructions` checks the shape of the operations with several results.
@@ -779,30 +777,19 @@ def find_refutation(source, target, inputs, *, count=64, limit=2000):
     The target choices are the corner values and random values: any one of them is sufficient.
     """
     rng, widths = random.Random(1), dict(inputs)
-    partial = region_partial.needs_check(source, target)
-    sources, targets = region_partial.answers(source), region_partial.answers(target)
-    if len(targets) < len(sources):
-        targets = targets * len(sources)
-    elif len(sources) < len(targets):
-        sources = sources * len(targets)
+    limited = region_partial.needs_check(source, target)
     for given in entry_states(sorted(inputs), count, rng):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         try:
-            found = [list(paths(p, entry, limit)) for p in sources]
+            found = list(paths(source, entry, limit))
         except Exhausted:
             continue
-        if any(end[0] != "returns" for rows in found for _, end in rows) or partial and any(
-                region_partial.lacks_result(p, entry, coins, (region_partial.is_field, region_partial.is_product))
-                for p, rows in zip(sources, found) for coins, _ in rows):
+        if any(end[0] != "returns" for _, end in found):
             continue
-        ends, fuel = [{end for _, end in rows} for rows in found], max(len(c) for rows in found for c, _ in rows)
-
-        def separates(run):
-            """No answer of the pin to an open question permits this execution."""
-            coins, end = run
-            return all(end[0] != "limit" and not any(allows(s, end) for s in allowed) for allowed, end in zip(
-                ends, [end, *(execute(p, coins, entry) for p in targets[1:])])) and not (
-                partial and any(region_partial.lacks_result(p, entry, coins, (region_partial.is_field,)) for p in targets))
+        # No unspecified result can take part in a counterexample (GMIR/InRange.lean).
+        if limited and not all(region_partial.follow(source, entry, coins) for coins, _ in found):
+            continue
+        ends, fuel = {end for _, end in found}, max(len(coins) for coins, _ in found)
 
         def corner(inst):
             w = inst[2 if inst[0] == "anyext" else 1]
@@ -814,7 +801,8 @@ def find_refutation(source, target, inputs, *, count=64, limit=2000):
             for _ in range(24):
                 yield sampled(target, entry, corner, limit)
         for run in runs():
-            if run and separates(run):
+            if run and not any(allows(s, run[1]) for s in ends) and not (
+                    limited and not region_partial.follow(target, entry, run[0])):
                 return given, dict(old=dict(kind="returns", fuel=fuel, every=True), new=dict(kind=run[1][0], coins=run[0]))
     return None
 

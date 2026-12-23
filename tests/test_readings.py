@@ -1,9 +1,8 @@
 """The claims about operations without a result for some operands (GMIR/Reading.lean, Phase 2.7, B2 and B3).
 
-`Lean` checks tests/RegionReading.lean. `Production` runs a few pairs of field_cases.py and fixed_cases.py through
+`Lean` checks tests/RegionReading.lean and tests/RegionRange.lean. `Production` runs a few pairs of field_cases.py and fixed_cases.py through
 `gmir diff` in the default mode, with `--total`, and in the chunk mode, and then through strict replay.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -14,32 +13,36 @@ import region_fixtures as fx
 import field_cases
 import fixed_cases
 import flag_cases
+from slots import each
 import test_flags
 from test_region_compose import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
 
-SOURCE = (fx.ROOT / "tests/RegionReading.lean").read_text()
-EACH = "GMIR.Program.RefinesInEach Composition.old Composition.new"
-SOME = "¬ GMIR.Program.RefinesInSome Refutation.old Refutation.new"
+SOURCES = [(fx.ROOT / "tests" / name).read_text() for name in ("RegionReading.lean", "RegionRange.lean")]
+EACH = "GMIR.Program.RefinesInRange Composition.old Composition.new"
+SOME = "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs "
 # The old side has an operation without a result for some operands.
 PARTIAL = ("smulfix_dead", "umulfix_commutes", "ubfx_dynamic_dead", "sbfx_dynamic_both", "real_ubfx_s64")
-WRONG = ("smulfix_is_mul_back", "umulfix_wrong_operand", "ubfx_dynamic_offset_wrong_size")
+WRONG = ("dynamic_field_sign", "umulfix_wrong_operand", "ubfx_dynamic_offset_wrong_size")
+# Without a proof of the range there is no claim in each mode.
+OPEN = ("ubfx_dynamic_offset_unbounded", "smulfix_is_mul_unbounded")
 CONTROL = "add_nuw_drop"
 MODES = {"default": (), "total": ("--total",), "chunks": ()}
 
 
 class Lean(test_flags.Comparison, unittest.TestCase):
     def test_the_theorems(self):
-        """Lean accepts the file, and its theorems use the standard axioms only."""
-        self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", SOURCE.replace("#print axioms", "")))
-        output = "\n".join(self.lean(SOURCE.replace("import GMIR\n", "", 1)))
-        named = re.findall(r"^#print axioms (\S+)$", SOURCE, re.M)
-        self.assertGreater(len(named), 15)
-        for name in named:
-            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
-            self.assertTrue(found, name)
-            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, set(AXIOMS), name)
+        """Lean accepts each file, and its theorems use the standard axioms only."""
+        for source in SOURCES:
+            self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source.replace("#print axioms", "")))
+            output = "\n".join(self.lean(source.replace("import GMIR\n", "", 1)))
+            named = re.findall(r"^#print axioms (\S+)$", source, re.M)
+            self.assertGreater(len(named), 15)
+            for name in named:
+                found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
+                self.assertTrue(found, name)
+                self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, set(AXIOMS), name)
 
 
 class Production(unittest.TestCase):
@@ -49,7 +52,7 @@ class Production(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         root = Path(tmp.name)
         known = {**field_cases.build(), **fixed_cases.build(), **flag_cases.build()}
-        cases = {n: known[n] for n in (*PARTIAL, *WRONG, CONTROL)}
+        cases = {n: known[n] for n in (*PARTIAL, *WRONG, *OPEN, CONTROL)}
         for side, which in enumerate(("before", "after")):
             (root / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
 
@@ -64,8 +67,7 @@ class Production(unittest.TestCase):
                 raise AssertionError(err)
             again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
             return json.loads((root / mode / "report.json").read_text())["functions"], again
-        with ThreadPoolExecutor(len(MODES)) as pool:
-            cls.found = dict(zip(MODES, pool.map(one, MODES)))
+        cls.found = dict(zip(MODES, each(one, MODES)))
 
     def check(self, mode, name, status, theorem):
         rows, again = self.found[mode]
@@ -84,13 +86,21 @@ class Production(unittest.TestCase):
                 self.check(mode, name, "REFUTED", SOME)
             self.check(mode, CONTROL, "PROVED", "GMIR.Program.Refines Composition.old Composition.new")
 
+    def test_there_is_no_claim_without_the_range(self):
+        for mode, (rows, again) in self.found.items():
+            for name in OPEN:
+                with self.subTest(mode=mode, name=name):
+                    self.assertNotIn(rows[name]["status"], ("PROVED", "REFUTED"))
+                    self.assertIn("unspecified-result", json.dumps(rows[name]))
+                    self.assertEqual((again[name]["status"], again[name].get("function")), ("ACCEPTED", None))
+
     def test_the_chunk_mode_was_used(self):
         rows = self.found["chunks"][0]
         for name in PARTIAL:
             self.assertEqual(rows[name]["function"]["transport"]["scheme"], "olean-chunks", name)
 
     def test_total_needs_the_range_of_the_old_side(self):
-        """`smulfix_dead` has no return for x = 1073741824 and y = 2 if the overflow is undefined behavior."""
+        """The rank certificate has no fact about the range, so the total conclusion has no proof for the old side."""
         rows, again = self.found["total"]
         for name in PARTIAL:
             with self.subTest(name):
@@ -99,7 +109,7 @@ class Production(unittest.TestCase):
                 self.assertIn("unspecified-result", json.dumps(rows[name]))
                 self.assertFalse(again[name].get("function"))
         for name in WRONG:
-            self.check("total", name, "REFUTED", "¬ GMIR.Program.TotalInSome Refutation.old Refutation.new")
+            self.check("total", name, "REFUTED", "GMIR.Program.TotalRefutedInRange Refutation.old Refutation.new (GMIR.DefinedOn ")
         self.check("total", CONTROL, "PROVED", "GMIR.Program.Total Composition.old Composition.new")
 
 

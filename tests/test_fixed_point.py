@@ -4,7 +4,6 @@
 choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production` and
 `Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay.
 """
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import itertools
 import json
 import os
@@ -25,9 +24,14 @@ import region_partial
 import region_program
 import region_replay
 import rounding_cases
+from slots import each
 import test_bcore_semantics as oracle
 import test_fields
 import test_flags
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 from mir import Invalid
 from region_choice import ChoiceProgram, behaviors, refines
 from region_core.exec import POISON
@@ -51,6 +55,20 @@ def rounded(name, directions=None, edge=False):
     return value
 
 
+def state(name):
+    """The state of the operands of an operation without saturation. A zero divisor is undefined behavior that LLVM states."""
+    op = name[2] == "S", "DIV" in name, False
+
+    def check(w, given, sizes, code):
+        a, b = given
+        if None in given:
+            return test_fields.UNDEFINED
+        x, y = (oracle.read(w, op[0], v) for v in given)
+        fits = op[1] and y == 0 or all(oracle.good(op, w, int(code.rpartition(", ")[2]), False, up, x, y) for up in (False, True))
+        return test_fields.INSIDE if fits else test_fields.OUTSIDE
+    return check
+
+
 def runs(op, w, scale, edge, up, a, b):
     """The oracle: no undefined behavior for each value of a poison operand (None).
 
@@ -63,6 +81,7 @@ def runs(op, w, scale, edge, up, a, b):
 
 
 test_fields.REFERENCES.update({name: rounded(name) for name in fixed_point.NAMES})
+test_fields.RANGES.update({name: state(name) for name in fixed_point.NAMES if not name.endswith("SAT")})
 # rounding_cases.py makes small signed operands with it.
 test_fields.REFERENCES.setdefault("G_SEXT_INREG", lambda w, given, sizes, code: None if given[0] is None else
                                   oracle.read(n := int(code.rpartition(", ")[2]), True, given[0] % (1 << n)) % (1 << w))
@@ -141,10 +160,8 @@ class Forms(unittest.TestCase):
                         self.assertTrue(all(p.CHOICES for p in found.values()))
                         ups = {s: sum(n.endswith(region_program.UP) for n in p.names) for s, p in found.items()}
                         self.assertEqual(ups, {s: int(s == side and not exact) for s in ("old", "new")})
-                        # Only a saturated result has one reading.
+                        # Only a saturated result has one reading and no range.
                         self.assertEqual(region_partial.needs_check(*found.values()), not sat)
-                        self.assertEqual({s: len(region_partial.answers(p)) for s, p in found.items()},
-                                         {s: 1 + (s == side and not exact and not sat) for s in ("old", "new")})
 
     def test_a_rounding_direction_does_not_stop_the_plan(self):
         """The model has an instruction for the direction that `where` does not have, so no other order is tried.
@@ -165,7 +182,16 @@ class Forms(unittest.TestCase):
                 self.assertIs(type(case.plan), tuple, case.plan)
 
 
-def results(lines, given, edge, outside=None):
+def program(lines, edge=False):
+    """The choice program, with the second answer for a result that fits on one side only if `edge` is set."""
+    p = ChoiceProgram(graph(lines))
+    if edge:
+        p.blocks = [([i if region_program.is_site(i) else region_partial.at_edge(i) for i in insts], term)
+                    for insts, term in p.blocks]
+    return p
+
+
+def results(lines, given, edge, outside=None, states=None):
     """All results of the MIR text: one direction for each execution of an inexact operation.
 
     `outside` is the reading of a product that does not fit (`test_fields.run`).
@@ -176,7 +202,7 @@ def results(lines, given, edge, outside=None):
         for ups in itertools.product((False, True), repeat=count):
             directions = iter(ups)
             test_fields.REFERENCES.update({n: rounded(n, directions, edge) for n in fixed_point.NAMES})
-            out = test_fields.run(lines, {"$vgpr1": None, **given}, outside)
+            out = test_fields.run(lines, {"$vgpr1": None, **given}, outside, states)
             found.add(out if out == test_flags.TRAP else test_flags.observed(out)["$vgpr0"])
     finally:
         test_fields.REFERENCES.update(saved)
@@ -188,7 +214,7 @@ def compare(name):
     source, target, expected = CHOICES[name]
     errors = []
     for edge in (False, True):
-        a, b = (ChoiceProgram(graph(x), edge=edge) for x in (source, target))
+        a, b = (program(x, edge) for x in (source, target))
         mine = theirs = True
         for entry in shared_entries(source, target):
             regs, given = registers(entry), {n: v for n, (_, v) in entry.items()}
@@ -208,8 +234,7 @@ def compare(name):
 
 class Choices(unittest.TestCase):
     def test_the_choice_programs_and_the_oracle_agree(self):
-        with ProcessPoolExecutor(WORKERS) as pool:
-            errors = [e for found in pool.map(compare, CHOICES, chunksize=4) for e in found]
+        errors = [e for name in CHOICES for e in compare(name)]
         self.assertEqual(errors, [])
 
     def test_there_is_a_wrong_and_a_correct_pair_for_each_operation(self):
@@ -224,7 +249,7 @@ def refute(name):
     source, target, _ = CHOICES[name]
     text = []
     for edge in (False, True):
-        a, b = (ChoiceProgram(graph(x), edge=edge) for x in (source, target))
+        a, b = (program(x, edge) for x in (source, target))
         entry, (fuel, coins) = next((e, found) for e in shared_entries(source, target)
                                     if (found := region_choice.refutation(a, b, registers(e))))
         here = name + "_edge" * edge
@@ -248,16 +273,14 @@ class Lean(unittest.TestCase):
             paths = [Path(tmp) / f"Fixed{k}.lean" for k in range(len(texts))]
             for path, text in zip(paths, texts):
                 path.write_text("\n".join(["import GMIR.Choice", "open GMIR Lean", *text]) + "\n")
-            with ThreadPoolExecutor(WORKERS) as pool:
-                runs = list(pool.map(one, paths))
+            runs = each(one, paths)
         for run in runs:
             self.assertEqual(run.returncode, 0, run.stdout[:3000] + run.stderr[:1000])
         return [run.stdout for run in runs]
 
     def test_refutations(self):
         names = [n for n, (_, _, expected) in CHOICES.items() if not expected]
-        with ProcessPoolExecutor(WORKERS) as pool:
-            texts = list(pool.map(refute, names, chunksize=2))
+        texts = list(map(refute, names))
         output = "".join(self.lean([[x for text in texts[k::WORKERS] for x in text] for k in range(WORKERS)]))
         audits = dict(re.findall(r"'(\w+)' depends on axioms: \[([^\]]*)\]", output))
         self.assertEqual(sorted(audits), sorted(n + s for n in names for s in ("", "_edge")))
@@ -269,7 +292,7 @@ class Lean(unittest.TestCase):
         rng, parts = random.Random(5), [([], []) for _ in range(WORKERS)]
         for k, (lines, edge) in enumerate((x, e) for *sides, _ in CHOICES.values() for x in sides for e in (False, True)):
             text, want = parts[k % WORKERS]
-            p = ChoiceProgram(graph(lines), edge=edge)
+            p = program(lines, edge)
             text += [f"def p{k} : ChoiceProgram := {p.lean()}", f"#eval IO.println p{k}.json.compress"]
             want.append(p.echo())
             for entry in rng.sample(list(entries(lines)), 4):
@@ -290,6 +313,18 @@ def permits(source, target):
 
 # (edge, a product that does not fit): the points that the pin does not decide (docs/phase27/fields-and-fixed-point.md).
 READINGS = [(edge, outside) for edge in (False, True) for outside in (None, test_flags.TRAP)]
+
+
+def verdict(source, target, points):
+    """(a counterexample exists, one exists in which each operand is defined and in range, a result does not fit)."""
+    bad = decisive = outside = False
+    for p in points:
+        states = set()
+        wrong = [not permits(*(results(x, test_flags.registers(p), *k, states) for x in (source, target))) for k in READINGS]
+        bad |= any(wrong)
+        decisive |= all(wrong) and states <= {test_fields.INSIDE}
+        outside |= test_fields.OUTSIDE in states
+    return bad, decisive, outside
 
 
 class Readings(test_flags.Pairs):
@@ -320,7 +355,7 @@ class Readings(test_flags.Pairs):
                     self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:2])
 
 
-@fx.real_library_check
+@real_library_check
 class Production(Readings, unittest.TestCase):
     """An inexact operation has several results, so this class compares the complete sets of results."""
     CASES = fixed_cases
@@ -329,6 +364,14 @@ class Production(Readings, unittest.TestCase):
     @staticmethod
     def permitted(source, target, given, reading):
         return permits(*(results(x, given, *reading) for x in (source, target)))
+
+    def test_the_theorem_has_the_range(self):
+        """A claim about a product without saturation is the claim with the range. A saturating one has no range."""
+        for name, want in dict(smulfix_is_mul="Program.RefinesInRange ", umulfix_wrong_operand="Program.RefutedInRange ",
+                               smulfixsat_commutes="Program.Refines ", sdivfix_2="ChoiceProgram.RefutedInRange ").items():
+            self.assertTrue(self.rows[name]["function"]["theorem"].startswith("GMIR." + want), name)
+        for name in ("smulfix_is_mul_unbounded", "umulfix_is_mul_bound_too_large", "umulfix_commutes_unbounded"):
+            self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
 
     def test_the_operation_is_in_the_theorem(self):
         for name, want in dict(smulfix_is_mul=".fix ⟨true, false, false⟩ 0", umulfixsat_commutes=".fix ⟨false, false, true⟩ 0").items():
@@ -361,12 +404,15 @@ class RoundingMeaning(unittest.TestCase):
     def test_the_expected_verdicts(self):
         values = (None, 0, 1, 2, 3, 5, 63, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
         for name, (source, target, expected) in (rounding_cases.build() | fixed_cases.build()).items():
-            if expected == flag_cases.OPEN:
+            if name.startswith("illegal_scale"):
                 continue
-            bad = {k: [p for p in itertools.product(values, values) if not permits(*(
-                results(x, test_flags.registers(p), *k) for x in (source, target)))] for k in READINGS}
+            bad, decisive, outside = verdict(source, target, itertools.product(values, values))
             with self.subTest(name):
-                self.assertEqual({k: bool(v) for k, v in bad.items()}, dict.fromkeys(READINGS, expected == flag_cases.REFUTED))
+                self.assertEqual(decisive, expected == flag_cases.REFUTED)
+                if expected in (flag_cases.PROVED, flag_cases.VALID):
+                    self.assertEqual((bad, outside), (False, False))
+                elif expected == flag_cases.OPEN:
+                    self.assertTrue(bad or outside)
 
     def test_another_scale_is_wrong_at_five_bits(self):
         """All operands at five bits, for the scales of the inexact pairs of `fixed_cases.build`."""
@@ -383,7 +429,7 @@ class RoundingMeaning(unittest.TestCase):
                                              for a, b in itertools.product(values, values)))
 
 
-@fx.real_library_check
+@real_library_check
 class Rounding(test_flags.Pairs, unittest.TestCase):
     """27B05 to 27B07 for inexact results. Each verdict is about the complete set of permitted results."""
     CASES = rounding_cases
@@ -395,9 +441,11 @@ class Rounding(test_flags.Pairs, unittest.TestCase):
             if expected != flag_cases.REFUTED:
                 continue
             given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
+            states = set()
             for reading in READINGS:
                 with self.subTest(name, reading=reading):
-                    self.assertFalse(permits(*(results(x, given, *reading) for x in (source, target))), given)
+                    self.assertFalse(permits(*(results(x, given, *reading, states) for x in (source, target))), given)
+            self.assertLessEqual(states, {test_fields.INSIDE}, name)
 
 
 if __name__ == "__main__":

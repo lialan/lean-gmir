@@ -16,3 +16,7 @@ Each operation has one result. The operands and the result have one width. A poi
 | `G_ABS` | The absolute value. The signed minimum stays the same |
 
 [Arithmetic flags](../phase26/flags.md) has the sources and the proofs of the flags.
+
+The strategy `special` ([_special.py](../../integration/families/_special.py)) uses `GMIR/SpecialFolds.lean`. It proves the
+forms that LLVM lowers to a short sequence: averages, saturating truncations, three-way comparisons, `G_CTLS`, and
+carry-less products with a literal.

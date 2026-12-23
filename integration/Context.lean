@@ -93,6 +93,16 @@ theorem Expr.evalRefines (h : s.Refines t) (x : Expr w) (hx : x.noWithin) :
       simp only [choose]
       split <;> assumption
   case merge xs ih => exact ih _
+  -- An operand outside the range gives poison. So these cases use the monotonicity lemmas of the operations.
+  case field _ _ _ _ _ ha ho hk =>
+    simp only [Expr.eval]
+    exact mono3 (dynamicField_source _) (fun u v => dynamicField_offset _ u v) (fun u v => dynamicField_size _ u v) ha ho hk
+  case fix op n g _ _ _ _ ha hb hu =>
+    simp only [Expr.eval]
+    exact mono3 (op.value_left n g) (op.value_right n g) (op.value_choice n g) ha hb hu
+  case fixRuns op n g _ _ _ ha hb hu =>
+    simp only [Expr.eval]
+    exact op.runs_mono n g ha hb hu
   case' more v _ ih hx => clear hx; specialize ih v
   case' last v => skip
   case' bin op _ _ _ _ => cases op

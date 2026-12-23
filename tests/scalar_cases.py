@@ -178,3 +178,36 @@ def pinned():
     """The pairs of the opcodes in `NEWER`, with the verdict for a capture that names the pinned compiler."""
     keys = {k.lower() + end for k in PAIRS if k.removesuffix("_i2") in NEWER for end in ("", "_back", "_wrong")}
     return {n: (a, b, PROVED if want == VALID else want) for n, (a, b, want) in build().items() if n in keys}
+
+
+CARRY = "%c:_(i1) = G_ICMP intpred(ult), %x(i32), %y\n"
+FROZEN = "%f = G_FREEZE %x\n"
+BYTE = "%t:_(i8) = G_TRUNC %x(i32)\n%f:_(i8) = G_FREEZE %t\n"
+
+
+def several():
+    """Pairs with the second result of an operation, and with a free value of G_FREEZE, G_ANYEXT or G_IMPLICIT_DEF."""
+    out = {}
+
+    def pair(name, source, target, expected):
+        add(out, name, source + TAIL, target + TAIL, expected)
+    for op, plain in (("SADDE", "ADD"), ("SSUBE", "SUB")):
+        key, first = op.lower(), CARRY + f"%r:_(i32), %o:_(i1) = G_{op} %x, %y, %c"
+        parts = CARRY + f"%z = G_ZEXT %c(i1)\n%v = G_{plain} %x, %y\n%r = G_{plain} %v, %z"
+        pair(f"{key}_value", first, parts, PROVED)
+        pair(f"{key}_value_back", parts, first, PROVED)
+        pair(f"{key}_value_wrong", first, CARRY + f"%r = G_{plain} %x, %y", REFUTED)
+        second = CARRY + f"%v:_(i32), %o:_(i1) = G_{op} %x, %y, %c\n%r = G_ZEXT %o(i1)"
+        pair(f"{key}_unsigned", second, second.replace("G_S", "G_U", 1), REFUTED)
+        pair(f"{key}_exchanged", second, second.replace("%x, %y, %c", "%y, %x, %c"), PROVED if op == "SADDE" else REFUTED)
+    pair("freeze_one_value", FROZEN + "%r = G_XOR %f, %f", "%r = G_CONSTANT i32 0", PROVED)
+    pair("freeze_twice", FROZEN + "%r = G_ADD %f, %f", FROZEN + "%r = G_SHL %f, #1", PROVED)
+    # The search visits each value of the freeze, so the register has 8 bits.
+    pair("freeze_byte_wrong", BYTE + "%r = G_ZEXT %f(i8)", "%a = G_AND %x, #127\n%f = G_FREEZE %a\n%r = G_ADD %f, #0", REFUTED)
+    product = "%v:_(i32), %o:_(i1) = G_{}MULO %x, %y\n%r = G_ZEXT %o(i1)"
+    pair("umulo_signed", product.format("U"), product.format("S"), REFUTED)
+    # A free value covers the upper bits only, and a lower bit is wrong in each execution. The free part has 8 bits.
+    pair("anyext_low_part", "%t:_(i24) = G_TRUNC %x(i32)\n%r = G_ANYEXT %t(i24)", "%r = G_AND %x, #65535", REFUTED)
+    pair("implicit_def_low_part", "%t:_(i8) = G_TRUNC %x(i32)\n%u:_(i8) = G_IMPLICIT_DEF\n%m:_(i16) = G_MERGE_VALUES %t(i8), %u(i8)\n"
+         "%r = G_ZEXT %m(i16)", "%r = G_AND %x, #15", REFUTED)
+    return out

@@ -47,6 +47,15 @@ theorem ashr_bit (x : BitVec w) (n i : Nat) (hi : i < w) :
     have g : ¬w ≤ i := by omega
     simp [l, m, g]
 
+/-- A literal with the bits below `n` and no other bits. -/
+theorem mask_bit {w m i : Nat} (h : 2 ^ (m + 1).log2 = m + 1) :
+    (BitVec.ofNat w m).getLsbD i = (decide (i < w) && decide (i < (m + 1).log2)) := by
+  have e : m = 2 ^ (m + 1).log2 - 1 := by omega
+  rw [BitVec.getLsbD_ofNat]
+  congr 1
+  conv => lhs; rw [e]
+  exact Nat.testBit_two_pow_sub_one ..
+
 theorem fix_poison_left (op : FixOp) (n : Nat) (edge : Bool) (b : Value w) (r : Value 1) :
     op.value n edge .poison b r = .poison := by cases b <;> cases r <;> rfl
 
@@ -107,6 +116,9 @@ macro "rangeFold" : tactic => `(tactic| (
     | (simp only [BitVec.mul_comm, Int.mul_comm] at *; first | done | contradiction)
     | (apply BitVec.eq_of_getLsbD_eq
        intro i hi
+       try simp only [BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_xor]
+       try simp (discharger := first | omega | decide) only [GMIR.RangeFolds.mask_bit, Nat.reduceAdd,
+         Nat.reduceLog2, BitVec.toNat_ofNat, Nat.reducePow, Nat.reduceMod]
        simp (discharger := omega) only [GMIR.RangeFolds.unsigned_bit, GMIR.RangeFolds.signed_bit,
          GMIR.RangeFolds.ashr_bit, BitVec.getLsbD_ushiftRight, BitVec.getLsbD_shiftLeft, BitVec.getLsbD_and,
          BitVec.getLsbD_or, BitVec.getLsbD_xor, BitVec.getLsbD_setWidth, BitVec.getLsbD_ofNat]

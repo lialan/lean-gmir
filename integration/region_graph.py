@@ -109,8 +109,11 @@ class Syntax:
     @staticmethod
     def header(dag):
         """The first lines of a statement: how it treats a division that can trap and an operation without a result."""
-        partial = any(is_partial(op, args) for op, _, _, args in dag["nodes"])
-        return [traps.HEADER] * traps.needs_header(dag) + [PARTIAL] * partial
+        return [traps.HEADER] * traps.needs_header(dag) + Syntax.partial(dag)
+
+    @staticmethod
+    def partial(dag):
+        return [PARTIAL] * any(is_partial(op, args) for op, _, _, args in dag["nodes"])
 
 
 def check_operands(key, defs, reads):

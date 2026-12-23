@@ -36,13 +36,14 @@ class Failure(Exception):
         return ": ".join(map(str, self.args))
 
 
-def fail(name, detail, release=(), divide=None):
+def fail(name, detail, release=(), divide=None, joints=()):
     """`release` lists context pairs (old index, new index). With them inside a region the failure can go away.
 
     `divide` is the id of a region with instructions in two blocks. As two regions it can be composed.
+    `joints` lists value pairs (old name, new name). With a region that ends at each pair it can be composed.
     """
     failure = Failure(name, detail)
-    failure.release, failure.divide = list(release), divide
+    failure.release, failure.divide, failure.joints = list(release), divide, list(joints)
     raise failure
 
 
@@ -405,6 +406,13 @@ class Composer:
                 if value is not None and (w, r) not in own and (w, r, value) not in found:
                     found.append((w, r, value))
             consts[side] = found
+        step = dict(ins=ins, oldConst=consts["old"], newConst=consts["new"])
+        try:
+            region_partial.matches("region", lists, step)
+        except LookupError as exc:
+            joints = self.operand_joints(row)
+            if joints:
+                fail("try-other-cut", region_partial.REASON + str(exc), joints=joints)
         # A literal that the region itself loads is a constant fact after the region.
         lits = {side: [(i[0], i[1], literal(i)) for i in lists[side] if literal(i) is not None]
                 for side in ("old", "new")}
@@ -414,6 +422,28 @@ class Composer:
                     cb=consts["new"], certificate=row["certificate"],
                     wo=[(i[0], i[1]) for i in lists["old"]], wn=[(i[0], i[1]) for i in lists["new"]],
                     traps=self.trap_plan(lists, ins, consts, dag))
+
+    def operand_joints(self, row):
+        """The operand pairs of the operations with a range that both sides of a region have, in program order.
+
+        The operands can be equal without equal expressions. Then their own region proves it, and the operation
+        gets one input for both sides. Both values must come from the region: a value of unchanged code has a
+        partner there, and a plan cannot give it a second one.
+        """
+        sides, made = [], []
+        for side in ("old", "new"):
+            instrs = self.graphs[side]["instrs"]
+            own = [instrs[i] for i in expand(row["coveredIds"][side], len(instrs))]
+            sides.append([x for x in own if region_partial.has_range(x["opKey"])])
+            made.append({f"{x['id']}#{k}" for x in own if x["opKey"] != "const" for k in range(len(x["defs"]))})
+        joints = []
+        for a, b in zip(*sides):
+            if a["opKey"] != b["opKey"] or a["defs"] != b["defs"]:
+                return []
+            for x, y in zip(a["reads"], b["reads"], strict=True):
+                if x.get("def") in made[0] and y.get("def") in made[1] and (x["def"], y["def"]) not in joints:
+                    joints.append((x["def"], y["def"]))
+        return joints if len(sides[0]) == len(sides[1]) else []
 
     @staticmethod
     def trap_plan(lists, ins, consts, dag=None):

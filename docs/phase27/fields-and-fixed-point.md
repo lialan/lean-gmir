@@ -7,10 +7,15 @@ This document gives the rules, the owner of each rule, and the limits of the ver
 |---|---|---|
 | `G_UBFX`, `G_SBFX` with constants in the range | `Expr.bfx` | PROVED or REFUTED |
 | `G_UBFX`, `G_SBFX` with constants outside the range | None (`unmodeled-opcode`) | None |
-| `G_UBFX`, `G_SBFX` with an operand from a register | `Expr.field` | PROVED or REFUTED if all readings agree |
-| `G_[SU]MULFIX`, `G_[SU]MULFIXSAT` with the scale 0 | `Expr.fix` | PROVED or REFUTED if all readings agree |
-| Each other legal scale, and each fixed-point division | `Expr.fix` with a choice site for the rounding direction, in `ChoiceProgram` | PROVED or REFUTED in all readings |
+| `G_UBFX`, `G_SBFX` with an operand from a register | `Expr.field` | PROVED or REFUTED with the range in the claim |
+| `G_[SU]MULFIX` with the scale 0 | `Expr.fix` | PROVED or REFUTED with the range in the claim |
+| `G_[SU]MULFIXSAT` with the scale 0 | `Expr.fix` | PROVED or REFUTED |
+| `G_[SU]MULFIX` with another legal scale, and `G_[SU]DIVFIX` | `Expr.fix` with a choice site for the rounding direction, in `ChoiceProgram` | PROVED or REFUTED with the range in the claim |
+| `G_[SU]MULFIXSAT` with another legal scale, and `G_[SU]DIVFIXSAT` | The same | PROVED or REFUTED |
 | An illegal scale | None (`fixed-point-scale`) | None |
+
+"With the range in the claim" is the subject of the section [Range](#range). If the tool finds no proof of the range, there is no
+verdict, and the reason starts with `unspecified-result`.
 
 ## Bit fields
 
@@ -58,44 +63,74 @@ read the same value. The model never selects a direction for the user:
 6. LangRef.md:19934 gives 7 for `umul.fix.sat.i4(2, 4, 0)`. LangRef.md:19915 clamps to the largest unsigned
    value, which is 15, so the rule gives 8. The rule applies.
 
-## Verdicts for operations without a result (points 3 and 4)
+## Range
 
-A field outside its range, and a product that does not fit, are poison or immediate undefined behavior. A
-`Reading` (`GMIR/Reading.lean`) selects one of the two for each family, and `Program.read` is the program in that
-reading. The rendered program has the poison reading (`Program.read_plain`).
+LLVM gives a result only for some operands of a field from registers, and of a fixed-point operation without
+saturation. The pin does not say what happens for the other operands (points 3 to 5). So a function claim about such an
+operation also says that no execution uses these other operands. `GMIR/InRange.lean` defines the condition, and Lean
+checks it.
 
-If a program has such an operation, the theorem is about each reading. The kernel checks all of it:
+`ChoiceProgram.InRange p`: in each state that `p` reaches from each entry state, each operation with a range has a poison
+operand or operands in its range. The entry registers can have all values, also poison.
 
-| Verdict | Statement | Evidence |
-|---|---|---|
-| PROVED | `Program.RefinesInEach old new` | In a changed step, each such operation of the new side has the condition of one on the old side. The search names the pairs, and the kernel compares the expressions (`EachSim.region`) |
-| REFUTED | `¬ Program.RefinesInSome old new` | The kernel runs both sides on one entry state in each of the four readings |
-| REFUTED with `--total` | `¬ Program.TotalInSome old new` | The same, on an admissible entry state |
-| PROVED with `--total` | None | The rank certificate has no fact about the range of an operand. In one reading, the old side can be undefined, so there is no verdict |
+| Operation | In the range |
+|---|---|
+| A field from registers | `0 <= offset < offset + size <= width`, as natural numbers |
+| A fixed-point operation without saturation | The floor and the ceiling of the exact result fit into the type |
+| A division with the divisor zero | Not a question of the range. LLVM says that it is undefined behavior, and `Expr.traps` has it |
 
-A fixed-point operation with a rounding direction makes the program a `ChoiceProgram`. `GMIR/ChoiceReading.lean`
-joins the choices with the readings, and adds the question of the edge (point 5). `ChoiceProgram.read e r` is the
-program for one answer to both questions. A proof is `ChoiceProgram.RefinesInEach old new`, and a refutation is
-`¬ ChoiceProgram.RefinesInSome old new`. A claim is about the complete set of the permitted results:
+| Verdict | Statement |
+|---|---|
+| PROVED | `Program.RefinesInRange old new`: `old.RefinesInEach new`, and `InRange` for BOTH sides |
+| REFUTED | `Program.RefutedInRange old new z`: `¬ old.RefinesInSome new`. For the entry state `z`, each operation with a range that runs has defined operands in its range, on BOTH sides |
+| REFUTED with `--total` | `Program.TotalRefutedInRange`: the same for an admissible entry state |
+| PROVED with `--total` | None. The rank certificate has no fact about the range |
 
-- A target is wrong only if one of its results is outside the set of the source, in every reading.
+`ChoiceProgram` has the same two claims for the operations with a rounding direction. The refutation there fixes one execution
+of the target and examines each execution of the source.
+
+### The proof of the range
+
+`integration/region_ranges.py` proposes bounds of registers and comparisons for the entry of each block. The kernel
+computes `rangesOK` with them (`GMIR/Interval.lean`). `inRange_of_rangesOK` gives `InRange`. A wrong proposal can only lose
+the proof. The bounds come from these facts:
+
+- constants, `G_AND`, `G_OR`, `G_XOR`, minimum, maximum, addition, subtraction, multiplication, shifts, unsigned division,
+  extensions, truncation and `G_SELECT`;
+- the comparison of a branch, in the block that the edge enters and in later blocks. A PHI joins the bounds of its operands.
+  So the bound of a loop counter comes from the comparison in the loop header.
+
+Limits: the bounds are intervals. The tool does not find a relation between two registers. For example, a proof of
+`offset + size <= 32` for two registers needs bounds whose sum is at most 32.
+
+Some operations have no input outside their range, so they need no fact about the operands. An example is
+`G_UDIVFIX` with the scale 0.
+
+### Poison operands
+
+An operand of the range can still be poison. The result is then poison or undefined behavior, and the pin does not decide it.
+A `Reading` (`GMIR/Reading.lean`) selects one of the two for each family. `RefinesInEach` is the contract in each
+reading, and `RefinesInSome` is the contract in one reading at least. For a program without such an operation, all readings are
+equal (`Program.refinesInEach_iff`), and the statement is `Program.Refines` as before.
+
+- In a changed step, each such operation of the new side needs the condition of one on the old side. The search names the
+  pairs, and the kernel compares the expressions (`EachSim.region`).
+- So the replacement of a dynamic field by its shifts can be PROVED. The opposite replacement has no verdict.
+- `GMIR/ChoiceReading.lean` joins the readings with the choices, and adds the parameter `edge` of point 5.
+
+### Results with a rounding direction
+
+A claim is about the complete set of the permitted results:
+
+- A target is wrong only if one of its results is outside the set of the source.
 - A target that always takes the floor refines a source with the operation. The search has no proof of this, so
   the pairs `*_to_floor` of rounding_cases.py have no verdict. The opposite pairs are REFUTED.
-- A new product without saturation (`*_new`) has no verdict, because the pin does not decide if a product that does
-  not fit is undefined behavior.
 
-A program without such an operation is the same in each reading (`Program.refinesInEach_iff`). Its statement is
-`Program.Refines`, as before.
+### Local statements
 
-`integration/region_partial.py` finds the evidence. It also withholds a refutation if a field of the new side is
-outside its range on that input, because a field with an unspecified defined value could give the correct result.
-
-If the evidence does not exist, the reason is `unspecified-result`. For example, the replacement of a dynamic field
-by its shifts is PROVED, and the opposite replacement has no verdict. The search prefers a counterexample with this
-evidence (`decisive` in region_program.py).
-
-A local statement with such an operation starts with the line `partial results`. A text without this line is
-unsupported.
+A local statement with such an operation starts with the line `partial results`. The line says that the
+statement holds only for operands in the range. Only a function claim can show the range. So `gmir verify`, `prove`,
+`export-lean` and `replay CERTIFICATE` give UNSUPPORTED for a text with this line, also if its certificate is correct.
 
 ## Tests
 
@@ -103,6 +138,9 @@ unsupported.
     python3 tests/test_fields.py
     python3 tests/test_fixed_point.py
     python3 tests/test_readings.py
+    python3 tests/test_ranges.py
+    python3 tests/test_scalar_forms.py
+    python3 tests/test_scalar_pairs.py
 
 - `test_bcore_semantics.py` has the oracle: exact fractions and lists of bits. It compares the Lean definitions
   with the oracle for all operands and legal scales at small widths, and for samples at widths up to 128.
@@ -112,9 +150,25 @@ unsupported.
 - `Production` in the other two files runs the pairs of `field_cases.py` and `fixed_cases.py` through
   `gmir diff` and strict replay.
 - `test_readings.py` checks the statements above, with `--total` and in the chunk mode, and the theorems of
-  `tests/RegionReading.lean`.
+  `tests/RegionReading.lean` and `tests/RegionRange.lean`.
+- `test_ranges.py` compares each rule of the bounds with all operands at three bits. The kernel must accept each certificate of
+  random programs, and it must refuse the certificate of another program.
+- [Scalar forms](scalar-forms.md) explains the last two files.
 - `Choices` and `Lean` in `test_fixed_point.py` cover the inexact forms at four bits. They compare all behaviors
   with the oracle, and the kernel checks a refutation of each wrong pair. This is model evidence. It is not a
   function verdict of `gmir diff`. `Rounding` gives these verdicts at 32 bits.
 
 The finite checks supplement the theorems. They do not replace them.
+
+## Acceptance
+
+| ID | Evidence |
+|---|---|
+| 27B02 | `field_cases.py`: offset, size and both from registers, bounds from the same block and from an earlier block (`*_guard`), the top bit, one bit, the full width, and the sign (`field_sign`, `dynamic_field_sign`) |
+| 27B03 | `field_cases.py`: the size 0, the offset at the width, the sum past the width and a sum that wraps, as constants and from registers. All of them are OPEN |
+| 27B04 | `field_cases.py`: `insert_extract_*`, `insert_keeps_*`, and each offset that is wrong by one bit |
+| 27B05 | `fixed_cases.py`, `rounding_cases.py`: the minimum, an interior and the maximum scale of the products, exact and inexact |
+| 27B06 | The same files: divisions, a zero divisor (`*_divisor_zero`, `*_new`), a quotient that does not fit |
+| 27B07 | The same files: `*sat_wrap`, `*sat_is_not_mul`, and the limits in `test_bcore_semantics.py` |
+
+Package B has its acceptance run after stage 27-B. This table does not replace it.

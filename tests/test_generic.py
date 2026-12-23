@@ -171,6 +171,14 @@ class GenericIntegers(unittest.TestCase):
             self.assertEqual(rows, [[bits(3*count, sum(x << (3*i) for i, x in enumerate([5, *(x for _, x in rest)])))],
                                     ["poison"]])
 
+    def test_fields_from_registers(self):
+        """The offset and the size are operands. Each pair outside the range, and each poison operand, gives poison."""
+        inside = [(2, 4), (0, 8), (7, 1)]
+        outside = [(0, 0), (8, 1), (5, 4), (255, 2), (None, 1), (1, None)]
+        for op, values in (("G_UBFX", ["0d", "b6", "01"]), ("G_SBFX", ["fd", "b6", "ff"])):
+            rows = evaluate(op, [8, 8, 8], [8], [(0xb6, *x) for x in inside + outside] + [(None, 1, 1)])
+            self.assertEqual(rows, [[x] for x in values + ["poison"] * (len(outside) + 1)])
+
     def test_rejected_shapes(self):
         jobs = [operation(op, ws, out, []) for op, ws, out in (
             ("G_MERGE_VALUES", [4, 8], [16]), ("G_MERGE_VALUES", [4, 4], [16]),

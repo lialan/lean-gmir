@@ -21,10 +21,15 @@ from region_core.exec import POISON
 from region_semantics import Semantics
 from test_generic import evaluate
 from test_region_replay import edit, reseal
+from test_regions import gmir
+if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
 
 
-# The operands of a field are outside the range that LLVM gives.
-OUTSIDE = "outside"
+# The operands of an operation are outside the range that LLVM gives, in it, or not defined.
+OUTSIDE, INSIDE, UNDEFINED = "outside", "inside", "undefined"
 # Each shard checks the complete library in the kernel two times, so more shards are not faster.
 SHARDS = 5
 
@@ -37,8 +42,16 @@ def join(bits):
     return sum(b << k for k, b in enumerate(bits))
 
 
-# Other operations that `run` must know. test_fixed_point.py and test_scalar_pairs.py add theirs.
+# Other operations that `run` must know, and the operations with a range. test_fixed_point.py adds its own.
 REFERENCES = {}
+
+
+def field_state(w, args, sizes, code):
+    """The state of the offset and the size of a field."""
+    return UNDEFINED if None in args[1:] else INSIDE if args[1] < args[1] + args[2] <= w else OUTSIDE
+
+
+RANGES = dict(G_UBFX=field_state, G_SBFX=field_state)
 
 
 def reference(op, w, args, widths, at=None):
@@ -59,10 +72,11 @@ def reference(op, w, args, widths, at=None):
     return join(part + [part[-1] if op == "G_SBFX" else 0] * (w - size))
 
 
-def run(lines, inputs, outside=None):
+def run(lines, inputs, outside=None, states=None):
     """Run straight-line MIR text. Return TRAP or `test_flags.seen`. It uses nothing of the pipeline.
 
-    `outside` is the reading of a field outside the range: None is poison, and TRAP is undefined behavior.
+    `outside` is the reading of a field outside the range: None is poison, and TRAP is undefined behavior. The set
+    `states` gets the state of each operation with a range that runs.
     """
     regs = {"$vgpr3": inputs["$vgpr1"], **inputs}
     widths = {**dict.fromkeys(regs, 32), "$vgpr0_vgpr1": 64}
@@ -75,6 +89,8 @@ def run(lines, inputs, outside=None):
         *flags, op = re.match(r"(?:[a-z]+ )*[A-Z_0-9a-z]+", code)[0].split()
         names = re.findall(r"%\d+|\$\w+", code)
         given, sizes = [regs[x] for x in names], [widths.get(x, 32) for x in names]
+        if states is not None and op in RANGES:
+            states.add(RANGES[op](w, given, sizes, code))
         if op in REFERENCES:
             value = REFERENCES[op](w, given, sizes, code)
             if value == test_flags.TRAP:
@@ -196,6 +212,31 @@ class Forms(unittest.TestCase):
                 graph(f"%n:_(i8) = G_TRUNC %y(i32)\n%r = {op} %x, %y, %n(i8)")
 
 
+def in_one_block(lines):
+    """`run` has no branch."""
+    return not any(x.startswith("G_BR") for x in lines)
+
+
+def execute(lines, inputs, outside=None, states=None):
+    """`run` for a function with one conditional branch and no PHI (`field_cases.guarded`)."""
+    if in_one_block(lines):
+        return run(lines, inputs, outside, states)
+    at = next(k for k, x in enumerate(lines) if x.startswith("G_BRCOND"))
+    compare, = [x for x in lines[:at] if "G_ICMP" in x]
+    predicate, a, b = re.search(r"intpred\((\w+)\), (%\d+)\(i32\), (%\d+)", compare).groups()
+    copies = {m[1]: inputs[m[2]] for x in lines if (m := re.match(r"(%\d+):_\(i32\) = COPY (\$\w+)", x))}
+    copies |= {m[1]: int(m[2]) for x in lines if (m := re.match(r"(%\d+):_\(i32\) = G_CONSTANT i32 (\d+)", x))}
+    x, y = copies[a], copies[b]
+    if x is None:
+        return test_flags.TRAP
+    if predicate[0] == "s":
+        x, y = (test_flags.signed(v, 32) for v in (x, y))
+    taken = dict(ule=x <= y, ult=x < y, ugt=x > y, sle=x <= y)[predicate]
+    first, second = lines.index("bb.1:"), lines.index("bb.2:")
+    head = [x for x in lines[:at] if x != compare]
+    return run(head + (lines[second + 1:] if taken else lines[first + 1:second]), inputs, outside, states)
+
+
 class Cases(unittest.TestCase):
     def test_the_new_side_is_wrong_only_for_a_poison_input(self):
         cases = field_cases.build()
@@ -208,26 +249,37 @@ class Cases(unittest.TestCase):
             self.assertFalse(any(itertools.starmap(wrong, itertools.product(values, values))), name)
 
     def test_the_expectations_agree_with_the_reference(self):
-        """`run` decides each pair on samples. A PROVED pair has no counterexample, a REFUTED pair has one.
+        """`execute` decides each pair on samples. A PROVED pair has no counterexample, a REFUTED pair has one.
 
-        Both readings of an operand outside the range must give the same answer.
+        Both readings of a poison operand must give the same answer. No sample of a PROVED pair leaves a range. A
+        REFUTED pair has a counterexample in which each operand is defined and in its range. An OPEN pair with a field
+        that has operands from registers has no such counterexample.
         """
         rng = random.Random(5)
         samples = (*test_flags.SAMPLES, 4, 8, 29, 0x80, 0xab00, 0x12345678, 0x00ff0000, 0x00040004, 0xff000000)
         points = [*itertools.product(samples, samples), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
         for name, (source, target, expected) in field_cases.build().items():
-            if expected == flag_cases.OPEN:
+            if expected == flag_cases.OPEN and "dynamic" not in name and "unbounded" not in name:
                 continue
             with self.subTest(name):
-                readings = [[not test_flags.allowed(*(run(x, test_flags.registers(p), r) for x in (source, target)))
-                             for p in points] for r in (None, test_flags.TRAP)]
-                if expected == flag_cases.PROVED:
-                    self.assertFalse(any(map(any, readings)))
-                else:
-                    self.assertTrue(any(map(all, zip(*readings))))
+                good = decisive = False
+                bad = outside = 0
+                for p in points:
+                    states = set()
+                    wrong = [not test_flags.allowed(*(execute(x, test_flags.registers(p), r, states) for x in (source, target)))
+                             for r in (None, test_flags.TRAP)]
+                    bad += any(wrong)
+                    outside += OUTSIDE in states
+                    good |= not any(wrong)
+                    decisive |= all(wrong) and states <= {INSIDE}
+                self.assertEqual(decisive, expected == flag_cases.REFUTED)
+                if expected in (flag_cases.PROVED, flag_cases.VALID):
+                    self.assertEqual((bad, outside), (0, 0))
+                elif expected == flag_cases.OPEN:
+                    self.assertTrue(bad or outside)
 
 
-@fx.real_library_check
+@real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = field_cases
     SHARDS = SHARDS
@@ -238,9 +290,21 @@ class Production(test_flags.Pairs, unittest.TestCase):
             if expected == flag_cases.REFUTED:
                 with self.subTest(name):
                     given = test_flags.registers((None, None)) | self.rows[name]["function"]["inputs"]
+                    states = set()
                     for reading in (None, test_flags.TRAP):
-                        self.assertFalse(test_flags.allowed(run(source, given, reading), run(target, given, reading)),
+                        self.assertFalse(test_flags.allowed(*(execute(x, given, reading, states) for x in (source, target))),
                                          given)
+                    self.assertLessEqual(states, {INSIDE}, given)
+
+    def test_the_theorem_has_the_range(self):
+        """A claim about a field from registers is the claim with the range. Without a range proof, the reason says so."""
+        for name in ("ubfx_dynamic_both", "sbfx_dynamic_guard", "real_ubfx_s64"):
+            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefinesInRange ", name)
+        for name in ("ubfx_dynamic_offset_wrong_size", "sbfx_dynamic_guard_wrong", "dynamic_field_sign"):
+            self.assertRegex(self.rows[name]["function"]["theorem"], r"^GMIR\.Program\.RefutedInRange ", name)
+        for name in ("ubfx_dynamic_offset_unbounded", "sbfx_dynamic_guard_too_large", "ubfx_dynamic_size_can_be_zero",
+                     "real_sbfx_s64_unbounded"):
+            self.assertIn("unspecified-result: no proof that each operand of G_", json.dumps(self.rows[name]), name)
 
     def test_evidence_with_another_offset_is_rejected(self):
         """A graph with another offset, with correct digests, is not a graph of the captured MIR."""
@@ -261,6 +325,24 @@ class Production(test_flags.Pairs, unittest.TestCase):
             finally:
                 for p, data in before.items():
                     p.write_bytes(data)
+
+    def test_a_statement_that_needs_the_range_is_no_verdict_alone(self):
+        """The certificate of a region with a field from registers is correct, but only a function claim shows the range."""
+        path, = self.root.glob("*/out/evidence/*-ubfx_dynamic_both")
+        found = [p for p in path.glob("*.gmir") if "partial results" in json.loads(p.read_bytes())["body"]["rewrite"]]
+        self.assertTrue(found)
+        text, plain = found[0].with_suffix(".mir"), self.root / "plain.mir"
+        plain.write_text(text.read_text().replace("partial results\n", "", 1))
+        for args, reason in ((("replay", found[0]), "unspecified-result"), (("replay", found[0], "--rewrite", text), "unspecified-result"),
+                             (("export-lean", text), "unspecified-result"), (("verify", text), "unspecified-result"),
+                             (("prove", text), "unspecified-result"), (("verify", plain), "variable bitfield range")):
+            with self.subTest(args[0], reason=reason):
+                run = gmir(*args)
+                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                answer = json.loads(run.stdout)
+                answer = answer["results"][0] if "results" in answer else answer
+                self.assertEqual(answer["status"], "UNSUPPORTED")
+                self.assertIn(reason, answer["reason"])
 
     def test_an_illegal_constant_range_is_invalid_input(self):
         """27B03: the decoder rejects the region, and the function is UNSUPPORTED with the reason of the region. It is no claim."""

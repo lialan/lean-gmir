@@ -1,27 +1,30 @@
 # Mandatory scalar forms
 
-[test_scalar_forms.py](../../tests/test_scalar_forms.py) holds the list of the mandatory scalar
-opcodes and their states. The tests compare the list with the production reader and the program
-model. This document explains the states.
+[test_scalar_forms.py](../../tests/test_scalar_forms.py) has the list of the mandatory scalar opcodes of section 8
+and their states. The tests compare the list with the production reader and the program model. The
+[inventory](../phase26/coverage.json) stays the authority for the forms.
 
 ## States
 
 | State | Meaning |
 |---|---|
 | Supported | The function model accepts the legal forms at 1, 7, 8, 16, 24, 32, 64, 96 and 128 bits, where LLVM permits the width |
-| `OPEN` | The function model gives no verdict. The entry names the missing work |
-| `ABSENT` | The pinned LLVM revision does not have the opcode |
+| `OPEN` | The function model has no meaning for the opcode, so there is no verdict. The entry names the owner stage |
+| `ABSENT` | The pinned LLVM revision does not have the opcode (`G_UMULL`, `G_SMULL`) |
 
-"Supported" is a statement about the reader and the model. The production evidence for each opcode is one
+"Supported" is a statement about the reader and the model only. The production evidence for each supported opcode is one
 correct rewrite to other operations and one wrong variant, through `gmir diff` and strict replay. The pairs are in
 [scalar_cases.py](../../tests/scalar_cases.py) and in the case files of the fields, the fixed-point operations, the
-flags, the shifts and the divisions. `Inventory` in `test_scalar_pairs.py` fails if a supported opcode has no such
-pair. The other pairs are in the case files of the instructions with two results, the bits, the choices, the wide integers
-and the real Legalizer functions.
+flags, the shifts, the divisions, the bits and the operations with two results. `Inventory` in
+[test_scalar_pairs.py](../../tests/test_scalar_pairs.py) fails if a supported opcode has no such pair. An identity does not count.
 
-The 17 opcodes that are not `stable` in [integration/families](../families.md) are an exception. Their
-meaning can depend on the LLVM revision. They are the ABD, AVG, CLMUL, three-way comparison and saturating truncation
-operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`:
+Each supported opcode with operands of a checked width also has an illegal form with a wrong width. The reader must
+refuse it. The model never changes a width.
+
+## Opcodes whose meaning can depend on the revision
+
+17 opcodes are not `stable` in [integration/families](../families.md). They are the ABD, AVG and CLMUL operations, the
+three-way comparisons, the saturating truncations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`.
 
 - `gmir diff` on two supplied files does not know the revision that wrote them. A wrong pair is REFUTED, and a
   correct pair has no proof (`opcode-not-revision-stable`).
@@ -29,18 +32,25 @@ operations, `G_CTLS`, `G_CTLZ_ZERO_POISON` and `G_CTTZ_ZERO_POISON`:
   through `gmir offline` with such a record. The record is a statement of the test. No compiler wrote these texts.
 
 The pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
-([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation.
+([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation. The pairs of
+`G_CONSTANT_FOLD_BARRIER` and of the merges with more than eight parts are in
+[wide_cases.py](../../tests/wide_cases.py) ([Integer flows](integer-flows.md)).
 
 `GMIR/ScalarFolds.lean` has the tactics for the rewrites that the earlier strategies do not prove: `insertFold`
 for a statement with `G_EXTRACT` or `G_INSERT`, and `scalarFold` for the other statements.
 
-## Families that are not complete
+## Open entries
 
-| Opcodes | State | Missing work |
-|---|---|---|
-| `G_UMULL`, `G_SMULL` | `ABSENT` | None |
+No opcode has the state `OPEN`. These forms of supported opcodes are open:
 
-A legal form of a supported opcode can still have no proof, for example a 64-bit product as 32-bit products.
+| Entry | State |
+|---|---|
+| `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | WAITS FOR 27-B |
+| The flag `unpredictable` of `G_SELECT` | WAITS FOR 27-B |
+
+Each entry gives no verdict now, and the report has the reason. Stage D closes all entries of the phase.
+
+A legal form of a supported opcode can still have no proof, for example a 64-bit product as 32-bit products (27B14).
 [integer-flows.md](integer-flows.md) lists the known cases.
 
 ## Extract and insert
@@ -52,20 +62,18 @@ The offset of `G_EXTRACT` and `G_INSERT` is an immediate. The rules come from `M
 - The offset plus the size of the field is at most the width of the larger register.
 
 A form that breaks one of these rules is invalid input. An offset with another spelling, for example
-a negative number, gives no verdict. The model never changes a width.
+a negative number, gives no verdict.
 
 If an operand is poison, the complete result is poison. Thus the replacement of a direct use of `%b`
-by an insertion of `%b` and an extraction is not a refinement of the local statement: the new code also reads
+by an insertion of `%b` and an extraction is not a refinement of the local statement, because the new code also reads
 the base value. The default contract of a function permits poison in an input register, so the function does not
 refine either. The search uses defined entry values only. The state is then `REGIONS_REFUTED`, and the tool gives no
-verdict for the function.
+verdict for the function (`READS_MORE` in [field_cases.py](../../tests/field_cases.py)).
 
-## Run the tests
+## Tests
 
     python3 tests/test_scalar_forms.py
-    python3 tests/test_fields.py Meaning Forms Cases
     python3 tests/test_scalar_pairs.py
-    python3 tests/test_fields.py Production
+    python3 tests/test_special_folds.py
+    python3 tests/test_fields.py
     python3 tests/test_scalar_domains.py
-
-The first two commands and the last one do not start Lean. `Production` runs `gmir diff` and strict replay.

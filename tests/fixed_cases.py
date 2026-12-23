@@ -4,6 +4,9 @@
 direction of an inexact operation is a choice of each execution, so its verdict is about a set of results
 and covers the two readings of `edge` (GMIR/ChoiceReading.lean). More of these pairs are in rounding_cases.py.
 
+Without saturation, LLVM gives a result only if the exact value fits. A proof needs operands for which it does, so
+the pairs with the operands %x and %y are OPEN, and the pairs with 16 bits in each factor are PROVED.
+
 `choices` has pairs with a width of at most five bits for the Lean model of GMIR/Choice.lean. Each entry is
 name: (source, target, expected), and `expected` says if the target refines the source in all readings.
 """
@@ -22,18 +25,27 @@ def build():
     for sign in "SU":
         key, name = sign.lower() + "mulfix", f"G_{sign}MULFIX"
         plain, saturating = f"%r = {name} {{}}, 0", f"%r = {name}SAT {{}}, 0"
+        shift = "G_ASHR" if sign == "S" else "G_LSHR"
+        small = f"%p = {shift} %x, #16\n%q = {shift} %y, #16\n"
         for code, op in ((plain, key), (saturating, key + "sat")):
-            both(out, op + "_commutes", code.format("%x, %y"), code.format("%y, %x"), PROVED)
+            head, p, q = (small, "%p", "%q") if op == key else ("", "%x", "%y")
+            both(out, op + "_commutes", head + code.format(f"{p}, {q}"), head + code.format(f"{q}, {p}"), PROVED)
             # A product with a changed operand, and a scale that the target ignores.
             both(out, op + "_wrong_operand", code.format("%x, %y"), code.format("%x, %x"), REFUTED)
-        # Without saturation the operation has a result only if the product fits.
-        both(out, key + "_is_mul", plain.format("%x, %y"), "%r = G_MUL %x, %y", PROVED, REFUTED)
-        both(out, key + "_is_saturating", plain.format("%x, %y"), saturating.format("%x, %y"), PROVED, REFUTED)
+        # Without saturation the operation has a result only if the product fits. The other direction is OPEN, because
+        # a poison operand of the new product has no agreed meaning.
+        for name_, head, args, want in (("", small, "%p, %q", PROVED), ("_unbounded", "", "%x, %y", OPEN)):
+            both(out, key + "_is_mul" + name_, head + plain.format(args), head + "%r = G_MUL " + args, want, OPEN)
+            both(out, key + "_is_saturating" + name_, head + plain.format(args), head + saturating.format(args), want, OPEN)
+        both(out, key + "_commutes_unbounded", plain.format("%x, %y"), plain.format("%y, %x"), OPEN)
+        # Seventeen bits in each factor are too many.
+        large = small.replace("#16", "#15")
+        both(out, key + "_is_mul_bound_too_large", large + plain.format("%p, %q"), large + "%r = G_MUL %p, %q", OPEN)
         # 27B07: a wrapped product is wrong where the exact product does not fit.
         both(out, key + "sat_is_not_mul", saturating.format("%x, %y"), "%r = G_MUL %x, %y", REFUTED)
         # The new side has a product that the old side does not have. The two readings do not agree.
-        dead = f"%d = {name} %x, %y, 0\n%r = G_XOR %x, #0"
-        both(out, key + "_dead", dead, "%r = G_XOR %x, #0", PROVED, OPEN)
+        dead = small + f"%d = {name} %p, %q, 0\n%r = G_XOR %x, #0"
+        both(out, key + "_dead", dead, small + "%r = G_XOR %x, #0", PROVED, OPEN)
         # Widths of 7 and 64 bits.
         narrow = "%p:_(i7) = G_TRUNC %x(i32)\n%q:_(i7) = G_TRUNC %y(i32)\n%m:_(i7) = {}\n%r = G_ZEXT %m(i7)"
         both(out, key + "sat_i7_commutes", narrow.format(f"{name}SAT %p, %q, 0"), narrow.format(f"{name}SAT %q, %p, 0"),

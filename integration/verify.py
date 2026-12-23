@@ -3,15 +3,22 @@ import hashlib
 import json
 
 from gisel import output_dir, record_answer
-from mir import Invalid, Unsupported, read_rewrite
+from mir import PARTIAL, Invalid, Unsupported, partial_text, read_rewrite
 from proof import assumptions, checked_results, equivalences, prove_batch, semantic_key, unknown
 
 
+def require_range(text):
+    """Refuse a statement that holds only for operands in the range of LLVM. Only a function claim can show the range."""
+    if partial_text(text):
+        raise Unsupported(f"unspecified-result: a rewrite with the line {PARTIAL!r} has no proof of the operand ranges")
+
+
 def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=False,
-                 explain=False, reverse_diagnostics=False):
+                 explain=False, reverse_diagnostics=False, regions=False):
     """Prove and replay each distinct rewrite.
 
-    Known certificates skip search only. Every result is replayed.
+    Known certificates skip search only. Every result is replayed. `regions` says that the texts are statements of
+    regions. Only there does a function claim show the range that the line `partial results` leaves open.
     """
     pending, keys, reused = {}, [], {}
     for text in texts:
@@ -25,6 +32,8 @@ def verify_batch(directory, texts, cache, *, known=None, submitted=None, equiv=F
             reused[key] = known[text]
         item = cache[key] = dict(rewrite=path.name)
         try:
+            if not regions:
+                require_range(text)
             names, dag, layout = read_rewrite(text)
             pending[key] = (text, names, dag, layout)
             item["semanticKey"] = semantic_key(dag, layout, "equivalence" if equiv else "rewrite_refinement")

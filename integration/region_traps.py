@@ -69,7 +69,7 @@ def of_statement(terms, dag, side):
 def of_instructions(terms, insts, inputs, consts, condition=None):
     """`trapConds` of one side: one key for each division of the list that can trap.
 
-    `condition` gives another key for an instruction, or None (region_partial.py).
+    `condition(width, expression, operands)` gives another key for each instruction, or None (`needConds`).
     """
     state, found = {}, []
     for w, r, value in consts:

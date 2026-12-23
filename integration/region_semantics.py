@@ -27,8 +27,8 @@ def function(op, flags, ins, outs):
         raise Unsupported(op)
     if decl.rounding and len(ins) == decl.operands + 1:
         # The program model has the rounding direction as an operand.
-        out, *widths = [int(t[1:]) for t in (outs[0], *ins)]
-        if flags or widths.pop() != 1 or not decl.types([out], widths, extra) or decl.rounding(extra, out) not in (
+        out, *widths = [int(t[1:]) for t in (*outs, *ins)] if len(outs) == 1 else [0, 0]
+        if flags or widths.pop() != 1 or not decl.types([out], widths, extra) or decl.rounding(extra.partition(":")[0], out) not in (
                 None, "nondeterministic-value"):
             raise Unsupported(op)
         value = decl.run(Shape([out], widths, flags, extra))

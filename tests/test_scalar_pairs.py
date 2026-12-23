@@ -4,6 +4,7 @@
 `gmir diff` and strict replay. The definitions below use unbounded integers and lists of bits, and nothing of the
 pipeline.
 """
+import functools
 import itertools
 import json
 import re
@@ -136,7 +137,7 @@ class Inventory(unittest.TestCase):
         found = {}
         multiple = {n: (*pair, flag_cases.PROVED if n in test_multi_result.PROVED else flag_cases.REFUTED
                         if n in test_multi_result.REFUTED else flag_cases.OPEN)
-                    for n, pair in test_multi_result.cases().items()}
+                    for n, pair in test_multi_result.cases().items()} | scalar_cases.several()
         files = (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases, rounding_cases,
                  bit_cases, wide_cases, choice_cases, legalizer_cases)
         for cases in (scalar_cases, field_cases, fixed_cases, flag_cases, shift_cases, division_cases):
@@ -194,6 +195,63 @@ class Production(Readings, unittest.TestCase):
             if expected == flag_cases.VALID:
                 with self.subTest(name):
                     self.assertIn("opcode-not-revision-stable", json.dumps(self.rows[name]))
+
+
+def carried(op, x, y, c):
+    """The two results of a signed or unsigned operation with a carry, from the exact value."""
+    a, b = (signed(v, 32) for v in (x, y)) if op[2] == "S" else (x, y)
+    exact = a + b + c if "ADD" in op else a - b - c
+    low, high = limits(32, op[2] == "S")
+    return exact % (1 << 32), int(not low <= exact <= high)
+
+
+def several():
+    """name: the sets of the results of %r on the two sides, for %x and %y. `free` has the values of a freeze."""
+    out = {}
+    for op, plain in (("G_SADDE", int.__add__), ("G_SSUBE", int.__sub__)):
+        def value(x, y, k=0, op=op):
+            return {carried(op, x, y, int(x < y))[k]}
+
+        def parts(x, y, plain=plain):
+            return {plain(plain(x, y), int(x < y)) % (1 << 32)}
+        key = op[2:].lower()
+        out[key + "_value"] = value, parts
+        out[key + "_value_back"] = parts, value
+        out[key + "_value_wrong"] = value, lambda x, y, plain=plain: {plain(x, y) % (1 << 32)}
+        overflow = functools.partial(value, k=1)
+        out[key + "_unsigned"] = overflow, lambda x, y, op=op: {carried(op.replace("G_S", "G_U", 1), x, y, int(x < y))[1]}
+        out[key + "_exchanged"] = overflow, lambda x, y, op=op: {carried(op, y, x, int(x < y))[1]}
+
+    def free(x, w=32):
+        return {v % (1 << w) for v in ([s for s in Production.SAMPLES if s is not None] if x is None else (x,))}
+    out["freeze_one_value"] = lambda x, y: {v ^ v for v in free(x)}, lambda x, y: {0}
+    out["freeze_twice"] = lambda x, y: {(v + v) % (1 << 32) for v in free(x)}, lambda x, y: {v << 1 & 0xffffffff for v in free(x)}
+    out["freeze_byte_wrong"] = lambda x, y: free(x, 8), lambda x, y: {v & 127 for v in free(x)}
+    out["umulo_signed"] = lambda x, y: {int(x * y >= 1 << 32)}, lambda x, y: {int(not -(1 << 31) <= signed(x, 32) * signed(y, 32) < 1 << 31)}
+    out["anyext_low_part"] = lambda x, y: {v << 24 | x % (1 << 24) for v in range(256)}, lambda x, y: {x % (1 << 16)}
+    out["implicit_def_low_part"] = lambda x, y: {v << 8 | x % 256 for v in range(256)}, lambda x, y: {x % 16}
+    return out
+
+
+@fx.real_library_check
+class Several(test_flags.Pairs, unittest.TestCase):
+    CASES = types.SimpleNamespace(build=scalar_cases.several)
+    SHARDS = 1
+
+    def test_the_verdicts_agree_with_langref(self):
+        references = several()
+        self.assertEqual(references.keys(), self.cases.keys())
+        for name, (_, _, expected) in self.cases.items():
+            old, new = references[name]
+            values = [v for v in Production.SAMPLES if v is not None]
+            entries = [(None, 1)] * name.startswith("freeze") + list(itertools.product(values, repeat=2))
+            with self.subTest(name):
+                bad = [p for p in entries if not new(*p) <= old(*p)]
+                self.assertEqual(bool(bad), expected == flag_cases.REFUTED, bad[:3])
+                if expected == flag_cases.REFUTED:
+                    given = self.rows[name]["function"]["inputs"]
+                    x, y = given["$vgpr0"], given["$vgpr1"]
+                    self.assertFalse(new(x, y) <= old(x, y), given)
 
 
 @fx.real_library_check

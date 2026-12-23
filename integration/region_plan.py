@@ -396,7 +396,7 @@ class PlainSyntax(Syntax):
     @staticmethod
     def header(dag):
         # `planRule` has no assumption about a trap. An old side that traps permits each behavior.
-        return []
+        return Syntax.partial(dag)
 
 
 class PlannedComposer(region_compose.Composer):

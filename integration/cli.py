@@ -140,6 +140,14 @@ def dispatch(args, parser):
         parser.error("expected a certificate or --evidence")
     data = args.file.read_bytes()
     if args.command == "replay":
+        from verify import require_range
+        try:
+            text = parse(data.decode())["body"]["rewrite"]
+        except (Invalid, UnicodeError, KeyError, TypeError):
+            text = None     # `replay_many` gives the reason.
+        if type(text) is str:
+            # The certificate of a region is no verdict without the function claim.
+            require_range(text)
         return replay_many([(data, args.rewrite.read_bytes() if args.rewrite else None)])[0]
     if args.command == "prove":
         return prove(args, data)
@@ -154,6 +162,8 @@ def dispatch(args, parser):
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
         return dict(status="EVALUATED", **result, **metadata)
     if args.command == "export-lean":
+        from verify import require_range
+        require_range(text)
         return prove_batch([(text, names, dag, layout)])[0][0]
     parser.error("unsupported command")
 

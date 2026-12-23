@@ -38,14 +38,14 @@ from region_program import Rejected
 ROOT = Path(__file__).resolve().parents[1]
 TOP = "FnTop"
 SIZE = 1 << 19  # bytes of step text in a chunk module, about. GMIR_CHUNK_BYTES changes it.
-# A function with an operation of region_partial.py has `EachSim` steps (GMIR/Reading.lean).
+# A function with an operation of region_partial.py has `EachSim` steps (GMIR/Reading.lean), and its claim has the range.
 STEP = re.compile(r"theorem (s_(\d+)_(\d+)) : (?:InstsSim|EachSim) (R\w+) (\S+) (\S+) (R\w+) :=")
 BLOCK = re.compile(r"(theorem blk_(\d+) : .* := \.mk )(.*)( \(by decide \+kernel\))$")
 OPTIONS = "open GMIR\nset_option maxRecDepth 100000\nset_option maxHeartbeats 0\n"
 TAIL = ("def G ", "def old ", "def new ", "def newAligned ", "def numbers ", "theorem blk_", "theorem topAligned ",
-        "theorem top ", "def T ", "theorem total ")
+        "theorem top ", "def T ", "theorem total ", "theorem range_old ", "theorem range_new ", "theorem inRange ")
 LOCAL = "attribute [local irreducible] BlockSim InstsSim Program.Refines\n"
-EACH = "attribute [local irreducible] BlockSim InstsSim Program.Refines EachBlock EachSim Program.RefinesInEach\n"
+EACH = LOCAL[:-1] + " EachBlock EachSim Program.RefinesInEach\n"
 
 
 def sha(*parts):

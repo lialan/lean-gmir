@@ -134,6 +134,15 @@ class Planner:
                 return plan
         return None
 
+    def cut(self, joints):
+        """Return a plan in which a region ends at each value pair of `joints` (old name, new name), or None."""
+        try:
+            plan = alignment.replan(self.plan, self.old, self.new, joints=joints)
+            closed, local = self.measured(plan)
+        except (RegionError, KeyError):
+            return None     # For example, the regions rely on each other.
+        return None if closed.failures or local or plan.doc["id"] == self.plan.doc["id"] else plan
+
     def over_limit(self):
         return next((r for r, f in self.closed.failures.items() if f[1] == "verifier-limit"), None)
 

@@ -155,8 +155,8 @@ class Strategy:
     """A proof of a local statement that Lean can reject.
 
     `candidate(dag, layout)` decides if the strategy applies, `theorem(dag)` gives the Lean text of `verified`. Strict replay calls
-    both again. The strategies run in the order of `order`: those below 50 before the general bitwise tactic, those below
-    100 after the value facts and before the case split, and the others after all general tactics. Two strategies with one
+    both again. The strategies run in the order of `order`: those below 50 before the general bitwise tactic, those from 50
+    to 99 after the value facts and before the case split, and the others after the case split. Two strategies with one
     number run in the order of their names.
     """
     name: str

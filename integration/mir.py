@@ -602,11 +602,9 @@ UNDEFINED = "undefined division"
 # The next line of a statement with premises: `given N`. The first N values of the source `ret` are
 # conditions of the context, and the target has `i1 true` in their place (`integration/traps.py`).
 GIVEN = re.compile(r"given ([1-9][0-9]?)")
-
-
-# The next line of a statement with an operation that has no result for some operands. The statement gives
-# poison there. LLVM does not say that, so only `integration/region_partial.py` can use such a statement
-# for a verdict, and a text without this line is unsupported.
+# The next line of a statement with an operation that has no result for some operands. The statement gives poison
+# there. LLVM does not say that, so only `integration/region_partial.py` can use such a statement for a verdict. A text
+# without this line is unsupported, and `verify.py` and strict replay refuse one that a user gives.
 PARTIAL = "partial results"
 
 
@@ -621,23 +619,39 @@ def statement_lines(text):
     return deque((i, line) for i, line in enumerate(stripped, 1) if line)
 
 
-def take_conditions(lines):
-    """Remove the lines `undefined division` and `given N` from the front. Return if the first is there, and N or 0."""
+def take_header(lines):
+    """Remove the lines `undefined division`, `given N` and `partial results` from the front, in this order.
+
+    Return if the first is there, N or 0, and if the last is there.
+    """
     trapping = bool(lines) and lines[0][1] == UNDEFINED
     if trapping:
         lines.popleft()
     given = GIVEN.fullmatch(lines[0][1]) if lines else None
     if given:
         lines.popleft()
-    return trapping, int(given[1]) if given else 0
+    partial = bool(lines) and lines[0][1] == PARTIAL
+    if partial:
+        lines.popleft()
+    return trapping, int(given[1]) if given else 0, partial
 
 
-def conditions(text):
-    """The conditions of a text as `parse_text` reads them. With one of them, the two directions have different conditions."""
+def header(text):
+    """`take_header` for a text, as `parse_text` reads it."""
     lines = statement_lines(text)
     if lines and lines[0][1].startswith("target "):
         lines.popleft()
-    return take_conditions(lines)
+    return take_header(lines)
+
+
+def conditions(text):
+    """The conditions of a text: `undefined division`, and N or 0. With one, the two directions have different conditions."""
+    return header(text)[:2]
+
+
+def partial_text(text):
+    """True if `parse_text` reads the line `partial results` in the text."""
+    return header(text)[2]
 
 
 def parse_text(text, *, input_types=None):
@@ -648,10 +662,7 @@ def parse_text(text, *, input_types=None):
         profile = " ".join((triple, cpu, mode))
         if profile not in (GFX1100, AARCH64):
             raise Unsupported("target " + profile)
-    trapping, given = take_conditions(lines)
-    partial = bool(lines) and lines[0][1] == PARTIAL
-    if partial:
-        lines.popleft()
+    trapping, given, partial = take_header(lines)
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
     types = dict(declared)

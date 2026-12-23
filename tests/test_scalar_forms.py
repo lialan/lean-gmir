@@ -8,7 +8,7 @@ import unittest
 
 import region_fixtures as fx
 import families
-from families import compare
+from families import compare, floats
 import region_choice
 import region_program
 import region_replay
@@ -31,7 +31,7 @@ FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
     "Structure": "MERGE_VALUES UNMERGE_VALUES BITCAST"}.items()}
 # The pinned revision does not have these opcodes (integration/opcodes.txt).
 ABSENT = {"G_UMULL", "G_SMULL"}
-# No function verdict. Each value is the stage or the work that is missing.
+# No function verdict. Each value is the stage that owns the opcode (docs/phase27/scalar-forms.md).
 OPEN = {}
 FIXED = {f"G_{sign}{op}FIX{end}" for sign in "SU" for op in ("MUL", "DIV") for end in ("", "SAT")}
 PAIRS = {op for op in FAMILIES["Overflow and wide results"] if op[-1] in "OE"}
@@ -109,7 +109,7 @@ def legal(op, w):
         return [(a + value("f", v) + r + f"%a, %f(i{v}), {w - v}", w) for v in {1, w - 1} if 0 < v < w]
     if op == "G_MERGE_VALUES":
         return [(a + b + f"%r:_(i{n * w}) = G_MERGE_VALUES " + ", ".join([f"%a(i{w})", f"%b(i{w})"] * (n // 2)), n * w)
-                for n in (2, 4, 16) if n * w <= 256]
+                for n in (2, 4, 8, 16) if n * w <= 256]
     if op.startswith("G_CT"):
         return [(a + f"%r = {op} %a(i{w})", 32)]
     if op == "G_BSWAP" and w % 16:
@@ -184,8 +184,14 @@ class Forms(unittest.TestCase):
         table = {k.partition(":")[0] for k in opcode_table()["operations"]}
         self.assertEqual({op for op in self.supported() if op not in table},
                          # A quotient can be inexact at each scale, so these divisions always have a choice.
-                         {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF"}), *(op for op in FIXED if "DIV" in op)})
+                         {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF", *floats.CONVERSIONS}), *(op for op in FIXED if "DIV" in op)})
         self.assertFalse(OPEN.keys() & table)
+
+    def test_an_open_opcode_has_no_function_model(self):
+        for op in OPEN:
+            for code, result in legal(op, 32):
+                with self.subTest(op=op, code=code), self.assertRaisesRegex((Unsupported, region_program.Unsupported), "unmodeled-effect"):
+                    program(code, result)
 
     def test_the_model_accepts_each_legal_form(self):
         """Width one, a width that is no power of two, the ordinary widths, and widths above 64 bits."""

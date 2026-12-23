@@ -26,7 +26,7 @@ file, in the strategy `pairs`.
 
 ## Operations with a short lowering
 
-[special.py](../../integration/special.py) with the lemmas of [SpecialFolds.lean](../../GMIR/SpecialFolds.lean) proves
+[_special.py](../../integration/families/_special.py) with the lemmas of [SpecialFolds.lean](../../GMIR/SpecialFolds.lean) proves
 the averages, the saturating truncations, the three-way comparisons, `G_CTLS` and the carry-less products against the
 sequences of basic operations. A carry-less product must have a literal as its second operand. This strategy is also
 untrusted.

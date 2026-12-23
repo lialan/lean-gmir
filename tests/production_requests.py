@@ -81,6 +81,7 @@ COMPARED = """
     test_region_replay
     test_region_report
     test_regions
+    test_scalar_pairs
     test_shifts
     test_slices
 """.split()
@@ -94,7 +95,9 @@ EXCLUDED = dict(
     test_live_pr="`verify --pr` with a local repository: the PR numbers and the commits are random, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
     test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
+    test_ranges="It calls the renderer and the search for bounds, and checks their text with Lean. It gives no request.",
     test_region_core_exe="It tests the second executable `gmir-core`. Its pair is the count-mask fixture, which is compared.",
+    test_scalar_forms="It calls the reader and the renderer for each legal form. It gives no request.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
     bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",

@@ -122,7 +122,7 @@ class Evaluator(unittest.TestCase):
     """The untrusted table of operations agrees with the Lean evaluator."""
 
     def test_random_samples(self):
-        from mir import Invalid, Unsupported, read_rewrite, sample
+        from mir import PARTIAL, Invalid, Unsupported, is_partial, read_rewrite, sample
         from worker import exchange
         rng, jobs = random.Random(3), []
         closed = set()
@@ -143,8 +143,8 @@ class Evaluator(unittest.TestCase):
                 side = f"{', '.join(f'{n}:_({t})' for n, t in zip(results, outs))} = {line}\nret {', '.join(results)}\n"
                 try:
                     f = Semantics.function(key, flags, types, outs)
-                    # A product without saturation has no result for some operands.
-                    head = "partial results\n" if op in ("G_SMULFIX:0", "G_UMULFIX:0") else ""
+                    # An operation without a result for some operands needs this line. Both sides give poison there.
+                    head = f"{PARTIAL}\n" * is_partial(key, [args[k] if c is None else ["lit"] for k, c in enumerate(fixed)])
                     names, dag, _ = read_rewrite(head + "inputs " + ", ".join(f"{args[k]}:_({types[k]})" for k in free) +
                                                  "\n\n" + side.format("a") + "=>\n" + side.format("b"))
                 except NotExecutable:
@@ -196,7 +196,7 @@ class Evaluator(unittest.TestCase):
         if op in region_graph.CARRY:
             return [((w, w, "i1"), f"{w} i1") for w in ("i8", "i32")]
         if op in ("G_UBFX", "G_SBFX"):
-            return [(("i32", "i32=3", "i32=9"), "i32")]
+            return [(("i32", "i32=3", "i32=9"), "i32"), (("i32", "i32=3", "i32"), "i32"), (("i8", "i8", "i8"), "i8")]
         if op in ("G_UCMP", "G_SCMP"):
             return [(("i32", "i32"), "i8"), (("i16", "i16"), "i32")]
         if op in families.OPERATIONS and families.OPERATIONS[op].immediate and op not in ("G_EXTRACT", "G_INSERT"):

@@ -4,7 +4,7 @@ import Lean
 /-!
 Folds between scalar integer operations and simpler operations (Phase 2.7, 27B01).
 
-`integration/proof.py` writes a proof with `scalarFold` for a small local statement that the earlier
+The strategy `scalars` of `integration/families/fields.py` writes a proof with `scalarFold` for a small local statement that the earlier
 strategies leave open. The tactic changes both sides to linear arithmetic on natural numbers, or
 compares them bit by bit.
 
