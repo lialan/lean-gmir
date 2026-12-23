@@ -636,7 +636,7 @@ def proposal(kind, graphs, coverage, instances, guesses, forced=()):
     return composer, composer.document()
 
 
-def anchored(graphs, coverage, instances, guesses, first):
+def anchored(kind, graphs, coverage, instances, guesses, first):
     """A composition with one planned step over an unchanged instruction, or None.
 
     A change that only removes or adds unused code needs no statement. Strict replay then asks for a certificate
@@ -649,10 +649,10 @@ def anchored(graphs, coverage, instances, guesses, first):
              and plannable(insts[at][2][1])]
     for at in plain[:ANCHORS]:
         try:
-            composer, doc = proposal(type(first), graphs, coverage, instances, guesses, [at])
+            composer, doc = proposal(kind, graphs, coverage, instances, guesses, [at])
         except Failure:
             continue
-        if any(u["kind"] == "planned" for part in composer.units for u in part):
+        if evidence.alone(doc):
             return composer, doc
     return None
 
@@ -671,6 +671,6 @@ def compose(graphs, coverage, instances):
                 continue
             raise
         if not evidence.alone(doc):
-            composer, doc = anchored(graphs, coverage, instances, guesses, composer) or (composer, doc)
+            composer, doc = anchored(kind, graphs, coverage, instances, guesses, composer) or (composer, doc)
         texts = [u["text"] for part in composer.units for u in part if u["kind"] == "planned"]
         return doc, list(dict.fromkeys(texts))

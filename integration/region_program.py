@@ -611,10 +611,11 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if each and choices and "schedule" in doc:
         # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
         raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
-    if floats and each:
-        # The theorems of GMIR/FPProgram.lean are about one reading and one order of the instructions, without facts.
-        # The check of `facts` above rejects facts, and the check of `schedule` below rejects another order.
-        raise Unsupported("nondeterministic-value: a conversion in each reading")
+    if each and floats:
+        # `FPSim.base` carries `ChoicesSim` over, and this claim needs `EachChoices`. The theorems of GMIR/FPProgram.lean are
+        # about one reading and one order of the instructions, without facts. The check of `facts` above rejects facts, and
+        # the check of `schedule` below rejects another order.
+        raise Unsupported(region_partial.REASON + "a function with a conversion has no theorem for each reading of a poison operand")
     ranges = {}
     if each:
         try:
@@ -1119,6 +1120,10 @@ def render_refutation(graphs, inputs, ends, contract):
     if placed and each:
         # `refutesAbove` runs both sides with poison registers and does not examine the operands in each reading.
         raise Unsupported(region_partial.REASON + "a refutation for each value of a register examines no operand range")
+    if each and sides["old"].FLOATS:
+        # `FPProgram.Refuted` is about one reading of the program. `FPProgram.refutes` runs the target with symbolic bits and
+        # does not examine the operands in each reading.
+        raise Unsupported(region_partial.REASON + "a refutation of a function with a conversion examines no operand range")
     if placed and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
@@ -1137,9 +1142,6 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
-    if each and choices and floats:
-        # `FPProgram.Refuted` is about one reading of the program.
-        raise Unsupported("unspecified-result: a conversion in each reading")
     if each:
         try:
             # The kernel decides it again. This gives the reason, and it examines one source execution only.
