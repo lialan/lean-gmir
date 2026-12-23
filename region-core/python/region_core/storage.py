@@ -5,6 +5,10 @@ A comparison takes one free input for each entry register. Two names that share 
 """
 import re
 
+# The gap of a graph in which a value depends on a write to another view of the same storage. The graph has one value for
+# each name, so it does not show this dependency. No region of such a function has a verdict.
+ALIAS = "register-alias"
+
 
 def units(reg, fp=True):
     """Split a physical register name into storage units, or return None.
@@ -58,6 +62,17 @@ def view(name):
         return None
     m = re.fullmatch(r"(.+)\[\d+:(\d+xi\d+)\]", name)
     return (m[1], m[2]) if m else (name, None)
+
+
+def clashing(names):
+    """Two of the names are different views of one storage. The lanes of one vector shape are one view.
+
+    The address of an object is no register, so it shares no storage.
+    """
+    views = {v for x in names if (v := view(x))}
+    found, owner = table({reg for reg, _ in views}), {}
+    return any(found[v[0]] is None and len(views) > 1 or any(owner.setdefault(u, v) != v for u in found[v[0]] or ())
+               for v in sorted(views, key=str))
 
 
 def shared_inputs(old, new):

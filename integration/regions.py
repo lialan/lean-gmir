@@ -40,6 +40,7 @@ from region_core.graph.model import content_digest
 from region_core.keys import locate_changes
 from region_core.planner import Planner
 from region_core.relations import duties_of
+from region_core.storage import ALIAS
 from region_core.store import ProofCache
 
 STAGES = ("parse_ms", "graph_ms", "seeds_ms", "differential_ms", "align_ms", "closure_ms", "discover_ms", "vc_ms",
@@ -185,7 +186,7 @@ class Case:
             self.files["seeds.json"] = locate_changes(old, new, digest(self.contract),
                                                       line_seeds(*self.functions, trusted))
         banks = []
-        if not self.unchanged:
+        if not self.unchanged and not self.aliased():
             with clock("differential_ms"):
                 banks = self.sample(self.budget["differentialInputs"])
         with clock("align_ms"):
@@ -764,6 +765,8 @@ class Case:
         if contract.register_overlap(self.contract):
             # A local counterexample gives values to two names of one register, so it says nothing here.
             return "UNSUPPORTED", "register-overlap"
+        if self.aliased():
+            return "UNSUPPORTED", ALIAS     # The same for a value that depends on another view of its register.
         states = [r["status"] for r in self.rows]
         cyclic = self.old.loops or self.new.loops
         if "REGION_REFUTED" in states and not (self.witness and cyclic):
@@ -788,6 +791,9 @@ class Case:
         if not states:
             return "UNKNOWN", "no changed region"
         return "REGIONS_PROVED", None
+
+    def aliased(self):
+        return any(u["kind"] == ALIAS for g in (self.old, self.new) for u in g.doc["unknowns"])
 
     def blocking(self):
         return [g["name"] for g in self.files["coverage.json"]["gaps"] if g["blocks"] != "composition"]

@@ -107,9 +107,8 @@ stay arbitrary. The result is a proof attempt that Lean checks.
   of a vector operation is not modeled.
 - `G_IMPLICIT_DEF` of a vector is not in the denominator of F0 (`DEF.IMPLICIT_DEF.vector`). The class does not
   change. The function path has a model for it, because it is one undefined value for each lane.
-- [vector-operations.md](vector-operations.md) defines lane-wise operations, reductions
-  and bit conversions (C4 to C6). [vector-flow.md](vector-flow.md) defines facts and
-  choices across blocks (C7).
+- [vector-operations.md](vector-operations.md) has the lane-wise operations, reductions and bit conversions
+  (C4 to C6). [vector-flow.md](vector-flow.md) has the facts and choices across blocks (C7).
 - The rules of an operation are those of the model pin. An undefined mask element was not poison in each older
   LLVM revision. The check `opcode-not-revision-stable` reads the scalar instructions of the lanes, so it does not
   see the vector operation. Use snapshots of the pinned compiler.
@@ -117,11 +116,12 @@ stay arbitrary. The result is a proof attempt that Lean checks.
   inputs, and an input does not always show such a difference
   (`c05_bounded_same_back`).
 
-## Items that waited for another stage
+## The access under a branch
 
-| Item | Needs | State |
-| --- | --- | --- |
-| 27C05, the reverse direction of an access under a branch `i < 4` (`c05_guarded_same_back`): the scalar becomes the insertion and extraction | The [facts](facts.md) of a branch as premises of a region | The facts are present, and the pair has the expectation `PROVED` |
+An access under a branch `i < 4` has function proofs in both directions (`c05_guarded_same`,
+`c05_guarded_same_back`), and so has an access with a masked index. In the second direction the
+access has its own comparisons and equal lanes, so an instruction of the context has several
+partners or none ([Vectors across blocks](vector-flow.md#facts-of-lanes)).
 
 ## Acceptance cases
 

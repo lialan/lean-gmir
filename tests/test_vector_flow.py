@@ -6,8 +6,8 @@ rule of the scalar operation. `Production` runs the pairs through `gmir diff` an
 legalizer and the pre-legalizer combiner on tests/codegen/vectors.mir with `gmir pass`. It needs `llc`: set GMIR_LLC or
 put it on PATH.
 """
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 import fnmatch
 import hashlib
 import itertools
@@ -17,6 +17,7 @@ from pathlib import Path
 import random
 import re
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -31,17 +32,19 @@ import test_vector_ops
 import vector_cases
 import vector_flow_cases
 import vector_ops_cases
+from vector_passes import CHANGED, COMBINER, INPUT, LEGALIZER, PIN, RUNS, UPSTREAM, UPSTREAM_PATH, functions_of, lanes, variant, wrong
 from flag_cases import PROVED, REFUTED
+from slots import each
+from test_flags import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
-from test_vector import entry_types, flat, function_of, graph, lanes_of
+from test_vector import entry_types, flat, function_of, graph, lanes_of, machine_errors
 if __package__:  # loaded as tests.<module> (python -m unittest tests.<module>)
     from .library_isolation import real_library_check
 else:
     from library_isolation import real_library_check
 
 LLC = os.environ.get("GMIR_LLC") or shutil.which("llc")
-INPUT = fx.ROOT / "tests/codegen/vectors.mir"
 TRAP = test_vector_ops.TRAP
 
 
@@ -92,6 +95,8 @@ def run(lines, inputs, coins=()):
             elif op == "G_FREEZE":
                 rows = [next(coins) if x is None else x for x in flat(args[0])]
                 found = [rows if n else rows[0]]
+            elif op == "G_MERGE_VALUES":
+                found = test_vector_ops.gather(test_vector_ops.spread(args, lanes_of(types[names[0]])[1]), w)
             elif "_VECTOR" in op:
                 numbers = [int(x) for x in re.findall(r", (-?\d+)(?=,|$)", code)]
                 found = [test_vector.vector_op(op, to[0], args, numbers, test_vector.split_mask(code))]
@@ -136,6 +141,14 @@ class Expectations(unittest.TestCase):
             bad = [p for p in points(entry_types(source, target)) if not allowed(source, target, p)]
             with self.subTest(name):
                 self.assertEqual(bool(bad), expected == REFUTED, bad[:2])
+
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_pairs_are_legal_machine_code(self):
+        for side in (0, 1):
+            code, found, text = machine_errors({n: c[side] for n, c in vector_flow_cases.build().items()})
+            self.assertEqual((code, found), (0, []), text)
+        # The check has an effect: a COPY of 2 bits from a register of 32 bits is illegal.
+        self.assertTrue(machine_errors({"f": ["bb.0:", "liveins: $vgpr0", "%0:_(i2) = COPY $vgpr0", "S_ENDPGM 0, implicit %0(i2)"]})[1])
 
     def test_a_split_choice_is_right_for_each_lane_alone(self):
         """27C17: the mutant breaks only the correlation of the lanes. The input is poison, so the choice is free."""
@@ -196,6 +209,27 @@ class Scalar(unittest.TestCase):
         self.assertLessEqual({"G_ADD", "G_SELECT", "G_LSHR"}, names & region_vector_ops.LANEWISE)
 
 
+class Meaning(unittest.TestCase):
+    def test_the_theorems(self):
+        """Lean accepts tests/RegionVectors.lean, and its theorems use the standard axioms only."""
+        source = (fx.ROOT / "tests/RegionVectors.lean").read_text()
+        output = test_vector.lean(source.replace("import GMIR\n", "", 1))
+        named = re.findall(r"^#print axioms (\S+)$", source, re.M)
+        self.assertGreater(len(named), 20)
+        for name in named:
+            found = re.search(rf"'{re.escape(name)}' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", output)
+            self.assertTrue(found, name)
+            self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, set(AXIOMS), name)
+
+
+class Provenance(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("LLVM_SRC"), "set LLVM_SRC to a checkout of LLVM that has the model pin")
+    def test_the_upstream_input_is_the_file_of_the_pin(self):
+        done = subprocess.run(["git", "-C", os.environ["LLVM_SRC"], "show", f"{PIN}:{UPSTREAM_PATH}"], capture_output=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout, UPSTREAM.read_bytes())
+
+
 class Index(unittest.TestCase):
     def test_each_acceptance_case_has_its_pairs(self):
         """The table of vector-flow.md: each name is a pair with this expectation, or a test."""
@@ -228,6 +262,7 @@ def outside():
         scalable_splat=(["i32"], "G_SPLAT_VECTOR %o0", scalable), wrong_flag=([v, v], "exact G_ADD %o0, %o1", v),
         flag_of_logic=([v, v], "nuw G_AND %o0, %o1", v), float_lanes=([v, v], "G_FADD %o0, %o1", v),
         step=([v], "G_STEP_VECTOR i32 1", v), compress=([v, "<4 x i1>"], "G_VECTOR_COMPRESS %o0, %o1, %o0", v),
+        volatile=(["p1"], "G_LOAD %o0(p1) :: (volatile load (<4 x s32>), addrspace 1)", v),
         load=(["p1"], "G_LOAD %o0(p1) :: (load (<4 x s32>), addrspace 1)", v), pointers=(["<2 x p1>"], "G_PTRTOINT %o0", "<2 x i64>"))
     out = {}
     for name, (types, code, to) in rows.items():
@@ -245,6 +280,8 @@ def outside():
 @real_library_check
 class Production(test_vector.Production):
     CASES = vector_flow_cases
+    # AMDGPU has no legal operation on 2 bits.
+    MODULE = staticmethod(partial(fx.module, legalized=False))
     SHARDS = 4
 
     def test_the_verdicts_agree_with_langref(self):
@@ -296,30 +333,10 @@ class Production(test_vector.Production):
     test_pairs_without_a_claim = None
 
 
-def functions_of(text):
-    """The body lines of each function of a snapshot."""
-    out = {}
-    for part in re.split(r"(?m)^(?=---\nname: )", text)[1:]:
-        body = part.partition("\nbody:")[2].partition("\n")[2].partition("\n...")[0]
-        out[re.match(r"---\nname: +(\S+)", part)[1]] = body.splitlines()
-    return out
-
-
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
 @real_library_check
 class Passes(unittest.TestCase):
     """27C18: `gmir pass` runs both passes and checks their changes. Nothing in the evidence comes from this file."""
-    LEGALIZER, COMBINER = 0, 1
-    # The run, the function, the sides with the change, and one change of the text that makes one lane wrong.
-    CHANGED = dict(
-        add_lanes=(LEGALIZER, "head", "G_ADD %4, %6", "G_ADD %4, %5", [1]),
-        select_lanes=(LEGALIZER, "head", "G_SELECT %17(i1), %7, %9", "G_SELECT %17(i1), %9, %7", [1]),
-        reduce_add=(LEGALIZER, "head", "G_ADD %4, %5", "G_ADD %4, %4", [0]),
-        shuffle_lanes=(COMBINER, "head", "G_BUILD_VECTOR %4(i32), %5(i32)", "G_BUILD_VECTOR %4(i32), %6(i32)", [1]),
-        # The same change in both snapshots: the fact of the combiner is then wrong for lane 1 only.
-        masked_in_arm=(COMBINER, "both", "G_BUILD_VECTOR %3(i32), %3(i32)", "G_BUILD_VECTOR %3(i32), %2(i32)", [1]),
-        masked_join=(COMBINER, "head", "G_BUILD_VECTOR %3(i32), %3(i32)", "G_BUILD_VECTOR %3(i32), %2(i32)", [1]))
-
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
@@ -330,26 +347,13 @@ class Passes(unittest.TestCase):
 
         def changed(k):
             """The snapshots of llc with the changes of CHANGED in the functions of one run."""
-            sides = []
-            for side in ("base", "head"):
-                head, *parts = re.split(r"(?m)^(?=---\nname: )", (raw / f"{k}-{side}.mir").read_text())
-                kept = [head]
-                for part in parts:
-                    name = re.match(r"---\nname: +(\S+)", part)[1]
-                    if name in cls.CHANGED and cls.CHANGED[name][0] == k:
-                        _, where, old, new, _ = cls.CHANGED[name]
-                        if where in (side, "both"):
-                            if part.count(old) != 1:
-                                raise AssertionError((name, side, old, part))
-                            part = part.replace(old, new)
-                        kept.append(part)
-                sides.append(cls.root / f"changed-{k}-{side}.mir")
-                sides[-1].write_text("".join(kept))
+            sides = [cls.root / f"changed-{k}-{side}.mir" for side in ("base", "head")]
+            for path, text in zip(sides, variant(k, *((raw / f"{k}-{side}.mir").read_text() for side in ("base", "head")))):
+                path.write_text(text)
             return cls.finish(cls.root / f"wrong-{k}", "diff", *sides, "--forward")["functions"]
-        with ThreadPoolExecutor(3) as pool:
-            wrong = [pool.submit(changed, k) for k in (cls.LEGALIZER, cls.COMBINER)]
-            cls.runs = cls.finish(cls.root / "out", "pass", INPUT, "--llc", LLC)["runs"]
-            cls.wrong = {n: r for x in wrong for n, r in x.result().items()}
+        cls.runs, *found = each(lambda job: job(), (
+            lambda: cls.finish(cls.root / "out", "pass", INPUT, "--llc", LLC)["runs"], partial(changed, LEGALIZER), partial(changed, COMBINER)))
+        cls.wrong = {n: r for x in found for n, r in x.items()}
 
     @staticmethod
     def command(out, *args):
@@ -382,34 +386,28 @@ class Passes(unittest.TestCase):
                 with self.subTest(run=k, name=name):
                     if row["status"] != "NO_GMIR_CHANGE":
                         self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
-        for name, (k, *_) in self.CHANGED.items():
+        for name, (k, *_) in CHANGED.items():
             self.assertEqual(self.runs[k]["functions"][name]["status"], PROVED, name)
 
     def test_the_combiner_uses_facts_of_lanes(self):
         """The combiner removes a mask of a vector because of another block. Free inputs refute the region of the PHI."""
-        row = self.runs[self.COMBINER]["functions"]["masked_join"]
+        row = self.runs[COMBINER]["functions"]["masked_join"]
         self.assertIn(("REGION_REFUTED", PROVED), [(x["status"], x.get("context")) for x in row["regions"]])
 
     def test_one_wrong_lane_is_refuted(self):
         """The witness of each mutant, with all observed lanes in the interpreter. Exactly the changed lane is wrong."""
-        self.assertEqual(set(self.wrong), set(self.CHANGED))
-        for name, (k, *_, lanes) in self.CHANGED.items():
+        self.assertEqual(set(self.wrong), set(CHANGED))
+        for name, (k, *_, changed) in CHANGED.items():
             with self.subTest(name):
                 row = self.wrong[name]
                 self.assertEqual((row["status"], row["scope"]), (REFUTED, "Function"), row)
                 sides = [functions_of((self.root / f"changed-{k}-{side}.mir").read_text())[name] for side in ("base", "head")]
-                given = test_vector.Production.given(self.Row(self.wrong), name, entry_types(*([s.strip() for s in x] for x in sides)))
-                old, new = ([y for x in run(side, given).values() for y in flat(x)] for side in sides)
-                self.assertEqual([j for j, (a, b) in enumerate(zip(old, new, strict=True)) if a not in (None, b)], lanes, (given, old, new))
-                self.assertNotIn(None, [old[j] for j in lanes])
-
-    class Row:
-        def __init__(self, rows):
-            self.rows = rows
+                old, new = lanes(sides, row["function"]["inputs"])
+                self.assertEqual(wrong(old, new), changed, (row["function"]["inputs"], old, new))
 
     def test_the_evidence_names_the_compiler(self):
         """The snapshots come from one run of the real pass. No file was changed by hand."""
-        self.assertEqual([x["cut"] for x in self.runs], ["-run-pass=legalizer", "-run-pass=amdgpu-prelegalizer-combiner"])
+        self.assertEqual([x["cut"] for x in self.runs], RUNS)
         digest = hashlib.sha256(Path(LLC).resolve().read_bytes()).hexdigest()
         paths = [*(self.root / "out").glob("evidence/*-masked_join"), *(self.root / "out").glob("evidence/*-add_lanes")]
         self.assertTrue(paths)

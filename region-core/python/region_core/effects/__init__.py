@@ -6,6 +6,7 @@ false. Only a definite, unguarded write removes the earlier source.
 from ..canon import require
 from ..graph import model
 from ..graph.loopdoc import loop_gaps
+from ..storage import ALIAS
 
 
 def write_transfer(write, demand, width, *, guard_value=None):
@@ -218,6 +219,9 @@ def region_effects(graphs, nodes, outputs):
 
     def at(s, i):
         return dict(old=None if s else graphs[s].instrs[i]["id"], new=graphs[s].instrs[i]["id"] if s else None)
+    # The value of a location in the graph can be wrong, so the inputs and the outputs of a region can be wrong too.
+    if any(u["kind"] == ALIAS for g in graphs for u in g.doc["unknowns"]):
+        gaps.append(dict(name=ALIAS, blocks="statement", old=None, new=None))
     for s, g in enumerate(graphs):
         for i in sorted(nodes[s]):
             effects = g.instrs[i]["effects"]

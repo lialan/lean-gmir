@@ -68,7 +68,7 @@ def errors(llc, text):
 
     A snapshot names its target. A test input without a module has the target options in its RUN line.
     """
-    target = [] if "target triple" in text else re.findall(r"-m(?:triple|cpu|attr)=\S+", text.partition("\n")[0])
+    target = [] if "target triple" in text else re.findall(r"-m(?:triple|cpu|attr)=\S+", next((s for s in text.splitlines() if "RUN:" in s), ""))
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "input.mir"
         path.write_text(text)

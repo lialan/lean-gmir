@@ -20,7 +20,8 @@ def pair(old, new):
     """Both functions use the register of a vector with one name and one shape, and return values of the same shapes."""
     import region_vector
     from region_core.storage import units
-    region_vector.check_views(old.locations, new.locations, units)
+    for places in (region_vector.entries, region_vector.observed):
+        region_vector.check_views(places(old), places(new), units)
     region_vector.check_returns(old.doc, new.doc)
 
 
@@ -29,7 +30,7 @@ FAMILY = Family(
     operations=(),
     # It runs after the case split (`Strategy.order`).
     strategies=(Strategy("indexed", 110, indexed.candidate, indexed.theorem),),
-    tests=("test_vector", "test_vector_ops", "test_vector_flow"),
+    tests=("test_vector", "test_vector_ops", "test_vector_flow", "test_register_views"),
     document="docs/families/vectors.md",
     lemmas=("GMIR/Vector.lean", "GMIR/VectorLanes.lean", "GMIR/VectorCast.lean", "GMIR/VectorPairs.lean", "GMIR/Indexed.lean"),
     lower=lower,

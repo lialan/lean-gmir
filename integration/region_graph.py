@@ -25,7 +25,7 @@ from pairs import CARRY, DIVREM, OVERFLOW, PAIRS  # noqa: E402,F401  Tests read 
 from mir import FLAGS, Invalid, PARTIAL, Unsupported, is_partial  # noqa: E402
 from region_core import schema  # noqa: E402
 from region_core.graph.model import Graph  # noqa: E402
-from region_core.storage import overlapping, units  # noqa: E402, F401 (region_replay.py uses `units`)
+from region_core.storage import ALIAS, overlapping  # noqa: E402
 from target import Unknown, byte_order, describe  # noqa: E402
 from worker import HEADER, digest  # noqa: E402
 
@@ -139,6 +139,34 @@ def hexbits(value, ty):
     if not -(1 << (w - 1)) <= value < 1 << w:
         raise Invalid("integer out of range for " + ty)
     return f"{value % (1 << w):0{(w + 3) // 4}x}"
+
+
+def separate(instrs, edges, exits, clash):
+    """True if no value of a location depends on a write to another view of the same storage.
+
+    `clash(names)` says that two of the names are different views of one storage. The function reads $vgpr0_vgpr1 at
+    its start and returns $vgpr0, for example. Each read of a shared view sees
+    the entry state, because it is in the entry block before the first write, and the entry block runs once. The
+    written names are disjoint, and the block of an exit writes each of them that the exit observes. Only a COPY and
+    an exit read a location. Two entry registers that share storage are not independent: `contract.register_overlap`
+    refuses each claim about such a pair, for a proof and for a refutation.
+    """
+    written = {w["location"] for i in instrs for w in i["writes"]}
+    if clash(written):
+        return False
+    seen = [(x["block"], o["read"]["loc"]) for x in exits for o in x["observes"] if "loc" in o["read"]]
+    names = {r["loc"] for i in instrs for r in i["reads"] if "loc" in r} | {loc for _, loc in seen}
+    shared = {r for r in names - written if clash({r, *written})}
+    dirty = any(e["to"] == "bb.0" for e in edges)
+    wrote = {}
+    for i in instrs:
+        block = i["id"].partition("/")[0]
+        if any(r.get("loc") in shared for r in i["reads"]) and (dirty or block != "bb.0"):
+            return False
+        for w in i["writes"]:
+            dirty = True
+            wrote.setdefault(block, set()).add(w["location"])
+    return all(loc not in shared and (loc not in written or loc in wrote.get(block, ())) for block, loc in seen)
 
 
 class Builder:
@@ -260,39 +288,20 @@ class Builder:
         instrs[at:at] = self.lacking.values()
         table[0]["instrs"][at:at] = [i["id"] for i in self.lacking.values()]
         bad = overlapping(self.locations, self.arch)
-        if bad and self.written and not self.separate(instrs, edges, exits):
-            self.unknown("register-alias", None, bad)
+        if bad and self.written and not separate(instrs, edges, exits, lambda names: overlapping(names, self.arch)):
+            self.unknown(ALIAS, None, bad)
+        last = {(i["id"].partition("/")[0], w["location"]): w["value"]["type"] for i in instrs for w in i["writes"]}
         for x in exits:
             for o in x["observes"]:
                 if "loc" in o["read"]:
-                    o["type"] = o["read"]["type"] = self.locations.get(o["read"]["loc"], "untyped")
+                    loc = o["read"]["loc"]
+                    ty = self.locations.get(loc, "untyped")
+                    left = last.get((x["block"], loc), ty)
+                    # A function can read a register as a vector and return an integer in it. The exit has the last type.
+                    o["type"] = o["read"]["type"] = left if any(map(region_vector.shape, (ty, left))) else ty
         return dict(schema="FlowGraph/v1", revision=schema.load("FlowGraph/v1")[0], side=self.side,
                     rawDigest=self.raw, profileRef=self.profile, entry="bb.0", blocks=table, instrs=instrs,
                     edges=edges, exits=exits, unknowns=self.unknowns)
-
-    def separate(self, instrs, edges, exits):
-        """True if no value of a location depends on a write to another view of the same storage.
-
-        The function reads $vgpr0_vgpr1 at its start and returns $vgpr0, for example. Each read of a shared view sees
-        the entry state, because it is in the entry block before the first write, and the entry block runs once. The
-        written names are disjoint, and the block of an exit writes each of them that the exit observes. Only a COPY and
-        an exit read a location. Two entry registers that share storage are not independent: `contract.register_overlap`
-        refuses each claim about such a pair, for a proof and for a refutation.
-        """
-        if overlapping(self.written, self.arch):
-            return False
-        shared = {r for r in self.locations if r not in self.written and overlapping({r, *self.written}, self.arch)}
-        dirty = any(e["to"] == "bb.0" for e in edges)
-        wrote = {}
-        for i in instrs:
-            block = i["id"].partition("/")[0]
-            if any(r.get("loc") in shared for r in i["reads"]) and (dirty or block != "bb.0"):
-                return False
-            for w in i["writes"]:
-                dirty = True
-                wrote.setdefault(block, set()).add(w["location"])
-        seen = [(x["block"], o["read"]["loc"]) for x in exits for o in x["observes"] if "loc" in o["read"]]
-        return all(loc not in shared and (loc not in self.written or loc in wrote.get(block, ())) for block, loc in seen)
 
     def location(self, reg, ty, at):
         if self.locations.setdefault(reg, ty) != ty:

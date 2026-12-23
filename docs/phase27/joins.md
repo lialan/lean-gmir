@@ -187,6 +187,7 @@ it rejects one, or if it accepts one of the two illegal forms.
 - An unused instruction that stays between the instructions of a changed region can stop the composition ("interleaved with
   other code"). The result is then `REGIONS_PROVED` and not a verdict of the function.
 - A region that changes several blocks, and a definition that contains a division, give no contextual proof.
-- A fact about a vector is a fact about one lane ([vector-flow.md](vector-flow.md)).
+- The program model has scalar registers only. Each lane of a vector is such a register, so a fact is about one lane
+  ([vector-flow.md](vector-flow.md)).
 - A function with `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` gets no proof with facts, because `FPSim` has no form with
   facts (WAITS FOR 29-C, see [facts.md](facts.md)). Its other proofs and refutations are as before.

@@ -11,12 +11,20 @@ from flag_cases import OPEN, PROVED, REFUTED, VALID
 
 V2, V4, C2 = "<2 x i32>", "<4 x i32>", "<2 x i2>"
 INPUTS = {"x": ("i32", "$vgpr0"), "y": ("i32", "$vgpr1"), "i": ("i32", "$vgpr2"), "p": (V2, "$vgpr4_vgpr5"),
-          "q": (V2, "$vgpr6_vgpr7"), "a": (V4, "$vgpr8_vgpr9_vgpr10_vgpr11"), "n": ("i2", "$vgpr12")}
+          "q": (V2, "$vgpr6_vgpr7"), "a": (V4, "$vgpr8_vgpr9_vgpr10_vgpr11"), "n": ("i32", "$vgpr12")}
 RESULTS = {"i32": "$vgpr24", V2: "$vgpr32_vgpr33", V4: "$vgpr28_vgpr29_vgpr30_vgpr31", C2: None, "i2": None}
 
 
 def op(name, text, ty=V2):
     return f"%{name}:_({ty}) = {text}\n"
+
+
+def read(name):
+    """The lines that read an input. A COPY has the width of the register, so %n comes from a G_TRUNC."""
+    ty, register = INPUTS[name]
+    if name == "n":
+        return [f"%n_all:_({ty}) = COPY {register}", f"%n:_(i2) = G_TRUNC %n_all({ty})"]
+    return [f"%{name}:_({ty}) = COPY {register}"]
 
 
 def constant(name, values, w=32):
@@ -34,7 +42,7 @@ def diamond(ty, define, one, two, merge, limit=4):
     seen = [f"{place} = COPY %r({ty})", f"S_ENDPGM 0, implicit {place}"] if place else [f"S_ENDPGM 0, implicit %r({ty})"]
     return fx.number([
         "bb.0:", "successors: %bb.1, %bb.2", "liveins: " + ", ".join(INPUTS[n][1] for n in used),
-        *(f"%{n}:_({INPUTS[n][0]}) = COPY {INPUTS[n][1]}" for n in used), *define.strip().splitlines(),
+        *(s for n in used for s in read(n)), *define.strip().splitlines(),
         f"%c:_(i1) = G_ICMP intpred(ult), %i(i32), #{limit}", "G_BRCOND %c(i1), %bb.2", "G_BR %bb.1",
         "bb.1:", "successors: %bb.3", *one.strip().splitlines(), "G_BR %bb.3",
         "bb.2:", "successors: %bb.3", *two.strip().splitlines(), "G_BR %bb.3",

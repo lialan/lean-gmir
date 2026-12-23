@@ -138,7 +138,8 @@ def build():
     # The bound comes from a comparison that dominates the access.
     out["c05_guarded_same"] = *(guarded(code) for code in (
         insert("a", "%x", "%y") + extract("v", "%y", "g"), "%g = G_XOR %x, #0")), PROVED
-    # This direction needs that the index of the branch is no poison and less than 4: the facts of the branch.
+    # This direction needs that the index of the branch is no poison and less than 4. The access has its own comparisons and
+    # equal lanes, so instructions of the context have several partners or none (`absorb` in region_facts.py).
     out["c05_guarded_same_back"] = *reversed(out["c05_guarded_same"][:2]), PROVED
 
     # 27C06: the first and the last position, the element count, a larger index and poison.

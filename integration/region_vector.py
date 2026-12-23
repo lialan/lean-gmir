@@ -30,7 +30,7 @@ operation are several instructions here, so `lower` writes this value as one ins
 
 Lane `k` of the physical location `$r` with the type `<n x iw>` is the location
 `$r[k:nxiw]`. The name has the shape, so two shapes of one register are never
-the same lane. `check_views` rejects a pair of functions that differ in it.
+the same lane. `check_views` rejects a pair of functions that differ in it, for the entry registers and for the exits.
 
 Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
@@ -52,8 +52,9 @@ import re
 
 from mir import Invalid, Unsupported
 import region_vector_ops
+from region_core.contract import uses_entry
 from region_core.graph.model import Graph
-from region_core.storage import view
+from region_core.storage import ALIAS, clashing, view
 
 VECTOR = re.compile(r"<([1-9][0-9]*) x (?:[si]([1-9][0-9]*)|(f16|bf16|f32|f64))>")
 # A longer vector stays opaque. The number of instructions is a multiple of the number of lanes.
@@ -135,10 +136,12 @@ def result(ins, slot):
 
 
 def check_views(old, new, units):
-    """Both functions must use the register of a vector with one name and one shape. `old` and `new` give their locations.
+    """Both functions must use the register of a vector with one name and one shape. `old` and `new` give the entry
+    registers of the two functions, or the registers that their exits observe.
 
     Lanes of two shapes have different names, and so have a vector and a part of its register. Without this check, one
-    register would be two independent inputs, and a pair of equal functions could get a counterexample.
+    register would be two independent inputs, and a pair of equal functions could get a counterexample. An entry register
+    and an observed register can have two views: `settled` examines the order of the accesses in each function.
     `units` gives the storage units of a register name, or None. Two registers without lanes have the rules
     `register-alias` (region_graph.py) and `register-overlap` (contract.py).
     """
@@ -154,6 +157,42 @@ def check_views(old, new, units):
                 if (views[register] or views[other]) and {register[-5:], other[-5:]} != halves:
                     raise Unsupported(f"register-view: {other} and {register}")
             owner[unit].append(register)
+
+
+def entries(graph):
+    """The locations whose value at the function entry the function uses. An exit can observe it too."""
+    return [x for x in graph.locations if uses_entry(graph, x)]
+
+
+def observed(graph):
+    return [o["read"]["loc"] for x in graph.exits for o in x["observes"] if "loc" in o["read"]]
+
+
+def settled(doc):
+    """The gaps of the document after each vector register became lanes.
+
+    A function can use one register with a vector type and with another type. The reader of MIR has the gap
+    `register-view` for it. Each view has its own names now. If no read depends on a write to another view, as for a
+    function that reads a vector at its start and returns an integer in the same register, the gap goes away. Else no
+    region of the function can have a verdict (`ALIAS`).
+    """
+    from region_graph import separate       # region_graph.py imports this file.
+    names, types = {}, {}
+    rows = [r for i in doc["instrs"] for r in i["reads"] if "loc" in r]
+    rows += [dict(loc=w["location"], type=w["value"]["type"]) for i in doc["instrs"] for w in i["writes"]]
+    rows += [o["read"] for x in doc["exits"] for o in x["observes"] if "loc" in o["read"]]
+    for r in rows:
+        if view(r["loc"]) is None:
+            continue    # The address of an object is no register, so it has no second view.
+        names.setdefault(view(r["loc"])[0], set()).add(r["loc"])
+        types.setdefault(r["loc"], set()).add(r["type"])
+    lanes = {reg for reg, row in names.items() if any(view(x)[1] for x in row)}
+    if not lanes or any(u["kind"] == ALIAS for u in doc["unknowns"]):
+        return doc["unknowns"]
+    if clashing(types) and not separate(doc["instrs"], doc["edges"], doc["exits"], clashing):
+        return [*doc["unknowns"], dict(kind=ALIAS, at=None, detail=min(lanes))]
+    return [u for u in doc["unknowns"] if not (
+        u["kind"] == "register-view" and u["detail"] in lanes and all(len(types[x]) == 1 for x in names[u["detail"]]))]
 
 
 def returned(doc):
@@ -527,8 +566,9 @@ def lower(doc, index=INDEX_WIDTH, little=None):
                   or owner(i["id"]) + "#0" not in known.undefined]
     left = {i["id"] for i in instrs}
     blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i] if x in left]) for b in doc["blocks"]]
-    return dict(doc, blocks=blocks, instrs=instrs, edges=edges, exits=exits,
-                unknowns=[u for u in map(lambda u: remaining(u, gone), doc["unknowns"]) if u])
+    doc = dict(doc, blocks=blocks, instrs=instrs, edges=edges, exits=exits,
+               unknowns=[u for u in map(lambda u: remaining(u, gone), doc["unknowns"]) if u])
+    return dict(doc, unknowns=settled(doc))
 
 
 def remaining(gap, gone):
