@@ -1,0 +1,961 @@
+{
+ "commit": "30ccaa4bfec9b91752ea7ec1a473c90ba8d68914",
+ "tree": "365361841c1c81eae16163ed48d0435405469981",
+ "toolchain": "leanprover/lean4:v4.37.0",
+ "lean": "Lean (version 4.37.0, x86_64-unknown-linux-gnu, commit 8ace68f13a4e75a6379035dc8cb6366221ca8c1d, Release)",
+ "build": {
+  "target": "RjArith",
+  "exit": 0,
+  "seconds": 23.7,
+  "jobs": 12,
+  "sorryWarnings": 0,
+  "olean": 167
+ },
+ "audit": {
+  "exit": 0,
+  "declarations": {
+   "RjArith.Amdgpu.Compare.classIndex": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Compare.Class",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Compare.laneCompare": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Compare.Float",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Conversion.convert16Lane": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Conversion.Basic",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Conversion.doubleToI32": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Conversion.Basic",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Conversion.doubleToU32": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Conversion.Basic",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.minmax": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Binary",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.minmaxLegacy": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Binary",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.Div.divisionFmas": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Div",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.Div.divisionScale": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Div",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.Div.fixupValue": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Div",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.FmaFamily.madLane": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.FmaFamily",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.F64.minmaxBits": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Fp64",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.F64.minmaxLegacyBits": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Fp64",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.Half.halfBinaryScalarHalf": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Half",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.HalfFma.madLane": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.HalfFma",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.MixedBf16Compat.MixedBf16CompatRoundOdd": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.MixedBf16Compat",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.Packed.packedBf16": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Fp.Packed",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Graphics.copysignF64": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Graphics.ImageLod",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Math.bf16Evaluate": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Math.Bf16",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Math.sqrtF32Bits": {
+    "kind": "def",
+    "module": "RjArith.Amdgpu.Math.Models",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.ElemAllowed": {
+    "kind": "def",
+    "module": "RjArith.Core.NaN",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Convert.f32ToInteger": {
+    "kind": "def",
+    "module": "RjArith.Float.Convert",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Convert.fromInteger": {
+    "kind": "def",
+    "module": "RjArith.Float.Convert",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Convert.narrow": {
+    "kind": "def",
+    "module": "RjArith.Float.Convert",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Convert.widen": {
+    "kind": "def",
+    "module": "RjArith.Float.Convert",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Exact": {
+    "kind": "def",
+    "module": "RjArith.Float.Exact",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.RoundingMode.ofField": {
+    "kind": "def",
+    "module": "RjArith.Float.Exact",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Exact.div": {
+    "kind": "def",
+    "module": "RjArith.Float.Exact",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Exact.sqrt": {
+    "kind": "def",
+    "module": "RjArith.Float.Exact",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.bf16": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.encode": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.f16": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.f32": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.f64": {
+    "kind": "def",
+    "module": "RjArith.Float.Format",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Half.bf16ToF32": {
+    "kind": "def",
+    "module": "RjArith.Float.Half",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Half.floatToF16": {
+    "kind": "def",
+    "module": "RjArith.Float.Half",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.add": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.compare?": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.convert": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.defaultNaN": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.div": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.fma": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.mul": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.sqrt": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.sse": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.sub": {
+    "kind": "def",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.RoundOpts": {
+    "kind": "def",
+    "module": "RjArith.Float.Round",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round": {
+    "kind": "def",
+    "module": "RjArith.Float.Round",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Exact.roundOdd": {
+    "kind": "def",
+    "module": "RjArith.Float.Round",
+    "axioms": [
+     "Classical.choice",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.NaNRule": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.absBits": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.classify": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.flushSubnormal": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.nanBits": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.negBits": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.quiet": {
+    "kind": "def",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Compare.classifyLane_all": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Compare.Class",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 48,
+    "example": [
+     "RjArith.Amdgpu.Compare.classifyLane_all._native.bv_decide.ax_1_10"
+    ]
+   },
+   "RjArith.Amdgpu.Compare.classifyLane_nan_b16": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Compare.Class",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 1,
+    "example": [
+     "RjArith.Amdgpu.Compare.classifyLane_nan_b16._native.bv_decide.ax_1_16"
+    ]
+   },
+   "RjArith.Amdgpu.Compare.classifyLane_nan_b32": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Compare.Class",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 1,
+    "example": [
+     "RjArith.Amdgpu.Compare.classifyLane_nan_b32._native.bv_decide.ax_1_16"
+    ]
+   },
+   "RjArith.Amdgpu.Compare.classifyLane_nan_b64": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Compare.Class",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 1,
+    "example": [
+     "RjArith.Amdgpu.Compare.classifyLane_nan_b64._native.bv_decide.ax_1_16"
+    ]
+   },
+   "RjArith.floatCompareResult_complement": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Compare.Float",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.select_examples": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Fp.Binary",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.HalfFma.halfFmaIntermediate_eq_fmaFiniteRoundOdd": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Fp.HalfFma",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.MixedBf16Compat.compatValue_eq": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Fp.MixedBf16Compat",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.MixedBf16Compat.mixedBf16Value_compat": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Fp.MixedBf16Compat",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Amdgpu.Fp.MixedBf16Compat.narrow_eq_round": {
+    "kind": "thm",
+    "module": "RjArith.Amdgpu.Fp.MixedBf16Compat",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.elemAllowed_iff": {
+    "kind": "thm",
+    "module": "RjArith.Core.NaN",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.isNaN_f64_two": {
+    "kind": "thm",
+    "module": "RjArith.Core.NaN",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 1,
+    "example": [
+     "RjArith.isNaN_f64_two._native.bv_decide.ax_1_7"
+    ]
+   },
+   "RjArith.Float.Format.IsIeee.eq_of_finiteValue_eq": {
+    "kind": "thm",
+    "module": "RjArith.Float.FmaInteger",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.finiteValue_convert_f16_f32": {
+    "kind": "thm",
+    "module": "RjArith.Float.FmaInteger",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.fmaFiniteRoundOdd_eq": {
+    "kind": "thm",
+    "module": "RjArith.Float.FmaInteger",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.add_f32_eq": {
+    "kind": "thm",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.fma_f32_eq": {
+    "kind": "thm",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Host.mul_f32_eq": {
+    "kind": "thm",
+    "module": "RjArith.Float.Host",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round_invalid_signed": {
+    "kind": "thm",
+    "module": "RjArith.Float.Round",
+    "axioms": [
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.IsIeee.decode_encode": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.IsIeee.decode_round_fits": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isIeee_bf16": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isIeee_f16": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isIeee_f32": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isIeee_f64": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round_congr_equiv": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round_f64_roundOdd_fma_f16": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round_f64_roundOdd_fma_f32": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.round_roundOdd": {
+    "kind": "thm",
+    "module": "RjArith.Float.RoundTheory",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.special_boundaries": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isInf_bf16": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isInf_f16": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isNaN_bf16": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isNaN_f16": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isNaN_f32": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   },
+   "RjArith.Float.Format.isZero_bf16": {
+    "kind": "thm",
+    "module": "RjArith.Float.Unpacked",
+    "axioms": [
+     "Classical.choice",
+     "Quot.sound",
+     "propext"
+    ],
+    "other": 0,
+    "example": []
+   }
+  }
+ },
+ "references": {
+  "round_ref": {
+   "generatorExit": 0,
+   "exit": 0,
+   "seconds": 2.1,
+   "sha256": "221bb419e9ef4d418d67629e777982ae124893e10f3ca973194f26a7a252c82b",
+   "last": [
+    "round_ref: 60000 cases, 0 mismatches with the reference, 0 round-to-odd mismatches"
+   ]
+  },
+  "host_ieee": {
+   "generatorExit": 0,
+   "exit": 0,
+   "seconds": 1.9,
+   "sha256": "51d965cb22c7461d375efc3b428c79f4a4f8fcffd83fb9bba0ac4004cf2f0084",
+   "last": [
+    "hostcheck: 60000 cases, 0 mismatches"
+   ]
+  }
+ }
+}

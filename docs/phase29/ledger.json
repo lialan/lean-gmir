@@ -1,0 +1,2287 @@
+{
+ "schema": "29-ledger-1",
+ "stageBase": "c7b6d980c8b2b49da5d8336c82a0f115148454dc",
+ "rules": {
+  "status": "PASS, FAIL, BLOCKED, NOT RUN, VERSION-INAPPLICABLE, or WAITS FOR with the stage in `closes`. A stage changes only its own items. A changed expectation needs a reason in `changes`.",
+  "kind": "T theorem, P function proof, R function refutation, G refusal or freeze condition, I run on real input",
+  "evidence": "A unittest name, a file or a command. P and R also need a strict replay."
+ },
+ "stages": ["29-G", "29-A", "29-B", "29-C", "29-Dcore", "29-D", "29-Release"],
+ "changes": [],
+ "items": {
+  "29G01": {
+   "stage": "29-G",
+   "cases": {
+    "dependencies": {
+     "kind": "G",
+     "expected": "The stage base contains Phase 2.6 and 27-Modular. Phases 2.7 and 2.8 have no other accepted stage",
+     "status": "PASS",
+     "evidence": ["docs/phase29/README.md"]
+    },
+    "toolchain": {
+     "kind": "G",
+     "expected": "Lean 4.37.0 in the two projects, and the LLVM pin in GMIR/Worker.lean",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Freeze.test_the_real_files"]
+    },
+    "arithmetic_build": {
+     "kind": "G",
+     "expected": "The pinned lean-rj-arith commit builds without an error and without sorry",
+     "status": "PASS",
+     "evidence": ["docs/phase29/arith-build.json"]
+    },
+    "classes": {
+     "kind": "G",
+     "expected": "Each asset is a complete theorem, a partial lemma, a definition with vectors only, a target mode or missing",
+     "status": "PASS",
+     "evidence": ["docs/phase29/assets.md"]
+    },
+    "owners": {
+     "kind": "G",
+     "expected": "One owner for each concept that both projects have",
+     "status": "PASS",
+     "evidence": ["docs/phase29/assets.md"]
+    }
+   }
+  },
+  "29G02": {
+   "stage": "29-G",
+   "cases": {
+    "format_source": {
+     "kind": "G",
+     "expected": "The type token of each operand identifies the format in the output of the IR translator",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Compiler.test_translator"]
+    },
+    "format_missing": {
+     "kind": "G",
+     "expected": "s16 on an FP operation gets no verdict",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+    },
+    "width_ambiguous": {
+     "kind": "G",
+     "expected": "Lanes of s16, and a memory type s16, get no verdict",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+    },
+    "flags_lost": {
+     "kind": "G",
+     "expected": "A change of only one flag is a change of the function",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Rejected.test_a_flag_is_a_change"]
+    },
+    "attributes_lost": {
+     "kind": "G",
+     "expected": "No attributes, different modes, a dynamic mode and strictfp get no verdict",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+    }
+   }
+  },
+  "29G03": {
+   "stage": "29-G",
+   "cases": {
+    "forms": {
+     "kind": "G",
+     "expected": "Each opcode, type and lane count of the matrix has a status and one action for each subtarget",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Freeze.test_the_real_files"]
+    },
+    "captures": {
+     "kind": "G",
+     "expected": "The real legalizer gives the expected end for each form on nine subtargets",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Compiler.test_legalizer"]
+    },
+    "modes": {
+     "kind": "G",
+     "expected": "The function mode selects the action of G_FMAD and of the minimum and maximum operations",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Compiler.test_modes"]
+    },
+    "attributes": {
+     "kind": "G",
+     "expected": "Each attribute is an input contract, a permission or a poison condition",
+     "status": "PASS",
+     "evidence": ["docs/phase29/README.md"]
+    }
+   }
+  },
+  "29G04": {
+   "stage": "29-G",
+   "cases": {
+    "history": {
+     "kind": "G",
+     "expected": "The input hashes and the expected results of the historical NaN case",
+     "status": "PASS",
+     "evidence": ["docs/phase29/README.md"]
+    },
+    "references": {
+     "kind": "G",
+     "expected": "A reference that does not call a production evaluator, and its comparison with the host processor",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Reference"]
+    },
+    "vectors": {
+     "kind": "G",
+     "expected": "The frozen numbers of this file agree with the reference",
+     "status": "PASS",
+     "evidence": ["test_float_inventory.Reference.test_ledger_vectors"]
+    }
+   }
+  },
+  "29G05": {
+   "stage": "29-G",
+   "cases": {
+    "interface": {
+     "kind": "G",
+     "expected": "The smallest memory interface that Phase 2.9 needs is frozen",
+     "status": "PASS",
+     "evidence": ["docs/phase29/README.md"]
+    },
+    "independent": {
+     "kind": "G",
+     "expected": "The items that need no memory",
+     "status": "PASS",
+     "evidence": ["docs/phase29/README.md"]
+    },
+    "reuse": {
+     "kind": "G",
+     "expected": "Byte exactness, joint observation and effects of the accepted Phase 2.8 contract",
+     "status": "WAITS FOR 2.8",
+     "evidence": [],
+     "closes": "29-Dcore"
+    }
+   }
+  },
+  "29A01": {
+   "stage": "29-A",
+   "cases": {
+    "f32": {
+     "kind": "T I",
+     "expected": "The 13 patterns +0, -0, 1, 0x007fffff, 0x00800000, 0x7f7fffff, both infinities, a quiet and a signaling NaN of each sign, and 1.0 have different classes or values, and no import changes a bit",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "f16": {
+     "kind": "T I",
+     "expected": "The same boundaries: 0x0001, 0x03ff, 0x0400, 0x7bff, 0x7c00, 0x7c01, 0x7e00 and their negative forms",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bf16": {
+     "kind": "T I",
+     "expected": "The same boundaries: 0x0001, 0x007f, 0x0080, 0x7f7f, 0x7f80, 0x7f81, 0x7fc0 and their negative forms",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "f64": {
+     "kind": "T I",
+     "expected": "The same boundaries with 52 fraction bits",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A02": {
+   "stage": "29-A",
+   "cases": {
+    "typed": {
+     "kind": "P",
+     "expected": "0x3c00 extends to 1.0 from f16 and to 2^-7 from bf16",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "untyped": {
+     "kind": "G",
+     "expected": "The same bits with the type s16 or i16 get no verdict, with a reason that names the format",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A03": {
+   "stage": "29-A",
+   "cases": {
+    "bitcast": {
+     "kind": "P",
+     "expected": "Two bitcasts to the value",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "zero": {
+     "kind": "R",
+     "expected": "+0 to -0 in the bits of the result, although G_FCMP oeq is true for them",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A04": {
+   "stage": "29-A",
+   "cases": {
+    "bridge": {
+     "kind": "T",
+     "expected": "Each primitive that a verdict uses has a theorem that connects it with the named format",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "target": {
+     "kind": "G",
+     "expected": "No flush or NaN rule of an AMDGPU instruction mode is in the general rule of an opcode",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A05": {
+   "stage": "29-A",
+   "cases": {
+    "narrow": {
+     "kind": "P",
+     "expected": "extend and truncate, to the value, in f16 and bf16",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "widen": {
+     "kind": "R",
+     "expected": "The value, to extend and truncate, for a signaling NaN and for a quiet NaN with a payload",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "set": {
+     "kind": "T",
+     "expected": "The set of permitted NaN results is exactly the set of LangRef.md, for each set of extra payloads",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A06": {
+   "stage": "29-A",
+   "cases": {
+    "split": {
+     "kind": "R",
+     "expected": "Two reads of one conversion, to two conversions. The refutation excludes each choice of the source",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "merge": {
+     "kind": "P",
+     "expected": "Two conversions, to two reads of one",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A07": {
+   "stage": "29-A",
+   "cases": {
+    "sign": {
+     "kind": "P",
+     "expected": "G_FNEG and G_FABS keep the quiet bit and the payload",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "canonicalize": {
+     "kind": "R",
+     "expected": "Removal and addition of G_FCANONICALIZE at a signaling NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "math": {
+     "kind": "T",
+     "expected": "G_FPEXT and G_FPTRUNC have the four results of LangRef.md: preferred, quieted, unchanged, extra",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A08": {
+   "stage": "29-A",
+   "cases": {
+    "format": {
+     "kind": "G",
+     "expected": "The historical pair has lanes of the type s16. This is no format, so there is no verdict",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "f16": {
+     "kind": "T",
+     "expected": "With f16 lanes the combine is permitted. The opposite direction is not, at 0x7c01 and 0x7e01",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bf16": {
+     "kind": "T",
+     "expected": "With bf16 lanes 0x7c01 and 0x7e01 are finite, so each conversion has one result",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A09": {
+   "stage": "29-A",
+   "cases": {
+    "ties": {
+     "kind": "T P",
+     "expected": "f32 to f16 for a halfway value above an even and above an odd fraction, with both signs",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "near": {
+     "kind": "P",
+     "expected": "The values directly below and above a halfway value",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "truncation": {
+     "kind": "R",
+     "expected": "Truncation as the result for 1 + 3 * 2^-11",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A10": {
+   "stage": "29-A",
+   "cases": {
+    "input": {
+     "kind": "P R",
+     "expected": "Input flush of the least and the largest subnormal and of the least normal value, both signs",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "output": {
+     "kind": "P R",
+     "expected": "Output flush of the same results. An output may be flushed. It is not mandatory",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "separate": {
+     "kind": "R",
+     "expected": "An input mode in the place of an output mode, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A11": {
+   "stage": "29-A",
+   "cases": {
+    "changed": {
+     "kind": "R",
+     "expected": "One pair is correct in one mode and wrong in another mode, and each mode has its own evidence",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "missing": {
+     "kind": "G",
+     "expected": "A snapshot without the function attributes",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "two_modes": {
+     "kind": "G",
+     "expected": "The two sides have different modes. This is not \"no change\"",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "replay": {
+     "kind": "G",
+     "expected": "Strict replay refuses the evidence of another mode",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29A12": {
+   "stage": "29-A",
+   "cases": {
+    "strict": {
+     "kind": "G",
+     "expected": "G_STRICT_* and strictfp",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "rounding": {
+     "kind": "G",
+     "expected": "G_SET_ROUNDING, G_GET_ROUNDING, G_*_FPENV and G_*_FPMODE, also without a use of the result",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "dynamic": {
+     "kind": "G",
+     "expected": "denormal_fpenv with dynamic",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B01": {
+   "stage": "29-B",
+   "cases": {
+    "neg": {
+     "kind": "P R",
+     "expected": "Two G_FNEG to the value. One removed sign change is wrong for each class, also a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "abs": {
+     "kind": "P R",
+     "expected": "G_FABS of G_FNEG to G_FABS. A removed G_FABS is wrong",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "copysign": {
+     "kind": "P R",
+     "expected": "The lowering to masks, for equal and different formats. The sign of the other operand is wrong",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B02": {
+   "stage": "29-B",
+   "cases": {
+    "all": {
+     "kind": "P",
+     "expected": "Each of the 16 predicates: exchanged operands and the inverse predicate",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "ordered": {
+     "kind": "R",
+     "expected": "Each ordered predicate to its unordered form, at a NaN on the left, on the right and on both sides",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "relation": {
+     "kind": "R",
+     "expected": "One changed relation for less, equal, greater, the two zeros and infinities",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "i32": {
+     "kind": "P",
+     "expected": "The i32 result of a subtarget with scalar FP instructions, scalar and vector",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B03": {
+   "stage": "29-B",
+   "cases": {
+    "self": {
+     "kind": "R",
+     "expected": "oeq x, x to true, at a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "guarded": {
+     "kind": "P",
+     "expected": "oeq x, x to true on a path where x is not a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "select": {
+     "kind": "P",
+     "expected": "The same with a select instead of a branch",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B04": {
+   "stage": "29-B",
+   "cases": {
+    "single": {
+     "kind": "P R",
+     "expected": "Each of the ten classes, and each mask without one class",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "union": {
+     "kind": "P",
+     "expected": "A union of two masks, and an inverse mask",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "negated": {
+     "kind": "P",
+     "expected": "The class of a negated operand",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B05": {
+   "stage": "29-B",
+   "cases": {
+    "minus_zero": {
+     "kind": "P",
+     "expected": "x + -0 to x, and x - +0 to x",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "plus_zero": {
+     "kind": "R",
+     "expected": "x + +0 to x, at -0",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "cancel": {
+     "kind": "R",
+     "expected": "x - x to 0, at infinity",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B06": {
+   "stage": "29-B",
+   "cases": {
+    "one": {
+     "kind": "P",
+     "expected": "x * 1 to x",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "zero": {
+     "kind": "R",
+     "expected": "x * 0 to 0, at infinity and at a negative number",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "limits": {
+     "kind": "P",
+     "expected": "The constants of an overflow and of an underflow",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B07": {
+   "stage": "29-B",
+   "cases": {
+    "special": {
+     "kind": "P",
+     "expected": "1 / +0, 1 / -0, 0 / 0, infinity / infinity and 1 / infinity",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "self": {
+     "kind": "R",
+     "expected": "x / x to 1, at 0",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "defined": {
+     "kind": "R",
+     "expected": "1 / 0 is not undefined behavior: a new trap is wrong",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "third": {
+     "kind": "P R",
+     "expected": "1 / 3 to its nearest value, and to the truncated value",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B08": {
+   "stage": "29-B",
+   "cases": {
+    "values": {
+     "kind": "P",
+     "expected": "The roots of +0, -0, 4, 2, infinity and the subnormal limits",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "negative": {
+     "kind": "R",
+     "expected": "The root of an absolute value, at -4",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B09": {
+   "stage": "29-B",
+   "cases": {
+    "reference": {
+     "kind": "T I",
+     "expected": "One exact and one rounded result in each format, equal to tests/float_reference.py",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B10": {
+   "stage": "29-B",
+   "cases": {
+    "fuse": {
+     "kind": "R",
+     "expected": "G_FMUL and G_FADD without a flag to G_FMA, in the bits: +0 and -2^-46",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "split": {
+     "kind": "R",
+     "expected": "G_FMA to G_FMUL and G_FADD",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B11": {
+   "stage": "29-B",
+   "cases": {
+    "fmad": {
+     "kind": "P",
+     "expected": "G_FMAD to G_FMUL and G_FADD, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "equal": {
+     "kind": "P",
+     "expected": "All three forms for 2, 3 and 4",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "different": {
+     "kind": "R",
+     "expected": "G_FMA to G_FMAD, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bf16": {
+     "kind": "G",
+     "expected": "A bf16 G_FMA pair whose answer depends on the open point bf16-fused gets no verdict. A pair with one answer for both readings gets it",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B12": {
+   "stage": "29-B",
+   "cases": {
+    "one_nan": {
+     "kind": "P R",
+     "expected": "One NaN on each side, for each of the eight operations",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "two_nans": {
+     "kind": "T",
+     "expected": "Two NaNs give a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "snan": {
+     "kind": "P R",
+     "expected": "A signaling NaN: a number for *NUM, a quiet NaN for *_IEEE, a NaN for G_FMINIMUM and G_FMAXIMUM, open for G_FMINNUM and G_FMAXNUM",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "zeros": {
+     "kind": "P R",
+     "expected": "-0 and +0 in both orders. -0 is less, except for the open point minnum-zero",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "pairs": {
+     "kind": "R",
+     "expected": "Each of the 56 ordered pairs of different operations that is not a refinement has a distinguishing input",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "refinement": {
+     "kind": "P",
+     "expected": "G_FMINNUM to G_FMINIMUMNUM, and the same for the maximum",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29B13": {
+   "stage": "29-B",
+   "cases": {
+    "both": {
+     "kind": "P",
+     "expected": "G_FMAD next to the same G_FMUL, to G_FADD of the product, with both results observed",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "second_use": {
+     "kind": "R",
+     "expected": "A fused sum next to the product, with both results observed",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C01": {
+   "stage": "29-C",
+   "cases": {
+    "trip": {
+     "kind": "P",
+     "expected": "extend, then truncate, for each pair of formats",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "reverse": {
+     "kind": "R",
+     "expected": "truncate to f16, then extend, at 1 + 2^-23",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C02": {
+   "stage": "29-C",
+   "cases": {
+    "f16": {
+     "kind": "P",
+     "expected": "1 + 2^-11 and its two neighbors",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bf16": {
+     "kind": "P",
+     "expected": "1 + 2^-8 and its two neighbors",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "shared": {
+     "kind": "R",
+     "expected": "The f16 limit in the place of the bf16 limit",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C03": {
+   "stage": "29-C",
+   "cases": {
+    "twice": {
+     "kind": "R",
+     "expected": "f64 to f16 directly, to a path through f32, at 1 + 2^-11 + 2^-25, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C04": {
+   "stage": "29-C",
+   "cases": {
+    "values": {
+     "kind": "P",
+     "expected": "1.75 and -1.75, -0, and -0.5 to unsigned, which is 0",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "limits": {
+     "kind": "P",
+     "expected": "The last value in range and the first one out of range, for i8, i16, i32 and i64",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "poison": {
+     "kind": "P",
+     "expected": "NaN, both infinities and a value out of range are poison, so each target result is permitted",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "new_poison": {
+     "kind": "R",
+     "expected": "A target with a new poison result",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C05": {
+   "stage": "29-C",
+   "cases": {
+    "limits": {
+     "kind": "P",
+     "expected": "300 and -200 to i8, signed and unsigned",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "special": {
+     "kind": "P",
+     "expected": "NaN gives 0, and an infinity gives the limit",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "modular": {
+     "kind": "R",
+     "expected": "The low bits in the place of the limit",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "to_sat": {
+     "kind": "P",
+     "expected": "The ordinary conversion to the saturating one",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "from_sat": {
+     "kind": "R",
+     "expected": "The saturating conversion to the ordinary one. The poison is in the target",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "half_i64": {
+     "kind": "R",
+     "expected": "The candidate of forms.json: G_FPTOSI_SAT f16 to i64 through i32 with a zero extension",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C06": {
+   "stage": "29-C",
+   "cases": {
+    "ties": {
+     "kind": "P",
+     "expected": "2^24, 2^24 + 1 and 2^24 + 2 to f32, and 2^53 + 1 to f64",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "signed": {
+     "kind": "R",
+     "expected": "The same bits as signed and as unsigned",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C07": {
+   "stage": "29-C",
+   "cases": {
+    "bounded": {
+     "kind": "P",
+     "expected": "int to fp to int for a range that the integer facts of Phase 2.7 give",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "guarded": {
+     "kind": "P",
+     "expected": "The same with a bound from a branch",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "unbounded": {
+     "kind": "R",
+     "expected": "2^24 + 1 through f32",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C08": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "x == x to true with nnan",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The same without the flag, at a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "R",
+     "expected": "nnan for an infinity, and a new nnan in the target",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C09": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "x == infinity to false with ninf",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The same without the flag",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "R",
+     "expected": "Finite operands as a proof of a finite sum: an overflow",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C10": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "x + +0 to x with nsz",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The same without the flag, at -0",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "R",
+     "expected": "x * 0 to 0 with nsz only, at a NaN and at infinity",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C11": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "G_FMUL and G_FADD to G_FMA, both with contract",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "kept": {
+     "kind": "P",
+     "expected": "contract, and no fused operation",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The flag on only one of the two",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "R",
+     "expected": "A reassociation with contract only",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C12": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "(2^24 + 1) - 2^24 to 2^24 + (1 - 2^24), each addition with reassoc",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The same without the flag: 0 and 1",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "R",
+     "expected": "A second user of the intermediate sum",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C13": {
+   "stage": "29-C",
+   "cases": {
+    "legal": {
+     "kind": "P",
+     "expected": "a / b to a * (1 / b) with arcp",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "The same without the flag",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "G",
+     "expected": "An approximate reciprocal",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C14": {
+   "stage": "29-C",
+   "cases": {
+    "ignored": {
+     "kind": "P",
+     "expected": "afn has no effect on an unchanged calculation",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "removed": {
+     "kind": "R",
+     "expected": "A new value without the flag",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "beyond": {
+     "kind": "G",
+     "expected": "An approximate result with the flag, because the pin has no limit for the error",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29C15": {
+   "stage": "29-C",
+   "cases": {
+    "fast": {
+     "kind": "P",
+     "expected": "The seven flags of fast",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "no_union": {
+     "kind": "R",
+     "expected": "Two instructions with different flags have only the intersection",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "replay": {
+     "kind": "G",
+     "expected": "Evidence for other flags, another denormal mode or another observation",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D01": {
+   "stage": "29-D",
+   "cases": {
+    "add": {
+     "kind": "P R",
+     "expected": "f16 and f32 with 2 and 4 lanes, and with 3 lanes",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "mul": {
+     "kind": "P R",
+     "expected": "The same",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "compare_select": {
+     "kind": "P R",
+     "expected": "The same",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "convert": {
+     "kind": "P R",
+     "expected": "The same",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "lane": {
+     "kind": "R",
+     "expected": "One wrong lane. The report has its index and its bits",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D02": {
+   "stage": "29-D",
+   "cases": {
+    "unselected": {
+     "kind": "P",
+     "expected": "A NaN or a poison lane that the mask does not select",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "nan_not_poison": {
+     "kind": "R",
+     "expected": "A NaN as if it were poison",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "flags": {
+     "kind": "P R",
+     "expected": "nnan on a vector is a condition for each lane",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D03": {
+   "stage": "29-D",
+   "cases": {
+    "shared": {
+     "kind": "P",
+     "expected": "One NaN result in two lanes, over two regions",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "independent": {
+     "kind": "R",
+     "expected": "Two independent choices for the two lanes",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D04": {
+   "stage": "29-D",
+   "cases": {
+    "forward": {
+     "kind": "G",
+     "expected": "The historical pair with s16 lanes, with the reason of the format",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "typed": {
+     "kind": "P R",
+     "expected": "The same function with f16 lanes, in both directions",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "history": {
+     "kind": "I",
+     "expected": "The reason of each changed answer since Phase 2.5",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D05": {
+   "stage": "29-D",
+   "cases": {
+    "copy": {
+     "kind": "P",
+     "expected": "A load and a store of -0 and of each NaN class keep each bit",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D06": {
+   "stage": "29-D",
+   "cases": {
+    "equal": {
+     "kind": "P",
+     "expected": "G_LOAD and G_FPEXT to G_FPEXTLOAD, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "wide": {
+     "kind": "R",
+     "expected": "A load of more bytes",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "zext": {
+     "kind": "R",
+     "expected": "A zero extension of the bits",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "format": {
+     "kind": "R",
+     "expected": "bf16 in the place of f16",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D07": {
+   "stage": "29-D",
+   "cases": {
+    "equal": {
+     "kind": "P",
+     "expected": "G_FPTRUNC and G_STORE to G_FPTRUNCSTORE, and the opposite",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "rounding": {
+     "kind": "R",
+     "expected": "Truncation in the place of rounding",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "wide": {
+     "kind": "R",
+     "expected": "A store that changes the next bytes",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D08": {
+   "stage": "29-D",
+   "cases": {
+    "joint": {
+     "kind": "P",
+     "expected": "One NaN result in memory and in a register",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "independent": {
+     "kind": "R",
+     "expected": "Two choices for the two places",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "zero": {
+     "kind": "R",
+     "expected": "Another sign of zero in memory only",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   },
+   "prepares": "29-Dcore"
+  },
+  "29D09": {
+   "stage": "29-D",
+   "cases": {
+    "f16": {
+     "kind": "I",
+     "expected": "Classes and sign operations for all 65536 patterns, with a count for each class",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bf16": {
+     "kind": "I",
+     "expected": "The same",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "samples": {
+     "kind": "I",
+     "expected": "A boundary matrix and fixed seeds for operations with two and three operands",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D10": {
+   "stage": "29-D",
+   "cases": {
+    "reference": {
+     "kind": "I",
+     "expected": "Arithmetic, rounding, conversions and FMA against the references of this file",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D11": {
+   "stage": "29-D",
+   "cases": {
+    "combiner": {
+     "kind": "P I",
+     "expected": "An unchanged output of an AMDGPU combiner",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "legalizer": {
+     "kind": "P I",
+     "expected": "An unchanged output of the AMDGPU legalizer",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "mutant": {
+     "kind": "R",
+     "expected": "A changed copy of each one",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "other_target": {
+     "kind": "G I",
+     "expected": "One case of another target. The user limited regression to AMDGPU, so no verdict is sufficient",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D12": {
+   "stage": "29-D",
+   "cases": {
+    "format": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the format",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "source": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the LLVM revision",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "arithmetic": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the arithmetic library",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "nan": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the NaN contract",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "rounding": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the rounding",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "flags": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the flags",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "target": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the target environment",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "layout": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the vector layout",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "address": {
+     "kind": "G",
+     "expected": "Old evidence after a change of the address information",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  },
+  "29D13": {
+   "stage": "29-D",
+   "cases": {
+    "regression": {
+     "kind": "I",
+     "expected": "Floating point, integers and memory in one run",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "cost": {
+     "kind": "I",
+     "expected": "Build time, proof time and peak memory, before and after",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "trust": {
+     "kind": "I",
+     "expected": "Each new trusted part, and no second definition",
+     "status": "NOT RUN",
+     "evidence": []
+    }
+   }
+  }
+ },
+ "demonstrations": [
+  {
+   "id": "29-D.fused",
+   "cases": ["29C11.legal", "29B10.fuse"],
+   "content": "One multiply and add with and without the permission to fuse",
+   "stage": "29-D",
+   "status": "NOT RUN"
+  },
+  {
+   "id": "29-D.zero",
+   "cases": ["29B05.plus_zero"],
+   "content": "A wrong optimization that depends on the sign of zero",
+   "stage": "29-D",
+   "status": "NOT RUN"
+  },
+  {
+   "id": "29-D.payload",
+   "cases": ["29A05.narrow"],
+   "content": "A permitted result with another NaN payload",
+   "stage": "29-D",
+   "status": "NOT RUN"
+  },
+  {
+   "id": "29-D.lane",
+   "cases": ["29D01.lane"],
+   "content": "A counterexample with one wrong lane",
+   "stage": "29-D",
+   "status": "NOT RUN"
+  },
+  {
+   "id": "29-D.memory",
+   "cases": ["29D06.equal"],
+   "content": "A function with an FP extending load or a truncating store",
+   "stage": "29-D",
+   "status": "NOT RUN"
+  }
+ ],
+ "vectors": [
+  [
+   "29A02.typed",
+   "convert",
+   ["f16", "f32", "0x3c00"],
+   "0x3f800000"
+  ],
+  [
+   "29A02.typed",
+   "convert",
+   ["bf16", "f32", "0x3c00"],
+   "0x3c000000"
+  ],
+  [
+   "29A09.ties",
+   "convert",
+   ["f32", "f16", "0x3f801000"],
+   "0x3c00"
+  ],
+  [
+   "29A09.ties",
+   "convert",
+   ["f32", "f16", "0x3f803000"],
+   "0x3c02"
+  ],
+  [
+   "29A09.ties",
+   "convert",
+   ["f32", "f16", "0xbf801000"],
+   "0xbc00"
+  ],
+  [
+   "29A09.ties",
+   "convert",
+   ["f32", "f16", "0xbf803000"],
+   "0xbc02"
+  ],
+  [
+   "29A09.near",
+   "convert",
+   ["f32", "f16", "0x3f802fff"],
+   "0x3c01"
+  ],
+  [
+   "29A09.near",
+   "convert",
+   ["f32", "f16", "0x3f803001"],
+   "0x3c02"
+  ],
+  [
+   "29A10.input",
+   "convert",
+   ["f16", "f32", "0x0001"],
+   "0x33800000"
+  ],
+  [
+   "29A10.input",
+   "convert",
+   ["f16", "f32", "0x83ff"],
+   "0xb87fc000"
+  ],
+  [
+   "29A10.input",
+   "convert",
+   ["f16", "f32", "0x0400"],
+   "0x38800000"
+  ],
+  [
+   "29A10.output",
+   "convert",
+   ["f32", "f16", "0x33800000"],
+   "0x0001"
+  ],
+  [
+   "29A10.output",
+   "convert",
+   ["f32", "f16", "0xb87fc000"],
+   "0x83ff"
+  ],
+  [
+   "29B02.ordered",
+   "compare",
+   ["f32", "oeq", "0x7fc00000", "0x3f800000"],
+   false
+  ],
+  [
+   "29B02.ordered",
+   "compare",
+   ["f32", "ueq", "0x7fc00000", "0x3f800000"],
+   true
+  ],
+  [
+   "29B02.ordered",
+   "compare",
+   ["f32", "ueq", "0x3f800000", "0x7fc00000"],
+   true
+  ],
+  [
+   "29B02.ordered",
+   "compare",
+   ["f32", "une", "0x7fc00000", "0x7fc00000"],
+   true
+  ],
+  [
+   "29B02.relation",
+   "compare",
+   ["f32", "oeq", "0x00000000", "0x80000000"],
+   true
+  ],
+  [
+   "29B02.relation",
+   "compare",
+   ["f32", "olt", "0xff800000", "0x7f800000"],
+   true
+  ],
+  [
+   "29B03.self",
+   "compare",
+   ["f32", "oeq", "0x7fc00000", "0x7fc00000"],
+   false
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x7f800001"],
+   0
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0xffc00000"],
+   1
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0xff800000"],
+   2
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0xbf800000"],
+   3
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x80000001"],
+   4
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x80000000"],
+   5
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x00000000"],
+   6
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x007fffff"],
+   7
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x00800000"],
+   8
+  ],
+  [
+   "29B04.single",
+   "class_bit",
+   ["f32", "0x7f800000"],
+   9
+  ],
+  [
+   "29B05.plus_zero",
+   "add",
+   ["f32", "0x80000000", "0x00000000"],
+   "0x00000000"
+  ],
+  [
+   "29B05.minus_zero",
+   "add",
+   ["f32", "0x80000000", "0x80000000"],
+   "0x80000000"
+  ],
+  [
+   "29B05.cancel",
+   "sub",
+   ["f32", "0x7f800000", "0x7f800000"],
+   "nan"
+  ],
+  [
+   "29B06.zero",
+   "mul",
+   ["f32", "0x7f800000", "0x00000000"],
+   "nan"
+  ],
+  [
+   "29B06.zero",
+   "mul",
+   ["f32", "0xbf800000", "0x00000000"],
+   "0x80000000"
+  ],
+  [
+   "29B06.limits",
+   "mul",
+   ["f32", "0x7f7fffff", "0x40000000"],
+   "0x7f800000"
+  ],
+  [
+   "29B06.limits",
+   "mul",
+   ["f32", "0x00000001", "0x3f000000"],
+   "0x00000000"
+  ],
+  [
+   "29B06.limits",
+   "mul",
+   ["f32", "0x00000003", "0x3f000000"],
+   "0x00000002"
+  ],
+  [
+   "29B07.special",
+   "div",
+   ["f32", "0x3f800000", "0x00000000"],
+   "0x7f800000"
+  ],
+  [
+   "29B07.special",
+   "div",
+   ["f32", "0x3f800000", "0x80000000"],
+   "0xff800000"
+  ],
+  [
+   "29B07.special",
+   "div",
+   ["f32", "0x00000000", "0x00000000"],
+   "nan"
+  ],
+  [
+   "29B07.special",
+   "div",
+   ["f32", "0x7f800000", "0x7f800000"],
+   "nan"
+  ],
+  [
+   "29B07.special",
+   "div",
+   ["f32", "0x3f800000", "0x7f800000"],
+   "0x00000000"
+  ],
+  [
+   "29B07.third",
+   "div",
+   ["f32", "0x3f800000", "0x40400000"],
+   "0x3eaaaaab"
+  ],
+  [
+   "29B08.values",
+   "sqrt",
+   ["f32", "0x80000000"],
+   "0x80000000"
+  ],
+  [
+   "29B08.values",
+   "sqrt",
+   ["f32", "0x40800000"],
+   "0x40000000"
+  ],
+  [
+   "29B08.values",
+   "sqrt",
+   ["f32", "0x40000000"],
+   "0x3fb504f3"
+  ],
+  [
+   "29B08.values",
+   "sqrt",
+   ["f32", "0x7f800000"],
+   "0x7f800000"
+  ],
+  [
+   "29B08.values",
+   "sqrt",
+   ["f32", "0x00000001"],
+   "0x1a3504f3"
+  ],
+  [
+   "29B08.negative",
+   "sqrt",
+   ["f32", "0xc0800000"],
+   "nan"
+  ],
+  [
+   "29B09.reference",
+   "div",
+   ["f16", "0x3c00", "0x4200"],
+   "0x3555"
+  ],
+  [
+   "29B09.reference",
+   "div",
+   ["bf16", "0x3f80", "0x4040"],
+   "0x3eab"
+  ],
+  [
+   "29B09.reference",
+   "div",
+   ["f64", "0x3ff0000000000000", "0x4008000000000000"],
+   "0x3fd5555555555555"
+  ],
+  [
+   "29B09.reference",
+   "add",
+   ["f16", "0x3c00", "0x3c00"],
+   "0x4000"
+  ],
+  [
+   "29B09.reference",
+   "add",
+   ["bf16", "0x3f80", "0x3f80"],
+   "0x4000"
+  ],
+  [
+   "29B09.reference",
+   "add",
+   ["f32", "0x3f800000", "0x3f800000"],
+   "0x40000000"
+  ],
+  [
+   "29B09.reference",
+   "add",
+   ["f64", "0x3ff0000000000000", "0x3ff0000000000000"],
+   "0x4000000000000000"
+  ],
+  [
+   "29B10.fuse",
+   "fma",
+   ["f32", "0x3f800001", "0x3f7ffffe", "0xbf800000"],
+   "0xa8800000"
+  ],
+  [
+   "29B10.fuse",
+   "fmad",
+   ["f32", "0x3f800001", "0x3f7ffffe", "0xbf800000"],
+   "0x00000000"
+  ],
+  [
+   "29B11.equal",
+   "fma",
+   ["f32", "0x40000000", "0x40400000", "0x40800000"],
+   "0x41200000"
+  ],
+  [
+   "29B11.equal",
+   "fmad",
+   ["f32", "0x40000000", "0x40400000", "0x40800000"],
+   "0x41200000"
+  ],
+  [
+   "29B11.bf16",
+   "fma",
+   ["bf16", "0x3f88", "0x3f88", "0x2180"],
+   "0x3f91"
+  ],
+  [
+   "29C01.reverse",
+   "convert",
+   ["f32", "f16", "0x3f800001"],
+   "0x3c00"
+  ],
+  [
+   "29C02.f16",
+   "convert",
+   ["f32", "f16", "0x3f801000"],
+   "0x3c00"
+  ],
+  [
+   "29C02.f16",
+   "convert",
+   ["f32", "f16", "0x3f800fff"],
+   "0x3c00"
+  ],
+  [
+   "29C02.f16",
+   "convert",
+   ["f32", "f16", "0x3f801001"],
+   "0x3c01"
+  ],
+  [
+   "29C02.bf16",
+   "convert",
+   ["f32", "bf16", "0x3f808000"],
+   "0x3f80"
+  ],
+  [
+   "29C02.bf16",
+   "convert",
+   ["f32", "bf16", "0x3f807fff"],
+   "0x3f80"
+  ],
+  [
+   "29C02.bf16",
+   "convert",
+   ["f32", "bf16", "0x3f808001"],
+   "0x3f81"
+  ],
+  [
+   "29C03.twice",
+   "convert",
+   ["f64", "f16", "0x3ff0020008000000"],
+   "0x3c01"
+  ],
+  [
+   "29C03.twice",
+   "convert",
+   ["f64", "f32", "0x3ff0020008000000"],
+   "0x3f801000"
+  ],
+  [
+   "29C04.values",
+   "to_int",
+   [true, 32, "f32", "0x3fe00000"],
+   1
+  ],
+  [
+   "29C04.values",
+   "to_int",
+   [true, 32, "f32", "0xbfe00000"],
+   4294967295
+  ],
+  [
+   "29C04.values",
+   "to_int",
+   [false, 32, "f32", "0xbf000000"],
+   0
+  ],
+  [
+   "29C04.values",
+   "to_int",
+   [false, 32, "f32", "0x80000000"],
+   0
+  ],
+  [
+   "29C04.poison",
+   "to_int",
+   [false, 32, "f32", "0xbfe00000"],
+   null
+  ],
+  [
+   "29C04.limits",
+   "to_int",
+   [true, 32, "f32", "0x4effffff"],
+   2147483520
+  ],
+  [
+   "29C04.limits",
+   "to_int",
+   [true, 32, "f32", "0x4f000000"],
+   null
+  ],
+  [
+   "29C04.poison",
+   "to_int",
+   [true, 32, "f32", "0x7fc00000"],
+   null
+  ],
+  [
+   "29C04.poison",
+   "to_int",
+   [true, 32, "f32", "0xff800000"],
+   null
+  ],
+  [
+   "29C05.limits",
+   "to_int",
+   [true, 8, "f32", "0x43960000", true],
+   127
+  ],
+  [
+   "29C05.limits",
+   "to_int",
+   [false, 8, "f32", "0x43960000", true],
+   255
+  ],
+  [
+   "29C05.limits",
+   "to_int",
+   [true, 8, "f32", "0xc3480000", true],
+   128
+  ],
+  [
+   "29C05.limits",
+   "to_int",
+   [false, 8, "f32", "0xc3480000", true],
+   0
+  ],
+  [
+   "29C05.special",
+   "to_int",
+   [true, 8, "f32", "0x7fc00000", true],
+   0
+  ],
+  [
+   "29C05.special",
+   "to_int",
+   [true, 8, "f32", "0xff800000", true],
+   128
+  ],
+  [
+   "29C05.half_i64",
+   "to_int",
+   [true, 64, "f16", "0xbc00", true],
+   18446744073709551615
+  ],
+  [
+   "29C06.ties",
+   "from_int",
+   [true, 32, "f32", 16777216],
+   "0x4b800000"
+  ],
+  [
+   "29C06.ties",
+   "from_int",
+   [true, 32, "f32", 16777217],
+   "0x4b800000"
+  ],
+  [
+   "29C06.ties",
+   "from_int",
+   [true, 32, "f32", 16777218],
+   "0x4b800001"
+  ],
+  [
+   "29C06.ties",
+   "from_int",
+   [true, 64, "f64", 9007199254740993],
+   "0x4340000000000000"
+  ],
+  [
+   "29C06.signed",
+   "from_int",
+   [true, 32, "f32", 4294967295],
+   "0xbf800000"
+  ],
+  [
+   "29C06.signed",
+   "from_int",
+   [false, 32, "f32", 4294967295],
+   "0x4f800000"
+  ],
+  [
+   "29C07.unbounded",
+   "to_int",
+   [false, 32, "f32", "0x4b800000"],
+   16777216
+  ],
+  [
+   "29C09.beyond",
+   "add",
+   ["f32", "0x7f7fffff", "0x7f7fffff"],
+   "0x7f800000"
+  ],
+  [
+   "29C12.removed",
+   "add",
+   ["f32", "0x4b800000", "0x3f800000"],
+   "0x4b800000"
+  ],
+  [
+   "29C12.removed",
+   "add",
+   ["f32", "0x3f800000", "0xcb800000"],
+   "0xcb7fffff"
+  ],
+  [
+   "29C12.removed",
+   "add",
+   ["f32", "0x4b800000", "0xcb7fffff"],
+   "0x3f800000"
+  ],
+  [
+   "29C13.removed",
+   "div",
+   ["f32", "0x40a00000", "0x40400000"],
+   "0x3fd55555"
+  ],
+  [
+   "29C13.removed",
+   "mul",
+   ["f32", "0x40a00000", "0x3eaaaaab"],
+   "0x3fd55556"
+  ]
+ ],
+ "baseDefects": [
+  {
+   "id": "statement-half",
+   "path": "gmir verify FILE",
+   "input": "%x:_(f16): G_FPEXT to f32, then G_FPTRUNC to f16, to %x",
+   "answer": "REFUTED",
+   "correct": "The value is a permitted result (unchanged NaN), so the direction is a refinement",
+   "closes": "29-A"
+  },
+  {
+   "id": "statement-s16",
+   "path": "gmir verify FILE",
+   "input": "The same with s16 and s32, scalar and with two lanes",
+   "answer": "REFUTED",
+   "correct": "No verdict: s16 names no format",
+   "closes": "29-A"
+  },
+  {
+   "id": "statement-s16-proved",
+   "path": "gmir verify FILE",
+   "input": "G_SITOFP of an s16 value to s16, to the conversion of its sign extension",
+   "answer": "PROVED",
+   "correct": "No verdict: s16 names no format",
+   "closes": "29-C"
+  },
+  {
+   "id": "mode-only",
+   "path": "gmir diff",
+   "input": "Equal bodies with G_FADD, and denormal_fpenv(preservesign) on one side only",
+   "answer": "NO_GMIR_CHANGE",
+   "correct": "No statement that nothing changed. The status is no proof, but it hides the changed environment",
+   "closes": "29-A"
+  }
+ ],
+ "memoryInterface": {
+  "status": "WAITS FOR 2.8",
+  "closes": "29-Dcore",
+  "needs": [
+   "A load returns the exact bytes of its object, and a store writes them. No conversion is a part of the byte semantics",
+   "The size, alignment, address space, offset and memory type of each access are in the program that Lean checks",
+   "The result of an execution is the pair of the returned registers and the final observable bytes, from one execution and one choice of each NaN",
+   "A partial or out-of-range access has a defined answer or undefined behavior, not a default value",
+   "Volatile and atomic accesses, fences and unknown calls stay effects without a verdict, with a reason",
+   "The contract names its interference assumption: no other agent changes or sees the memory during the function"
+  ],
+  "adds": "Phase 2.9 defines G_FPEXTLOAD as the load and G_FPEXT, and G_FPTRUNCSTORE as G_FPTRUNC and the store. It adds no storage model.",
+  "independent": [
+   "29A01",
+   "29A02",
+   "29A03",
+   "29A04",
+   "29A05",
+   "29A06",
+   "29A07",
+   "29A08",
+   "29A09",
+   "29A10",
+   "29A11",
+   "29A12",
+   "29B01",
+   "29B02",
+   "29B03",
+   "29B04",
+   "29B05",
+   "29B06",
+   "29B07",
+   "29B08",
+   "29B09",
+   "29B10",
+   "29B11",
+   "29B12",
+   "29B13",
+   "29C01",
+   "29C02",
+   "29C03",
+   "29C04",
+   "29C05",
+   "29C06",
+   "29C07",
+   "29C08",
+   "29C09",
+   "29C10",
+   "29C11",
+   "29C12",
+   "29C13",
+   "29C14",
+   "29C15",
+   "29D01",
+   "29D02",
+   "29D03",
+   "29D04",
+   "29D09",
+   "29D10"
+  ],
+  "dependent": ["29D05", "29D06", "29D07", "29D08"]
+ },
+ "drafts": {
+  "commit": "e382a4f7154c7889ebf4de14bd4a76f835390aea",
+  "note": "The checkout with the unreviewed merge of the drafts. docs/verification-scope.md quotes markers and is not in the list."
+ },
+ "waits": [
+  {
+   "marker": "WAITS FOR 2.6 C2",
+   "state": "Stale. C2 is in the stage base. The stage must connect the operations to the production entry points",
+   "closes": "29-A",
+   "places": [
+    "GMIR/FPProgram.lean:12",
+    "GMIR/FPSite.lean:10",
+    "docs/phase29/environment.md:127",
+    "docs/phase29/formats.md:20",
+    "docs/phase29/formats.md:157",
+    "integration/region_float.py:44",
+    "tests/test_float_env.py:386",
+    "tests/test_region_float.py:342"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.6 C2",
+   "state": "Stale. C2 is in the stage base. The stage must connect the operations to the production entry points",
+   "closes": "29-B",
+   "places": [
+    "GMIR/FPArithSite.lean:7",
+    "GMIR/FPFusedSite.lean:8",
+    "docs/phase29/arithmetic.md:21",
+    "docs/phase29/arithmetic.md:130",
+    "docs/phase29/fused.md:20",
+    "docs/phase29/fused.md:136",
+    "tests/float_ledger.py:5",
+    "tests/test_region_arith.py:264",
+    "tests/test_region_fused.py:264"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.6 C2",
+   "state": "Stale. C2 is in the stage base. The stage must connect the operations to the production entry points",
+   "closes": "29-C",
+   "places": [
+    "GMIR/FPLicence.lean:43",
+    "docs/phase29/conversions.md:21",
+    "docs/phase29/conversions.md:123",
+    "docs/phase29/fast-math.md:24",
+    "docs/phase29/fast-math.md:25",
+    "docs/phase29/fast-math.md:159",
+    "tests/convert_cases.py:7",
+    "tests/convert_cases.py:316",
+    "tests/fastmath_cases.py:7",
+    "tests/test_region_fastmath.py:469"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.7",
+   "state": "The same as 2.7 A",
+   "closes": "29-B",
+   "places": ["docs/phase29/arithmetic.md:131"]
+  },
+  {
+   "marker": "WAITS FOR 2.7 A",
+   "state": "Stale when 27-A is accepted. The trunk has it before the stage starts",
+   "closes": "29-C",
+   "places": [
+    "GMIR/FPInteger.lean:308",
+    "docs/phase29/conversions.md:86",
+    "docs/phase29/conversions.md:124",
+    "docs/phase29/fast-math.md:135",
+    "docs/phase29/fast-math.md:160",
+    "integration/region_convert.py:121",
+    "tests/RegionTripFact.lean:12",
+    "tests/convert_cases.py:307"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.9 A3",
+   "state": "Closed by the formal stage A",
+   "closes": "29-A",
+   "places": [
+    "docs/phase29/arithmetic.md:132",
+    "docs/phase29/conversions.md:22",
+    "docs/phase29/conversions.md:46",
+    "docs/phase29/conversions.md:126",
+    "docs/phase29/fused.md:137",
+    "integration/region_float.py:46",
+    "integration/region_float.py:527",
+    "tests/convert_cases.py:314",
+    "tests/test_region_convert.py:253"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.9 C1",
+   "state": "Closed by the formal stage C",
+   "closes": "29-C",
+   "places": ["GMIR/FPRoundTrip.lean:13"]
+  },
+  {
+   "marker": "WAITS FOR 2.9 D1",
+   "state": "Valid: vectors",
+   "closes": "29-Dcore",
+   "places": [
+    "docs/phase29/arithmetic.md:133",
+    "docs/phase29/conversions.md:127",
+    "docs/phase29/environment.md:130",
+    "docs/phase29/fast-math.md:149",
+    "docs/phase29/fast-math.md:160",
+    "docs/phase29/formats.md:159",
+    "docs/phase29/fused.md:138",
+    "integration/float_boundary.py:10",
+    "integration/region_float.py:47"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 2.9 D2",
+   "state": "Valid: sequential memory. G_ATOMICRMW_F* stays refused",
+   "closes": "29-Dcore",
+   "places": ["docs/phase29/fast-math.md:150", "integration/float_boundary.py:11"]
+  },
+  {
+   "marker": "WAITS FOR 27 C",
+   "state": "A marker of Phase 2.8 about vector stores",
+   "closes": "28-C (Phase 2.8, not a part of this phase)",
+   "places": ["GMIR/MemoryStore.lean:19", "docs/phase28/stores.md:32", "docs/phase28/stores.md:119", "tests/test_stores.py:243"]
+  },
+  {
+   "marker": "WAITS FOR 29G",
+   "state": "Closed here. No source of the pin decides the case, so openPoints.bf16-fused has the rule for a verdict",
+   "closes": "29-G",
+   "places": ["integration/region_float.py:47"]
+  },
+  {
+   "marker": "WAITS FOR a source, 29G",
+   "state": "Closed here. No source of the pin decides the case, so openPoints.bf16-fused has the rule for a verdict",
+   "closes": "29-G",
+   "places": ["docs/phase29/fused.md:139"]
+  }
+ ]
+}

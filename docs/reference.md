@@ -1310,6 +1310,7 @@ of the canonical typed DAG. For scalable vectors the statement hash also
 includes the scalable factor. Hashes do not authenticate the producer.
 Tests can reuse one library check with the [library cache](phase26/library-cache.md).
 The [Phase 2.6 record](phase26/acceptance.md) has the regression matrix and the measured results.
+The [Phase 2.9 scope](phase29/README.md) freezes the floating-point forms, expected results and references.
 `gmir verify` and `gmir replay` never use it. Release checks must run with
 `GMIR_TEST_LIBRARY_CACHE` and `GMIR_TEST_LIBRARY_CACHE_REPLAY` unset.
 
