@@ -187,7 +187,7 @@ class Forms(unittest.TestCase):
                     if legal:
                         self.assertTrue(region_program.program(doc).blocks)
                     else:
-                        with self.assertRaisesRegex(region_program.Unsupported, "bitfield-range"):
+                        with self.assertRaisesRegex(region_program.Unsupported, "unmodeled-opcode"):
                             region_program.program(doc)
             for operands in ("%y, #1", "#0, %y", "%y, %y"):
                 insts = region_program.program(graph(f"%r = {op} %x, {operands}")).blocks[0][0]
@@ -263,8 +263,10 @@ class Production(test_flags.Pairs, unittest.TestCase):
                     p.write_bytes(data)
 
     def test_an_illegal_constant_range_is_invalid_input(self):
-        """27B03: the row gives the state of its region. It is not a claim about the region."""
-        names = [n for n in self.cases if n.startswith(("ubfx_", "sbfx_")) and self.rows[n]["status"] == "INVALID_INPUT"]
+        """27B03: the decoder rejects the region, and the function is UNSUPPORTED with the reason of the region. It is no claim."""
+        names = [n for n in self.cases if n.startswith(("ubfx_", "sbfx_")) and self.rows[n]["status"] == "UNSUPPORTED"
+                 and self.rows[n]["reason"] == "bitfield range"
+                 and [r["status"] for r in self.rows[n]["regions"]] == ["INVALID_INPUT"]]
         for key in ("ubfx", "sbfx"):
             for name in ("size_zero", "offset_at_width", "past_the_end", "sum_wraps"):
                 self.assertIn(f"{key}_{name}", names)

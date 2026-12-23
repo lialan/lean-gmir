@@ -6,7 +6,7 @@ This document gives the rules, the owner of each rule, and the limits of the ver
 | Form | Function model | Verdict |
 |---|---|---|
 | `G_UBFX`, `G_SBFX` with constants in the range | `Expr.bfx` | PROVED or REFUTED |
-| `G_UBFX`, `G_SBFX` with constants outside the range | None (`bitfield-range`) | None |
+| `G_UBFX`, `G_SBFX` with constants outside the range | None (`unmodeled-opcode`) | None |
 | `G_UBFX`, `G_SBFX` with an operand from a register | `Expr.field` | PROVED or REFUTED if all readings agree |
 | `G_[SU]MULFIX`, `G_[SU]MULFIXSAT` with the scale 0 | `Expr.fix` | PROVED or REFUTED if all readings agree |
 | Each other legal scale, and each fixed-point division | `Expr.fix` with a choice site for the rounding direction, in `ChoiceProgram` | PROVED or REFUTED in all readings |

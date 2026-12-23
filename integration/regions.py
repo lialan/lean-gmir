@@ -472,7 +472,7 @@ class Case:
         document of `region_facts`.
         """
         # Without a changed region the sides differ in dead code or order only. The theorem still needs Lean.
-        status, reason = self.summary()
+        status, reason = self.outcome()
         if proposal is None and status != "REGIONS_PROVED" and reason != "no changed region" and not ready:
             self.release = sorted(self.joined) if reason == "local-counterexample" else []
             return
@@ -688,7 +688,15 @@ class Case:
         self.function = self.refuted
 
     def summary(self):
-        """Status of the whole function, with its first reason."""
+        """Status of the whole function, with its first reason. `REGIONS_PROVED` needs a certificate of each region."""
+        status, reason = self.outcome()
+        if status == "REGIONS_PROVED" and (bad := next((r for r in self.rows if r["status"] != "REGION_PROVED"), None)):
+            return "UNSUPPORTED", bad["reason"]
+        return status, reason
+
+    def outcome(self):
+        """The status for the composition. It is also `REGIONS_PROVED` if the local decoder rejects a region (`INVALID_INPUT`):
+        another alignment can have that instruction in unchanged code. A report uses `summary`."""
         if self.composed:
             return "PROVED", None
         if self.refuted:
@@ -715,7 +723,7 @@ class Case:
             if blocked := contract.target_gaps(self.contract):
                 return "UNSUPPORTED", blocked[0]["name"]
             return "UNKNOWN", "unconfirmed-witness"
-        for status in ("INVALID_INPUT", "UNSUPPORTED", "UNKNOWN"):
+        for status in ("UNSUPPORTED", "UNKNOWN"):
             if bad := next((r for r in self.rows if r["status"] == status), None):
                 return status, bad["reason"]
         if blocked := self.blocking():
@@ -735,7 +743,10 @@ class Case:
                  else "regions" if self.rows else None)
         covered = self.files.get("coverage.json", {})
         ops = Counter(r["status"] for r in self.rows)
-        item = dict(status=status, function=self.function, basis=basis,
+        function = self.function
+        if function and function["status"] == "REGIONS_PROVED":
+            function = dict(function, status=status)
+        item = dict(status=status, function=function, basis=basis,
                     semanticKey=function_key(self.contract, {"old": self.old.doc, "new": self.new.doc})
                     if self.planner else None)
         if reason:

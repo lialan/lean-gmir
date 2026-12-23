@@ -64,12 +64,15 @@ def field_text(sign):
 
 
 def field_limits(outs, ins, extra, args):
-    """`bfx` takes two constants of the function as literals (`literals`). `field` reads registers."""
+    """`bfx` takes the offset and the size as literals if each one is a constant of the function (`literals`). `field` reads registers.
+
+    LLVM gives the range of the two operands and no result outside it, and `bitField` of the Lean model would give one.
+    So constants outside the range are refused (`AMB.BFX_RANGE`). An operand from a register is the mandatory form `S.BFX` of
+    package B. Its range is not known here: `region_partial` permits only a verdict that holds in each reading."""
     offset, size = (int(a[2], 16) if a[0] == "lit" else None for a in args[1:])
     if None not in (offset, size) and not 0 < size <= outs[0] - offset:
-        # LLVM gives the range of the operands and no result outside it. `bitField` would give one.
-        return "bitfield-range"
-    return args[0][0] == "in"
+        return False
+    return args[0][0] == "in" and ins[1] == ins[2]
 
 
 NAMES = {"G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_EXTRACT", "G_INSERT"}

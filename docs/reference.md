@@ -430,6 +430,8 @@ of its own source.
 the rules for a whole function. [Instructions with two
 results](phase26/multi-result.md) defines overflow, carry and combined division
 there.
+[Forms of Phase 2.7](phase27/g0-f0.md) lists the legal forms of the generic opcodes in
+the LLVM pin, with their class and their support.
 
 The line `given N` says that the first `N` values of the source `ret` are premises.
 Each one is an `i1` value, and the target has `i1 true` in its place. The other

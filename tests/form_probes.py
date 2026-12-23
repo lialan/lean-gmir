@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""One small input for each opcode of each legal form in docs/phase26/coverage.json (Phase 2.7, F0), and what the product says.
+
+    lake env python3 -B -S tests/form_probes.py measure OUT [--llc LLC]
+    python3 -B -S tests/form_probes.py check OUT             compare a measurement with the inventory
+    python3 -B -S tests/form_probes.py record OUT            write a measurement to the inventory, and make the table again
+    python3 -B -S tests/form_probes.py table                 make docs/phase27/forms.md from the inventory
+    python3 -B -S tests/form_probes.py scan [--llc LLC]      only the reader and MachineVerifier, as text
+
+A probe is one instruction with its operands. It becomes two inputs of the product:
+- a function, for `gmir diff`. The probed instruction is the same on both sides and its results are outputs. The two
+  sides differ in an independent calculation, `(n & 255) & 15` against `n & 15`. So PROVED says that the function
+  path has a meaning for the instruction and gives a function theorem about it. It is no proof about a rewrite of the
+  instruction. In a third snapshot the mask is wrong, so no answer may be PROVED.
+- a rewrite with the instruction on both sides, for `gmir verify`. PROVED says that the local path accepts the form.
+
+`measure` runs both, `llc -run-pass=none -verify-machineinstrs` and the width scan, and writes OUT/baseline.json. Nothing here
+is evidence for an acceptance case of Phase 2.7.
+"""
+import argparse
+from collections import Counter, namedtuple
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import region_fixtures as fx
+from region_graph import Invalid, Unsupported
+import region_program
+from region_replay import project
+
+INVENTORY = fx.ROOT / "docs/phase26/coverage.json"
+TABLE = fx.ROOT / "docs/phase27/forms.md"
+WIDTHS = (1, 7, 8, 16, 24, 32, 64, 128, 256)
+MEASUREMENT = dict(
+    tool="tests/form_probes.py", record="docs/phase27/g0-f0.md",
+    environment="amdgcn-amd-amdhsa, gfx1250, +wavefrontsize32, little-endian",
+    fields="`measured` in each form has the answers to its probes. `function`: `gmir diff --forward` for a function that has the instruction on both "
+           "sides, with a correct change of another instruction. `mutant`: the same with a wrong change. `rewrite`: `gmir verify` for the rewrite with "
+           "the instruction on both sides. `widths` has the widths that the function reader accepts, of " + ", ".join(map(str, WIDTHS)) + " bits.",
+    meaning="PROVED in `function` and REFUTED in `mutant` are claims about the function. REGIONS_PROVED and REGIONS_REFUTED are about the other "
+            "instruction only. No answer here discharges an acceptance case.")
+# form       the family in coverage.json
+# name       unique, for example G_ADD or G_ADD-nuw
+# inputs     the types of %x, %y, %z, %w
+# body       the definitions. The operands have no type
+# outputs    (register, type) of each result
+# function   False: the form is only a question for the reader of rewrites
+# text       the rewrite, if it is not made from the body. None: a rewrite cannot have the form
+# legal      False: MachineVerifier or the parser of the pin rejects the form
+Probe = namedtuple("Probe", "form name inputs body outputs text legal blocks", defaults=("", True, False))
+
+
+def bits(ty):
+    """(lanes, element width) of a type. A scalar has one lane."""
+    m = re.fullmatch(r"<(\d+) x [a-z]+(\d+)>|[a-z]+(\d+)", ty)
+    return (int(m[1]), int(m[2])) if m[1] else (1, int(m[3]))
+
+
+def vector(n, w):
+    return f"<{n} x i{w}>" if n > 1 else f"i{w}"
+
+
+def register(at, width):
+    """The VGPR tuple of this size from $vgpr<at>."""
+    return "$" + "_".join(f"vgpr{at + k}" for k in range(max(width // 32, 1)))
+
+
+def entry(name, ty, at):
+    """Read an input. A type without a register of its size is a truncation or a merge of 32-bit parts."""
+    n, w = bits(ty)
+    if ty.startswith("p") or ty.startswith("f") and w >= 32:
+        return [f"%{name}:_({ty}) = COPY {register(at, 64 if ty in ('p0', 'p1') else w)}"], at + (2 if ty in ("p0", "p1") else w // 32)
+    if ty.startswith("f"):
+        return [f"%{name}i:_(i32) = COPY {register(at, 32)}", f"%{name}t:_(i{w}) = G_TRUNC %{name}i",
+                f"%{name}:_({ty}) = G_BITCAST %{name}t"], at + 1
+    if n * w > 256 or w > 64 and w % 32 or 32 < w < 64:
+        full = (w + 31) // 32 * 32
+        parts = [f"%{name}{k}:_(i32) = COPY {register(at + k, 32)}" for k in range(full // 32)]
+        whole = name if full == w else name + "m"
+        parts.append(f"%{whole}:_(i{full}) = G_MERGE_VALUES " + ", ".join(f"%{name}{k}" for k in range(full // 32)))
+        return parts + ([] if full == w else [f"%{name}:_(i{w}) = G_TRUNC %{whole}"]), at + full // 32
+    if w < 32:
+        return [f"%{name}i:_({vector(n, 32)}) = COPY {register(at, 32 * n)}", f"%{name}:_({ty}) = G_TRUNC %{name}i"], at + n
+    return [f"%{name}:_({ty}) = COPY {register(at, n * w)}"], at + n * w // 32
+
+
+def leave(name, ty, at):
+    """Write an output. A small one is extended, and one without a register of its size goes to parts of 32 bits."""
+    n, w = bits(ty)
+    if ty.startswith("p"):
+        return [f"{register(at, 64)} = COPY %{name}({ty})"], at + 2
+    if ty.startswith("f") and w < 32:
+        return [f"%{name}b:_(i{w}) = G_BITCAST %{name}({ty})", f"%{name}o:_(i32) = G_ZEXT %{name}b",
+                f"{register(at, 32)} = COPY %{name}o(i32)"], at + 1
+    if w < 32:
+        return [f"%{name}o:_({vector(n, 32)}) = G_ZEXT %{name}", f"{register(at, 32 * n)} = COPY %{name}o({vector(n, 32)})"], at + n
+    if n * w > 256 or n == 1 and (w > 64 and w % 32 or 32 < w < 64):
+        full = (w + 31) // 32 * 32
+        rows = [] if full == w else [f"%{name}e:_(i{full}) = G_ZEXT %{name}"]
+        parts = [f"%{name}{k}" for k in range(full // 32)]
+        rows.append(", ".join(f"{p}:_(i32)" for p in parts) + f" = G_UNMERGE_VALUES %{name}{'' if full == w else 'e'}")
+        return rows + [f"{register(at + k, 32)} = COPY {p}(i32)" for k, p in enumerate(parts)], at + full // 32
+    return [f"{register(at, n * w)} = COPY %{name}({ty})"], at + n * w // 32
+
+
+SIDES = dict(before="%n1:_(i32) = G_AND %n, #255\n%n2:_(i32) = G_AND %n1, #15", after="%n2:_(i32) = G_AND %n, #15",
+             wrong="%n2:_(i32) = G_AND %n, #14")
+
+
+def function(probe, side):
+    """The lines of one side."""
+    lines, at = [], 0
+    for name, ty in zip("xyzw", probe.inputs):
+        rows, at = entry(name, ty, at)
+        lines += rows
+    lines.append("%n:_(i32) = COPY $vgpr40")
+    change = SIDES[side].splitlines()
+    done, at = [], 48
+    for name, ty in probe.outputs:
+        rows, at = leave(name, ty, at)
+        done += rows
+    done.append("$vgpr41 = COPY %n2(i32)")
+    code = [s.strip() for s in probe.body.splitlines() if s.strip()]
+    if probe.blocks:       # The body has its own blocks. The independent calculation is in the entry block.
+        first = next(k for k, s in enumerate(code) if s == "ENTRY")
+        head, tail = code[:first], code[first + 1:]
+        return fx.number(["bb.0:", *head, *lines, *change, *tail, *done])
+    return fx.number([*lines, *change, *code, *done])
+
+
+def rewrite(probe):
+    """The standalone rewrite with the probed instruction on both sides, or None."""
+    if probe.text is None or probe.blocks:
+        return None
+    if probe.text:
+        return probe.text
+    head = "inputs " + ", ".join(f"%{n}:_({t})" for n, t in zip("xyzw", probe.inputs)) + "\n" if probe.inputs else ""
+    side = "\n".join(s.strip() for s in probe.body.splitlines() if s.strip()) + "\nret " + ", ".join(f"%{n}" for n, _ in probe.outputs)
+    return f"{head}{side}\n=>\n{side}\n"
+
+
+BINARY = {"S.WRAP": "ADD SUB MUL", "S.LOGIC": "AND XOR", "S.OR": "OR", "S.MINMAX": "SMIN SMAX UMIN UMAX", "S.ABD": "ABDS ABDU",
+          "S.AVG": "UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL", "S.MULH": "UMULH SMULH", "S.UDIV": "UDIV", "S.SDIV": "SDIV",
+          "S.UREM": "UREM", "S.SREM": "SREM", "S.ADDSUB_SAT": "UADDSAT SADDSAT USUBSAT SSUBSAT", "S.CLMUL": "CLMUL CLMULH CLMULR"}
+UNARY = {"S.ABS": "ABS", "S.BITREVERSE": "BITREVERSE", "S.BSWAP": "BSWAP", "S.FREEZE": "FREEZE", "S.BARRIER": "CONSTANT_FOLD_BARRIER"}
+SHIFT = {"S.SHL": "SHL", "S.SHR": "LSHR ASHR", "S.ROTATE": "ROTL ROTR", "S.SHL_SAT": "USHLSAT SSHLSAT"}
+COUNTS = {"S.COUNT": "CTPOP CTLZ CTTZ", "S.CTLS": "CTLS", "S.COUNT_ZP": "CTLZ_ZERO_POISON CTTZ_ZERO_POISON"}
+FLAGGED = (("S.WRAP", "ADD SUB MUL", "nuw nsw"), ("S.OR", "OR", "disjoint"), ("S.SHL", "SHL", "nuw nsw"),
+           ("S.SHR", "LSHR ASHR", "exact"), ("S.UDIV", "UDIV", "exact"), ("S.SDIV", "SDIV", "exact"))
+OVERFLOW = "UADDO SADDO USUBO SSUBO UMULO SMULO"
+CARRY = "UADDE SADDE USUBE SSUBE"
+REDUCE = "ADD MUL AND OR XOR SMAX SMIN UMAX UMIN"
+ATOMICS = """XCHG ADD SUB AND NAND OR XOR MAX MIN UMAX UMIN UINC_WRAP UDEC_WRAP USUB_COND USUB_SAT""".split()
+ATOMIC_FP = "FADD FSUB FMAX FMIN FMAXIMUM FMINIMUM FMAXIMUMNUM FMINIMUMNUM".split()
+
+
+def scalar(form, op, w):
+    """The probe of a scalar opcode whose value operands have one width."""
+    t = f"i{w}"
+    if form in BINARY:
+        return Probe(form, f"G_{op}", (t, t), f"%r:_({t}) = G_{op} %x, %y", (("r", t),))
+    if form in UNARY:
+        return Probe(form, f"G_{op}", (t,), f"%r:_({t}) = G_{op} %x", (("r", t),))
+    if form in SHIFT:
+        return Probe(form, f"G_{op}", (t, "i32"), f"%r:_({t}) = G_{op} %x, %y", (("r", t),))
+    if form in COUNTS:
+        return Probe(form, f"G_{op}", (t,), f"%r:_(i32) = G_{op} %x", (("r", "i32"),))
+    if form == "S.FUNNEL":
+        return Probe(form, f"G_{op}", (t, t, "i32"), f"%r:_({t}) = G_{op} %x, %y, %z", (("r", t),))
+    if form == "S.ICMP.s1":
+        return Probe(form, f"G_{op}", (t, t), f"%r:_(i1) = G_{op} intpred(slt), %x, %y", (("r", "i1"),))
+    if form == "S.CMP3":
+        return Probe(form, f"G_{op}", (t, t), f"%r:_(i32) = G_{op} %x, %y", (("r", "i32"),))
+    if form == "S.SELECT.s1":
+        return Probe(form, f"G_{op}", (t, t, "i1"), f"%r:_({t}) = G_{op} %z, %x, %y", (("r", t),))
+    if form in ("S.OVERFLOW", "S.UDIVREM", "S.SDIVREM"):
+        second = "i1" if form == "S.OVERFLOW" else t
+        return Probe(form, f"G_{op}", (t, t), f"%r:_({t}), %s:_({second}) = G_{op} %x, %y", (("r", t), ("s", second)))
+    if form == "S.CARRY":
+        return Probe(form, f"G_{op}", (t, t, "i1"), f"%r:_({t}), %s:_(i1) = G_{op} %x, %y, %z", (("r", t), ("s", "i1")))
+    if form == "S.CONSTANT":
+        value = "true" if w == 1 else 1
+        return Probe(form, f"G_{op}", (t,), f"%k:_({t}) = G_CONSTANT {t} {value}\n%r:_({t}) = G_XOR %x, %k", (("r", t),))
+    if form == "S.IMPLICIT_DEF":
+        return Probe(form, f"G_{op}", (t,), f"%r:_({t}) = G_IMPLICIT_DEF", (("r", t),))
+    raise KeyError(form)
+
+
+SCALAR = {**BINARY, **UNARY, **SHIFT, **COUNTS, "S.FUNNEL": "FSHL FSHR", "S.ICMP.s1": "ICMP", "S.CMP3": "SCMP UCMP",
+          "S.SELECT.s1": "SELECT", "S.OVERFLOW": OVERFLOW, "S.UDIVREM": "UDIVREM", "S.SDIVREM": "SDIVREM", "S.CARRY": CARRY,
+          "S.CONSTANT": "CONSTANT", "S.IMPLICIT_DEF": "IMPLICIT_DEF"}
+
+
+def build():
+    """Name to probe. A name is the form and the opcode."""
+    found = {}
+
+    def add(form, name, inputs, body, outputs, **more):
+        put(Probe(form, name, tuple(inputs), body, tuple(outputs), **more))
+
+    def put(p):
+        key = f"{p.form}/{p.name}"
+        assert key not in found, key
+        found[key] = p
+    r32, x32, xy = (("r", "i32"),), ("i32",), ("i32", "i32")
+    v2, v4 = "<2 x i32>", "<4 x i16>"
+    rv = (("r", v2),)
+    for form, ops in SCALAR.items():
+        for op in ops.split():
+            put(scalar(form, op, 32))
+    for form, ops, flags in FLAGGED:
+        for op in ops.split():
+            for flag in flags.split():
+                p = scalar(form, op, 32)
+                put(p._replace(name=f"{p.name}-{flag}", body=p.body.replace("= ", f"= {flag} ")))
+    # Scalar forms with several widths or an immediate.
+    for op, flags in (("ZEXT", "nneg"), ("SEXT", "")):
+        for flag in ("", *flags.split()):
+            add(f"S.{op}", f"G_{op}" + (flag and "-" + flag), ("i8",), f"%r:_(i32) = {flag} G_{op} %x".replace("  ", " "), r32)
+    add("S.ANYEXT", "G_ANYEXT", ("i8",), "%r:_(i32) = G_ANYEXT %x", r32)
+    # In a rewrite the extension must be inside, because the reader accepts it only below an operation that ignores the high bits.
+    add("S.ANYEXT", "G_ANYEXT-masked", ("i8",), "%a:_(i32) = G_ANYEXT %x\n%k:_(i32) = G_CONSTANT i32 255\n%r:_(i32) = G_AND %a, %k", r32)
+    add("S.ANYEXT", "G_ANYEXT-ignored", ("i8",), "%a:_(i32) = G_ANYEXT %x\n%r:_(i32) = G_SEXT_INREG %a, 8", r32)
+    # The two shapes below have their own models (integration/models.py), before the general reader.
+    add("S.ANYEXT", "G_ANYEXT-widen-rotate", xy, "", (), text=(fx.ROOT / "examples/widen-rotr.mir").read_text())
+    for flag in ("", "nuw", "nsw"):
+        add("S.TRUNC", "G_TRUNC" + (flag and "-" + flag), x32, f"%r:_(i8) = {flag} G_TRUNC %x".replace("  ", " "), [("r", "i8")])
+    for op in ("SSAT_S", "SSAT_U", "USAT_U"):
+        add("S.TRUNC_SAT", f"G_TRUNC_{op}", x32, f"%r:_(i8) = G_TRUNC_{op} %x", [("r", "i8")])
+    add("S.SEXT_INREG", "G_SEXT_INREG", x32, "%r:_(i32) = G_SEXT_INREG %x, 8", r32)
+    for op in ("SEXT", "ZEXT"):
+        add("S.ASSERT_EXT", f"G_ASSERT_{op}", x32, f"%r:_(i32) = G_ASSERT_{op} %x, 8", r32)
+    add("S.ASSERT_ALIGN.int", "G_ASSERT_ALIGN", x32, "%r:_(i32) = G_ASSERT_ALIGN %x, 8", r32)
+    add("S.ICMP.s1", "G_ICMP-samesign", xy, "%r:_(i1) = samesign G_ICMP intpred(slt), %x, %y", [("r", "i1")])
+    add("S.ICMP.wide", "G_ICMP", xy, "%r:_(i32) = G_ICMP intpred(slt), %x, %y", r32)
+    add("S.SELECT.s1", "G_SELECT-unpredictable", ("i32", "i32", "i1"), "%r:_(i32) = unpredictable G_SELECT %z, %x, %y", r32)
+    add("S.SELECT.wide", "G_SELECT", ("i32", "i32", "i32"), "%r:_(i32) = G_SELECT %z, %x, %y", r32)
+    for op in OVERFLOW.split():
+        add("S.OVERFLOW.wide", f"G_{op}", xy, f"%r:_(i32), %s:_(i32) = G_{op} %x, %y", [("r", "i32"), ("s", "i32")])
+    for op in CARRY.split():
+        add("S.CARRY.wide", f"G_{op}", ("i32",) * 3, f"%r:_(i32), %s:_(i32) = G_{op} %x, %y, %z", [("r", "i32"), ("s", "i32")])
+    constant = "%a:_(i32) = G_CONSTANT i32 {}\n%b:_(i32) = G_CONSTANT i32 {}\n%r:_(i32) = G_{} %x, %a, %b"
+    for op in ("UBFX", "SBFX"):
+        add("S.BFX", f"G_{op}-constant", x32, constant.format(4, 4, op), r32)
+        add("S.BFX", f"G_{op}-register", ("i32",) * 3, f"%r:_(i32) = G_{op} %x, %y, %z", r32)
+        add("S.BFX", f"G_{op}-register-offset", xy, f"%b:_(i32) = G_CONSTANT i32 4\n%r:_(i32) = G_{op} %x, %y, %b", r32)
+        add("S.BFX", f"G_{op}-register-size", xy, f"%a:_(i32) = G_CONSTANT i32 4\n%r:_(i32) = G_{op} %x, %a, %y", r32)
+        # Outside the range that the pin promises. No path must give an answer.
+        add("AMB.BFX_RANGE", f"G_{op}-beyond", x32, constant.format(31, 2, op), r32)
+        add("AMB.BFX_RANGE", f"G_{op}-empty", x32, constant.format(0, 0, op), r32)
+        add("AMB.BFX_VECTOR_RANGE", f"G_{op}", ("i32", v2, v2), f"%r:_(i32) = G_{op} %x, %y, %z", r32)
+        add("INAPP.BFX.vector", f"G_{op}", (v2, "i32", "i32"), f"%r:_({v2}) = G_{op} %x, %y, %z", rv, legal=False)
+    add("S.EXTRACT", "G_EXTRACT", x32, "%r:_(i8) = G_EXTRACT %x, 8", [("r", "i8")])
+    add("S.INSERT", "G_INSERT", ("i32", "i8"), "%r:_(i32) = G_INSERT %x, %y, 8", r32)
+    for form, ops in COUNTS.items():
+        for op in ops.split():
+            # The largest count of a 32-bit source is 32, and 31 for the opcodes that are not in S.COUNT.
+            fit = 6 if form == "S.COUNT" else 5
+            for kind, note, w in ((form, "tight", fit), ("AMB.COUNT_NARROW", "narrow", fit - 1)):
+                add(kind, f"G_{op}-{note}", x32, f"%r:_(i{w}) = G_{op} %x", [("r", f"i{w}")])
+    for op in "SMULFIX UMULFIX SMULFIXSAT UMULFIXSAT SDIVFIX UDIVFIX SDIVFIXSAT UDIVFIXSAT".split():
+        form = "S." + op[1:]
+        add(form, f"G_{op}", xy, f"%r:_(i32) = G_{op} %x, %y, 2", r32)
+        add("DEF.FIX.vector", f"G_{op}", (v2, v2), f"%r:_({v2}) = G_{op} %x, %y, 2", rv)
+    for count in (2, 4, 8, 9, 16):
+        w = 32 if count <= 4 else 8
+        parts = [f"%p{k}" for k in range(count)]
+        names = ", ".join(f"{p}:_(i{w})" for p in parts)
+        total = f"i{count * w}"
+        add("S.UNMERGE", f"G_UNMERGE_VALUES-{count}", (total,), f"{names} = G_UNMERGE_VALUES %x", [(p[1:], f"i{w}") for p in parts])
+        same = "\n".join(f"%p{k}:_(i{w}) = G_ADD %x, %x" for k in range(count))
+        add("S.MERGE", f"G_MERGE_VALUES-{count}", (f"i{w}",), f"{same}\n%r:_({total}) = G_MERGE_VALUES " + ", ".join(parts), [("r", total)])
+    add("S.BITCAST", "G_BITCAST", x32, "%f:_(f32) = G_BITCAST %x\n%r:_(i32) = G_BITCAST %f", r32)
+    add("BRIDGE.COPY", "COPY", x32, "%r:_(i32) = COPY %x", r32)
+    add("BRIDGE.COPY", "COPY-vector", (v2,), f"%r:_({v2}) = COPY %x", rv)
+    # A type that is smaller than the register. The register class of the target permits it.
+    add("BRIDGE.COPY.class", "COPY", (), "%r:_(i16) = COPY $vgpr0", [("r", "i16")], text=None)
+    add("AMB.CLASS_OPERAND", "COPY-subregister", (), "%q:vreg_64 = COPY $vgpr0_vgpr1\n%r:_(i32) = COPY %q.sub0", r32, text=None)
+
+    # Control flow.
+    diamond = ("bb.0:\nsuccessors: %bb.1, %bb.2\nENTRY\nG_BRCOND %z, %bb.1\nG_BR %bb.2\nbb.1:\nsuccessors: %bb.2\n"
+               "%u:_({0}) = G_XOR %x, %y\nG_BR %bb.2\nbb.2:\n%r:_({0}) = G_PHI %x, %bb.0, %u, %bb.1")
+    diamond = diamond.removeprefix("bb.0:\n")
+    add("PRES.PHI.scalar", "G_PHI", ("i32", "i32", "i1"), diamond.format("i32"), r32, blocks=True)
+    add("PRES.BRANCH.s1", "G_BRCOND", ("i32", "i32", "i1"), diamond.format("i32"), r32, blocks=True)
+    add("PRES.BRANCH.s1", "G_BR", xy, "successors: %bb.1\nENTRY\nG_BR %bb.1\nbb.1:\n%r:_(i32) = G_XOR %x, %y", r32, blocks=True)
+    add("S.BRCOND.wide", "G_BRCOND", ("i32", "i32", "i32"), diamond.format("i32"), r32, blocks=True)
+    add("V.PHI", "G_PHI", (v2, v2, "i1"), diamond.format(v2), rv, blocks=True)
+
+    # Vectors.
+    add("V.BUILD", "G_BUILD_VECTOR", xy, f"%r:_({v2}) = G_BUILD_VECTOR %x, %y", rv)
+    add("V.BUILD_TRUNC", "G_BUILD_VECTOR_TRUNC", xy, "%r:_(<2 x i16>) = G_BUILD_VECTOR_TRUNC %x, %y", [("r", "<2 x i16>")])
+    add("V.CONCAT", "G_CONCAT_VECTORS", ("<2 x i16>",) * 2, f"%r:_({v4}) = G_CONCAT_VECTORS %x, %y", [("r", v4)])
+    add("V.SPLAT", "G_SPLAT_VECTOR", x32, f"%r:_({v2}) = G_SPLAT_VECTOR %x", rv)
+    add("V.INSERT_SUBVECTOR", "G_INSERT_SUBVECTOR", (v4, "<2 x i16>"), f"%r:_({v4}) = G_INSERT_SUBVECTOR %x, %y, 2", [("r", v4)])
+    add("V.EXTRACT_SUBVECTOR", "G_EXTRACT_SUBVECTOR", (v4,), "%r:_(<2 x i16>) = G_EXTRACT_SUBVECTOR %x, 2", [("r", "<2 x i16>")])
+    index = "%k:_(i32) = G_CONSTANT i32 1\n"
+    add("V.INSERT_ELT", "G_INSERT_VECTOR_ELT-constant", (v2, "i32"), index + f"%r:_({v2}) = G_INSERT_VECTOR_ELT %x, %y, %k", rv)
+    add("V.INSERT_ELT", "G_INSERT_VECTOR_ELT-register", (v2, "i32", "i32"), f"%r:_({v2}) = G_INSERT_VECTOR_ELT %x, %y, %z", rv)
+    add("V.EXTRACT_ELT", "G_EXTRACT_VECTOR_ELT-constant", (v2,), index + "%r:_(i32) = G_EXTRACT_VECTOR_ELT %x, %k", r32)
+    add("V.EXTRACT_ELT", "G_EXTRACT_VECTOR_ELT-register", (v2, "i32"), "%r:_(i32) = G_EXTRACT_VECTOR_ELT %x, %y", r32)
+    add("V.EXTRACT_ELT", "G_EXTRACT_VECTOR_ELT-bounded", (v2, "i32"),
+        "%k:_(i32) = G_CONSTANT i32 1\n%i:_(i32) = G_AND %y, %k\n%r:_(i32) = G_EXTRACT_VECTOR_ELT %x, %i", r32)
+    add("V.SHUFFLE", "G_SHUFFLE_VECTOR", (v2, v2), f"%r:_({v2}) = G_SHUFFLE_VECTOR %x, %y, shufflemask(0, 3)", rv)
+    add("V.SHUFFLE", "G_SHUFFLE_VECTOR-undef", (v2, v2), f"%r:_({v2}) = G_SHUFFLE_VECTOR %x, %y, shufflemask(0, undef)", rv)
+    add("V.BITCAST", "G_BITCAST-regroup", (v2,), f"%r:_({v4}) = G_BITCAST %x", [("r", v4)])
+    add("V.BITCAST", "G_BITCAST-scalar", (v2,), "%r:_(i64) = G_BITCAST %x", [("r", "i64")])
+    add("V.BITCAST", "G_BITCAST-unaligned", ("<2 x i24>",), "%r:_(<3 x i16>) = G_BITCAST %x", [("r", "<3 x i16>")])
+    add("V.UNMERGE", "G_UNMERGE_VALUES-lanes", (v2,), "%r:_(i32), %s:_(i32) = G_UNMERGE_VALUES %x", [("r", "i32"), ("s", "i32")])
+    add("V.UNMERGE", "G_UNMERGE_VALUES-vectors", (v4,), "%r:_(<2 x i16>), %s:_(<2 x i16>) = G_UNMERGE_VALUES %x",
+        [("r", "<2 x i16>"), ("s", "<2 x i16>")])
+    add("V.UNMERGE.regroup", "G_UNMERGE_VALUES", (v4,), "%r:_(i32), %s:_(i32) = G_UNMERGE_VALUES %x", [("r", "i32"), ("s", "i32")])
+    add("V.FREEZE", "G_FREEZE", (v2,), f"%r:_({v2}) = G_FREEZE %x", rv)
+    # The groups of a vector opcode with operands of one type, by operand count.
+    for form, ops, flags in (("V.WRAP", "ADD SUB MUL", "nuw nsw"), ("V.LOGIC", "AND OR XOR", ""),
+                             ("V.MINMAX", "SMIN SMAX UMIN UMAX", ""), ("V.SHIFT", "SHL LSHR ASHR", ""),
+                             ("PRES.VECTOR.elementwise", "ABDS ABDU UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL UADDSAT SADDSAT USUBSAT "
+                              "SSUBSAT USHLSAT SSHLSAT UMULH SMULH CLMUL CLMULH CLMULR ROTL ROTR SCMP UCMP", "")):
+        for op in ops.split():
+            for flag in ("", *flags.split()):
+                add(form, f"G_{op}" + (flag and "-" + flag), (v2, v2), f"%r:_({v2}) = {flag} G_{op} %x, %y".replace("  ", " "), rv)
+    for op, flag in (("OR", "disjoint"), ("SHL", "nuw"), ("SHL", "nsw"), ("LSHR", "exact"), ("ASHR", "exact")):
+        add("V.LOGIC" if op == "OR" else "V.SHIFT", f"G_{op}-{flag}", (v2, v2), f"%r:_({v2}) = {flag} G_{op} %x, %y", rv)
+    for op in ("ABS BSWAP BITREVERSE CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON CONSTANT_FOLD_BARRIER").split():
+        add("PRES.VECTOR.elementwise", f"G_{op}", (v2,), f"%r:_({v2}) = G_{op} %x", rv)
+    for op in ("FSHL", "FSHR"):
+        add("PRES.VECTOR.elementwise", f"G_{op}", (v2,) * 3, f"%r:_({v2}) = G_{op} %x, %y, %z", rv)
+    for op in ("SEXT_INREG", "ASSERT_SEXT", "ASSERT_ZEXT"):
+        add("PRES.VECTOR.elementwise", f"G_{op}", (v2,), f"%r:_({v2}) = G_{op} %x, 8", rv)
+    for op in ("SSAT_S", "SSAT_U", "USAT_U"):
+        add("PRES.VECTOR.elementwise", f"G_TRUNC_{op}", (v2,), f"%r:_(<2 x i16>) = G_TRUNC_{op} %x", [("r", "<2 x i16>")])
+    add("PRES.ASSERT_ALIGN.vector", "G_ASSERT_ALIGN", (v2,), f"%r:_({v2}) = G_ASSERT_ALIGN %x, 8", rv)
+    for op, flags in (("TRUNC", "nuw nsw"), ("ZEXT", "nneg"), ("SEXT", ""), ("ANYEXT", "")):
+        a, b = ("<2 x i16>", v2) if op != "TRUNC" else (v2, "<2 x i16>")
+        for flag in ("", *flags.split()):
+            add(f"V.{op}", f"G_{op}" + (flag and "-" + flag), (a,), f"%r:_({b}) = {flag} G_{op} %x".replace("  ", " "), [("r", b)])
+    add("V.ANYEXT", "G_ANYEXT-truncated", ("<2 x i16>",), f"%a:_({v2}) = G_ANYEXT %x\n%r:_(<2 x i16>) = G_TRUNC %a", [("r", "<2 x i16>")])
+    add("V.ANYEXT", "G_ANYEXT-bit", ("<2 x i1>",), f"%a:_({v2}) = G_ANYEXT %x\n%r:_({v2}) = G_SEXT_INREG %a, 1", rv)
+    for name, ty in (("", "<2 x i1>"), ("-wide", v2)):
+        add("V.ICMP", "G_ICMP" + name, (v2, v2), f"%r:_({ty}) = G_ICMP intpred(slt), %x, %y", [("r", ty)])
+    for form, ty in (("lane", "<2 x i1>"), ("lane.wide", v2), ("whole", "i1"), ("whole.wide", "i32")):
+        add(f"V.SELECT.{form}", "G_SELECT", (v2, v2, ty), f"%r:_({v2}) = G_SELECT %z, %x, %y", rv)
+    for op in REDUCE.split():
+        add("V.REDUCE.same", f"G_VECREDUCE_{op}", (v4,), f"%r:_(i16) = G_VECREDUCE_{op} %x", [("r", "i16")])
+        add("V.REDUCE.wide", f"G_VECREDUCE_{op}", (v4,), f"%r:_(i32) = G_VECREDUCE_{op} %x", r32)
+    # Vector division needs a divisor that is a constant.
+    two = f"%k:_(i32) = G_CONSTANT i32 3\n%d:_({v2}) = G_BUILD_VECTOR %k, %k\n"
+    for op in "SDIV UDIV SREM UREM".split():
+        add("PRES.VECTOR.division", f"G_{op}", (v2,), two + f"%r:_({v2}) = G_{op} %x, %d", rv)
+    for op in ("SDIVREM", "UDIVREM"):
+        add("PRES.VECTOR.division", f"G_{op}", (v2,), two + f"%r:_({v2}), %s:_({v2}) = G_{op} %x, %d", [("r", v2), ("s", v2)])
+    for op in OVERFLOW.split():
+        add("PRES.VECTOR.multi", f"G_{op}", (v2, v2), f"%r:_({v2}), %s:_(<2 x i1>) = G_{op} %x, %y", [("r", v2), ("s", "<2 x i1>")])
+        add("AMB.CARRY_WIDE", f"G_{op}", (v2, v2), f"%r:_({v2}), %s:_({v2}) = G_{op} %x, %y", [("r", v2), ("s", v2)])
+    for op in CARRY.split():
+        add("PRES.VECTOR.carry", f"G_{op}", (v2, v2, "<2 x i1>"), f"%r:_({v2}), %s:_(<2 x i1>) = G_{op} %x, %y, %z",
+            [("r", v2), ("s", "<2 x i1>")])
+        add("AMB.CARRY_WIDE", f"G_{op}", (v2,) * 3, f"%r:_({v2}), %s:_({v2}) = G_{op} %x, %y, %z", [("r", v2), ("s", v2)])
+    add("PRES.IMPLICIT_DEF.vector", "G_IMPLICIT_DEF-frozen", (), f"%u:_({v2}) = G_IMPLICIT_DEF\n%r:_({v2}) = G_FREEZE %u", rv)
+    add("DEF.IMPLICIT_DEF.vector", "G_IMPLICIT_DEF", (), f"%r:_({v2}) = G_IMPLICIT_DEF", rv)
+    add("DEF.VECTOR_COMPRESS", "G_VECTOR_COMPRESS", (v2, "<2 x i1>", v2), f"%r:_({v2}) = G_VECTOR_COMPRESS %x, %y, %z", rv)
+
+    # Floating point, pointers and intrinsics that only the rewrite reader accepts.
+    f32, rf = ("f32",), (("r", "f32"),)
+    for op in ("FNEG", "FABS"):
+        add("PRES.FP", f"G_{op}", f32, f"%r:_(f32) = G_{op} %x", rf)
+    add("PRES.FP", "G_FCOPYSIGN", ("f32", "f32"), "%r:_(f32) = G_FCOPYSIGN %x, %y", rf)
+    add("PRES.FP", "G_FPEXT", f32, "%r:_(f64) = G_FPEXT %x", [("r", "f64")])
+    add("PRES.FP", "G_FPTRUNC", f32, "%r:_(f16) = G_FPTRUNC %x", [("r", "f16")])
+    for op in ("FPTOSI", "FPTOUI", "FPTOSI_SAT", "FPTOUI_SAT"):
+        add("PRES.FP", f"G_{op}", f32, f"%r:_(i32) = G_{op} %x", r32)
+    for op in ("SITOFP", "UITOFP"):
+        add("PRES.FP", f"G_{op}", x32, f"%r:_(f32) = G_{op} %x", rf)
+    add("PRES.FP", "G_FCMP", ("f32", "f32"), "%r:_(i1) = G_FCMP floatpred(olt), %x, %y", [("r", "i1")])
+    add("PRES.FP", "G_IS_FPCLASS", f32, "%r:_(i1) = G_IS_FPCLASS %x, 3", [("r", "i1")])
+    for name in ("ldexp-sext", "frexp-sext"):
+        add("PRES.FP.models", "G_FLDEXP" if name[0] == "l" else "G_FFREXP", (), "", (), text=(fx.ROOT / f"examples/{name}.mir").read_text())
+    add("PRES.POINTER", "G_INTTOPTR", ("i64",), "%r:_(p0) = G_INTTOPTR %x", [("r", "p0")])
+    add("PRES.POINTER", "G_PTRTOINT", ("p0",), "%r:_(i64) = G_PTRTOINT %x", [("r", "i64")])
+    add("PRES.POINTER", "G_PTR_ADD", ("p0", "i64"), "%r:_(p0) = G_PTR_ADD %x, %y", [("r", "p0")])
+    add("PRES.POINTER", "G_PTRMASK", ("p0", "i64"), "%r:_(p0) = G_PTRMASK %x, %y", [("r", "p0")])
+
+    # Ambiguous shapes that MachineVerifier accepts. The inventory says to reject each of them.
+    v3, half = "<3 x i32>", "<2 x i16>"
+    add("AMB.TYPE_UNCHECKED", "G_BUILD_VECTOR_TRUNC", ("i32",) * 3, f"%r:_({half}) = G_BUILD_VECTOR_TRUNC %x, %y, %z", [("r", half)])
+    add("AMB.TYPE_UNCHECKED", "G_CONCAT_VECTORS", (half, half), "%r:_(<4 x i32>) = G_CONCAT_VECTORS %x, %y", [("r", "<4 x i32>")])
+    add("AMB.TYPE_UNCHECKED", "G_INSERT_VECTOR_ELT", (v2, "i16"), index + f"%r:_({v2}) = G_INSERT_VECTOR_ELT %x, %y, %k", rv)
+    add("AMB.TYPE_UNCHECKED", "G_EXTRACT_VECTOR_ELT", (v2,), index + "%r:_(i16) = G_EXTRACT_VECTOR_ELT %x, %k", [("r", "i16")])
+    for name, align in (("npot", 3), ("large", 512)):
+        add(f"AMB.ASSERT_ALIGN.{name}", "G_ASSERT_ALIGN", ("i8",), f"%r:_(i8) = G_ASSERT_ALIGN %x, {align}", [("r", "i8")])
+        add(f"AMB.ASSERT_ALIGN.{name}", "G_ASSERT_ALIGN-vector", ("<2 x i8>",), f"%r:_(<2 x i8>) = G_ASSERT_ALIGN %x, {align}", [("r", "<2 x i8>")])
+    for op in ("MERGE", "UNMERGE"):
+        add("AMB.SINGLE_PIECE", f"G_{op}_VALUES", x32, f"%r:_(i32) = G_{op}_VALUES %x", r32)
+    add("AMB.SCALAR_BITCONTAINER.vector", "G_EXTRACT", (v2,), "%r:_(i32) = G_EXTRACT %x, 0", r32)
+    add("AMB.SCALAR_BITCONTAINER.vector", "G_INSERT", (v2, "i32"), f"%r:_({v2}) = G_INSERT %x, %y, 0", rv)
+    for op in REDUCE.split():
+        add("AMB.REDUCE_SHAPE", f"G_VECREDUCE_{op}", (v2,), f"%r:_(i16) = G_VECREDUCE_{op} %x", [("r", "i16")])
+        add("AMB.REDUCE_SHAPE", f"G_VECREDUCE_{op}-scalar", x32, f"%r:_(i32) = G_VECREDUCE_{op} %x", r32)
+    add("AMB.SHUFFLE_NEGATIVE", "G_SHUFFLE_VECTOR", (v2, v2), f"%r:_({v2}) = G_SHUFFLE_VECTOR %x, %y, shufflemask(0, -2)", rv)
+    for op in "SHL LSHR ASHR ROTL ROTR USHLSAT SSHLSAT".split():
+        add("AMB.LANE_COUNT_UNCHECKED", f"G_{op}", (v2, v3), f"%r:_({v2}) = G_{op} %x, %y", rv)
+    for op in ("FSHL", "FSHR"):
+        add("AMB.LANE_COUNT_UNCHECKED", f"G_{op}", (v2, v2, v3), f"%r:_({v2}) = G_{op} %x, %y, %z", rv)
+    for op in OVERFLOW.split():
+        add("AMB.LANE_COUNT_UNCHECKED", f"G_{op}", (v2, v2), f"%r:_({v2}), %s:_(<3 x i1>) = G_{op} %x, %y", [("r", v2), ("s", "<3 x i1>")])
+    for op in "CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON".split():
+        add("AMB.LANE_COUNT_UNCHECKED", f"G_{op}", (v2,), f"%r:_({v3}) = G_{op} %x", [("r", v3)])
+        add("AMB.LANE_COUNT_UNCHECKED", f"G_{op}-scalar", (v2,), f"%r:_(i32) = G_{op} %x", r32)
+    add("AMB.NEGATIVE_OFFSET", "G_EXTRACT", x32, "%r:_(i8) = G_EXTRACT %x, -8", [("r", "i8")])
+    add("AMB.NEGATIVE_OFFSET", "G_INSERT", ("i32", "i8"), "%r:_(i32) = G_INSERT %x, %y, -8", r32)
+    for flag, op in (("nuw", "AND"), ("exact", "ADD"), ("disjoint", "XOR"), ("nneg", "SMAX"), ("samesign", "UMIN")):
+        add("AMB.FLAG_ON_OTHER_OPCODE", f"G_{op}-{flag}", xy, f"%r:_(i32) = {flag} G_{op} %x, %y", r32)
+
+    # Deferred forms. Each of them must stay without a verdict.
+    order = ":: (load store monotonic (s32), addrspace 1)"
+    for op in ATOMICS:
+        add("DEF.ATOMIC", f"G_ATOMICRMW_{op}", ("i32", "p1"), f"%r:_(i32) = G_ATOMICRMW_{op} %y(p1), %x {order}", r32, text=None)
+    for op in ATOMIC_FP:
+        add("DEF.ATOMIC", f"G_ATOMICRMW_{op}", ("f32", "p1"), f"%r:_(f32) = G_ATOMICRMW_{op} %y(p1), %x {order}", rf, text=None)
+    both = ":: (load store monotonic monotonic (s32), addrspace 1)"
+    add("DEF.ATOMIC", "G_ATOMIC_CMPXCHG", ("i32", "i32", "p1"), f"%r:_(i32) = G_ATOMIC_CMPXCHG %z(p1), %x, %y {both}", r32, text=None)
+    add("DEF.ATOMIC", "G_ATOMIC_CMPXCHG_WITH_SUCCESS", ("i32", "i32", "p1"),
+        f"%r:_(i32), %s:_(i1) = G_ATOMIC_CMPXCHG_WITH_SUCCESS %z(p1), %x, %y {both}", [("r", "i32"), ("s", "i1")], text=None)
+    add("DEF.ATOMIC", "G_FENCE", x32, "G_FENCE 5, 2\n%r:_(i32) = COPY %x", r32, text=None)
+    add("DEF.MEMORY", "G_LOAD", ("p1",), "%r:_(i32) = G_LOAD %x(p1) :: (load (s32), addrspace 1)", r32, text=None)
+    add("DEF.MEMORY", "G_LOAD-volatile", ("p1",), "%r:_(i32) = G_LOAD %x(p1) :: (volatile load (s32), addrspace 1)", r32, text=None)
+    add("DEF.MEMORY", "G_STORE", ("i32", "p1"), "G_STORE %x(i32), %y(p1) :: (store (s32), addrspace 1)\n%r:_(i32) = COPY %x", r32, text=None)
+    add("DEF.EFFECT", "G_READCYCLECOUNTER", (), "%r:_(i64) = G_READCYCLECOUNTER", [("r", "i64")], text=None)
+    return found
+
+
+def module(probes, side):
+    return fx.module({identifier(k): function(p, side) for k, p in probes.items()}, legalized=False)
+
+
+def identifier(name):
+    return re.sub(r"\W", "_", name)
+
+
+def reader(probe):
+    """What the reader and the program model of the function path say, without Lean: None, or the reason of the refusal."""
+    texts = {s: module({"probe": probe}, s) for s in ("before", "after")}
+    try:
+        graphs = {k: project(texts[s], "probe", k)[2] for k, s in (("old", "before"), ("new", "after"))}
+        kinds = sorted({u["kind"] for g in graphs.values() for u in g.doc["unknowns"]})
+        effects = sorted({k for g in graphs.values() for i in g.doc["instrs"] for k in (i["effects"] or {}).get("unknowns", [])}
+                         | {e["kind"] for g in graphs.values() for i in g.doc["instrs"] for e in (i["effects"] or {}).get("events", [])})
+        effects = [k for k in effects if k != "nondeterministic-value"]
+        if kinds or effects:
+            return ", ".join(kinds + effects)
+        region_program.programs({k: g.doc for k, g in graphs.items()})
+    except (Unsupported, Invalid, region_program.Unsupported) as error:
+        return str(error)
+    return None
+
+
+def rejected(probe):
+    """True if the product rejects the complete file and not only the function. Such a probe needs a file of its own."""
+    try:
+        project(module({"probe": probe}, "before"), "probe", "old")
+    except Invalid:
+        return True
+    except Unsupported:
+        pass
+    return False
+
+
+def widths():
+    """Each scalar opcode with operands of one width: the widths that the function reader accepts."""
+    table = {}
+    for form, ops in SCALAR.items():
+        for op in ops.split():
+            table[f"{form}/G_{op}"] = {str(w): reader(scalar(form, op, w)) for w in WIDTHS}
+    return table
+
+
+def tracked(text):
+    """The same function with live-ins. Without liveness MachineVerifier has no live-out sets and reports each G_PHI."""
+    inputs = ", ".join(f"$vgpr{k}" for k in range(48))
+    return (text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
+            .replace("  bb.0:\n", f"  bb.0:\n    liveins: {inputs}\n"))
+
+
+def verified(llc, probes):
+    """The error of `llc -run-pass=none -verify-machineinstrs` for each probe, or None."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def one(name):
+            path = Path(tmp) / f"{identifier(name)}.mir"
+            path.write_text(tracked(module({"probe": probes[name]}, "before")))
+            done = subprocess.run([llc, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", "/dev/null"],
+                                  capture_output=True, text=True)
+            lines = [x for x in done.stderr.splitlines() if x.startswith("*** Bad") or "error:" in x]
+            if done.returncode and not lines:
+                raise RuntimeError(f"{name}: llc failed without a reason: {done.stderr[-600:]}")
+            return lines[0].strip("* ").split("error: ")[-1] if done.returncode else None
+        with ThreadPoolExecutor(8) as pool:
+            return dict(zip(probes, pool.map(one, probes)))
+
+
+def answers(out):
+    """A measurement in the form of the inventory: the probes of each form, and the widths of each scalar form."""
+    found = json.loads((out / "baseline.json").read_text())
+    forms, widths = {}, {}
+    for name, row in found["probes"].items():
+        form, _, probe = name.partition("/")
+        forms.setdefault(form, {})[probe] = {k: row[k][0] + (f" ({row[k][1]})" if row[k][1] else "")
+                                             for k in ("function", "mutant", "rewrite") if k in row}
+    for name, row in found["widths"].items():
+        form, _, op = name.partition("/")
+        widths.setdefault(form, {})[op] = [int(w) for w, reason in row.items() if reason is None]
+    return forms, widths
+
+
+def compare(out):
+    """Each difference between a measurement and the inventory, as text."""
+    doc = json.loads(INVENTORY.read_text())
+    forms, widths = answers(out)
+    saved = {f["id"]: f["measured"] for f in doc["forms"] if "measured" in f}
+    for what, a, b in (("widths", doc["widths"], widths), ("probes", saved, forms)):
+        for form in sorted(a.keys() | b.keys()):
+            for name in sorted(a.get(form, {}).keys() | b.get(form, {}).keys()):
+                x, y = a.get(form, {}).get(name), b.get(form, {}).get(name)
+                if x != y:
+                    yield f"{what} {form}/{name}: the inventory has {x}, the measurement has {y}"
+
+
+def record(out):
+    doc = json.loads(INVENTORY.read_text())
+    forms, doc["widths"] = answers(out)
+    doc["measurement"] = MEASUREMENT
+    for f in doc["forms"]:
+        f.pop("measured", None)
+        if f["id"] in forms:
+            f["measured"] = forms.pop(f["id"])
+    if forms:
+        raise SystemExit(f"the inventory has no form {sorted(forms)}")
+    INVENTORY.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+
+
+TITLES = {"mandatory": "Mandatory forms: the denominator", "preserved": "Preserved support", "deferred": "Deferred forms",
+          "version-inapplicable": "Version-inapplicable forms", "ambiguous": "Ambiguous forms"}
+
+
+def summary(form, path):
+    """The number of probes for each status, for example `4 PROVED, 2 UNSUPPORTED`. A probe of no path has none."""
+    found = Counter(row[path].partition(" ")[0] for row in form.get("measured", {}).values() if path in row)
+    return ", ".join(f"{n} {status}" for status, n in sorted(found.items())) or "-"
+
+
+def table(doc):
+    """The view of the inventory that people read. Nobody edits it."""
+    out = ["# F0 forms of Phase 2.7", "",
+           "`python3 -B -S tests/form_probes.py table` makes this file from [coverage.json](../phase26/coverage.json), and",
+           "[test_form_inventory.py](../../tests/test_form_inventory.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.", "",
+           "| Class | Forms | Opcodes with this first class |", "| --- | --- | --- |"]
+    order = list(TITLES)
+    first = {}
+    for f in doc["forms"]:
+        for op in f["opcodes"]:
+            first[op] = min(first.get(op, 9), order.index(f["classification"]))
+    for k, kind in enumerate(order):
+        out.append(f"| {kind} | {sum(f['classification'] == kind for f in doc['forms'])} | {sum(v == k for v in first.values())} |")
+    out.append(f"| Total | {len(doc['forms'])} | {len(first)} |")
+    for kind, title in TITLES.items():
+        forms = [f for f in doc["forms"] if f["classification"] == kind]
+        mandatory = kind == "mandatory"
+        out += ["", f"## {title}", "", "| Form | Opcodes | " + ("Package | Acceptance" if mandatory else "Reason") + " | Function probes | Rewrite probes |",
+                "| --- | --- | --- | --- | --- |" + (" --- |" if mandatory else "")]
+        for f in forms:
+            ops = " ".join(op.removeprefix("G_") for op in f["opcodes"]) or f["scope"]
+            why = f"{f['package']} | {', '.join(f['acceptance'])}" if mandatory else f["reason"].replace("|", "\\|")
+            out.append(f"| `{f['id']}` | {ops} | {why} | {summary(f, 'function')} | {summary(f, 'rewrite')} |")
+    return "\n".join(out) + "\n"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("command", choices=["measure", "check", "record", "scan", "table"])
+    ap.add_argument("out", type=Path, nargs="?")
+    ap.add_argument("--llc", default=fx.LLC)
+    args = ap.parse_args()
+    if args.command == "check":
+        found = list(compare(args.out))
+        print(*found, f"{len(found)} differences", sep="\n")
+        return bool(found)
+    if args.command == "record":
+        record(args.out)
+    if args.command in ("record", "table"):
+        TABLE.write_text(table(json.loads(INVENTORY.read_text())))
+        return
+    probes = build()
+    functions = {k: p for k, p in probes.items() if p.body}
+    if args.command == "scan":
+        errors = verified(args.llc, functions) if args.llc else {}
+        for k, p in functions.items():
+            print(k, "|", reader(p), "|", errors.get(k))
+        return
+    args.out.mkdir(parents=True)
+    result = {k: dict(form=p.form) for k, p in probes.items()}
+    for k, p in functions.items():
+        result[k]["reader"] = reader(p)
+    if args.llc:
+        for k, error in verified(args.llc, functions).items():
+            result[k]["verifier"] = error
+    gmir = fx.ROOT / ".lake/build/bin/gmir"
+
+    def run(folder, name, *command):
+        """One command of the product and its report. An error of the command is in the log, and without a report it stops the measurement."""
+        done = subprocess.run([gmir, *command, "--output", folder / name], capture_output=True, text=True)
+        (folder / f"{name}.log").write_text(done.stdout + done.stderr)
+        if not (folder / name / "report.json").is_file():
+            raise RuntimeError(f"{folder / name}: exit code {done.returncode}, no report: {(done.stdout + done.stderr)[-600:]}")
+        return json.loads((folder / name / "report.json").read_text())
+
+    alone = [k for k, p in functions.items() if rejected(p)]
+    texts = {k: t for k, p in probes.items() if (t := rewrite(p))}
+    (args.out / "rewrites").mkdir()
+    for k, t in texts.items():
+        (args.out / "rewrites" / (identifier(k) + ".mir")).write_text(t)
+    jobs = []
+    with ThreadPoolExecutor(4) as pool:
+        rewrites = pool.submit(run, args.out, "verify", "verify", *(args.out / "rewrites" / (identifier(k) + ".mir") for k in texts))
+        for folder, names in ((args.out, [k for k in functions if k not in alone]), *((args.out / "alone" / identifier(k), [k]) for k in alone)):
+            folder.mkdir(parents=True, exist_ok=True)
+            for side in SIDES:
+                (folder / f"{side}.mir").write_text(module({k: functions[k] for k in names}, side))
+            for target, key in (("after", "function"), ("wrong", "mutant")):
+                jobs.append((names, key, pool.submit(run, folder, target, "diff", folder / "before.mir", folder / f"{target}.mir", "--forward")))
+    for names, key, job in jobs:
+        rows = job.result()["functions"]
+        for k in names:
+            row = rows[identifier(k)]
+            result[k][key] = [row["status"], row.get("reason")]
+    rows = rewrites.result()["results"]
+    assert len(rows) == len(texts)
+    for k, row in zip(texts, rows):
+        result[k]["rewrite"] = [row["status"], row.get("reason")]
+    (args.out / "baseline.json").write_text(json.dumps(dict(probes=result, widths=widths()), indent=1) + "\n")
+    print(len(probes), "probes,", len(texts), "rewrites")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

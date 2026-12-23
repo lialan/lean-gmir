@@ -86,6 +86,8 @@ COMPARED = """
 EXCLUDED = dict(
     test_coverage="It reads the declarations and the case tables. It gives no request.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
+    test_form_inventory="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers. "
+                        "The inventory docs/phase26/coverage.json has the answers to the probes, and `form_probes.py check` compares them.",
     test_gisel_ops="It calls the parser of rewrites. It gives no request.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers and the commits are random, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
@@ -108,7 +110,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("bench_library_cache bench_regions bench_wordsym float_captures float_reference library_isolation live_repo matrix production_requests "
+TOOLS = set("bench_library_cache bench_regions bench_wordsym float_captures float_reference form_probes library_isolation live_repo matrix production_requests "
             "region_fixtures run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}

@@ -35,7 +35,7 @@ a Lean constructor or a proof strategy.
 | [arithmetic](families/arithmetic.md) | `Expr.bin` on equal widths, and `G_ABS` |
 | [logic](families/logic.md) | Bitwise operations and permutations of bits and bytes |
 | [shifts](families/shifts.md) | An amount of any width |
-| [counts](families/counts.md) | `Expr.count` with a result of any width |
+| [counts](families/counts.md) | `Expr.count` with a result that holds the largest count |
 | [compare](families/compare.md) | Comparisons, and the select that reads them |
 | [casts](families/casts.md) | A change of the width, and the copies |
 | [division](families/division.md) | Immediate undefined behavior |
