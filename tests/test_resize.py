@@ -52,18 +52,21 @@ class Dead(ModelPairs, unittest.TestCase):
     TABLE, IDS = resize_cases, ("28C12",)
 
     def test_the_covered_bytes_are_a_part_of_the_evidence(self):
-        self.assertTrue(self.steps("dead_two", "split"))
+        # A store of a part of a different range leaves the other bytes different (`MemRel.trim`). Only two ranges of which
+        # none contains the other need `split`.
+        self.assertTrue(self.steps("dead_two", "weave"))
+        self.assertTrue(self.steps("dead_over", "split"))
 
         def clean(d):
             for m in d["memories"]:
                 m["dirty"] = []
-        for name in ("dead_full", "dead_two"):
+        for name in ("dead_full", "dead_two", "dead_over"):
             self.rejected(name, "memory.json", clean, "Lean rejected")
 
         def whole(d):
             for b in d["blocks"]:
                 b["steps"] = [s for s in b["steps"] if s["rule"] != "split"]
-        self.rejected("dead_two", "memory.json", whole, "Lean rejected")
+        self.rejected("dead_over", "memory.json", whole, "Lean rejected")
 
 
 class Merged(ModelPairs, unittest.TestCase):

@@ -202,10 +202,11 @@ def joined(mem, span, w):
     return root, tuple(f[1][8 * k + b] for f, k in parts for b in range(8))
 
 
-def learn(mem, old, access, evidence=evidence):
+def learn(mem, old, access, shows=None):
     """The relation with more facts, or None. `access` is the effect that runs next on the old side, or None.
 
-    `evidence` tells whether two ranges have no common byte."""
+    `shows` tells whether two ranges have no common byte. The default is `evidence`."""
+    shows = shows or evidence
     rows = {(r[0], r[1]) for r in mem.bits}
     for span, w, v, _ in mem.held:
         if (w, v) not in rows and (found := joined(mem, span, w)) and found[0] != (w, v) and any(b != "?" for b in found[1]) and \
@@ -227,6 +228,6 @@ def learn(mem, old, access, evidence=evidence):
         if aligns:
             align = min(grain(e), max(aligns))
             fact = one, align, two, align
-            if fact not in mem.aparts and evidence(mem, old, fact):
+            if fact not in mem.aparts and shows(mem, old, fact):
                 found.append(fact)
     return mem.but(aparts=[*found, *mem.aparts]) if found else None

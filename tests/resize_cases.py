@@ -78,6 +78,10 @@ def build():
          HALVES + "store i16 %lo, %p, align 4\nstore i16 %hi, %a2", PROVED, None)
     pair("dead_two_order", "store i32 %y, %p\n" + HALVES + "store i16 %hi, %a2\nstore i16 %lo, %p, align 4",
          HALVES + "store i16 %lo, %p, align 4\nstore i16 %hi, %a2", PROVED, None)
+    # The first store and the second one have two common bytes, and each of them has two others.
+    over = "%a2 = %p + 2\n%h = trunc i16 %y\n", "store i32 %x, %p\n", "store i32 %y, %a2, align 2\n", "store i16 %h, %p, align 4"
+    pair("dead_over", "".join(over), over[0] + over[2] + over[3], PROVED, None)
+    pair("dead_over_part", "".join(over[:3]), over[0] + over[2], REFUTED, None)
     pair("dead_part", "store i32 %x, %p\n%h = trunc i16 %y\nstore i16 %h, %p", "%h = trunc i16 %y\nstore i16 %h, %p", REFUTED, None)
     pair("dead_first_kept", "store i32 %x, %p\nstore i32 %y, %p", "store i32 %x, %p", REFUTED, None)
     pair("dead_read", "store i32 %x, %p\n%r = load i32 %p\nstore i32 %y, %p", "%r = load i32 %p\nstore i32 %y, %p", REFUTED)

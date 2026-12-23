@@ -44,7 +44,7 @@ bytes in what the old side did.
 | `oldLoad`, `newLoad`, `oldStore`, `newStore` | One access of one side | Equal width: forwarding, a load that repeats, a dead store |
 | `narrow` | One new load | It reads fewer bytes than an old load at the same address |
 | `weave` | A list of new accesses and operations | Accesses with other sizes: parts of a stored value, joined and divided accesses |
-| `split` | None | A range that is different becomes its bytes, so that several stores can cover it |
+| `split` | None | A range that is different becomes its bytes, so that a store that covers only a part of it, and also bytes outside it, can remove that part |
 
 `weave` and `split` are in [MemoryResize.lean](../../GMIR/MemoryResize.lean). For
 `weave`, the kernel computes the source of each bit of a new value
@@ -96,7 +96,7 @@ expectation for `part_load` was wrong.
 | 28C04 | `VectorLoad.store_runs`, `storeLanes_get`, `storeLanes_other` T. `round_low`, `round_high`, `round_vector`, `merged`, `split`, `poison_other`, `align_weaker`, `dead`, `local`, `frame`, `path` P. `round_high_wrong`, `round_deleted`, `swapped`, `merged_swapped`, `split_missing`, `neighbour`, `poison_made`, `poison_whole`, `align_stronger`, `dead_part`, `path_always` R. `poison_filled` G. |
 | 28C10 | `forward`, `forward_back`, `forward_frame`, `forward_local`, `forward_path` P, `forward_deleted`, `forward_wrong` R |
 | 28C11 | The bits of the part T. `part_word`, `part_any`, `part_two`, `part_over`, `part_load_join`, `part_load_split` P, `part_word_swapped`, `part_word_deleted`, `part_any_high`, `part_two_swapped`, `part_over_stale`, `part_over_place`, `part_load_offset`, `part_load_join_swapped`, `part_load_join_stale`, `part_load_split_wrong` R |
-| 28C12 | `split` T. `dead_full`, `dead_wide`, `dead_two*`, `dead_read_forward`, `dead_read_apart`, `dead_paths`, `dead_loop` P, `dead_part`, `dead_first_kept`, `dead_read`, `dead_read_any`, `dead_paths_skipped`, `dead_paths_part`, `dead_loop_part` R |
+| 28C12 | `split` T. `dead_full`, `dead_wide`, `dead_two*`, `dead_read_forward`, `dead_read_apart`, `dead_paths`, `dead_loop`, `dead_over` P, `dead_part`, `dead_over_part`, `dead_first_kept`, `dead_read`, `dead_read_any`, `dead_paths_skipped`, `dead_paths_part`, `dead_loop_part` R |
 | 28C13 | Alignment, permission and end of the range T. `merge_halves`, `merge_halves_order`, `merge_halves_back`, `merge_bytes*`, `merge_constants`, `merge_local`, `merge_between_apart`, `merge_paths` P, `merge_hole`, `merge_two_objects`, `merge_load_beyond`, `merge_load_hole`, `merge_weak_aligned`, `merge_halves_swapped`, `merge_constants_order`, `merge_between`, `merge_paths_skipped` R, `merge_weak`, `merge_weak_local`, `merge_values` G |
 | 28A13 vector store | `VectorLoad.store_runs` T, the pairs of 28C04 |
 | 28A14 vector store | `new_store`, `new_range` R by the new bytes, `align_stronger` R by the complete range, `gap_*` G, `test_a_smaller_effect_is_rejected` |
