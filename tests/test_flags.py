@@ -18,6 +18,7 @@ import unittest
 import region_fixtures as fx
 import families
 import flag_cases
+import legal_pairs
 import region_program
 import region_replay
 from region_core.canon import RegionError
@@ -405,7 +406,7 @@ class Pairs:
                     self.assertFalse(allowed(run(source, given), run(target, given)), given)
 
 
-class Production(Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, Pairs, unittest.TestCase):
     CASES = flag_cases
 
     def test_an_overflowing_input_refutes_a_new_flag(self):

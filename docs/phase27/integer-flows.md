@@ -64,12 +64,28 @@ proof. A mutant changes one operand, opcode or literal.
 [scalar-domains.json](scalar-domains.json) has the widths and the number of samples, poison results and undefined
 executions for each operation:
 
-- `complete`: each operand of the binary operations at 4 bits, of the unary operations at 8 bits, and of the funnel
-  shifts at 3 and 4 bits.
-- `limits`: the values next to each limit at 7, 24, 32, 64 and 128 bits. The counts are 0, 1, w - 1, w and w + 1.
+- `complete`: all 256 pairs of operands of each binary operation at 4 bits, and all 256 operands of each unary operation at
+  8 bits, with poison for each operand. The merges, extensions, extractions and assertions have these sizes too. A fixed-point
+  operation has them for each legal scale, each rounding direction and both readings of a result at the edge. `G_BSWAP` has no
+  legal form at 8 bits, so it has all 65536 operands at 16 bits.
+- `limits`: the values next to each limit at 7, 24, 32, 64 and 128 bits, also for the two operations with a quotient and a
+  remainder. The counts are 0, 1, w - 1, w and w + 1.
+- `choices`: `G_IMPLICIT_DEF`, `G_FREEZE` and `G_ANYEXT` at 8 bits, with each permitted result.
+
+`test_each_mandatory_opcode_has_a_domain` calculates the widths and the numbers of samples again. A domain with a smaller width
+or with fewer samples fails. The compiled evaluator does not have each operation. `otherLean` in the record names the test that
+compares the Lean text of the other ones.
 
 `Reference` in `tests/test_integer_flows.py` interprets the MIR text of the wide and real pairs. The counterexample of
-each kernel refutation is a counterexample there too.
+each kernel refutation is a counterexample there too. If the source has a choice, no choice gives the result of the target
+(`permitted`).
+
+## The input of the production tests
+
+[legal_pairs.py](../../tests/legal_pairs.py) writes the text of each generated pair. A snapshot is from before the legalizer, so an
+operation on 4 or 8 bits is legal there. The function and its entry block declare each physical register that the function
+reads. MachineVerifier of LLVM accepts both sides of each pair (`Verified`, and `batch_b.py inputs`). The captures of real passes stay
+untouched.
 
 ## Acceptance cases
 

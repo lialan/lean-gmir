@@ -17,6 +17,7 @@ import re
 import tempfile
 import unittest
 
+import legal_pairs
 import legalizer_cases
 import region_fixtures as fx
 import region_capture
@@ -161,6 +162,51 @@ def allowed(source, target):
     return source == UNDEFINED or target != UNDEFINED and all(v is None or v == target[k] for k, v in source.items())
 
 
+def permitted(source, target, given):
+    """The target result is a result of the source. Both sides start with `given`, and the target has no choice.
+
+    Each choice of the source is a number of bits. The result of the source must be linear in these bits for exclusive or, as in
+    the cases here: then each bit of a result is fixed, or it is the exclusive or of some choices. `run` checks this on pairs of bits.
+    """
+    sizes = []
+    zero = run(source, given, lambda w: sizes.append(w) or 0)
+    new = run(target, given)
+    if UNDEFINED in (zero, new) or None in zero.values() or not sizes:
+        assert zero == run(source, given, lambda w: (1 << w) - 1), "a choice decides about a value"
+        return allowed(zero, new)
+    total = sum(sizes)
+
+    def chosen(bits):
+        rest = iter(sizes)
+
+        def choose(w):
+            nonlocal bits
+            assert next(rest) == w, "a choice decides about the next choice"
+            bits, value = bits >> w, bits & (1 << w) - 1
+            return value
+        return join(run(source, given, choose))
+
+    def join(state):
+        return sum(v << 32 * k for k, (_, v) in enumerate(sorted(state.items())))
+    base = join(zero)
+    steps = [chosen(1 << k) ^ base for k in range(total)]
+    for a in range(total):
+        for b in range(a):
+            assert chosen(1 << a | 1 << b) == base ^ steps[a] ^ steps[b], "the choices are not independent"
+    if None in new.values():
+        return False
+    # Gaussian elimination: the difference must be an exclusive or of the steps.
+    rest, basis = join(new) ^ base, []
+    for x in steps:
+        for y in basis:
+            x = min(x, x ^ y)
+        if x:
+            basis.append(x)
+    for y in sorted(basis, reverse=True):
+        rest = min(rest, rest ^ y)
+    return rest == 0
+
+
 def inputs(lines):
     return sorted({r for line in lines if re.search(r"= COPY \$", line) for r in parts(line.rpartition("COPY ")[2])})
 
@@ -245,6 +291,15 @@ class Reference(unittest.TestCase):
         given = dict.fromkeys(inputs(source), 0x10)
         self.assertEqual([*run(target, given).values()], [0])
         self.assertTrue(all(run(source, given, lambda w: k)["v0"] & 0xff == 0x10 for k in range(1 << 8)))
+        # `permitted` says the same as each choice of the source, also for a target that is one of them.
+        source, target, _ = cases["undef_high_half"]
+        for value in (0x10, 0x23, 0xff, 0x1ff):
+            given = dict.fromkeys(inputs(source), value)
+            every = [run(source, given, lambda w: k) for k in range(1 << 8)]
+            for goal in (target, target[:1] + target[-1:], [s.replace("i32 15", "i32 255") for s in target], [s.replace("i32 15", "i32 4095") for s in target]):
+                goal = [s.replace("%3(i32)", "%0(i32)") for s in goal] if len(goal) == 2 else goal
+                with self.subTest(value=value, goal=goal):
+                    self.assertEqual(permitted(source, goal, given), run(goal, given) in every)
 
     def test_the_examples_of_the_assignment(self):
         """0x00000000ffffffff + 1 needs the carry of the low word."""
@@ -254,20 +309,21 @@ class Reference(unittest.TestCase):
         self.assertEqual(run(target, given), run(source, given))
 
 
-class Pairs(test_flags.Pairs):
+class Pairs(legal_pairs.Verified, test_flags.Pairs):
     """The production run of `test_flags.Pairs`. The counterexamples and samples are checked with `run` of this file."""
 
     def test_the_verdicts_agree_with_langref(self):
+        """No result of the source permits the result of the target. Three sources have a choice (`permitted`)."""
         for name, (source, target, expected) in self.cases.items():
-            if expected != REFUTED or name in ("barrier_is_no_freeze", "undef_high_half", "anyext_low_part"):
-                continue  # `Reference` decides the other pairs, and these three have a choice in the source.
+            if expected != REFUTED:
+                continue  # `Reference` decides the other pairs.
             with self.subTest(name):
                 # The input of the kernel theorem is a counterexample here too. A register without a value is poison.
                 given = dict.fromkeys(inputs([*source, *target]))
                 for place, value in self.rows[name]["function"]["inputs"].items():
                     for k, r in enumerate(parts(place)):
                         given[r] = None if value in (None, POISON) else value >> 32 * k & 0xffffffff
-                self.assertFalse(allowed(run(source, given), run(target, given)), given)
+                self.assertFalse(permitted(source, target, given), given)
 
 
 @fx.real_library_check

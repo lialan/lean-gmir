@@ -19,6 +19,7 @@ import field_cases
 import fixed_cases
 import flag_cases
 import join_cases
+import legal_pairs
 import legalizer_cases
 import region_fixtures as fx
 import rounding_cases
@@ -243,7 +244,7 @@ def several():
 
 
 @fx.real_library_check
-class Several(test_flags.Pairs, unittest.TestCase):
+class Several(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=scalar_cases.several)
     SHARDS = 1
 
@@ -272,6 +273,7 @@ class Pinned(Readings, unittest.TestCase):
     """
     CASES = types.SimpleNamespace(build=scalar_cases.pinned)
     PREFIX = "base.after_refines_base.before:"
+    FILES = "*/capture/base.{}.mir"     # `compare` gives the product a saved directory.
     SAMPLES = Production.SAMPLES
     COMPILER = dict(version="synthetic", commit=HEADER["llvm"], sha256="0" * 64, targets=["amdgcn"], build=[])
 

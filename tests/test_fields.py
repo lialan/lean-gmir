@@ -13,6 +13,7 @@ import unittest
 import region_fixtures as fx
 import field_cases
 import flag_cases
+import legal_pairs
 import region_program
 import region_replay
 import test_flags
@@ -287,7 +288,7 @@ class Cases(unittest.TestCase):
 
 
 @real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = field_cases
     SHARDS = SHARDS
 

@@ -19,6 +19,7 @@ import region_fixtures as fx
 import fixed_cases
 import fixed_point
 import flag_cases
+import legal_pairs
 import mir
 import models
 import proof
@@ -332,7 +333,7 @@ def verdict(source, target, points):
     return bad, decisive, outside
 
 
-class Readings(test_flags.Pairs):
+class Readings(legal_pairs.Verified, test_flags.Pairs):
     """`Pairs` for operations with operands without a result. `test_fields.run` decides in both readings."""
     SHARDS = test_fields.SHARDS
     # Pairs whose source has a choice. `test_fields.run` has one result for each input, so another test decides them.
@@ -538,7 +539,7 @@ class RoundingMeaning(unittest.TestCase):
 
 
 @real_library_check
-class Rounding(test_flags.Pairs, unittest.TestCase):
+class Rounding(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     """27B05 to 27B07 for inexact results. Each verdict is about the complete set of permitted results."""
     CASES = rounding_cases
     SHARDS = 6

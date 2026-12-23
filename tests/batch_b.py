@@ -6,7 +6,7 @@
     python3 -B -S tests/batch_b.py check IN OUT READ                        compare the output with LEDGER and with the record
     python3 -B -S tests/batch_b.py record IN OUT READ                       write docs/phase27/batch-b.json and batch-b.md
 
-`inputs` writes the pairs of the case tables in TABLES, and the three untouched captures of real passes with their mutants
+`inputs` writes the pairs of the case tables in TABLES in the form of legal_pairs.py, and the three untouched captures of real passes with their mutants
 (test_integer_flows.py). It fails if MachineVerifier of LLC rejects one of the MIR files. A case has the name TABLE:FUNCTION.
 `check` and `record` start no command of the product and write nothing into OUT. The reader is that of batch A
 (`batch_a.read_cases`). The input of each refutation must also be a counterexample in the interpreters of the tests, which read
@@ -27,6 +27,7 @@ import field_cases
 import fixed_cases
 from flag_cases import OPEN, PROVED, REFUTED
 import legal_mir
+import legal_pairs
 import legalizer_cases
 import region_fixtures as fx
 import rounding_cases
@@ -147,7 +148,7 @@ def make_inputs(out, llc):
         names = list(cases)
         for k in range(0, len(names), GROUP):
             part = names[k:k + GROUP]
-            before, after = (legal_mir.module({n: lines(cases[n][s]) for n in part}) for s in (0, 1))
+            before, after = (legal_pairs.text({n: cases[n][s] for n in part}) for s in (0, 1))
             if kind != "pinned":
                 pair(f"{kind}-{k // GROUP}", before, after, part)
                 continue
@@ -168,6 +169,11 @@ def make_inputs(out, llc):
             if kind == "real":      # No pass wrote a mutant, so it has no log.
                 sides["log"] = (cls.DIRECTORY / "pass.log").read_text()
             saved(f"{kind}-{key}", sides, names, f"{kind}-{key}", name="legalizer")
+    # Each file, without the untouched captures and their mutants, declares its registers in the function and in its entry block.
+    for path in sorted(out.rglob("*.mir")):
+        kind = path.relative_to(out).parts[0]
+        if not kind.startswith(("real-", "mutant-")) and (bad := legal_pairs.faults(path.read_text())):
+            raise SystemExit(f"{path.relative_to(out)}: {bad[:5]}")
     if missed := legal_mir.unnoticed(llc):
         raise SystemExit(f"MachineVerifier gives a wrong answer for {missed}")
     files = sorted(out.rglob("*.mir"))
@@ -188,7 +194,7 @@ def difference(source, target, inputs):
     for place, value in inputs.items():
         for k, r in enumerate(flows.parts(place)):
             given[r] = value >> 32 * k & 0xffffffff if isinstance(value, int) else None
-    return not flows.allowed(flows.run(source, given), flows.run(target, given))
+    return not flows.permitted(source, target, given)
 
 
 def parts(kind):

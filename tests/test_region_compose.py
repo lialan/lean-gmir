@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+import legal_pairs
 import region_fixtures as fx
 import proof
 import region_compose
@@ -238,10 +239,13 @@ pair),
         self.assertFalse((evidence / "function.json").exists())
         self.assertTrue((evidence / "refutation.json").exists())
 
-    def diff(self, name, pair, *flags, env=None):
-        """Run `gmir diff` on one function pair. Return its row and its evidence directory."""
+    def diff(self, name, pair, *flags, env=None, legal=False):
+        """Run `gmir diff` on one function pair. Return its row and its evidence directory. `legal` gives the text of legal_pairs.py."""
         for k, which in enumerate(("before", "after")):
-            (self.root / (which + ".mir")).write_text(fx.module({name: pair[k]}))
+            text = (legal_pairs.text if legal else fx.module)({name: pair[k]})
+            if legal and fx.LLC:
+                self.assertEqual(legal_pairs.rejected(text), [])
+            (self.root / (which + ".mir")).write_text(text)
         out = Path(tempfile.mkdtemp(dir=self.root)) / "out"
         run = gmir("diff", self.root / "before.mir", self.root / "after.mir", "--forward", *flags, "--output", out,
                    env=env and {**os.environ, **env})
@@ -307,13 +311,13 @@ pair),
         less = ["%5:_(i1) = samesign G_ICMP intpred(ult), %4(i32), %1", "%9:_(i32) = G_ZEXT %5(i1)"]
         row, path = self.diff("samesign", ([*head, *low, "%4:_(i32) = COPY %0", *less, *tail],
                                            [*head, *low, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in less],
-                                            *tail]))
+                                            *tail]), legal=True)
         self.assertEqual((row["status"], (row.get("function") or {}).get("status")), ("PROVED", "PROVED"), row)
         self.assertIn("requireBit", self.source(path))
         # A flag that the model does not know stops the composition, also if both sides have it.
         fast = ["%5:_(f32) = G_BITCAST %4(i32)", "%6:_(f32) = nnan G_FADD %5, %5", "%9:_(i32) = G_BITCAST %6(f32)"]
         row, _ = self.diff("nnan", ([*head, "%4:_(i32) = COPY %0", *fast, *tail],
-                                    [*head, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in fast], *tail]))
+                                    [*head, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in fast], *tail]), legal=True)
         self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
         self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
 

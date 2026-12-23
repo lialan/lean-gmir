@@ -54,7 +54,7 @@ def reference(key, outs, ins, xs):
 
 def shapes():
     """(key, result widths, operand widths) of each form at small widths."""
-    for part, count in itertools.product((1, 2, 3), (2, 3, 4)):
+    for part, count in itertools.product((1, 2, 3, 4), (2, 3, 4)):
         if part * count <= 8:
             yield "G_MERGE_VALUES", (part * count,), (part,) * count
             yield "G_UNMERGE_VALUES", (part,) * count, (part * count,)
@@ -80,6 +80,11 @@ def wide():
     yield "G_BITCAST", (16,), (16,)
 
 
+def domain(ins):
+    """The values of each operand: all of them for one operand of at most 8 bits and for operands of at most 4 bits."""
+    return [list(range(1 << w)) if w <= 4 or len(ins) == 1 and w <= 8 else samples(w) for w in ins]
+
+
 def samples(w):
     return sorted({(x + d) % (1 << w) for x in (0, 1 << w - 1, 1 << w // 2, 0x5A5A5A5A) for d in (-1, 0, 1)})
 
@@ -88,8 +93,7 @@ class Semantics(unittest.TestCase):
     def test_the_executor_agrees_with_the_bit_strings(self):
         for key, outs, ins in [*shapes(), *wide()]:
             run = region_semantics.function(key, (), tuple(f"i{w}" for w in ins), tuple(f"i{w}" for w in outs))
-            domain = [range(1 << w) if w <= 6 else samples(w) for w in ins]
-            for xs in itertools.product(*domain):
+            for xs in itertools.product(*(range(1 << w) if w <= 6 else values for w, values in zip(ins, domain(ins)))):
                 with self.subTest(key=key, ins=ins, xs=xs):
                     self.assertEqual(run(*xs), reference(key, outs, ins, xs))
 
@@ -197,7 +201,7 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
         jobs = []
         for key, outs, ins in [*shapes(), *wide()]:
             args = [("in", k, w) for k, w in enumerate(ins)]
-            domain = [list(range(1 << w)) if w <= 4 else samples(w) for w in ins]
+            values = domain(ins)
             names = [f"x{k}" for k in range(len(ins))]
             env = "(fun _ _ => .poison)"
             for k, w in enumerate(ins):
@@ -210,10 +214,10 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
                 else:
                     text = region_program.lean_expr(("op", key, out, args))
                 inner = f"[shown ({text} : Expr {out}) (Regs.env {env})]"
-                for name, w, xs in reversed(list(zip(names, ins, domain))):
+                for name, w, xs in reversed(list(zip(names, ins, values))):
                     inner = f"(values {w} {xs}).flatMap fun {name} => {inner}"
                 body.append(f'run_cmd Lean.logInfo (" ".intercalate ({inner}))')
-                jobs.append((key, outs, ins, slot, list(itertools.product(*([None, *xs] for xs in domain)))))
+                jobs.append((key, outs, ins, slot, list(itertools.product(*([None, *xs] for xs in values)))))
         rows = [x.partition("info: ")[2] or x for x in self.lean("\n".join(body)) if x.strip()]
         self.assertEqual(len(rows), len(jobs))
         for (key, outs, ins, slot, points), row in zip(jobs, rows, strict=True):

@@ -13,6 +13,7 @@ import region_fixtures as fx
 import field_cases
 import fixed_cases
 import flag_cases
+import legal_pairs
 from slots import each
 import test_flags
 from test_region_compose import AXIOMS
@@ -51,11 +52,11 @@ class Production(unittest.TestCase):
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = cls.root = Path(tmp.name)
         known = {**field_cases.build(), **fixed_cases.build(), **flag_cases.build()}
         cases = {n: known[n] for n in (*PARTIAL, *WRONG, *OPEN, CONTROL)}
         for side, which in enumerate(("before", "after")):
-            (root / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
+            (root / (which + ".mir")).write_text(legal_pairs.text({n: c[side] for n, c in cases.items()}))
 
         def one(mode):
             extra = dict(GMIR_CHUNK_CACHE=str(root / "cache")) if mode == "chunks" else {}
@@ -69,6 +70,11 @@ class Production(unittest.TestCase):
             again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
             return json.loads((root / mode / "report.json").read_text())["functions"], again
         cls.found = dict(zip(MODES, each(one, MODES)))
+
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_machine_verifier_accepts_the_pairs(self):
+        for which in ("before", "after"):
+            self.assertEqual(legal_pairs.rejected((self.root / f"{which}.mir").read_text()), [], which)
 
     def check(self, mode, name, status, theorem):
         rows, again = self.found[mode]

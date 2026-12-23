@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import unittest
 
+import legal_pairs
 import region_fixtures as fx
 from slots import HELD, each
 from test_region_replay import edit
@@ -78,7 +79,7 @@ class Basis(unittest.TestCase):
             d = root / ("in-" + mode)
             d.mkdir()
             for k, which in enumerate(("before", "after")):
-                (d / (which + ".mir")).write_text(fx.module({n: pairs[n][k] for n in names}))
+                (d / (which + ".mir")).write_text(legal_pairs.text({n: pairs[n][k] for n in names}))
             run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", root / mode, *flags,
                        env=environment(extra))
             if run.returncode:
@@ -163,6 +164,13 @@ class Basis(unittest.TestCase):
         self.assertEqual(code, 1, f"{name}: the forged index was accepted")
         self.assertIn("REPLAY_REJECTED", err)
         self.assertIn(field, err)
+
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_machine_verifier_accepts_the_pairs(self):
+        for mode in RUNS:
+            for path in sorted((self.root / ("in-" + mode)).glob("*.mir")):
+                with self.subTest(mode=mode, side=path.stem):
+                    self.assertEqual(legal_pairs.rejected(path.read_text()), [])
 
     def test_missing_semantics(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL), ("compiled", RETURNS)):

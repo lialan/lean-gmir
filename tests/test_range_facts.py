@@ -17,6 +17,8 @@ import families
 import convert_cases
 import float_arith_cases
 import float_cases
+import legal_mir
+import legal_pairs
 import load_cases
 import memory_cases
 import mode_cases
@@ -32,7 +34,7 @@ from mir import PARTIAL, UNDEFINED, Invalid, Unsupported, conditions, partial_te
 from region_core.canon import digest, loads
 from region_core.contract import REFINES
 from slots import each
-from test_choice_production import run_pairs, run_texts
+from test_choice_production import run_texts
 from test_flags import AXIOMS
 from test_region_realign import NEW, OLD, ended
 
@@ -227,7 +229,7 @@ class Refusals(unittest.TestCase):
 
 
 @fx.real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = types.SimpleNamespace(build=build)
     SHARDS = 1
     UNDECIDED = ("PROVED", "REGIONS_REFUTED", "REGIONS_PROVED", "UNKNOWN", "UNSUPPORTED")
@@ -254,8 +256,10 @@ class Production(test_flags.Pairs, unittest.TestCase):
                 self.assertIn(kind + " ", self.rows[name]["function"]["theorem"])
 
 
-class Combined:
-    """Run the pairs. A pair with an operand that can leave its range gets no verdict. The claim of each other pair with such an
+class Combined(legal_pairs.Verified):
+    """Run the pairs. Each class has its own test, because a tool can list the tests of a file by class.
+
+    A pair with an operand that can leave its range gets no verdict. The claim of each other pair with such an
     operation has the range."""
     REASON = "unspecified-result: "
     CLAIM = "Program"
@@ -273,7 +277,7 @@ class Combined:
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 
-    def test_the_verdicts(self):
+    def check(self):
         self.assertEqual((set(self.rows), set(self.replays)), (set(self.cases), set(self.cases)))
         for name, (_, _, expected) in self.cases.items():
             with self.subTest(name):
@@ -299,7 +303,10 @@ class Conversions(Combined, unittest.TestCase):
 
     @staticmethod
     def run_cases(here, cases):
-        return run_pairs(here, cases, legalized=False)
+        return run_texts(here, [legal_pairs.text({n: c[side] for n, c in cases.items()}) for side in (0, 1)])
+
+    def test_the_verdicts(self):
+        self.check()
 
 
 @fx.real_library_check
@@ -309,13 +316,21 @@ class Modes(Combined, unittest.TestCase):
 
     @staticmethod
     def run_cases(here, cases):
-        return run_texts(here, [mode_cases.moded({n: (c[side], MODES[n.split("_")[0]][0]) for n, c in cases.items()}) for side in (0, 1)])
+        def text(side):
+            return mode_cases.moded({n: (legal_mir.valid(c[side]), MODES[n.split("_")[0]][0]) for n, c in cases.items()})
+        return run_texts(here, [legal_pairs.declare(text(side)) for side in (0, 1)])
+
+    def test_the_verdicts(self):
+        self.check()
 
 
 @fx.real_library_check
 class Integers(Combined, unittest.TestCase):
     build = staticmethod(integers)
     run_cases = Conversions.run_cases
+
+    def test_the_verdicts(self):
+        self.check()
 
 
 @fx.real_library_check
@@ -326,13 +341,20 @@ class Memory(Combined, unittest.TestCase):
 
     @staticmethod
     def run_cases(here, cases):
-        return run_texts(here, [memory_cases.module({n: c[side] for n, c in cases.items()}) for side in (0, 1)])
+        return run_texts(here, [legal_pairs.declare(memory_cases.module({n: c[side] for n, c in cases.items()})) for side in (0, 1)])
+
+    def test_the_verdicts(self):
+        self.check()
 
 
 @fx.real_library_check
 class Orders(Combined, unittest.TestCase):
     PLAIN = {PROVED: "Refines"}
-    build, run_cases = staticmethod(orders), staticmethod(run_pairs)
+    build = staticmethod(orders)
+    run_cases = Conversions.run_cases
+
+    def test_the_verdicts(self):
+        self.check()
 
     def test_a_claim_with_a_range_can_use_another_order(self):
         for name, theorem, scheduled in (("constant", "GMIR.Program.Refines ", True), ("register", "GMIR.Program.RefinesInRange ", True),

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
+import legal_pairs
 import region_fixtures as fx
 from mir import Invalid
 from region_core.canon import loads
@@ -306,8 +307,7 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
                 "  Regs.env (Regs.set (Regs.set (Regs.set (fun _ _ => .poison) w 0 x) w 1 y) 1 2 z)"]
         jobs = []
         for op in sorted(PAIRS):
-            # `reference` looks for the quotient in the complete range, so a division has no wider sample.
-            for w in (1, 2, 3, 8, *(() if op in DIVREM else (32, 64))):
+            for w in (1, 2, 3, 8, 32, 64):
                 limits = {(x + d) % (1 << w) for x in (0, 1 << w - 1, 1 << w // 2) for d in (-1, 0, 1)}
                 values = [None, *(range(1 << w) if w < 4 else sorted(limits))]
                 carries = [None, 0, 1] if op in CARRY else [0]
@@ -350,19 +350,19 @@ class Verifier(unittest.TestCase):
 
 
 @fx.real_library_check
-class Functions(unittest.TestCase):
+class Functions(legal_pairs.Verified, unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        pairs = cases()
+        pairs = cls.cases = cases()
 
         def shard(k):
             here = cls.root / str(k)
             here.mkdir()
             for side, which in enumerate(("before", "after")):
-                (here / (which + ".mir")).write_text(snapshot({n: p[side] for n, p in list(pairs.items())[k::SHARDS]}))
+                (here / (which + ".mir")).write_text(cls.MODULE({n: p[side] for n, p in list(pairs.items())[k::SHARDS]}))
             run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                        env=environment({}))
             if run.returncode:

@@ -5,14 +5,12 @@
 """
 import itertools
 import json
-import os
-from pathlib import Path
 import random
 import re
-import subprocess
-import tempfile
 import unittest
 
+import legal_mir
+import legal_pairs
 import region_fixtures as fx
 import region_capture
 import region_replay
@@ -213,7 +211,7 @@ class Reader(unittest.TestCase):
 
 
 @fx.real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = truth_cases
     SHARDS = 8
 
@@ -258,23 +256,25 @@ class Production(test_flags.Pairs, unittest.TestCase):
 
 
 class Verifier(unittest.TestCase):
+    """`legal_pairs.Verified` checks the files of each production test. Here are the inputs that this check must reject."""
+
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
-    def test_the_pairs_are_valid_mir(self):
-        """The machine verifier of LLVM accepts both sides of each pair. It rejects a body without its live-in registers."""
-        cases, tracked = truth_cases.build(), ("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
-        with tempfile.TemporaryDirectory() as tmp:
-            def verify(text):
-                path = Path(tmp) / "input.mir"
-                path.write_text(text)
-                return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
-                                      capture_output=True, text=True)
-            for side in (0, 1):
-                text = fx.module({n: c[side] for n, c in cases.items()}).replace(*tracked)
-                run_ = verify(text)
-                self.assertEqual(run_.returncode, 0, run_.stderr[:3000])
-            run_ = verify(text.replace(truth_cases.LIVE + "\n", ""))
-            self.assertNotEqual(run_.returncode, 0)
-            self.assertIn("undefined physical register", run_.stderr)
+    def test_the_check_finds_each_illegal_form(self):
+        body = {"f": truth_cases.build()["select_masked"][0]}
+        text = legal_pairs.text(body)
+        self.assertIsNone(legal_mir.errors(fx.LLC, text))
+        self.assertEqual(legal_pairs.faults(text), [])
+        entry = "    liveins: $vgpr0, $vgpr1, $vgpr2\n"
+        listed = "liveins:\n  - { reg: '$vgpr0' }\n  - { reg: '$vgpr1' }\n  - { reg: '$vgpr2' }\n"
+        self.assertEqual((text.count(entry), text.count(listed)), (1, 1), text)
+        for name, changed in dict(no_function_list=text.replace(listed, ""), short_function_list=text.replace("  - { reg: '$vgpr2' }\n", ""),
+                                  two_entry_lists=text.replace(entry, entry * 2), no_entry_list=text.replace(entry, ""),
+                                  legalized=text.replace("legalized:       false", "legalized:       true"),
+                                  the_table=fx.module(body)).items():
+            with self.subTest(name):
+                self.assertNotEqual(changed, text)
+                self.assertEqual(len(legal_pairs.faults(changed)) > 0, True)
+        self.assertIn("undefined physical register", legal_mir.errors(fx.LLC, text.replace(entry, "")))
 
 
 if __name__ == "__main__":

@@ -185,9 +185,9 @@ def boolean(b):
 
 
 def fixed_tables():
-    """Lean checks for all inputs at widths 1 to 3, and samples at larger widths."""
+    """Lean checks for all inputs at widths 1 to 4, and samples at larger widths."""
     lines = []
-    for w in range(1, 4):
+    for w in range(1, 5):
         for op, (edge, up) in itertools.product(OPS, FLAGS):
             name = "⟨" + ",".join(map(boolean, op)) + "⟩"
             lo, hi = limits(w, op[0])
