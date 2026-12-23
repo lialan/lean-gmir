@@ -70,6 +70,7 @@ def lines(text, result="%r", ty="i32", framed=False):
         elif line == "ret":
             out += returned(result, ty)
         else:
+            # An instruction can have several results.
             types.update(re.findall(r"(%\w+):_\((\w+)\)(?=.* = )", line))
             out.append(line)
     if "ret" not in body:
@@ -256,7 +257,7 @@ def build():
             vector_store="%v:_(<2 x p1>) = G_BUILD_VECTOR %p(p1), %q(p1)\nG_STORE %v(<2 x p1>), %p(p1) :: (store (<2 x p1>), addrspace 1)",
             ).items():
         # Truncating and indexed stores and vectors of integers have a model: `narrow_*`, `index_*` and `vector_*` of store_cases.py.
-        # Indexed loads have one in form_cases.py, and copies of a fixed length in bulk_cases.py.
+        # Indexed loads have one in form_cases.py, and copies and fills of a fixed length in bulk_cases.py.
         # With a register result, a dropped effect would give PROVED here: the results are equal.
         pair("effect_" + name, text + "\n" + more, more, OPEN)
         pair("effect_" + name + "_new", more, text + "\n" + more, OPEN)

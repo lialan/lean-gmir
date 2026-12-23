@@ -154,7 +154,7 @@ The pairs `vector_16_*` are the frozen row `load-vector-16`: `<4 x s32>` and `<2
 | Item | Owner |
 | --- | --- |
 | A refutation without each choice of the old side (`choices-of-the-old-side`) | 28D |
-| Bulk operations, more loop forms | 28D |
+| More loop forms | 28D. [Bulk operations](bulk.md) have their meaning |
 | `!range`, `dereferenceable`, `invariant` and a branch condition as evidence about an address; vectors of pointers | No mandatory row needs them. They have no verdict. |
 
 ## Commands

@@ -10,3 +10,4 @@ tests/gmir/fixtures/memory-only-kernel/* -whitespace
 tests/gmir/fixtures/load-compute-store/* -whitespace
 tests/gmir/fixtures/memory/**/*.mir -whitespace
 tests/gmir/fixtures/zextload-from-and/* -whitespace
+tests/gmir/fixtures/bulk-legalizer/* -whitespace

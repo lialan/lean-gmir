@@ -102,7 +102,7 @@ null values are in it. The optional part `placement` names the assumptions about
 
 | Field | Value | Meaning |
 | --- | --- | --- |
-| `model`, `modelVersion` | `sequential`, 2 | The semantics. A change of a meaning needs a new version |
+| `model`, `modelVersion` | `sequential`, 3 | The semantics. A change of a meaning needs a new version |
 | `scope` | `one-execution-context` | At most one wave |
 | `interference` | `no-other-agent` | An **assumption** of the claim: no other agent changes the memory that the function reads, and none sees an intermediate state |
 | `observation` | `returns-and-final-memory` | The returned registers and the final visible bytes, from one execution |
@@ -111,7 +111,7 @@ null values are in it. The optional part `placement` names the assumptions about
 | `bytes` | `defined-or-poison` | An **assumption** about the entry state: no byte is `undef`. See below |
 | `stores` | One fixed text | Which address spaces share bytes (`Place.store`). The spaces 0, 1 and 4 are one memory. Different stores have no common byte |
 | `constants` | One fixed text | An **assumption** about the entry state: a byte that space 4 can read is not writable through space 0 or 1 (`MemoryContract.Entry.constant`) |
-| `aliases`, `objects`, `copies` | One sentence each | The meaning of overlap, of permissions and of a copy. [composition.md](composition.md) has them |
+| `aliases`, `objects`, `copies` | One fixed text each | The alias assumption, the object validity and the meaning of a bulk copy ([composition.md](composition.md)) |
 | `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, and no function claim is possible. `modeled`: each one has a meaning |
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |
 | `addressSpaces` | Space, pointer width, index width, null value, spaces that can name one byte | Only the spaces 0, 1, 3, 4 and 5, and only if the layout states the expected widths |
@@ -175,5 +175,5 @@ below the base gives no result: its offset wraps to a value after the end (`fram
 | Stage | Obligation |
 | --- | --- |
 | 28B, 28C, 28D | Extend `supported` and `run`, with the theorems of the ledger. No second semantics |
-| 28D | Close each subcase, and each `WAITS FOR` entry |
+| 28D | Close each subcase, and each `WAITS FOR` entry. [bulk.md](bulk.md) and [composition.md](composition.md) have the results of D1 and D2 |
 | 2.9 | Floating-point accesses use the same effects and states. The memory layer moves bits. The format layer gives them a value |

@@ -2172,9 +2172,9 @@
      {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.indexed_runs", "tests/RegionStores.lean", "tests/test_stores.py:Indexed"]},
      {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_load_runs", "tests/test_memory_forms.py:Vectors", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_accesses_of_a_vector_load"]},
      {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_store_runs", "GMIR/MemoryVector.lean:MemoryContract.Entry.room", "tests/test_stores.py:Vectors", "tests/test_stores.py:Shapes.test_the_program_of_a_vector_access"]},
-     {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryBulkSpec.lean:move_runs", "GMIR/MemoryBulkSpec.lean:CopyTest.program_runs", "GMIR/MemoryBulkSpec.lean:fill_runs", "tests/test_bulk.py:Copies", "tests/test_bulk.py:Moves", "tests/test_bulk.py:Fills"]},
      {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryFlow.lean:MemoryProgram.refines_of_blocks", "GMIR/MemoryContext.lean:MemorySim.contextual", "tests/test_memory_forms.py:Flow", "tests/test_memory_context.py:Paths.test_the_condition_is_a_premise"]},
-     {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryFlow.lean:MemoryProgram.refines_of_blocks", "tests/test_composition.py:Loops", "tests/test_composition.py:Loops.test_each_loop_duty_is_closed"]}
     ]
    },
    "28A14": {
@@ -2192,7 +2192,8 @@
       "text": "Complete effect: Bulk operations of a fixed length",
       "expected": "a removed, changed or smaller effect gives no accepted evidence",
       "owner": "28D",
-      "status": "NOT RUN"
+      "status": "PASS",
+      "evidence": ["tests/test_bulk.py:Copies.test_a_changed_test_is_rejected", "tests/test_bulk.py:Fills.test_each_unknown_form_is_named", "tests/test_bulk.py:Reader.test_an_unknown_part_keeps_the_operation"]
      },
      {
       "id": "28A14.9",
@@ -2211,7 +2212,8 @@
       "text": "Complete effect: Repeated accesses in a loop",
       "expected": "a removed, changed or smaller effect gives no accepted evidence",
       "owner": "28D",
-      "status": "NOT RUN"
+      "status": "PASS",
+      "evidence": ["tests/test_composition.py:Loops.test_the_relation_of_the_loop_is_a_part_of_the_evidence", "tests/test_composition.py:Loops"]
      }
     ]
    },
@@ -2444,77 +2446,77 @@
    "28D01": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D01.1", "text": "memcpy without overlap, and the guard bytes", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D01.2", "text": "The first byte, the last byte or the length", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D01.1", "text": "memcpy without overlap, and the guard bytes", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryBulkSpec.lean:move_runs", "tests/RegionBulk.lean", "tests/test_bulk.py:Copies", "tests/test_bulk.py:Copies.test_a_partly_undefined_source_has_no_verdict", "tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed"]},
+     {"id": "28D01.2", "text": "The first byte, the last byte or the length", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk.py:Copies.test_the_other_bytes_are_the_difference", "tests/test_bulk.py:Copies"]}
     ]
    },
    "28D02": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D02.1", "text": "[1,2,3,4,5]: the first four bytes to +1", "expected": "[1,1,2,3,4]", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D02.2", "text": "The other direction", "expected": "[2,3,4,5,5]", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D02.3", "text": "Byte by byte in the wrong direction", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D02.1", "text": "[1,2,3,4,5]: the first four bytes to +1", "expected": "[1,1,2,3,4]", "owner": "28D", "status": "PASS", "evidence": ["tests/RegionBulk.lean", "GMIR/MemoryBulkSpec.lean:move_runs", "tests/test_bulk.py:Moves"]},
+     {"id": "28D02.2", "text": "The other direction", "expected": "[2,3,4,5,5]", "owner": "28D", "status": "PASS", "evidence": ["tests/RegionBulk.lean", "GMIR/MemoryBulkSpec.lean:move_runs", "tests/test_bulk.py:Moves"]},
+     {"id": "28D02.3", "text": "Byte by byte in the wrong direction", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/RegionBulk.lean", "tests/test_bulk.py:Moves", "tests/test_bulk.py:Kernel.test_a_load_after_the_store_reads_the_new_bytes"]}
     ]
    },
    "28D03": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D03.1", "text": "memmove becomes memcpy", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D03.2", "text": "memcpy becomes memmove", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D03.1", "text": "memmove becomes memcpy", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryBulkSpec.lean:CopyTest.permits_iff", "tests/test_bulk.py:Moves.test_the_counterexample_has_an_overlap"]},
+     {"id": "28D03.2", "text": "memcpy becomes memmove", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryBulk.lean:MemorySim.passed", "GMIR/MemoryBulk.lean:MemoryBlockSim.cases", "tests/test_bulk.py:Moves.test_the_counterexample_has_an_overlap"]}
     ]
    },
    "28D04": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D04.1", "text": "memset and the adjacent bytes", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D04.2", "text": "Length 0", "expected": "no access, no new assumption about the pointer", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D04.1", "text": "memset and the adjacent bytes", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["GMIR/MemoryBulkSpec.lean:fill_runs", "GMIR/MemoryBulkSpec.lean:fillValue_byte", "tests/test_bulk.py:Fills", "tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed"]},
+     {"id": "28D04.2", "text": "Length 0", "expected": "no access, no new assumption about the pointer", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk.py:Fills.test_the_length_zero_has_no_access", "tests/test_bulk.py:Reader.test_the_length_zero_leaves_no_instruction"]}
     ]
    },
    "28D05": {
     "kind": "T/P/R",
     "subcases": [
-     {"id": "28D05.1", "text": "Load, calculation and store in three regions", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D05.2", "text": "One wrong byte and an equal result", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D05.1", "text": "Load, calculation and store in three regions", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Regions", "tests/test_composition.py:Regions.test_the_proof_has_three_regions", "tests/test_composition.py:Regions.test_a_fact_of_another_region_is_a_part_of_the_evidence"]},
+     {"id": "28D05.2", "text": "One wrong byte and an equal result", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Regions.test_one_wrong_byte_is_the_difference"]}
     ]
    },
    "28D06": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D06.1", "text": "A loop with zero, one and several iterations", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D06.2", "text": "An access outside, or one update less", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D06.1", "text": "A loop with zero, one and several iterations", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Loops", "tests/test_composition.py:Loops.test_each_loop_duty_is_closed"]},
+     {"id": "28D06.2", "text": "An access outside, or one update less", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Loops.test_the_number_of_executions_is_the_difference"]}
     ]
    },
    "28D07": {
     "kind": "G",
     "subcases": [
-     {"id": "28D07.1", "text": "volatile", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.2", "text": "atomic", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.3", "text": "fence", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.4", "text": "barrier", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.5", "text": "An unknown call", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.6", "text": "An address space without a model", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D07.7", "text": "An implicit clobber", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D07.1", "text": "volatile", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.2", "text": "atomic", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.3", "text": "fence", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.4", "text": "barrier", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.5", "text": "An unknown call", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.6", "text": "An address space without a model", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]},
+     {"id": "28D07.7", "text": "An implicit clobber", "expected": "no verdict", "owner": "28D", "status": "PASS", "evidence": ["tests/test_composition.py:Refusals.test_each_effect_is_named", "tests/test_composition.py:Refusals.test_no_function_has_a_claim"]}
     ]
    },
    "28D08": {
     "kind": "G",
     "subcases": [
-     {"id": "28D08.1", "text": "Object", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.2", "text": "Address space", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.3", "text": "Offset", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.4", "text": "Memory operand", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.5", "text": "Alignment", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.6", "text": "Alias fact", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.7", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.8", "text": "Initial memory", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D08.9", "text": "Byte order", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D08.1", "text": "Object", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D08.2", "text": "Address space", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused"]},
+     {"id": "28D08.3", "text": "Offset", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused", "tests/test_memory_model.py:Model.test_a_changed_fact_is_refused"]},
+     {"id": "28D08.4", "text": "Memory operand", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused"]},
+     {"id": "28D08.5", "text": "Alignment", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused"]},
+     {"id": "28D08.6", "text": "Alias fact", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_fact_is_refused"]},
+     {"id": "28D08.7", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D08.8", "text": "Initial memory", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_entry_state_is_refused"]},
+     {"id": "28D08.9", "text": "Byte order", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model", "tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence"]}
     ]
    },
    "28D09": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Kernel", "tests/test_memory_kernel.py:Compute"]},
+     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_bulk_legalizer.py:Legalizer.test_the_pass_is_proved_and_replayed", "tests/test_bulk_legalizer.py:Legalizer.test_each_mutant_is_refuted_and_replayed"]},
      {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "NOT RUN"}
     ]
    },
@@ -2533,35 +2535,35 @@
    "28D11": {
     "kind": "I/P/R",
     "subcases": [
-     {"id": "28D11.1", "text": "A real function: load, calculation, store", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D11.2", "text": "Another stored value", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D11.3", "text": "Another address", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D11.4", "text": "Strict replay of each", "expected": "ACCEPTED", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D11.1", "text": "A real function: load, calculation, store", "expected": "PROVED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Compute.test_the_pass_is_proved_and_replayed", "tests/test_memory_kernel.py:Compute.test_the_effects_are_a_load_and_a_store_in_global_memory", "tests/test_memory_kernel.py:Kernel.test_the_pass_is_proved_and_replayed"]},
+     {"id": "28D11.2", "text": "Another stored value", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Compute.test_each_mutant_is_refuted_and_replayed", "tests/test_memory_kernel.py:Kernel.test_each_mutant_is_refuted_and_replayed"]},
+     {"id": "28D11.3", "text": "Another address", "expected": "REFUTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Compute.test_each_mutant_is_refuted_and_replayed", "tests/test_memory_kernel.py:Kernel.test_each_mutant_is_refuted_and_replayed"]},
+     {"id": "28D11.4", "text": "Strict replay of each", "expected": "ACCEPTED", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Compute.test_the_pass_is_proved_and_replayed", "tests/test_memory_kernel.py:Compute.test_each_mutant_is_refuted_and_replayed", "tests/test_memory_kernel.py:Kernel.test_the_pass_is_proved_and_replayed", "tests/test_memory_kernel.py:Kernel.test_each_mutant_is_refuted_and_replayed"]}
     ]
    },
    "28D12": {
     "kind": "T",
     "subcases": [
-     {"id": "28D12.1", "text": "Model and version", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.2", "text": "Execution scope", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.3", "text": "Observation policy", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.4", "text": "Address spaces", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.5", "text": "Alias assumption", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.6", "text": "Validity of an object", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.7", "text": "Interference", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D12.8", "text": "Target", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D12.1", "text": "Model and version", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.2", "text": "Execution scope", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.3", "text": "Observation policy", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.4", "text": "Address spaces", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.5", "text": "Alias assumption", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.6", "text": "Validity of an object", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.7", "text": "Interference", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_the_model_is_in_each_document", "tests/test_memory_model.py:Model.test_each_entry_is_a_part_of_the_identity", "tests/test_memory_model.py:Model.test_the_schema_has_no_other_model"]},
+     {"id": "28D12.8", "text": "Target", "expected": "in the contract and in each identity", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_kernel.py:Kernel.test_the_only_output_is_memory", "tests/test_memory_model.py:Model.test_the_model_is_in_each_document"]}
     ]
    },
    "28D13": {
     "kind": "G",
     "subcases": [
-     {"id": "28D13.1", "text": "Memory model", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.2", "text": "Execution scope", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.3", "text": "Observation policy", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.4", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.5", "text": "Interference", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.6", "text": "Effect summary", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28D13.7", "text": "Address, size, order or guard of an effect", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"}
+     {"id": "28D13.1", "text": "Memory model", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model", "tests/test_memory_model.py:Model.test_a_composition_of_another_model_is_refused"]},
+     {"id": "28D13.2", "text": "Execution scope", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D13.3", "text": "Observation policy", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D13.4", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D13.5", "text": "Interference", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_checker_with_another_model_refuses_the_evidence", "tests/test_memory_model.py:Model.test_a_claim_can_not_get_another_model"]},
+     {"id": "28D13.6", "text": "Effect summary", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_hidden_access_stays_in_the_evidence", "tests/test_summary.py:Regions"]},
+     {"id": "28D13.7", "text": "Address, size, order or guard of an effect", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "PASS", "evidence": ["tests/test_memory_model.py:Model.test_a_changed_effect_is_refused", "tests/test_memory_model.py:Model.test_an_unknown_effect_is_never_a_calculation"]}
     ]
    }
   },

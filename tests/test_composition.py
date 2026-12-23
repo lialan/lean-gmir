@@ -4,12 +4,14 @@ The production classes run the pairs of composition_cases.py through `gmir diff`
 with byte_model.py.
 """
 import json
+import types
 import unittest
 
 # This import gives the path of the product modules.
 from byte_model import ModelPairs, select
 import composition_cases
 from flag_cases import PROVED, REFUTED
+import test_stores
 
 CASES = composition_cases.build()
 
@@ -81,6 +83,12 @@ class Table(unittest.TestCase):
         self.assertEqual([*Regions.IDS, *Loops.IDS, *Refusals.IDS], sorted(composition_cases.ID))
         for i in ("28D05", "28D06"):
             self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(composition_cases, (i,)).values()}, i)
+
+
+class Verifier(test_stores.Verifier):
+    """MachineVerifier of the pin accepts both sides of each pair. A store without a memory operand is no legal MIR: that text
+    tests only that the reader does not guess an operand."""
+    TABLE = types.SimpleNamespace(build=lambda: {n: x for n, x in CASES.items() if not n.endswith("_no_operand")})
 
 
 if __name__ == "__main__":

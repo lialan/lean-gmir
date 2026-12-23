@@ -8,10 +8,11 @@ Each fixture is the output of one run of LLVM's AMDGPUPreLegalizerCombiner, and 
 
 The claims are about one execution context and sequential memory. They say nothing about other waves that use the same memory.
 """
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -22,7 +23,7 @@ import region_graph
 import region_memory
 import region_unread
 from region_program import Rejected
-from test_memory import JOBS
+from slots import each
 from test_historical_loads import expected_output, same_output
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -39,9 +40,14 @@ MUTANTS = {
     "alignment": ("(store (s16), addrspace 3)", "(store (s16), align 8, addrspace 3)", "undefined")}
 
 
-def function(text):
-    start = text.index(f"\nname:            {NAME}\n")
-    return start, text.index("\n...\n", start)
+def changed_text(text, changes):
+    """One replacement in each named function."""
+    for name, (old, new) in changes.items():
+        start = text.index(f"\nname:            {name}\n")
+        end = text.index("\n...\n", start)
+        assert text[start:end].count(old) == 1, name
+        text = text[:start] + text[start:end].replace(old, new) + text[end:]
+    return text
 
 
 @fx.real_library_check
@@ -53,18 +59,19 @@ class Kernel(unittest.TestCase):
         cls.root = Path(tmp.name)
         cls.source = {n: (FIXTURE / f).read_text() for n, f in (("before", "before.mir"), ("after", "after.mir"), ("log", "pass.log"))}
         directory = fx.offline(cls.root / "in", dict(base=cls.source), name="amdgpu-prelegalizer-combiner")
-        cls.rows = {None: cls.report(gmir("offline", directory, "--output", cls.root / "out", "--no-cache", env=environment({})),
-                                     cls.root / "out")["runs"][0]["functions"]}
-        cls.answers = {None: cls.accepted(cls.root / "out")}
-        start, end = function(cls.source["after"])
+
+        def one(name):
+            out = cls.root / (name or "out")
+            if name is None:
+                run = gmir("offline", directory, "--output", out, "--no-cache", env=environment({}))
+                return cls.report(run, out)["runs"][0]["functions"], cls.accepted(out)
+            run = gmir("diff", FIXTURE / "before.mir", cls.root / f"{name}.mir", "--forward", "--output", out, env=environment({}))
+            return cls.report(run, out)["functions"], cls.accepted(out)
         for name, (old, new, _) in MUTANTS.items():
-            text = cls.source["after"]
-            assert text[start:end].count(old) == 1, name
-            (cls.root / f"{name}.mir").write_text(text[:start] + text[start:end].replace(old, new) + text[end:])
-            out = cls.root / name
-            cls.rows[name] = cls.report(gmir("diff", FIXTURE / "before.mir", cls.root / f"{name}.mir", "--forward", "--output", out,
-                                             env=environment({})), out)["functions"]
-            cls.answers[name] = cls.accepted(out)
+            (cls.root / f"{name}.mir").write_text(changed_text(cls.source["after"], {NAME: (old, new)}))
+        names = None, *MUTANTS
+        found = each(one, names)
+        cls.rows, cls.answers = ({n: x[k] for n, x in zip(names, found)} for k in (0, 1))
 
     @staticmethod
     def report(run, out):
@@ -147,6 +154,33 @@ class Kernel(unittest.TestCase):
                 self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "REFUTED"))
 
 
+@unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+class Verifier(unittest.TestCase):
+    def test_each_snapshot_and_each_mutant_is_valid_mir(self):
+        def verify(text):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "input.mir"
+                path.write_text(text)
+                return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path], capture_output=True, text=True)
+        texts = {}
+        for folder, names, mutants in ((FIXTURE, (NAME,), {n: {NAME: x[:2]} for n, x in MUTANTS.items()}),
+                                       (Compute.FIXTURE, Compute.FUNCTIONS, Compute.MUTANTS)):
+            for side in ("before", "after"):
+                texts[folder.name, side] = (folder / f"{side}.mir").read_text()
+            for mutant, changed in mutants.items():
+                texts[folder.name, mutant] = changed_text((folder / "after.mir").read_text(), changed)
+        for key, text in texts.items():
+            with self.subTest(key):
+                run = verify(text)
+                self.assertEqual(run.returncode, 0, run.stderr[:3000])
+        # The tool really examines the function: without its memory operand the store is no legal instruction.
+        text = texts[FIXTURE.name, "after"]
+        self.assertIn(" :: (store (s16), addrspace 3)", text)
+        run = verify(text.replace(" :: (store (s16), addrspace 3)", ""))
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("must have one mem operand", run.stderr)
+
+
 @fx.real_library_check
 class Compute(unittest.TestCase):
     """`load_compute_store` stores `16 * byte + 3`, and the pass puts the extension into the load. `add_twice` stores `word + 7 + 9`,
@@ -173,17 +207,11 @@ class Compute(unittest.TestCase):
             if name is None:
                 run = gmir("offline", directory, "--output", out, "--no-cache", env=environment({}))
                 return Kernel.report(run, out)["runs"][0]["functions"], Kernel.accepted(out)
-            text = cls.source["after"]
-            for function, (old, new) in cls.MUTANTS[name].items():
-                start = text.index(f"\nname:            {function}\n")
-                end = text.index("\n...\n", start)
-                assert text[start:end].count(old) == 1, (name, function)
-                text = text[:start] + text[start:end].replace(old, new) + text[end:]
-            (cls.root / f"{name}.mir").write_text(text)
+            (cls.root / f"{name}.mir").write_text(changed_text(cls.source["after"], cls.MUTANTS[name]))
             run = gmir("diff", cls.FIXTURE / "before.mir", cls.root / f"{name}.mir", "--forward", "--output", out, env=environment({}))
             return Kernel.report(run, out)["functions"], Kernel.accepted(out)
-        with ThreadPoolExecutor(JOBS) as pool:
-            cls.found = dict(zip((None, *cls.MUTANTS), pool.map(one, (None, *cls.MUTANTS))))
+        names = None, *cls.MUTANTS
+        cls.found = dict(zip(names, each(one, names)))
 
     def test_the_provenance_is_complete(self):
         doc = json.loads((self.FIXTURE / "provenance.json").read_text())

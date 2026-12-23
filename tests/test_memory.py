@@ -296,8 +296,8 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
             request = json.loads((self.evidence(name) / "contract.json").read_bytes())
             self.assertEqual((request["observations"], request["events"]), ([], []))
             self.assertEqual(request["memory"], dict(
-                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64], frames=[],
-                premises=[], addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
+                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64],
+                frames=[], premises=[], addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
             self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
             self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
 

@@ -423,7 +423,8 @@ class Real(unittest.TestCase):
     def test_dead_undefined_lanes_and_wrong_lanes(self):
         """The combiner removes a shuffle and its undefined operand. Each wrong output has another lane.
 
-        A wrong output has no verdict: a refutation covers each value of the undefined operand, and there are too many."""
+        No other instruction uses the lanes of the undefined operand. So a refutation removes this choice
+        (GMIR/MemoryUnread.lean) and does not enumerate its values."""
         files = fx.ROOT / "tests/gmir/fixtures/memory/prelegalizer-combiner-shuffle"
         before, after = ((files / (n + ".mir")).read_text() for n in ("before", "after"))
         wrong = after
@@ -450,7 +451,7 @@ class Real(unittest.TestCase):
             right, other = each(one, (("right", after), ("wrong", wrong)))
         self.assertIn("IMPLICIT_DEF", before)
         self.assertEqual(right, dict.fromkeys(changes, ("PROVED", "Function", "PROVED")))
-        self.assertEqual(other, dict.fromkeys(changes, ("UNKNOWN", None, "UNKNOWN")))
+        self.assertEqual(other, dict.fromkeys(changes, ("REFUTED", "Function", "REFUTED")))
 
 
 @fx.real_library_check

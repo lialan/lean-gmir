@@ -68,6 +68,8 @@ BARRIERS = {
     "barrier": ("G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.barrier)", "unmodeled-effect"),
     "unknown_intrinsic": ("G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.amdgcn.s.dcache.inv)", "unmodeled-effect"),
     "assembly": ("INLINEASM &\"\", 1 /* sideeffect attdialect */", "unmodeled-effect"),
+    "call": ("%f7:_(p0) = G_CONSTANT i64 4096\n$sgpr30_sgpr31 = G_SI_CALL %f7(p0), 0, csr_amdgpu", "unmodeled-effect"),
+    "clobber": ("INLINEASM &\"\", 25 /* sideeffect mayload maystore attdialect */", "unmodeled-effect"),
     "copy_volatile": ("copy 4 %q, %p, volatile", "volatile-effect"),
     "copy_length": ("%n1:_(i64) = G_ZEXT %n(i32)\ncopy %n1 %q, %p", "unmodeled-bulk-operation"),
     "space": ("%b7:_(p2) = G_INTTOPTR %y(i32)\nG_STORE %y(i32), %b7(p2) :: (store (s32), addrspace 2)", "unmodeled-address-space"),

@@ -193,8 +193,8 @@ model has no object at the address 0, so there is no counterexample. The same fu
 the address 4096 are `REFUTED` with the wrong lane, and `PROVED` with the correct lane.
 
 `prelegalizer-combiner-shuffle` is another test of this combiner. In four functions the combiner removes a shuffle and its
-undefined operand. They are `PROVED`. With a wrong lane they have no verdict: a
-refutation covers each value of an undefined value of the old function, and 16 bits in eight elements are too many. The other two functions store an
+undefined operand. They are `PROVED`. With a wrong lane they are `REFUTED`: no other instruction uses the undefined lanes, and
+[MemoryUnread.lean](../../GMIR/MemoryUnread.lean) removes such a choice before the enumeration ([composition.md](composition.md)). The other two functions store an
 undefined lane, which the model of memory does not have (`ambiguous-undefined-value`).
 
 The eight vector functions of `prelegalizer-combiner-divrem` have a model now and no proof, as the six scalar functions: the

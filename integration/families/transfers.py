@@ -14,7 +14,7 @@ def lower(graph, source):
 FAMILY = Family(
     name="transfers",
     operations=(),
-    tests=("test_bulk", "tests/RegionBulk.lean"),
+    tests=("test_bulk", "test_bulk_legalizer", "tests/RegionBulk.lean"),
     document="docs/families/transfers.md",
     lemmas=("GMIR/MemoryBulk.lean", "GMIR/MemoryBulkSpec.lean"),
     lower=lower,

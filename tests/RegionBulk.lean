@@ -50,18 +50,22 @@ example (m : MemoryState) (st' b st a n i : Nat) (hi : i < n) (full : m.defined 
 
 /-- The test of a copy of four bytes from the address in register 1 to the address in register 0. -/
 def test : CopyTest := { w := 64, n := 4, d := 0, s := 1, t := 2, u := 3, a := 4, e := 5, k := 6, c := 7, m := 8 }
-def passes (d s : Nat) : Bool := (runFixed (test.program 9 10) ⟨fun w r => .val (BitVec.ofNat w (if r = 0 then d else s)), five⟩).isSome
+def passes (d s : Nat) (strict := false) : Bool := (runFixed (test.program strict 9 10) ⟨fun w r => .val (BitVec.ofNat w (if r = 0 then d else s)), five⟩).isSome
 
 -- 28D03: equal ranges and ranges without a common byte are permitted. Each other overlap is undefined.
 example : [(8, 8), (8, 12), (12, 8), (8, 11), (11, 8), (8, 9)].map (fun x => passes x.1 x.2) =
     [true, true, true, false, false, false] := by decide +kernel
+-- 28D01: LangRef has two answers for equal ranges of an inline copy. The strict test does not permit them.
+example : [(8, 8), (8, 12), (12, 8), (8, 11), (11, 8), (8, 9)].map (fun x => passes x.1 x.2 true) =
+    [false, true, true, false, false, false] := by decide +kernel
 -- 28D03: the test has the words of LangRef, "must either be equal or non-overlapping".
-example {w n : Nat} (p q : BitVec w) (pos : 0 < n) (hp : p.toNat + n ≤ 2 ^ w) (hq : q.toNat + n ≤ 2 ^ w) :
-    CopyTest.permits n p q ↔ p = q ∨ p.toNat + n ≤ q.toNat ∨ q.toNat + n ≤ p.toNat := CopyTest.permits_iff p q pos hp hq
-example (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small : 2 * x.n ≤ 2 ^ x.w) (new : (x.fresh o z).Nodup) (hd : x.d ∉ x.fresh o z)
+example {w n : Nat} (strict : Bool) (p q : BitVec w) (pos : 0 < n) (hp : p.toNat + n ≤ 2 ^ w) (hq : q.toNat + n ≤ 2 ^ w) :
+    CopyTest.permits strict n p q ↔ strict = false ∧ p = q ∨ p.toNat + n ≤ q.toNat ∨ q.toNat + n ≤ p.toNat :=
+  CopyTest.permits_iff strict p q pos hp hq
+example (x : CopyTest) (strict : Bool) (o z : Nat) (pos : 0 < x.n) (small : 2 * x.n ≤ 2 ^ x.w) (new : (x.fresh o z).Nodup) (hd : x.d ∉ x.fresh o z)
     (hs : x.s ∉ x.fresh o z) (y : World) (p q : BitVec x.w) (ep : y.regs x.w x.d = .val p) (eq : y.regs x.w x.s = .val q)
-    (no : ¬ CopyTest.permits x.n p q) : runFixed (x.program o z) y = none := by
-  have h := x.program_runs o z pos small new hd hs y
+    (no : ¬ CopyTest.permits strict x.n p q) : runFixed (x.program strict o z) y = none := by
+  have h := x.program_runs strict o z pos small new hd hs y
   rw [ep, eq] at h
   exact h.2 no
 

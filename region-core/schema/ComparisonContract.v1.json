@@ -161,7 +161,7 @@
      },
      "modelVersion": {
       "enum": [
-       2
+       3
       ]
      },
      "observation": {
@@ -214,7 +214,7 @@
      },
      "copies": {
       "enum": [
-       "a copy with a partly undefined source makes its complete destination undefined"
+       "a copy with a partly undefined source makes its complete destination undefined; no claim depends on equal ranges of an inline copy"
       ]
      }
     },

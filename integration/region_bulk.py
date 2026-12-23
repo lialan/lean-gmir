@@ -9,7 +9,7 @@ compute it. `n` is the length in bytes.
   complete before the store starts, so the ranges can overlap.
 * G_MEMCPY and G_MEMCPY_INLINE are the same after a test. Ranges with some but not all bytes in common are undefined. The
   test is a comparison and a division by its result (GMIR/MemoryBulk.lean), because a division by 0 is undefined.
-* G_MEMSET, G_MEMSET_INLINE and G_BZERO become one store of the repeated byte.
+* G_MEMSET and G_MEMSET_INLINE become one store of the repeated byte.
 * With `n` = 0 the operation is nothing. It reads no byte, so its pointers can be null, poison or not aligned.
 
 The memory operands of these opcodes have the size 1, whatever the length is (IRTranslator.cpp:2608-2614). So this file
@@ -17,7 +17,14 @@ takes only the alignment and the address space from them, and the range from the
 
 An operation with a detail that this file does not know stays as it is, and region_memory.py gives it the gap
 `unmodeled-bulk-operation`: a length that is not constant or is more than `MAX_BYTES`, a volatile operand, another
-attribute, or two parts of one frame object that overlap or have an unknown distance.
+attribute, or two parts of one frame object that overlap or have an unknown distance. G_BZERO is also one: no part of
+the AMDGPU backend has a rule for it (row bulk-bzero of coverage.json).
+
+**Equal ranges of an inline copy.** LangRef does not permit an overlap for llvm.memcpy.inline, and it also says that the
+behavior is that of llvm.memcpy, which permits equal ranges (row bulk-copy-inline-equal of coverage.json). So no verdict
+can depend on them. `lower` writes the test of a G_MEMCPY. `reading` then removes the case of equal ranges from the side
+for which it would help the verdict: from the new side of a proof, and from the old side of a refutation. A copy between
+ranges that are known to be equal keeps the gap.
 
 **An undefined byte in the source.** LangRef copies each byte alone, so one poison byte would make one poison byte. The
 instructions here make the complete destination poison. Without this, the expansion of LLVM would have no proof: it loads
@@ -34,6 +41,7 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
 * GenericOpcodes.td:1854-1897: the operands. `$tailcall` says how a call can be made, and has no other meaning.
 * MachineVerifier.cpp:2086-2156: the number, the kind and the address space of the memory operands, and the flag 0 or 1.
+* LangRef.md:16755-16762, memcpy.inline: the two sentences about equal ranges.
 * LangRef.md:16697-16709, memcpy: the locations "must either be equal or non-overlapping". A length of 0 "is no-op modulo
   the behavior of attributes attached to the arguments". Otherwise both pointers must be well-defined.
 * LangRef.md:16805-16817, memmove: the locations can overlap. LangRef.md:16859-16870, memset.
@@ -46,18 +54,21 @@ import region_pointer
 # The complete range is one register of the model, as for a vector.
 MAX_BYTES = 128
 COPIES = ("G_MEMCPY", "G_MEMCPY_INLINE", "G_MEMMOVE")
-FILLS = ("G_MEMSET", "G_MEMSET_INLINE", "G_BZERO")
-OPERATIONS = COPIES + FILLS
+FILLS = ("G_MEMSET", "G_MEMSET_INLINE")
+MODELED = COPIES + FILLS
+OPERATIONS = (*MODELED, "G_BZERO")
 OPERAND = (r"\({} \(s([1-9][0-9]*)\)(?: {} (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.[0-9]+(?:\.[-\w$.]+)?|"
            r"unknown-address)(?: [+-] [0-9]+)?)?(?:, align ([1-9][0-9]*))?(?:, addrspace ([1-9][0-9]*))?\)")
 STORE, LOAD = OPERAND.format("store", "into"), OPERAND.format("load", "from")
-BULK = re.compile(rf"({'|'.join(OPERATIONS)})( [01])? :: {STORE}(?:, {LOAD})? \[ <- ([^\[\]]*)\]")
+BULK = re.compile(rf"({'|'.join(MODELED)})( [01])? :: {STORE}(?:, {LOAD})? \[ <- ([^\[\]]*)\]")
 # The name of the load of a copy, and of the store of a fill. Each opcode has its own name, so a pair in which only the opcode
 # changes is a changed pair with a proof, and not `NO_GMIR_CHANGE`. `partly_undefined` finds the copies by the name.
 SOURCE = dict(G_MEMCPY="!copied", G_MEMCPY_INLINE="!inlined", G_MEMMOVE="!moved")
-FILLED = dict(G_MEMSET="!written", G_MEMSET_INLINE="!filled", G_BZERO="!zeroed")
+FILLED = dict(G_MEMSET="!written", G_MEMSET_INLINE="!filled")
 # The name of the store of a copy.
 WRITTEN = "!written"
+# The ends of the names of all accesses of this file.
+NAMES = (*SOURCE.values(), *FILLED.values(), WRITTEN)
 # With defined operands, these operations give a defined value. A shift needs a constant amount (`creates`).
 DEFINED = re.compile(r"const|not|COPY|G_(?:ADD|SUB|MUL|AND|OR|XOR|ZEXT|SEXT|TRUNC|SELECT|FREEZE|[SU](?:MIN|MAX)|MERGE_VALUES)|"
                      r"G_ICMP:\w+|G_SEXT_INREG:[0-9]+")
@@ -124,7 +135,7 @@ def disjoint(distance, n, width):
     return gap == 0 or n <= gap <= (1 << width) - n
 
 
-def separate(values, spaces, dst, src, n):
+def separate(values, spaces, dst, src, n, inline=False):
     """How the ranges of a copy can overlap: "apart", "test" for the test in the program, or None for a gap."""
     one, two = values.object(dst), values.object(src)
     if not one and not two:
@@ -132,13 +143,15 @@ def separate(values, spaces, dst, src, n):
             return "apart"
         (p, a), (q, b) = values.root(dst), values.root(src)
         size = region_pointer.SPACES[spaces[0]][0]
+        if inline and p is not None and p == q and (a - b) % (1 << size) == 0:
+            return None
         # With a partial overlap, the test stays, and it is false for each address. A test also says that the address is no
         # poison, and the accesses say the same.
         return "apart" if p is not None and p == q and disjoint(a - b, n, size) else "test"
     # No other pointer reaches a frame object (region_memory.frame_values), so only one object can overlap itself.
     if not one or not two or one[0] != two[0]:
         return "apart"
-    if None in (one[1], two[1]):
+    if None in (one[1], two[1]) or inline and one[1] == two[1]:
         return None
     return "apart" if disjoint(one[1] - two[1], n, region_pointer.SPACES[5][0]) else None
 
@@ -151,7 +164,7 @@ def bulk(ins, values):
         return None
     op, copy, reads, types = m[1], m[1] in COPIES, ins["reads"], m[9].split(", ")
     if bool(m[2]) == op.endswith("_INLINE") or bool(m[6]) != copy or len(reads) != len(types) or \
-            len(reads) != (2 if op == "G_BZERO" else 3):
+            len(reads) != 3:
         return None
     # The pointers, with the address space of each memory operand.
     pointers = [(reads[0], types[0], m[4], m[5])] + ([(reads[1], types[1], m[7], m[8])] if copy else [])
@@ -191,7 +204,7 @@ def bulk(ins, values):
     dst, wide = reads[0], f"i{8 * n}"
     if copy:
         src = reads[1]
-        how = "apart" if op == "G_MEMMOVE" else separate(values, spaces, dst, src, n)
+        how = "apart" if op == "G_MEMMOVE" else separate(values, spaces, dst, src, n, op == "G_MEMCPY_INLINE")
         if how is None:
             return None
         if how == "test":
@@ -206,8 +219,6 @@ def bulk(ins, values):
             # The graph builder marks a division in this way.
             out[-1]["effects"] = dict(e, events=[], mayTrap=True)
         value = access(SOURCE[op], "load", wide, [], src, aligns[1], spaces[1])
-    elif op == "G_BZERO":
-        value = constant("!v", 0, wide)
     else:
         if reads[1]["type"] != "i8" or "def" not in reads[1]:
             return None
@@ -231,6 +242,16 @@ def lower(doc):
         made[ins["id"]] = [ins] if rows is None else rows
     return dict(doc, instrs=[x for ins in doc["instrs"] for x in made[ins["id"]]],
                 blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in made[i]]) for b in doc["blocks"]])
+
+
+def reading(graph, strict):
+    """The graph for one side of one verdict. With `strict`, equal ranges of an inline copy are undefined, like a part in common."""
+    inline = {i.removesuffix(SOURCE["G_MEMCPY_INLINE"]) + "!k" for i in (x["id"] for x in graph["instrs"])
+              if i.endswith(SOURCE["G_MEMCPY_INLINE"])}
+    if not strict or not inline:
+        return graph
+    # The test is the sum of "equal" and "far". The second operand in both places leaves only "far" (`CopyTest.program`).
+    return dict(graph, instrs=[dict(x, reads=[x["reads"][1]] * 2) if x["id"] in inline else x for x in graph["instrs"]])
 
 
 # Poison values that the program itself makes
@@ -265,6 +286,8 @@ def partly_undefined(graph, found):
     values, made, dirty = Values(graph), set(), set()
     stores = {i: e for i, e in found.items() if e["kind"] == "store"}
     moves = [(t["def"], [t["value"]]) for e in graph["edges"] for t in e["transfer"]]
+    # The new address of an indexed store is no access. It is poison if its base or its offset is.
+    moves += [(i + "#0", [e["update"]["base"], e["update"]["offset"]]) for i, e in found.items() if "update" in e]
     for ins in graph["instrs"]:
         if ins["id"] not in found:
             for k in range(len(ins["defs"])):

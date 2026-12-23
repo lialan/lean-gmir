@@ -7,6 +7,7 @@ For a refutation, the entry state of the kernel theorem must be a counterexample
 import json
 import random
 import re
+import sys
 from unittest.mock import patch
 
 import memory_cases
@@ -53,7 +54,9 @@ def access(m, regs, state):
     return True
 
 
-BULK = re.compile(r"G_(MEMCPY|MEMCPY_INLINE|MEMMOVE|MEMSET|BZERO) (.*?) :: \((.*)\)")
+BULK = re.compile(r"G_(MEMCPY|MEMCPY_INLINE|MEMMOVE|MEMSET|MEMSET_INLINE) (.*?) :: \((.*)\)")
+# LangRef has two answers for equal ranges of llvm.memcpy.inline. A verdict must be right for both (`ModelPairs`).
+EQUAL = [True]
 OPERAND = re.compile(r"(?:store|load) \(s8\)(?:, align (\d+))?(?:, addrspace (\d))?")
 
 
@@ -61,7 +64,7 @@ def bulk(m, regs, state):
     """One copy or fill, byte by byte as LangRef states it. Return False for undefined behavior."""
     op, args = m[1], [regs[x] for x in re.findall(r"%\w+", m[2])]
     places = [(int(x[2] or 0), int(x[1] or 1)) for x in map(OPERAND.fullmatch, m[3].split("), ("))]
-    size, copied = args[-1], op.startswith("MEM") and op != "MEMSET"
+    size, copied = args[-1], not op.startswith("MEMSET")
     assert len(places) == (2 if copied else 1) and size is not None, m[0]
     if size == 0:
         return True
@@ -72,9 +75,11 @@ def bulk(m, regs, state):
         # A copy permits the same range twice, or ranges without a common byte. A move permits each overlap.
         if op != "MEMMOVE" and ranges[0] != ranges[1] and set(ranges[0]) & set(ranges[1]):
             return False
+        if op == "MEMCPY_INLINE" and ranges[0] == ranges[1] and not EQUAL[0]:
+            return False
         values = [state.cells.get(x) for x in ranges[1]]
     else:
-        values = [0 if op == "BZERO" else args[1]] * size
+        values = [args[1]] * size
     state.cells.update(zip(ranges[0], values))
     return True
 
@@ -165,8 +170,10 @@ class ModelPairs(test_stores.StorePairs):
             super(test_stores.StorePairs, cls).setUpClass()
 
     def test_the_verdicts_agree_with_langref(self):
-        with patch.object(test_stores, "run", run):
-            super().test_the_verdicts_agree_with_langref()
+        inline = any("G_MEMCPY_INLINE" in line for name in self.rows for side in self.cases[name][:2] for line in side)
+        for equal in (True, False) if inline else (True,):
+            with patch.object(test_stores, "run", run), patch.object(sys.modules[__name__], "EQUAL", [equal]):
+                super().test_the_verdicts_agree_with_langref()
 
     def reasons(self, wanted):
         """Each function has no verdict, and the answer names the reason."""

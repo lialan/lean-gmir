@@ -15,7 +15,7 @@ a claim means. [architecture.md](architecture.md) defines `observation`, `alias`
 
 | Entry | Value |
 | --- | --- |
-| `model`, `modelVersion` | `sequential`, 2 |
+| `model`, `modelVersion` | `sequential`, 3 |
 | `scope` | One execution context runs the complete function |
 | `interference` | No other agent changes a byte that the function reads, or sees an intermediate state. This is a condition of the claim. It is no fact about global or local memory. |
 | `observed` | Each byte of each address space at a return. Only a pair whose effects all have a model has it |
@@ -23,7 +23,7 @@ a claim means. [architecture.md](architecture.md) defines `observation`, `alias`
 | `constants` | A byte that space 4 can read is not writable through space 0 or 1 while the function runs. |
 | `aliases` | Ranges can overlap unless their addresses show the opposite. Only a frame object without an escape is separate. |
 | `objects` | Both sides start with equal permissions. An access without a permission is undefined. |
-| `copies` | A copy with a partly undefined source makes its complete destination undefined ([bulk.md](bulk.md)) |
+| `copies` | A copy with a partly undefined source makes its complete destination undefined, and no claim depends on equal ranges of an inline copy ([bulk.md](bulk.md)) |
 | `layout` | From the data layout of both modules. A claim needs `little-endian` |
 
 The contract also has `spaces`, `pointers` (the width of the pointers of each space), `frames` and
@@ -32,7 +32,7 @@ The contract also has `spaces`, `pointers` (the width of the pointers of each sp
 | Document | Where the identity is |
 | --- | --- |
 | `ComparisonContract/v1`, revision 8 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
-| Semantic profile | The suffix `+sequential-memory-v2`, for each pair with a memory effect, also if the effect has no model |
+| Semantic profile | The suffix `+sequential-memory-v3`, for each pair with a memory effect, also if the effect has no model |
 | Semantic key of a claim | The digest of the complete contract |
 | Region pairs and local statements | `contractHash` and `profile` |
 | `MemoryComposition/v1`, revision 9 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
@@ -88,9 +88,11 @@ first run. One changed after it: `copy_then_load_tested` is correct and has no v
 | --- | --- | --- |
 | 28D05 | `chain`, `chain_mask_later`, `diamond`, `copy_then_load`, `fill_then_load` P. `chain_byte`, `diamond_byte` R by one byte with equal results, `chain_value`, `chain_none`, `copy_then_load_wrong` R | closed |
 | 28D06 | `loop_none`, `loop_one`, `loop_three`, `loop_bounded`, `loop_after`, `loop_copy` P. `loop_one_less`, `loop_one_more`, `loop_none_one`, `loop_one_none`, `loop_bounded_less`, `loop_bounded_more`, `loop_other_*` R | closed |
-| 28D07 | `past_*`, `gone_*`, `kept_*` G for 14 effects, each with its reason | closed |
+| 28D07 | `past_*`, `gone_*`, `kept_*` G for 16 effects, each with its reason. A call and an assembly text that can read and write memory are two of them | closed |
 | 28D08 | Object, space, offset, memory operand, alignment, order and guard: `test_a_changed_effect_is_refused`. Alias facts: `test_a_changed_fact_is_refused`. Visible range, object and byte order: `test_a_claim_can_not_get_another_model`. Initial memory: `test_a_changed_entry_state_is_refused` | closed |
-| 28D09 | Combiner: `memory-only-kernel` and `load-compute-store` P and R. Legalizer and a target other than AMDGPU: none | WAITS FOR D |
+| 28D09.1 | Combiner: `memory-only-kernel` and `load-compute-store` P and R | closed |
+| 28D09.2 | Legalizer: `bulk-legalizer`, six functions P and six changed ones R ([bulk.md](bulk.md)) | closed |
+| 28D09.3 | None. The scope decision of the user permits no verdict for another target | WAITS FOR D |
 | 28D10 | None | WAITS FOR D |
 | 28D11 | `Compute` P for two functions and five R, `Kernel` P and three R, each with strict replay | closed |
 | 28D12 | `test_the_model_is_in_each_document`, `test_each_entry_is_a_part_of_the_identity`, `test_the_schema_has_no_other_model` | closed |

@@ -144,20 +144,21 @@ theorem move_runs {n : Nat} (e : MemoryEffect) (he : e.kind = .load) (hs : e.siz
 /-- The registers that the importer adds. -/
 def CopyTest.fresh (x : CopyTest) (o z : Nat) : List Nat := [x.t, x.c, x.u, x.m, x.a, x.e, x.k, o, z]
 
-/-- The instructions of the importer. -/
-def CopyTest.program (x : CopyTest) (o z : Nat) : List MemoryInst :=
+/-- The instructions of the importer. With `strict`, the test has no case of equal ranges (`region_bulk.reading`): LangRef has
+    two answers for equal ranges of an inline copy, so the side that would profit does not get them. -/
+def CopyTest.program (x : CopyTest) (strict : Bool) (o z : Nat) : List MemoryInst :=
   [⟨x.w, x.t, .bin .sub (.input x.d) (.input x.s)⟩, ⟨x.w, x.c, .lit (BitVec.ofNat x.w (2 ^ x.w - x.n))⟩,
    ⟨x.w, x.u, .bin .add (.input x.t) (.input x.c)⟩, ⟨x.w, x.m, .lit (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1))⟩,
    ⟨1, x.a, .cmp (n := x.w) .ult (.input x.u) (.input x.m)⟩, ⟨1, x.e, .cmp (n := x.w) .eq (.input x.d) (.input x.s)⟩,
-   ⟨1, x.k, .bin .or (.input x.e) (.input x.a)⟩, ⟨1, o, .lit 1⟩, testDivision z o x.k].map fun i => .pure (.det i)
+   ⟨1, x.k, .bin .or (.input (if strict then x.a else x.e)) (.input x.a)⟩, ⟨1, o, .lit 1⟩, testDivision z o x.k].map fun i => .pure (.det i)
 
-/-- The ranges of `n` bytes at `p` and at `q` are equal or have no common byte. -/
-def CopyTest.permits {w : Nat} (n : Nat) (p q : BitVec w) : Prop :=
-  p = q ∨ n ≤ (p - q).toNat ∧ (p - q).toNat + n ≤ 2 ^ w
+/-- The ranges of `n` bytes at `p` and at `q` have no common byte, or they are equal and this is permitted. -/
+def CopyTest.permits {w : Nat} (strict : Bool) (n : Nat) (p q : BitVec w) : Prop :=
+  strict = false ∧ p = q ∨ n ≤ (p - q).toNat ∧ (p - q).toNat + n ≤ 2 ^ w
 
 /-- The words of LangRef, for two ranges that do not go around the end of the address space. -/
-theorem CopyTest.permits_iff {w n : Nat} (p q : BitVec w) (pos : 0 < n) (hp : p.toNat + n ≤ 2 ^ w) (hq : q.toNat + n ≤ 2 ^ w) :
-    CopyTest.permits n p q ↔ p = q ∨ p.toNat + n ≤ q.toNat ∨ q.toNat + n ≤ p.toNat := by
+theorem CopyTest.permits_iff {w n : Nat} (strict : Bool) (p q : BitVec w) (pos : 0 < n) (hp : p.toNat + n ≤ 2 ^ w) (hq : q.toNat + n ≤ 2 ^ w) :
+    CopyTest.permits strict n p q ↔ strict = false ∧ p = q ∨ p.toNat + n ≤ q.toNat ∨ q.toNat + n ≤ p.toNat := by
   unfold CopyTest.permits
   refine or_congr_right ?_
   rw [BitVec.toNat_sub]
@@ -180,15 +181,16 @@ theorem CopyTest.below {w n : Nat} (d : BitVec w) (pos : 0 < n) (small : 2 * n �
   · rw [Nat.mod_eq_of_lt c]; omega
   · rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]; omega
 
-/-- **The test.** It is undefined exactly if an address is poison or if the ranges have some but not all bytes in common.
+/-- **The test.** It is undefined exactly if an address is poison or if the ranges have some but not all bytes in common. With
+    `strict` it is also undefined for equal ranges.
     Otherwise it changes only its own registers. -/
-theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small : 2 * x.n ≤ 2 ^ x.w)
+theorem CopyTest.program_runs (x : CopyTest) (strict : Bool) (o z : Nat) (pos : 0 < x.n) (small : 2 * x.n ≤ 2 ^ x.w)
     (new : (x.fresh o z).Nodup) (hd : x.d ∉ x.fresh o z) (hs : x.s ∉ x.fresh o z) (y : World) :
     match y.regs x.w x.d, y.regs x.w x.s with
     | .val p, .val q =>
-      (CopyTest.permits x.n p q → ∃ r, runFixed (x.program o z) y = some ⟨r, y.mem⟩ ∧ ∀ w i, i ∉ x.fresh o z → r w i = y.regs w i) ∧
-      (¬ CopyTest.permits x.n p q → runFixed (x.program o z) y = none)
-    | _, _ => runFixed (x.program o z) y = none := by
+      (CopyTest.permits strict x.n p q → ∃ r, runFixed (x.program strict o z) y = some ⟨r, y.mem⟩ ∧ ∀ w i, i ∉ x.fresh o z → r w i = y.regs w i) ∧
+      (¬ CopyTest.permits strict x.n p q → runFixed (x.program strict o z) y = none)
+    | _, _ => runFixed (x.program strict o z) y = none := by
   simp only [CopyTest.fresh, List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil, and_true,
     not_false_eq_true] at new hd hs
   obtain ⟨⟨tc, tu, tm, ta, te, tk, to, tz⟩, ⟨cu, cm, ca, ce, ck, co, cz⟩, ⟨um, ua, ue, uk, uo, uz⟩, ⟨ma, me, mk, mo, mz⟩,
@@ -201,10 +203,10 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
   let r₄ := r₃.set x.w x.m (.val (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1)))
   let r₅ := r₄.set 1 x.a (compareVal .ult (r₄ x.w x.u) (r₄ x.w x.m))
   let r₆ := r₅.set 1 x.e (compareVal .eq (r₅ x.w x.d) (r₅ x.w x.s))
-  let r₇ := r₆.set 1 x.k (Op.or.eval (r₆ 1 x.e) (r₆ 1 x.a))
+  let r₇ := r₆.set 1 x.k (Op.or.eval (r₆ 1 (if strict then x.a else x.e)) (r₆ 1 x.a))
   let r₈ := r₇.set 1 o (.val 1)
   let r₉ := r₈.set 1 z ((testDivision z o x.k).e.eval r₈.env)
-  have run : runFixed (x.program o z) y = if (testDivision z o x.k).e.traps r₈.env = true then none else some ⟨r₉, y.mem⟩ := by
+  have run : runFixed (x.program strict o z) y = if (testDivision z o x.k).e.traps r₈.env = true then none else some ⟨r₉, y.mem⟩ := by
     have div : (testDivision z o x.k).exec r₈ = if (testDivision z o x.k).e.traps r₈.env = true then none else some r₉ := rfl
     show (((testDivision z o x.k).exec r₈).map (World.mk · y.mem)).bind (runFixed []) = _
     rw [div]
@@ -217,9 +219,10 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
       Regs.set_other _ _ _ _ _ _ fun ⟨_, e⟩ => ne e
     exact (o1 _ _ _ _ n9).trans <| (o1 _ _ _ _ n8).trans <| (o1 _ _ _ _ n7).trans <| (o1 _ _ _ _ n6).trans <|
       (o1 _ _ _ _ n5).trans <| (o1 _ _ _ _ n4).trans <| (o1 _ _ _ _ n3).trans <| (o1 _ _ _ _ n2).trans (o1 _ _ _ _ n1)
-  have good : r₈ 1 x.k = Op.or.eval (compareVal .eq (y.regs x.w x.d) (y.regs x.w x.s)) (compareVal .ult
+  let far := compareVal .ult
       (Op.add.eval (Op.sub.eval (y.regs x.w x.d) (y.regs x.w x.s)) (.val (BitVec.ofNat x.w (2 ^ x.w - x.n))))
-      (.val (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1)))) := by
+      (.val (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1)))
+  have good : r₈ 1 x.k = Op.or.eval (if strict then far else compareVal .eq (y.regs x.w x.d) (y.regs x.w x.s)) far := by
     have o1 : ∀ (s : Regs) (w i v j : Nat) (a : Value v), i ≠ j → (s.set v j a) w i = s w i := fun s w i v j a ne =>
       Regs.set_other _ _ _ _ _ _ fun ⟨_, e⟩ => ne e
     have ca' : r₄ x.w x.u = r₃ x.w x.u := o1 _ _ _ _ _ _ um
@@ -233,8 +236,12 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
     have s' : r₅ x.w x.s = y.regs x.w x.s :=
       (o1 _ _ _ _ _ _ sa).trans ((o1 _ _ _ _ _ _ sm).trans ((o1 _ _ _ _ _ _ su).trans ((o1 _ _ _ _ _ _ sc).trans (o1 _ _ _ _ _ _ st))))
     have e' : r₆ 1 x.e = compareVal .eq (r₅ x.w x.d) (r₅ x.w x.s) := Regs.set_same ..
-    have k' : r₈ 1 x.k = Op.or.eval (r₆ 1 x.e) (r₆ 1 x.a) := (o1 _ _ _ _ _ _ ko).trans (Regs.set_same ..)
-    rw [k', e', a', d', s', ca', m', u', t', c']
+    have k' : r₈ 1 x.k = Op.or.eval (r₆ 1 (if strict then x.a else x.e)) (r₆ 1 x.a) := (o1 _ _ _ _ _ _ ko).trans (Regs.set_same ..)
+    have far' : r₆ 1 x.a = far := by rw [a', ca', m', u', t', c']
+    rw [k']
+    cases strict
+    · simp only [Bool.false_eq_true, ite_false]; rw [e', far', d', s']
+    · simp only [ite_true]; rw [far']
   rw [run]
   cases ed : y.regs x.w x.d with
   | poison =>
@@ -242,8 +249,9 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
       by_cases c : (testDivision z o x.k).e.traps r₈.env = true
       · exact c
       · have h := testDivision_one (s := r₈) (z := z) (o := o) (by simpa using c)
-        rw [good, ed] at h
-        cases h
+        rw [good] at h
+        simp only [far, ed] at h
+        cases strict <;> cases h
     simp [bad]
   | val p =>
     cases es : y.regs x.w x.s with
@@ -252,15 +260,19 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
         by_cases c : (testDivision z o x.k).e.traps r₈.env = true
         · exact c
         · have h := testDivision_one (s := r₈) (z := z) (o := o) (by simpa using c)
-          rw [good, ed, es] at h
-          cases h
+          rw [good] at h
+          simp only [far, ed, es] at h
+          cases strict <;> cases h
       simp [bad]
     | val q =>
-      have value : r₈ 1 x.k = .val (BitVec.ofBool (p == q) ||| BitVec.ofBool
+      have value : r₈ 1 x.k = .val (BitVec.ofBool (if strict then
+          (p - q + BitVec.ofNat x.w (2 ^ x.w - x.n)).ult (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1)) else p == q) ||| BitVec.ofBool
           ((p - q + BitVec.ofNat x.w (2 ^ x.w - x.n)).ult (BitVec.ofNat x.w (2 ^ x.w - 2 * x.n + 1)))) := by
-        rw [good, ed, es]; rfl
+        rw [good]
+        simp only [far, ed, es]
+        cases strict <;> rfl
       have small' := CopyTest.below (p - q) pos small
-      have one : r₈ 1 x.k = .val 1 ↔ CopyTest.permits x.n p q := by
+      have one : r₈ 1 x.k = .val 1 ↔ CopyTest.permits strict x.n p q := by
         rw [value]
         unfold CopyTest.permits
         rw [← small']
@@ -269,7 +281,8 @@ theorem CopyTest.program_runs (x : CopyTest) (o z : Nat) (pos : 0 < x.n) (small 
           rw [Value.val.injEq]
           revert a b
           decide
-        rw [bit, beq_iff_eq]
+        rw [bit]
+        cases strict <;> simp
       constructor
       · intro ok
         have safe := testDivision_safe (z := z) (o := o) (one.2 ok)

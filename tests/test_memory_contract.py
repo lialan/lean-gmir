@@ -23,7 +23,7 @@ from test_region_replay import edit, rebuild, reseal
 from test_region_report import replay
 from test_regions import gmir
 
-PART = dict(model="sequential", modelVersion=2, scope="one-execution-context", interference="no-other-agent",
+PART = dict(model="sequential", modelVersion=3, scope="one-execution-context", interference="no-other-agent",
             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access", bytes="defined-or-poison",
             stores=region_memory.MODEL["stores"], constants=region_memory.MODEL["constants"], aliases=region_memory.MODEL["aliases"],
             objects=region_memory.MODEL["objects"], copies=region_memory.MODEL["copies"],

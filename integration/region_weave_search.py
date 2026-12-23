@@ -277,7 +277,7 @@ def steps(pairs, mem, old, news, j, live, traps):
     """
     if not mem.done:
         return
-    chunk, made, rows, accesses = Chunk(pairs, mem, old), [], [], 0
+    chunk, made, rows, accesses, plain = Chunk(pairs, mem, old), [], [], 0, []
     for size, inst in enumerate(news[j:j + CHUNK], 1):
         access = inst[0] == "access"
         if not access and (type(inst[0]) is str or inst[1] >= LOCATIONS or traps(inst)) or not chunk.run(inst):
@@ -290,6 +290,7 @@ def steps(pairs, mem, old, news, j, live, traps):
         if not store:
             made.append((inst[1]["w"], inst[1]["reg"]) if access else (inst[0], inst[1]))
         if not accesses:
+            plain.append(made[-1])
             continue
         outs = outputs(pairs, chunk, made)
         named = {(w, b) for w, _, b in outs}
@@ -298,6 +299,12 @@ def steps(pairs, mem, old, news, j, live, traps):
             rows.append((sum(x in live[j + size] and x not in named for x in made), size, outs, chunk.now))
     for _, size, outs, after in sorted(rows, key=lambda r: r[:2]):
         yield "weave", size, outs, after
+    # The last choice is an operation on a value that the old side has in its memory, for example one byte of a fill.
+    for size, x in enumerate(plain, 1):
+        outs = outputs(pairs, chunk, plain[:size])
+        if any((w, b) == x for w, _, b in outs):
+            yield "weave", size, outs, mem
+            return
 
 
 def implied(pairs, mem, old, live, needed):

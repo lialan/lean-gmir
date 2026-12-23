@@ -13,8 +13,9 @@ The first search starts each block without facts about memory. If it finds no pr
 the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.lean). An edge from a block that changes a
 fact removes it, so a loop needs more than one round. A third search follows if a range with different bytes could lose its
 root register. region_alias_search.py finds the alias facts, region_flow_search.py the facts that go through a PHI and the
-facts of a value from two sources, region_weave_search.py the accesses with other sizes, and region_summary.py the effect of a
-complete region.
+facts of a value from two sources, region_weave_search.py the accesses with other sizes, region_summary.py the effect of a
+complete region, and region_bulk_search.py the steps for the test of a copy. After such a test, the rest of the block has two
+chains of steps.
 """
 from itertools import chain, islice, product
 import random
@@ -363,8 +364,8 @@ class Planner:
 
     # One block
 
-    def block(self, b, pairs, entry):
-        """The steps of one block and the relations at its end."""
+    def block(self, b, pairs, memory):
+        """The steps of one block and the relations at its end: a `Chain`."""
         olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
         live = [terminal(tnew).union(*(self.reads[1][c] for c in self.after[b]))]
@@ -647,48 +648,49 @@ class Planner:
                     for (v, r), (w, s) in zip(told[2], tnew[2])) and {*mem.lost, *(d[0] for d in mem.dirty)} <= hidden
             return told[0] == "br" and told[1] == tnew[1] or told[0] == "brcond" and self.related(
                 found, 1, told[1], tnew[1]) and (told[2], told[4]) == (tnew[2], tnew[4])
-        return self.chain(b, (0, 0, prune(pairs, 0), entry), options, closed, {*entry.lost, *entry.dirty}, old)
 
-    def chain(self, b, start, options, closed, before, old):
-        """The steps from the state `start` to the end of the block `b`: a `Chain`."""
-        olds, news, told = self.old.blocks[b][0], self.new.blocks[b][0], self.old.blocks[b][1]
-        path, tried, spare, limit = [(None, start, options(*start))], set(), None, STEPS
-        while path:
-            last, state, rest = path[-1]
-            if last and last["rule"] == "passed" and (x := bulk.copy_test(state[3], old, bulk.tested(olds[state[0] - 1])[2])):
-                # The ranges of the copy are equal or have no common byte. The rest of the block has a proof for each case.
-                parts = [self.chain(b, (*state[:3], mem), options, closed, before, old) for mem in bulk.cases(x, state[3])]
-                return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], x, parts)
-            if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
-                # The next blocks can need an old register that has no partner yet. The steps here take no instruction.
-                more = None if told[0] == "ret" else next(rest, None)
-                if more is None or (*more[1][:3], more[1][3].key()) in tried:
-                    found = Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3])
-                    if told[0] == "ret" or {*state[3].lost, *state[3].dirty} <= before:
-                        return found
-                    if spare is None:
-                        spare, limit = found, self.spent + TIDY
-                    path.pop()
+        def rest_of(start):
+            """The steps from the state `start` to the end of the block: a `Chain`."""
+            path, tried, spare, limit = [(None, start, options(*start))], set(), None, STEPS
+            while path:
+                last, state, rest = path[-1]
+                if last and last["rule"] == "passed" and (x := bulk.copy_test(state[3], old, bulk.tested(olds[state[0] - 1])[2])):
+                    # The ranges of the copy are equal or have no common byte. The rest of the block has a proof for each case.
+                    parts = [rest_of((*state[:3], mem)) for mem in bulk.cases(x, state[3])]
+                    return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], x, parts)
+                if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
+                    # The next blocks can need an equality or a fact that no instruction of this block needs. `options` gives it
+                    # as a step, and such a step takes no instruction.
+                    more = None if told[0] == "ret" else next(rest, None)
+                    if more is None or (*more[1][:3], more[1][3].key()) in tried:
+                        found = Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3])
+                        if told[0] == "ret" or {*state[3].lost, *state[3].dirty} <= before:
+                            return found
+                        if spare is None:
+                            spare, limit = found, self.spent + TIDY
+                        path.pop()
+                        continue
+                    tried.add((*more[1][:3], more[1][3].key()))
+                    path.append((*more, options(*more[1])))
                     continue
-                tried.add((*more[1][:3], more[1][3].key()))
-                path.append((*more, options(*more[1])))
-                continue
-            self.spent += 1
-            if spare and self.spent > min(limit, STEPS):
+                self.spent += 1
+                if spare and self.spent > min(limit, STEPS):
+                    return spare
+                if self.spent > STEPS:
+                    raise Failure("the search has a limit")
+                for step, after in rest:
+                    key = *after[:3], after[3].key()
+                    if key not in tried:
+                        tried.add(key)
+                        path.append((step, after, options(*after)))
+                        break
+                else:
+                    path.pop()
+            if spare:
                 return spare
-            if self.spent > STEPS:
-                raise Failure("the search has a limit")
-            for step, after in rest:
-                key = *after[:3], after[3].key()
-                if key not in tried:
-                    tried.add(key)
-                    path.append((step, after, options(*after)))
-                    break
-            else:
-                path.pop()
-        if spare:
-            return spare
-        raise Failure(f"block {b} has no proof with these rules")
+            raise Failure(f"block {b} has no proof with these rules")
+        before = {*memory.lost, *memory.dirty}
+        return rest_of((0, 0, prune(pairs, 0), memory))
 
     @staticmethod
     def poisoned(mem, old, w, q):
@@ -816,8 +818,9 @@ class Planner:
 
     def document(self, carry=False, rooted=False):
         gamma, entry, plans = self.solve(carry, rooted)
-        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed") for p in plans for row, _ in p.every()):
-            # No step needs a fact about bits, and a relation can always say less.
+        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed", "safe") for p in plans
+                   for row, _ in p.every()):
+            # No step needs a fact about bits, and a relation can always say less. Only a test of a copy gives a block two chains.
             plans = [Chain([(row, (*s[:3], s[3].but(bits=()))) for row, s in p.steps if row["rule"] != "merge"], p.pairs, p.mem)
                      for p in plans]
             entry = [m.but(bits=()) for m in entry]
@@ -828,20 +831,21 @@ class Planner:
         # A relation at the start of a block has no constant. In a block it has those that a certificate reads.
         starts, facts = [index(relations, (g, ())) for g in gamma], [index(memories, m.key()) for m in entry]
 
-        def chain(p, rows, read):
+        def chain_of(p, rows, read):
             out = dict(steps=[dict(step, to=index(relations, (s[2], tuple(x for x in rows[:s[1]] if x in read))),
                                    memory=index(memories, s[3].key())) for step, s in p.steps])
             if p.test:
-                starts = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
-                out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain(x, rows, read)) for m, x in zip(starts, p.parts))),
-                                    test=p.test)
+                begins = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
+                out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain_of(x, rows, read))
+                                                            for m, x in zip(begins, p.parts))), test=p.test)
             return out
         blocks = []
         for b, p in enumerate(plans):
             read = {tuple(x) for step, _ in p.every() for x in step.get("constants", ())}
-            rows = [(*defined(i), literal(i)) if literal(i) is not None else None for i in self.new.blocks[b][0]]
-            blocks.append(chain(p, rows, read))
-        return stamp("MemoryComposition/v1", conclusion=REFINES, model=self.model, graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
+            rows = [(*defined(i), literal(i)) if not is_site(i) and literal(i) is not None else None for i in self.new.blocks[b][0]]
+            blocks.append(chain_of(p, rows, read))
+        return stamp("MemoryComposition/v1", conclusion=REFINES, model=self.model,
+                     graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
                      relations=[[list(p) for p in sorted(r)] for r, _ in relations],
                      constants=[[list(x) for x in c] for _, c in relations],
                      memories=[Memory(*k).document() for k in memories],
@@ -1102,7 +1106,7 @@ def grant(program, regs, memory, limit, seed=0, near=()):
 
 def refutation(graphs, request, samples=SAMPLES, limit=20000):
     """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
-    sides, memory = region_memory.programs(graphs, request)
+    sides, memory = region_memory.programs(graphs, request, refute=True)
     # Lean removes the same choices (`region_memory.render_refutation`).
     sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(sides["old"].blocks)))
     near = constants(sides)

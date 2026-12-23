@@ -119,6 +119,8 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("memory_forms", x) for x in ("Indexed", "Vectors", "Joins", "Flow")),
     *(("memory_context", x) for x in ("Paths", "Values", "Kept")),
     *(("historical_loads", x) for x in ("Historical", "Demonstration", "Mutants")),
+    *(("bulk", x) for x in ("Copies", "Moves", "Fills", "Kernel")), *(("composition", x) for x in ("Regions", "Loops", "Refusals")),
+    *(("memory_kernel", x) for x in ("Kernel", "Compute")), ("memory_model", "Model"), ("bulk_legalizer", "Legalizer"),
     *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged", "Kernel")), *(("summary", x) for x in ("Regions", "Order", "Kernel")),
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")))}
 # Tests in another group than their module.

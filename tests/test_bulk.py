@@ -15,6 +15,7 @@ import region_bulk_search
 import region_graph
 import region_memory
 import test_memory
+import test_stores
 from flag_cases import OPEN, PROVED, REFUTED
 
 CASES = bulk_cases.build()
@@ -26,7 +27,8 @@ class Copies(ModelPairs, unittest.TestCase):
 
     def test_a_partly_undefined_source_has_no_verdict(self):
         """The program can make one part of the source poison. The model would make the complete destination poison."""
-        for name in ("unsure_copy", "unsure_copy_lane", "unsure_copy_loaded_lane", "copy_frame_undefined"):
+        for name in ("unsure_copy", "unsure_copy_lane", "unsure_copy_first_lane", "unsure_copy_loaded_lane", "unsure_copy_loaded_first_lane",
+                     "copy_frame_undefined"):
             row = self.all[1][name]
             self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
             self.assertRegex((row.get("function") or {}).get("reason") or row["reason"], "partly-undefined-copy|uninitialized-memory")
@@ -34,12 +36,18 @@ class Copies(ModelPairs, unittest.TestCase):
         # poison byte.
         self.assertEqual(self.all[1]["unsure_copy_other"]["status"], "UNKNOWN")
 
+    def test_no_verdict_depends_on_equal_ranges_of_an_inline_copy(self):
+        """Row bulk-copy-inline-equal of coverage.json. The other inline pairs have a verdict that is right for both readings."""
+        for name in ("copy_inline_new", "copy_inline_equal"):
+            self.assertEqual(self.all[1][name]["status"], "UNKNOWN", name)
+        self.reasons(dict(copy_inline_itself="unmodeled-bulk-operation"))
+
     def test_the_other_bytes_are_the_difference(self):
         """First byte, last byte, length and the byte behind the range: the results are equal, and the memory is not."""
-        for name in ("copy_first_byte", "copy_last_byte", "copy_short", "copy_behind_written"):
+        for name in ("copy_first_byte", "copy_last_byte", "copy_short", "copy_behind", "copy_behind_written"):
             self.assertTrue(self.witness(name)[1]["probes"], name)
-        # The source never touches this byte, so an entry state without the permission for it is a counterexample.
-        self.assertEqual(self.rows["copy_behind"]["function"]["ends"], dict(old="returns", new="undefined"))
+            # The search prefers an entry state in which both sides return, also if the source never touches the byte.
+            self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="returns"), name)
 
     def test_a_changed_test_is_rejected(self):
         """The two cases of the copy are a part of the evidence, and the kernel computes each one again."""
@@ -96,7 +104,7 @@ class Fills(ModelPairs, unittest.TestCase):
     def test_each_unknown_form_is_named(self):
         # Without `_deleted`, both functions are the same text, so there is no claim to refuse.
         self.reasons({f"unknown_{name}_deleted": reason for name, reason in dict(
-            length="unmodeled-bulk-operation", size="unmodeled-bulk-operation", volatile="volatile-effect",
+            length="unmodeled-bulk-operation", size="unmodeled-bulk-operation", zero="unmodeled-bulk-operation", volatile="volatile-effect",
             fill_volatile="volatile-effect").items()})
 
     def test_the_length_zero_has_no_access(self):
@@ -133,7 +141,8 @@ class Reader(unittest.TestCase):
 
     def test_a_poison_lane_makes_the_copy_partly_undefined(self):
         """Each lane of a vector store and of a vector load counts, and not only the first one."""
-        for name, expected in dict(unsure_copy=True, unsure_copy_lane=True, unsure_copy_loaded_lane=True, sure_copy=False).items():
+        for name, expected in dict(unsure_copy=True, unsure_copy_lane=True, unsure_copy_first_lane=True, unsure_copy_loaded_lane=True,
+                                   unsure_copy_loaded_first_lane=True, sure_copy=False).items():
             texts = [memory_cases.module({name: lines}) for lines in CASES[name][:2]]
             doc = test_memory.project(texts[0], name, "old", other=lambda: texts[1])[2].doc
             self.assertEqual(bool(region_bulk.partly_undefined(doc, region_memory.effects(doc))), expected, name)
@@ -167,8 +176,8 @@ class Reader(unittest.TestCase):
                      ["G_STORE %s(p5), %p(p1) :: (store (p5), addrspace 1)", "copy 4 %q, %s"]):
             lines = bulk_cases.lines("\n".join(text), "%x", framed=True)
             texts = [memory_cases.module(dict(f=lines))] * 2
-            doc = test_memory.project(texts[0], "f", "old", other=texts[1])[2].doc
-            self.assertRegex(region_memory.gap(doc, doc), "escaped-object", text)
+            doc = test_memory.project(texts[0], "f", "old", other=lambda: texts[1])[2].doc
+            self.assertRegex(region_memory.gap(doc, doc, ()), "escaped-object", text)
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(bulk_cases, bulk_cases.ID)), set(CASES))
@@ -197,6 +206,11 @@ class Kernel(WrongSearch, unittest.TestCase):
 
 class Theorems(test_memory.Theorems):
     FILES = ("MemoryBulk", "MemoryBulkSpec", "MemorySites", "MemoryUnread", "MemoryResize", "MemorySim", "MemoryWeave")
+
+
+class Verifier(test_stores.Verifier):
+    """MachineVerifier of the pin accepts both sides of each pair."""
+    TABLE = bulk_cases
 
 
 if __name__ == "__main__":

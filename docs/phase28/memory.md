@@ -195,7 +195,7 @@ These subcases need an operation of a later package. The field `owner` in
 | --- | --- |
 | 28B | 28A13.2, .4, .6, .9; 28A14.2, .4, .6, .9; 28A15.2 |
 | 28C | 28A13.3, .5, .7; 28A14.3, .5, .7: closed in [stores.md](stores.md). 28A15.1, 28A15.3: closed in [resize.md](resize.md) |
-| 28D | 28A13.8, .10; 28A14.8, .10 |
+| 28D | 28A13.8, .10; 28A14.8, .10: closed in [bulk.md](bulk.md) and [composition.md](composition.md) |
 
 The pairs `forward*`, `load_twice*`, `dead_store*`, `branch*` and `loop*` already run here. They show that the theorem of this stage covers
 forwarding, load removal, dead stores, branches and loops with plain accesses. The owner closes the subcase with its own evidence.

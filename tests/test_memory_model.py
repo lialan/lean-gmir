@@ -13,6 +13,7 @@ from unittest.mock import patch
 from byte_model import ModelPairs
 import bulk_cases
 import memory_cases
+import region_fixtures as fx
 import region_memory
 import region_replay
 import store_cases
@@ -27,7 +28,7 @@ from test_region_replay import edit, rebuild, reseal
 PAIRS = {"forward_apart": memory_cases, "frame_forward": memory_cases, "branch_used": memory_cases, "adjacent_byte": memory_cases,
          "order_apart": store_cases, "copy_two": bulk_cases, "copy_first_byte": bulk_cases, "region_keeps": summary_cases}
 # One other value for each entry of the model. The first four are those of a concurrent model.
-OTHER = dict(model="concurrent", scope="one-workgroup", interference="other-waves", observed="each event", modelVersion=3,
+OTHER = dict(model="concurrent", scope="one-workgroup", interference="other-waves", observed="each event", modelVersion=4,
              layout="big-endian", stores="each space is its own", constants="each byte can change", aliases="no two pointers are equal",
              objects="each pointer is valid", copies="each byte alone", observation="each event", alias="no-alias",
              validity="assumed", bytes="with-undef")
@@ -44,6 +45,7 @@ def build():
     return {n: t.build()[n] for n, t in PAIRS.items()}
 
 
+@fx.real_library_check
 class Model(ModelPairs, unittest.TestCase):
     TABLE, IDS = types.SimpleNamespace(build=build, ID={"28D13": tuple(PAIRS)}), ("28D13",)
     PROOFS = ("forward_apart", "copy_two")
@@ -75,7 +77,7 @@ class Model(ModelPairs, unittest.TestCase):
             memory, graphs = made["memory"], {s: self.read(name, f"graph.{s}.json") for s in ("old", "new")}
             self.assertEqual({k: memory[k] for k in region_memory.MODEL}, region_memory.MODEL)
             self.assertEqual(memory["interference"], self.rows[name]["memory"]["interference"])
-            self.assertTrue(made["semanticProfile"].endswith("+sequential-memory-v2"), made["semanticProfile"])
+            self.assertTrue(made["semanticProfile"].endswith("+sequential-memory-v3"), made["semanticProfile"])
             profiles[name] = {r["profile"] for r in self.read(name, "regions.json")["regions"]}
             self.assertLessEqual(profiles[name], {made["semanticProfile"]}, name)
             self.assertEqual(manifest["memoryModel"], digest(memory))

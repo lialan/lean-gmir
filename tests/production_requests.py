@@ -43,10 +43,13 @@ BINARY = ROOT / ".lake/build/bin/gmir"
 COMPARED = """
     test_analysis
     test_bits
+    test_bulk
+    test_bulk_legalizer
     test_cfg
     test_choice_production
     test_cli
     test_cli_automatic
+    test_composition
     test_control
     test_divisions
     test_entry_parity
@@ -63,6 +66,8 @@ COMPARED = """
     test_memory
     test_memory_context
     test_memory_contract
+    test_memory_kernel
+    test_memory_model
     test_memory_registry
     test_multi_result
     test_phase26_fixes
@@ -114,7 +119,7 @@ EXCLUDED = dict(
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
 OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
            historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
-           summary_cases="test_summary")
+           summary_cases="test_summary", bulk_cases="test_bulk", composition_cases="test_composition")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.

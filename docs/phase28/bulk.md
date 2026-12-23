@@ -1,7 +1,7 @@
 # Copies, moves and fills of a fixed length
 
-This document gives the meaning of `G_MEMCPY`, `G_MEMCPY_INLINE`, `G_MEMMOVE`, `G_MEMSET`,
-`G_MEMSET_INLINE` and `G_BZERO` in the theorem about a whole function (Phase 2.8, D1), and
+This document gives the meaning of `G_MEMCPY`, `G_MEMCPY_INLINE`, `G_MEMMOVE`, `G_MEMSET`
+and `G_MEMSET_INLINE` in the theorem about a whole function (Phase 2.8, D1), and
 the proof rules for them. The claim is about one execution context, with the assumption
 `interference: no-other-agent` ([memory.md](memory.md), [composition.md](composition.md)).
 
@@ -38,10 +38,20 @@ then say too much. `region_bulk.partly_undefined` finds each such source functio
 has no proof (`partly-undefined-copy`). A refutation does not need this rule, because the new side
 of a counterexample reads no poison byte.
 
+### Equal ranges of an inline copy
+
+LangRef has two answers for equal ranges of `llvm.memcpy.inline`: no overlap is permitted, and the behavior is that of
+`llvm.memcpy`, which permits equal ranges (the row `bulk-copy-inline-equal` of [coverage.json](../phase26/coverage.json)). No
+verdict depends on them. `region_bulk.reading` removes the case of equal ranges from the test on the side for which it would help
+the verdict: the new side of a proof, and the old side of a refutation. A copy between ranges that are known to be equal has no
+verdict. The theorem `CopyTest.program_runs` has both tests (`strict`).
+
+A flat pointer has the meaning that it has in an ordinary access ([architecture.md](architecture.md)).
+
 ### No verdict
 
 The operation stays in the graph as an effect without a model, and the reason is
-`unmodeled-bulk-operation`: a length that is not constant or is more than 128, a size of a memory
+`unmodeled-bulk-operation`: a length that is not constant or is more than 128, `G_BZERO` (AMDGPU has no rule for it), a size of a memory
 operand that is neither 1 nor the length, an attribute without a model, or two parts of one frame object
 that overlap or have an unknown distance. A volatile operation gives `volatile-effect`.
 
@@ -59,10 +69,25 @@ They are in [MemoryBulk.lean](../../GMIR/MemoryBulk.lean).
 | `between` | Some new loads run before an old store. This is the expansion of a move, where each load comes first |
 | `forgetChoice`, `newSite` | A choice on one side only, for example an unused `G_IMPLICIT_DEF` ([MemoryVector.lean](../../GMIR/MemoryVector.lean), [MemorySites.lean](../../GMIR/MemorySites.lean)) |
 
+## Output of the Legalizer
+
+The fixture `tests/gmir/fixtures/bulk-legalizer` is one run of LLVM's `Legalizer` for AMDGPU on the IR in its `input.ll`
+([test_bulk_legalizer.py](../../tests/test_bulk_legalizer.py)). Six expansions are proved: `copy_word`, `copy_local`,
+`copy_inline`, `move_word`, `fill_word` and `fill_zero`. With one changed operand each of them is refuted. Strict replay
+accepts all twelve.
+
+Two expansions of the same run are correct and have no verdict. Stage D owns both gaps:
+
+- `copy_two_accesses`: the second address is `inbounds G_PTR_ADD`. This flag needs the object of the pointer
+  ([pointers.md](pointers.md)), so each expansion with more than one access has this limit.
+- `copy_constant`: the load is `dereferenceable invariant`. An ordinary load with these attributes has the same gap
+  ([loads.md](loads.md)).
+
 ## Limits
 
 - A copy with a partly undefined source is weaker than in LangRef (see above). Stage D decides whether the claim about such an
   entry state must also cover the defined bytes.
+- A pair with an inline copy between unknown ranges on the new side has no proof, also if the old side has the same copy.
 - `words_to_copy`, `move_up_bytes` and `move_down_bytes` are correct pairs without a proof. The new
   side has a test, or stores before its last load, and no rule shows that this is safe.
 - `copy_then_load_tested` is a correct pair without a proof: the facts of the two cases do not go to
@@ -75,10 +100,10 @@ expected results were written before the first run. Three changed after it, and 
 
 | Item | Evidence |
 | --- | --- |
-| 28D01 | Guard bytes T (`moved`). `copy_word`, `copy_two`, `copy_four`, `copy_vector`, `copy_five`, `copy_seven`, `copy_inline`, `copy_local`, `copy_constant`, `copy_itself`, `copy_loaded`, `copy_frame*`, `copy_path` P. `copy_first_byte`, `copy_last_byte`, `copy_short`, `copy_long`, `copy_behind*`, `copy_moved`, `copy_deleted`, `copy_aligned`, `copy_path_always` R |
+| 28D01 | Guard bytes T (`moved`). `copy_word`, `copy_two`, `copy_four`, `copy_vector`, `copy_five`, `copy_seven`, `copy_inline`, `copy_inline_local`, `copy_inline_plain`, `copy_local`, `copy_constant`, `copy_itself`, `copy_loaded`, `copy_frame*`, `copy_path` P. `copy_first_byte`, `copy_last_byte`, `copy_short`, `copy_long`, `copy_behind*`, `copy_moved`, `copy_deleted`, `copy_aligned`, `copy_inline_byte`, `copy_path_always` R. `copy_inline_new`, `copy_inline_equal`, `copy_inline_itself`, `unsure_*` G |
 | 28D02 | Both examples T. `move_up`, `move_down`, `move_words` P. `move_up_wrong`, `move_down_wrong`, `move_*_bytes_wrong`, `move_words_early` R |
 | 28D03 | The test T. `move_to_copy` R with an overlap that the source permits. `copy_to_move`, `move_to_copy_known`, `move_to_copy_local` P. `words_to_copy_overlap` R |
-| 28D04 | The bytes T. `fill_word`, `fill_five`, `fill_bytes`, `fill_known`, `fill_zero`, `fill_loaded` P. `fill_value`, `fill_short`, `fill_long`, `fill_before` R. `nothing_*` P with a null pointer and with an address that is not aligned, `nothing_read`, `nothing_one` R. `unknown_*` G |
+| 28D04 | The bytes T. `fill_word`, `fill_five`, `fill_bytes`, `fill_known`, `fill_zero`, `fill_inline`, `fill_loaded` P. `fill_value`, `fill_short`, `fill_long`, `fill_inline_long`, `fill_before` R. `nothing_*` P with a null pointer and with an address that is not aligned, `nothing_read`, `nothing_one` R. `unknown_*` G |
 
 An interpreter that copies byte after byte ([byte_model.py](../../tests/byte_model.py)) checks each P and R.
 
@@ -88,4 +113,5 @@ An interpreter that copies byte after byte ([byte_model.py](../../tests/byte_mod
 lake build
 lake env lean tests/RegionBulk.lean
 python3 tests/test_bulk.py
+python3 tests/test_bulk_legalizer.py
 ```
