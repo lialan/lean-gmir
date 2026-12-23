@@ -409,6 +409,10 @@ class Passes(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual([*differences(name, self.captured(k), sides)], [])
                 self.assertTrue([*differences(name, self.captured(k), sides[::-1])])
+                # The module part counts too: another byte order gives the lanes another meaning.
+                other = [x.replace('target datalayout = "e-', 'target datalayout = "E-') for x in sides]
+                self.assertTrue(all(a != b for a, b in zip(sides, other, strict=True)))
+                self.assertEqual(len([*differences(name, self.captured(k), other)]), 2)
         for path in self.root.glob("changed-*.mir"):
             self.assertIsNone(legal_mir.errors(LLC, path.read_text()), path.name)
 

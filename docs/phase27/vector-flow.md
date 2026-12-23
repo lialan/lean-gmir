@@ -85,7 +85,8 @@ exactly the changed lane is wrong and defined.
 
 The variants of the LLVM test change only the result of the pass: lane 1 gets the value of
 lane 0. The old side is the capture of the untouched test. `differences` compares both sides
-of each variant with the snapshots of the product. One variant (`masked_in_arm`) has the same
+of each variant with the snapshots of the product, and also the module part with the data
+layout. One variant (`masked_in_arm`) has the same
 change on both sides, so that the fact of the combiner is wrong for lane 1. The other five
 change only the new side.
 

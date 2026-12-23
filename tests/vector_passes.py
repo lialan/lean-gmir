@@ -63,6 +63,13 @@ def variant(k, before, after):
     return out
 
 
+def module_of(text):
+    """The module part of a snapshot: data layout, target and IR. llc writes the path of its input there, and only the folder of it
+    can differ between two runs."""
+    head = re.split(r"(?m)^(?=---\nname: )", text)[0]
+    return re.sub(r"""(?m)^(  ; ModuleID = '|  source_filename = ")[^'"\n]*/""", r"\1", head)
+
+
 def parts_of(text):
     """The complete text of each function of a snapshot."""
     return {re.match(r"---\nname: +(\S+)", x)[1]: x.rstrip("\n") for x in re.split(r"(?m)^(?=---\nname: )", text)[1:]}
@@ -72,6 +79,8 @@ def differences(name, captured, changed):
     """What is wrong with the two sides of a variant. `captured` has the snapshots of the pass. Only the change of VARIANTS is allowed."""
     _, where, old, new, _ = VARIANTS[name]
     for side, before, after in zip(("base", "head"), captured, changed, strict=True):
+        if module_of(before) != module_of(after):
+            yield f"{name}: the module part of the {side} side is not that of the capture"
         want = parts_of(before)[name]
         if where in (side, "both"):
             want = want.replace(old, new)
