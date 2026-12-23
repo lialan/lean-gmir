@@ -80,6 +80,10 @@ The search proposes facts and is not trusted. The kernel computes each one again
 
 `choose` has no counterpart for the new side.
 
+These facts are not the facts of [facts.md](../phase27/facts.md) and [joins.md](../phase27/joins.md). Those belong to the
+theorem about a program without memory. In a program with memory, `MemRel.crosses` carries the facts of this document into
+another block (`path-facts`), see [forms.md](forms.md#control-flow).
+
 ## Repeated loads
 
 The proof needs that the memory still has the value of the first load. A store that can

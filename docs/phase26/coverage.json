@@ -1818,7 +1818,7 @@
     "baseline": "Revision 5. memory_gaps blocks each function claim until 28A has the theorem."
    },
    {"component": "Memory operands of the index", "files": ["integration/analysis.py"], "names": ["sizeBytes"], "owner": "28B", "baseline": "For queries only. No proof reads it."},
-   {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks"], "owner": "27-A", "baseline": "In production for registers. A load is no source of a fact yet. See interfaces."},
+   {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean", "GMIR/LoadFacts.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks", "rowFact_spec"], "owner": "27-A", "baseline": "In production for registers of a program without memory. In a program with memory, a load is a source of facts about bits (28B), and GMIR/MemoryFlow.lean carries them into other blocks. See interfaces."},
    {
     "component": "Alias of two accesses",
     "files": ["integration/region_memory.py"],
@@ -1890,7 +1890,7 @@
     "id": "path-facts",
     "status": "AVAILABLE",
     "neededBy": ["28B10", "28C07", "28C08", "28C09"],
-    "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact.",
+    "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact. GMIR/JoinFacts.lean and GMIR/ChoiceFacts.lean have it for a program without memory. GMIR/MemoryFlow.lean has it for a program with memory.",
     "withoutIt": "No PROVED for an access or an alias statement that needs the condition of a path."
    },
    {
