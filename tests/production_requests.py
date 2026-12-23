@@ -56,6 +56,8 @@ COMPARED = """
     test_legalizer
     test_library_cache
     test_live_extraction
+    test_memory_contract
+    test_memory_registry
     test_multi_result
     test_phase26_fixes
     test_pipeline

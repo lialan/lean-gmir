@@ -3,7 +3,6 @@
 `Registry` needs no tool. `Pinned` reads the pinned revision from the llvm-project repository in LLVM_SRC (default
 ~/llvm-project) and skips itself without it. `Historical` runs `gmir diff` for the nine historical load cases.
 """
-from concurrent.futures import ThreadPoolExecutor
 from functools import cache
 import hashlib
 import json
@@ -186,8 +185,7 @@ def canonical(lines):
 class Pinned(unittest.TestCase):
     def test_each_citation_is_a_text_of_the_pin(self):
         rows = {k: x for k, x in MEMORY["evidence"].items() if x["repo"] == "llvm"}
-        with ThreadPoolExecutor(8) as pool:
-            list(pool.map(show, sorted({x["path"] for x in rows.values() if "treeAbsent" not in x})))
+        each(show, sorted({x["path"] for x in rows.values() if "treeAbsent" not in x}))     # Fills the cache.
         for name, x in rows.items():
             with self.subTest(name):
                 if "treeAbsent" in x:
