@@ -15,8 +15,10 @@ from unittest import mock
 
 import region_fixtures as fx
 import families
+import convert_cases
 import float_arith_cases
 import float_cases
+import load_cases
 import memory_cases
 import region_compose
 import region_memory
@@ -82,6 +84,27 @@ def conversions():
     return out
 
 
+def integers():
+    """Conversions of an integer (families/conversions.py) with an operation of $vgpr0 and $vgpr1 on both sides.
+
+    A conversion to f32 is an expression of the program and no site, so the claim with the range stays possible. An i32 value to
+    bf16 is a site of `FPProgram`. The operands of the field and of the product are always in the range.
+    """
+    head = ["%0:_(i32) = COPY $vgpr0", "%50:_(i32) = COPY $vgpr1", "%51:_(i32) = G_CONSTANT i32 15", "%52:_(i32) = G_CONSTANT i32 1",
+            "%53:_(i32) = G_AND %50, %51", "%54:_(i32) = G_AND %0, %51"]
+    code = dict(register="%57:_(i32) = G_UBFX %0, %53(i32), %52", product="%57:_(i32) = G_SMULFIX %53, %54, 1")
+    site = [[f"%7:_(bf16) = G_{sign}ITOFP %0(i32)", "%9:_(i32) = G_ZEXT %7(bf16)"] for sign in "SU"]
+    pairs = {f"{name}_{mask}": (*([x for x in side if "$vgpr" not in x] for side in convert_cases.bounded(
+        "U", convert_cases.masked(mask))), expected) for name, mask, expected in (("trip", 0xFFFFFF, PROVED), ("trip", 0x1FFFFFF, REFUTED))}
+    out = {}
+    for name, line in code.items():
+        for kind, (old, new, expected) in pairs.items():
+            out[f"{kind}_{name}"] = *([*head, line, *lines, f"$vgpr4 = COPY {result}(i32)", "$vgpr1 = COPY %57(i32)"]
+                                      for lines, result in ((old, "%9"), (new, "%7"))), expected
+        out["site_" + name] = *([*head, line, *lines, "$vgpr4 = COPY %9(i32)", "$vgpr1 = COPY %57(i32)"] for lines in site), None
+    return out
+
+
 # The operations of `memory`, and if a claim about each one needs no range.
 DECIDED = dict(register=False, product=False, constant=True, saturated=True)
 
@@ -89,7 +112,8 @@ DECIDED = dict(register=False, product=False, constant=True, saturated=True)
 def memory():
     """A store of %x to the address %p with another calculation of the address, and a store of another value.
 
-    Both sides return the same operation of %x and %y. The operands are always in the range.
+    Both sides return the same operation of %x and %y. The operands are always in the range. The pairs `extend` and `sign`
+    load one byte: a load without a rule for the high bits and a mask against G_ZEXTLOAD, and G_ZEXTLOAD against G_SEXTLOAD.
     """
     entry = "%fifteen = 15\n%nine = 9\n%one = 1\n%left:_(i32) = G_AND %x, %fifteen\n%right:_(i32) = G_AND %y, %fifteen\n"
     code = dict(register="%r:_(i32) = G_UBFX %x, %right(i32), %one\n", product="%r:_(i32) = G_SMULFIX %left, %right, 1\n",
@@ -99,6 +123,12 @@ def memory():
         for kind, old, new, expected in (("address", "%at = %p + 0\nstore i32 %x, %at", "store i32 %x, %p", PROVED),
                                          ("value", "store i32 %x, %p", "store i32 %y, %p", REFUTED)):
             sides = [memory_cases.lines(entry + line + x) for x in (old, new)]
+            out[f"{kind}_{name}"] = *sides, expected if DECIDED[name] else None
+        # A load with free high bits has too many executions for a search of a counterexample, so `sign` starts from G_ZEXTLOAD.
+        for kind, old, new, expected in (("extend", "%w = load i32 s8 %p\n%v = and i32 %w, 255", "zload", PROVED),
+                                         ("sign", "%v = zload i32 s8 %p", "sload", REFUTED)):
+            sides = [load_cases.lines(entry + line.replace("%r:", "%u:") + x + "\n%r = xor i32 %u, %v")
+                     for x in (old, f"%v = {new} i32 s8 %p")]
             out[f"{kind}_{name}"] = *sides, expected if DECIDED[name] else None
     return out
 
@@ -290,6 +320,13 @@ class Conversions(Combined, unittest.TestCase):
     @staticmethod
     def run_cases(here, cases):
         return run_pairs(here, cases, legalized=False)
+
+
+@fx.real_library_check
+class Integers(Combined, unittest.TestCase):
+    THEOREMS = {PROVED: "Program.RefinesInRange", REFUTED: "Program.RefutedInRange"}
+    build = staticmethod(integers)
+    run_cases = Conversions.run_cases
 
 
 @fx.real_library_check

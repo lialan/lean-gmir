@@ -153,6 +153,10 @@ search does not propose one, so the report has the reason of the composition wit
 example a field with constants, has no such limit.
 `test_range_facts.py` has the cases.
 
+A [conversion between an integer and `f16`, `f32` or `f64`](../families/conversions.md) is an expression and no site, so a function with
+it and an operation with a range gets a claim with the range. A conversion with a site, for example `i32` to `bf16`, gets no verdict.
+An [extending load](../phase28/loads.md) is a memory access.
+
 ### Standalone rewrites of a division
 
 `integration/models.py` matches the lowering of a fixed-point division in a rewrite without a function. The lowering theorem

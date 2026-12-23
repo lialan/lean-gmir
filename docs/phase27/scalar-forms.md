@@ -46,9 +46,9 @@ No opcode has the state `OPEN`. These forms of supported opcodes are open:
 | Entry | State |
 |---|---|
 | `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | WAITS FOR 27-B |
-| The flag `unpredictable` of `G_SELECT` | WAITS FOR 27-B |
+| The flag `unpredictable` of `G_SELECT`, and the flag `samesign` of `G_ICMP` | WAITS FOR 27-B |
 | A function that needs [contextual facts](facts.md) and has choices and an operation with a [range](fields-and-fixed-point.md#combinations-with-other-parts-of-the-function-model) | WAITS FOR 27-B |
-| A function that has a [floating-point conversion or floating-point arithmetic](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
+| A function that has a floating-point operation with a [site](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
 | A function that has a [memory access](../phase28/memory.md) and an operation with a range | WAITS FOR 27-B |
 | A function that needs another order of its instructions, for example for the lanes of a [vector](vectors.md), and has choices and an operation with a range | WAITS FOR 27-B |
 

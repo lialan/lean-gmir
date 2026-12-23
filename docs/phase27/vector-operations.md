@@ -103,7 +103,7 @@ its revision (`4991ea572754f3b9411c6ec4afc8ccf506369633` when this document was 
 
 | Item | Waits for | Interface now | Closed by |
 | --- | --- | --- | --- |
-| Lanes of a comparison result, a condition or a carry with more than one bit, and the flag `samesign` | WAITS FOR 27-Bcore: the scalar rule | The reader refuses the scalar form and so each lane. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-C. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
+| Lanes of a comparison result, a condition or a carry with more than one bit, and the flag `samesign` | WAITS FOR 27-B: the scalar rule ([scalar-forms.md](scalar-forms.md)) | The reader refuses the scalar form and so each lane. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-C. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
 
 ## Acceptance cases
 

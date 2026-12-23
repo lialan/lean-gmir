@@ -85,7 +85,8 @@ def split(key):
 def modeled(key):
     """The reader gives the operation of the key a meaning: a family declares it, and its immediate is a listed value.
 
-    A `derived` operation has none there. A form with a free rounding direction has none either: its value is a choice.
+    A `derived` operation has none there: `Family.lower` writes it after the reader. A form with a free rounding direction has
+    none either: its value is a choice.
     """
     op, _ = split(key)
     return op is not None and not op.derived and permitted(op, key)
