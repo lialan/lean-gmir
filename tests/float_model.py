@@ -137,8 +137,18 @@ def arithmetic(op, fmt, xs, target):
     return [y for f in dict.fromkeys(some) for y in both_signs(fmt, f)]
 
 
+def canonical_path(x, target):
+    """G_FCANONICALIZE of the bf16 number `x` as the legalizer calculates it: G_FPEXT to f32, G_FCANONICALIZE of f32 and G_FPTRUNC
+    to bf16. Each instruction has its own choice. A conversion has the text of LangRef.md or its own lowering."""
+    steps = [target._replace(widened=w) for w in (False, True)]
+    return {z for s in steps for y in convert("bf16", "f32", x, s) for m in canonicalize("f32", y, target) for t in steps
+            for z in convert("f32", "bf16", m, t)}
+
+
 def canonicalize(fmt, x, target):
     if not nan(fmt, x):
+        if fmt == "bf16" and target.widened:
+            return sorted(canonical_path(x, target))
         out, given = ("preservesign" if k == "positivezero" and target.same_sign else k for k in target.modes(fmt))
         y = flush(given, fmt, x)
         return list(dict.fromkeys(([] if target.mandated else [y]) + [flush(out, fmt, y)]))

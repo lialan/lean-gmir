@@ -14,7 +14,8 @@ of a target. tests/test_region_arith.py runs this file and compares the number o
 namespace RegionArithTest
 open GMIR
 
-def one (A : List FPInst) (obs : List (Nat × Nat)) : FPProgram := ⟨[⟨A, .ret "ret" obs⟩], rfl⟩
+def one (A : List FPInst) (obs : List (Nat × Nat)) (direct : A.all FPInst.direct = true := by rfl) : FPProgram :=
+  ⟨[⟨A, .ret "ret" obs⟩], rfl, by simp [FPBlock.direct, direct]⟩
 def value : FPProgram := one [] [(32, 0)]
 def constant (d c : Nat) : FPProgram := one [.base (.det ⟨32, d, .lit (BitVec.ofNat 32 c)⟩)] [(32, d)]
 def binary (op : FPArithOp) (c : Nat) : FPProgram :=

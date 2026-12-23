@@ -562,6 +562,8 @@
       "test_float_modes.Lean.test_the_python_results_are_the_lean_results",
       "test_float_modes.Semantics.test_the_cases_are_complete",
       "test_float_modes.Compiler.test_the_lowering",
+      "test_float_modes.RealCanonicalize.test_canonicalize_of_bf16",
+      "test_float_modes.Semantics.test_the_path_of_canonicalize",
       "test_float_modes.Environment.test_the_modes_of_an_operation",
       "test_float_modes.Lean.test_theorems"
      ]
@@ -3650,6 +3652,18 @@
    "places": [
     "docs/phase29/arithmetic.md",
     "integration/families/floats.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "G_FCANONICALIZE of bf16, if an input mode or an output mode of bf16 or f32 is not ieee",
+   "answer": "No verdict, reason fp-environment-open",
+   "reason": "The lowering is G_FPEXT to f32, G_FCANONICALIZE of f32 and G_FPTRUNC, and each step has its own flush. canonAt is one operation and does not have each result of the path",
+   "interface": "site_modes (integration/float_env.py), FPInst.direct (GMIR/FPProgram.lean), canonical_path (tests/float_model.py)",
+   "closes": "29-D",
+   "places": [
+    "docs/families/floats.md",
+    "integration/float_env.py"
    ]
   }
  ]

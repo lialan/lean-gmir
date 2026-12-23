@@ -71,7 +71,8 @@ def inverseNew : List FPInst := [arg0, lit 1 0x3f800000, .arith .div .single 2 1
 
 def out1 : List (Nat × Nat) := [(32, vgpr0)]
 def out2 : List (Nat × Nat) := [(32, vgpr0), (32, vgpr1)]
-def function (obs : List (Nat × Nat)) (A : List FPInst) : FPProgram := oneBlock "fixture-end" obs A
+def function (obs : List (Nat × Nat)) (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  oneBlock "fixture-end" obs A direct
 
 def Claim (expected : Bool) (old new : FPProgram) : Prop := if expected then old.Refines new else old.Refuted new
 
@@ -135,19 +136,19 @@ theorem cast_refines {x x' y y' : Value 32} (h : Refines x y) (p : x = x') (q : 
 def entry (x y : Nat) : Regs := entryRegs [(32, vgpr0, x), (32, vgpr1, y)]
 def ins : List (Nat × Nat) := [(32, vgpr0), (32, vgpr1)]
 
-theorem refines {A B : List FPInst}
+theorem refines {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
     (ok : fpRegionOK {} A B (ins.map fun i => (i.1, i.2, i.2)) (out1.map fun o => (o.1, o.2, o.2)) (afterBlock out1) = true)
     (H : ∀ env (so sn : Regs), Refines (so 32 vgpr0) (sn 32 vgpr0) → Refines (so 32 vgpr1) (sn 32 vgpr1) →
       ∀ ns : List Nat, ∃ ms to tn, fpRun env A ms so = some to ∧ fpRun env B ns sn = some tn ∧
-        Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A).Refines (function out1 B) :=
+        Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A da).Refines (function out1 B db) :=
   refines_of_runs (ins := ins) ok (by decide +kernel) fun env so sn h ns => by
     obtain ⟨ms, to, tn, a, b, c⟩ := H env so sn (h (32, vgpr0) (by decide)) (h (32, vgpr1) (by decide)) ns
     exact ⟨ms, to, tn, a, b, fun o m => by cases List.mem_singleton.1 m; exact c⟩
 
 /-- One observed register differs for each choice of the old function. -/
-theorem differs {A B : List FPInst} (z : Regs) (ms : List Nat)
+theorem differs {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (z : Regs) (ms : List Nat)
     (H : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ ∀ ns, ∃ to, fpRun env A ns z = some to ∧
-      ¬ Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A).Refuted (function out1 B) :=
+      ¬ Refines (to 32 vgpr0) (tn 32 vgpr0)) : (function out1 A da).Refuted (function out1 B db) :=
   refuted_of_run z ms fun env => by
     obtain ⟨tn, run, old⟩ := H env
     refine ⟨tn, run, fun ns => ?_⟩

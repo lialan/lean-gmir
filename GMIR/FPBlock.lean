@@ -13,19 +13,22 @@ namespace GMIR
 open RegionCore
 
 /-- A function with one block. `obs` are the observed registers. -/
-def oneBlock (tag : String) (obs : List (Nat × Nat)) (A : List FPInst) : FPProgram := ⟨[⟨A, .ret tag obs⟩], rfl⟩
+def oneBlock (tag : String) (obs : List (Nat × Nat)) (A : List FPInst)
+    (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  ⟨[⟨A, .ret tag obs⟩], rfl, FPBlock.direct_one direct⟩
 
 /-- After the block: the observed registers are related, and nothing is known about the first 64 registers. -/
 def afterBlock (obs : List (Nat × Nat)) : Rel := { kill := 0xffffffffffffffff, pairs := obs.map fun o => (o.1, o.2, o.2) }
 
 /-- `ins` are the registers that the two functions read before a write. -/
 theorem refines_of_runs {tag : String} {obs ins : List (Nat × Nat)} {A B : List FPInst}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
     (ok : fpRegionOK {} A B (ins.map fun i => (i.1, i.2, i.2)) (obs.map fun o => (o.1, o.2, o.2)) (afterBlock obs) = true)
     (term : termOK (fun _ => {}) (afterBlock obs) (.ret tag obs) (.ret tag obs) = true)
     (H : ∀ env (so sn : Regs), (∀ i ∈ ins, GMIR.Refines (so i.1 i.2) (sn i.1 i.2)) → ∀ ns : List Nat,
       ∃ ms to tn, fpRun env A ms so = some to ∧ fpRun env B ns sn = some tn ∧
         ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
-    (oneBlock tag obs A).Refines (oneBlock tag obs B) := by
+    (oneBlock tag obs A da).Refines (oneBlock tag obs B db) := by
   refine FPProgram.refines_of_block (.region (.of_coins fun env so sn hin ns => ?_) ok) term
   obtain ⟨ms, to, tn, ea, eb, out⟩ := H env so sn (fun i m => hin _ (List.mem_map.2 ⟨i, m, rfl⟩)) ns
   refine ⟨ms, ?_⟩
@@ -41,9 +44,10 @@ theorem related_seen {to tn : Regs} : ∀ {os : List (Nat × Nat)}, (∀ o ∈ o
 
 /-- Both functions start from one register file `s`. The old function can have undefined behavior there. -/
 theorem refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
     (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms, fpRun env A ms s = none ∨ ∃ to tn, fpRun env A ms s = some to ∧
       fpRun env B ns s = some tn ∧ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
-    (oneBlock tag obs A).Refines (oneBlock tag obs B) := by
+    (oneBlock tag obs A da).Refines (oneBlock tag obs B db) := by
   intro env
   refine ChoiceProgram.refines_of_steps (fun c c' => c' = c) (fun _ => rfl) fun {c c'} e u r' st => ?_
   subst e
@@ -74,10 +78,11 @@ theorem seen_related {to tn : Regs} : ∀ {os : List (Nat × Nat)},
     · exact seen_related h.2 o mem
 
 /-- `ms` is one execution of the new function from `z`. No execution of the old function allows its results. -/
-theorem refuted_of_run {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst} (z : Regs) (ms : List Nat)
+theorem refuted_of_run {tag : String} {obs : List (Nat × Nat)} {A B : List FPInst}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (z : Regs) (ms : List Nat)
     (H : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ ∀ ns, ∃ to, fpRun env A ns z = some to ∧
       ¬ ∀ o ∈ obs, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
-    (oneBlock tag obs A).Refuted (oneBlock tag obs B) := by
+    (oneBlock tag obs A da).Refuted (oneBlock tag obs B db) := by
   refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, old⟩ := H env
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩

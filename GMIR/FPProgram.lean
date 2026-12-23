@@ -17,7 +17,8 @@ The claim holds for EACH `FPEnv`, because the pin does not give the "extra" NaN
 payloads and the canonical NaN of a target. A refutation holds for each one too.
 
 The denormal modes are a part of the instruction (`castIn`, `canonIn`), so two modes give two programs and two
-claims. An instruction in the default mode is `cast` or `canon`.
+claims. An instruction in the default mode is `cast` or `canon`. A program cannot contain `G_FCANONICALIZE` of `bf16` in
+another mode (`FPInst.direct`), so no claim and no refutation names one.
 
 A proof is a list of steps, as for `ChoiceProgram`. `FPSim` also carries facts about
 the old side: the result of an earlier site, which the old side selected.
@@ -96,15 +97,46 @@ theorem FPInst.compile_rename (env : FPEnv) (f : Nat → Nat) (i : FPInst) :
 
 def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.map (FPInst.compile env)
 
+/-- The instruction has a meaning. `canonAt` is one operation. The pin calculates `G_FCANONICALIZE` of `bf16` as `G_FPEXT` to
+    `f32`, `G_FCANONICALIZE` of `f32` and `G_FPTRUNC`, and each of the three can flush its result. `canonAt` does not have each
+    result of that path, so the form is refused in a denormal mode. Stage 29-D owns it. -/
+def FPInst.direct : FPInst → Bool
+  | .canonIn _ _ f _ _ => decide (f ≠ .bfloat)
+  | _ => true
+
+theorem FPInst.direct_rename (f : Nat → Nat) (i : FPInst) : (i.rename f).direct = i.direct := by cases i <;> rfl
+
+theorem FPInst.direct_append {A B : List FPInst} (a : A.all FPInst.direct = true) (b : B.all FPInst.direct = true) :
+    (A ++ B).all FPInst.direct = true := by
+  simp only [List.all_append, a, b, Bool.and_self]
+
+theorem FPInst.direct_det (A : List Inst) : (A.map fun i => FPInst.base (.det i)).all FPInst.direct = true :=
+  List.all_eq_true.2 fun _ m => by obtain ⟨_, _, rfl⟩ := List.mem_map.1 m; rfl
+
+/-- Closes `A.all FPInst.direct = true` for a given list, or for a list with parts that have a hypothesis. -/
+syntax "fp_direct" : tactic
+macro_rules
+  | `(tactic| fp_direct) => `(tactic| first
+      | assumption
+      | rfl
+      | exact FPInst.direct_det _
+      | exact FPInst.direct_append (by fp_direct) (by fp_direct))
+
 structure FPBlock where
   insts : List FPInst
   term : Jump
+
+def FPBlock.direct (b : FPBlock) : Bool := b.insts.all FPInst.direct
+
+theorem FPBlock.direct_one {A : List FPInst} {j : Jump} (direct : A.all FPInst.direct = true) :
+    [(⟨A, j⟩ : FPBlock)].all FPBlock.direct = true := by simp [FPBlock.direct, direct]
 
 def FPBlock.at (env : FPEnv) (b : FPBlock) : ChoiceBlock := ⟨compileAll env b.insts, b.term⟩
 
 structure FPProgram where
   blocks : List FPBlock
   closed : closedTerms (blocks.map FPBlock.term) = true
+  direct : blocks.all FPBlock.direct = true
 
 theorem ChoiceProgram.ext {p q : ChoiceProgram} (h : p.blocks = q.blocks) : p = q := by
   cases p; cases q; cases h; rfl
@@ -164,9 +196,18 @@ theorem FPProgram.relabel_closed {p : FPProgram} {order inv : List Nat} (ok : p.
   rw [e, relabelFP_at]
   exact h
 
+theorem FPProgram.relabel_direct (p : FPProgram) (order inv : List Nat) :
+    (relabelFP p.blocks order inv).all FPBlock.direct = true := by
+  simp only [relabelFP, List.all_map, List.all_eq_true]
+  intro i _
+  show FPBlock.direct ((p.blocks[i]?).getD FPBlock.stop) = true
+  cases e : p.blocks[i]? with
+  | none => rfl
+  | some b => exact List.all_eq_true.1 p.direct b (List.mem_of_getElem? e)
+
 def FPProgram.relabel (p : FPProgram) (order inv : List Nat)
     (ok : p.relabelOK order inv = true := by decide +kernel) : FPProgram :=
-  ⟨relabelFP p.blocks order inv, FPProgram.relabel_closed ok⟩
+  ⟨relabelFP p.blocks order inv, FPProgram.relabel_closed ok, p.relabel_direct order inv⟩
 
 /-- The claim does not depend on the block order of the new side. -/
 theorem FPProgram.Refines.relabel {old new : FPProgram} {order inv : List Nat}
@@ -191,8 +232,16 @@ theorem FPProgram.rename_closed (p : FPProgram) (f : Nat → Nat) :
   simp only [FPProgram.at, List.map_map] at h ⊢
   exact h
 
+theorem FPProgram.rename_direct (p : FPProgram) (f : Nat → Nat) :
+    (p.blocks.map (FPBlock.rename f)).all FPBlock.direct = true := by
+  have same : FPBlock.direct ∘ FPBlock.rename f = FPBlock.direct := funext fun b => by
+    simp only [Function.comp, FPBlock.direct, FPBlock.rename, List.all_map]
+    exact congrArg (b.insts.all ·) (funext fun i => i.direct_rename f)
+  rw [List.all_map, same]
+  exact p.direct
+
 def FPProgram.rename (p : FPProgram) (f : Nat → Nat) : FPProgram :=
-  ⟨p.blocks.map (FPBlock.rename f), p.rename_closed f⟩
+  ⟨p.blocks.map (FPBlock.rename f), p.rename_closed f, p.rename_direct f⟩
 
 /-- The test of `ChoiceProgram.readsOK`. It reads no environment. -/
 def FPProgram.readsOK (p : FPProgram) (x : Widths) (G : List Nat) : Bool := (p.at .none).readsOK x G
@@ -954,15 +1003,17 @@ theorem FPSim.choices {D D' : Rel} {F : List OldFact} {A B : List FPInst} (h : F
 theorem FPProgram.refines_at_of_block {env : FPEnv} {A B : List FPInst} {D : Rel} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
+    {da : [(⟨A, ja⟩ : FPBlock)].all FPBlock.direct = true} {db : [(⟨B, jb⟩ : FPBlock)].all FPBlock.direct = true}
     (sim : ChoicesSim {} (compileAll env A) (compileAll env B) D) (term : termOK (fun _ => {}) D ja jb = true) :
-    ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) :=
+    ((⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb, db⟩ : FPProgram).at env) :=
   ChoiceProgram.refines_of_blocks (fun _ => {}) (by decide) (.cons (.mk sim term) (.nil _))
 
 theorem FPProgram.refines_of_block {A B : List FPInst} {D : Rel} {F : List OldFact} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
     {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
+    {da : [(⟨A, ja⟩ : FPBlock)].all FPBlock.direct = true} {db : [(⟨B, jb⟩ : FPBlock)].all FPBlock.direct = true}
     (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D ja jb = true) :
-    (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refines ⟨[⟨B, jb⟩], hb⟩ :=
+    (⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).Refines ⟨[⟨B, jb⟩], hb, db⟩ :=
   fun env => FPProgram.refines_at_of_block (sim.choices env) term
 
 /-! ## Refutation of one block
@@ -973,12 +1024,13 @@ GMIR/FPRefute.lean has the test that the production path uses. -/
     allows it. `ns` is arbitrary: the proof covers each source choice. -/
 theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
-    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
+    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
+    {da : [(⟨A, ja⟩ : FPBlock)].all FPBlock.direct = true} {db : [(⟨B, jb⟩ : FPBlock)].all FPBlock.direct = true} (z : Regs)
     (H : ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
-    ¬ ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb⟩ : FPProgram).at env) := by
+    ¬ ((⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).at env).Refines ((⟨[⟨B, jb⟩], hb, db⟩ : FPProgram).at env) := by
   obtain ⟨ms, tn, o', run, done, src⟩ := H
-  have only : ∀ r, ((⟨[⟨A, ja⟩], ha⟩ : FPProgram).at env).StepTo (Program.init z) r →
+  have only : ∀ r, ((⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).at env).StepTo (Program.init z) r →
       ∃ o, r = .done o ∧ ¬ ObsRefines o o' := by
     rintro r (⟨g, _⟩ | ⟨b, m, g, rs, e⟩)
     · cases g
@@ -1001,10 +1053,11 @@ theorem FPProgram.not_refines_of_block {env : FPEnv} {A B : List FPInst} {ja jb 
 
 theorem FPProgram.refuted_of_block {A B : List FPInst} {ja jb : Jump}
     {ha : closedTerms ([(⟨A, ja⟩ : FPBlock)].map FPBlock.term) = true}
-    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true} (z : Regs)
+    {hb : closedTerms ([(⟨B, jb⟩ : FPBlock)].map FPBlock.term) = true}
+    {da : [(⟨A, ja⟩ : FPBlock)].all FPBlock.direct = true} {db : [(⟨B, jb⟩ : FPBlock)].all FPBlock.direct = true} (z : Regs)
     (H : ∀ env, ∃ ms tn o', fpRun env B ms z = some tn ∧ jb.exec tn = .done o' ∧
       ∀ ns, ∃ to o, fpRun env A ns z = some to ∧ ja.exec to = .done o ∧ ¬ ObsRefines o o') :
-    (⟨[⟨A, ja⟩], ha⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb⟩ :=
+    (⟨[⟨A, ja⟩], ha, da⟩ : FPProgram).Refuted ⟨[⟨B, jb⟩], hb, db⟩ :=
   fun env => FPProgram.not_refines_of_block z (H env)
 
 /-! ## Programs without a site
@@ -1017,6 +1070,7 @@ def _root_.GMIR.ChoiceProgram.withFP (p : ChoiceProgram) : FPProgram where
     have h := p.closed
     rw [List.map_map]
     exact h
+  direct := by simp [FPBlock.direct, FPInst.direct]
 
 theorem ChoiceProgram.withFP_at (p : ChoiceProgram) (env : FPEnv) : p.withFP.at env = p := by
   refine ChoiceProgram.ext ?_

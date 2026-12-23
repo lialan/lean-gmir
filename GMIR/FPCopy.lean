@@ -539,4 +539,32 @@ theorem copyAll_pure : ∀ {A : Flagged} {M : Names} {k : Nat}, ∀ x ∈ (copyA
       simp only [copyAll, c] at m
       exact copyAll_pure x m
 
+/-- An operation and its copy have the same condition of `FPProgram`. -/
+theorem copyInst_direct {k : Nat} {i j : FPInst} {M : Names} (e : copyInst M k i = some j) : j.direct = i.direct := by
+  cases i with
+  | base i =>
+    cases i with
+    | det i => obtain ⟨w, d, x⟩ := i; cases x <;> cases e; rfl
+    | _ => cases e
+  | _ =>
+    simp only [copyInst, Option.bind_eq_some_iff, Option.map_eq_some_iff] at e
+    first
+      | (obtain ⟨_, _, rfl⟩ := e; rfl)
+      | (obtain ⟨_, _, _, _, rfl⟩ := e; rfl)
+      | (obtain ⟨_, _, _, _, _, _, rfl⟩ := e; rfl)
+
+theorem copyAll_direct : ∀ {A : Flagged} {M : Names} {k : Nat}, (∀ x ∈ A, x.1.direct = true) →
+    ∀ x ∈ (copyAll M k A).1, x.1.direct = true
+  | [], _, _, _, _, m => by cases m
+  | y :: A, M, k, h, x, m => by
+    cases c : copyInst M k y.1 with
+    | some j =>
+      simp only [copyAll, c, List.mem_cons] at m
+      rcases m with rfl | m
+      · exact (copyInst_direct c).trans (h y (.head _))
+      · exact copyAll_direct (fun z mz => h z (.tail _ mz)) x m
+    | none =>
+      simp only [copyAll, c] at m
+      exact copyAll_direct (fun z mz => h z (.tail _ mz)) x m
+
 end GMIR.Licence

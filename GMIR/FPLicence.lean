@@ -288,6 +288,50 @@ theorem Steps.pure {o q : Nat × Nat} {A Q R : Flagged} (h : Steps o q A Q R) (p
   | refl => exact p
   | step s _ ih => exact ih (s.pure p)
 
+/-! ## A permitted program has the condition of `FPProgram`
+
+`FPInst.direct`: each instruction has a meaning. A copy and a rewrite keep it. -/
+
+theorem direct_erase {A : Flagged} : (erase A).all FPInst.direct = true ↔ ∀ x ∈ A, x.1.direct = true :=
+  ⟨fun h x m => List.all_eq_true.1 h _ (List.mem_map.2 ⟨x, m, rfl⟩), fun h => List.all_eq_true.2 fun _ m => by
+    obtain ⟨x, mx, rfl⟩ := List.mem_map.1 m; exact h x mx⟩
+
+theorem Step.direct {o q : Nat × Nat} {A Q R : Flagged} (h : Step o q A Q R) (p : ∀ x ∈ Q, x.1.direct = true) :
+    ∀ x ∈ R, x.1.direct = true := by
+  cases h with
+  | contract at_ =>
+    subst at_
+    simp only [List.forall_mem_append, List.forall_mem_cons] at p ⊢
+    exact ⟨p.1, rfl, p.2.2.1, rfl, p.2.2.2.2⟩
+  | reassoc at_ =>
+    subst at_
+    simp only [List.forall_mem_append, List.forall_mem_cons] at p ⊢
+    exact ⟨p.1, rfl, p.2.2.1, rfl, rfl, p.2.2.2.2⟩
+  | reciprocal at_ =>
+    subst at_
+    simp only [List.forall_mem_append, List.forall_mem_cons] at p ⊢
+    exact ⟨p.1, rfl, rfl, rfl, p.2.2⟩
+
+theorem Steps.direct {o q : Nat × Nat} {A Q R : Flagged} (h : Steps o q A Q R) (p : ∀ x ∈ Q, x.1.direct = true) :
+    ∀ x ∈ R, x.1.direct = true := by
+  induction h with
+  | refl => exact p
+  | step s _ ih => exact ih (s.direct p)
+
+theorem copy_direct {A Q : Flagged} {o : Nat × Nat} {k q : Nat} (copied : copy k A o = some (Q, q))
+    (d : ∀ x ∈ A, x.1.direct = true) : ∀ x ∈ Q, x.1.direct = true := by
+  simp only [copy, Option.map_eq_some_iff, Prod.mk.injEq] at copied
+  obtain ⟨_, _, rfl, _⟩ := copied
+  exact copyAll_direct d
+
+theorem Allowed.direct {o : Nat × Nat} {A : Flagged} {P : List FPInst} (h : Allowed o A P)
+    (d : (erase A).all FPInst.direct = true) : P.all FPInst.direct = true := by
+  cases h with
+  | same => exact d
+  | rewritten copied _ first rest =>
+    have s := (Steps.step first rest).direct (copy_direct copied (direct_erase.1 d))
+    exact FPInst.direct_append (direct_erase.2 s) (FPInst.direct_append d rfl)
+
 /-! ## The result of a permitted program -/
 
 /-- The value of `join`. -/
@@ -539,26 +583,34 @@ theorem Allowed.of_idle {o : Nat × Nat} {A : Flagged} {P : List FPInst} (h : Al
 
 /-! ## Claims -/
 
+/-- Equal instructions give equal programs. -/
+theorem same_refines {tag : String} {obs : List (Nat × Nat)} {X Y : List FPInst} (e : X = Y)
+    {dx : X.all FPInst.direct = true} {dy : Y.all FPInst.direct = true} :
+    (oneBlock tag obs X dx).Refines (oneBlock tag obs Y dy) := by
+  subst e; exact FPProgram.Refines.refl _
+
 /-- The flags of the old function permit the new function. -/
 def Permitted (tag : String) (o : Nat × Nat) (A B : Flagged) : Prop :=
-  idle B = true ∧ ∃ P, Allowed o A P ∧ (oneBlock tag [o] P).Refines (oneBlock tag [o] (erase B))
+  idle B = true ∧ ∃ P, Allowed o A P ∧ ∃ (dp : P.all FPInst.direct = true) (db : (erase B).all FPInst.direct = true),
+    (oneBlock tag [o] P dp).Refines (oneBlock tag [o] (erase B) db)
 
 /-- The flags of the old function permit nothing, and a function that the new flags permit is wrong. -/
 def Forbidden (tag : String) (o : Nat × Nat) (A B : Flagged) : Prop :=
-  idle A = true ∧ ∃ P, Allowed o B P ∧ (oneBlock tag [o] (erase A)).Refuted (oneBlock tag [o] P)
+  idle A = true ∧ ∃ P, Allowed o B P ∧ ∃ (da : (erase A).all FPInst.direct = true) (dp : P.all FPInst.direct = true),
+    (oneBlock tag [o] (erase A) da).Refuted (oneBlock tag [o] P dp)
 
 theorem Permitted.not_forbidden {tag : String} {o : Nat × Nat} {A B : Flagged} (h : Permitted tag o A B) :
     ¬ Forbidden tag o A B := by
-  rintro ⟨ia, Q, sb, no⟩
-  obtain ⟨ib, P, sa, yes⟩ := h
-  rw [sa.of_idle ia] at yes
-  rw [sb.of_idle ib] at no
+  rintro ⟨ia, Q, sb, _, _, no⟩
+  obtain ⟨ib, P, sa, _, _, yes⟩ := h
+  obtain rfl := sa.of_idle ia
+  obtain rfl := sb.of_idle ib
   exact no.not_refines yes
 
 /-- A flag is not an obligation: the same operations are permitted without a flag that permits more. -/
 theorem Permitted.ignore (tag : String) (o : Nat × Nat) {A B : Flagged} (same : erase A = erase B)
-    (i : idle B = true) : Permitted tag o A B :=
-  ⟨i, _, .same, by rw [same]; exact fun _ => ChoiceProgram.Refines.refl _⟩
+    (i : idle B = true) (db : (erase B).all FPInst.direct = true := by fp_direct) : Permitted tag o A B :=
+  ⟨i, _, .same, (congrArg (fun P => List.all P FPInst.direct) same).trans db, db, same_refines same⟩
 
 /-- `S` is a rewritten copy. It is sufficient to compare the VALUE of the copy with the new function: the original function
     only adds poison to it. -/
@@ -566,8 +618,11 @@ theorem Permitted.of_copy {tag : String} {o : Nat × Nat} {A B Q R S : Flagged} 
     (i : idle B = true) (copied : copy k A o = some (Q, q)) (sep : apart o q A Q = true)
     (first : Step o (o.1, q) A Q R) (rest : Steps o (o.1, q) A R S)
     (H : ∀ env (s : Regs) (ns : List Nat), ∃ ms m t, fpRun env (erase S) ms s = some m ∧ fpRun env (erase B) ns s = some t ∧
-      GMIR.Refines (m o.1 q) (t o.1 o.2)) : Permitted tag o A B := by
-  refine ⟨i, _, .rewritten copied sep first rest, refines_of_entry fun env s ns => ?_⟩
+      GMIR.Refines (m o.1 q) (t o.1 o.2))
+    (da : (erase A).all FPInst.direct = true := by fp_direct) (db : (erase B).all FPInst.direct = true := by fp_direct) :
+    Permitted tag o A B := by
+  have allowed : Allowed o A (joined S A o q) := .rewritten copied sep first rest
+  refine ⟨i, _, allowed, allowed.direct da, db, refines_of_entry fun env s ns => ?_⟩
   · obtain ⟨ms, m, tn, rm, rn, r⟩ := H env s ns
     have steps := Steps.step first rest
     obtain ⟨m', rm', j⟩ := joined_run (env := env) (steps.pure (copy_pures copied)) (steps.apart sep) ms
@@ -584,10 +639,11 @@ theorem Permitted.of_copy {tag : String} {o : Nat × Nat} {A B Q R S : Flagged} 
 /-- For an entry state without poison in the old result, no permitted program allows a new function with a poison result.
     This holds for each sequence of rewrites. -/
 theorem Allowed.not_refines_of_poison {tag : String} {o : Nat × Nat} {A : Flagged} {P B : List FPInst}
+    {dp : P.all FPInst.direct = true} {db : B.all FPInst.direct = true}
     (allowed : Allowed o A P) (z : Regs) (env : FPEnv) (ms : List Nat)
     (old : ∀ ns, ∃ a, fpRun env (erase A) ns z = some a ∧ a o.1 o.2 ≠ .poison)
     (new : ∃ b, fpRun env B ms z = some b ∧ b o.1 o.2 = .poison) :
-    ¬ (oneBlock tag [o] P).Refines (oneBlock tag [o] B) := by
+    ¬ (oneBlock tag [o] P dp).Refines (oneBlock tag [o] B db) := by
   intro yes
   obtain ⟨b, rb, eb⟩ := new
   refine FPProgram.not_refines_of_block z ⟨ms, b, _, rb, rfl, fun ns => ?_⟩ (yes env)
@@ -606,6 +662,6 @@ theorem Allowed.not_refines_of_poison {tag : String} {o : Nat × Nat} {A : Flagg
 theorem not_permitted_of_poison {tag : String} {o : Nat × Nat} {A B : Flagged} (z : Regs) (env : FPEnv) (ms : List Nat)
     (old : ∀ ns, ∃ a, fpRun env (erase A) ns z = some a ∧ a o.1 o.2 ≠ .poison)
     (new : ∃ b, fpRun env (erase B) ms z = some b ∧ b o.1 o.2 = .poison) : ¬ Permitted tag o A B :=
-  fun ⟨_, _, allowed, yes⟩ => allowed.not_refines_of_poison z env ms old new yes
+  fun ⟨_, _, allowed, _, _, yes⟩ => allowed.not_refines_of_poison z env ms old new yes
 
 end GMIR.Licence

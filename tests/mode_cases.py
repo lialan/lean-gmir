@@ -193,9 +193,21 @@ def build():
         canonicalize_output=(("29A10.output",), OUT, canonicalized("f16", HALF_EDGE), words(HALF_ZERO), PROVED),
         canonicalize_output_kept=(("29A10.output",), OUT, canonicalized("f16", [0x0001]), words([0x0001]), None),
         canonicalize_sign=(("29A10.output",), "positivezero", canonicalized("f16", [0x8001]), words([0x0000]), None),
-        canonicalize_bfloat=(("29A10.input",), "preservesign", canonicalized("bf16", BFLOAT_EDGE), words(BFLOAT_ZERO), PROVED),
-        canonicalize_bfloat_open=(("29A10.format_pairs",), "float: preservesign", canonicalized("bf16", [0x0001]), words([0x0001]),
-                                  "fp-environment-open"),
+        # The operation of bf16 goes through f32, and each of its three steps has a flush of its own. So it has a meaning only if the
+        # modes of bf16 and f32 are the default ones. The first refused pair is correct: the G_FPEXT flushes its result to +0.
+        canonicalize_bfloat=(("29A10.input",), None, canonicalized("bf16", BFLOAT_EDGE), words(BFLOAT_EDGE), PROVED),
+        canonicalize_bfloat_wrong=(("29A10.input",), None, canonicalized("bf16", [0x8001]), words([0x0000]), REFUTED),
+        **{f"canonicalize_bfloat_{key}": (("29A10.format_pairs",), attribute, canonicalized("bf16", xs), words(ys),
+                                          "fp-environment-open: G_FCANONICALIZE of bf16")
+           for key, attribute, xs, ys in (
+               ("path", "positivezero|preservesign", [0x8001], [0x0000]), ("flush", "preservesign", BFLOAT_EDGE, BFLOAT_ZERO),
+               ("plus", "positivezero", [0x8001], [0x0001]), ("input", "ieee|preservesign", [0x0001], [0x0001]),
+               ("output", "preservesign|ieee", BFLOAT_EDGE, BFLOAT_EDGE), ("base", "preservesign, float: ieee", [0x0001], [0x0000]),
+               ("single", "float: preservesign", [0x0001], [0x0001]), ("normal", "preservesign", [0x3F80], [0x3F80]))},
+        canonicalize_bfloat_merge=(("29A10.format_pairs",), "positivezero|ieee", canonical(True, "bf16"), canonical(False, "bf16"),
+                                   "fp-environment-open: G_FCANONICALIZE of bf16"),
+        canonicalize_bfloat_dynamic=(("29A12.dynamic",), "float: dynamic", canonicalized("bf16", [0x3F80]), words([0x3F80]),
+                                     "fp-environment: a dynamic"),
         canonicalize_merge=(("29A10.output",), "preservesign", canonical(True, "f16"), canonical(False, "f16"), PROVED),
         # `flush-widened`: a direct conversion between bf16 and f32 is a shift in the lowering, so it keeps a subnormal operand.
         **{f"shift_{key}_{name}": (("29A10.format_pairs",), attribute, converted(a, b, [x]), words([y]), want)

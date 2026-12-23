@@ -44,8 +44,9 @@ def det (A : List Inst) : List FPInst := A.map fun i => .base (.det i)
 def body (w n : Nat) (A : List FPInst) (O : List Inst) : List FPInst := det (inputs w n) ++ (A ++ det O)
 def seen (w m : Nat) : List (Nat × Nat) := (List.range m).map fun k => (w, loc w k)
 /-- A function with `n` arguments and `m` results. -/
-def function (w n m : Nat) (A : List FPInst) (O : List Inst) : FPProgram :=
-  ⟨[⟨body w n A O, .ret "fixture-end" (seen w m)⟩], rfl⟩
+def function (w n m : Nat) (A : List FPInst) (O : List Inst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  ⟨[⟨body w n A O, .ret "fixture-end" (seen w m)⟩], rfl, FPBlock.direct_one
+    (FPInst.direct_append (FPInst.direct_det _) (FPInst.direct_append direct (FPInst.direct_det _)))⟩
 
 /-! ## The form of a claim -/
 
@@ -79,11 +80,12 @@ theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o
 def after (pairs : List (Nat × Nat × Nat)) : Rel := { kill := 0x1ff, pairs := pairs }
 
 theorem refines_at {env : FPEnv} {w n m : Nat} {A B : List FPInst} {O O' : List Inst} {ins outs : List (Nat × Nat × Nat)}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
     (first : InstsSim {} (inputs w n) (inputs w n) {})
     (valid : ChoiceValid (compileAll env A) (compileAll env B) ins outs)
     (ok : fpRegionOK {} A B ins outs (after outs) = true) (last : FPSim (after outs) [] (det O) (det O') (after []) [])
     (term : termOK (fun _ => {}) (after []) (.ret "fixture-end" (seen w m)) (.ret "fixture-end" (seen w m)) = true) :
-    ((function w n m A O).at env).Refines ((function w n m B O').at env) := by
+    ((function w n m A O da).at env).Refines ((function w n m B O' db).at env) := by
   refine FPProgram.refines_at_of_block (D := after []) ?_ term
   have s := ((plain first).choices env).append ((ChoicesSim.fpRegion valid ok).append (last.choices env))
   simpa only [body, compileAll, List.flatMap_append] using s
@@ -98,12 +100,12 @@ theorem seen_all {to tn : Regs} : ∀ {os : List (Nat × Nat)},
     · exact seen_all h.2 o mem
 
 /-- `ms` is one target execution. No source execution allows its results. -/
-theorem differs {env : FPEnv} {w n m : Nat} {A B : List FPInst} {O O' : List Inst} (z : Regs) (ms : List Nat) (tn : Regs)
-
+theorem differs {env : FPEnv} {w n m : Nat} {A B : List FPInst} {O O' : List Inst}
+    {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (z : Regs) (ms : List Nat) (tn : Regs)
     (new : fpRun env (body w n B O') ms z = some tn)
     (old : ∀ ns, ∃ to, fpRun env (body w n A O) ns z = some to ∧
       ¬ ∀ o ∈ seen w m, GMIR.Refines (to o.1 o.2) (tn o.1 o.2)) :
-    ¬ ((function w n m A O).at env).Refines ((function w n m B O').at env) := by
+    ¬ ((function w n m A O da).at env).Refines ((function w n m B O' db).at env) := by
   refine FPProgram.not_refines_of_block z ⟨ms, tn, _, new, rfl, fun ns => ?_⟩
   obtain ⟨to, run, no⟩ := old ns
   exact ⟨to, _, run, rfl, fun h => no (seen_all h.2)⟩

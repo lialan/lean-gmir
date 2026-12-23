@@ -132,16 +132,18 @@ def cases : List (String × List FPInst × List FPInst) :=
 /-! ## The form of a claim -/
 
 def leave : Jump := .ret "fixture-end" [(32, vgpr0)]
-def function (A : List FPInst) : FPProgram := ⟨[⟨A, leave⟩], rfl⟩
+def function (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  ⟨[⟨A, leave⟩], rfl, FPBlock.direct_one direct⟩
 
-theorem proved {A B : List FPInst} {D : Rel} {F : List OldFact} (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D leave leave = true) :
-    (function A).Refines (function B) := FPProgram.refines_of_block sim term
+theorem proved {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} {D : Rel}
+    {F : List OldFact} (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D leave leave = true) :
+    (function A da).Refines (function B db) := FPProgram.refines_of_block sim term
 
 /-- `ms` is one target execution with the result `u`. No source execution has the result `u` or poison. -/
-theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : FPEnv → BitVec 32)
+theorem refuted {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (z : Regs) (ms : List Nat) (u : FPEnv → BitVec 32)
     (new : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ tn 32 vgpr0 = .val (u env))
     (old : ∀ env ns, ∃ to v, fpRun env A ns z = some to ∧ to 32 vgpr0 = .val v ∧ v ≠ u env) :
-    (function A).Refuted (function B) := by
+    (function A da).Refuted (function B db) := by
   refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := new env
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩
@@ -431,8 +433,10 @@ theorem zero_sign : (function zero_sign_old).Refuted (function zero_sign_new) :=
 #print axioms trip_run
 
 open Lean in
-#eval IO.println (Json.mkObj ((cases.map fun (n, a, b) =>
-  (n, toJson [(function a).json, (function b).json])) ++
+def shown (A : List FPInst) : Json := if h : A.all FPInst.direct = true then (function A h).json else Json.null
+
+open Lean in
+#eval IO.println (Json.mkObj ((cases.map fun (n, a, b) => (n, toJson [shown a, shown b])) ++
   [("canon_twice", toJson [(function canon_twice).json])])).compress
 
 end RegionFloatSitesTest

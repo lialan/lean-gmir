@@ -81,14 +81,15 @@ def cases : List (String × List FPInst × List FPInst) :=
 /-! ## The form of a claim -/
 
 def leave : Jump := .ret "fixture-end" [(32, vgpr0)]
-def function (A : List FPInst) : FPProgram := ⟨[⟨A, leave⟩], rfl⟩
+def function (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  ⟨[⟨A, leave⟩], rfl, FPBlock.direct_one direct⟩
 
 /-- `ms` is one target execution with the result `u`. No source execution has the result `u` or poison. -/
-theorem refuted {A B : List FPInst} (z : Regs) (ms : List Nat) (u : BitVec 32)
-
+theorem refuted {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true}
+    (z : Regs) (ms : List Nat) (u : BitVec 32)
     (new : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ tn 32 vgpr0 = .val u)
     (old : ∀ env ns, ∃ to v, fpRun env A ns z = some to ∧ to 32 vgpr0 = .val v ∧ v ≠ u) :
-    (function A).Refuted (function B) := by
+    (function A da).Refuted (function B db) := by
   refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := new env
   refine ⟨ms, tn, _, run, rfl, fun ns => ?_⟩
@@ -118,7 +119,8 @@ theorem moved {D D' : Rel} {A B : List Inst} {ins : List (Nat × Nat × Nat)} {o
 theorem in16 {A B : List FPInst} {r s t u : Nat} {ins : List (Nat × Nat × Nat)}
     (valid : FPValid A B ins [(16, r, s)])
     (ok : fpRegionOK {} A B ins [(16, r, s)] { kill := 0xfc, pairs := [(16, r, s)] } = true)
-    (last : FPSim { kill := 0xfc, pairs := [(16, r, s)] } [] (det (write r t)) (det (write s u)) { kill := 0xfc } []) :
+    (last : FPSim { kill := 0xfc, pairs := [(16, r, s)] } [] (det (write r t)) (det (write s u)) { kill := 0xfc } [])
+    (da : A.all FPInst.direct = true := by fp_direct) (db : B.all FPInst.direct = true := by fp_direct) :
     (function (det read ++ (A ++ det (write r t)))).Refines (function (det read ++ (B ++ det (write s u)))) :=
   FPProgram.refines_of_block (D := { kill := 0xfc })
     (.append (plain (.same (by decide +kernel))) (.append (.region valid ok) last)) (by decide +kernel)
@@ -131,7 +133,8 @@ theorem last_root : FPSim { kill := 0xfc, pairs := [(16, 3, 2)] } [] (det (write
   moved (ins := [(16, 3, 2)]) (o := (32, vgpr0, vgpr0)) rfl (by decide +kernel)
 
 theorem in32 {A : List FPInst} (valid : FPValid A [] [(32, 0, 0)] [(32, 2, 0)])
-    (ok : fpRegionOK {} A [] [(32, 0, 0)] [(32, 2, 0)] { kill := 0x16, pairs := [(32, 2, 0)] } = true) :
+    (ok : fpRegionOK {} A [] [(32, 0, 0)] [(32, 2, 0)] { kill := 0x16, pairs := [(32, 2, 0)] } = true)
+    (da : A.all FPInst.direct = true := by fp_direct) :
     (function (det [⟨32, 0, .input vgpr0⟩] ++ (A ++ det [⟨32, vgpr0, .input 2⟩]))).Refines (function same32) :=
   FPProgram.refines_of_block (D := { kill := 0x16 })
     (.append (plain (.same (by decide +kernel))) (.append (.region valid ok)
@@ -300,6 +303,9 @@ theorem sqrt_of_abs : (function root16).Refuted (function rootAbs) :=
 #print axioms FPBits.units_bfloat
 
 open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, a, b) => (n, toJson [(function a).json, (function b).json]))).compress
+def shown (A : List FPInst) : Json := if h : A.all FPInst.direct = true then (function A h).json else Json.null
+
+open Lean in
+#eval IO.println (Json.mkObj (cases.map fun (n, a, b) => (n, toJson [shown a, shown b]))).compress
 
 end RegionArithSitesTest

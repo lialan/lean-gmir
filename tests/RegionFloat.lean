@@ -29,7 +29,8 @@ theorem four_results (env : FPEnv) (more : env.extra "G_FPEXT:f16:f32" [0x7c01] 
 
 /-! ## 29A05 and 29A08: the fold, and its opposite direction -/
 
-def one (A : List FPInst) (obs : List (Nat × Nat)) : FPProgram := ⟨[⟨A, .ret "ret" obs⟩], rfl⟩
+def one (A : List FPInst) (obs : List (Nat × Nat)) (direct : A.all FPInst.direct = true := by rfl) : FPProgram :=
+  ⟨[⟨A, .ret "ret" obs⟩], rfl, by simp [FPBlock.direct, direct]⟩
 
 def value : FPProgram := one [] [(16, 0)]
 def trip (a : FPFormat) : FPProgram :=

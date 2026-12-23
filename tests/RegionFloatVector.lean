@@ -99,14 +99,16 @@ def cases : List (String × List (Nat × Nat) × List FPInst × List FPInst) :=
 
 /-! ## The form of a claim -/
 
-abbrev function (obs : List (Nat × Nat)) (A : List FPInst) : FPProgram := oneBlock "fixture-end" obs A
+abbrev function (obs : List (Nat × Nat)) (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  oneBlock "fixture-end" obs A direct
 
 /-- One lane `o` has the bits `a` in each source execution, and other bits `b` in one target execution. -/
-theorem refuted {obs : List (Nat × Nat)} {A B : List FPInst} (z : Regs) (o : Nat × Nat) (mem : o ∈ obs) (a b : BitVec o.1)
+theorem refuted {obs : List (Nat × Nat)} {A B : List FPInst} {da : A.all FPInst.direct = true}
+    {db : B.all FPInst.direct = true} (z : Regs) (o : Nat × Nat) (mem : o ∈ obs) (a b : BitVec o.1)
     (ne : a ≠ b)
     (new : ∀ env, ∃ tn, fpRun env B [] z = some tn ∧ tn o.1 o.2 = .val b)
     (old : ∀ env ns, ∃ to, fpRun env A ns z = some to ∧ to o.1 o.2 = .val a) :
-    (function obs A).Refuted (function obs B) :=
+    (function obs A da).Refuted (function obs B db) :=
   refuted_of_run z [] fun env => by
     obtain ⟨tn, run, e⟩ := new env
     refine ⟨tn, run, fun ns => ?_⟩
@@ -114,10 +116,11 @@ theorem refuted {obs : List (Nat × Nat)} {A B : List FPInst} (z : Regs) (o : Na
     exact ⟨to, run', fun all => not_refines_val e' e ne (all o mem)⟩
 
 /-- Two lanes have one value in each source execution, and two values in one target execution. -/
-theorem refuted_joint {w p q : Nat} {A B : List FPInst} (z : Regs) (ms : List Nat) (a b : BitVec w) (ne : a ≠ b)
+theorem refuted_joint {w p q : Nat} {A B : List FPInst} {da : A.all FPInst.direct = true}
+    {db : B.all FPInst.direct = true} (z : Regs) (ms : List Nat) (a b : BitVec w) (ne : a ≠ b)
     (new : ∀ env, ∃ tn, fpRun env B ms z = some tn ∧ tn w p = .val a ∧ tn w q = .val b)
     (old : ∀ env ns, ∃ to x, fpRun env A ns z = some to ∧ to w p = .val x ∧ to w q = .val x) :
-    (function [(w, p), (w, q)] A).Refuted (function [(w, p), (w, q)] B) :=
+    (function [(w, p), (w, q)] A da).Refuted (function [(w, p), (w, q)] B db) :=
   refuted_of_run z ms fun env => by
     obtain ⟨tn, run, e, f⟩ := new env
     refine ⟨tn, run, fun ns => ?_⟩
@@ -294,16 +297,21 @@ theorem in_regions : splatTrip = producer ++ consumerCopies ∧ splatTurned = pr
 
 /-- The composition of a proof for the first region and a proof for the second one. -/
 theorem two_regions {A B : List FPInst} (first : FPSim {} [] A producer' (made 4) [])
-    (last : FPSim (made 4) [] B consumer' (afterBlock single2) []) :
-    (function single2 (A ++ B)).Refines (function single2 (producer' ++ consumer')) :=
+    (last : FPSim (made 4) [] B consumer' (afterBlock single2) [])
+    (direct : (A ++ B).all FPInst.direct = true := by fp_direct) :
+    (function single2 (A ++ B) direct).Refines (function single2 (producer' ++ consumer')) :=
   FPProgram.refines_of_block (first.append last) (by decide +kernel)
 
-theorem splat_after_trip : (function single2 splatTrip).Refines (function single2 splat) := by
-  rw [in_regions.1, in_regions.2.2]
-  exact two_regions producer_trip consumer_copies
-theorem splat_two_regions : (function single2 splatTurned).Refines (function single2 splat) := by
-  rw [in_regions.2.1, in_regions.2.2]
-  exact two_regions producer_trip consumer_turned
+/-- Equal instructions give equal claims. `in_regions` has the equations. -/
+theorem same_claim {A A' B B' : List FPInst} (a : A' = A) (b : B' = B) {da : A.all FPInst.direct = true}
+    {db : B.all FPInst.direct = true} {da' : A'.all FPInst.direct = true} {db' : B'.all FPInst.direct = true}
+    (h : (function single2 A da).Refines (function single2 B db)) : (function single2 A' da').Refines (function single2 B' db') := by
+  subst a b; exact h
+
+theorem splat_after_trip : (function single2 splatTrip).Refines (function single2 splat) :=
+  same_claim in_regions.1 in_regions.2.2 (two_regions producer_trip consumer_copies)
+theorem splat_two_regions : (function single2 splatTurned).Refines (function single2 splat) :=
+  same_claim in_regions.2.1 in_regions.2.2 (two_regions producer_trip consumer_turned)
 
 /-- A site of a value has a value. -/
 theorem site_val {v w : Nat} (run : Nat → Nat → Nat) (n : Nat) (x : BitVec v) : ∃ y : BitVec w, siteValue w run n (.val x) = .val y :=
@@ -378,7 +386,10 @@ theorem history_bf16_reverse : (function half2 same2).Refuted (function half2 (t
 #print axioms history_bf16_reverse
 
 open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) =>
-  (n, toJson [(function o a).json, (function o b).json]))).compress
+def shown (obs : List (Nat × Nat)) (A : List FPInst) : Json :=
+  if h : A.all FPInst.direct = true then (function obs A h).json else Json.null
+
+open Lean in
+#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress
 
 end RegionFloatVectorTest

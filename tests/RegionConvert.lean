@@ -73,17 +73,19 @@ def cases : List (String × List FPInst × List FPInst) :=
 /-! ## The form of a claim -/
 
 def leave : Jump := .ret "fixture-end" [(32, vgpr4)]
-def function (A : List FPInst) : FPProgram := ⟨[⟨A, leave⟩], rfl⟩
+def function (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  ⟨[⟨A, leave⟩], rfl, FPBlock.direct_one direct⟩
 
-theorem proved {A B : List FPInst} {D : Rel} {F : List OldFact} (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D leave leave = true) :
-    (function A).Refines (function B) := FPProgram.refines_of_block sim term
+theorem proved {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} {D : Rel}
+    {F : List OldFact} (sim : FPSim {} [] A B D F) (term : termOK (fun _ => {}) D leave leave = true) :
+    (function A da).Refines (function B db) := FPProgram.refines_of_block sim term
 
 /-- The target has one result `u` with the choices 0. Each source execution has the result `v`. -/
-theorem refuted {A B : List FPInst} (z : Regs) (u v : BitVec 32) (ne : v ≠ u)
-
+theorem refuted {A B : List FPInst} {da : A.all FPInst.direct = true} {db : B.all FPInst.direct = true} (z : Regs)
+    (u v : BitVec 32) (ne : v ≠ u)
     (new : ∀ env, ∃ tn, fpRun env B [] z = some tn ∧ tn 32 vgpr4 = .val u)
     (old : ∀ env ns, ∃ to, fpRun env A ns z = some to ∧ to 32 vgpr4 = .val v) :
-    (function A).Refuted (function B) := by
+    (function A da).Refuted (function B db) := by
   refine FPProgram.refuted_of_block z fun env => ?_
   obtain ⟨tn, run, e⟩ := new env
   refine ⟨[], tn, _, run, rfl, fun ns => ?_⟩
@@ -299,8 +301,10 @@ theorem narrow_then_integer : (function whole).Refuted (function narrowed) :=
 #print axioms bfloatTo_eq
 
 open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, a, b) =>
-  (n, toJson [(function a).json, (function b).json]))).compress
+def shown (A : List FPInst) : Json := if h : A.all FPInst.direct = true then (function A h).json else Json.null
+
+open Lean in
+#eval IO.println (Json.mkObj (cases.map fun (n, a, b) => (n, toJson [shown a, shown b]))).compress
 
 end RegionConvertTest.Functions
 

@@ -132,10 +132,10 @@ structure Case where
 def entry (x y z : Nat) : Regs := entryRegs [(32, vgpr0, x), (32, vgpr1, y), (32, vgpr2, z)]
 
 /-- Both functions have one result for the input `z`, and the results differ. -/
-theorem differs {X Y : List FPInst} (z : Regs) (a b : BitVec 32)
+theorem differs {X Y : List FPInst} {dx : X.all FPInst.direct = true} {dy : Y.all FPInst.direct = true} (z : Regs) (a b : BitVec 32)
     (H : ∀ env, (∃ tn, fpRun env Y [] z = some tn ∧ tn 32 vgpr0 = .val b) ∧
       ∀ ns, ∃ to, fpRun env X ns z = some to ∧ to 32 vgpr0 = .val a) (ne : a ≠ b) :
-    (oneBlock tag [o] X).Refuted (oneBlock tag [o] Y) :=
+    (oneBlock tag [o] X dx).Refuted (oneBlock tag [o] Y dy) :=
   refuted_of_run z [] fun env => by
     obtain ⟨⟨tn, run, e⟩, old⟩ := H env
     refine ⟨tn, run, fun ns => ?_⟩
@@ -177,12 +177,12 @@ theorem fused_differs (g h k : Flags) :
     (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
 theorem no_fuse (g h : Flags) (i : idle (separate g h) = true) : Forbidden tag o (separate g h) (fused N) :=
-  ⟨i, _, .same, fused_differs g h N⟩
+  ⟨i, _, .same, by fp_direct, by fp_direct, fused_differs g h N⟩
 
 /-- The new flags permit a fusion that the old function does not permit. -/
 theorem contract_added : Forbidden tag o (separate N N) (separate C C) := by
   refine ⟨by decide, _, .rewritten (k := K) (Q := productSum C C) (q := K + 1) (by kernel_rfl) (by kernel_rfl)
-    (fuse_step _ C C rfl rfl) (.refl _), ?_⟩
+    (fuse_step _ C C rfl rfl) (.refl _), by fp_direct, by fp_direct, ?_⟩
   exact differs (entry 0x3f800001 0x3f7ffffe 0xbf800000) 0 0xa8800000#32
     (fun _ => ⟨⟨_, rfl, by kernel_rfl⟩, fun _ => ⟨_, rfl, by kernel_rfl⟩⟩) (by decide)
 
@@ -202,7 +202,7 @@ theorem order_differs (g h k l : Flags) :
           exact site_value (r := 0) env .add _ (by decide +kernel) (by decide +kernel) (by decide +kernel))⟩⟩) (by decide)
 
 theorem no_order (g h k l : Flags) (i : idle (left g h) = true) : Forbidden tag o (left g h) (right k l) :=
-  ⟨i, _, .same, order_differs g h k l⟩
+  ⟨i, _, .same, by fp_direct, by fp_direct, order_differs g h k l⟩
 
 /-- The copy of `left` and of `leftChecked`. It has no tests. -/
 def sums : Flagged := [(.arith .add S K vgpr0 vgpr1, R), (.arith .add S (K + 1) K vgpr2, R)]
@@ -213,7 +213,8 @@ theorem sums_step (X : Flagged) (new : fresh o (32, K + 1) X sums (32, K + 2) = 
 
 /-- `a + (b + c)` in the place of `(a + b) + c`. -/
 theorem sums_permitted {X : Flagged} (copied : copy K X o = some (sums, K + 1)) (sep : apart o (K + 1) X sums = true)
-    (new : fresh o (32, K + 1) X sums (32, K + 2) = true) : Permitted tag o X (right N N) := by
+    (new : fresh o (32, K + 1) X sums (32, K + 2) = true) (direct : (erase X).all FPInst.direct = true := by fp_direct) :
+    Permitted tag o X (right N N) := by
   refine .of_copy (by decide) copied sep (sums_step _ new) (.refl _) fun env s ns => ?_
   exact ⟨[0, ns.tail.tail.tail.headD 0, ns.tail.tail.tail.tail.headD 0], _, _, rfl, rfl,
     siteValue₂_refines (x := s 32 vgpr0) _ (.refl _)
@@ -232,7 +233,8 @@ def quotients' : Flagged :=
 
 /-- `a * (1 / b)` in the place of `a / b`. -/
 theorem quotients_permitted {X : Flagged} (copied : copy K X o = some (quotients, K)) (sep : apart o K X quotients = true)
-    (new : fresh o (32, K) X quotients (32, K + 1) = true ∧ fresh o (32, K) X quotients (32, K + 2) = true) :
+    (new : fresh o (32, K) X quotients (32, K + 1) = true ∧ fresh o (32, K) X quotients (32, K + 2) = true)
+    (direct : (erase X).all FPInst.direct = true := by fp_direct) :
     Permitted tag o X (reciprocal N N) := by
   refine .of_copy (S := quotients') (by decide) copied sep
     (.reciprocal (pre := []) rfl (by decide) rfl (by decide) new) (.refl _) fun env s ns => ?_
@@ -244,7 +246,7 @@ theorem reciprocal_permitted : Permitted tag o (divide A) (reciprocal N N) :=
 
 /-- 5 / 3 and 5 * (1 / 3) differ in the last bit. -/
 theorem reciprocal_without : Forbidden tag o (divide N) (reciprocal N N) :=
-  ⟨by decide, _, .same, differs (entry 0x40a00000 0x40400000 0) 0x3fd55555#32 0x3fd55556#32
+  ⟨by decide, _, .same, by fp_direct, by fp_direct, differs (entry 0x40a00000 0x40400000 0) 0x3fd55555#32 0x3fd55556#32
     (fun env => ⟨⟨_, rfl, Eq.trans (b := site env .mul 0 (.val 0x40a00000#32) (site env .div 0 (.val 0x3f800000#32)
         (.val 0x40400000#32))) (by kernel_rfl) (by
           rw [site_value (r := 0x3eaaaaab) env .div 0 (by decide +kernel) (by decide +kernel) (by decide +kernel)]
@@ -452,7 +454,11 @@ def flags (P : Flagged) : Json :=
     if names.isEmpty then none else some (toJson [toJson 0, toJson k, toJson names]))
 
 open Lean in
+def shown (P : Flagged) : Json :=
+  if h : (erase P).all FPInst.direct = true then (oneBlock tag [o] (erase P) h).json else Json.null
+
+open Lean in
 #eval IO.println (Json.mkObj (cases.map fun c => (c.name, toJson [toJson c.expected,
-  (oneBlock tag [o] (erase c.old)).json, flags c.old, (oneBlock tag [o] (erase c.new)).json, flags c.new]))).compress
+  shown c.old, flags c.old, shown c.new, flags c.new]))).compress
 
 end RegionLicenceTest

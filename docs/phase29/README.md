@@ -85,6 +85,7 @@ The `f32` pair of `denormal_fpenv` applies to `f32` only. `f16`, `f64` and `bf16
 | Extra NaN payloads of AMDGPU | Open. LangRef gives no set |
 | Input mode of a `bf16` operand that is extended to `f32` | Open. The documents give the base pair, and the lowering uses integer operations that flush nothing. With `preservesign` for the input, `0x0001` gives `0x00000000` or `0x00010000`. The same point covers a conversion from `f64` to `bf16`, because its lowering has an `f32` value ([floats.md](../families/floats.md)) |
 | Output flush of `G_FCANONICALIZE` with the input mode `ieee` | Open. Two texts of the pin differ |
+| `G_FCANONICALIZE` of `bf16` in a denormal mode of `bf16` or `f32` | Refused. The path through `f32` has three flushes of a result ([floats.md](../families/floats.md)). Stage 29-D owns it |
 | Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not |
 | One rounding for the basic `bf16` operations | Closed. The `f32` path gives the same result for operands in `bf16`. This is not valid for a conversion |
 | Conversion to `bf16` through `f32` | Closed: one rounding. Two ordinary roundings are wrong. The `f64` value `0x3ff0100008000000` gives `0x3f81`, and through `f32` it gives `0x3f80` |

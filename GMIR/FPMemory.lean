@@ -32,8 +32,9 @@ def FPMemoryInst.compile (env : FPEnv) : FPMemoryInst → MemoryInst
 
 def compileMemory (env : FPEnv) (A : List FPMemoryInst) : List MemoryInst := A.map (FPMemoryInst.compile env)
 
+/-- The access has a reading, and the site has a meaning, as in an `FPProgram` (`FPInst.direct`). -/
 def FPMemoryInst.ok : FPMemoryInst → Bool
-  | .fp _ => true
+  | .fp i => i.direct
   | .access e => e.supported
 
 structure FPMemoryBlock where

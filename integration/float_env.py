@@ -71,7 +71,10 @@ def site_modes(modes, a, b=None):
     """The modes of a conversion from format `a` to `b`, or of G_FCANONICALIZE of `a`. The default modes give ().
 
     `GMIR.castIn` has the input mode of `a`, two modes of the reading `widened`, and the output mode of `b`.
-    `GMIR.canonIn` has the input mode and the output mode.
+    `GMIR.canonIn` has the input mode and the output mode. G_FCANONICALIZE of `bf16` is refused if a mode of `bf16` or `f32` is
+    not the default one. The lowering is a G_FPEXT to `f32`, a G_FCANONICALIZE of `f32` and a G_FPTRUNC (AMDGPULegalizerInfo.cpp,
+    `widenScalarFor({BF16}, ..)`), and each of them has its own flush of its result. `canonIn` has one operation, so it does not
+    have each result of these three. `GMIR.FPInst.direct` refuses the same instruction. Stage 29-D owns the form.
 
     The reading `widened` is the lowering in LegalizerHelper.cpp. AMDGPULegalizerInfo.cpp selects it for each subtarget.
 
@@ -87,10 +90,11 @@ def site_modes(modes, a, b=None):
     docs/families/floats.md has each step with its modes and its source line.
     """
     if b is None:
-        if a == "bf16" and modes.base != modes.single:
-            # The open point `flush-widened` also concerns a `bf16` operation that the legalizer calculates in `f32`.
-            raise Gap("fp-environment-open: the modes of bf16 and f32 are different")
         found = modes.of(a).input, modes.of(a).output
+        if a == "bf16" and modes != Modes():
+            if "dynamic" in (*modes.base, *modes.single):
+                raise Gap("fp-environment: a dynamic denormal mode")
+            raise Gap("fp-environment-open: G_FCANONICALIZE of bf16 has an f32 value, and a mode is not the default one")
     else:
         given = modes.of(a).input
         integral = {a, b} == {"bf16", "f32"} or (a, b) == ("f64", "f16")

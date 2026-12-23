@@ -942,13 +942,14 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     if facts:
         facts.joins.finish()
-    # The type `Program` holds only valid programs. The kernel checks that each jump target exists.
-    kind = prefix + "Program"
+    # The type `Program` holds only valid programs. The kernel checks that each jump target exists. `FPProgram` also has the
+    # condition that each instruction has a meaning in its denormal mode (`FPInst.direct`).
+    kind, valid = prefix + "Program", ", by decide +kernel" * (2 if floats else 1)
     first = "Steps" if schedule is not None else ""
-    out.append(f"def old{first} : {kind} := ⟨{lean_list(bodies['old'])}, by decide +kernel⟩")
+    out.append(f"def old{first} : {kind} := ⟨{lean_list(bodies['old'])}{valid}⟩")
     # Each stage has a name for its program and for its theorem. The last one is the claim.
     stages = ["Aligned"] * (order is not None or renamed) + ["Placed"] * (order is not None and renamed) + [""]
-    out.append(f"def new{first or stages[0]} : {kind} := ⟨{lean_list(bodies['new'])}, by decide +kernel⟩")
+    out.append(f"def new{first or stages[0]} : {kind} := ⟨{lean_list(bodies['new'])}{valid}⟩")
     if schedule is not None:
         back_to = {s: lean_list(lean_list(map(str, row)) for row in region_schedule.codes(schedule[s]))
                    for s in ("old", "new")}

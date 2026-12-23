@@ -111,7 +111,8 @@ def vectorS4 := enter 16 h4 ++ vector .half .single 4 0 4 ++ leave 32 s4' (up 4 
 def lanesS4 (ks : List Nat) := enter 16 h4 ++ byLanes .half .single 0 4 ks ++ leave 32 s4' (up 16 4)
 
 abbrev obs (w : Nat) (rs : List Nat) : List (Nat × Nat) := rs.map fun r => (w, r)
-abbrev function (o : List (Nat × Nat)) (A : List FPInst) : FPProgram := oneBlock "fixture-end" o A
+abbrev function (o : List (Nat × Nat)) (A : List FPInst) (direct : A.all FPInst.direct = true := by fp_direct) : FPProgram :=
+  oneBlock "fixture-end" o A direct
 
 /-- tests/test_float_matrix.py compares this table with the import of `CHOICES`. -/
 def cases : List (String × List (Nat × Nat) × List FPInst × List FPInst) :=
@@ -167,11 +168,12 @@ elab "kernel_same" : tactic => Elab.Tactic.liftMetaTactic fun g => do
   return []
 
 /-- The lane `o` has the bits `a` in each source execution, and other bits `b` in one target execution. -/
-theorem refuted {obs : List (Nat × Nat)} {A B : List FPInst} (z : Regs) (o : Nat × Nat) (mem : o ∈ obs) (a b : BitVec o.1)
+theorem refuted {obs : List (Nat × Nat)} {A B : List FPInst} {da : A.all FPInst.direct = true}
+    {db : B.all FPInst.direct = true} (z : Regs) (o : Nat × Nat) (mem : o ∈ obs) (a b : BitVec o.1)
     (ne : a ≠ b)
     (new : ∀ env, ∃ tn, fpRun env B [] z = some tn ∧ tn o.1 o.2 = .val b)
     (old : ∀ env ns, ∃ to, fpRun env A ns z = some to ∧ to o.1 o.2 = .val a) :
-    (function obs A).Refuted (function obs B) :=
+    (function obs A da).Refuted (function obs B db) :=
   refuted_of_run z [] fun env => by
     obtain ⟨tn, run, e⟩ := new env
     refine ⟨tn, run, fun ns => ?_⟩
@@ -467,7 +469,10 @@ theorem convert_f32_4_r : (function (obs 32 s4') vectorS4).Refuted
 #print axioms convert_f32_4_r
 
 open Lean in
-#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) =>
-  (n, toJson [(function o a).json, (function o b).json]))).compress
+def shown (o : List (Nat × Nat)) (A : List FPInst) : Json :=
+  if h : A.all FPInst.direct = true then (function o A h).json else Json.null
+
+open Lean in
+#eval IO.println (Json.mkObj (cases.map fun (n, o, a, b) => (n, toJson [shown o a, shown o b]))).compress
 
 end RegionFloatMatrixTest

@@ -13,7 +13,8 @@ docs/phase29/forms.json. tests/test_float_modes.py runs this file.
 namespace RegionFloatModeTest
 open GMIR
 
-def one (A : List FPInst) (obs : List (Nat × Nat)) : FPProgram := ⟨[⟨A, .ret "ret" obs⟩], rfl⟩
+def one (A : List FPInst) (obs : List (Nat × Nat)) (direct : A.all FPInst.direct = true := by rfl) : FPProgram :=
+  ⟨[⟨A, .ret "ret" obs⟩], rfl, by simp [FPBlock.direct, direct]⟩
 
 /-- `x`, and `fptrunc (fpext x)` with the input mode `i` and the output mode `o` of the narrow format, and the modes `j`, `p` of
     `f32`. -/
@@ -45,8 +46,8 @@ example : lowered.refutes value [(16, 0, 1)] 1 [[]] = false := by decide +kernel
 
 /-! ## 29A10: the flush of a result is one choice for each execution -/
 
-def least (more : List FPInst) (y : Nat) : FPProgram :=
-  one ([.base (.det ⟨16, 0, .lit 1⟩), .castIn .ieee .ieee .ieee .preserveSign .bfloat .single 1 0] ++ more) [(32, 1), (32, y)]
+def least (more : List FPInst) (y : Nat) (direct : more.all FPInst.direct = true := by rfl) : FPProgram :=
+  one ([.base (.det ⟨16, 0, .lit 1⟩), .castIn .ieee .ieee .ieee .preserveSign .bfloat .single 1 0] ++ more) [(32, 1), (32, y)] direct
 def again : FPInst := .castIn .ieee .ieee .ieee .preserveSign .bfloat .single 2 0
 
 theorem split : (least [] 1).Refuted (least [again] 2) :=
@@ -106,6 +107,22 @@ theorem no_choice : twice.Refuted (short 0x8002) :=
 def canonical : FPProgram := one [.base (.det ⟨32, 0, .lit 1⟩), .canonIn .ieee .preserveSign .single 1 0] [(32, 1)]
 example : canonical.refutes (constant 1) [] 1 [[0]] = false := by decide +kernel
 example : canonical.refutes (constant 0) [] 1 [[0]] = false := by decide +kernel
+
+/-- `G_FCANONICALIZE` of `bf16` has an `f32` value in the pin, and its three steps have three choices. For 0x8001 in the
+    environment `denormal_fpenv(positivezero|preservesign)` the first step can flush its result to +0, so the path can return 0.
+    The direct operation cannot. -/
+theorem canonical_path : ∃ env : FPEnv, ∃ n m k,
+    castIn env .preserveSign .ieee .ieee .positiveZero .bfloat .single 0x8001 n = 0 ∧
+      canonIn env .preserveSign .positiveZero .single 0 m = 0 ∧
+      castIn env .preserveSign .ieee .ieee .positiveZero .single .bfloat 0 k = 0 ∧
+      ∀ j < 4, canonIn env .preserveSign .positiveZero .bfloat 0x8001 j ≠ 0 :=
+  ⟨{ FPEnv.none with widened := true }, 1, 0, 0, by decide +kernel⟩
+
+/-- So no program has this instruction in a denormal mode, and no claim and no refutation is a statement about it. -/
+theorem no_canonical_bfloat (p : FPProgram) {b : FPBlock} (mem : b ∈ p.blocks) (i o : Flush) (d s : Nat) :
+    .canonIn i o .bfloat d s ∉ b.insts := fun h => by
+  have all := List.all_eq_true.1 (List.all_eq_true.1 p.direct b mem) _ h
+  exact absurd all (by simp [FPInst.direct])
 
 /-- The theorems of the library that carry an item of the kind T. The name of the item is first. -/
 def library : List (String × Lean.Name) := [

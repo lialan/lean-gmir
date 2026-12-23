@@ -109,6 +109,25 @@ class Semantics(unittest.TestCase):
                             found = permitted(FORMATS[a], None, x, (), (given, out), reading)
                             self.assertEqual(found, set(float_model.canonicalize(a, x, target)), (a, given, out, reading, hex(x)))
 
+    def test_the_path_of_canonicalize(self):
+        """G_FCANONICALIZE of bf16 through f32. In the default modes the path has the one result of the operation. In the other modes
+        it has results that the operation does not have in any reading, for each negative subnormal value. So there is no verdict."""
+        some, more = [*range(1, 0x80), *range(0x8001, 0x8080), 0, 0x8000, 0x0080, 0x8080, 0x3f80, 0xff7f, 0x7f80], set()
+        for x in some:
+            self.assertEqual(float_model.canonical_path(x, float_model.Target()), {x})
+        for given, out in itertools.product(KINDS, KINDS):
+            for x in some:
+                targets = [float_model.Target(base=(out, given), single=(out, given), mandated=m, same_sign=s)
+                           for m in (False, True) for s in (False, True)]
+                operation = {y for t in targets for y in float_model.canonicalize("bf16", x, t)}
+                if {y for t in targets for y in float_model.canonical_path(x, t)} - operation:
+                    more.add(x)
+        self.assertEqual(more, set(range(0x8001, 0x8080)))
+        # The pair of the review: one operation always gives a negative zero or +0 for each execution of a target, and 0 is a result
+        # of the path for each target.
+        for t in float_model.targets("positivezero|preservesign"):
+            self.assertEqual(0 in float_model.canonicalize("bf16", 0x8001, t), t.widened)
+
     def test_29a09(self):
         """The nearest value with ties to even, and values that separate it from truncation, for each narrow conversion."""
         for a, b in (("f64", "f32"), ("f64", "f16"), ("f64", "bf16"), ("f32", "f16"), ("f32", "bf16")):
@@ -233,8 +252,15 @@ class Environment(unittest.TestCase):
                 float_env.site_modes(Modes(Mode(), single), "f64", "bf16")
         self.assertEqual(float_env.site_modes(modes, "f32"), ("preservesign", "ieee"))
         self.assertEqual(float_env.site_modes(Modes(), "f32", "f16"), ())
-        with self.assertRaisesRegex(Gap, "fp-environment-open"):
-            float_env.site_modes(modes, "bf16")
+        # G_FCANONICALIZE of bf16 has an f32 value, so each mode of bf16 and of f32 must be the default one.
+        self.assertEqual(float_env.site_modes(Modes(), "bf16"), ())
+        for base, single in itertools.product(itertools.product(KINDS, KINDS), repeat=2):
+            if set(base + single) != {"ieee"}:
+                with self.subTest(base=base, single=single), self.assertRaisesRegex(Gap, "fp-environment-open: G_FCANONICALIZE of bf16"):
+                    float_env.site_modes(Modes(Mode(*base), Mode(*single)), "bf16")
+        for some in (Modes(Mode("dynamic", "ieee"), Mode()), Modes(Mode(), Mode("ieee", "dynamic"))):
+            with self.assertRaisesRegex(Gap, "dynamic"):
+                float_env.site_modes(some, "bf16")
         only_double = Modes(Mode("dynamic", "dynamic"), Mode())
         self.assertEqual(float_env.site_modes(only_double, "f32"), ())
         with self.assertRaisesRegex(Gap, "dynamic"):
@@ -360,6 +386,13 @@ class Import(unittest.TestCase):
         for modes in ("ieee:ieee:ieee:ieee", "ieee:ieee:preservesign", "dynamic:ieee:ieee:ieee", "ieee:ieee:preservesign:ieee:ieee"):
             with self.subTest(modes), self.assertRaises(region_program.Unsupported):
                 region_float.conversion(dict(ins, opKey="G_FPEXT:f16:f32:" + modes))
+        # `FPInst.direct`: G_FCANONICALIZE of bf16 is an instruction of a program in the default modes only.
+        doc = graph(mode_cases.canonicalized("bf16", [0x8001]))
+        ins = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FCANON"))
+        self.assertEqual(region_float.conversion(ins), (("canon", "bf16", 16), 16))
+        for given, out in itertools.product(KINDS, KINDS):
+            with self.subTest(given=given, out=out), self.assertRaises(region_program.Unsupported):
+                region_float.conversion(dict(ins, opKey=f"G_FCANONICALIZE:bf16:{given}:{out}"))
         # Arithmetic has no modes.
         doc = graph([*Limits.NEGATED, ARITHMETIC["root"], "$vgpr0 = COPY %1(f32)"])
         root = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FSQRT"))
@@ -409,7 +442,7 @@ class Lean(unittest.TestCase):
 
     def test_theorems(self):
         """29A09, 29A10 and 29A11: the theorems, and their axioms."""
-        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "9 theorems here, 25 in the library")
+        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "11 theorems here, 25 in the library")
 
     def test_the_python_results_are_the_lean_results(self):
         """`fixed` and the results of each choice, for each reading, in random modes."""
@@ -458,7 +491,8 @@ class Production(unittest.TestCase):
                 if want not in (PROVED, REFUTED):
                     self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
                     self.assertFalse(again.get("function"))
-                    self.assertTrue((row["reason"] or "").startswith(want or ""), row["reason"])
+                    self.assertTrue(row["reason"], row)      # An open pair also names a reason.
+                    self.assertTrue(row["reason"].startswith(want or ""), row["reason"])
                     continue
                 self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
@@ -505,6 +539,55 @@ class Production(unittest.TestCase):
         for name in ("trip_f16_flush32", "trip_f16_output", "trip_bf16_output", *(f"trip_{f}_f64_output" for f in ("f16", "bf16", "f32"))):
             doc = json.loads((self.evidence(name) / "composition.json").read_text())
             self.assertLessEqual({"extend", "truncate"}, {s.get("rule") for b in doc["blocks"] for s in b["steps"]})
+
+
+@fx.real_library_check
+class RealCanonicalize(unittest.TestCase):
+    """G_FCANONICALIZE of bf16 in the output of the pinned llc, with `gmir diff` and strict replay."""
+    # Name: the attribute, the constant of the new side, the verdict or the reason. The old side returns canonicalize(0x8001).
+    PAIRS = dict(review=("positivezero|preservesign", 0x0000, "fp-environment-open: G_FCANONICALIZE of bf16"),
+                 single=("float: preservesign", 0x8001, "fp-environment-open: G_FCANONICALIZE of bf16"),
+                 same=(None, 0x8001, PROVED), other=(None, 0x0000, REFUTED))
+
+    def module(self, new):
+        ir = 'target triple = "amdgcn-amd-amdhsa"\n'
+        for name, (attribute, value, _) in self.PAIRS.items():
+            extra = f" denormal_fpenv({attribute})" if attribute else ""
+            body = f"  ret i32 {value}\n" if new else (
+                "  %c = call bfloat @llvm.canonicalize.bf16(bfloat 0xR8001)\n  %b = bitcast bfloat %c to i16\n"
+                "  %z = zext i16 %b to i32\n  ret i32 %z\n")
+            ir += f"define i32 @{name}(){extra} {{\n{body}}}\n"
+        return ir
+
+    def compile(self, ir, stop):
+        llc = need(compiler(), "the compiler of docs/phase29/captures.json")
+        with slot():
+            run = subprocess.run([llc, "-global-isel", "-mcpu=gfx1100", "-O0", "-stop-after=" + stop, "-o", "-", "-"], input=ir,
+                                 capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+        self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+        return run.stdout
+
+    def test_canonicalize_of_bf16(self):
+        old, new = self.module(False), self.module(True)
+        # The path of the legalizer has the operation in f32 only.
+        lowered = self.compile(old, "legalizer")
+        self.assertEqual(set(re.findall(r"_\((\w+)\) = G_FCANONICALIZE", lowered)), {"f32"})
+        texts = [self.compile(ir, "ir-translator") for ir in (old, new)]
+        self.assertEqual(len(re.findall(r"_\(bf16\) = G_FCANONICALIZE", texts[0])), len(self.PAIRS))
+        with tempfile.TemporaryDirectory() as tmp:
+            with slot():
+                rows, manifests = run_texts(Path(tmp) / "0", texts)
+            replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        self.assertEqual((set(rows), set(replays)), (set(self.PAIRS),) * 2)
+        for name, (_, _, want) in self.PAIRS.items():
+            row, again = rows[name], replays[name]
+            with self.subTest(name):
+                if want in (PROVED, REFUTED):
+                    self.assertEqual((row["status"], again["status"], again["function"]["status"]), (want, "ACCEPTED", want), row)
+                else:
+                    self.assertEqual((row["status"], again["claim"]["status"]), ("UNSUPPORTED",) * 2)
+                    self.assertFalse(again.get("function"))
+                    self.assertTrue(row["reason"].startswith(want), row["reason"])
 
 
 @fx.real_library_check
@@ -739,7 +822,7 @@ class Forgery(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        cls.names = ["trip_f16_default", "trip_f16_flush32", "trip_f16_flush"]
+        cls.names = ["trip_f16_default", "trip_f16_flush32", "trip_f16_flush", "canonicalize_bfloat", "canonicalize_bfloat_wrong"]
         with slot():
             run_texts(cls.root / "0", texts(cls.names))
         cls.out = cls.root / "0/out"
@@ -758,9 +841,12 @@ class Forgery(unittest.TestCase):
 
     def test_the_snapshots_of_another_mode(self):
         """The snapshots of the evidence get another mode or no function. The proof files do not change."""
-        jobs = [("trip_f16_default", None)]
+        jobs = [("trip_f16_default", None), ("canonicalize_bfloat", None), ("canonicalize_bfloat_wrong", None)]
         for name, attributes in (("trip_f16_default", ("preservesign", "float: preservesign", "missing")),
-                                 ("trip_f16_flush32", ("preservesign", "ieee", "missing")), ("trip_f16_flush", ("float: preservesign", "ieee"))):
+                                 ("trip_f16_flush32", ("preservesign", "ieee", "missing")), ("trip_f16_flush", ("float: preservesign", "ieee")),
+                                 # The claims of the default modes in an environment that has no meaning for the operation.
+                                 *((n, ("positivezero|preservesign", "float: preservesign"))
+                                   for n in ("canonicalize_bfloat", "canonicalize_bfloat_wrong"))):
             jobs += [(name, (attribute, sides)) for attribute in attributes for sides in ((0, 1), (0,), (1,))]
 
         def attempt(job):

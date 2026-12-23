@@ -622,6 +622,9 @@ def conversion(ins):
             or (len(names), len(ins["reads"])) != (count, operands):
         raise Unsupported("unmodeled-opcode")
     a, b = FORMATS[names[0]], FORMATS[names[-1]]
+    if modes and op == "G_FCANONICALIZE" and a is BFLOAT:
+        # `FPInst.direct`: this operation has an `f32` value, and float_env.site_modes refuses it.
+        raise Unsupported("unmodeled-opcode")
     if any(width(r["type"]) != a.width for r in ins["reads"]) or width(ins["defs"][0]) != b.width or \
             op == "G_FPEXT" and a.width >= b.width or op == "G_FPTRUNC" and a.width <= b.width:
         raise Unsupported("operand-type")
@@ -682,7 +685,7 @@ class FPProgram(ChoiceProgram):
 
     def lean(self):
         blocks = [f"⟨{lean_list(map(lean_fp, insts))}, {lean_term(term)}⟩" for insts, term in self.blocks]
-        return f"⟨{lean_list(blocks)}, by decide +kernel⟩"
+        return f"⟨{lean_list(blocks)}, by decide +kernel, by decide +kernel⟩"
 
     def at(self, env):
         """`FPProgram.at`: the program that region_choice.py can execute."""

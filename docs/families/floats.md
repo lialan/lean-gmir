@@ -111,7 +111,8 @@ and a refutation hold in each reading. These pairs get no verdict:
 - `G_FCANONICALIZE` with an output flush and the input mode `ieee`: one text permits the flush, and one text demands it
   (`flush-canonicalize`).
 - `G_FCANONICALIZE` in the mode `positivezero`: the sign of the zero for a negative subnormal value.
-- `G_FCANONICALIZE` of `bf16`, if `bf16` and `f32` have different modes: the reason is `fp-environment-open`.
+- `G_FCANONICALIZE` of `bf16`, if a mode of `bf16` or `f32` is not `ieee`: the reason is `fp-environment-open`. See the text
+  below the next table.
 
 ### The path of each conversion
 
@@ -138,10 +139,22 @@ output of `llc` for four subtargets.
 A result with an output mode is a permission in each row: the integer operations keep a subnormal result, and LangRef.md permits
 this. No `f32` value is subnormal in `f64`, so out(f64) has no effect in row 7 and row 10.
 
-`G_FCANONICALIZE` of `bf16` goes through `f32` (rule 1005), except with packed `bf16` instructions (rule 997). With equal modes of `bf16`
-and `f32` the path has the results of the direct operation, because the two formats have the same subnormal range. With different modes
-there is no verdict. `G_FCANONICALIZE` of `f16` without 16-bit instructions goes through `f32` (rule 1097), and that value is never
-subnormal.
+`G_FCANONICALIZE` of `bf16` goes through `f32` (rule 1005), except with packed `bf16` instructions (rule 997). The path has three
+steps (3492 and 3531 to 3535): `G_FPEXT` with in(bf16) and out(f32), `G_FCANONICALIZE` with in(f32) and out(f32), and `G_FPTRUNC` with
+in(f32) and out(bf16). Each step has its own choice. `canonAt` is one operation, so it does not have each result of the path. With
+`positivezero|preservesign` the operand `0x8001` can give `0x0000`: the first step flushes its result to +0. `canonAt` gives only
+`0x8000` (`canonical_path` in [RegionFloatMode.lean](../../tests/RegionFloatMode.lean)). So this operation has a meaning only if all
+modes of `bf16` and `f32` are `ieee`. Then no step has a choice, and the path has the result of the operation. In each other
+environment there is no verdict, for each operand:
+
+| Part | Refusal |
+| --- | --- |
+| Graph and search | `float_env.site_modes`, reason `fp-environment-open: G_FCANONICALIZE of bf16 ..` |
+| Program of a proof or a refutation | `region_float.conversion`, and `FPInst.direct` in the type `FPProgram`: Lean has no program with this instruction in another mode |
+| Strict replay | It calculates the graph from the snapshot again, with the same functions |
+
+Stage 29-D owns the form (`openForms` in [ledger.json](../phase29/ledger.json)). `G_FCANONICALIZE` of `f16` without 16-bit
+instructions goes through `f32` (rule 1097), and that value is never subnormal. So the path has the results of the operation.
 
 | Rows | Product | Lean | Reference model | Cases |
 | --- | --- | --- | --- | --- |
@@ -150,6 +163,7 @@ subnormal.
 | `bf16` to `f64` | `wide` is in(f32) | `castAt` | `read_mode` | `pair_bf16_f64_*_open` |
 | `f64` to `f16` | `wide` is `ieee` | `castAt_widened` | `read_mode` | `pair_f64_f16_plus_open` |
 | `f64` to `bf16` | `via_single` | `viaSingle`, `castIn_via_iff` | `through_single` | `via_*` |
+| `G_FCANONICALIZE` of `bf16` | Refused, except in the default modes | `FPInst.direct` | `canonical_path` | `canonicalize_bfloat*` |
 
 ### `f64` to `bf16`
 
@@ -249,6 +263,7 @@ These forms give no verdict, with a reason:
 - A fast-math flag on a conversion or on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`), an undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
 - For a conversion or `G_FCANONICALIZE`, an environment of the table above. Sign operations and constants have no environment.
+- For `G_FCANONICALIZE` of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee` (`fp-environment-open`).
 - For a comparison and for arithmetic, each environment that is not the default one (`fp-environment`), also a denormal mode that
   a conversion accepts. The default one has `ieee|ieee` denormal modes, no `strictfp`, and the IEEE bit.
 - The new side adds a conversion that no old conversion covers, also if the operand is a constant number. `gmir diff` finds
