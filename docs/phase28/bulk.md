@@ -61,6 +61,8 @@ They are in [MemoryBulk.lean](../../GMIR/MemoryBulk.lean).
 
 ## Limits
 
+- A copy with a partly undefined source is weaker than in LangRef (see above). Stage D decides whether the claim about such an
+  entry state must also cover the defined bytes.
 - `words_to_copy`, `move_up_bytes` and `move_down_bytes` are correct pairs without a proof. The new
   side has a test, or stores before its last load, and no rule shows that this is safe.
 - `copy_then_load_tested` is a correct pair without a proof: the facts of the two cases do not go to

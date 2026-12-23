@@ -1,0 +1,30 @@
+{
+ "source": "input.ll, written for this fixture. LLVM made each machine instruction.",
+ "passName": "amdgpu-prelegalizer-combiner",
+ "runs": [
+  "llc -global-isel -mtriple=amdgcn-amd-amdhsa -mcpu=gfx900 -stop-before=amdgpu-prelegalizer-combiner input.ll -o before.mir",
+  "llc -mtriple=amdgcn-amd-amdhsa -mcpu=gfx900 -run-pass=amdgpu-prelegalizer-combiner -print-before=amdgpu-prelegalizer-combiner -print-after=amdgpu-prelegalizer-combiner before.mir -o after.mir 2> pass.log"
+ ],
+ "compiler": {
+  "version": "24.0.0git",
+  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+  "buildRevision": "4991ea572754f3b9411c6ec4afc8ccf506369633",
+  "basis": "`sha256` is the digest of the `llc` that ran. `buildRevision` is LLVM_REVISION in the VCSRevision.h of its build directory. Local changes of the source would not be visible there."
+ },
+ "captured": "2026-12-23",
+ "edit": "None",
+ "files": {
+  "input.ll": {
+   "sha256": "c144861b635ce6f1a230664ba7aa0ba3242eb0c0b8fc0f13f54689a9b13f04e7"
+  },
+  "before.mir": {
+   "sha256": "19cb4db0bc852036586077f5a331240774e763105b5cec1c9a8ba4a7412795fc"
+  },
+  "after.mir": {
+   "sha256": "b8a49b81d5dc3f0ba74c51f69c8fe5099080a8004eee1b7db17a363a4ce3d9b2"
+  },
+  "pass.log": {
+   "sha256": "896597399c501bf63f584e39c26b4f993d58dc282ddcb90c7e4f17c1e3b6c31c"
+  }
+ }
+}

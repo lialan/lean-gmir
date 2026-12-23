@@ -101,10 +101,14 @@ class Values:
         if ins is None or ins["opKey"] not in ("COPY", "G_AND", "G_ADD"):
             return None
         found = self.object(ins["reads"][0])
-        if found and ins["opKey"] == "G_ADD":
-            step = self.constant(ins["reads"][1])
-            return found[0], None if None in (step, found[1]) or ins["flags"] else found[1] + step
-        return found
+        if not found or ins["opKey"] == "COPY":
+            return found
+        number = self.constant(ins["reads"][1])
+        if ins["opKey"] == "G_ADD":
+            return found[0], None if None in (number, found[1]) or ins["flags"] else found[1] + number
+        # The mask of the declared alignment gives the start of the object (region_pointer.address). Another mask can move the address.
+        exact = number == -region_pointer.described(found[0])[3] % (1 << region_pointer.bits(ins["defs"][0]))
+        return found[0], 0 if exact and found[1] == 0 else None
 
 
 def store_of(space):

@@ -147,6 +147,21 @@ class Reader(unittest.TestCase):
             self.assertEqual(sum(k.startswith("G_MEMCPY") for k in keys), 1, (text, keys))
         self.assertFalse(any(k.startswith("G_MEMCPY") for k in self.keys(size, f"G_MEMCPY %p(p1), %q(p1), %n1(i64), 0 {ends}")))
 
+    def test_a_masked_frame_address_has_an_unknown_distance(self):
+        """The mask can move the address, so a copy between two parts of the object stays an operation without a model."""
+        keys = self.keys("%k:_(i32) = G_CONSTANT i32 -8", "%a = %s + 4", "%m:_(p5) = G_PTRMASK %a, %k(i32)", "copy 4 %m, %s")
+        self.assertEqual(sum(k.startswith("G_MEMCPY") for k in keys), 1, keys)
+        self.assertFalse(any(k.startswith("G_MEMCPY") for k in self.keys("%a = %s + 4", "copy 4 %a, %s")))
+
+    def test_a_frame_address_that_leaves_has_no_model(self):
+        """Then another pointer can reach the object, and the copy has no test for it."""
+        for text in (["%k:_(i32) = G_CONSTANT i32 -8", "%m:_(p5) = G_PTRMASK %s, %k(i32)", "copy 4 %p, %m"],
+                     ["G_STORE %s(p5), %p(p1) :: (store (p5), addrspace 1)", "copy 4 %q, %s"]):
+            lines = bulk_cases.lines("\n".join(text), "%x", framed=True)
+            texts = [memory_cases.module(dict(f=lines))] * 2
+            doc = test_memory.project(texts[0], "f", "old", other=texts[1])[2].doc
+            self.assertRegex(region_memory.gap(doc, doc), "escaped-object", text)
+
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(bulk_cases, bulk_cases.ID)), set(CASES))
         self.assertEqual([*Copies.IDS, *Moves.IDS, *Fills.IDS], sorted(bulk_cases.ID))

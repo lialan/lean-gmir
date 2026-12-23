@@ -1,10 +1,14 @@
-"""A real AMDGPU function whose only output is memory (28D11).
+"""Real AMDGPU functions whose only output is memory (28D11).
 
-The fixture is the output of one run of LLVM's AMDGPUPreLegalizerCombiner on the test of the pass, and nothing in it was
-changed. The function `shuffle_vector_to_copy` loads a vector from local memory (space 3), selects one element and stores it.
-The pass loads only this element. The claim is about one execution context and sequential memory. It says nothing about other
-waves that use the same local memory.
+Each fixture is the output of one run of LLVM's AMDGPUPreLegalizerCombiner, and nothing in it was changed.
+
+* `Kernel`: `shuffle_vector_to_copy`, from the test of the pass, loads a vector from local memory (space 3), selects one element
+  and stores it. The pass loads only this element.
+* `Compute`: load, arithmetic and store in global memory (space 1). LLVM made the functions from the IR in `input.ll`.
+
+The claims are about one execution context and sequential memory. They say nothing about other waves that use the same memory.
 """
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -18,6 +22,7 @@ import region_graph
 import region_memory
 import region_unread
 from region_program import Rejected
+from test_memory import JOBS
 from test_historical_loads import expected_output, same_output
 from test_region_report import environment, replay
 from test_regions import gmir
@@ -139,6 +144,83 @@ class Kernel(unittest.TestCase):
                 self.assertEqual((row["status"], row["scope"]), ("REFUTED", "Function"), row)
                 self.assertEqual(row["function"]["ends"], dict(old="returns", new=end))
                 self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "REFUTED"))
+
+
+class Compute(unittest.TestCase):
+    """`load_compute_store` stores `16 * byte + 3`, and the pass puts the extension into the load. `add_twice` stores `word + 7 + 9`,
+    and the pass adds 16."""
+    FIXTURE = fx.ROOT / "tests/gmir/fixtures/load-compute-store"
+    FUNCTIONS = ("add_twice", "load_compute_store")
+    # Changes in the output of the pass, one for each function. The expected verdict of each change is REFUTED.
+    MUTANTS = dict(
+        value=dict(load_compute_store=("G_CONSTANT i32 3", "G_CONSTANT i32 5"), add_twice=("G_CONSTANT i32 16", "G_CONSTANT i32 17")),
+        address=dict(load_compute_store=("%0(p1) :: (store (i32) into %ir.dst", "%1(p1) :: (store (i32) into %ir.src"),
+                     add_twice=("%0(p1) :: (store (i32) into %ir.dst", "%1(p1) :: (store (i32) into %ir.src")),
+        extension=dict(load_compute_store=("G_ZEXTLOAD", "G_SEXTLOAD")))
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        cls.source = {n: (cls.FIXTURE / f).read_text() for n, f in (("before", "before.mir"), ("after", "after.mir"), ("log", "pass.log"))}
+        directory = fx.offline(cls.root / "in", dict(base=cls.source), name="amdgpu-prelegalizer-combiner")
+
+        def one(name):
+            out = cls.root / (name or "out")
+            if name is None:
+                run = gmir("offline", directory, "--output", out, "--no-cache", env=environment({}))
+                return Kernel.report(run, out)["runs"][0]["functions"], Kernel.accepted(out)
+            text = cls.source["after"]
+            for function, (old, new) in cls.MUTANTS[name].items():
+                start = text.index(f"\nname:            {function}\n")
+                end = text.index("\n...\n", start)
+                assert text[start:end].count(old) == 1, (name, function)
+                text = text[:start] + text[start:end].replace(old, new) + text[end:]
+            (cls.root / f"{name}.mir").write_text(text)
+            run = gmir("diff", cls.FIXTURE / "before.mir", cls.root / f"{name}.mir", "--forward", "--output", out, env=environment({}))
+            return Kernel.report(run, out)["functions"], Kernel.accepted(out)
+        with ThreadPoolExecutor(JOBS) as pool:
+            cls.found = dict(zip((None, *cls.MUTANTS), pool.map(one, (None, *cls.MUTANTS))))
+
+    def test_the_provenance_is_complete(self):
+        doc = json.loads((self.FIXTURE / "provenance.json").read_text())
+        self.assertEqual(set(doc["files"]), {p.name for p in self.FIXTURE.iterdir()} - {"provenance.json"})
+        for name, row in doc["files"].items():
+            self.assertEqual(hashlib.sha256((self.FIXTURE / name).read_bytes()).hexdigest(), row["sha256"], name)
+        self.assertRegex(doc["compiler"]["sha256"], "^[0-9a-f]{64}$")
+
+    def test_the_effects_are_a_load_and_a_store_in_global_memory(self):
+        for name, size in dict(load_compute_store=1, add_twice=4).items():
+            path, = (self.root / "out").glob(f"**/evidence/*-{name}")
+            contract = json.loads((path / "contract.json").read_bytes())
+            self.assertEqual((contract["observations"], contract["memory"]["spaces"]), ([], [1]))
+            self.assertEqual({k: contract["memory"][k] for k in region_memory.MODEL}, region_memory.MODEL)
+            for side in ("old", "new"):
+                graph = json.loads((path / f"graph.{side}.json").read_bytes())
+                self.assertEqual([(e["kind"], e["place"], e["size"], e["align"]) for e in region_memory.effects(graph).values()],
+                                 [("load", ("space", 1), size, size), ("store", ("space", 1), 4, 4)], (name, side))
+                self.assertIn("G_ADD", [x["opKey"] for x in graph["instrs"]])
+
+    def test_the_pass_is_proved_and_replayed(self):
+        rows, answers = self.found[None]
+        for name in self.FUNCTIONS:
+            row, found = rows[name], answers[name]
+            self.assertEqual((row["status"], row["scope"], row["basis"], row["captureSource"]),
+                             ("PROVED", "Function", "function-theorem", "paired-replay"), row)
+            self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "PROVED"))
+
+    def test_each_mutant_is_refuted_and_replayed(self):
+        for mutant, changed in self.MUTANTS.items():
+            rows, answers = self.found[mutant]
+            for name in self.FUNCTIONS:
+                want = "REFUTED" if name in changed else "PROVED"
+                with self.subTest((mutant, name)):
+                    self.assertEqual((rows[name]["status"], rows[name]["scope"]), (want, "Function"), rows[name])
+                    self.assertEqual((answers[name]["status"], answers[name]["claim"]["status"]), ("ACCEPTED", want))
+                    if want == "REFUTED":
+                        # Both sides return, so the difference is a byte of the memory.
+                        self.assertEqual(rows[name]["function"]["ends"], dict(old="returns", new="returns"))
 
 
 if __name__ == "__main__":

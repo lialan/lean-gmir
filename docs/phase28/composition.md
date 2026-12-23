@@ -43,7 +43,9 @@ it compares each part. So evidence of another model, or of an earlier revision, 
 A concurrent model needs another `model`, `scope` and `interference`, and another revision of the
 schema. No sequential proof or refutation then has its contract.
 
-## A real function with memory as its only output
+## Real functions with memory as their only output
+
+### Selection of an element
 
 The fixture `tests/gmir/fixtures/memory-only-kernel` is one run of LLVM's `AMDGPUPreLegalizerCombiner`
 on the test `prelegalizer-combiner-shuffle.mir`. Its provenance has the command, the digest of each file
@@ -61,8 +63,19 @@ execution of the source, so this instruction alone would need `2 ^ 128` of them.
 [MemoryUnread.lean](../../GMIR/MemoryUnread.lean) proves that a choice without a reader can be removed
 before the enumeration. `region_unread.py` proposes the registers, and Lean refuses a wrong list.
 
-The operation between the load and the store is the selection of an element. A kernel with arithmetic
-needs a new run of `llc`, and this stage has none.
+### Load, arithmetic, store
+
+LLVM made the fixture `tests/gmir/fixtures/load-compute-store` from the IR in its `input.ll`. The provenance has the
+commands and the digest of `llc`. Both functions use global memory. `load_compute_store` stores `16 * byte + 3`,
+and the pass makes one `G_ZEXTLOAD` of the load and the extension. `add_twice` stores `word + 7 + 9`, and the pass adds 16.
+
+- The unchanged output of the pass is proved for both functions.
+- With another constant (`value`), another address of the store (`address`) or a sign extension
+  (`extension`), the function is refuted by a byte of the memory.
+- Strict replay accepts each result.
+
+The combine of `(word + 7) * 8` into `(word << 3) + 56` is correct and has no proof: no rule of the memory proofs
+multiplies a sum.
 
 ## Ledger
 
@@ -75,10 +88,10 @@ first run. One changed after it: `copy_then_load_tested` is correct and has no v
 | 28D05 | `chain`, `chain_mask_later`, `diamond`, `copy_then_load`, `fill_then_load` P. `chain_byte`, `diamond_byte` R by one byte with equal results, `chain_value`, `chain_none`, `copy_then_load_wrong` R | closed |
 | 28D06 | `loop_none`, `loop_one`, `loop_three`, `loop_bounded`, `loop_after`, `loop_copy` P. `loop_one_less`, `loop_one_more`, `loop_none_one`, `loop_one_none`, `loop_bounded_less`, `loop_bounded_more`, `loop_other_*` R | closed |
 | 28D07 | `past_*`, `gone_*`, `kept_*` G for 14 effects, each with its reason | closed |
-| 28D08 | `test_a_changed_effect_is_refused`, `test_a_changed_fact_is_refused`, `test_a_changed_entry_state_is_refused`, `test_a_claim_can_not_get_another_model` | closed |
-| 28D09 | Combiner: `memory-only-kernel` P and R. Legalizer and a target other than AMDGPU: none | WAITS FOR D |
+| 28D08 | Object, space, offset, memory operand, alignment, order and guard: `test_a_changed_effect_is_refused`. Alias facts: `test_a_changed_fact_is_refused`. Visible range, object and byte order: `test_a_claim_can_not_get_another_model`. Initial memory: `test_a_changed_entry_state_is_refused` | closed |
+| 28D09 | Combiner: `memory-only-kernel` and `load-compute-store` P and R. Legalizer and a target other than AMDGPU: none | WAITS FOR D |
 | 28D10 | None | WAITS FOR D |
-| 28D11 | `test_memory_kernel.py` P and three R, with strict replay | closed for the selection of an element |
+| 28D11 | `Compute` P for two functions and five R, `Kernel` P and three R, each with strict replay | closed |
 | 28D12 | `test_the_model_is_in_each_document`, `test_each_entry_is_a_part_of_the_identity`, `test_the_schema_has_no_other_model` | closed |
 | 28D13 | `test_a_checker_with_another_model_refuses_the_evidence`, `test_a_claim_can_not_get_another_model`, `test_a_composition_of_another_model_is_refused`, `test_a_hidden_access_stays_in_the_evidence`, `test_an_unknown_effect_is_never_a_calculation`, `test_a_changed_effect_is_refused`; the summary in `test_summary.py` | closed |
 

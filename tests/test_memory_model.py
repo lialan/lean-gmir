@@ -62,10 +62,9 @@ class Model(ModelPairs, unittest.TestCase):
                 p.write_bytes(data)
 
     def refuse(self, path, reason, *what):
-        with self.subTest(what), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
+        """The comparison of the documents refuses the evidence for this reason, before Lean runs."""
+        with self.subTest(what), self.assertRaisesRegex(region_replay.proof.Rejected, reason):
             region_replay.strict(path)
-        if reason and hasattr(found, "exception"):
-            self.assertRegex(str(found.exception), reason, what)
 
     # 28D12
 
@@ -151,12 +150,12 @@ class Model(ModelPairs, unittest.TestCase):
         for key, value in OTHER.items():
             def other(memory, key=key, value=value):
                 memory[key] = value
-            self.change("forward_apart", other, "", key, checked=False)
+            self.change("forward_apart", other, r"contract\.memory", key, checked=False)
         # The visible range: a space less, and a hidden object that becomes visible or gets another name or size.
-        self.change("forward_apart", lambda m: m.update(spaces=[]), "", "spaces", checked=False)
-        self.change("forward_apart", lambda m: m.update(pointers=[32]), "", "pointers", checked=False)
-        self.change("frame_forward", lambda m: m["frames"][0].update(observed=True), "", "observed", checked=False)
-        self.change("frame_forward", lambda m: m["frames"][0].update(size=1), "", "size", checked=False)
+        self.change("forward_apart", lambda m: m.update(spaces=[]), r"contract\.memory", "spaces", checked=False)
+        self.change("forward_apart", lambda m: m.update(pointers=[32]), r"contract\.memory", "pointers", checked=False)
+        for key, value in dict(observed=True, size=1, object="$object.frame.1.000000000000.size16.align4.strong").items():
+            self.change("frame_forward", lambda m: m["frames"][0].update({key: value}), r"contract\.memory", key, checked=False)
 
     def test_a_composition_of_another_model_is_refused(self):
         with self.saved("forward_apart") as path:
@@ -226,6 +225,14 @@ class Model(ModelPairs, unittest.TestCase):
                     self.rejected("forward_apart", f"graph.{side}.json", change, "graph.")
         self.rejected("branch_used", "graph.old.json", guard, "graph.")
 
+        def identity(d):
+            # The same place in another object of the frame.
+            rows = [r for x in d["instrs"] for r in x["reads"] if r.get("loc", "").startswith("$object.frame.")]
+            self.assertTrue(rows)
+            for r in rows:
+                r["loc"] = r["loc"].replace(".frame.", ".frame.7", 1)
+        self.rejected("frame_forward", "graph.old.json", identity, "graph.")
+
     def test_a_changed_fact_is_refused(self):
         def memories(field):
             def change(d):
@@ -240,7 +247,9 @@ class Model(ModelPairs, unittest.TestCase):
                     f[3] += 1
         for change in (memories("held"), memories("facts"), offset):
             self.rejected("forward_apart", "memory.json", change, "Lean rejected")
-        self.rejected("copy_two", "memory.json", memories("dirty"), "Lean rejected")
+        # The last one is the alias fact: the ranges of the copy have no common byte.
+        for field in ("dirty", "aparts"):
+            self.rejected("copy_two", "memory.json", memories(field), "Lean rejected")
 
     def test_a_changed_entry_state_is_refused(self):
         """The refutation names the permissions, the first memory and the registers. The kernel runs both sides from them."""
@@ -256,10 +265,10 @@ class Model(ModelPairs, unittest.TestCase):
             for x in d["memory"]["probes"]:
                 x[1] += 64
         for change in (rights, level):
-            self.rejected("adjacent_byte", "refutation.json", change)
+            self.rejected("adjacent_byte", "refutation.json", change, "Lean did not confirm")
         # Here both sides return, and one byte is the difference.
         for change in (rights, level, probe):
-            self.rejected("copy_first_byte", "refutation.json", change)
+            self.rejected("copy_first_byte", "refutation.json", change, "Lean did not confirm")
 
     def test_the_table(self):
         self.assertEqual({x[2] for x in build().values()}, {PROVED, REFUTED})
