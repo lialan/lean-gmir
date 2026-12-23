@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>lean-gmir · Verify LLVM GlobalISel rewrites</title>
+  <meta name="description" content="Check LLVM generic machine IR rewrites with Lean 4. Install lean-gmir, compare MIR snapshots, and replay evidence for proofs and counterexamples.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="guide.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="#overview"><img width="34" height="34" src="mark.svg" alt="">lean-gmir</a>
+    <nav aria-label="Documentation">
+      <a href="#overview"><span lang="en">Overview</span><span lang="zh">概览</span></a>
+      <a href="framework.html"><span lang="en">Framework</span><span lang="zh">验证框架</span></a>
+      <a href="#install"><span lang="en">Install</span><span lang="zh">安装</span></a>
+      <a href="#usage"><span lang="en">Usage</span><span lang="zh">使用</span></a>
+      <a href="#limits"><span lang="en">Limits</span><span lang="zh">限制</span></a>
+      <a href="#roadmap"><span lang="en">Roadmap</span><span lang="zh">路线图</span></a>
+    </nav>
+    <div class="actions">
+      <button id="language" hidden><span lang="en">中文</span><span lang="zh">EN</span></button>
+      <a href="https://github.com/lialan/lean-gmir" class="git">
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 .4a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.3c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.9 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6A4.7 4.7 0 0 1 5.6 8.4a4.3 4.3 0 0 1 .1-3.2s1-.3 3.3 1.2a11.7 11.7 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.5 1.3.2 2.6.1 3.2a4.7 4.7 0 0 1 1.2 3.2c0 4.7-2.8 5.7-5.5 6 .4.4.9 1.1.9 2.2v3.4c0 .3.2.7.8.6A12 12 0 0 0 12 .4Z"/></svg>GitHub <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </div>
+</header>
+<main class="wrap">
+  <section id="overview">
+    <div class="hero">
+      <div>
+        <div class="kicker">LLVM GlobalISel</div>
+        <h1><span lang="en">Verify GMIR<br>rewrites <em>with Lean 4</em></span><span lang="zh">用 Lean 4 验证<br><em>GMIR 指令改写</em></span></h1>
+        <p class="lead" lang="en">Give lean-gmir the original and replacement instructions in LLVM’s generic machine IR. It looks for a proof that the rewrite preserves behavior or a counterexample that shows where it fails.</p>
+        <p class="lead" lang="zh">输入优化前后的 LLVM 通用机器中间表示（GMIR）。lean-gmir 尝试证明改写保留了允许的行为，或找出让改写出错的具体输入。</p>
+        <div class="ctas">
+          <a class="btn" href="framework.html"><span lang="en">Explore the proof</span><span lang="zh">看完整证明过程</span> <b>→</b></a>
+          <a class="secondary" href="#install"><span lang="en">Install</span><span lang="zh">安装</span> <b>→</b></a>
+        </div>
+      </div>
+      <div class="editor">
+        <div class="files">
+          <button data-sample="masked" aria-pressed="true">masked_join</button>
+          <button data-sample="mutant" aria-pressed="false" hidden><span lang="en">Broken PHI</span><span lang="zh">错误的 PHI</span></button>
+          <span class="tag">GMIR · i32</span>
+        </div>
+        <pre class="listing"><code><span><i>bb.1</i>   %5 = G_AND %0, 15</span>
+<span><i>bb.2</i>   %6 = G_AND %1, 63</span>
+<span></span>
+<span><i>bb.3</i></span>
+<span class="highlight">  %7 = G_PHI %5, bb.1, <strong id="operand">%6</strong>, bb.2</span>
+<span class="del">− %8 = G_AND %7, 63</span>
+<span class="del">− %9 = G_XOR %8, %0</span>
+<span class="add">+ %9 = G_XOR %7, %0</span></code></pre>
+        <div class="result" aria-live="polite">
+          <div><strong id="verdict">✓ PROVED</strong><a href="framework.html#data"><span lang="en">Trace the proof</span><span lang="zh">推导过程</span> ↗</a></div>
+          <p id="explain"><span lang="en">Both PHI inputs already fit in six bits. The last mask is redundant.</span><span lang="zh">PHI 两条入边的值都已限制在低六位，最后的掩码可以去掉。</span></p>
+        </div>
+      </div>
+    </div>
+    <div class="process">
+      <h2><span lang="en">How it works</span><span lang="zh">验证过程</span></h2>
+      <ol>
+        <li>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M5 5h15v10H5zM28 25h15v10H28zM13 15v10q0 5 5 5h7m-5-5 5 5-5 5M28 10h15M5 30h2"/></svg>
+          <h3><span lang="en">Describe the change</span><span lang="zh">描述改写</span></h3>
+          <p lang="en">Write a rewrite with shared inputs and assumptions, or compare two MIR snapshots from LLVM.</p>
+          <p lang="zh">给出共享输入、前提和两段指令，或直接比较 LLVM 输出的两份 MIR 快照。</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M12 10v6q0 4 5 4h14q5 0 5-4v-6M24 20v9M6 2h12v8H6zM30 2h12v8H30zM18 29h12v8H18z"/></svg>
+          <h3><span lang="en">Check refinement</span><span lang="zh">检查精化关系</span></h3>
+          <p lang="en">Lean checks that the replacement only produces behaviors the original allows. Use <code>--equiv</code> to check a rewrite both ways.</p>
+          <p lang="zh">Lean 检查新程序的每种行为是否都被原程序允许。对单个改写加上 <code>--equiv</code> 可检查双向等价。</p>
+        </li>
+        <li>
+          <svg viewBox="0 0 48 40" aria-hidden="true"><path d="M10 3h19l9 9v25H10zM29 3v9h9M17 23l5 5 10-11"/></svg>
+          <h3><span lang="en">Replay the evidence</span><span lang="zh">重放证明或反例</span></h3>
+          <p lang="en">Read the verdict and its scope in the report. Replay saved evidence against the inputs to check it independently.</p>
+          <p lang="zh">从报告中确认结论和适用范围。将保存的证据与输入一起重放，独立复核结果。</p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="doc" id="install">
+    <div class="kicker">01 / Setup</div>
+    <h1><span lang="en">Install lean-gmir</span><span lang="zh">安装 lean-gmir</span></h1>
+    <p class="lead" lang="en">For a standalone rewrite you need Git, <a href="https://github.com/leanprover/elan#installation">elan</a> and Python 3.13 available as <code>python3</code>. You can start without building LLVM.</p>
+    <p class="lead" lang="zh">验证单个改写需要 Git、<a href="https://github.com/leanprover/elan#installation">elan</a> 和 Python 3.13（命令为 <code>python3</code>）。可以先跳过 LLVM 构建。</p>
+    <h2><span lang="en">1. Build from main</span><span lang="zh">1. 从 main 构建</span></h2>
+    <p lang="en">Run these commands in a POSIX shell. On first use, elan downloads the Lean version in <a href="https://github.com/lialan/lean-gmir/blob/main/lean-toolchain">lean-toolchain</a> (4.37.0 at this snapshot).</p>
+    <p lang="zh">在 POSIX shell 中运行以下命令。elan 首次运行时会下载 <a href="https://github.com/lialan/lean-gmir/blob/main/lean-toolchain">lean-toolchain</a> 指定的 Lean 版本（本快照为 4.37.0）。</p>
+    <pre><code>git clone --depth 1 --branch main https://github.com/lialan/lean-gmir.git
+cd lean-gmir
+lake build
+export PATH="$PWD/.lake/build/bin:$PATH"</code></pre>
+    <h2><span lang="en">2. Verify the installation</span><span lang="zh">2. 检查安装结果</span></h2>
+    <pre><code>gmir verify --help
+gmir verify examples/xor.mir</code></pre>
+    <p lang="en">Look for <code>PROVED</code> in the JSON result. Run the examples from the repository root. If you open a new shell, repeat the <code>export</code> line there or invoke <code>.lake/build/bin/gmir</code> directly.</p>
+    <p lang="zh">JSON 结果中应出现 <code>PROVED</code>。在仓库根目录运行示例。切换终端后需重新执行 <code>export</code>，也可以直接调用 <code>.lake/build/bin/gmir</code>。</p>
+    <h2><span lang="en">3. Add LLVM tools for MIR snapshots</span><span lang="zh">3. 比较 MIR 快照时再安装 LLVM 工具</span></h2>
+    <p lang="en">Function comparisons use <code>llvm-as</code> and <code>llvm-dis</code> from the pinned LLVM revision. Point the build script at a local LLVM Git checkout containing <a href="https://github.com/llvm/llvm-project/commit/37a1706d0eac1774701a0a44d9fb4fa542f56fde">37a1706d</a>. Replace the path below.</p>
+    <p lang="zh">函数比较需要特定版本的 <code>llvm-as</code> 和 <code>llvm-dis</code>。把下面的路径换成本地 LLVM 仓库路径，仓库必须包含提交 <a href="https://github.com/llvm/llvm-project/commit/37a1706d0eac1774701a0a44d9fb4fa542f56fde">37a1706d</a>。</p>
+    <pre><code>bash integration/ir_tools.sh /path/to/llvm-project</code></pre>
+    <p lang="en">If you already built that revision, set <code>GMIR_IR_TOOLS</code> to its build directory with both binaries and <code>include/llvm/Support/VCSRevision.h</code>.</p>
+    <p lang="zh">如果已有该版本的构建，设置 <code>GMIR_IR_TOOLS</code> 指向同时包含这两个工具和 <code>include/llvm/Support/VCSRevision.h</code> 的构建目录。</p>
+    <a class="next" href="#usage"><span lang="en">Try the commands</span><span lang="zh">尝试运行示例</span> →</a>
+  </section>
+  <section class="doc" id="usage">
+    <div class="kicker">02 / CLI</div>
+    <h1><span lang="en">Choose the right check</span><span lang="zh">选择验证方式</span></h1>
+    <p class="lead" lang="en">Start with the claim you want to make. A rule, a pass and a compiler change each need different inputs.</p>
+    <p class="lead" lang="zh">先明确你要证明什么。单条规则、一次 pass 和两版编译器的变化需要不同输入。</p>
+    <h2><span lang="en">Compare complete functions</span><span lang="zh">比较完整函数</span></h2>
+    <p lang="en">With the <a href="#install">pinned IR tools</a> installed, try this recorded AMDGPU loop. For your own comparison, supply YAML MIR snapshots before register bank selection. Keep function names, target and layout consistent.</p>
+    <p lang="zh">安装<a href="#install">指定版本的 IR 工具</a>后，先试试仓库保存的 AMDGPU 循环。比较自己的代码时，使用寄存器组选择前的两份 YAML MIR 快照，确保函数名、目标和数据布局一致。</p>
+    <pre><code>case_dir=tests/gmir/fixtures/24.0.0git/count-mask
+work=$(mktemp -d)
+gmir diff "$case_dir/before.mir" "$case_dir/after.mir" --output "$work/run"
+cat "$work/run/report.json"
+gmir replay --evidence "$work/run" --strict</code></pre>
+    <p lang="en"><code>diff</code> checks both directions by default. Add <code>--forward</code> for the usual compiler obligation that the replacement refines the original. Each output directory must be new.</p>
+    <p lang="zh"><code>diff</code> 默认检查两个方向。只需验证编译器通常要求的新程序精化原程序时，加 <code>--forward</code>。输出目录必须是新路径。</p>
+    <h2><span lang="en">Capture one pass or compare two builds</span><span lang="zh">捕获一次 pass 或比较两个编译器版本</span></h2>
+    <p lang="en">Point the variables at compatible AMDGPU builds of <code>llc</code>. The first command compares a pass with its own input. The second compares the pass outputs of two builds on the same test.</p>
+    <p lang="zh">将变量设为支持 AMDGPU 的相应 <code>llc</code> 路径。第一条命令比较同一次 pass 前后的结果，第二条比较两个编译器对同一测试运行 pass 后的结果。</p>
+    <pre><code>gmir pass tests/codegen/context-facts.mir --llc "$BASE_LLC"
+gmir review examples/narrow-shl-nsw.mir --base-llc "$BASE_LLC" --head-llc "$HEAD_LLC"</code></pre>
+    <h2><span lang="en">Check a standalone rewrite</span><span lang="zh">验证单个改写</span></h2>
+    <p lang="en">Write the source above <code>=&gt;</code> and the replacement below it. Both use the same <code>inputs</code> and <code>pre</code> assumptions. <code>verify</code> and <code>prove</code> default to forward refinement.</p>
+    <p lang="zh"><code>=&gt;</code> 之前写原程序，之后写新程序。两边共享 <code>inputs</code> 和 <code>pre</code>。<code>verify</code> 和 <code>prove</code> 默认检查正向精化。</p>
+    <pre><code>gmir verify examples/xor.mir examples/weak.mir
+gmir prove examples/drop-nuw.mir --equiv</code></pre>
+    <p lang="en">For <a href="https://github.com/lialan/lean-gmir/blob/main/examples/xor.mir">xor.mir</a>, <code>y = 0</code> makes <code>x XOR y = x</code> valid. The weaker guard in <a href="https://github.com/lialan/lean-gmir/blob/main/examples/weak.mir">weak.mir</a> allows <code>x = y = 1</code>. The result changes from 0 to 1. For the second command, removing <code>nuw</code> is valid, but adding it back makes a defined 8-bit sum poison at 255 + 1. Expect a refutation of equivalence.</p>
+    <p lang="zh"><a href="https://github.com/lialan/lean-gmir/blob/main/examples/xor.mir">xor.mir</a> 在 <code>y = 0</code> 时能证明 <code>x XOR y = x</code>。<a href="https://github.com/lialan/lean-gmir/blob/main/examples/weak.mir">weak.mir</a> 放宽前提，允许 <code>x = y = 1</code>，此时结果从 0 变为 1。第二条命令中去掉 <code>nuw</code> 合法，加回去却会让 8 位加法 255 + 1 从有定义的 0 变为 poison，因此双向等价不成立。</p>
+    <h2><span lang="en">Save a certificate</span><span lang="zh">保存独立证书</span></h2>
+    <pre><code>work=$(mktemp -d)
+gmir prove examples/xor.mir --certificate "$work/xor.gmir"
+gmir replay "$work/xor.gmir" --rewrite examples/xor.mir</code></pre>
+    <p lang="en">A successful replay reports <code>ACCEPTED</code>. Check the underlying verdict too. Evidence can establish a counterexample.</p>
+    <p lang="zh">重放成功会显示 <code>ACCEPTED</code>。还要检查原始结论，反例也可以通过重放。</p>
+    <a class="next" href="framework.html"><span lang="en">Work through a large diff</span><span lang="zh">实战验证大型 diff</span> →</a>
+  </section>
+  <section class="doc" id="limits">
+    <div class="kicker">03 / Scope</div>
+    <h1><span lang="en">What a verdict covers</span><span lang="zh">如何界定证明的范围</span></h1>
+    <p class="lead" lang="en">Read the scope, assumptions and evidence in <code>report.json</code>. A successful process exit alone says little about correctness.</p>
+    <p class="lead" lang="zh">请查看 <code>report.json</code> 中的范围、前提和证据。仅凭进程退出码不能判断改写是否正确。</p>
+    <dl>
+      <dt>PROVED</dt><dd lang="en">Lean checked the requested claim under its contract. Check whether the scope is a local value slice or a function.</dd><dd lang="zh">Lean 已在指定契约下证明命题。确认范围是局部值切片还是完整函数。</dd>
+      <dt>REFUTED</dt><dd lang="en">A checked counterexample violates that direction. Inspect the inputs and compare how both executions end.</dd><dd lang="zh">存在经过验证的反例。检查输入，并比较两个程序的执行终点。</dd>
+      <dt>REGIONS_PROVED / REGIONS_REFUTED</dt><dd lang="en">Local results only. The function proof may be missing, or a local witness may be unreachable in context.</dd><dd lang="zh">仅有局部结论。可能缺少函数级组合证明，也可能局部反例在实际上下文中不可达。</dd>
+      <dt>UNKNOWN / UNSUPPORTED</dt><dd lang="en">Search was inconclusive, or the input was outside the model. Inspect the reported reason before changing the code or the proof budget.</dd><dd lang="zh">搜索未得出结论，或输入超出模型支持范围。先读具体原因，再决定是否修改代码或提高证明预算。</dd>
+    </dl>
+    <h2><span lang="en">Where the model stops</span><span lang="zh">当前模型的边界</span></h2>
+    <ul lang="en">
+      <li><b>Execution.</b> Function proofs model one sequential context. They assume no outside writes to bytes read and no observation of intermediate memory. They do not establish correctness of wave scheduling, barriers, EXEC divergence or concurrent atomics.</li>
+      <li><b>Control flow.</b> Supported loop proofs need a relation that survives each backedge. The PHI search uses known bits and unsigned ranges. Arbitrary two-register recurrences, unrolling and changed loop shapes can remain open.</li>
+      <li><b>Floating point.</b> Format, rounding, denormals and permitted NaN choices matter. A bare <code>s16</code> cannot distinguish half from bfloat16. Some flag, vector and mode combinations have no verdict.</li>
+      <li><b>Trust.</b> The model is handwritten. MIR import, target interpretation and user assumptions need review. A checked rewrite says nothing about whether a pass applies it only at valid sites.</li>
+    </ul>
+    <ul lang="zh">
+      <li><b>执行模型。</b>函数证明只覆盖一个顺序执行上下文。假设其他执行主体不改写本函数读取的字节，也不观察中间内存状态。不能据此断言 wave 调度、屏障、EXEC 分歧或并发原子操作正确。</li>
+      <li><b>控制流。</b>循环证明需要在每条回边上保持关系。PHI 搜索依赖已知位和无符号区间。跨寄存器递推、循环展开和循环结构变化仍可能无法自动证明。</li>
+      <li><b>浮点。</b>格式、舍入、非正规数和 NaN 的允许结果都会影响结论。仅凭 <code>s16</code> 不能区分 half 与 bfloat16。部分标志、向量和模式组合尚无结论。</li>
+      <li><b>可信边界。</b>语义模型由人工编写。MIR 导入、目标解释和用户提供的前提仍需审查。证明一条规则不能保证 pass 在所有使用位置都满足前提。</li>
+    </ul>
+    <p><a href="https://github.com/lialan/lean-gmir/blob/main/docs/verification-scope.md"><span lang="en">Verification scope</span><span lang="zh">验证范围</span> ↗</a> · <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/refinement.md"><span lang="en">Refinement contract</span><span lang="zh">精化契约</span> ↗</a></p>
+  </section>
+  <section class="doc" id="roadmap">
+    <div class="kicker">04 / Development</div>
+    <h1><span lang="en">Roadmap</span><span lang="zh">开发路线图</span></h1>
+    <p class="lead"><span lang="en">Snapshot of </span><span lang="zh">开发快照 </span><a href="https://github.com/lialan/lean-gmir/tree/cf0d641b5e4835e597cc9d98e500aa6e82f622b7">cf0d641b</a> · 2026-12-23. <span lang="en">Follow the linked records for current progress.</span><span lang="zh">最新进度以各阶段链接中的验收记录为准。</span></p>
+    <ol class="timeline">
+      <li><small><span lang="en">Accepted</span><span lang="zh">已验收</span></small><h2>2.6 · <span lang="en">Behavioral refinement</span><span lang="zh">行为精化</span></h2>
+        <p lang="en">Model poison, immediate UB, correlated choices and control flow. Compose local results into a function theorem and replay the evidence.</p>
+        <p lang="zh">覆盖 poison、立即未定义行为、相关的非确定性选择和控制流。将局部结论组合成函数定理并重放证据。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/acceptance.md"><span lang="en">Acceptance report</span><span lang="zh">验收报告</span> ↗</a></li>
+      <li><small><span lang="en">In progress</span><span lang="zh">进行中</span></small><h2>2.7 · <span lang="en">Facts, integers and vectors</span><span lang="zh">事实、整数和向量</span></h2>
+        <p lang="en">Carry proven facts across joins and loops. Check fixed-point arithmetic and fixed-length vectors. Remaining work includes integration and memory use on long functions.</p>
+        <p lang="zh">跨合流点和循环传递已证明的事实，验证定点运算及定长向量。还需完成集成回归并降低长函数的证明内存开销。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">Batch A ↗</a> · <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-b.md">B ↗</a> · <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-c.md">C ↗</a></li>
+      <li><small><span lang="en">In progress</span><span lang="zh">进行中</span></small><h2>2.8 · <span lang="en">Sequential memory</span><span lang="zh">顺序内存</span></h2>
+        <p lang="en">Verify pointers, loads, stores and alias assumptions. Check returned registers and final memory together. The Dcore review passed for copies, moves, fills and composition across regions and loops. Final acceptance is pending.</p>
+        <p lang="zh">验证指针、读写和别名前提，同时比较返回寄存器与最终内存。复制、移动、填充和跨区域、跨循环的内存组合已通过 Dcore 审查，仍待最终验收。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase28/composition.md"><span lang="en">Composition cases</span><span lang="zh">组合验证案例</span> ↗</a></li>
+      <li><small><span lang="en">In progress</span><span lang="zh">进行中</span></small><h2>2.9 · <span lang="en">Floating point</span><span lang="zh">浮点运算</span></h2>
+        <p lang="en">Check rounding, conversions, NaNs, arithmetic and fused operations. Extend coverage to flags, vectors and memory under explicit environments.</p>
+        <p lang="zh">验证舍入、转换、NaN、算术和融合运算。继续覆盖指定浮点环境下的标志、向量和内存操作。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase29/ledger.json"><span lang="en">Acceptance ledger</span><span lang="zh">验收清单</span> ↗</a></li>
+      <li><small><span lang="en">Future work</span><span lang="zh">未来方向</span></small><h2><span lang="en">Across wavefronts</span><span lang="zh">多 wave 交互</span></h2>
+        <p lang="en">A separate model would need to account for scheduling, shared memory visibility, synchronization and progress. Current verdicts carry no such guarantee.</p>
+        <p lang="zh">后续需要独立的交互模型来处理调度、共享内存可见性、同步和进展性。当前结论不包含这些保证。</p>
+        <a href="https://github.com/lialan/lean-gmir/blob/main/docs/verification-scope.md#planned-architecture-for-layer-3"><span lang="en">Design notes</span><span lang="zh">架构说明</span> ↗</a></li>
+    </ol>
+  </section>
+</main>
+<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/main/docs/reference.md"><span lang="en">CLI reference</span><span lang="zh">命令参考</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
+</body>
+</html>

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Proof framework · lean-gmir</title>
+  <meta name="description" content="Check LLVM generic machine IR rewrites with Lean 4. Install lean-gmir, compare MIR snapshots, and replay evidence for proofs and counterexamples.">
+  <link rel="icon" href="mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="guide.js"></script>
+</head>
+<body class="framework">
+<header>
+  <div class="wrap bar">
+    <a class="brand" href="index.html#overview"><img width="34" height="34" src="mark.svg" alt="">lean-gmir</a>
+    <nav aria-label="Documentation">
+      <a href="index.html#overview"><span lang="en">Overview</span><span lang="zh">概览</span></a>
+      <a href="framework.html" aria-current="page"><span lang="en">Framework</span><span lang="zh">验证框架</span></a>
+      <a href="index.html#install"><span lang="en">Install</span><span lang="zh">安装</span></a>
+      <a href="index.html#usage"><span lang="en">Usage</span><span lang="zh">使用</span></a>
+      <a href="index.html#limits"><span lang="en">Limits</span><span lang="zh">限制</span></a>
+      <a href="index.html#roadmap"><span lang="en">Roadmap</span><span lang="zh">路线图</span></a>
+    </nav>
+    <div class="actions">
+      <button id="language" hidden><span lang="en">中文</span><span lang="zh">EN</span></button>
+      <a href="https://github.com/lialan/lean-gmir" class="git">
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path d="M12 .4a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.3c-3.3.7-4-1.4-4-1.4-.6-1.4-1.4-1.8-1.4-1.8-1.1-.8.1-.8.1-.8 1.2.1 1.9 1.3 1.9 1.3 1 1.9 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-6A4.7 4.7 0 0 1 5.6 8.4a4.3 4.3 0 0 1 .1-3.2s1-.3 3.3 1.2a11.7 11.7 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.5 1.3.2 2.6.1 3.2a4.7 4.7 0 0 1 1.2 3.2c0 4.7-2.8 5.7-5.5 6 .4.4.9 1.1.9 2.2v3.4c0 .3.2.7.8.6A12 12 0 0 0 12 .4Z"/></svg>GitHub <span aria-hidden="true">↗</span>
+      </a>
+    </div>
+  </div>
+</header>
+<main class="wrap framework-grid">
+  <aside>
+    <div class="kicker"><span lang="en">Walkthrough</span><span lang="zh">实战指南</span></div>
+    <a href="#contract"><span lang="en">Proof framework</span><span lang="zh">证明框架</span></a>
+    <a href="#large"><span lang="en">01 · Large diffs</span><span lang="zh">01 · 大型改写</span></a>
+    <a href="#data"><span lang="en">02 · Data flow</span><span lang="zh">02 · 数据流</span></a>
+    <a href="#control"><span lang="en">03 · Control flow</span><span lang="zh">03 · 控制流</span></a>
+    <a href="#loop"><span lang="en">04 · Loop invariants</span><span lang="zh">04 · 循环不变量</span></a>
+    <a href="#evidence"><span lang="en">Read the evidence</span><span lang="zh">检查证据</span></a>
+  </aside>
+  <article class="doc">
+    <section id="contract">
+      <div class="kicker">GMIR / Translation validation</div>
+      <h1><span lang="en">Proving equivalence across a compiler diff</span><span lang="zh">如何证明一次编译器改写前后等价？</span></h1>
+      <p class="lead" lang="en">Start at the function boundary. Which inputs are shared, which effects can a caller observe, and how do the two programs reach those observations?</p>
+      <p class="lead" lang="zh">先看函数边界。两边共享哪些输入？调用者能观察到哪些结果和副作用？两个程序分别通过什么路径产生这些结果？</p>
+      <div class="pipeline">
+        <div><b>01</b><strong><span lang="en">Contract</span><span lang="zh">比较契约</span></strong><span lang="en">Inputs, target, outputs</span><span lang="zh">输入、目标、可观察结果</span></div>
+        <div><b>02</b><strong><span lang="en">Alignment</span><span lang="zh">语义对齐</span></strong><span lang="en">Blocks, edges, regions</span><span lang="zh">基本块、边、变化区域</span></div>
+        <div><b>03</b><strong><span lang="en">Local proofs</span><span lang="zh">局部证明</span></strong><span lang="en">Relations and facts</span><span lang="zh">值之间的关系与前提</span></div>
+        <div><b>04</b><strong><span lang="en">Composition</span><span lang="zh">组合证明</span></strong><span lang="en">Function theorem</span><span lang="zh">完整函数定理</span></div>
+      </div>
+      <p lang="en">For each admissible input the new program must have a behavior, and the old program must allow every new behavior. This is forward refinement. Equivalence also requires the reverse proof under the same assumptions. That distinction matters when poison, undefined behavior or a choice such as <code>freeze</code> is involved.</p>
+      <p lang="zh">对每个允许的输入，新程序必须存在行为，且每种新行为都要被原程序允许。这是正向精化。等价还需在相同前提下证明反向精化。遇到 poison、未定义行为或 <code>freeze</code> 等非确定性选择时，这个区别很重要。</p>
+      <p lang="en">The checker pairs blocks and edges, identifies changed instructions, then looks for relations between their live inputs and outputs. Lean checks local obligations and the way they fit together. A proposed alignment or an inferred range alone cannot settle a function.</p>
+      <p lang="zh">检查器配对基本块和边，提取改动区域，再寻找两侧活跃输入和输出之间的关系。Lean 检查局部命题以及它们如何组合。仅有推测的对齐方案或取值范围，还不能对整个函数下结论。</p>
+      <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase25/architecture.md"><span lang="en">Pipeline and evidence formats</span><span lang="zh">验证流程与证据格式</span> ↗</a>
+    </section>
+    <section id="large">
+      <div class="kicker">01 / Composition</div>
+      <h2><span lang="en">Verify 256 dependent changes</span><span lang="zh">验证 256 处相互依赖的改写</span></h2>
+      <p lang="en">Each iteration below represents a separate site in a straight-line function. Its output feeds the next one. The optimization removes a redundant mask and an addition at every site. Here is one site in simplified notation.</p>
+      <p lang="zh">这是一段直线代码，前一个改写点的输出直接成为下一个改写点的输入。每处优化都去掉一个冗余掩码和一次加法。用简化形式表示其中一处如下。</p>
+      <div class="pair">
+        <div><small>Before</small><pre><code>a = xᵢ &amp; 255
+b = a &amp; 15
+c = b + 0
+xᵢ₊₁ = c XOR y</code></pre></div>
+        <div><small>After</small><pre><code>b′ = xᵢ′ &amp; 15
+xᵢ₊₁′ = b′ XOR y</code></pre></div>
+      </div>
+      <p lang="en"><b>One local obligation.</b> At site i, assume the two incoming x values agree and y is shared. Since <code>255 &amp; 15 = 15</code>, the two masks collapse to one. Adding zero preserves the value, including poison. Thus <code>c = b′</code>, and the unchanged XOR gives equal inputs to site i + 1. Each site needs its own binding to the registers where the rule applies.</p>
+      <p lang="zh"><b>每一处的局部命题。</b>假设两边传入的 x 相等，且共享 y。因为 <code>255 &amp; 15 = 15</code>，两个掩码可以合并。加零保留原值，也传播 poison。于是 <code>c = b′</code>，相同的 XOR 顺势给出下一处相等的输入。每个改写点都需要把该规则绑定到对应的寄存器。</p>
+      <p lang="en"><b>Compose the sites.</b> Equal entry registers establish the first relation. Repeating the argument carries it to the final copy into <code>$vgpr0</code>. If another instruction reads a deleted temporary, that value becomes part of the region interface and needs its own proof.</p>
+      <p lang="zh"><b>把各处组合起来。</b>入口寄存器相等建立初始关系。逐段传递后，最终复制到 <code>$vgpr0</code> 的值相等。如果还有指令读取被删掉的中间值，它就属于区域接口，需要单独证明。</p>
+      <h3><span lang="en">Generate the cases and run both directions</span><span lang="zh">生成案例并验证两个方向</span></h3>
+      <p lang="en">Run from the repository root after <a href="index.html#install">installing the pinned LLVM tools</a>. The script uses the repository’s <a href="https://github.com/lialan/lean-gmir/blob/main/tests/bench_regions.py">benchmark generator</a> and adds the branch and loop cases discussed below. The script writes all pairs to a fresh temporary directory. Start with 8 sites on a small machine.</p>
+      <p lang="zh">先按<a href="index.html#install">安装说明</a>配置指定的 LLVM 工具，再从仓库根目录运行。脚本调用仓库的<a href="https://github.com/lialan/lean-gmir/blob/main/tests/bench_regions.py">基准生成器</a>，并生成下文的分支和循环案例。每次运行使用新的临时目录。资源有限时可把 256 改为 8。</p>
+      <pre id="generate"><code>work=$(mktemp -d)
+PYTHONPATH=tests python3 -B -S - "$work" &lt;&lt;'PY'
+import sys
+from pathlib import Path
+import bench_regions, control_cases, join_cases
+from region_fixtures import module
+
+out = Path(sys.argv[1])
+pairs = {"chain": bench_regions.pair("repeated", 256)}
+for cases, names in [
+    (control_cases.build(), ["invert_ult", "invert_at_equality"]),
+    (join_cases.build(), ["loop_induction", "loop_no_induction"]),
+]:
+    for name in names:
+        pairs[name] = cases[name][:2]
+for name, (old, new) in pairs.items():
+    for side, body in [("before", old), ("after", new)]:
+        path = out / f"{name}.{side}.mir"
+        path.write_text(module({name: body}))
+print(out)
+PY
+
+check_pair() {
+  gmir diff "$work/$1.before.mir" "$work/$1.after.mir" --output "$work/$1"
+}
+check_pair chain
+gmir replay --evidence "$work/chain" --strict</code></pre>
+      <p lang="en">The 256-site chain is an exercise. Check <a href="#evidence">both function rows</a> before declaring success. To measure proof reuse, compare <code>requests</code> with <code>submitted</code> in <code>rewrites.local</code>. Identical local goals can share proof work. Binding and composition still cover every site.</p>
+      <p lang="zh">这组 256 处改写需要实际运行。确认<a href="#evidence">两个方向的函数级结果</a>后再判断是否等价。查看 <code>rewrites.local</code> 中的 <code>requests</code> 和 <code>submitted</code>，可以了解相同局部命题复用了多少证明工作。证书绑定和组合仍须覆盖每一处。</p>
+      <details><summary><span lang="en">How large is a large diff?</span><span lang="zh">函数很大与改动很多有什么区别？</span></summary>
+        <p lang="en">The recorded <a href="https://github.com/lialan/lean-gmir/tree/main/tests/gmir/fixtures/24.0.0git/chain-n100">chain-n100</a> has 209 original instructions and a localized change near %101. The generated example above changes hundreds of sites. These stress different parts of the checker. In a separate <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/acceptance.md#performance">Phase 2.6 long-chain run</a> with 100,009 instructions, chunking reduced Lean time from 313.8 to 173.9 seconds. Peak memory was still 43.5 GB. This measurement does not predict the cost of an arbitrary kernel.</p>
+        <p lang="zh">仓库的 <a href="https://github.com/lialan/lean-gmir/tree/main/tests/gmir/fixtures/24.0.0git/chain-n100">chain-n100</a> 原函数有 209 条指令，变化集中在 %101 附近。上面的生成案例则有数百处修改，两者考验不同的能力。在另一组 <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/acceptance.md#performance">2.6 长链测量</a>中，100,009 条指令的 Lean 验证时间通过分块从 313.8 秒降到 173.9 秒，峰值内存仍有 43.5 GB。任意 kernel 的成本需单独测量。</p>
+      </details>
+    </section>
+    <section id="data">
+      <div class="kicker">02 / Data flow</div>
+      <h2><span lang="en">When a local counterexample is unreachable</span><span lang="zh">局部反例为什么在函数里不可达？</span></h2>
+      <p lang="en">In <a href="https://github.com/lialan/lean-gmir/blob/main/tests/codegen/context-facts.mir#L97-L130">masked_join</a>, the AMDGPU combiner removes an AND just after a PHI. The region reads %7 and %0. Taken alone, it fails for %7 = 64. Can the preceding blocks produce 64?</p>
+      <p lang="zh">在 <a href="https://github.com/lialan/lean-gmir/blob/main/tests/codegen/context-facts.mir#L97-L130">masked_join</a> 中，AMDGPU combiner 删除了 PHI 之后的 AND。区域读取 %7 和 %0。单看区域，%7 = 64 就是反例。但前面的基本块能产生 64 吗？</p>
+      <figure class="diagram">
+        <svg viewBox="0 0 580 247" role="img" aria-label="Two predecessor masks establish the same six-bit fact at the PHI node">
+          <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path fill="#6874a3" d="M0 0L8 4 0 8Z"/></marker></defs>
+          <g fill="none" stroke="#6874a3" stroke-width="2" marker-end="url(#arrow)"><path d="M147 69V86H238V112"/><path d="M433 69V86H342V112"/><path d="M290 159V190"/></g>
+          <g stroke="#c3cce3" fill="white"><rect x="24" y="10" width="246" height="59" rx="7"/><rect x="310" y="10" width="246" height="59" rx="7"/><rect x="146" y="113" width="288" height="46" rx="7" fill="#e7eaff" stroke="#8794ed"/><rect x="133" y="191" width="314" height="45" rx="7"/></g>
+          <g text-anchor="middle" font-size="17" fill="#1d2852"><text x="147" y="33">bb.1</text><text x="433" y="33">bb.2</text><text x="147" y="55">%5 = %0 &amp; 15</text><text x="433" y="55">%6 = %1 &amp; 63</text><text x="290" y="142">%7 = PHI(%5, %6)</text><text x="290" y="219">(%7 &amp; 63) XOR %0 → %7 XOR %0</text></g>
+        </svg>
+      </figure>
+      <p lang="en">Prove <code>v &amp; 63 = v</code> separately for each incoming value. On bb.1, masking with 15 already clears every higher bit. On bb.2, masking with 63 twice gives the same result. Lean’s <code>FactFlow.deduce</code> transports these facts through the PHI. The region can then use the fact without imposing it on callers.</p>
+      <p lang="zh">对每条入边分别证明 <code>v &amp; 63 = v</code>。bb.1 的 15 已清除高位，bb.2 重复应用 63 不会改变值。Lean 用 <code>FactFlow.deduce</code> 将这两条事实传过 PHI。区域可以使用该事实，调用者无需增加前提。</p>
+      <p lang="en"><b>Break the proof.</b> Feed %1 directly into the PHI on bb.2 in both programs. With %0 = 100 and %1 = 64, the unsigned comparison routes execution to bb.2. The old result is 100 and the new one is 36. The witness now reaches the return.</p>
+      <p lang="zh"><b>让反例变得可达。</b>在两个程序中，将 bb.2 的 PHI 输入都换成未经掩码的 %1。取 %0 = 100、%1 = 64，无符号比较使程序进入 bb.2。旧程序返回 100，新程序返回 36，此时反例确实会影响返回值。</p>
+      <pre><code>out=$(mktemp -d)
+gmir pass tests/codegen/context-facts.mir --llc "$BASE_LLC" --output "$out/pass"
+gmir replay --evidence "$out/pass" --strict</code></pre>
+      <p lang="en">Set <code>BASE_LLC</code> to an AMDGPU-enabled llc. This checks one direction. The <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">27A18 record</a> shows a function proof for the captured rewrite and a refutation for the mutant.</p>
+      <p lang="zh">将 <code>BASE_LLC</code> 设为支持 AMDGPU 的 llc 路径。这里检查一个方向。<a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase27/batch-a.md">27A18 的记录</a>中，真实 pass 产生的改写通过函数级证明，故意改错的版本则得到反例。</p>
+    </section>
+    <section id="control">
+      <div class="kicker">03 / Control flow</div>
+      <h2><span lang="en">Invert a branch and swap its successors</span><span lang="zh">反转分支条件并交换后继</span></h2>
+      <p lang="en">The <a href="https://github.com/lialan/lean-gmir/blob/main/tests/control_cases.py#L118-L172">invert_ult</a> test uses unsigned i32 operands. The branch bits disagree on every defined input, yet both programs take the same path. The relation to prove is a complement between conditions and a corresponding exchange of edges.</p>
+      <p lang="zh"><a href="https://github.com/lialan/lean-gmir/blob/main/tests/control_cases.py#L118-L172">invert_ult</a> 使用无符号 i32 操作数。对所有有定义的输入，两边的条件位都相反，但走的是相同路径。需要证明条件互补，同时后继边也相应交换。</p>
+      <div class="lab">
+        <div class="lab-controls">
+          <label>x <input id="x" type="number" min="0" max="4294967295" value="5"></label>
+          <label>y <input id="y" type="number" min="0" max="4294967295" value="5"></label>
+          <label><span lang="en">New predicate</span><span lang="zh">新条件</span> <select id="predicate"><option value="uge">uge (≥)</option><option value="ugt">ugt (&gt;)</option></select></label>
+        </div>
+        <div class="pair" aria-live="polite">
+          <div><small>Before</small><pre><code>ult x, y
+  T → bb.2   y − 1
+  F → bb.1   x + 1</code></pre><strong id="oldPath"></strong></div>
+          <div><small>After</small><pre><code><span id="pred">uge</span> x, y
+  T → bb.1   x + 1
+  F → bb.2   y − 1</code></pre><strong id="newPath"></strong></div>
+        </div>
+        <output id="comparison"></output>
+      </div>
+      <p lang="en">Try <code>ugt</code> at x = y = 5. The old branch reaches bb.1 and returns 6. The new one reaches bb.2 and returns 4. This widget evaluates one concrete input. Run Lean below to check the complete claim.</p>
+      <p lang="zh">保持 x = y = 5，将新条件改为 <code>ugt</code>。原分支到达 bb.1，返回 6。新分支到达 bb.2，返回 4。这里展示的是单组输入的计算，完整命题由下面的 Lean 检查。</p>
+      <p lang="en">The checker validates the complemented guard, matches the successors, then checks the PHI operands on each matched edge. All PHIs on an edge read the same pre-edge state. A poison branch condition causes immediate UB in this model, which the concrete example omits.</p>
+      <p lang="zh">检查器验证互补条件、匹配后继，再检查配对边上的 PHI 操作数。同一条边上的所有 PHI 都从更新前的状态读取。模型中对 poison 条件分支会触发立即未定义行为，交互示例只演示有定义的整数。</p>
+      <pre><code>check_pair invert_ult
+check_pair invert_at_equality</code></pre>
+      <a href="https://github.com/lialan/lean-gmir/blob/main/docs/phase26/control.md#branches-with-exchanged-successors"><span lang="en">Branch proof rules</span><span lang="zh">分支证明规则</span> ↗</a>
+    </section>
+    <section id="loop">
+      <div class="kicker">04 / Induction</div>
+      <h2><span lang="en">Keep a fact across a loop backedge</span><span lang="zh">让不变量跨越循环回边</span></h2>
+      <p lang="en">Can the exit discard <code>v &amp; 15</code> and return v? In <a href="https://github.com/lialan/lean-gmir/blob/main/tests/join_cases.py#L46-L64">loop_induction</a>, the header PHI reads 0 on entry and <code>v | 8</code> from the latch. Prove the invariant <code>I(v) ≡ (v &amp; 15) = v</code>.</p>
+      <p lang="zh">能否删除出口的 <code>v &amp; 15</code>，直接返回 v？在 <a href="https://github.com/lialan/lean-gmir/blob/main/tests/join_cases.py#L46-L64">loop_induction</a> 中，循环头 PHI 首次读入 0，回边读入 <code>v | 8</code>。选择不变量 <code>I(v) ≡ (v &amp; 15) = v</code>。</p>
+      <dl>
+        <dt>Entry</dt><dd lang="en">The initial value 0 satisfies I. No backedge fact is available here.</dd><dd lang="zh">初值 0 满足 I。入口不能借用回边上的事实。</dd>
+        <dt>Backedge</dt><dd lang="en">Assume I at the header. OR with 8 can only set bit 3, so I holds again at the next header.</dd><dd lang="zh">假设本轮循环头满足 I。与 8 做 OR 只可能置位第 3 位，所以下次进入循环头时 I 仍成立。</dd>
+        <dt>Exit</dt><dd lang="en">The invariant makes the mask redundant whenever the exit is taken. The unchanged counter and guard keep the two loops aligned.</dd><dd lang="zh">退出时不变量保证掩码冗余。两边计数器和退出条件未变，循环可以逐轮对齐。</dd>
+      </dl>
+      <p lang="en">In <code>loop_no_induction</code>, replacing OR with ADD gives 16 after two rounds. The fixture exits after 20 rounds, when v is 160. The masked result is 0. The unmasked result is 160. A failed induction step alone would not establish that observable difference.</p>
+      <p lang="zh">在 <code>loop_no_induction</code> 中，把 OR 换成 ADD，两轮后就得到 16。测试在 20 轮后退出，v 为 160。带掩码返回 0，去掉掩码则返回 160。归纳步骤失败本身还不足以说明出口结果不同。</p>
+      <pre><code>check_pair loop_induction
+check_pair loop_no_induction</code></pre>
+      <h3><span lang="en">Put it together on a captured AMDGPU loop</span><span lang="zh">综合案例 · 真实 AMDGPU 循环快照</span></h3>
+      <p lang="en">Compare the <a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/fixtures/24.0.0git/count-mask/before.mir">original count-mask loop</a> with its <a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/fixtures/24.0.0git/count-mask/after.mir">optimized form</a>. The body loses two arithmetic or bitwise instructions, the accumulator PHI changes its incoming register, and the counter uses addition instead of subtraction. Compare the states at bb.1, where the PHIs have just been evaluated.</p>
+      <p lang="zh">比较 count-mask 的<a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/fixtures/24.0.0git/count-mask/before.mir">原始快照</a>和<a href="https://github.com/lialan/lean-gmir/blob/main/tests/gmir/fixtures/24.0.0git/count-mask/after.mir">优化后快照</a>。循环体删除了两条运算指令，累加器 PHI 的回边寄存器变了，计数器也从减法改成加法。把比较点放在 bb.1 的 PHI 刚求值之后。</p>
+      <div class="pair">
+        <div><small>Before · bb.2</small><pre><code>%10 = %5 &amp; 255
+%11 = %10 &amp; 15
+%12 = %7 + %11
+ %8 = %12 + 0
+ %6 = %5 − 1</code></pre></div>
+        <div><small>After · bb.2</small><pre><code>%11 = %5 &amp; 15
+%12 = %7 + %11
+
+%13 = −1
+ %6 = %5 + %13</code></pre></div>
+      </div>
+      <ol lang="en">
+        <li><b>Choose a relation.</b> Require equal counters (%5) and equal accumulators (%7) at the header. Entry supplies the same $sgpr0 and zero. The shared test %5 = 0 makes both sides exit together, including when the loop runs zero times.</li>
+        <li><b>Map the live outputs.</b> The mask identity gives equal %11 values. Adding zero is redundant, so old %8 equals new %12. Old %6 equals new %6 because subtraction by one equals addition of −1 modulo 2³².</li>
+        <li><b>Close the cycle.</b> On bb.2 → bb.1, the first PHI reads the two %6 values. The second reads old %8 and new %12. This restores the relation for the next iteration. At bb.3 both return %7 in $sgpr0. The argument works in both directions.</li>
+        <li><b>Test the relation.</b> Imagine wiring new %11 into the second PHI. For input 2, the first iteration still agrees. The second loses the previous sum and returns 1 instead of 3. Checking only one iteration would miss the bug.</li>
+      </ol>
+      <ol lang="zh">
+        <li><b>选关系。</b>循环头的计数器 %5、累加器 %7 分别相等。入口两侧分别从相同的 $sgpr0 和零开始。两边都按 %5 = 0 退出，因此也覆盖执行零次的情况。</li>
+        <li><b>对齐活跃输出。</b>合并掩码使 %11 相等。去掉加零后，旧 %8 对应新 %12。模 2³² 下减一等于加 −1，所以新旧 %6 也相等。</li>
+        <li><b>闭合回边。</b>沿 bb.2 → bb.1，第一条 PHI 读取两边的 %6，第二条分别读取旧 %8 和新 %12。于是下一轮循环头重新满足关系。到达 bb.3 时，两边都通过 $sgpr0 返回 %7。推导对两个方向都成立。</li>
+        <li><b>检验关系。</b>假设误把新 %11 接入第二条 PHI。输入 2 时，第一轮结果依然相同，第二轮丢失旧累加值，返回 1 而非 3。只检查一次迭代就会漏掉这个错误。</li>
+      </ol>
+      <pre><code>fixture=tests/gmir/fixtures/24.0.0git/count-mask
+gmir diff "$fixture/before.mir" "$fixture/after.mir" --output "$work/count-mask"
+gmir replay --evidence "$work/count-mask" --strict</code></pre>
+    </section>
+    <section id="evidence">
+      <div class="kicker">05 / Evidence</div>
+      <h2><span lang="en">Decide what you can claim</span><span lang="zh">最终可以得出什么结论？</span></h2>
+      <p lang="en">Run these blocks in the same shell after <a href="#large">generating the cases</a>. This prints the actual verdict, scope and basis for each direction from every available report.</p>
+      <p lang="zh">先<a href="#large">生成案例</a>，在同一终端中依次执行示例。下面的命令读取已有报告，列出每个方向的结论、范围和依据。</p>
+      <pre id="inspect"><code>python3 - "$work" &lt;&lt;'PY'
+import json, sys
+from pathlib import Path
+for path in sorted(Path(sys.argv[1]).glob("*/report.json")):
+    for name, row in json.loads(path.read_text())["functions"].items():
+        print(name, row.get("status"))
+        for direction in ("forward", "reverse"):
+            r = row.get(direction, {})
+            print(direction, r.get("status"), r.get("scope"), r.get("basis"))
+PY</code></pre>
+      <ol lang="en">
+        <li>For equivalence, require both directions to say <code>PROVED</code> with scope <code>Function</code> and basis <code>function-theorem</code>. Check every changed function and review any missing or unsupported rows.</li>
+        <li>If only regions were proved, inspect <code>regions.json</code> and <code>composition.json</code> where present. Look for a missing live-out relation, an unmatched edge or a PHI without a reason on every incoming path.</li>
+        <li>For a function refutation, check the entry inputs and <code>function.ends</code>. A local counterexample must be reachable to refute the whole function.</li>
+        <li>Replay each output with <code>gmir replay --evidence "$work/invert_ult" --strict</code>, substituting its directory. An accepted replay authenticates the recorded verdict, including a refutation.</li>
+      </ol>
+      <ol lang="zh">
+        <li>宣称等价需要两个方向都为 <code>PROVED</code>，范围为 <code>Function</code>，依据为 <code>function-theorem</code>。检查所有发生变化的函数，并审查缺失或不支持的条目。</li>
+        <li>如果只有区域证明，查看已有的 <code>regions.json</code> 和 <code>composition.json</code>。检查缺失的输出关系、未匹配的边，以及 PHI 是否每条入边都有依据。</li>
+        <li>函数级反例需要检查入口输入和 <code>function.ends</code>。局部反例必须可达，才可能推翻整个函数的结论。</li>
+        <li>用 <code>gmir replay --evidence "$work/invert_ult" --strict</code> 逐个替换输出目录重放。重放通过表示记录的结论得到复核，反例也能重放通过。</li>
+      </ol>
+      <a class="next" href="index.html#limits"><span lang="en">Understand the limits</span><span lang="zh">了解证明边界</span> →</a>
+    </section>
+  </article>
+</main>
+<footer class="wrap"><strong>lean-gmir</strong><a href="https://github.com/lialan/lean-gmir/blob/main/docs/reference.md"><span lang="en">CLI reference</span><span lang="zh">命令参考</span> ↗</a><a href="https://github.com/lialan/lean-gmir/issues">Issues ↗</a></footer>
+</body>
+</html>
