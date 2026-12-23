@@ -82,7 +82,8 @@ def planned(composition):
 def alone(composition):
     """The composition has a step with its own rule or statement, so its theorem rests on no region record.
 
-    Lean checks that the steps cover both functions. `planned` refuses such a step beside the certificate of a region.
+    Lean checks that the steps cover both functions. `planned` refuses such a step beside the certificate of a region,
+    and `contextual` refuses it beside a contextual certificate.
     """
     return any(type(s) is dict and s.get("kind") in OWN
                for block in (composition or {}).get("blocks", ()) for s in block["steps"])

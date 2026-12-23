@@ -24,6 +24,7 @@ import region_float_search as search
 import region_program
 import region_replay
 from float_format import FORMATS, cast_value, fixed, permitted
+from region_core import evidence
 from region_core.canon import RegionError
 from slots import each, slot
 from test_choice_production import run_pairs, run_texts
@@ -151,6 +152,23 @@ class Import(unittest.TestCase):
                 self.assertLessEqual(named | {x | f.signbit for x in named}, set(BOUNDARY[ty]))
                 # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
                 self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
+
+    def test_a_step_with_its_own_rule_has_no_certificate_of_a_region(self):
+        """Such a theorem rests on no region record, so the composition can name no certificate and no facts of a region."""
+        contexts = [dict(region="r", rewrite="0.mir")]
+        for kind in ("float", "planned"):
+            with self.subTest(kind):
+                own = dict(kind=kind, certificate="0" * 64 + ".gmir") if kind == "planned" else dict(kind=kind)
+                doc = dict(blocks=[dict(steps=[own])])
+                self.assertTrue(evidence.alone(doc))
+                self.assertEqual(evidence.contextual(doc), {})
+                with self.assertRaisesRegex(RegionError, "contextual certificates"):
+                    evidence.contextual(dict(doc, contexts=contexts))
+                with self.assertRaisesRegex(RegionError, "region certificates"):
+                    evidence.planned(dict(blocks=[dict(steps=[own, dict(kind="region")])]))
+        plain = dict(blocks=[dict(steps=[dict(kind="region")])], contexts=contexts)
+        self.assertFalse(evidence.alone(plain))
+        self.assertEqual(evidence.contextual(plain), dict(r="0"))
 
     def test_environments(self):
         """29A04.target: a conversion has a meaning in the default environment only, and the reason names the difference."""
