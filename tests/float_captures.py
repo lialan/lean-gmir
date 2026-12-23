@@ -9,7 +9,6 @@ subtarget (`CPUS`). It was written before the first capture. The end `fails` is 
 answer, and the captures decided it. This program does not read an expectation from the compiler.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -17,6 +16,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+
+from slots import each
 
 FORMS = Path(__file__).resolve().parents[1] / "docs/phase29/forms.json"
 # One subtarget for each set of features that the rules read. GCNFeatures.td gives the features.
@@ -66,14 +67,15 @@ def body(op, form):
                 f"G_FPTRUNCSTORE %a({src}), %p(p1) :: (store ({dst}), addrspace 1)", "S_ENDPGM 0"]
     count = 3 if op in TERNARY else 1 if op in UNARY or op.startswith(("G_FPTO", "G_SITOFP", "G_UITOFP", "G_IS_")) else 2
     names = ["%a", "%b", "%c"][:count]
+    types = [src] * count
     args = f"%a({src})" if count == 1 else ", ".join(names)
     if op == "G_FCMP":
         args = f"floatpred(oeq), %a({src}), %b"
     elif op == "G_IS_FPCLASS":
         args = f"%a({src}), 3"
     elif op == "G_FCOPYSIGN":
-        args = f"%a, %b({src})"
-    return [*(f"{n}:_({src}) = G_IMPLICIT_DEF" for n in names), f"%r:_({dst}) = {op} {args}", *end]
+        args, types = f"%a, %b({src})", [dst, src]
+    return [*(f"{n}:_({t}) = G_IMPLICIT_DEF" for n, t in zip(names, types)), f"%r:_({dst}) = {op} {args}", *end]
 
 
 def source(rows):
@@ -168,6 +170,45 @@ def moded(llc):
     return out
 
 
+# The mode fields that a function with this attribute prints as false. LLVM prints no field that is true. So the text of the
+# mode shows preservesign only: positivezero and dynamic look the same as ieee.
+INPUT32, OUTPUT32, INPUT, OUTPUT = (*FLUSH32.split(), *FLUSH16.split())
+ATTRIBUTES = [
+    ("", ()), ("denormal_fpenv(ieee)", ()), ("denormal_fpenv(preservesign)", (INPUT32, OUTPUT32, INPUT, OUTPUT)),
+    ("denormal_fpenv(preservesign|ieee)", (OUTPUT32, OUTPUT)), ("denormal_fpenv(ieee|preservesign)", (INPUT32, INPUT)),
+    ("denormal_fpenv(float: preservesign)", (INPUT32, OUTPUT32)),
+    ("denormal_fpenv(preservesign, float: ieee)", (INPUT, OUTPUT)),
+    ("denormal_fpenv(ieee|preservesign, float: preservesign|ieee)", (OUTPUT32, INPUT)),
+    ("denormal_fpenv(positivezero)", ()), ("denormal_fpenv(dynamic)", ()), ('"amdgpu-ieee"="false"', (IEEE_OFF,)),
+]
+
+
+def printed_modes(llc):
+    """The mode fields that are false in the output of the compiler, for each function of `ATTRIBUTES`."""
+    text = "".join(f"define float @f{k}(float %x) {attribute} {{\n  ret float %x\n}}\n" for k, (attribute, _) in enumerate(ATTRIBUTES))
+    argv = [str(llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx900", "-global-isel", "-stop-after=ir-translator", "-o", "-", "-"]
+    run = subprocess.run(argv, input=text, capture_output=True, text=True)
+    if run.returncode:
+        raise RuntimeError(run.stderr[-2000:])
+    out = {}
+    for part in run.stdout.split("\n---\n"):
+        if m := re.search(r"^name:\s+f(\d+)$", part, re.M):
+            out[int(m[1])] = set(re.findall(r"^    ([\w-]+):\s+false$", part.partition("\n  mode:\n")[2].partition("\nbody:")[0], re.M))
+    return [out[k] for k in range(len(ATTRIBUTES))]
+
+
+def pass_log(llc, text, name):
+    """(before, after, log): the MIR before and after a pass, and the machine code that the pass printed."""
+    argv = [str(llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-x", "mir", "-o", "-", "-"]
+    out = []
+    for own in ("-run-pass=none", f"-run-pass={name}"):
+        run = subprocess.run([*argv, own, f"-print-before={name}", f"-print-after={name}"], input=text, capture_output=True, text=True)
+        if run.returncode:
+            raise RuntimeError(run.stderr[:4000])
+        out.append(run)
+    return out[0].stdout, out[1].stdout, out[1].stderr
+
+
 # LLVM IR for each opcode that the IR translator makes. The MIR of the pass shows which type token identifies the format.
 CALLS = {"G_FCANONICALIZE": "canonicalize", "G_FSQRT": "sqrt", "G_FABS": "fabs", "G_FCOPYSIGN": "copysign", "G_FMA": "fma",
          "G_FMINNUM": "minnum", "G_FMAXNUM": "maxnum", "G_FMINIMUM": "minimum", "G_FMAXIMUM": "maximum",
@@ -193,7 +234,7 @@ def ir_function(name, op, form, flags=""):
     suffix = ("" if n == 1 else f"v{n}") + (form.get("src") or form["dst"])
     flags = flags and flags + " "
     declare = ""
-    if op in NO_IR or op == "G_FCMP" and form["dst"] != "i1":
+    if op in NO_IR or op == "G_FCMP" and form["dst"] != "i1" or op == "G_FCOPYSIGN" and form["src"] != form["dst"]:
         return None
     if op == "G_FCONSTANT":
         loads, line = [], None
@@ -262,7 +303,9 @@ def record(llc, doc):
     seen = observe(llc, doc)
     return {"llcSha256": identity(llc), "version": subprocess.run([str(llc), "--version"], capture_output=True, text=True).stdout.splitlines()[1].strip(),
             "subtargets": list(CPUS), "letters": {"s": "stays", "c": "changes", "f": "fails", "x": "stops"},
-            "modes": [[*m[:4], got] for m, got in zip(MODES, moded(llc))], "answers": compact(seen)}, seen
+            "modes": [[*m[:4], got] for m, got in zip(MODES, moded(llc))],
+            "attributes": [[a, [x for x in off if x in got] + sorted(got - set(off))] for (a, off), got in zip(ATTRIBUTES, printed_modes(llc))],
+            "answers": compact(seen)}, seen
 
 
 def expected(form, features):
@@ -277,8 +320,13 @@ def agrees(want, got):
 def observe(llc, doc, cpus=CPUS):
     """{form: {cpu: answer}} for each form of the document."""
     rows = list(forms(doc))
-    with ThreadPoolExecutor(min(len(cpus), 9)) as pool:
-        found = dict(zip(cpus, pool.map(lambda c: answers(llc, c, rows), cpus)))
+    # G_FCOPYSIGN with f16 and bf16 stops the compiler. These forms run alone, so the others need no search for them.
+    alone = [r for r in rows if r[1] == "G_FCOPYSIGN" and not r[2]["legalizes"]]
+    rest = [r for r in rows if r not in alone]
+
+    def run(cpu):
+        return {k: v for part in (rest, *([r] for r in alone)) for k, v in answers(llc, cpu, part).items()}
+    found = dict(zip(cpus, each(run, cpus)))
     return {name: {c: found[c][name] for c in cpus} for name, _, _ in rows}
 
 

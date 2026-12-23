@@ -59,6 +59,22 @@
     "pin": "0356f9aaa822e107bbc5e6615f485e0b1a6d3cc5",
     "same": false,
     "difference": "Buffer access width, register allocation, and the place of the scale-offset test."
+   },
+   "llvm/lib/CodeGen/GlobalISel/MachineIRBuilder.cpp": {
+    "pin": "f9bec0e9631036c3685a70efbb5c6533cf26b291",
+    "same": true
+   },
+   "llvm/lib/Target/AMDGPU/SIModeRegisterDefaults.cpp": {
+    "pin": "f9313ff96c988db75bdffcfc4937f2b68cb9c7a4",
+    "same": true
+   },
+   "llvm/lib/Target/AMDGPU/SIModeRegisterDefaults.h": {
+    "pin": "f98c60a51e37952201b738c0fc8bc5074bbe0753",
+    "same": true
+   },
+   "llvm/lib/Target/AMDGPU/SIMachineFunctionInfo.h": {
+    "pin": "359fc36dbcc7142cd80a6711fdd3a19b82bcef69",
+    "same": true
    }
   }
  },
@@ -307,6 +323,74 @@
    "stays"
   ]
  ],
+ "attributes": [
+  [
+   "",
+   []
+  ],
+  [
+   "denormal_fpenv(ieee)",
+   []
+  ],
+  [
+   "denormal_fpenv(preservesign)",
+   [
+    "fp32-input-denormals",
+    "fp32-output-denormals",
+    "fp64-fp16-input-denormals",
+    "fp64-fp16-output-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(preservesign|ieee)",
+   [
+    "fp32-output-denormals",
+    "fp64-fp16-output-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(ieee|preservesign)",
+   [
+    "fp32-input-denormals",
+    "fp64-fp16-input-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(float: preservesign)",
+   [
+    "fp32-input-denormals",
+    "fp32-output-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(preservesign, float: ieee)",
+   [
+    "fp64-fp16-input-denormals",
+    "fp64-fp16-output-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(ieee|preservesign, float: preservesign|ieee)",
+   [
+    "fp32-output-denormals",
+    "fp64-fp16-input-denormals"
+   ]
+  ],
+  [
+   "denormal_fpenv(positivezero)",
+   []
+  ],
+  [
+   "denormal_fpenv(dynamic)",
+   []
+  ],
+  [
+   "\"amdgpu-ieee\"=\"false\"",
+   [
+    "ieee"
+   ]
+  ]
+ ],
  "answers": {
   "G_FADD_f16_x1": "cssssssss",
   "G_FADD_f16_x2": "ccsssssss",
@@ -472,22 +556,70 @@
   "G_FABS_bf16_x2": "sssssssss",
   "G_FABS_bf16_x3": "ccccccccc",
   "G_FABS_bf16_x4": "ccccccccc",
-  "G_FCOPYSIGN_f16_x1": "ccccccccc",
-  "G_FCOPYSIGN_f16_x2": "ccccccccc",
-  "G_FCOPYSIGN_f16_x3": "ccccccccc",
-  "G_FCOPYSIGN_f16_x4": "ccccccccc",
-  "G_FCOPYSIGN_f32_x1": "ccccccccc",
-  "G_FCOPYSIGN_f32_x2": "ccccccccc",
-  "G_FCOPYSIGN_f32_x3": "ccccccccc",
-  "G_FCOPYSIGN_f32_x4": "ccccccccc",
-  "G_FCOPYSIGN_f64_x1": "ccccccccc",
-  "G_FCOPYSIGN_f64_x2": "ccccccccc",
-  "G_FCOPYSIGN_f64_x3": "ccccccccc",
-  "G_FCOPYSIGN_f64_x4": "ccccccccc",
-  "G_FCOPYSIGN_bf16_x1": "ccccccccc",
-  "G_FCOPYSIGN_bf16_x2": "ccccccccc",
-  "G_FCOPYSIGN_bf16_x3": "ccccccccc",
-  "G_FCOPYSIGN_bf16_x4": "ccccccccc",
+  "G_FCOPYSIGN_f16_f16_x1": "ccccccccc",
+  "G_FCOPYSIGN_f16_f16_x2": "ccccccccc",
+  "G_FCOPYSIGN_f16_f16_x3": "ccccccccc",
+  "G_FCOPYSIGN_f16_f16_x4": "ccccccccc",
+  "G_FCOPYSIGN_f16_f32_x1": "ccccccccc",
+  "G_FCOPYSIGN_f16_f32_x2": "ccccccccc",
+  "G_FCOPYSIGN_f16_f32_x3": "ccccccccc",
+  "G_FCOPYSIGN_f16_f32_x4": "ccccccccc",
+  "G_FCOPYSIGN_f16_f64_x1": "ccccccccc",
+  "G_FCOPYSIGN_f16_f64_x2": "ccccccccc",
+  "G_FCOPYSIGN_f16_f64_x3": "ccccccccc",
+  "G_FCOPYSIGN_f16_f64_x4": "ccccccccc",
+  "G_FCOPYSIGN_f16_bf16_x1": "xxxxxxxxx",
+  "G_FCOPYSIGN_f16_bf16_x2": "xxxxxxxxx",
+  "G_FCOPYSIGN_f16_bf16_x3": "xxxxxxxxx",
+  "G_FCOPYSIGN_f16_bf16_x4": "xxxxxxxxx",
+  "G_FCOPYSIGN_f32_f16_x1": "ccccccccc",
+  "G_FCOPYSIGN_f32_f16_x2": "ccccccccc",
+  "G_FCOPYSIGN_f32_f16_x3": "ccccccccc",
+  "G_FCOPYSIGN_f32_f16_x4": "ccccccccc",
+  "G_FCOPYSIGN_f32_f32_x1": "ccccccccc",
+  "G_FCOPYSIGN_f32_f32_x2": "ccccccccc",
+  "G_FCOPYSIGN_f32_f32_x3": "ccccccccc",
+  "G_FCOPYSIGN_f32_f32_x4": "ccccccccc",
+  "G_FCOPYSIGN_f32_f64_x1": "ccccccccc",
+  "G_FCOPYSIGN_f32_f64_x2": "ccccccccc",
+  "G_FCOPYSIGN_f32_f64_x3": "ccccccccc",
+  "G_FCOPYSIGN_f32_f64_x4": "ccccccccc",
+  "G_FCOPYSIGN_f32_bf16_x1": "ccccccccc",
+  "G_FCOPYSIGN_f32_bf16_x2": "ccccccccc",
+  "G_FCOPYSIGN_f32_bf16_x3": "ccccccccc",
+  "G_FCOPYSIGN_f32_bf16_x4": "ccccccccc",
+  "G_FCOPYSIGN_f64_f16_x1": "ccccccccc",
+  "G_FCOPYSIGN_f64_f16_x2": "ccccccccc",
+  "G_FCOPYSIGN_f64_f16_x3": "ccccccccc",
+  "G_FCOPYSIGN_f64_f16_x4": "ccccccccc",
+  "G_FCOPYSIGN_f64_f32_x1": "ccccccccc",
+  "G_FCOPYSIGN_f64_f32_x2": "ccccccccc",
+  "G_FCOPYSIGN_f64_f32_x3": "ccccccccc",
+  "G_FCOPYSIGN_f64_f32_x4": "ccccccccc",
+  "G_FCOPYSIGN_f64_f64_x1": "ccccccccc",
+  "G_FCOPYSIGN_f64_f64_x2": "ccccccccc",
+  "G_FCOPYSIGN_f64_f64_x3": "ccccccccc",
+  "G_FCOPYSIGN_f64_f64_x4": "ccccccccc",
+  "G_FCOPYSIGN_f64_bf16_x1": "ccccccccc",
+  "G_FCOPYSIGN_f64_bf16_x2": "ccccccccc",
+  "G_FCOPYSIGN_f64_bf16_x3": "ccccccccc",
+  "G_FCOPYSIGN_f64_bf16_x4": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f16_x1": "xxxxxxxxx",
+  "G_FCOPYSIGN_bf16_f16_x2": "xxxxxxxxx",
+  "G_FCOPYSIGN_bf16_f16_x3": "xxxxxxxxx",
+  "G_FCOPYSIGN_bf16_f16_x4": "xxxxxxxxx",
+  "G_FCOPYSIGN_bf16_f32_x1": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f32_x2": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f32_x3": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f32_x4": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f64_x1": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f64_x2": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f64_x3": "ccccccccc",
+  "G_FCOPYSIGN_bf16_f64_x4": "ccccccccc",
+  "G_FCOPYSIGN_bf16_bf16_x1": "ccccccccc",
+  "G_FCOPYSIGN_bf16_bf16_x2": "ccccccccc",
+  "G_FCOPYSIGN_bf16_bf16_x3": "ccccccccc",
+  "G_FCOPYSIGN_bf16_bf16_x4": "ccccccccc",
   "G_FCMP_i1_f16_x1": "sssssssss",
   "G_FCMP_i1_f16_x2": "ccccccccc",
   "G_FCMP_i1_f16_x3": "ccccccccc",

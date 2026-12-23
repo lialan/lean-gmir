@@ -1,13 +1,42 @@
 {
- "schema": "29-ledger-1",
+ "schema": "29-ledger-2",
  "stageBase": "c7b6d980c8b2b49da5d8336c82a0f115148454dc",
  "rules": {
   "status": "PASS, FAIL, BLOCKED, NOT RUN, VERSION-INAPPLICABLE, or WAITS FOR with the stage in `closes`. A stage changes only its own items. A changed expectation needs a reason in `changes`.",
   "kind": "T theorem, P function proof, R function refutation, G refusal or freeze condition, I run on real input",
   "evidence": "A unittest name, a file or a command. P and R also need a strict replay."
  },
- "stages": ["29-G", "29-A", "29-B", "29-C", "29-Dcore", "29-D", "29-Release"],
- "changes": [],
+ "stages": [
+  "29-G",
+  "29-A",
+  "29-B",
+  "29-C",
+  "29-Dcore",
+  "29-D",
+  "29-Release"
+ ],
+ "changes": [
+  {
+   "case": "29B02.all",
+   "stage": "29-G",
+   "reason": "The first text gave the inverse predicate for exchanged operands. InstrTypes.h of the pin separates getInversePredicate and getSwappedPredicate."
+  },
+  {
+   "case": "29C09.legal",
+   "stage": "29-G",
+   "reason": "The first case compared with the constant infinity. With ninf on the comparison this is poison for each input, so it was no example of a defined program. It is a part of 29C09.poison now."
+  },
+  {
+   "case": "29C09.removed",
+   "stage": "29-G",
+   "reason": "It follows 29C09.legal."
+  },
+  {
+   "case": "29G02.flags_lost",
+   "stage": "29-G",
+   "reason": "A permitted change of a flag was in the place of a lost flag. It is 29G02.flag_change now."
+  }
+ ],
  "items": {
   "29G01": {
    "stage": "29-G",
@@ -16,31 +45,41 @@
      "kind": "G",
      "expected": "The stage base contains Phase 2.6 and 27-Modular. Phases 2.7 and 2.8 have no other accepted stage",
      "status": "PASS",
-     "evidence": ["docs/phase29/README.md"]
+     "evidence": [
+      "docs/phase29/README.md"
+     ]
     },
     "toolchain": {
      "kind": "G",
      "expected": "Lean 4.37.0 in the two projects, and the LLVM pin in GMIR/Worker.lean",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Freeze.test_the_real_files"]
+     "evidence": [
+      "test_float_inventory.Freeze.test_the_real_files"
+     ]
     },
     "arithmetic_build": {
      "kind": "G",
      "expected": "The pinned lean-rj-arith commit builds without an error and without sorry",
      "status": "PASS",
-     "evidence": ["docs/phase29/arith-build.json"]
+     "evidence": [
+      "docs/phase29/arith-build.json"
+     ]
     },
     "classes": {
      "kind": "G",
      "expected": "Each asset is a complete theorem, a partial lemma, a definition with vectors only, a target mode or missing",
      "status": "PASS",
-     "evidence": ["docs/phase29/assets.md"]
+     "evidence": [
+      "docs/phase29/assets.md"
+     ]
     },
     "owners": {
      "kind": "G",
      "expected": "One owner for each concept that both projects have",
      "status": "PASS",
-     "evidence": ["docs/phase29/assets.md"]
+     "evidence": [
+      "docs/phase29/assets.md"
+     ]
     }
    }
   },
@@ -51,31 +90,51 @@
      "kind": "G",
      "expected": "The type token of each operand identifies the format in the output of the IR translator",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Compiler.test_translator"]
+     "evidence": [
+      "test_float_inventory.Compiler.test_translator"
+     ]
     },
     "format_missing": {
      "kind": "G",
      "expected": "s16 on an FP operation gets no verdict",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+     "evidence": [
+      "test_float_inventory.Rejected.test_no_verdict"
+     ]
     },
     "width_ambiguous": {
      "kind": "G",
      "expected": "Lanes of s16, and a memory type s16, get no verdict",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+     "evidence": [
+      "test_float_inventory.Rejected.test_no_verdict"
+     ]
     },
     "flags_lost": {
      "kind": "G",
-     "expected": "A change of only one flag is a change of the function",
+     "expected": "A capture that lost a flag of the original MI, and a stored snapshot or graph that lost it, are rejected, and the report has the reason",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Rejected.test_a_flag_is_a_change"]
+     "evidence": [
+      "test_float_inventory.Rejected.test_a_capture_that_lost_a_flag",
+      "test_float_inventory.Rejected.test_evidence_that_lost_a_flag",
+      "test_float_inventory.Compiler.test_a_lost_flag_in_the_pass_log"
+     ]
+    },
+    "flag_change": {
+     "kind": "G",
+     "expected": "A change of only one flag between the source and the target is a change of the function. It is no loss",
+     "status": "PASS",
+     "evidence": [
+      "test_float_inventory.Rejected.test_a_flag_is_a_change"
+     ]
     },
     "attributes_lost": {
      "kind": "G",
      "expected": "No attributes, different modes, a dynamic mode and strictfp get no verdict",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Rejected.test_no_verdict"]
+     "evidence": [
+      "test_float_inventory.Rejected.test_no_verdict"
+     ]
     }
    }
   },
@@ -86,25 +145,51 @@
      "kind": "G",
      "expected": "Each opcode, type and lane count of the matrix has a status and one action for each subtarget",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Freeze.test_the_real_files"]
+     "evidence": [
+      "test_float_inventory.Freeze.test_the_real_files"
+     ]
+    },
+    "origin": {
+     "kind": "G",
+     "expected": "The verifier accepts each concrete form. The origin in LLVM IR and the end in the legalizer are recorded, and neither end removes a legal form from the denominator",
+     "status": "PASS",
+     "evidence": [
+      "test_float_inventory.Compiler.test_verifier",
+      "test_float_inventory.Compiler.test_translator"
+     ]
     },
     "captures": {
      "kind": "G",
      "expected": "The real legalizer gives the expected end for each form on nine subtargets",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Compiler.test_legalizer"]
+     "evidence": [
+      "test_float_inventory.Compiler.test_legalizer"
+     ]
     },
     "modes": {
      "kind": "G",
      "expected": "The function mode selects the action of G_FMAD and of the minimum and maximum operations",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Compiler.test_modes"]
+     "evidence": [
+      "test_float_inventory.Compiler.test_modes"
+     ]
+    },
+    "environment": {
+     "kind": "G",
+     "expected": "Each value of the environment, its use by each opcode, the mode pair of each pair of types, and the open points",
+     "status": "PASS",
+     "evidence": [
+      "test_float_inventory.Freeze.test_the_real_files",
+      "test_float_inventory.Compiler.test_printed_modes"
+     ]
     },
     "attributes": {
      "kind": "G",
      "expected": "Each attribute is an input contract, a permission or a poison condition",
      "status": "PASS",
-     "evidence": ["docs/phase29/README.md"]
+     "evidence": [
+      "docs/phase29/README.md"
+     ]
     }
    }
   },
@@ -115,19 +200,25 @@
      "kind": "G",
      "expected": "The input hashes and the expected results of the historical NaN case",
      "status": "PASS",
-     "evidence": ["docs/phase29/README.md"]
+     "evidence": [
+      "docs/phase29/README.md"
+     ]
     },
     "references": {
      "kind": "G",
      "expected": "A reference that does not call a production evaluator, and its comparison with the host processor",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Reference"]
+     "evidence": [
+      "test_float_inventory.Reference"
+     ]
     },
     "vectors": {
      "kind": "G",
      "expected": "The frozen numbers of this file agree with the reference",
      "status": "PASS",
-     "evidence": ["test_float_inventory.Reference.test_ledger_vectors"]
+     "evidence": [
+      "test_float_inventory.Reference.test_ledger_vectors"
+     ]
     }
    }
   },
@@ -138,13 +229,17 @@
      "kind": "G",
      "expected": "The smallest memory interface that Phase 2.9 needs is frozen",
      "status": "PASS",
-     "evidence": ["docs/phase29/README.md"]
+     "evidence": [
+      "docs/phase29/README.md"
+     ]
     },
     "independent": {
      "kind": "G",
      "expected": "The items that need no memory",
      "status": "PASS",
-     "evidence": ["docs/phase29/README.md"]
+     "evidence": [
+      "docs/phase29/README.md"
+     ]
     },
     "reuse": {
      "kind": "G",
@@ -364,6 +459,12 @@
      "expected": "An input mode in the place of an output mode, and the opposite",
      "status": "NOT RUN",
      "evidence": []
+    },
+    "format_pairs": {
+     "kind": "P R",
+     "expected": "The input mode of the source format and the output mode of the result format, for each pair of types, with and without a float pair. bf16 0x0001 extends to 0x00010000, which is subnormal in f32. No verdict if the answer depends on the open point flush-widened",
+     "status": "NOT RUN",
+     "evidence": []
     }
    }
   },
@@ -385,6 +486,12 @@
     "two_modes": {
      "kind": "G",
      "expected": "The two sides have different modes. This is not \"no change\"",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "two_sources": {
+     "kind": "G",
+     "expected": "The IR attribute and the mode of machineFunctionInfo differ, or a spelling is unknown",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -447,7 +554,7 @@
    "cases": {
     "all": {
      "kind": "P",
-     "expected": "Each of the 16 predicates: exchanged operands and the inverse predicate",
+     "expected": "Each of the 16 predicates: exchanged operands with the swapped predicate (olt and ogt, oeq and oeq), and the negated result with the inverse predicate (oeq and une) on the same operands",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -520,6 +627,12 @@
   "29B05": {
    "stage": "29-B",
    "cases": {
+    "exact": {
+     "kind": "P",
+     "expected": "1.5 + 2.25 is 3.75, and 3.75 - 2.25 is 1.5",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "minus_zero": {
      "kind": "P",
      "expected": "x + -0 to x, and x - +0 to x",
@@ -537,6 +650,12 @@
      "expected": "x - x to 0, at infinity",
      "status": "NOT RUN",
      "evidence": []
+    },
+    "finite_cancel": {
+     "kind": "P R",
+     "expected": "Finite operands that are not zero: 1.5 - 1.5 is +0 and not -0, and (1 + 2^-23) - 1 is exactly 2^-23",
+     "status": "NOT RUN",
+     "evidence": []
     }
    }
   },
@@ -549,9 +668,27 @@
      "status": "NOT RUN",
      "evidence": []
     },
+    "exact": {
+     "kind": "P",
+     "expected": "1.5 * 1.5 is 2.25",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "rounded": {
+     "kind": "P R",
+     "expected": "(1 + 2^-23)^2 and (2 - 2^-23)^2 need more bits than the format has. The nearest value, and not a neighbor",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "zero": {
      "kind": "R",
      "expected": "x * 0 to 0, at infinity and at a negative number",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "nan_set": {
+     "kind": "P R",
+     "expected": "0 * infinity, and a NaN operand, to one permitted NaN. A NaN outside the set is wrong",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -569,6 +706,12 @@
     "special": {
      "kind": "P",
      "expected": "1 / +0, 1 / -0, 0 / 0, infinity / infinity and 1 / infinity",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "exact": {
+     "kind": "P",
+     "expected": "6 / 3 is 2, and 1 / 4 is 0.25",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -598,6 +741,18 @@
     "values": {
      "kind": "P",
      "expected": "The roots of +0, -0, 4, 2, infinity and the subnormal limits",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "nan": {
+     "kind": "P R",
+     "expected": "The root of a quiet and of a signaling NaN is a permitted NaN. A number is wrong",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "normal": {
+     "kind": "P",
+     "expected": "The roots of the least normal number and of the largest subnormal number: 2^-63 and the value below it, in f32",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -669,6 +824,12 @@
   "29B12": {
    "stage": "29-B",
    "cases": {
+    "equal": {
+     "kind": "P R",
+     "expected": "Two equal numbers that are not zero, for each of the eight operations: the result is this number. Another number is wrong",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "one_nan": {
      "kind": "P R",
      "expected": "One NaN on each side, for each of the eight operations",
@@ -772,6 +933,12 @@
      "expected": "f64 to f16 directly, to a path through f32, at 1 + 2^-11 + 2^-25, and the opposite",
      "status": "NOT RUN",
      "evidence": []
+    },
+    "bf16": {
+     "kind": "R",
+     "expected": "f64 to bf16 directly, to a path through f32 with two ordinary roundings, at 1 + 2^-8 + 2^-29",
+     "status": "NOT RUN",
+     "evidence": []
     }
    }
   },
@@ -781,6 +948,12 @@
     "values": {
      "kind": "P",
      "expected": "1.75 and -1.75, -0, and -0.5 to unsigned, which is 0",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "truncated": {
+     "kind": "P",
+     "expected": "127.5 and -128.5 to i8 are in range after the truncation: 127 and -128",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -850,13 +1023,19 @@
    "cases": {
     "ties": {
      "kind": "P",
-     "expected": "2^24, 2^24 + 1 and 2^24 + 2 to f32, and 2^53 + 1 to f64",
+     "expected": "2^24, 2^24 + 1 and 2^24 + 2 to f32, 2^53 + 1 to f64, and 2^24 + 2^16 + 1 to bf16",
      "status": "NOT RUN",
      "evidence": []
     },
     "signed": {
      "kind": "R",
      "expected": "The same bits as signed and as unsigned",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "negative": {
+     "kind": "P",
+     "expected": "-8 to f32 is exact. -(2^24 + 1) to f32 and -(2^53 + 1) to f64 are rounded",
      "status": "NOT RUN",
      "evidence": []
     }
@@ -894,6 +1073,12 @@
      "status": "NOT RUN",
      "evidence": []
     },
+    "result": {
+     "kind": "P R",
+     "expected": "nnan as a condition on the result: infinity + -infinity is poison, although no operand is a NaN. The same without the flag is a NaN",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag, at a NaN",
@@ -913,13 +1098,19 @@
    "cases": {
     "legal": {
      "kind": "P",
-     "expected": "x == infinity to false with ninf",
+     "expected": "The infinity class of a sum with ninf, to false. The sum is defined for 1 and 2",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "poison": {
+     "kind": "P R",
+     "expected": "A broken condition: an infinite operand or an overflow of the sum with ninf is poison, so each target result is permitted. A comparison with ninf and the constant infinity is always poison. The opposite direction adds poison",
      "status": "NOT RUN",
      "evidence": []
     },
     "removed": {
      "kind": "R",
-     "expected": "The same without the flag",
+     "expected": "The infinity class of a sum without the flag, to false, at an overflow",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -949,6 +1140,18 @@
     "beyond": {
      "kind": "R",
      "expected": "x * 0 to 0 with nsz only, at a NaN and at infinity",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "bitcast": {
+     "kind": "P R",
+     "expected": "The bits of x + +0 with nsz, to the bits of x: each sign of the zero is permitted at the flagged operation. Two uses of the result see the same sign",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "division": {
+     "kind": "P R",
+     "expected": "1 / (x + +0) with nsz on the sum, to 1 / x: both infinities are permitted. The flag on the sum gives no permission for the sign of another zero in a division without the flag",
      "status": "NOT RUN",
      "evidence": []
     }
@@ -992,6 +1195,18 @@
      "status": "NOT RUN",
      "evidence": []
     },
+    "special": {
+     "kind": "P R",
+     "expected": "Infinity, a NaN and an overflow of only one order, with and without the flag",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "flags": {
+     "kind": "R",
+     "expected": "reassoc on only one of the two additions",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "removed": {
      "kind": "R",
      "expected": "The same without the flag: 0 and 1",
@@ -1012,6 +1227,18 @@
     "legal": {
      "kind": "P",
      "expected": "a / b to a * (1 / b) with arcp",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "special": {
+     "kind": "P R",
+     "expected": "The divisors 0, infinity and a subnormal number whose reciprocal overflows, with and without the flag",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "formats": {
+     "kind": "R",
+     "expected": "In f16, f32 and f64, without the flag: a quotient that differs from the product with the rounded reciprocal",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -1067,6 +1294,12 @@
      "status": "NOT RUN",
      "evidence": []
     },
+    "unknown": {
+     "kind": "G",
+     "expected": "A flag that the reader does not know, or a flag on an operation that does not accept it",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "replay": {
      "kind": "G",
      "expected": "Evidence for other flags, another denormal mode or another observation",
@@ -1099,6 +1332,12 @@
     "convert": {
      "kind": "P R",
      "expected": "The same",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "values": {
+     "kind": "P R",
+     "expected": "Each lane case has a normal number, -0, a NaN and a boundary number",
      "status": "NOT RUN",
      "evidence": []
     },
@@ -1162,6 +1401,12 @@
      "status": "NOT RUN",
      "evidence": []
     },
+    "reverse": {
+     "kind": "G",
+     "expected": "The opposite direction of the historical pair with s16 lanes, with the reason of the format. Phase 2.5 and the old engine are in the history case",
+     "status": "NOT RUN",
+     "evidence": []
+    },
     "typed": {
      "kind": "P R",
      "expected": "The same function with f16 lanes, in both directions",
@@ -1214,6 +1459,18 @@
      "expected": "bf16 in the place of f16",
      "status": "NOT RUN",
      "evidence": []
+    },
+    "address": {
+     "kind": "R",
+     "expected": "Another address or another offset. A smaller alignment is no permission for a larger one",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "environment": {
+     "kind": "P R",
+     "expected": "The input mode and the output mode of the two formats, as for G_FPEXT",
+     "status": "NOT RUN",
+     "evidence": []
     }
    },
    "prepares": "29-Dcore"
@@ -1236,6 +1493,12 @@
     "wide": {
      "kind": "R",
      "expected": "A store that changes the next bytes",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "masked": {
+     "kind": "R",
+     "expected": "Wrong bytes in memory with the same returned registers",
      "status": "NOT RUN",
      "evidence": []
     }
@@ -1324,6 +1587,12 @@
     "other_target": {
      "kind": "G I",
      "expected": "One case of another target. The user limited regression to AMDGPU, so no verdict is sufficient",
+     "status": "NOT RUN",
+     "evidence": []
+    },
+    "replay": {
+     "kind": "I",
+     "expected": "A strict replay of each capture in a new process",
      "status": "NOT RUN",
      "evidence": []
     }
@@ -1415,35 +1684,46 @@
  "demonstrations": [
   {
    "id": "29-D.fused",
-   "cases": ["29C11.legal", "29B10.fuse"],
+   "cases": [
+    "29C11.legal",
+    "29B10.fuse"
+   ],
    "content": "One multiply and add with and without the permission to fuse",
    "stage": "29-D",
    "status": "NOT RUN"
   },
   {
    "id": "29-D.zero",
-   "cases": ["29B05.plus_zero"],
+   "cases": [
+    "29B05.plus_zero"
+   ],
    "content": "A wrong optimization that depends on the sign of zero",
    "stage": "29-D",
    "status": "NOT RUN"
   },
   {
    "id": "29-D.payload",
-   "cases": ["29A05.narrow"],
+   "cases": [
+    "29A05.narrow"
+   ],
    "content": "A permitted result with another NaN payload",
    "stage": "29-D",
    "status": "NOT RUN"
   },
   {
    "id": "29-D.lane",
-   "cases": ["29D01.lane"],
+   "cases": [
+    "29D01.lane"
+   ],
    "content": "A counterexample with one wrong lane",
    "stage": "29-D",
    "status": "NOT RUN"
   },
   {
    "id": "29-D.memory",
-   "cases": ["29D06.equal"],
+   "cases": [
+    "29D06.equal"
+   ],
    "content": "A function with an FP extending load or a truncating store",
    "stage": "29-D",
    "status": "NOT RUN"
@@ -1453,601 +1733,1340 @@
   [
    "29A02.typed",
    "convert",
-   ["f16", "f32", "0x3c00"],
+   [
+    "f16",
+    "f32",
+    "0x3c00"
+   ],
    "0x3f800000"
   ],
   [
    "29A02.typed",
    "convert",
-   ["bf16", "f32", "0x3c00"],
+   [
+    "bf16",
+    "f32",
+    "0x3c00"
+   ],
    "0x3c000000"
   ],
   [
    "29A09.ties",
    "convert",
-   ["f32", "f16", "0x3f801000"],
+   [
+    "f32",
+    "f16",
+    "0x3f801000"
+   ],
    "0x3c00"
   ],
   [
    "29A09.ties",
    "convert",
-   ["f32", "f16", "0x3f803000"],
+   [
+    "f32",
+    "f16",
+    "0x3f803000"
+   ],
    "0x3c02"
   ],
   [
    "29A09.ties",
    "convert",
-   ["f32", "f16", "0xbf801000"],
+   [
+    "f32",
+    "f16",
+    "0xbf801000"
+   ],
    "0xbc00"
   ],
   [
    "29A09.ties",
    "convert",
-   ["f32", "f16", "0xbf803000"],
+   [
+    "f32",
+    "f16",
+    "0xbf803000"
+   ],
    "0xbc02"
   ],
   [
    "29A09.near",
    "convert",
-   ["f32", "f16", "0x3f802fff"],
+   [
+    "f32",
+    "f16",
+    "0x3f802fff"
+   ],
    "0x3c01"
   ],
   [
    "29A09.near",
    "convert",
-   ["f32", "f16", "0x3f803001"],
+   [
+    "f32",
+    "f16",
+    "0x3f803001"
+   ],
    "0x3c02"
   ],
   [
    "29A10.input",
    "convert",
-   ["f16", "f32", "0x0001"],
+   [
+    "f16",
+    "f32",
+    "0x0001"
+   ],
    "0x33800000"
   ],
   [
    "29A10.input",
    "convert",
-   ["f16", "f32", "0x83ff"],
+   [
+    "f16",
+    "f32",
+    "0x83ff"
+   ],
    "0xb87fc000"
   ],
   [
    "29A10.input",
    "convert",
-   ["f16", "f32", "0x0400"],
+   [
+    "f16",
+    "f32",
+    "0x0400"
+   ],
    "0x38800000"
   ],
   [
    "29A10.output",
    "convert",
-   ["f32", "f16", "0x33800000"],
+   [
+    "f32",
+    "f16",
+    "0x33800000"
+   ],
    "0x0001"
   ],
   [
    "29A10.output",
    "convert",
-   ["f32", "f16", "0xb87fc000"],
+   [
+    "f32",
+    "f16",
+    "0xb87fc000"
+   ],
    "0x83ff"
+  ],
+  [
+   "29A10.format_pairs",
+   "convert",
+   [
+    "bf16",
+    "f32",
+    "0x0001"
+   ],
+   "0x00010000"
+  ],
+  [
+   "29A10.format_pairs",
+   "convert",
+   [
+    "bf16",
+    "f32",
+    "0x807f"
+   ],
+   "0x807f0000"
+  ],
+  [
+   "29A10.format_pairs",
+   "convert",
+   [
+    "bf16",
+    "f64",
+    "0x0001"
+   ],
+   "0x37a0000000000000"
   ],
   [
    "29B02.ordered",
    "compare",
-   ["f32", "oeq", "0x7fc00000", "0x3f800000"],
+   [
+    "f32",
+    "oeq",
+    "0x7fc00000",
+    "0x3f800000"
+   ],
    false
   ],
   [
    "29B02.ordered",
    "compare",
-   ["f32", "ueq", "0x7fc00000", "0x3f800000"],
+   [
+    "f32",
+    "ueq",
+    "0x7fc00000",
+    "0x3f800000"
+   ],
    true
   ],
   [
    "29B02.ordered",
    "compare",
-   ["f32", "ueq", "0x3f800000", "0x7fc00000"],
+   [
+    "f32",
+    "ueq",
+    "0x3f800000",
+    "0x7fc00000"
+   ],
    true
   ],
   [
    "29B02.ordered",
    "compare",
-   ["f32", "une", "0x7fc00000", "0x7fc00000"],
+   [
+    "f32",
+    "une",
+    "0x7fc00000",
+    "0x7fc00000"
+   ],
    true
   ],
   [
    "29B02.relation",
    "compare",
-   ["f32", "oeq", "0x00000000", "0x80000000"],
+   [
+    "f32",
+    "oeq",
+    "0x00000000",
+    "0x80000000"
+   ],
    true
   ],
   [
    "29B02.relation",
    "compare",
-   ["f32", "olt", "0xff800000", "0x7f800000"],
+   [
+    "f32",
+    "olt",
+    "0xff800000",
+    "0x7f800000"
+   ],
    true
   ],
   [
    "29B03.self",
    "compare",
-   ["f32", "oeq", "0x7fc00000", "0x7fc00000"],
+   [
+    "f32",
+    "oeq",
+    "0x7fc00000",
+    "0x7fc00000"
+   ],
    false
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x7f800001"],
+   [
+    "f32",
+    "0x7f800001"
+   ],
    0
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0xffc00000"],
+   [
+    "f32",
+    "0xffc00000"
+   ],
    1
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0xff800000"],
+   [
+    "f32",
+    "0xff800000"
+   ],
    2
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0xbf800000"],
+   [
+    "f32",
+    "0xbf800000"
+   ],
    3
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x80000001"],
+   [
+    "f32",
+    "0x80000001"
+   ],
    4
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x80000000"],
+   [
+    "f32",
+    "0x80000000"
+   ],
    5
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x00000000"],
+   [
+    "f32",
+    "0x00000000"
+   ],
    6
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x007fffff"],
+   [
+    "f32",
+    "0x007fffff"
+   ],
    7
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x00800000"],
+   [
+    "f32",
+    "0x00800000"
+   ],
    8
   ],
   [
    "29B04.single",
    "class_bit",
-   ["f32", "0x7f800000"],
+   [
+    "f32",
+    "0x7f800000"
+   ],
    9
   ],
   [
    "29B05.plus_zero",
    "add",
-   ["f32", "0x80000000", "0x00000000"],
+   [
+    "f32",
+    "0x80000000",
+    "0x00000000"
+   ],
    "0x00000000"
   ],
   [
    "29B05.minus_zero",
    "add",
-   ["f32", "0x80000000", "0x80000000"],
+   [
+    "f32",
+    "0x80000000",
+    "0x80000000"
+   ],
    "0x80000000"
   ],
   [
    "29B05.cancel",
    "sub",
-   ["f32", "0x7f800000", "0x7f800000"],
+   [
+    "f32",
+    "0x7f800000",
+    "0x7f800000"
+   ],
+   "nan"
+  ],
+  [
+   "29B05.exact",
+   "add",
+   [
+    "f32",
+    "0x3fc00000",
+    "0x40100000"
+   ],
+   "0x40700000"
+  ],
+  [
+   "29B05.exact",
+   "sub",
+   [
+    "f32",
+    "0x40700000",
+    "0x40100000"
+   ],
+   "0x3fc00000"
+  ],
+  [
+   "29B05.finite_cancel",
+   "sub",
+   [
+    "f32",
+    "0x3fc00000",
+    "0x3fc00000"
+   ],
+   "0x00000000"
+  ],
+  [
+   "29B05.finite_cancel",
+   "add",
+   [
+    "f32",
+    "0xbfc00000",
+    "0x3fc00000"
+   ],
+   "0x00000000"
+  ],
+  [
+   "29B05.finite_cancel",
+   "sub",
+   [
+    "f32",
+    "0x3f800001",
+    "0x3f800000"
+   ],
+   "0x34000000"
+  ],
+  [
+   "29B06.zero",
+   "mul",
+   [
+    "f32",
+    "0x7f800000",
+    "0x00000000"
+   ],
    "nan"
   ],
   [
    "29B06.zero",
    "mul",
-   ["f32", "0x7f800000", "0x00000000"],
-   "nan"
-  ],
-  [
-   "29B06.zero",
-   "mul",
-   ["f32", "0xbf800000", "0x00000000"],
+   [
+    "f32",
+    "0xbf800000",
+    "0x00000000"
+   ],
    "0x80000000"
   ],
   [
    "29B06.limits",
    "mul",
-   ["f32", "0x7f7fffff", "0x40000000"],
+   [
+    "f32",
+    "0x7f7fffff",
+    "0x40000000"
+   ],
    "0x7f800000"
   ],
   [
    "29B06.limits",
    "mul",
-   ["f32", "0x00000001", "0x3f000000"],
+   [
+    "f32",
+    "0x00000001",
+    "0x3f000000"
+   ],
    "0x00000000"
   ],
   [
    "29B06.limits",
    "mul",
-   ["f32", "0x00000003", "0x3f000000"],
+   [
+    "f32",
+    "0x00000003",
+    "0x3f000000"
+   ],
    "0x00000002"
+  ],
+  [
+   "29B06.exact",
+   "mul",
+   [
+    "f32",
+    "0x3fc00000",
+    "0x3fc00000"
+   ],
+   "0x40100000"
+  ],
+  [
+   "29B06.rounded",
+   "mul",
+   [
+    "f32",
+    "0x3f800001",
+    "0x3f800001"
+   ],
+   "0x3f800002"
+  ],
+  [
+   "29B06.rounded",
+   "mul",
+   [
+    "f32",
+    "0x3fffffff",
+    "0x3fffffff"
+   ],
+   "0x407ffffe"
   ],
   [
    "29B07.special",
    "div",
-   ["f32", "0x3f800000", "0x00000000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0x00000000"
+   ],
    "0x7f800000"
   ],
   [
    "29B07.special",
    "div",
-   ["f32", "0x3f800000", "0x80000000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0x80000000"
+   ],
    "0xff800000"
   ],
   [
    "29B07.special",
    "div",
-   ["f32", "0x00000000", "0x00000000"],
+   [
+    "f32",
+    "0x00000000",
+    "0x00000000"
+   ],
    "nan"
   ],
   [
    "29B07.special",
    "div",
-   ["f32", "0x7f800000", "0x7f800000"],
+   [
+    "f32",
+    "0x7f800000",
+    "0x7f800000"
+   ],
    "nan"
   ],
   [
    "29B07.special",
    "div",
-   ["f32", "0x3f800000", "0x7f800000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0x7f800000"
+   ],
    "0x00000000"
   ],
   [
    "29B07.third",
    "div",
-   ["f32", "0x3f800000", "0x40400000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0x40400000"
+   ],
    "0x3eaaaaab"
+  ],
+  [
+   "29B07.exact",
+   "div",
+   [
+    "f32",
+    "0x40c00000",
+    "0x40400000"
+   ],
+   "0x40000000"
+  ],
+  [
+   "29B07.exact",
+   "div",
+   [
+    "f32",
+    "0x3f800000",
+    "0x40800000"
+   ],
+   "0x3e800000"
   ],
   [
    "29B08.values",
    "sqrt",
-   ["f32", "0x80000000"],
+   [
+    "f32",
+    "0x80000000"
+   ],
    "0x80000000"
   ],
   [
    "29B08.values",
    "sqrt",
-   ["f32", "0x40800000"],
+   [
+    "f32",
+    "0x40800000"
+   ],
    "0x40000000"
   ],
   [
    "29B08.values",
    "sqrt",
-   ["f32", "0x40000000"],
+   [
+    "f32",
+    "0x40000000"
+   ],
    "0x3fb504f3"
   ],
   [
    "29B08.values",
    "sqrt",
-   ["f32", "0x7f800000"],
+   [
+    "f32",
+    "0x7f800000"
+   ],
    "0x7f800000"
   ],
   [
    "29B08.values",
    "sqrt",
-   ["f32", "0x00000001"],
+   [
+    "f32",
+    "0x00000001"
+   ],
    "0x1a3504f3"
   ],
   [
    "29B08.negative",
    "sqrt",
-   ["f32", "0xc0800000"],
+   [
+    "f32",
+    "0xc0800000"
+   ],
    "nan"
+  ],
+  [
+   "29B08.nan",
+   "sqrt",
+   [
+    "f32",
+    "0x7fc00000"
+   ],
+   "nan"
+  ],
+  [
+   "29B08.nan",
+   "sqrt",
+   [
+    "f32",
+    "0x7f800001"
+   ],
+   "nan"
+  ],
+  [
+   "29B08.normal",
+   "sqrt",
+   [
+    "f32",
+    "0x00800000"
+   ],
+   "0x20000000"
+  ],
+  [
+   "29B08.normal",
+   "sqrt",
+   [
+    "f32",
+    "0x007fffff"
+   ],
+   "0x1fffffff"
   ],
   [
    "29B09.reference",
    "div",
-   ["f16", "0x3c00", "0x4200"],
+   [
+    "f16",
+    "0x3c00",
+    "0x4200"
+   ],
    "0x3555"
   ],
   [
    "29B09.reference",
    "div",
-   ["bf16", "0x3f80", "0x4040"],
+   [
+    "bf16",
+    "0x3f80",
+    "0x4040"
+   ],
    "0x3eab"
   ],
   [
    "29B09.reference",
    "div",
-   ["f64", "0x3ff0000000000000", "0x4008000000000000"],
+   [
+    "f64",
+    "0x3ff0000000000000",
+    "0x4008000000000000"
+   ],
    "0x3fd5555555555555"
   ],
   [
    "29B09.reference",
    "add",
-   ["f16", "0x3c00", "0x3c00"],
+   [
+    "f16",
+    "0x3c00",
+    "0x3c00"
+   ],
    "0x4000"
   ],
   [
    "29B09.reference",
    "add",
-   ["bf16", "0x3f80", "0x3f80"],
+   [
+    "bf16",
+    "0x3f80",
+    "0x3f80"
+   ],
    "0x4000"
   ],
   [
    "29B09.reference",
    "add",
-   ["f32", "0x3f800000", "0x3f800000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0x3f800000"
+   ],
    "0x40000000"
   ],
   [
    "29B09.reference",
    "add",
-   ["f64", "0x3ff0000000000000", "0x3ff0000000000000"],
+   [
+    "f64",
+    "0x3ff0000000000000",
+    "0x3ff0000000000000"
+   ],
    "0x4000000000000000"
   ],
   [
    "29B10.fuse",
    "fma",
-   ["f32", "0x3f800001", "0x3f7ffffe", "0xbf800000"],
+   [
+    "f32",
+    "0x3f800001",
+    "0x3f7ffffe",
+    "0xbf800000"
+   ],
    "0xa8800000"
   ],
   [
    "29B10.fuse",
    "fmad",
-   ["f32", "0x3f800001", "0x3f7ffffe", "0xbf800000"],
+   [
+    "f32",
+    "0x3f800001",
+    "0x3f7ffffe",
+    "0xbf800000"
+   ],
    "0x00000000"
   ],
   [
    "29B11.equal",
    "fma",
-   ["f32", "0x40000000", "0x40400000", "0x40800000"],
+   [
+    "f32",
+    "0x40000000",
+    "0x40400000",
+    "0x40800000"
+   ],
    "0x41200000"
   ],
   [
    "29B11.equal",
    "fmad",
-   ["f32", "0x40000000", "0x40400000", "0x40800000"],
+   [
+    "f32",
+    "0x40000000",
+    "0x40400000",
+    "0x40800000"
+   ],
    "0x41200000"
   ],
   [
    "29B11.bf16",
    "fma",
-   ["bf16", "0x3f88", "0x3f88", "0x2180"],
+   [
+    "bf16",
+    "0x3f88",
+    "0x3f88",
+    "0x2180"
+   ],
    "0x3f91"
   ],
   [
    "29C01.reverse",
    "convert",
-   ["f32", "f16", "0x3f800001"],
+   [
+    "f32",
+    "f16",
+    "0x3f800001"
+   ],
    "0x3c00"
   ],
   [
    "29C02.f16",
    "convert",
-   ["f32", "f16", "0x3f801000"],
+   [
+    "f32",
+    "f16",
+    "0x3f801000"
+   ],
    "0x3c00"
   ],
   [
    "29C02.f16",
    "convert",
-   ["f32", "f16", "0x3f800fff"],
+   [
+    "f32",
+    "f16",
+    "0x3f800fff"
+   ],
    "0x3c00"
   ],
   [
    "29C02.f16",
    "convert",
-   ["f32", "f16", "0x3f801001"],
+   [
+    "f32",
+    "f16",
+    "0x3f801001"
+   ],
    "0x3c01"
   ],
   [
    "29C02.bf16",
    "convert",
-   ["f32", "bf16", "0x3f808000"],
+   [
+    "f32",
+    "bf16",
+    "0x3f808000"
+   ],
    "0x3f80"
   ],
   [
    "29C02.bf16",
    "convert",
-   ["f32", "bf16", "0x3f807fff"],
+   [
+    "f32",
+    "bf16",
+    "0x3f807fff"
+   ],
    "0x3f80"
   ],
   [
    "29C02.bf16",
    "convert",
-   ["f32", "bf16", "0x3f808001"],
+   [
+    "f32",
+    "bf16",
+    "0x3f808001"
+   ],
    "0x3f81"
   ],
   [
    "29C03.twice",
    "convert",
-   ["f64", "f16", "0x3ff0020008000000"],
+   [
+    "f64",
+    "f16",
+    "0x3ff0020008000000"
+   ],
    "0x3c01"
   ],
   [
    "29C03.twice",
    "convert",
-   ["f64", "f32", "0x3ff0020008000000"],
+   [
+    "f64",
+    "f32",
+    "0x3ff0020008000000"
+   ],
    "0x3f801000"
+  ],
+  [
+   "29C03.bf16",
+   "convert",
+   [
+    "f64",
+    "bf16",
+    "0x3ff0100008000000"
+   ],
+   "0x3f81"
+  ],
+  [
+   "29C03.bf16",
+   "convert",
+   [
+    "f64",
+    "f32",
+    "0x3ff0100008000000"
+   ],
+   "0x3f808000"
+  ],
+  [
+   "29C03.bf16",
+   "convert",
+   [
+    "f32",
+    "bf16",
+    "0x3f808000"
+   ],
+   "0x3f80"
   ],
   [
    "29C04.values",
    "to_int",
-   [true, 32, "f32", "0x3fe00000"],
+   [
+    true,
+    32,
+    "f32",
+    "0x3fe00000"
+   ],
    1
   ],
   [
    "29C04.values",
    "to_int",
-   [true, 32, "f32", "0xbfe00000"],
+   [
+    true,
+    32,
+    "f32",
+    "0xbfe00000"
+   ],
    4294967295
   ],
   [
    "29C04.values",
    "to_int",
-   [false, 32, "f32", "0xbf000000"],
+   [
+    false,
+    32,
+    "f32",
+    "0xbf000000"
+   ],
    0
   ],
   [
    "29C04.values",
    "to_int",
-   [false, 32, "f32", "0x80000000"],
+   [
+    false,
+    32,
+    "f32",
+    "0x80000000"
+   ],
    0
   ],
   [
    "29C04.poison",
    "to_int",
-   [false, 32, "f32", "0xbfe00000"],
+   [
+    false,
+    32,
+    "f32",
+    "0xbfe00000"
+   ],
    null
   ],
   [
    "29C04.limits",
    "to_int",
-   [true, 32, "f32", "0x4effffff"],
+   [
+    true,
+    32,
+    "f32",
+    "0x4effffff"
+   ],
    2147483520
   ],
   [
    "29C04.limits",
    "to_int",
-   [true, 32, "f32", "0x4f000000"],
+   [
+    true,
+    32,
+    "f32",
+    "0x4f000000"
+   ],
    null
   ],
   [
    "29C04.poison",
    "to_int",
-   [true, 32, "f32", "0x7fc00000"],
+   [
+    true,
+    32,
+    "f32",
+    "0x7fc00000"
+   ],
    null
   ],
   [
    "29C04.poison",
    "to_int",
-   [true, 32, "f32", "0xff800000"],
+   [
+    true,
+    32,
+    "f32",
+    "0xff800000"
+   ],
+   null
+  ],
+  [
+   "29C04.truncated",
+   "to_int",
+   [
+    true,
+    8,
+    "f32",
+    "0x42ff0000"
+   ],
+   127
+  ],
+  [
+   "29C04.truncated",
+   "to_int",
+   [
+    true,
+    8,
+    "f32",
+    "0xc3008000"
+   ],
+   128
+  ],
+  [
+   "29C04.limits",
+   "to_int",
+   [
+    true,
+    8,
+    "f32",
+    "0x43000000"
+   ],
    null
   ],
   [
    "29C05.limits",
    "to_int",
-   [true, 8, "f32", "0x43960000", true],
+   [
+    true,
+    8,
+    "f32",
+    "0x43960000",
+    true
+   ],
    127
   ],
   [
    "29C05.limits",
    "to_int",
-   [false, 8, "f32", "0x43960000", true],
+   [
+    false,
+    8,
+    "f32",
+    "0x43960000",
+    true
+   ],
    255
   ],
   [
    "29C05.limits",
    "to_int",
-   [true, 8, "f32", "0xc3480000", true],
+   [
+    true,
+    8,
+    "f32",
+    "0xc3480000",
+    true
+   ],
    128
   ],
   [
    "29C05.limits",
    "to_int",
-   [false, 8, "f32", "0xc3480000", true],
+   [
+    false,
+    8,
+    "f32",
+    "0xc3480000",
+    true
+   ],
    0
   ],
   [
    "29C05.special",
    "to_int",
-   [true, 8, "f32", "0x7fc00000", true],
+   [
+    true,
+    8,
+    "f32",
+    "0x7fc00000",
+    true
+   ],
    0
   ],
   [
    "29C05.special",
    "to_int",
-   [true, 8, "f32", "0xff800000", true],
+   [
+    true,
+    8,
+    "f32",
+    "0xff800000",
+    true
+   ],
    128
   ],
   [
    "29C05.half_i64",
    "to_int",
-   [true, 64, "f16", "0xbc00", true],
+   [
+    true,
+    64,
+    "f16",
+    "0xbc00",
+    true
+   ],
    18446744073709551615
   ],
   [
    "29C06.ties",
    "from_int",
-   [true, 32, "f32", 16777216],
+   [
+    true,
+    32,
+    "f32",
+    16777216
+   ],
    "0x4b800000"
   ],
   [
    "29C06.ties",
    "from_int",
-   [true, 32, "f32", 16777217],
+   [
+    true,
+    32,
+    "f32",
+    16777217
+   ],
    "0x4b800000"
   ],
   [
    "29C06.ties",
    "from_int",
-   [true, 32, "f32", 16777218],
+   [
+    true,
+    32,
+    "f32",
+    16777218
+   ],
    "0x4b800001"
   ],
   [
    "29C06.ties",
    "from_int",
-   [true, 64, "f64", 9007199254740993],
+   [
+    true,
+    64,
+    "f64",
+    9007199254740993
+   ],
    "0x4340000000000000"
   ],
   [
    "29C06.signed",
    "from_int",
-   [true, 32, "f32", 4294967295],
+   [
+    true,
+    32,
+    "f32",
+    4294967295
+   ],
    "0xbf800000"
   ],
   [
    "29C06.signed",
    "from_int",
-   [false, 32, "f32", 4294967295],
+   [
+    false,
+    32,
+    "f32",
+    4294967295
+   ],
    "0x4f800000"
+  ],
+  [
+   "29C06.ties",
+   "from_int",
+   [
+    true,
+    32,
+    "bf16",
+    16842753
+   ],
+   "0x4b81"
+  ],
+  [
+   "29C06.negative",
+   "from_int",
+   [
+    true,
+    32,
+    "f32",
+    4294967288
+   ],
+   "0xc1000000"
+  ],
+  [
+   "29C06.negative",
+   "from_int",
+   [
+    true,
+    32,
+    "f32",
+    4278190079
+   ],
+   "0xcb800000"
+  ],
+  [
+   "29C06.negative",
+   "from_int",
+   [
+    true,
+    64,
+    "f64",
+    18437736874454810623
+   ],
+   "0xc340000000000000"
   ],
   [
    "29C07.unbounded",
    "to_int",
-   [false, 32, "f32", "0x4b800000"],
+   [
+    false,
+    32,
+    "f32",
+    "0x4b800000"
+   ],
    16777216
+  ],
+  [
+   "29C08.result",
+   "add",
+   [
+    "f32",
+    "0x7f800000",
+    "0xff800000"
+   ],
+   "nan"
   ],
   [
    "29C09.beyond",
    "add",
-   ["f32", "0x7f7fffff", "0x7f7fffff"],
+   [
+    "f32",
+    "0x7f7fffff",
+    "0x7f7fffff"
+   ],
    "0x7f800000"
+  ],
+  [
+   "29C09.legal",
+   "add",
+   [
+    "f32",
+    "0x3f800000",
+    "0x40000000"
+   ],
+   "0x40400000"
+  ],
+  [
+   "29C09.removed",
+   "add",
+   [
+    "f32",
+    "0x7f7fffff",
+    "0x7f7fffff"
+   ],
+   "0x7f800000"
+  ],
+  [
+   "29C10.division",
+   "div",
+   [
+    "f32",
+    "0x3f800000",
+    "0x80000000"
+   ],
+   "0xff800000"
   ],
   [
    "29C12.removed",
    "add",
-   ["f32", "0x4b800000", "0x3f800000"],
+   [
+    "f32",
+    "0x4b800000",
+    "0x3f800000"
+   ],
    "0x4b800000"
   ],
   [
    "29C12.removed",
    "add",
-   ["f32", "0x3f800000", "0xcb800000"],
+   [
+    "f32",
+    "0x3f800000",
+    "0xcb800000"
+   ],
    "0xcb7fffff"
   ],
   [
    "29C12.removed",
    "add",
-   ["f32", "0x4b800000", "0xcb7fffff"],
+   [
+    "f32",
+    "0x4b800000",
+    "0xcb7fffff"
+   ],
    "0x3f800000"
   ],
   [
    "29C13.removed",
    "div",
-   ["f32", "0x40a00000", "0x40400000"],
+   [
+    "f32",
+    "0x40a00000",
+    "0x40400000"
+   ],
    "0x3fd55555"
   ],
   [
    "29C13.removed",
    "mul",
-   ["f32", "0x40a00000", "0x3eaaaaab"],
+   [
+    "f32",
+    "0x40a00000",
+    "0x3eaaaaab"
+   ],
    "0x3fd55556"
   ]
  ],
@@ -2145,7 +3164,12 @@
    "29D09",
    "29D10"
   ],
-  "dependent": ["29D05", "29D06", "29D07", "29D08"]
+  "dependent": [
+   "29D05",
+   "29D06",
+   "29D07",
+   "29D08"
+  ]
  },
  "drafts": {
   "commit": "e382a4f7154c7889ebf4de14bd4a76f835390aea",
@@ -2204,7 +3228,9 @@
    "marker": "WAITS FOR 2.7",
    "state": "The same as 2.7 A",
    "closes": "29-B",
-   "places": ["docs/phase29/arithmetic.md:131"]
+   "places": [
+    "docs/phase29/arithmetic.md:131"
+   ]
   },
   {
    "marker": "WAITS FOR 2.7 A",
@@ -2241,7 +3267,9 @@
    "marker": "WAITS FOR 2.9 C1",
    "state": "Closed by the formal stage C",
    "closes": "29-C",
-   "places": ["GMIR/FPRoundTrip.lean:13"]
+   "places": [
+    "GMIR/FPRoundTrip.lean:13"
+   ]
   },
   {
    "marker": "WAITS FOR 2.9 D1",
@@ -2263,25 +3291,37 @@
    "marker": "WAITS FOR 2.9 D2",
    "state": "Valid: sequential memory. G_ATOMICRMW_F* stays refused",
    "closes": "29-Dcore",
-   "places": ["docs/phase29/fast-math.md:150", "integration/float_boundary.py:11"]
+   "places": [
+    "docs/phase29/fast-math.md:150",
+    "integration/float_boundary.py:11"
+   ]
   },
   {
    "marker": "WAITS FOR 27 C",
    "state": "A marker of Phase 2.8 about vector stores",
    "closes": "28-C (Phase 2.8, not a part of this phase)",
-   "places": ["GMIR/MemoryStore.lean:19", "docs/phase28/stores.md:32", "docs/phase28/stores.md:119", "tests/test_stores.py:243"]
+   "places": [
+    "GMIR/MemoryStore.lean:19",
+    "docs/phase28/stores.md:32",
+    "docs/phase28/stores.md:119",
+    "tests/test_stores.py:243"
+   ]
   },
   {
    "marker": "WAITS FOR 29G",
    "state": "Closed here. No source of the pin decides the case, so openPoints.bf16-fused has the rule for a verdict",
    "closes": "29-G",
-   "places": ["integration/region_float.py:47"]
+   "places": [
+    "integration/region_float.py:47"
+   ]
   },
   {
    "marker": "WAITS FOR a source, 29G",
    "state": "Closed here. No source of the pin decides the case, so openPoints.bf16-fused has the rule for a verdict",
    "closes": "29-G",
-   "places": ["docs/phase29/fused.md:139"]
+   "places": [
+    "docs/phase29/fused.md:139"
+   ]
   }
  ]
 }

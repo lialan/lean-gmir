@@ -5,7 +5,7 @@ It adds no operation to the product and no verdict.
 
 | File | Content |
 | --- | --- |
-| [ledger.json](ledger.json) | The one ledger of the phase: 58 IDs with 184 cases, their expected results, their status, the numeric vectors, the draft markers and the known defects of the base |
+| [ledger.json](ledger.json) | The one ledger of the phase: 58 IDs with 216 cases, their expected results, their status, the numeric vectors, the draft markers and the known defects of the base |
 | [forms.json](forms.json) | The legal forms: opcode, format, lanes, subtarget condition, flags, environment, format evidence and open points |
 | [captures.json](captures.json) | The answers of a real AMDGPU legalizer for each concrete form |
 | [assets.md](assets.md), [arith-build.json](arith-build.json) | The arithmetic assets of the two projects, their owners, the build and the axioms |
@@ -21,8 +21,8 @@ It adds no operation to the product and no verdict.
 | lean-rj-arith | `30ccaa4bfec9b91752ea7ec1a473c90ba8d68914`, built with Lean 4.37.0 |
 | Compiler of the captures | `57ec09d1ec11c77d7bc14fa10a38539094a93e78`, Release with assertions |
 
-**Limit.** No `llc` of the pin was available, so the captures come from a different revision. `captures.json` compares the 12
-source files that decide the answers. Six are identical. For each of the others the key `difference` gives the change. No
+**Limit.** No `llc` of the pin was available, so the captures come from a different revision. `captures.json` compares the 16
+source files that decide the answers. Ten are identical. For each of the others the key `difference` gives the change. No
 difference is in a rule or an operation of this phase.
 
 The preparatory inventory was an input only. Each citation was checked again on this base. The two blocking findings of its
@@ -33,19 +33,33 @@ review are corrected: the six vector forms of `G_FCMP` with an `i32` result are 
 
 | Status | Forms | Meaning |
 | --- | --- | --- |
-| mandatory | 706 | In the denominator of the phase |
-| version-inapplicable | 77 | The verifier accepts the type, but no AMDGPU subtarget completes it at the pin. One entry is a vector `G_FCONSTANT`, which the verifier rejects |
-| ambiguous | 32 | The type `s16` names no format. The answer is always "no verdict" |
+| mandatory | 822 | In the denominator of the phase. The verifier accepts the form, and a legalizer that fails later is no reason to leave it out |
+| version-inapplicable | 9 | Eight `bf16` forms of `G_FMINNUM_IEEE` and `G_FMAXNUM_IEEE`: no code of the pin makes them, and no subtarget completes them. One vector `G_FCONSTANT`, which the verifier rejects |
+| ambiguous | 33 | The type `s16` names no format. The answer is always "no verdict" |
 | deferred | 2 | An `i1` source, outside the matrix |
 
-- The expected end of each form was derived from the rule text before the first capture. 7038 captures (782 forms on nine
-  subtargets) agree with it. For 608 captures of `bf16` forms the text gave no certain end. The captures decided these: the
-  legalizer fails. Of these forms, 72 fail on each subtarget and are thus version-inapplicable.
+- Each concrete form has two more properties. `origin` is `ir-translator` if the IR translator makes the form from LLVM IR,
+  and `mir` if only a pass or a MIR file can have it. `legalizes` is false if no AMDGPU subtarget completes the form.
+- 94 forms complete on no subtarget. 86 of them are mandatory, and 68 of these come from the IR translator: `bf16` in
+  `G_FDIV`, `G_SITOFP`, `G_UITOFP`, `G_FPTOSI_SAT` and `G_FPTOUI_SAT`. Their claims use the MIR before the legalizer.
+- `captures.json` has 7470 answers: 830 forms on nine subtargets. The expected end of each form comes from the rule text. For
+  608 answers of `bf16` forms the text gave no certain end, and the first captures decided them.
+- `G_FCOPYSIGN` has two types. The matrix has each pair of a magnitude format and a sign format, with equal lanes. For the
+  pairs of `f16` and `bf16` the pinned compiler stops with an assertion. The rule text gave this end before the capture.
 - `G_FPEXTLOAD` and `G_FPTRUNCSTORE` have no AMDGPU rule. They stay mandatory as target-neutral MIR, because the assignment
   requires them and the verifier accepts them. The AMDGPU evidence uses the split form.
 - `f64` and `bf16` vectors stay mandatory, although the assignment names only `f16` and `f32` vectors.
 - The mode of a function selects the action of `G_FMAD` and of the minimum and maximum operations. `MODES` in
   `float_captures.py` has these cases.
+
+### Environment
+
+`environmentValues` has the permitted values of each dimension: the denormal modes for input and for output, the `f32` pair,
+the rounding, `strictfp`, the IEEE bit and the completeness of the record. A value is `modeled` or `refused`. The key
+`environment` of an opcode names the operand side that gives the input mode, the side that gives the output mode, and the
+pair (base or `f32`) for each pair of types. The input mode and the output mode are independent, so a form that uses both has
+each combination. A dynamic mode, an unknown spelling, or two sources that differ gives no verdict. `freeze.py` fails if one
+of these entries is absent.
 
 ### Attributes
 
@@ -68,7 +82,11 @@ The `f32` pair of `denormal_fpenv` applies to `f32` only. `f16`, `f64` and `bf16
 | −0 and +0 in `G_FMINNUM` and `G_FMAXNUM` | Open. `GenericOpcodes.td` and LangRef differ |
 | A signaling NaN in the same operations | Open. The same two sources differ |
 | Extra NaN payloads of AMDGPU | Open. LangRef gives no set |
-| One rounding for the other `bf16` operations | Closed |
+| Input mode of a `bf16` operand that is extended to `f32` | Open. The documents give the base pair, and the lowering uses integer operations that flush nothing. With `preservesign` for the input, `0x0001` gives `0x00000000` or `0x00010000` |
+| Output flush of `G_FCANONICALIZE` with the input mode `ieee` | Open. Two texts of the pin differ |
+| Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not |
+| One rounding for the basic `bf16` operations | Closed. The `f32` path gives the same result for operands in `bf16`. This is not valid for a conversion |
+| Conversion to `bf16` through `f32` | Closed: one rounding. Two ordinary roundings are wrong. The `f64` value `0x3ff0100008000000` gives `0x3f81`, and through `f32` it gives `0x3f80` |
 | `G_FMA` in `f16` through `f32` | Closed: one rounding. The path of `gfx600` rounds two times, so it is a candidate for a refutation |
 
 An open point is a parameter of the model. A proof and a refutation must hold for each value of it. If the answer depends
@@ -85,7 +103,15 @@ on the value, there is no verdict.
 `float_reject_cases.py` has the pairs for a missing format, an ambiguous width, a memory type without a format, missing
 attributes, different attributes, a dynamic mode and `strictfp`. No later stage may give them a verdict. At this base the
 product has no floating-point operation in function claims, so most reasons are `unmodeled-opcode`. The stage that adds an
-operation must keep the test and give the specific reason. A change of only one flag is a change of the function.
+operation must keep the test and give the specific reason.
+
+A lost flag and a changed flag are different cases.
+
+| Case | Result | Test |
+| --- | --- | --- |
+| A snapshot lost a flag that the pass log has for the same side | `PAIR_UNVERIFIED`, "snapshot differs from its dump frame", no function verdict | `test_a_capture_that_lost_a_flag` |
+| A graph or a stored snapshot of the evidence lost a flag | Strict replay rejects it and names the graph | `test_evidence_that_lost_a_flag` |
+| The source and the target have different flags | A change of the function. A later stage can prove or refute it | `test_a_flag_is_a_change` |
 
 ### Known defects of the base
 
@@ -142,7 +168,9 @@ Only 29D05 to 29D08 need memory. 29A01 to 29C15, 29D01 to 29D04, 29D09 and 29D10
 
 ## Markers of the drafts
 
-`waits` in the ledger has the 63 places of the `WAITS FOR` markers in the checkout of the merged drafts (`e382a4f7154c7889ebf4de14bd4a76f835390aea`).
+`waits` in the ledger has the 63 places of the `WAITS FOR` markers in the merged drafts, commit
+`e382a4f7154c7889ebf4de14bd4a76f835390aea`. `freeze.py --drafts CHECKOUT` reads this commit from the Git objects and compares the
+file, the line and the text of each marker.
 
 | Marker | State | Closed by |
 | --- | --- | --- |
@@ -157,7 +185,8 @@ Only 29D05 to 29D08 need memory. 29A01 to 29C15, 29D01 to 29D04, 29D09 and 29D10
 ## Rules for the later stages
 
 - A stage changes only its own items of the ledger. It gives evidence for each case. P and R need a strict replay.
-- A changed expected result needs an entry in `changes` with the source.
+- A changed expected result needs an entry in `changes` with the source. This stage has four entries.
+- `freeze.py` has the list of required cases for each ID. A case that is absent is an error.
 - Approximate operations (section E of the assignment), strict operations and concurrent effects are classified and refused.
 - New operations go into family modules ([families.md](../families.md)).
 
@@ -167,5 +196,5 @@ Only 29D05 to 29D08 need memory. 29A01 to 29C15, 29D01 to 29D04, 29D09 and 29D10
 python3 -I docs/phase29/freeze.py                       # reads the pinned Git objects
 python3 -B docs/phase29/arith_build.py CHECKOUT NEW_DIRECTORY
 python3 -B tests/float_captures.py LLC
-GMIR_FLOAT_LLC=LLC PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_float_inventory
+GMIR_TEST_FLOAT_REQUIRED=1 GMIR_TEST_FLOAT_LLC=LLC PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_float_inventory
 ```

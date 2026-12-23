@@ -49,7 +49,7 @@ import verdict  # The rules for a summary. This module starts nothing.
 BATCH = 8
 # The files that have the case tables of `tables`.
 SOURCES = {"test_regions", "refinement_cases", "choice_cases", "choice_flows", "flag_cases", "shift_cases", "division_cases",
-           "control_cases", "bit_cases", "test_multi_result"}
+           "control_cases", "bit_cases", "test_multi_result", "float_reject_cases"}
 # The commands that write region evidence for function pairs.
 PAIRS = {"diff", "offline", "pass", "review", "validate"}
 CLAIMS = {"PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED"}
@@ -101,6 +101,7 @@ def tables():
     import control_cases
     import division_cases
     import flag_cases
+    import float_reject_cases
     import refinement_cases
     import shift_cases
     import test_multi_result
@@ -108,7 +109,7 @@ def tables():
     plain = dict(regions=test_regions.cases(), refinement=refinement_cases.build(), choice=choice_cases.build(),
                  flows=choice_flows.build(), flags=flag_cases.build(), shifts=shift_cases.build(),
                  divisions=division_cases.build(), control=control_cases.build(), bits=bit_cases.build(),
-                 results=test_multi_result.cases())
+                 results=test_multi_result.cases(), floats=float_reject_cases.build())
     for name, table in plain.items():
         yield name, table, []
     yield "refinement_total", plain["refinement"], ["--total"]

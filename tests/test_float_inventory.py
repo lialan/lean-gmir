@@ -1,6 +1,9 @@
-"""The frozen scope of Phase 2.9 (29G01 to 29G05): documents, compiler captures, the independent reference and rejections."""
+"""The frozen scope of Phase 2.9 (29G01 to 29G05): documents, compiler captures, the independent reference and rejections.
+
+The tests need the compiler of docs/phase29/captures.json and two checkouts. Without them they are skipped, or they fail if
+GMIR_TEST_FLOAT_REQUIRED is set.
+"""
 import ast
-from concurrent.futures import ThreadPoolExecutor
 import copy
 import functools
 import importlib.util
@@ -10,6 +13,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -19,6 +23,12 @@ import float_captures as fc
 import float_reference as ref
 import float_reject_cases as rejects
 import region_fixtures as fx
+import proof
+import region_capture
+import region_replay
+from region_core.canon import loads
+from slots import each
+from test_region_replay import edit, reseal
 
 DOCS = fx.ROOT / "docs/phase29"
 BIN = fx.ROOT / ".lake/build/bin/gmir"
@@ -42,19 +52,26 @@ def documents():
     return freeze.load()
 
 
+def need(found, what):
+    """Skip the tests of a class without its tools. A gate sets GMIR_TEST_FLOAT_REQUIRED, and then a missing tool is a failure."""
+    if not found:
+        raise (AssertionError if os.environ.get("GMIR_TEST_FLOAT_REQUIRED") else unittest.SkipTest)(what)
+    return found
+
+
+@functools.cache
 def compiler():
-    """The compiler of the captures: GMIR_FLOAT_LLC, or LLC if it is the same program."""
-    want = documents()["captures"]["llcSha256"]
-    for name in filter(None, (os.environ.get("GMIR_FLOAT_LLC"), fx.LLC)):
-        if Path(name).is_file() and (name == os.environ.get("GMIR_FLOAT_LLC") or fc.identity(name) == want):
-            return name
-    return None
+    """The compiler of the captures: GMIR_TEST_FLOAT_LLC, or LLC if it is the same program. The digest of each one is compared."""
+    want, own = documents()["captures"]["llcSha256"], os.environ.get("GMIR_TEST_FLOAT_LLC")
+    if own and (not Path(own).is_file() or fc.identity(own) != want):
+        raise AssertionError(f"GMIR_TEST_FLOAT_LLC={own} is not the compiler of docs/phase29/captures.json")
+    return own or (fx.LLC if fx.LLC and Path(fx.LLC).is_file() and fc.identity(fx.LLC) == want else None)
 
 
-@unittest.skipUnless((LLVM / ".git").exists() and (ARITH / ".git").exists(), "needs the checkouts of LLVM and lean-rj-arith")
 class Freeze(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        need((LLVM / ".git").exists() and (ARITH / ".git").exists(), "the checkouts of LLVM and lean-rj-arith")
         cls.repos = freeze.Repo(LLVM, freeze.LLVM), freeze.Repo(ARITH, freeze.ARITH), freeze.Repo(fx.ROOT, freeze.BASE)
 
     def problems(self, change=None):
@@ -98,7 +115,13 @@ class Freeze(unittest.TestCase):
             "wrong blob": (lambda d: d["forms"]["files"].update({"llvm/docs/LangRef.md": "0" * 40}), "has not the blob"),
             "s16 as a format": (lambda d: next(f for f in forms(d, "G_FADD") if f["dst"] == "s16").update(status="mandatory"), "does not identify a format"),
             "deferred mandatory form": (lambda d: forms(d, "G_FADD")[0].update(status="deferred"), "is in the matrix"),
-            "mandatory form that no subtarget completes": (lambda d: next(f for f in forms(d, "G_FDIV") if f["dst"] == "bf16").update(status="mandatory"), "does not agree with the ends"),
+            "excluded form that LLVM IR makes": (lambda d: next(f for f in forms(d, "G_FDIV") if f["dst"] == "bf16").update(status="version-inapplicable"), "so it is mandatory"),
+            "excluded conversion to bf16": (lambda d: next(f for f in forms(d, "G_SITOFP") if (f["dst"], f["src"]) == ("bf16", "i32")).update(status="version-inapplicable"), "so it is mandatory"),
+            "excluded form without evidence": (lambda d: next(f for f in forms(d, "G_FMINNUM_IEEE") if f["dst"] == "bf16").pop("evidence"), "so it is mandatory"),
+            "hidden failure of the legalizer": (lambda d: next(f for f in forms(d, "G_FDIV") if f["dst"] == "bf16").update(legalizes=True), "legalizes does not agree"),
+            "form without an origin": (lambda d: forms(d, "G_FADD")[0].pop("origin"), "needs an origin"),
+            "G_FCOPYSIGN with another sign format": (drop("G_FCOPYSIGN", lambda f: (f["dst"], f.get("src")) != ("f64", "f32")), "('f64', 'f32', 2)"),
+            "G_FCOPYSIGN without the ambiguous sign": (drop("G_FCOPYSIGN", lambda f: f.get("src") != "s16"), "wrong operand"),
             "excluded memory opcode": (lambda d: forms(d, "G_FPEXTLOAD")[0].update(status="version-inapplicable"), "needs an action, or evidence"),
             "capture with another answer": (lambda d: d["captures"]["answers"].update(G_FADD_f32_x1="fssssssss"), "gfx600 answers fails"),
             "capture without a form": (lambda d: d["captures"]["answers"].pop("G_FADD_f32_x1"), "other subtargets or forms"),
@@ -110,20 +133,57 @@ class Freeze(unittest.TestCase):
             "evidence that does not exist": (case("29A01", "f32", status="PASS", evidence=["test_float_inventory.Freeze.test_nothing"]), "does not exist"),
             "waiting without an owner": (case("29G05", "reuse", closes=None), "needs the stage that closes it"),
             "marker without an owner": (lambda d: d["ledger"]["waits"][0].update(closes=""), "the stage that closes it")}
-        self.assertGreater(len(changes), 20)
-        with ThreadPoolExecutor(8) as pool:
-            found = dict(zip(changes, pool.map(lambda c: self.problems(c[0]), changes.values())))
-        for name, (_, text) in changes.items():
+        self.assertGreater(len(changes), 25)
+        for name, (change, text) in changes.items():
             with self.subTest(name):
-                self.assertTrue(any(text in x for x in found[name]), found[name][:5])
+                found = self.problems(change)
+                self.assertTrue(any(text in x for x in found), found[:5])
+
+    def fails(self, check, document, change, text):
+        """One check of freeze.py rejects the changed document."""
+        doc = copy.deepcopy(documents()[document])
+        change(doc)
+        found = list(check(doc))
+        self.assertTrue(any(text in x for x in found), found[:5])
+
+    def test_each_part_of_the_environment_is_necessary(self):
+        """29G03: without a value, a use, a mode pair or an open point the freeze fails."""
+        doc = documents()["forms"]
+        for name, entry in doc["environmentValues"].items():
+            for value in entry["values"]:
+                with self.subTest(name, value=value):
+                    self.fails(freeze.check_forms, "forms", lambda d: d["environmentValues"][name]["values"].pop(value), "environmentValues")
+        for op, entry in doc["opcodes"].items():
+            for part in ("rounding", "input", "output", "ieee"):
+                with self.subTest(op, part=part):
+                    self.fails(lambda d: freeze.check_environment(op, d["opcodes"][op], d), "forms", lambda d: d["opcodes"][op]["environment"].pop(part),
+                               "the environment is not complete")
+            for pair in entry["environment"]["modes"]:
+                with self.subTest(op, pair=pair):
+                    self.fails(lambda d: freeze.check_environment(op, d["opcodes"][op], d), "forms",
+                               lambda d: d["opcodes"][op]["environment"]["modes"].pop(pair), "the denormal modes")
+        # The extension from bf16 to f32 reads the base pair and writes with the f32 pair.
+        self.assertEqual(doc["opcodes"]["G_FPEXT"]["environment"]["modes"]["f32<-bf16"], {"input": "base", "output": "float"})
+        for k, point in enumerate(doc["openPoints"]):
+            with self.subTest(point["id"]):
+                self.fails(freeze.check_forms, "forms", lambda d: d["openPoints"].pop(k), "the open points differ")
+
+    def test_each_case_of_the_assignment_is_necessary(self):
+        items = documents()["ledger"]["items"]
+        self.assertEqual(list(freeze.REQUIRED), list(items))
+        for name, cases in freeze.REQUIRED.items():
+            self.assertTrue(cases, name)
+            for case in cases:
+                with self.subTest(name, case=case):
+                    self.fails(freeze.check_ledger, "ledger", lambda d: d["items"][name]["cases"].pop(case), f"{name}.{case}: this case")
 
 
-@unittest.skipUnless(compiler(), "needs the compiler of docs/phase29/captures.json (GMIR_FLOAT_LLC)")
 class Compiler(unittest.TestCase):
     """The frozen forms against a real AMDGPU compiler."""
     @classmethod
     def setUpClass(cls):
-        cls.llc, cls.doc = compiler(), documents()["forms"]
+        cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        cls.doc = documents()["forms"]
         cls.rows = list(fc.forms(cls.doc))
 
     def test_legalizer(self):
@@ -131,7 +191,7 @@ class Compiler(unittest.TestCase):
         seen = fc.observe(self.llc, self.doc)
         self.assertEqual(fc.differences(self.doc, seen), [])
         self.assertEqual(fc.compact(seen), documents()["captures"]["answers"])
-        self.assertEqual(len(seen), 782)
+        self.assertEqual(len(seen), 830)
 
     def test_verifier(self):
         """The machine verifier accepts each form before the legalizer."""
@@ -140,10 +200,32 @@ class Compiler(unittest.TestCase):
     def test_modes(self):
         self.assertEqual(fc.moded(self.llc), [m[4] for m in fc.MODES])
 
+    def test_printed_modes(self):
+        """29G03: the mode text shows preservesign for each of the four fields, and it does not show positivezero and dynamic."""
+        self.assertEqual(fc.printed_modes(self.llc), [set(off) for _, off in fc.ATTRIBUTES])
+
+    def test_a_lost_flag_in_the_pass_log(self):
+        """29G02: a snapshot that lost one flag of an operation is not the program that the compiler printed."""
+        body = {op: rejects.add(" ".join([*rejects.FLAGS, op])) for op in ("G_FADD", "G_FMUL")}
+        text = snapshot(body, "").replace("  bb.0:\n", "  bb.0:\n    liveins: $vgpr0, $vgpr1\n\n")
+        before, after, log = fc.pass_log(self.llc, text, "amdgpu-prelegalizer-combiner")
+        for op in body:
+            def status(a, b):
+                return region_capture.pair_check(a, b, log, op, passes=["amdgpu-prelegalizer-combiner"])
+            self.assertEqual(status(before, after)["status"], "pass")
+            for flag in rejects.FLAGS:
+                with self.subTest(op, flag=flag):
+                    lost = [re.sub(rf"\b{flag} (?=[a-z ]*{op}\b)", "", x) for x in (before, after)]
+                    self.assertTrue(lost[0] != before and lost[1] != after)
+                    for texts in ((lost[0], after), (before, lost[1])):
+                        found = status(*texts)
+                        self.assertEqual((found["status"], found["checks"]["reason"]), ("fail", "snapshot differs from its dump frame"))
+
     def test_translator(self):
-        """29G02: the IR translator prints the format of each operand."""
+        """29G02 and 29G03: the IR translator prints the format of each operand, and `origin` names the forms that it makes."""
         found = fc.translated(self.llc, self.rows)
-        self.assertEqual({op for n, op, _ in self.rows if n not in found}, fc.NO_IR | {"G_FCMP"})
+        self.assertEqual({n for n, _, f in self.rows if f["origin"] == "ir-translator"}, {n for n, lines in found.items() if lines})
+        self.assertEqual({op for n, op, _ in self.rows if n not in found}, fc.NO_IR | {"G_FCMP", "G_FCOPYSIGN"})
         for name, op, form in self.rows:
             if name in found:
                 line, = found[name]
@@ -248,12 +330,39 @@ class Reference(unittest.TestCase):
             got = ref.FUNCTIONS[name](*map(read, args))
             self.assertEqual((type(got), got), (type(read(want)), read(want)), (case, name, args))
         self.assertGreaterEqual(len(rows), 100)
-        points = {p["id"]: p["case"] for p in documents()["forms"]["openPoints"] if "case" in p}
+        points = {p["id"]: p for p in documents()["forms"]["openPoints"]}
+        narrow, extend = points["bf16-narrow"], points["flush-widened"]["extension"]
+        c = narrow["conversion"]
+        self.assertEqual(ref.convert(c["from"], c["to"], read(c["operand"])), read(c["once"]))
+        self.assertEqual(ref.convert(c["through"], c["to"], ref.convert(c["from"], c["through"], read(c["operand"]))), read(c["twice"]))
+        c = narrow["integer"]
+        self.assertEqual(ref.from_int(c["signed"], c["bits"], c["to"], c["operand"]), read(c["once"]))
+        self.assertEqual(ref.convert(c["through"], c["to"], ref.from_int(c["signed"], c["bits"], c["through"], c["operand"])), read(c["twice"]))
+        self.assertEqual(ref.convert(extend["from"], extend["to"], read(extend["operand"])), read(extend["lowering"]))
+        points = {k: p["case"] for k, p in points.items() if "case" in p}
         self.assertEqual(set(points), {"bf16-fused", "fused-f16-widened"})
         for c in points.values():
             xs = [read(x) for x in c["operands"]]
             wide = ref.fma("f32", *(ref.convert(c["format"], "f32", x) for x in xs))
             self.assertEqual((ref.fma(c["format"], *xs), ref.convert("f32", c["format"], wide)), (read(c["once"]), read(c["throughF32"])))
+
+
+    def test_exchanged_and_negated_predicates(self):
+        """29B02: exchanged operands need the swapped predicate, and a negated result needs the inverse predicate."""
+        less = {"lt": "gt", "gt": "lt", "le": "ge", "ge": "le"}
+        negated = {"eq": "ne", "ne": "eq", "lt": "ge", "ge": "lt", "gt": "le", "le": "gt"}
+        plain = {"true": "false", "false": "true", "ord": "uno", "uno": "ord"}
+        names = [*plain, *(k + r for k in "ou" for r in negated)]
+        self.assertEqual(len(names), 16)
+        values = 0xFF800000, 0xBF800000, 0x80000000, 0, 0x3F800000, 0x7F800000, 0x7FC00000, 0x7F800001
+        for p in names:
+            swapped = p if p in plain else p[0] + less.get(p[1:], p[1:])
+            inverse = plain.get(p) or ("u" if p[0] == "o" else "o") + negated[p[1:]]
+            for a in values:
+                for b in values:
+                    result = ref.compare("f32", p, a, b)
+                    self.assertEqual(ref.compare("f32", swapped, b, a), result, (p, hex(a), hex(b)))
+                    self.assertEqual(ref.compare("f32", inverse, a, b), not result, (p, hex(a), hex(b)))
 
 
 def snapshot(bodies, attributes):
@@ -264,6 +373,13 @@ def snapshot(bodies, attributes):
     return text.replace("attributes #0 = { ", f"attributes #0 = {{ {attributes} ") if attributes else text
 
 
+def dump(body, position):
+    """The machine code of the function `f` as the pass manager prints it."""
+    return (f"# *** IR Dump {position} Combiner ({fx.PASS}) ***:\n# Machine code for function f: IsSSA, TracksLiveness\n\n"
+            + "\n".join(body) + "\n\n# End machine code for function f.\n\n")
+
+
+@fx.real_library_check
 class Rejected(unittest.TestCase):
     """29G02: `gmir diff` for functions whose floating-point meaning is not in the MIR."""
     @classmethod
@@ -273,8 +389,8 @@ class Rejected(unittest.TestCase):
             groups.setdefault((a, b), {})[name] = old, new
         for name, (old, new) in rejects.FLAG_ONLY.items():
             groups.setdefault(("", ""), {}).update({name: (old, new), name + "_added": (new, old)})
-        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(4) as pool:
-            parts = list(pool.map(lambda x: cls.answers(Path(tmp, str(x[0])), *x[1]), enumerate(groups.items())))
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = each(lambda x: cls.answers(Path(tmp, str(x[0])), *x[1]), enumerate(groups.items()))
         cls.rows = {k: v for part in parts for k, v in part.items()}
 
     @staticmethod
@@ -296,6 +412,87 @@ class Rejected(unittest.TestCase):
             with self.subTest(name):
                 self.assertIn(self.rows[name]["status"], ("UNSUPPORTED", "UNKNOWN"))
                 self.assertTrue(self.rows[name].get("reason"))
+
+    def test_a_capture_that_lost_a_flag(self):
+        """29G02: the pass log has the original MI. A snapshot of the same side without one of its flags gets no answer."""
+        old, new = (rejects.add(" ".join([*rejects.FLAGS, op])) for op in ("G_FADD", "G_FMUL"))
+        body = {side: fx.number(["bb.0:", *b, "S_ENDPGM 0, implicit $vgpr0"]) for side, b in (("before", old), ("after", new))}
+        log = dump(body["before"], "Before") + dump(body["after"], "After")
+
+        def answer(item):
+            folder, texts = item
+            source = fx.offline(folder / "in", dict(base=dict(texts, log=log)))
+            run = subprocess.run([str(BIN), "offline", str(source), "--output", str(folder / "out")], capture_output=True, text=True,
+                                 timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            return json.loads((folder / "out/report.json").read_text())["runs"][0]
+        sides = {"before": snapshot({"f": old}, ""), "after": snapshot({"f": new}, "")}
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = {("complete", ""): sides}
+            for side, text in sides.items():
+                for flag in rejects.FLAGS:
+                    lost = text.replace(f" {flag} ", " ")
+                    self.assertNotEqual(lost, text)
+                    jobs[side, flag] = {**sides, side: lost}
+            found = dict(zip(jobs, each(answer, [(Path(tmp, "-".join(k)), v) for k, v in jobs.items()])))
+        row = found.pop(("complete", ""))["functions"]["f"]
+        self.assertEqual((row["pairCheck"], row["status"]), ("pass", "UNSUPPORTED"))
+        for key, run in found.items():
+            with self.subTest(key):
+                self.assertEqual((run["status"], run["reason"], run["functions"]), ("PAIR_UNVERIFIED", "snapshot differs from its dump frame", {}))
+
+    def test_evidence_that_lost_a_flag(self):
+        """29G02: strict replay reads the flags from the snapshot again. A graph, or a snapshot, that lost one is rejected."""
+        flags = rejects.FLAGS
+        old, new = (rejects.add(" ".join([*flags, op])) for op in ("G_FADD", "G_FMUL"))
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            row = self.answers(top / "pair", ("", ""), {"f": (old, new)})["f"]
+            self.assertEqual(row["status"], "UNSUPPORTED")
+
+            def changed(name, change=None):
+                shutil.copytree(top / "pair/out", top / name)
+                path, = (top / name / "evidence").iterdir()
+                if change:
+                    change(path)
+                    reseal(path)
+                return path
+
+            def replay(path):
+                run = subprocess.run([str(BIN), "replay", "--evidence", str(path), "--strict"], capture_output=True, text=True,
+                                     timeout=fx.COMMAND_LIMIT)
+                return run.returncode, run.stdout + run.stderr
+            code, text = replay(changed("complete"))
+            self.assertEqual((code, '"ACCEPTED"' in text), (0, True), text[-2000:])
+
+            def graph(side, flag):
+                def drop(doc):
+                    row, = [x for x in doc["instrs"] if x["flags"]]
+                    self.assertEqual(row["flags"], sorted(flags))
+                    row["flags"].remove(flag)
+                return lambda path: edit(path, f"graph.{side}.json", drop)
+
+            def stored(side, flag):
+                def change(path):
+                    name = "base.before" if side == "old" else "base.after"
+                    root = path.parents[1]
+                    data = (root / "snapshots" / loads((path / "capture.json").read_bytes())["snapshots"][name]["sha256"]).read_text()
+                    lost = data.replace(f" {flag} ", " ")
+                    self.assertNotEqual(lost, data)
+                    sha = region_capture.store(root, lost.encode())
+                    edit(path, "capture.json", lambda d: d["snapshots"][name].update(sha256=sha))
+                return change
+            for side in ("old", "new"):
+                for k, flag in enumerate(flags):
+                    for kind, change in (("graph", graph), ("snapshot", stored)):
+                        with self.subTest(kind, side=side, flag=flag):
+                            path = changed(f"{kind}-{side}-{k}", change(side, flag))
+                            with self.assertRaisesRegex(proof.Rejected, rf"graph\.{side}\.json"):
+                                region_replay.strict(path)
+                            if k == 0:                    # The command does the same.
+                                code, text = replay(path)
+                                self.assertNotEqual(code, 0, text)
+                                self.assertIn(f"graph.{side}.json", text)
 
     def test_a_flag_is_a_change(self):
         for name in rejects.FLAG_ONLY:

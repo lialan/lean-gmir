@@ -38,6 +38,14 @@ def memory(*load):
     return ["%p:_(p1) = COPY $vgpr0_vgpr1", *load, "%r:_(i32) = G_BITCAST %f(f32)", OUT]
 
 
+def copysign(magnitude, sign, result="%m"):
+    """G_FCOPYSIGN of a 32-bit magnitude and a 16-bit sign operand, or the opposite. `result` is its result or an operand."""
+    read = {"f32": "G_BITCAST", "s16": "G_TRUNC"}
+    return [X, Y, f"%xx:_({magnitude}) = {read[magnitude]} %x(i32)", f"%yy:_({sign}) = {read[sign]} %y(i32)",
+            f"%m:_({magnitude}) = G_FCOPYSIGN %xx, %yy({sign})",
+            f"%r:_(i32) = {'G_BITCAST' if magnitude == 'f32' else 'G_ZEXT'} {result}({magnitude})", OUT]
+
+
 LANES = [X, "%v:_(<2 x s16>) = G_BITCAST %x(i32)"]
 REJECT = {
     # The format is missing: s16 is equal to f16 and to bf16 for LLVM.
@@ -46,6 +54,9 @@ REJECT = {
     # 0x3c00 is 1 in f16 and 2^-7 in bf16 (29A02), so the extension of the constant has two answers.
     "format_missing_constant": (["%a:_(s16) = G_CONSTANT i16 15360", "%f:_(f32) = G_FPEXT %a(s16)", "%r:_(i32) = G_BITCAST %f(f32)", OUT],
                                 ["%r:_(i32) = G_CONSTANT i32 1065353216", OUT], "", "", "format"),
+    # G_FCOPYSIGN has two types, so each operand needs its own format. A result without the sign is wrong in each format.
+    "format_missing_magnitude": (copysign("s16", "f32"), copysign("s16", "f32", "%xx"), "", "", "format"),
+    "format_missing_sign": (copysign("f32", "s16"), copysign("f32", "s16", "%xx"), "", "", "format"),
     # The width is ambiguous: lanes of s16, as in the historical pair of 29A08.
     "width_ambiguous_lanes": ([*LANES, "%f:_(<2 x s32>) = G_FPEXT %v(<2 x s16>)", "%w:_(<2 x s16>) = G_FPTRUNC %f(<2 x s32>)",
                                "%r:_(i32) = G_BITCAST %w(<2 x s16>)", OUT], [X, OUT.replace("%r", "%x")], "", "", "format"),
@@ -63,3 +74,9 @@ REJECT = {
 # prove or refute them. A pair drops the flag, and the test also adds it.
 FLAGS = "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc"
 FLAG_ONLY = {f"flag_{f}": (add(f"{f} G_FADD"), add("G_FADD")) for f in FLAGS}
+
+
+def build():
+    """The pairs that need no other attributes, as a case table of tests/verdicts.py: name to (old lines, new lines)."""
+    pairs = {n: c[:2] for n, c in REJECT.items() if c[2] == c[3] == ""} | FLAG_ONLY
+    return {n: [["bb.0:", *body, "S_ENDPGM 0, implicit $vgpr0"] for body in pair] for n, pair in pairs.items()}
