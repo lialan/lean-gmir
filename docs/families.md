@@ -197,8 +197,8 @@ has the central lists:
 ## Comparison with the earlier structure
 
 `tests/verdicts.py` records the answers of two checkouts for the same inputs and compares them. It compares
-each verdict, reason, theorem text, program and local statement, and the content of each certificate. With `--replay`, `record` also gives each output to strict
-replay.
+each verdict, reason, theorem text, program and local statement, and the content of each certificate. With `--replay`, `record` also gives
+each output of `diff`, `offline`, `pass`, `review`, `validate` and `verify` to strict replay.
 
 ```sh
 python3 -B -S tests/verdicts.py inputs INPUTS --corpus CORPUS
@@ -211,21 +211,42 @@ python3 -B -S tests/verdicts.py compare OLD NEW --identities IDENTITIES
 
 `inputs` writes the case tables, the fixtures, the corpus and the example files. `collect` runs the tests and adds each
 other request that they give to `gmir`, with its attributes, target, mode and settings. It needs `llc` in `LLC`.
+A request is a process with the product, also behind another program, or a direct call in the test process: `verify_batch`,
+`prove_batch`, `prove_many`, `Batch.local` with `finish`, `fx.extract`, `fx.check_slice` or `gisel.diff`.
 `tests/production_requests.py` has two lists: the test modules whose requests are compared, and the modules that are excluded,
-each with its reason. `check` fails if a module that can reach the checker, or a case table, is in no list, and if a
-module changed after `collect`. A test module that a family declares is compared without an entry.
+each with its reason. A test module that a family declares is compared without an entry. `check` fails in these cases:
+
+- A module that can reach the checker, or a case table, is in no list.
+- A module changed after `collect`.
+- A call in a compared module can reach the checker, and `collect` saw no request from it. `requests.json` has the requests of
+  each call. The list `UNSEEN` has the exceptions, each with its reason.
+- A saved request has another input, mode or setting than the recorded one.
 
 A gate can run the commands and the reader as two steps: `verdicts.py commands` writes the commands, and `verdicts.py read`
 makes the record from their saved output.
 
+With `--replay`, the reader binds each PROVED or REFUTED answer to its own evidence. It fails if one of these is not true:
+
+- The answers and the index `run.json` are the same list. So the evidence of one function, direction, occurrence or rewrite cannot
+  stand for another one.
+- For a function, the manifest has its theorem or its refutation, and each file and certificate of the manifest is there with
+  the recorded digest. For `diff`, the evidence is for the two input files.
+- For a rewrite, the manifest `RegionStatement/v1` and the certificate are those of this entry of `results`, for this input file and
+  with the same answer in each direction.
+- Strict replay accepted this manifest, with the same status, basis and conclusion.
+
+`gmir prove` writes no evidence directory. The reader compares its certificate with the input, the status and each direction. It does
+not run strict replay for it. An answer without a claim needs no evidence.
+
 `compare` fails for each difference, and also if a record has no theorem, no program, no local statement or no certificate. Only fields
 with hashes of files can differ. `IDENTITIES` lists them.
 
-The comparison of this structure with `b332bac` had 1389 commands and 3462 answers: the case tables of the tests, the
-fixtures, the historical corpus, the example files and 1039 other requests of 35 test modules. The two records have the same
-1431 theorems, 2862 programs, 2675 local statements and 1711 certificates. There was no difference, and strict replay
-accepted each output with a claim. Not compared are ten requests whose answer depends on a time limit, and `verify --pr` with its
-random pull requests. These fields with hashes of files are different:
+The comparison of this structure with `b332bac` had 1410 commands and 3637 answers: the case tables of the tests, the
+fixtures, the historical corpus, the example files and 1060 other requests of 37 test modules. Each entry of a batch `verify` is
+one answer. The two records have the same 1438 theorems, 2876 programs, 2683 local statements and 1761 certificates. There was
+no difference, and strict replay accepted each output with a claim. `check` prints the requests that are not compared: ten whose
+answer depends on a time limit, `verify --pr` with its random pull requests, five with false tools on their PATH, and two with a
+checker that the test changed. These fields with hashes of files are different:
 
 | Field | Why it contains hashes of files |
 | --- | --- |

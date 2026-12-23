@@ -6,13 +6,17 @@
 
 `collect` runs the tests of each module of COMPARED and copies each request that they give to `gmir`: the command, the
 content of its input files, its mode and its settings. It adds the requests to INPUTS (made by `verdicts.py inputs`) if
-the case tables there do not have all of their functions with the same attributes, target and mode. A pair that a test
-gives to `fx.extract` or `gisel.diff` in its own process, and a rewrite that it gives to `fx.check_slice`, is a request too.
+the case tables there do not have all of their functions with the same attributes, target and mode. These are requests too:
+- a command behind another program, for example a Python process that measures it, and `integration/cli.py` in Python;
+- a pair that a test gives to `fx.extract` or `gisel.diff` in its own process;
+- the rewrites that it gives to `verify_batch`, `prove_batch`, `prove_many`, `fx.check_slice`, or `Batch.local` and `finish`.
 No answer of this run is used, so its commands make no library check: `run` puts a false `lake` for `leanchecker` on
 their PATH. `verdicts.py record` makes the answers later, with the usual checks.
 
 `check` fails if a test module that can reach the checker, or a case table, is in none of the lists below or in two. With
-INPUTS it also fails if a module of COMPARED has no request there, or if it changed after `collect`.
+INPUTS it also fails if a module of COMPARED has no request there, or if it changed after `collect`, if a request there
+has another input, mode or setting than the recorded one, and if a call in a test that can reach the checker (`sites`)
+made no request and is not in UNSEEN. requests.json has the requests of each such call.
 """
 import argparse
 import ast
@@ -50,6 +54,8 @@ COMPARED = """
     test_gisel
     test_ir
     test_legalizer
+    test_library_cache
+    test_live_extraction
     test_multi_result
     test_phase26_fixes
     test_pipeline
@@ -78,8 +84,6 @@ EXCLUDED = dict(
     test_coverage="It reads the declarations and the case tables. It gives no request.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
     test_gisel_ops="It calls the parser of rewrites. It gives no request.",
-    test_library_cache="It tests the cache and the process control with false tools. Its pairs are not production cases.",
-    test_live_extraction="It calls the extraction of `verify --pr` with false answers of GitHub. It proves nothing.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers and the commits are random, and the answer names "
                  "them. test_entry_parity shows that `--pr` gives the answer of `diff`, and that one is compared.",
     test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
@@ -88,6 +92,13 @@ EXCLUDED = dict(
     bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",
 )
+# Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
+ONLY = dict(test_library_cache="Production")
+# The functions with a call that can reach the checker and that gives no request, each with its reason.
+UNSEEN = {
+    "test_refinement.Refinement.test_each_function_claim_has_a_library_audit":
+        "The test stops at the audit that `collect` turns off (AUDIT). Its last call is a strict replay.",
+}
 # This test reads the audit that `collect` turns off, so it fails there. It gives no request: `setUpClass` makes its outputs.
 AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audit)"
 # A module with one of these texts can reach the checker. `worker.BIN` alone is the protocol of the worker.
@@ -119,14 +130,50 @@ def setting(name):
     return name.startswith("GMIR_") and not re.match(r"GMIR_(TEST_|LLC$|LONG$|JOBS$|COMPOSERS$|FIXED_MACHINE$|BENCH_OUT$)", name)
 
 
+def key_of(job, files):
+    """The name of a request: its command, its settings and the content of its input files."""
+    content = {str(p.relative_to(files)): sha(p.read_bytes()) for p in sorted(files.rglob("*")) if p.is_file()}
+    return sha(json.dumps([job, content], sort_keys=True).encode())[:16]
+
+
+def product(args):
+    """The arguments of the product in the command of a process, also behind a wrapper. None if it does not start it."""
+    args = [str(x) for x in args]
+    for k, x in enumerate(args[:-1]):
+        if Path(x) == BINARY or k and Path(x).parts[-2:] == ("integration", "cli.py"):
+            return args[k + 1:]
+    return None
+
+
 class Recorder:
     """Copy each request of this process to `folder`."""
 
     def __init__(self, folder):
         self.folder, self.lock = folder, threading.Lock()
         self.jobs, self.skipped, self.path = {}, Counter(), os.environ["PATH"]
+        self.calls = {}
 
     def add(self, args, env=None, cwd=None):
+        """Save one request."""
+        self.note(self.request(args, env, cwd))
+
+    def note(self, answer):
+        """Note for each line of a test on the stack what it asked for."""
+        frame = sys._getframe(1)
+        with self.lock:
+            while frame:
+                name = Path(frame.f_code.co_filename)
+                if name.stem.startswith("test_") and name.parent in FOLDERS:
+                    self.calls.setdefault(f"{name.stem}:{frame.f_lineno}", set()).add(answer)
+                frame = frame.f_back
+
+    def skip(self, kind, reason):
+        answer = f"{kind if kind in COMMANDS else 'other'}: {reason}"
+        with self.lock:
+            self.skipped[answer] += 1
+        return answer
+
+    def request(self, args, env=None, cwd=None):
         env, here = os.environ if env is None else env, Path(cwd or Path.cwd())
         kind, *rest = map(str, args)
         if reason := ("strict replay: record --replay runs it" if kind == "replay" else
@@ -135,8 +182,7 @@ class Recorder:
                       "no command that gives an answer" if kind not in COMMANDS else
                       "false tools on PATH" if env.get("PATH") != self.path else
                       "the answer depends on a time limit" if "GMIR_LEAN_SECONDS" in env else None):
-            self.skipped[f"{kind if kind in COMMANDS else 'other'}: {reason}"] += 1
-            return
+            return self.skip(kind, reason)
         with self.lock, tempfile.TemporaryDirectory(dir=self.folder) as tmp:
             command, files = [kind], Path(tmp) / "files"
             files.mkdir()
@@ -159,11 +205,11 @@ class Recorder:
                     command.append(f"{{in}}/{k}/{path.name}")
             settings = {k: CACHES.get(k, v) for k, v in env.items() if setting(k)}
             job = dict(command=command, env={k: v for k, v in sorted(settings.items()) if v is not None})
-            content = {str(p.relative_to(files)): sha(p.read_bytes()) for p in sorted(files.rglob("*")) if p.is_file()}
-            name = sha(json.dumps([job, content], sort_keys=True).encode())[:16]
+            name = key_of(job, files)
             if name not in self.jobs:
                 self.jobs[name] = job
                 files.rename(self.folder / name)
+            return name
 
     def quick(self, env):
         """The environment of a command of this run: `lake env leanchecker` does nothing, and all else is the real `lake`."""
@@ -173,10 +219,11 @@ class Recorder:
             (tools / "lake").write_text(f'#!/bin/sh\ncase "$1 $2" in "env leanchecker") exit 0 ;; esac\nexec "{shutil.which("lake")}" "$@"\n')
             (tools / "lake").chmod(0o755)
         env = dict(os.environ if env is None else env)
-        return env | dict(PATH=f"{tools}{os.pathsep}{env['PATH']}")
+        # A test with its own tools gets them.
+        return env | dict(PATH=f"{tools}{os.pathsep}{env['PATH']}") if env.get("PATH") == self.path else env
 
     def install(self):
-        """Record the commands, and the three functions that do the same in this process."""
+        """Record the commands, and the functions that do the same in this process."""
         start = subprocess.Popen.__init__
         import library_isolation
         library_isolation.remove = lambda: None     # Before the test modules read it.
@@ -184,26 +231,34 @@ class Recorder:
         import gisel
         import library_check
         import proof
+        import regions
+        import verify
 
         def popen(this, args, *rest, **kw):
-            if isinstance(args, (list, tuple)) and len(args) > 1 and Path(str(args[0])) == BINARY:
-                self.add(args[1:], kw.get("env"), kw.get("cwd"))
-                kw["env"] = self.quick(kw.get("env"))
+            if isinstance(args, (list, tuple)):
+                if found := product(args):
+                    self.add(found, kw.get("env"), kw.get("cwd"))
+                    kw["env"] = self.quick(kw.get("env"))
+                elif any("runpy" in x and "integration/cli.py" in x for x in map(str, args)):
+                    self.note(self.skip("other", "a checker that the test changed"))
             return start(this, args, *rest, **kw)
         subprocess.Popen.__init__ = popen
         for module in (library_check, proof):
             module.check_library = lambda *a, **kw: None
 
-        def also(module, name, request):
-            function = getattr(module, name)
+        def also(owner, name, request, direct=False):
+            """`direct`: only a call from a test, not one of the checker or of a function that is recorded itself."""
+            function = getattr(owner, name)
 
             @functools.wraps(function)
             def call(*args, **kw):
-                with tempfile.TemporaryDirectory() as tmp:
-                    if command := request(Path(tmp), *args, **kw):
-                        self.add(command)
+                caller = Path(sys._getframe(1).f_code.co_filename)
+                if not direct or caller.parent in FOLDERS and caller.stem.startswith("test_"):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        if command := request(Path(tmp), *args, **kw):
+                            self.add(command)
                 return function(*args, **kw)
-            setattr(module, name, call)
+            setattr(owner, name, call)
 
         def pair(tmp, sides, **kw):
             texts = sides if isinstance(sides[0], str) else [fx.module(dict(f=x)) for x in sides]
@@ -215,12 +270,23 @@ class Recorder:
             (tmp / "rewrite.mir").write_text(row["obligation"])
             return ["verify", tmp / "rewrite.mir", "--equiv"]
 
+        def rewrites(tmp, texts, equiv=False):
+            files = [tmp / f"{k}.mir" for k in range(len(texts))]
+            for file, text in zip(files, texts, strict=True):
+                file.write_bytes(text.encode())
+            return files and ["verify", *files, *(["--equiv"] if equiv else [])]
+
         def called(tmp, args):
             return ["diff", args.before, args.after] + ["--" + x.replace("_", "-") for x in ("forward", "diff_only", "no_cache")
                                                         if getattr(args, x, False)]
         also(fx, "extract", pair)
         also(fx, "check_slice", rewrite)
         also(gisel, "diff", called)
+        also(verify, "verify_batch", lambda tmp, directory, texts, cache, *, equiv=False, **kw: rewrites(tmp, texts, equiv), True)
+        # `Batch.local` puts a rewrite into the batch, and `finish` proves all of them.
+        also(regions.Batch, "finish", lambda tmp, batch: rewrites(tmp, [x[0] for x in batch.leaves], batch.equiv), True)
+        for name in ("prove_batch", "prove_many"):
+            also(proof, name, lambda tmp, items, *a, **kw: rewrites(tmp, [x[0] for x in items]), True)
 
 
 def run(args):
@@ -233,31 +299,34 @@ def run(args):
     result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromNames(args.tests))
     (args.folder / "requests.json").write_text(json.dumps(dict(
         jobs=recorder.jobs, skipped=recorder.skipped, ran=result.testsRun,
+        calls={k: sorted(v) for k, v in sorted(recorder.calls.items())},
         failed=[str(x) for x, _ in result.failures + result.errors])))
 
 
 def parts(text):
-    """The header of a snapshot without the IR functions, and the text of each machine function."""
+    """The header of a snapshot without the IR functions, the `define` line of each one, and each machine function."""
     head, *functions = re.split(r"^---\nname: +", text, flags=re.M)
+    defines = {m[1].strip('"'): m[0].strip() for m in re.finditer(r'^\s*define .*?@("[^"]*"|[\w.$-]+)\(.*$', head, re.M)}
     head = "\n".join(x for x in head.splitlines() if not re.match(r"\s*(define |unreachable$|\}$)", x))
-    return head, functions
+    return head, defines, functions
 
 
 def pieces(source, job):
-    """One key for each function of a `diff` request: attributes, target, mode, and both texts."""
+    """One key for each function of a `diff` request: attributes, target, mode, the header of its IR function, both texts."""
     kind, *rest = job["command"]
     files = [source / x.replace("{in}/", "") for x in rest if not x.startswith("-")]
     if kind != "diff" or len(files) != 2 or not all(p.is_file() for p in files):
         return None
     mode = sorted(x for x in rest if x.startswith("-") and x not in ("--no-cache", "--kernel-only"))
     try:
-        (a, old), (b, new) = (parts(p.read_text()) for p in files)
+        (a, first, old), (b, second, new) = (parts(p.read_text()) for p in files)
     except UnicodeDecodeError:
         return None
-    named = [{x.partition("\n")[0]: x for x in side} for side in (old, new)]
+    named = [{x.partition("\n")[0].strip("'\""): x for x in side} for side in (old, new)]
     if not old or named[0].keys() != named[1].keys() or len(named[0]) != len(old) or len(named[1]) != len(new):
         return None
-    return {sha(json.dumps([a, b, mode, job.get("env", {}), named[0][n], named[1][n]]).encode()) for n in named[0]}
+    return {sha(json.dumps([a, b, mode, job.get("env", {}), first.get(n), second.get(n), named[0][n], named[1][n]]).encode())
+            for n in named[0]}
 
 
 def digest(module):
@@ -271,6 +340,7 @@ def collect(args):
     modules = compared()
     # A new collection replaces the requests of the same modules.
     groups = [(n, w.split()) for n, w in matrix.jobs() if w.split()[0].split(".")[0] in modules and re.search(args.only, n)]
+    groups = [(n, w) for n, words in groups if (w := [x for x in words if x.split(".")[1:2] in ([], [ONLY.get(x.split(".")[0], x.split(".")[1])])])]
     chosen = {w[0].split(".")[0] for _, w in groups}
     table = json.loads((source / "requests.json").read_text()) if (source / "requests.json").is_file() else {}
     known = set()
@@ -282,7 +352,7 @@ def collect(args):
         tmp = Path(tmp)
         (tmp / "cache").mkdir(mode=0o700)
         env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "GMIR_TEST_LIBRARY_CACHE": str(tmp / "cache"),
-               "GMIR_TEST_LIBRARY_CACHE_REPLAY": "1"}
+               "GMIR_TEST_LIBRARY_CACHE_REPLAY": "1", "GMIR_LONG": "1", "GMIR_FIXED_MACHINE": "1"}
 
         def one(group):
             name, tests = group
@@ -306,12 +376,14 @@ def collect(args):
         for old in [n for n in jobs if n.rpartition("-")[0] in chosen]:
             del jobs[old]
             shutil.rmtree(source / old, ignore_errors=True)
-        seen = {}
+        seen = {k: x for m, e in table.items() if m not in chosen for k, x in e["requests"].items() if x in jobs}
         for module in sorted(chosen):
             rows = [x for x in found if x[0] == module]
-            entry = table[module] = dict(sha256=digest(module), requests={}, skipped={}, failed=[])
+            entry = table[module] = dict(sha256=digest(module), requests={}, skipped={}, failed=[], calls={})
             for _, folder, data in rows:
                 entry["failed"] += data["failed"]
+                for k, v in data["calls"].items():
+                    entry["calls"][k] = sorted({*entry["calls"].get(k, ()), *v})
                 for k, v in data["skipped"].items():
                     entry["skipped"][k] = entry["skipped"].get(k, 0) + v
                 for key, job in data["jobs"].items():
@@ -332,6 +404,92 @@ def collect(args):
         count = Counter("tables" if x == "tables" else "new" for x in entry["requests"].values())
         print(module, dict(count), entry["skipped"], "failed:", entry["failed"])
     print(len(jobs), "commands")
+
+
+DIRECT = re.compile(r"(?:\w+\.)?(?:verify_batch|prove_batch|prove_many|check_slice)|fx\.extract|gisel\.diff|batch\.finish")
+PROCESS = re.compile(r"subprocess\.(?:run|Popen|check_output|check_call|call)")
+PRODUCT = re.compile(r"\bBIN\b|bin/gmir\b|integration/cli\.py")
+
+
+def sites(paths):
+    """Module to {(function, first line, last line)}: the calls in a test module that can reach the checker.
+
+    Such a call names a function of the checker, gives the product to a process or to a function of the module, or calls
+    a function of a test module that has such a call.
+    """
+    trees = {m: ast.parse(p.read_text()) for m, p in paths.items()}
+    functions, bases, origin, given = {}, {}, {}, {}
+
+    def named(body):
+        """The names that these statements give to a value with the product, for example to the start of a command."""
+        return {t.id for x in body if isinstance(x, ast.Assign) and not isinstance(x.value, ast.Call)
+                and PRODUCT.search(ast.unparse(x.value)) for y in x.targets for t in ast.walk(y) if isinstance(t, ast.Name)}
+    for module, tree in trees.items():
+        origin[module] = {a.asname or a.name: (x.module, a.name) for x in ast.walk(tree) if isinstance(x, ast.ImportFrom)
+                          and x.module in trees for a in x.names}
+        for top in tree.body:
+            if isinstance(top, ast.ClassDef):
+                bases[module, top.name] = [ast.unparse(x) for x in top.bases]
+            for node in top.body if isinstance(top, ast.ClassDef) else [top]:
+                if isinstance(node, ast.FunctionDef):
+                    where = module, None if top is node else top.name, node.name
+                    functions[where] = [(x, ast.unparse(x.func)) for x in ast.walk(node) if isinstance(x, ast.Call)]
+                    given[where] = named(tree.body) | named(ast.walk(node))
+
+    def place(module, name):
+        """The module and the name of a function or class that can be imported."""
+        owner, _, last = name.rpartition(".")
+        while not owner and last in origin[module]:
+            module, last = origin[module][last]
+        return (owner, last) if owner in trees else (module, name if owner else last)
+
+    def method(module, cls, name):
+        """The function that `self.name` is in this class: its own, that of a base, or that of a class of the module."""
+        if (module, cls, name) in functions:
+            return module, cls, name
+        for base in bases.get((module, cls), ()):
+            if found := method(*place(module, base), name):
+                return found
+        return None
+
+    def target(where, name):
+        """The function of a test module that this call names, or None."""
+        module, cls, _ = where
+        owner, _, last = name.rpartition(".")
+        if owner in ("self", "cls"):
+            return method(module, cls, last) or next((x for x in functions if x[0] == module and x[1] and x[2] == last), None)
+        if owner and (found := method(*place(module, owner), last)):
+            return found
+        found = place(module, name)
+        return (found[0], None, found[1]) if (found[0], None, found[1]) in functions else None
+
+    def product(where, call):
+        parts = [*call.args, *(k.value for k in call.keywords if k.arg == "args")]
+        return any(PRODUCT.search(ast.unparse(x)) or any(isinstance(n, ast.Name) and n.id in given[where] for n in ast.walk(x)) for x in parts)
+    calls = {w: [(x, n, target(w, n)) for x, n in rows] for w, rows in functions.items()}
+    hot, found = set(), {}
+    while True:
+        size = len(hot)
+        for where, rows in calls.items():
+            marks = {(f"{where[1]}.{where[2]}" if where[1] else where[2], x.lineno, x.end_lineno) for x, n, to in rows if to != where and (
+                DIRECT.fullmatch(n) or to in hot or (PROCESS.fullmatch(n) or to and to[0] == where[0]) and product(where, x))}
+            if marks:
+                hot.add(where)
+                found.setdefault(where[0], set()).update(marks)
+        if len(hot) == size:
+            return found
+
+
+def unseen(modules, table):
+    """The calls of `sites` in the compared modules that made no request: (module, function, line)."""
+    paths = {p.stem: p for d in FOLDERS for p in d.glob("*.py") if p.stem.startswith("test_")}
+    lines = {}
+    for entry in table.values():
+        for x in entry["calls"]:
+            module, _, line = x.partition(":")
+            lines.setdefault(module, set()).add(int(line))
+    return [(m, f, a) for m, rows in sorted(sites(paths).items()) if m in modules for f, a, b in sorted(rows)
+            if (m not in ONLY or f.startswith(ONLY[m] + ".")) and not lines.get(m, set()).intersection(range(a, b + 1))]
 
 
 def case_tables(modules):
@@ -375,6 +533,14 @@ def check(args):
                 wrong.append(f"{module}: no request")
             wrong += [f"{module}: {x} is missing" for x in entry["requests"].values() if x != "tables" and x not in jobs]
             wrong += [f"{module}: {x} stopped, so it can have more requests" for x in entry["failed"] if AUDIT not in x]
+            for key, name in entry["requests"].items():
+                if name in jobs:
+                    own = dict(jobs[name], command=[x.replace(f"{{in}}/{name}/", "{in}/") for x in jobs[name]["command"]])
+                    if key_of(own, args.inputs / name) != key:
+                        wrong.append(f"{module}: {name} has another input, mode or setting")
+        missed = unseen(modules, table)
+        wrong += [f"{m}.{f}:{line}: this call made no request" for m, f, line in missed if f"{m}.{f}" not in UNSEEN]
+        wrong += [f"{x}: it is in UNSEEN, and each of its calls made a request" for x in UNSEEN.keys() - {f"{m}.{f}" for m, f, _ in missed}]
         wrong += [f"{n}: no input file {x}" for n, j in jobs.items() for x in j["command"]
                   if x.startswith("{in}/") and not (args.inputs / x[5:]).parent.is_dir()]
         with tempfile.TemporaryDirectory() as tmp:

@@ -470,22 +470,92 @@ class Records(unittest.TestCase):
         self.assertLessEqual(hashes, verdicts.IDENTITY)
         self.assertEqual(different("prove", theorem="U"), {"certificate.body.theorem"})
 
-    def test_a_claim_needs_its_evidence(self):
-        def done(code, **answer):
+    def rewrites(self, folder, *rows):
+        """An output of `gmir verify --equiv` without a real proof: (forward, reverse) for each input. Also its replay."""
+        out, results, index, checked, texts = folder / "out", [], [], [], []
+        for k, (forward, reverse) in enumerate(rows):
+            text = f"rewrite {k}\n".encode()
+            name = hashlib.sha256(text).hexdigest()
+            here = out / f"evidence/{k:04d}-region"
+            here.mkdir(parents=True)
+            (out / f"{name}.mir").write_bytes(text)
+            status = forward if forward == reverse else "REFUTED" if "REFUTED" in (forward, reverse) else "UNKNOWN"
+            body = dict(rewrite=text.decode(), status=status, forward=dict(status=forward), reverse=dict(status=reverse))
+            raw = json.dumps(dict(body=body, sha256=verdicts.digest(body))).encode()
+            (out / f"{name}.gmir").write_bytes(raw)
+            same = dict(comparison="target_refines_source", direction="new_refines_old", status=status, basis="region-certificate",
+                        conclusion="equivalence", semanticKey=name, reason=None)
+            results.append(dict(same, file=f"in/{k}.mir", rewrite=name + ".mir", certificate=name + ".gmir", replay="ACCEPTED",
+                                certificateSHA256=verdicts.sha(raw), forward=body["forward"], reverse=body["reverse"]))
+            claim = dict(same, path=f"evidence/{here.name}", function=f"{k}.mir", input=f"in/{k}.mir", occurrence=0)
+            manifest = dict(schema="RegionStatement/v1", claim=claim, rewrite=name + ".mir", certificate=name + ".gmir",
+                            certificateHash=verdicts.sha(raw))
+            (here / "manifest.json").write_text(json.dumps(manifest))
+            index.append(dict(claim, sha256=verdicts.digest(manifest)))
+            checked.append(dict(evidence=f"/old/out/evidence/{here.name}", status="ACCEPTED",
+                                claim={k: same[k] for k in ("status", "basis", "conclusion")}))
+            texts.append(text)
+        (out / "run.json").write_text(json.dumps(dict(manifests=index)))
+        return dict(status=None, results=results), dict(status="ACCEPTED", manifests=checked), texts
+
+    @fx.real_library_check
+    def test_each_result_of_a_rewrite_needs_its_own_certificate(self):
+        def done(answer, code=0):
             text = json.dumps(answer)
-            return subprocess.CompletedProcess([], code, text if code == 0 else "", text if code else "")
-        accepted, empty = done(0, status="ACCEPTED"), done(1, reason="no evidence manifest below out")
-        local = dict(functions=dict(f=dict(forward=dict(status="PROVED", comparison="c", certificate="abc.gmir"),
-                                           reverse=dict(status="UNKNOWN", comparison="c"))), certificates=dict(abc="0"))
-        function = dict(functions={"0:functions:f": dict(status="PROVED", comparison="c")}, evidence={"c:f:0": {}})
-        for answer, missing in ((local, "certificates"), (function, "evidence")):
-            self.assertTrue(verdicts.replayed(accepted, answer))
-            self.assertFalse(verdicts.replayed(accepted, answer | {missing: {}}))
-            self.assertFalse(verdicts.replayed(empty, answer | {missing: {}}))
-        nothing = dict(functions=dict(f=dict(status="NO_COMPARABLE_GMIR")))
-        self.assertTrue(verdicts.replayed(empty, nothing))
-        self.assertFalse(verdicts.replayed(empty, nothing | dict(evidence={"c:f:0": {}})))
-        self.assertFalse(verdicts.replayed(done(1, reason="checkerDeps"), nothing))
+            return subprocess.CompletedProcess([], code, "" if code else text, text if code else "")
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            answer, replay, texts = self.rewrites(top, ("PROVED", "PROVED"), ("PROVED", "REFUTED"), ("PROVED", "UNKNOWN"))
+
+            def faults(change=lambda answer, replay: None, **kw):
+                a, r = json.loads(json.dumps([answer, replay]))
+                change(a, r)
+                return verdicts.faults("verify", top, a, kw.get("replay", done(r)), kw.get("texts", texts))
+            self.assertEqual(faults(), [])
+            for change in (lambda a, r: a["results"][0].update(status="REFUTED"),
+                           lambda a, r: a["results"][2].update(status="PROVED"),
+                           lambda a, r: a["results"][2]["reverse"].update(status="PROVED"),
+                           lambda a, r: a["results"][1]["reverse"].update(status="PROVED"),
+                           lambda a, r: a["results"].reverse(),
+                           lambda a, r: a["results"].append(a["results"][0]),
+                           lambda a, r: a["results"].pop(),
+                           lambda a, r: a["results"][0].pop("certificate"),
+                           lambda a, r: a["results"][0].update(certificateSHA256=a["results"][1]["certificateSHA256"]),
+                           lambda a, r: a.update(status="PROVED"),
+                           lambda a, r: r["manifests"].pop(),
+                           lambda a, r: r["manifests"][0].update(status="NO_EVIDENCE"),
+                           lambda a, r: r["manifests"][0]["claim"].update(status="REFUTED"),
+                           lambda a, r: r.update(status="OTHER")):
+                self.assertTrue(faults(change))
+            nothing = done(dict(reason="no region evidence below out"), 1)
+            self.assertTrue(faults(replay=nothing))
+            self.assertTrue(faults(replay=None))
+            self.assertTrue(faults(texts=texts[::-1]))
+            # A result without a claim needs no evidence. A rejection for another reason is a failure.
+            none = json.loads((top / "out/run.json").read_text())
+            plain = dict(results=[{**x, "status": "UNKNOWN", "basis": None, "certificate": None, "forward": {"status": "UNKNOWN"},
+                                   "reverse": {"status": "UNKNOWN"}} for x in answer["results"]])
+            for entry in none["manifests"]:
+                entry.update(status="UNKNOWN", basis=None)
+            (top / "out/run.json").write_text(json.dumps(none))
+            self.assertEqual(verdicts.faults("verify", top, plain, nothing, texts), [])
+            self.assertTrue(verdicts.faults("verify", top, plain, done(dict(reason="checkerDeps"), 1), texts))
+        for lost in ("certificate", "rewrite", "manifest"):
+            with self.subTest(lost), tempfile.TemporaryDirectory() as tmp:
+                top = Path(tmp)
+                answer, replay, texts = self.rewrites(top, ("PROVED", "PROVED"), ("REFUTED", "REFUTED"))
+                self.assertEqual(verdicts.faults("verify", top, answer, done(replay), texts), [])
+                name = answer["results"][1].get(lost)
+                (top / "out" / name if name else top / "out/evidence/0001-region/manifest.json").unlink()
+                found = verdicts.faults("verify", top, answer, done(replay), texts)
+                self.assertTrue(found and all(x.startswith("1.mir: ") for x in found), found)
+
+    def test_each_result_of_a_rewrite_is_one_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            answer, _, _ = self.rewrites(Path(tmp), ("PROVED", "PROVED"), ("PROVED", "REFUTED"))
+        one = dict(status="PROVED", results=[dict(status="PROVED"), dict(status="UNKNOWN")])
+        found = verdicts.verdicts(dict(both=dict(answer=answer), one=dict(answer=one), text=dict(answer="text")))
+        self.assertEqual([x for x, _ in found.values()], ["PROVED", "PROVED", "PROVED", "REFUTED", "PROVED", "UNKNOWN", None])
 
     def test_a_record_has_the_answers_of_both_commands(self):
         """`gmir diff` and `gmir verify` write a report.json with different content."""
@@ -510,18 +580,22 @@ class Records(unittest.TestCase):
 
     @fx.real_library_check
     def test_strict_replay_of_each_output_is_checked(self):
-        """The real command accepts on stdout and rejects on stderr. An output without a claim has nothing to replay."""
+        """The real commands. A claim of one function or of one rewrite cannot use the evidence of another one."""
         pair = ("%r = G_ADD %x, %y", "%r = G_ADD %y, %x")
+        local = "inputs %x:_(i32), %y:_(i32)\n%r:_(i32) = G_SUB %x, %y\nret %r\n=>\n%r:_(i32) = G_SUB %x, %y\nret %r\n"
         with tempfile.TemporaryDirectory() as tmp:
             top = Path(tmp)
             (top / "in").mkdir()
-            jobs = {}
             # A function without an observable output is UNSUPPORTED, and it has no region evidence.
-            for name, outputs in (("claim", "%r"), ("none", "")):
-                files = [f"{name}.{side}.mir" for side in ("before", "after")]
-                for file, text in zip(files, pair, strict=True):
-                    (top / "in" / file).write_text(fx.module({"f": fx.block(text, outputs)}))
-                jobs[name] = dict(command=["diff", *files, "--forward"])
+            files = {name: [f"{name}.{side}.mir" for side in ("before", "after")] for name in ("claim", "none", "local")}
+            for k, text in enumerate(pair):
+                empty = fx.block(text, "")
+                (top / "in" / files["claim"][k]).write_text(fx.module({"f": fx.block(text, "%r"), "g": empty}))
+                (top / "in" / files["none"][k]).write_text(fx.module({"f": empty}))
+            for name, text in zip(files["local"], (local, local.replace("%x, %y\nret %r\n=>", "%y, %x\nret %r\n=>")), strict=True):
+                (top / "in" / name).write_text(text)
+            jobs = dict(claim=dict(command=["diff", *files["claim"], "--forward"]), none=dict(command=["diff", *files["none"], "--forward"]),
+                        local=dict(command=["verify", *files["local"]]))
             (top / "in/jobs.json").write_text(json.dumps(jobs))
             run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT),
                                   str(top / "in"), str(top / "out"), "--jobs", "1", "--replay"],
@@ -529,30 +603,47 @@ class Records(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("replay failures: none", run.stdout)
             rows = json.loads((top / "out/verdicts.json").read_text())
-            answers = {name: rows[name]["answer"] for name in jobs}
-            self.assertEqual({n: a["functions"]["f"]["status"] for n, a in answers.items()},
-                             dict(claim="PROVED", none="UNSUPPORTED"))
+            self.assertEqual({n: x["status"] for n, x in rows["claim"]["answer"]["functions"].items()}, dict(f="PROVED", g="UNSUPPORTED"))
+            self.assertEqual([x["status"] for x in rows["local"]["answer"]["results"]], ["PROVED", "REFUTED"])
 
-            def replay(name):
-                return subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out" / name / "out"),
-                                       "--strict"], capture_output=True, text=True, env=environment({}))
-            empty = replay("none")
+            def faults(name, change=lambda answer: None, where=None, replay=None):
+                answer = json.loads(json.dumps(rows[name]["answer"]))
+                change(answer)
+                return verdicts.faults(jobs[name]["command"][0], where or top / "out" / name, answer,
+                                       replay or verdicts.finished(top / "out" / (name + ".replay")),
+                                       [(top / "in" / x).read_bytes() for x in files[name]])
+            for name in jobs:
+                self.assertEqual(faults(name), [])
+            empty = verdicts.finished(top / "out/none.replay")
             self.assertEqual((empty.returncode, empty.stdout), (1, ""), empty.stderr)
-            self.assertTrue(verdicts.replayed(empty, answers["none"]), empty.stderr)
-            # A claim without evidence is a failure, and so is a rejection for another reason.
-            self.assertFalse(verdicts.replayed(empty, answers["claim"]))
-            # An accepted replay does not help a claim whose evidence is not there.
-            good = replay("claim")
-            self.assertTrue(verdicts.replayed(good, answers["claim"]), good.stderr)
-            self.assertFalse(verdicts.replayed(good, answers["claim"] | dict(evidence={})))
+            # Strict replay accepts the complete output, but `g` has a manifest without evidence.
+            self.assertIn("NO_EVIDENCE", (top / "out/claim.replay/stdout").read_text())
+            for name, change in (("claim", lambda a: a["functions"]["g"].update(status="PROVED")),
+                                 ("claim", lambda a: a["functions"].update(g=a["functions"]["f"])),
+                                 ("claim", lambda a: a["functions"]["f"].update(status="REFUTED")),
+                                 ("claim", lambda a: a["functions"]["f"]["regions"][0].update(status="REGION_REFUTED")),
+                                 ("none", lambda a: a["functions"]["f"].update(status="PROVED")),
+                                 ("local", lambda a: a["results"][1].update(status="PROVED"))):
+                self.assertTrue(faults(name, change), name)
+            self.assertTrue(faults("claim", replay=empty))
+            for name, pattern in (("claim", "function.json"), ("claim", "manifest.json"), ("claim", "*.gmir"), ("claim", "graph.old.json"),
+                                  ("local", "*.gmir"), ("local", "manifest.json")):
+                with self.subTest(name=name, lost=pattern):
+                    copy = top / "copy"
+                    shutil.copytree(top / "out" / name, copy)
+                    found = sorted(copy.rglob(pattern) if name == "local" else copy.glob("out/evidence/*-f/" + pattern))
+                    found[-1].unlink()
+                    self.assertTrue(faults(name, where=copy))
+                    shutil.rmtree(copy)
             manifests = list((top / "out/claim").rglob("manifest.json"))
             self.assertTrue(manifests)
             for path in manifests:
                 path.write_text("{}")
-            stale = replay("claim")
+            stale = subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out/claim/out"), "--strict"],
+                                   capture_output=True, text=True, env=environment({}))
             self.assertNotEqual(stale.returncode, 0)
-            for answer in answers.values():
-                self.assertFalse(verdicts.replayed(stale, answer), stale.stderr)
+            for name in ("claim", "none"):
+                self.assertTrue(faults(name, replay=stale), stale.stderr)
 
 
 class Requests(unittest.TestCase):
@@ -598,14 +689,86 @@ class Requests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             top, keys = Path(tmp), []
             body = {"f": fx.block("%r = G_ADD %x, %y", "%r")}
-            for k, (options, mode) in enumerate(((dict(), []), (dict(legalized=False), []), (dict(cpu="gfx900"), []),
-                                                 (dict(), ["--total"]))):
+            for k, (options, mode, header) in enumerate(((dict(), [], ""), (dict(legalized=False), [], ""), (dict(cpu="gfx900"), [], ""),
+                                                         (dict(), ["--total"], ""), (dict(), [], "amdgpu_kernel "))):
                 (top / str(k)).mkdir()
                 for side in ("a.mir", "b.mir"):
-                    (top / str(k) / side).write_text(fx.module(body, **options))
+                    text = fx.module(body, **options)
+                    self.assertIn("define ", text)
+                    (top / str(k) / side).write_text(text.replace("define ", "define " + header))
                 keys.append(production_requests.pieces(top, dict(command=["diff", f"{k}/a.mir", f"{k}/b.mir", "--forward", *mode])))
-            self.assertEqual([len(x) for x in keys], [1] * 4)
-            self.assertEqual(len(set.union(*keys)), 4)
+            self.assertEqual([len(x) for x in keys], [1] * 5)
+            self.assertEqual(len(set.union(*keys)), 5)
+
+    @fx.real_library_check
+    def test_each_way_into_the_checker_is_recorded(self):
+        """A process, a wrapper of it, a changed checker, the direct calls and the functions of the fixtures."""
+        module = '''import os, subprocess, sys, tempfile, unittest
+from pathlib import Path
+import region_fixtures as fx
+import proof, regions
+from verify import verify_batch
+BIN = fx.ROOT / ".lake/build/bin/gmir"
+SWAP = "inputs %x:_(i8), %y:_(i8)\\n%r:_(i8) = G_ADD %x, %y\\nret %r\\n=>\\n%r:_(i8) = G_ADD %y, %x\\nret %r\\n"
+STOP = [sys.executable, "-c", "pass"]
+class All(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.root / "a.mir").write_text(SWAP)
+    def test_process(self):
+        subprocess.run([BIN, "check", self.root / "a.mir"], capture_output=True)
+    def test_wrapper(self):
+        subprocess.run([*STOP, BIN, "check", self.root / "a.mir"], env=dict(os.environ, GMIR_CHUNK_CACHE="x"))
+    def test_module(self):
+        subprocess.run([*STOP, "integration/cli.py", "eval", self.root / "a.mir"])
+    def test_changed(self):
+        subprocess.run([*STOP, "import runpy; runpy.run_path('integration/cli.py')", self.root / "a.mir"])
+    def test_replay(self):
+        subprocess.run([*STOP, BIN, "replay", self.root / "a.mir"])
+    def test_batch(self):
+        verify_batch(self.root, [SWAP, SWAP.replace("ADD", "AND")], {}, equiv=True)
+    def test_local(self):
+        batch = regions.Batch(self.root, "verify", equiv=True)
+        batch.local(SWAP.replace("ADD", "OR"), "f", "f", lambda row: None)
+        batch.finish()
+    def test_prove(self):
+        proof.prove_batch([(SWAP.replace("ADD", "XOR"),)])
+    def test_unseen(self):
+        if not BIN:
+            verify_batch(self.root, [], {})
+'''
+        code = """import json, pathlib, sys, unittest
+import region_fixtures, proof, regions, verify
+import production_requests as p
+# No proof here: this test reads the requests only.
+verify.verify_batch = lambda *a, **kw: []
+proof.prove_batch = lambda *a, **kw: []
+regions.Batch.finish = lambda batch: None
+top = pathlib.Path(sys.argv[1])
+p.FOLDERS = p.FOLDERS + (top,)
+sys.path.insert(0, str(top))
+r = p.Recorder(top / "requests")
+r.folder.mkdir()
+r.install()
+done = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromName("test_paths_example"))
+table = dict(m=dict(calls={k: sorted(v) for k, v in r.calls.items()}))
+p.FOLDERS = (top,)
+print(json.dumps(dict(ok=done.wasSuccessful(), jobs=sorted(r.jobs.values(), key=str), skipped=r.skipped,
+                      unseen=p.unseen(["test_paths_example"], table))))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "test_paths_example.py").write_text(module)
+            run = subprocess.run([sys.executable, "-B", "-S", "-c", code, tmp], cwd=ROOT, capture_output=True, text=True,
+                                 env={**os.environ, "PYTHONPATH": "tests:region-core/tests"})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            found = json.loads(run.stdout.splitlines()[-1])
+        self.assertTrue(found["ok"], run.stderr)
+        self.assertEqual([(x["command"], x["env"]) for x in found["jobs"]], [
+            (["check", "{in}/0/a.mir"], dict(GMIR_CHUNK_CACHE="{out}.chunks")), (["check", "{in}/0/a.mir"], {}),
+            (["eval", "{in}/0/a.mir"], {}), (["verify", "{in}/0/0.mir", "--equiv"], {}),
+            (["verify", "{in}/0/0.mir", "{in}/1/1.mir", "--equiv"], {}), (["verify", "{in}/0/0.mir"], {})])
+        self.assertEqual(sum(found["skipped"].values()), 2)
+        self.assertEqual([x[:2] for x in found["unseen"]], [["test_paths_example", "All.test_unseen"]])
 
 
 class Merge(unittest.TestCase):

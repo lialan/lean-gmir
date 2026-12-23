@@ -10,8 +10,9 @@
 tests/gmir, the pairs of CORPUS and the standalone rewrites of examples/ and tests/mir. tests/production_requests.py
 adds the other requests of the tests. `record` runs `gmir` of CHECKOUT on them. It keeps the complete answer for each function: the verdict, the reason, the theorem,
 the SHA-256 of the complete Lean text, the two programs, the text of each local statement and the content of each
-certificate. With `--replay`, each output with region evidence also goes to strict replay. `record` then fails if replay
-does not accept an output, unless the output has no claim and no evidence.
+certificate. With `--replay`, each output of a pair command and of `verify` also goes to strict replay. `record` then fails
+if a PROVED or REFUTED answer (function, comparison, direction, position) has no evidence of its own that strict replay
+accepted (`faults`). An output without a claim can have nothing to replay.
 
 `record` has two parts, and a gate can run them one after the other:
 
@@ -46,6 +47,14 @@ SOURCES = {"test_regions", "refinement_cases", "choice_cases", "choice_flows", "
 # The commands that write region evidence for function pairs.
 PAIRS = {"diff", "offline", "pass", "review", "validate"}
 CLAIMS = {"PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED"}
+# The basis of each claim about a function, and the field of the manifest with the digest of its evidence.
+FUNCTION = dict(PROVED=("function-theorem", "functionHash"), REFUTED=("function-refutation", "refutationHash"),
+                REGIONS_PROVED=("regions", "instancesHash"), REGIONS_REFUTED=("regions", "instancesHash"))
+# The files of a manifest and the fields with their digests.
+FILES = {"capture.json": "captureHash", "contract.json": "contractHash", "alignment.json": "alignmentHash",
+         "coverage.json": "coverageHash", "relations.json": "relationHash", "instances.json": "instancesHash",
+         "composition.json": "compositionHash", "function.json": "functionHash", "refutation.json": "refutationHash",
+         "regions.json": "regionsHash"}
 # `field` gives the names below: * is the name of a function, and a position in a list has no name.
 # Times and paths of one run.
 VOLATILE = {"output", "functions.*.function.leanMs", "report.output", "report.libraryChecks", "report.leanProcesses",
@@ -186,25 +195,180 @@ def directions(row):
     return [row[k] for k in ("forward", "reverse")] if "reverse" in row else [row]
 
 
-def replayed(done, answer):
-    """True if strict replay accepted the output, or if the output has nothing to replay and claims nothing."""
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest(value):
+    """The digest of a document, as `region_core.canon.digest` makes it."""
+    return sha(json.dumps(value, sort_keys=True, separators=(",", ":")).encode())
+
+
+def load(path):
+    """The document in a file, or None."""
     try:
-        # `gmir replay` prints an answer to stdout and a rejection to stderr.
-        result = json.loads((done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()[-1])
+        return json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+
+
+def last(done):
+    """The answer of `gmir replay`: on stdout if it accepts, and on stderr if it rejects."""
+    try:
+        found = json.loads((done.stdout if done.returncode == 0 else done.stderr).strip().splitlines()[-1])
     except (ValueError, IndexError):
-        return False
-    claims = [(name.rpartition(":")[2], x) for name, row in answer.get("functions", {}).items()
-              for x in directions(row) if x.get("status") in CLAIMS]
-    have = {tuple(k.split(":")[1::-1]) for k in answer.get("evidence", {})}
-    if done.returncode == 0:
-        # A claim without its evidence is a failure, also if replay accepts all other evidence. The evidence of a value
-        # slice is its certificate, and that of a function has the name of the function and of the comparison.
-        return result.get("status") == "ACCEPTED" and all(
-            x["certificate"].removesuffix(".gmir") in answer.get("certificates", {}) if x.get("certificate") else
-            (name, x["comparison"]) in have for name, x in claims if x.get("certificate") or x.get("comparison"))
-    # No manifest at all, or no manifest of a region.
-    nothing = "no evidence manifest below " if not have else "no region evidence below "
-    return not claims and result.get("reason", "").startswith((nothing, "no region evidence below "))
+        found = None
+    return found if isinstance(found, dict) else {}
+
+
+def certified(row, raw, text):
+    """The faults of one certificate: it must be the one that `row` names, for this text and with these answers."""
+    try:
+        package = json.loads(raw)
+        body = package["body"]
+        parts = [(row, body), *((row[k], body[k]) for k in ("forward", "reverse") if k in row)]
+        same = [a["status"] == b["status"] for a, b in parts]
+        if digest(body) != package["sha256"] or body["rewrite"].encode() != text:
+            return ["the certificate is not that of the rewrite"]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ["no certificate"]
+    found = [] if all(same) else ["the certificate has another answer"]
+    if row.get("certificateSHA256", sha(raw)) != sha(raw) or row.get("replay") != "ACCEPTED":
+        found.append("the certificate is not the one that was replayed")
+    return found
+
+
+def overall(status, parts):
+    """Can a summary with this status stand for answers with these ones?"""
+    return {"PROVED": parts and set(parts) == {"PROVED"}, "REFUTED": "REFUTED" in parts, "PARTIAL": "PROVED" in parts}.get(
+        status, status not in CLAIMS)
+
+
+def owned(kind, answer):
+    """(name, answer of one direction) for each answer of a pair command or of `verify`."""
+    if kind == "verify":
+        return [(Path(x["file"]).name, x) for x in answer.get("results", ())]
+    # `diff` and `validate` have the names of the functions. The others put the comparison or the run before the name.
+    return [(key if kind in ("diff", "validate") else key.rpartition(":")[2], x)
+            for key, row in answer.get("functions", {}).items() for x in directions(row)]
+
+
+def bound(kind, name, row, here, entry, texts):
+    """The faults of the evidence in the directory `here` for the claim `row`."""
+    manifest = load(here / "manifest.json")
+    if manifest is None or digest(manifest) != entry["sha256"]:
+        return ["no manifest"]
+    if manifest["schema"] == "RegionStatement/v1":
+        top, rewrite, name = here.parent.parent, row["rewrite"], row.get("certificate")
+        if dict(manifest["claim"], sha256=entry["sha256"]) != entry or not name or \
+                (manifest["rewrite"], manifest["certificate"], manifest["certificateHash"]) != (rewrite, name, row.get("certificateSHA256")):
+            return ["the manifest is not that of this answer"]
+        if not all((top / x).is_file() for x in (rewrite, name)):
+            return ["no certificate"]
+        text = (top / rewrite).read_bytes()
+        return certified(row, (top / name).read_bytes(), text) + ([] if sha(text) + ".mir" == rewrite else ["another rewrite"])
+    ident = manifest["identity"]
+    if any(ident[k] != entry[k] for k in ("comparison", "function")) or (ident["occurrence"] or 0) != entry["occurrence"]:
+        return ["the manifest is not that of this answer"]
+    want = {n: manifest[k] for n, k in FILES.items()} | {
+        f"{part}.{side}.json": manifest[k][side] for part, k in (("graph", "graphs"), ("profile", "profileHashes")) for side in ("old", "new")}
+    docs = {n: load(here / n) for n, x in want.items() if x is not None}
+    found = [f"no {n} of this manifest" for n, x in docs.items() if x is None or digest(x) != want[n]]
+    basis, field_ = FUNCTION[row["status"]]
+    if entry["basis"] != basis or not manifest[field_] or not manifest["contractHash"]:
+        found.append("the manifest has no evidence for a claim")
+    if found:
+        return found
+    # `proofRoot` is the digest of the plan and of all certificates.
+    if manifest["proofRoot"] != digest(dict(plan=digest(load(here / "proof-plan.json")),
+                                            certificates=sorted({sha(x.read_bytes()) for x in here.glob("*.gmir")}))):
+        found.append("no certificate of a region")
+    if row["status"] in ("PROVED", "REFUTED"):
+        doc = docs["function.json" if row["status"] == "PROVED" else "refutation.json"]
+        own = row.get("function") or {}
+        if (own.get("status"), own.get("theorem"), row["conclusion"]) != (row["status"], doc["theorem"], doc["conclusion"]):
+            found.append("the evidence is for another theorem")
+    states = {x["regionId"]: "REGION_" + x["status"] for x in docs.get("instances.json", {}).get("instances", ())}
+    if any(x["status"] in ("REGION_PROVED", "REGION_REFUTED") and states.get(x["id"]) != x["status"] for x in row.get("regions") or ()):
+        found.append("a region has another answer")
+    if kind == "diff" and sorted(
+            x["sha256"] for x in docs["capture.json"]["snapshots"].values() if "sha256" in x) != sorted(map(sha, texts)):
+        found.append("the evidence is for other input files")
+    return found
+
+
+def faults(kind, where, answer, replay, texts=()):
+    """Each claim of one output that has no evidence of its own, or that strict replay did not accept.
+
+    `where` has the output of the command, and `replay` is the finished replay of it or None. `texts` are the input files.
+    The answers and the index of the output (run.json) must be the same list, so evidence can stand for one answer only.
+    """
+    if not isinstance(answer, dict):
+        return []
+    out, claimed = where / "out", answer.get("status") in CLAIMS
+    if kind == "prove":
+        # `prove` writes no evidence directory. It prints the certificate that it replayed, or writes it to a file.
+        if not claimed and not any(answer.get(k, {}).get("status") in CLAIMS for k in ("forward", "reverse")):
+            return []
+        own = load(where / "stdout") or {}
+        raw = (json.dumps(own["certificate"], sort_keys=True, separators=(",", ":")).encode() + b"\n" if isinstance(own.get("certificate"), dict)
+               else (where / "out.gmir").read_bytes() if (where / "out.gmir").is_file() else b"")
+        return certified(answer, raw, *texts) + ([] if "forward" not in answer or overall(
+            answer["status"], [answer[k]["status"] for k in ("forward", "reverse")]) else ["the directions have another answer"])
+    if kind not in PAIRS | {"verify"}:
+        return ["this command can make no claim"] if claimed else []
+    rows, found = owned(kind, answer), []
+    parts = [x["status"] for _, x in rows if "status" in x]
+    report = load(out / "report.json") or {}
+    for status in (answer.get("status"), (report.get("summary") or {}).get("verdict")):
+        if not overall(status, parts):
+            found.append(f"no answers for the summary {status}")
+    for name, row in answer.get("functions", {}).items() if kind != "verify" else ((n, x) for n, x in rows):
+        if isinstance(row, dict) and "forward" in row and "reverse" in row and not overall(
+                row.get("status"), [row[k]["status"] for k in ("forward", "reverse")]):
+            found.append(f"{name}: the directions have another answer")
+    entries = (load(out / "run.json") or {}).get("manifests", [])
+    named = [(n, x) for n, x in rows if "direction" in x]
+    found += [f"{n}: a claim without a direction" for n, x in rows if "direction" not in x and x.get("status") in CLAIMS]
+    free = list(entries)
+    pairs = []
+    for name, row in named:
+        same = [e for e in free if e["function"] == name and all(e[k] == row.get(k) for k in (
+            "comparison", "direction", "status", "basis", "conclusion", "semanticKey", "reason"))]
+        # The results of `verify` have the order of the index.
+        if not same or kind == "verify" and (same[0] is not free[0] or same[0]["input"] != row["file"]):
+            found.append(f"{name}: {row['status']} is not in run.json")
+            continue
+        free.remove(same[0])
+        pairs.append((name, row, same[0]))
+    if free:
+        found.append("run.json has answers that the report does not have")
+    if kind == "verify" and texts and [sha(x) + ".mir" for x in texts] != [x["rewrite"] for _, x in rows]:
+        found.append("the results are not those of the input files")
+    claims = [(n, x, e) for n, x, e in pairs if x["status"] in CLAIMS or any(
+        x.get(k, {}).get("status") in CLAIMS for k in ("forward", "reverse"))]
+    if replay is None:
+        return found + [f"{n}: no strict replay" for n, *_ in claims]
+    result = last(replay)
+    if replay.returncode:
+        # No manifest at all, or no manifest of a region.
+        nothing = result.get("reason", "").startswith(("no region evidence below ", *(() if entries else ("no evidence manifest below ",))))
+        return found + [f"{n}: strict replay rejected the output" for n, *_ in claims] + (
+            [] if nothing or claims else ["strict replay rejected the output"])
+    checked = {"/".join(x["evidence"].split("/")[-2:]): x for x in result.get("manifests", ())}
+    if result.get("status") != "ACCEPTED" or checked.keys() != {e["path"] for e in entries} or len(checked) != len(result["manifests"]):
+        return found + ["strict replay did not accept each manifest"]
+    for name, row, entry in pairs:
+        x = checked[entry["path"]]
+        if x.get("claim") != {k: entry[k] for k in ("status", "basis", "conclusion")}:
+            found.append(f"{name}: strict replay has another claim")
+    for name, row, entry in claims:
+        x = checked[entry["path"]]
+        if x["status"] != "ACCEPTED" or row["status"] in ("PROVED", "REFUTED") and row["basis"] in ("function-theorem", "function-refutation") \
+                and (x.get("function") or {}).get("status") != row["status"]:
+            found.append(f"{name}: strict replay accepted no evidence for {row['status']}")
+        found += [f"{name}: {y}" for y in bound(kind, name, row, out / entry["path"], entry, texts)]
+    return found
 
 
 def selected(args):
@@ -221,7 +385,7 @@ def plan(jobs, source, replay):
         output = ["--output", "{out}"] if kind in PAIRS | {"verify"} else []
         settings = [f"{k}={v}" for k, v in job.get("env", {}).items()]
         commands[name] = dict(argv=[*(["env", *settings] if settings else []), ".lake/build/bin/gmir", kind, *rest, *output])
-        if replay and kind in PAIRS and "--diff-only" not in rest:
+        if replay and kind in PAIRS | {"verify"} and "--diff-only" not in rest:
             commands[name + ".replay"] = dict(argv=[".lake/build/bin/gmir", "replay", "--evidence", f"{{out:{name}}}", "--strict"],
                                               after=name)
     return commands
@@ -300,7 +464,7 @@ def answered(kind, done, where, places):
 
 def read(args):
     """Make verdicts.json from the output of each command. Start nothing, and write nothing into the outputs."""
-    source, outputs, failed, rows = args.inputs.resolve(), args.outputs.resolve(), [], {}
+    source, outputs, failed, rows = args.inputs.resolve(), args.outputs.resolve(), {}, {}
     args.out.mkdir(parents=True, exist_ok=True)
     jobs = selected(args)
     found = plan(jobs, source, args.replay)
@@ -313,16 +477,20 @@ def read(args):
         answer = answered(kind, done, where, [(where / "out", "OUTPUT"), (source, "INPUTS"), (args.checkout.resolve(), "CHECKOUT")])
         rows[name] = dict(code=done.returncode, answer=answer)
         if done.returncode < 0:
-            failed.append(name)
-        if name + ".replay" not in found:
-            continue
-        # A command that rejects its input writes no output. Then it has no table of functions and no claim.
-        rejected = done.returncode > 0 and not (where / "out/report.json").exists() and "functions" not in answer and \
-            answer.get("status") not in CLAIMS
-        if not rejected and not replayed(finished(outputs / (name + ".replay")), answer):
-            failed.append(name)
+            failed[name] = ["a signal stopped the command"]
+        elif args.replay:
+            replay = finished(outputs / (name + ".replay")) if name + ".replay" in found else None
+            # A command that rejects its input writes no output. Then it has no table of functions, and nothing to replay.
+            if done.returncode > 0 and not (where / "out/report.json").exists():
+                replay = None
+            texts = [path.read_bytes() for x in job["command"][1:] if not x.startswith(("-", "{out}")) and (
+                path := source / x.replace("{in}/", "")).is_file()]
+            if wrong := faults(kind, where, answer, replay, texts):
+                failed[name] = wrong
     (args.out / "verdicts.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if args.replay:
+        for name, wrong in sorted(failed.items()):
+            print(f"{name}: {'; '.join(wrong)}"[:2000])
         print("replay failures:", ", ".join(sorted(failed)) or "none")
     return bool(failed or not rows)
 
@@ -389,14 +557,14 @@ def positioned(answer):
 
 
 def verdicts(rows):
-    """(command, function) to (status, reason), for the counts."""
+    """(command, function or position, direction) to (status, reason), for the counts."""
     found = {}
     for name, row in rows.items():
         answer = row["answer"]
-        items = answer.get("functions") if isinstance(answer, dict) else None
+        items = (answer.get("functions") or dict(enumerate(answer.get("results", ())))) if isinstance(answer, dict) else None
         for f, x in (items or {name: answer}).items():
-            for y in directions(x) if isinstance(x, (dict, list)) else [{}]:
-                found[name, f, y.get("comparison")] = (y.get("status"), y.get("reason"))
+            for k, y in enumerate(directions(x) if isinstance(x, (dict, list)) else [{}]):
+                found[name, f, k] = (y.get("status"), y.get("reason"))
     return found
 
 
