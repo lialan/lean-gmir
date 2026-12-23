@@ -322,6 +322,15 @@ def castRun (env : FPEnv) (a b : FPFormat) (x n : Nat) : Nat :=
     nanResult b (env.extra (castKey a b) [x]) [(a.quietBit x, carry a b (a.payload x))] n
   else castValue a b x
 
+/-- G_SITOFP and G_UITOFP: one rounding of the exact integer. The integer 0 gives +0. There is no NaN, so
+    the result does not depend on a choice. -/
+def intValue (s : Bool) (v : Nat) (f : FPFormat) (x : Nat) : Nat :=
+  let i : Int := if s then (BitVec.ofNat v x).toInt else ((BitVec.ofNat v x).toNat : Int)
+  f.round (decide (i < 0)) (i.natAbs * f.one) 1
+
+def intKey (s : Bool) (v : Nat) (f : FPFormat) : String :=
+  (if s then "G_SITOFP:i" else "G_UITOFP:i") ++ toString v ++ ":" ++ f.name
+
 /-- G_FCANONICALIZE. A NaN result is quiet and keeps the payload, or is the only
     canonical NaN of the target. The choice has no effect on that NaN. "Unchanged"
     is not permitted. -/

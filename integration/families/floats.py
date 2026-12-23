@@ -16,6 +16,9 @@ integration/float_ops.py has the three operations with an expression of their ow
   GMIR/FPCompare.lean). An `i32` result of G_FCMP is the zero extension of the `i1` result (AMDGPU only).
 * A vector operation is one operation for each lane (region_float_lanes.py). A load or a store of a floating-point value is an
   access of bits (region_float_access.py). So neither one has a meaning of its own.
+* A conversion between an integer and a format has one result. For `f16`, `f32` and `f64` it stays one instruction of the
+  family `conversions`. For `bf16` it becomes instructions with binary32 (`region_convert.bfloat_steps`), or the site
+  `G_SITOFP:i32:bf16` if the integer is too wide for them.
 
 A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
 without a format, an undef operand, an operation with a choice in a function with floating-point lanes, or an environment that is not the default
@@ -24,6 +27,7 @@ one (float_env.py).
 import float_arith
 import float_ops
 import float_proof
+import region_convert
 from family import POISON, Choice, Family, Immediate, Operation, Site, Strategy
 from float_format import FORMATS, fixed, nan_result
 
@@ -44,7 +48,7 @@ def project(graph, source):
         return region_float.projected(graph)
     return region_float.projected(
         graph, lambda: region_float.environment(source.text, source.function, default=True),
-        lambda: region_float.environment(source.text, source.function, conversion=True),
+        lambda: region_float.environment(source.text, source.function),
         region_float.architecture(source.text) == "amdgcn")
 
 
@@ -105,6 +109,17 @@ def numbers(x, read):
     return tuple({run(x, read, n): n for n in reversed(range(6 if hasattr(x, "b") else 2))}.values())
 
 
+def integer_run(x, read, number):
+    """The one result of G_SITOFP or G_UITOFP."""
+    value = read(x.v, x.src)
+    return POISON if value == POISON else region_convert.from_integer(x.op, FORMATS[x.a], x.v, value)
+
+
+def integer_value(x):
+    call = f"fun x _ => intValue {region_convert.lean(region_convert.signed(x.op))} {x.v} {FORMATS[x.a].lean} x"
+    return f"fun s n => siteValue {x.w} ({call}) (n % 2 ^ 0) (s {x.v} {x.src})"
+
+
 def lean_value(x):
     a, b = formats(x)
     call = f"canonRun env {a.lean}" if b is None else f"castRun env {a.lean} {b.lean}"
@@ -162,6 +177,9 @@ FAMILY = Family(
         Site("arith", ("op", "a", "w", "dst", "x", "y"), operands, arith_lean, 3, arith_run, arith_numbers),
         # G_FSQRT (`FPInst.root`).
         Site("root", ("a", "w", "dst", "src"), operands, arith_lean, 2, arith_run, arith_numbers),
+        # G_SITOFP or G_UITOFP from `v` bits to the format `a` (`FPInst.int`).
+        Site("int", ("op", "v", "a", "w", "dst", "src"), lambda x: [(x.v, x.src)], integer_value, 2, integer_run,
+             lambda x, read: range(1)),
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",

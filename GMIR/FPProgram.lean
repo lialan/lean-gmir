@@ -8,7 +8,8 @@ Programs with floating-point conversions and arithmetic (Phase 2.9, A2 and B2).
 
 An `FPProgram` is a `ChoiceProgram` in which an instruction can also be `G_FPEXT`,
 `G_FPTRUNC`, `G_FCANONICALIZE`, `G_FADD`, `G_FSUB`, `G_FMUL`, `G_FDIV` or `G_FSQRT` with
-named formats. GMIR/FPArithRules.lean has the rules for two operands. `compile` gives each of them the
+named formats, or a conversion of an integer to a named format. The last one has one result.
+GMIR/FPArithRules.lean has the rules for two operands. `compile` gives each of them the
 meaning of one choice site, so there is one contract, `ChoiceProgram.Refines`.
 
 The claim holds for EACH `FPEnv`, because the pin does not give the "extra" NaN
@@ -52,11 +53,14 @@ inductive FPInst where
   | extreme (op : FPExtreme) (f : FPFormat) (dst a b : Nat)
   /-- The choice of `nsz` for one operand: a zero can have the other sign (GMIR/FPFlags.lean). -/
   | flip (f : FPFormat) (dst src : Nat)
+  /-- `G_SITOFP` or `G_UITOFP` from `v` bits to format `f`. -/
+  | int (s : Bool) (v : Nat) (f : FPFormat) (dst src : Nat)
 
 def FPInst.compile (env : FPEnv) : FPInst → ChoiceInst
   | .base i => i
   | .cast a b dst src => .call (castKey a b) a.width b.width b.coins (castRun env a b) dst src
   | .canon f dst src => .call ("G_FCANONICALIZE:" ++ f.name) f.width f.width f.coins (canonRun env f) dst src
+  | .int s v f dst src => .call (intKey s v f) v f.width 0 (fun x _ => intValue s v f x) dst src
   | .arith op f dst a b => .call₂ (arithKey op f) f.width f.width f.coins (arithRun env op f) dst a b
   | .root f dst src => .call ("G_FSQRT:" ++ f.name) f.width f.width f.coins (rootRun env f) dst src
   | .castIn i o a b dst src => .call (castKey a b) a.width b.width b.coins (GMIR.castIn env i o a b) dst src
@@ -84,6 +88,7 @@ def FPInst.rename (f : Nat → Nat) : FPInst → FPInst
   | .fused k g d a b c => .fused k g (f d) (f a) (f b) (f c)
   | .extreme op g d a b => .extreme op g (f d) (f a) (f b)
   | .flip g d s => .flip g (f d) (f s)
+  | .int g v h d s => .int g v h (f d) (f s)
 
 theorem FPInst.compile_rename (env : FPEnv) (f : Nat → Nat) (i : FPInst) :
     (i.rename f).compile env = (i.compile env).rename f := by cases i <;> rfl
@@ -233,30 +238,36 @@ inductive FPOp where
   | cast (a b : FPFormat)
   | canon (f : FPFormat)
   | root (f : FPFormat)
+  | int (s : Bool) (v : Nat) (f : FPFormat)
   deriving DecidableEq
 
 def FPOp.inst (dst src : Nat) : FPOp → FPInst
   | .cast a b => .cast a b dst src
   | .canon f => .canon f dst src
   | .root f => .root f dst src
+  | .int s v f => .int s v f dst src
 
 /-- The width of the operand. -/
 def FPOp.src : FPOp → Nat
   | .cast a _ => a.width
   | .canon f | .root f => f.width
+  | .int _ v _ => v
 
 def FPOp.dst : FPOp → Nat
   | .cast _ b => b.width
   | .canon f | .root f => f.width
+  | .int _ _ f => f.width
 
 def FPOp.coins : FPOp → Nat
   | .cast _ b => b.coins
   | .canon f | .root f => f.coins
+  | .int .. => 0
 
 def FPOp.run (env : FPEnv) : FPOp → Nat → Nat → Nat
   | .cast a b => castRun env a b
   | .canon f => canonRun env f
   | .root f => rootRun env f
+  | .int s v f => fun x _ => intValue s v f x
 
 theorem FPOp.writes (env : FPEnv) (o : FPOp) (d x : Nat) : ((o.inst d x).compile env).Writes o.dst d
     fun s n => siteValue o.dst (o.run env) (n % 2 ^ o.coins) (s o.src x) := by
@@ -295,6 +306,7 @@ def FPInst.step (env : FPEnv) (s : Regs) (n : Nat) : FPInst → Option Regs
   | .extreme op f dst a b =>
     some (siteRegs₂ f.width f.width (extremeRun env op f) dst a b s (n % 2 ^ FPExtreme.coins f))
   | .flip f dst src => some (siteRegs f.width f.width (flipRun f) dst src s (n % 2 ^ 1))
+  | .int g v f dst src => some (siteRegs v f.width (fun x _ => intValue g v f x) dst src s (n % 2 ^ 0))
 
 theorem FPInst.step_run (env : FPEnv) (i : FPInst) (s : Regs) (n : Nat) :
     i.step env s n = (i.compile env).run s n := by cases i <;> rfl
@@ -353,7 +365,7 @@ def OldFact.regs : OldFact → List (Nat × Nat)
 def FPInst.def : FPInst → Nat × Nat
   | .base i => i.def
   | .cast _ b dst _ => (b.width, dst)
-  | .canon f dst _ | .root f dst _ | .canonIn _ _ f dst _ | .flip f dst _ => (f.width, dst)
+  | .canon f dst _ | .root f dst _ | .canonIn _ _ f dst _ | .flip f dst _ | .int _ _ f dst _ => (f.width, dst)
   | .castIn _ _ _ b dst _ => (b.width, dst)
   | .arith _ f dst _ _ | .extreme _ f dst _ _ | .fused _ f dst _ _ _ => (f.width, dst)
 
@@ -629,6 +641,7 @@ def FPOp.fixed (o : FPOp) (x n : Nat) : Option Nat :=
     else some (castValue a b x)
   | .canon f => if f.isNaN x then none else some x
   | .root f => nanFixed f (f.rootExact x) [x] n
+  | .int s v f => some (intValue s v f x)
 
 theorem nanResult_fixed (f : FPFormat) (g : Nat → Bool) (ins : List (Nat × Nat)) {n : Nat} (h : n / 2 % 4 ≠ 3) :
     nanResult f g ins n = nanResult f (fun _ => false) ins n := by
@@ -662,6 +675,7 @@ theorem FPOp.fixed_run {o : FPOp} {x n c : Nat} (h : o.fixed x n = some c) (env 
     · cases h
     · next nan => cases h; simp only [FPOp.run, canonRun, nan, Bool.false_eq_true, ite_false]
   | root f => exact nanFixed_run h _
+  | int s v f => simp only [FPOp.fixed, Option.some.injEq] at h; exact h
 
 /-- The result does not depend on the choice: it is not a NaN. -/
 def FPOp.exact (o : FPOp) (x : Nat) : Option Nat :=
@@ -669,17 +683,20 @@ def FPOp.exact (o : FPOp) (x : Nat) : Option Nat :=
   | .cast a b => if a.isNaN x then none else some (castValue a b x)
   | .canon f => if f.isNaN x then none else some x
   | .root f => f.rootExact x
+  | .int s v f => some (intValue s v f x)
 
 theorem FPOp.exact_run {o : FPOp} {x c : Nat} (h : o.exact x = some c) (env : FPEnv) (n : Nat) :
     o.run env x n = c := by
   cases o with
+  | int s v f => simp only [FPOp.exact, Option.some.injEq] at h; exact h
   | root f =>
     simp only [FPOp.exact, FPFormat.rootExact] at h
     simp only [FPOp.run, rootRun, h]
   | _ =>
     simp only [FPOp.exact] at h
-    split at h <;> cases h <;> rename_i nan <;>
-      simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
+    split at h <;> cases h
+    rename_i nan
+    simp only [FPOp.run, castRun, canonRun, nan, Bool.false_eq_true, ite_false]
 
 /-- An old conversion of a constant `n` gives the constant `c` with the choice `k`. The new side has
     `c` in each register of `ys`. -/
@@ -956,6 +973,7 @@ def FPInst.json : FPInst → Json
     toJson [toJson "fused", toJson k.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
   | .extreme op f dst a b => toJson [toJson "extreme", toJson op.name, toJson f.name, toJson dst, toJson a, toJson b]
   | .flip f dst src => toJson [toJson "flip", toJson f.name, toJson dst, toJson src]
+  | .int s v f dst src => toJson [toJson "int", toJson s, toJson v, toJson f.name, toJson dst, toJson src]
 
 /-- `integration/region_float.py` computes the same document from the graph. -/
 def FPProgram.json (p : FPProgram) : Json :=

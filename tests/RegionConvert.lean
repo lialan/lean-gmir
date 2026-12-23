@@ -1,15 +1,19 @@
-import GMIR.FPInteger
+import GMIR
+import Lean.Elab.Command
 import Lean.Elab.Tactic.ElabTerm
 
 /-!
-Precision conversions in complete functions (Phase 2.9, 29C01 to 29C03).
+Precision and integer conversions (Phase 2.9, 29C01 to 29C07): the theorems that the production cases use.
 
-Each program is the import of one side of a pair of `CASES` in tests/convert_cases.py.
-tests/test_region_convert.py compares the lists. Each theorem holds for EACH `FPEnv`. A refutation
-covers each choice of the source.
+The production cases are in tests/convert_cases.py. tests/test_region_convert.py runs this file. The theorems here
+show that each limit is exact: one more bit, or a second rounding, gives another result.
+
+`Functions` has theorems about complete functions with precision conversions (29C01 to 29C03). Each program there is the import of one
+side of a pair of convert_cases.py with the same name. Each theorem holds for each `FPEnv`, and a refutation covers each choice of
+the source.
 -/
 
-namespace RegionConvertTest
+namespace RegionConvertTest.Functions
 open GMIR RegionCore FPConvert
 
 open Lean in
@@ -21,9 +25,9 @@ elab "kernel_exact " t:term : tactic => Elab.Tactic.withMainContext do
 
 /-! ## Programs -/
 
-def vgpr0 : Nat := 41190471791152
-def vgpr0_vgpr1 : Nat := 11284602078294203126497964593
-def vgpr4 : Nat := 41190471791156
+def vgpr0 : Nat := 1048576
+def vgpr0_vgpr1 : Nat := 1048577
+def vgpr4 : Nat := 1048832
 
 /-- The low 16 bits of the result are register `r`, and `t` is free. -/
 def write (r t : Nat) : List Inst := [⟨32, t, .resize false (.input r : Expr 16)⟩, ⟨32, vgpr4, .input t⟩]
@@ -62,8 +66,8 @@ def cases : List (String × List FPInst × List FPInst) :=
    ("odd_tie_f16", truncated .half 0x3f803000, word 0x3c02),
    ("tie_bf16", truncated .bfloat 0x3f808000, word 0x3f80), ("tie_bf16_up", truncated .bfloat 0x3f808000, word 0x3f81),
    ("above_bf16", truncated .bfloat 0x3f808001, word 0x3f81), ("below_bf16", truncated .bfloat 0x3f807fff, word 0x3f80),
-   ("f16_midpoint_bf16", truncated .bfloat 0x3f801001, word 0x3f81),
-   ("round_twice", direct, twice), ("round_once", twice, direct),
+   ("f16_point_for_bf16", truncated .bfloat 0x3f801001, word 0x3f81),
+   ("round_twice_f16", direct, twice), ("round_once_f16", twice, direct),
    ("narrow_then_integer", whole, narrowed)]
 
 /-! ## The form of a claim -/
@@ -206,7 +210,7 @@ theorem tie_bf16_up : (function (truncated .bfloat 0x3f808000)).Refuted (functio
         (ns.tail.headD 0 % 2 ^ FPFormat.bfloat.coins) (by decide +kernel))
       kernel_exact s⟩
 
-theorem f16_midpoint_bf16 : (function (truncated .bfloat 0x3f801001)).Refuted (function (word 0x3f81)) :=
+theorem f16_point_for_bf16 : (function (truncated .bfloat 0x3f801001)).Refuted (function (word 0x3f81)) :=
   refuted (entryRegs []) 0x3f81 0x3f80 (by decide) (fun _ => ⟨_, rfl, rfl⟩)
     fun env ns => ⟨_, rfl, by
       have s := zext (step (a := .single) (b := .bfloat) (x := 0x3f801001) (y := 0x3f80) env
@@ -229,12 +233,12 @@ theorem twice_value (env : FPEnv) (n m : Nat) :
 
 def witness : Regs := entryRegs [(64, vgpr0_vgpr1, 0x3ff0020000008000)]
 
-theorem round_twice : (function direct).Refuted (function twice) :=
+theorem round_twice_f16 : (function direct).Refuted (function twice) :=
   refuted witness 0x3c00 0x3c01 (by decide)
     (fun env => ⟨_, rfl, by kernel_exact twice_value env 0 0⟩)
     fun env ns => ⟨_, rfl, by kernel_exact once_value env (ns.tail.headD 0 % 2 ^ FPFormat.half.coins)⟩
 
-theorem round_once : (function twice).Refuted (function direct) :=
+theorem round_once_f16 : (function twice).Refuted (function direct) :=
   refuted witness 0x3c01 0x3c00 (by decide)
     (fun env => ⟨_, rfl, by kernel_exact once_value env 0⟩)
     fun env ns => ⟨_, rfl, by
@@ -270,9 +274,9 @@ theorem narrow_then_integer : (function whole).Refuted (function narrowed) :=
 #print axioms tie_bf16_up
 #print axioms above_bf16
 #print axioms below_bf16
-#print axioms f16_midpoint_bf16
-#print axioms round_twice
-#print axioms round_once
+#print axioms f16_point_for_bf16
+#print axioms round_twice_f16
+#print axioms round_once_f16
 #print axioms narrow_then_integer
 #print axioms FPRound.resize_trip
 #print axioms FPRound.trip_16_32
@@ -298,4 +302,61 @@ open Lean in
 #eval IO.println (Json.mkObj (cases.map fun (n, a, b) =>
   (n, toJson [(function a).json, (function b).json]))).compress
 
+end RegionConvertTest.Functions
+
+namespace RegionConvertTest
+open GMIR FPConvert FloatingFold
+
+/-! ## The limits are exact -/
+
+/-- 29C07.unbounded: 2^24 + 1 does not come back through binary32, and 2^24 does. -/
+theorem single_limit : truncateFP (w := 32) false (.val (fromInteger 32 ((16777217#32).toNat : Int))) = .val 16777216#32 ∧
+    truncateFP (w := 32) false (.val (fromInteger 32 ((16777216#32).toNat : Int))) = .val 16777216#32 := by
+  decide +kernel
+
+/-- 257 does not come back through bf16. -/
+theorem bfloat_limit : intValue false 16 .bfloat 257 = 0x4380 ∧ intValue false 16 .bfloat 256 = 0x4380 := by decide +kernel
+
+/-- 29C06.ties: one rounding of 2^24 + 2^16 + 1 to bf16, and two roundings through binary32. -/
+theorem two_roundings : intValue true 32 .bfloat 0x1010001 = 0x4b81 ∧
+    BFloat.round (fromInteger 32 (0x1010001 : Int)) = 0x4b80#16 := by decide +kernel
+
+/-- 29C03: 1 + 2^-11 + 2^-25 to `f16`, and 1 + 2^-8 + 2^-29 to `bf16`: directly, and through `f32`. -/
+theorem two_narrowings :
+    castValue .double .half 0x3ff0020000008000 = 0x3c01 ∧
+    castValue .single .half (castValue .double .single 0x3ff0020000008000) = 0x3c00 ∧
+    castValue .double .bfloat 0x3ff0100000800000 = 0x3f81 ∧
+    castValue .single .bfloat (castValue .double .single 0x3ff0100000800000) = 0x3f80 := by decide +kernel
+
+/-- 29C05: no refinement from the saturating conversion to the ordinary one. The operand is a NaN. -/
+theorem no_converse : ¬ Refines (Value.val (saturatingInteger 8 true 0x7fc00000#32))
+    (truncateFP (w := 8) true (.val 0x7fc00000#32)) := by
+  have p : truncateFP (w := 8) true (.val 0x7fc00000#32) = .poison := by decide +kernel
+  rw [p]
+  exact id
+
+/-- The theorems of the library that carry an item. The name of the item is first. -/
+def library : List (String × Lean.Name) := [
+  ("29C01", ``Trip.halfDouble), ("29C01", ``Trip.bfloatDouble), ("29C01", ``Trip.singleDouble),
+  ("29C04", ``truncate_eq), ("29C05", ``saturate), ("29C05", ``integer_saturating),
+  -- One rounding of the exact integer. `bfloatFrom_eq` and `bfloatTo_eq` are about the sequences of `bfloat_steps`.
+  ("29C06", ``fromInteger_eq), ("29C06", ``exact_integer), ("29C06", ``FPFormat.round_nearest), ("29C06", ``FPFormat.round_even),
+  ("29C06", ``bfloatFrom_eq), ("29C06", ``bfloatTo_eq),
+  ("29C07", ``trip_bounded), ("29C07", ``trip_width), ("29C07", ``trip_masked),
+  ("29C07", ``trip_bfloat_bounded), ("29C07", ``trip_bfloat_width), ("29C07", ``trip_bfloat_masked),
+  -- A denormal mode has no effect on a conversion from or to an integer.
+  ("environment", ``toInt_small), ("environment", ``fromInteger_normal),
+  -- A conversion is monotone in poison, so it can be in a window of a composition.
+  ("composition", ``Expr.eval_mono), ("composition", ``FPOp.exact_run), ("composition", ``FPOp.fixed_run)]
+
 end RegionConvertTest
+
+open Lean in
+run_cmd do
+  let env ← getEnv
+  let names := env.constants.map₂.foldl (fun ns n c => if n.getPrefix == `RegionConvertTest && c matches .thmInfo _ then n :: ns else ns) []
+  for name in names ++ RegionConvertTest.library.map (·.2) do
+    let some (.thmInfo _) := env.find? name | throwError "{name} is no theorem"
+    for ax in ← collectAxioms name do
+      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do throwError "{name}: unexpected axiom {ax}"
+  IO.println s!"{names.length} theorems here, {RegionConvertTest.library.length} in the library"

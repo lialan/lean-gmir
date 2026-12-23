@@ -3,7 +3,7 @@
 The types of a graph do not name a floating-point format, so only the family `floats` writes these keys (`derived`).
 """
 import region_convert
-from family import Family, Operation, Step
+from family import Family, Operation, Step, Strategy
 
 
 def operation(name):
@@ -15,8 +15,10 @@ def operation(name):
 FAMILY = Family(
     name="conversions",
     operations=tuple(map(operation, region_convert.KEYS)),
+    # Before the general premise tactics: they have no lemma about a conversion.
+    strategies=(Strategy("roundTrip", 15, region_convert.trip_candidate, region_convert.trip_theorem),),
     steps=(Step("conversion", lambda dag, src, dst: region_convert.rule(dag["nodes"], src, dst)),),
-    tests=("test_region_convert",),
+    tests=("test_region_convert", "tests/RegionConvert.lean"),
     document="docs/families/conversions.md",
     lemmas=("GMIR/FPInteger.lean", "GMIR/FPConvert.lean"),
 )

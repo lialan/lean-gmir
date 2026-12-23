@@ -43,13 +43,13 @@ BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
         7ff8000000000000 fff8000000000000 7ff0000000000001 fff0000000000001 3ff0000000000000""").items()}
 
 
-def graph(name, side=0, text=None):
+def graph(name, side=0, text=None, cases=CASES):
     """The graph of the production path. Generation and strict replay both call `region_replay.project`."""
-    return region_replay.project(text or fx.module({name: CASES[name][1 + side]}), name, "old")[2].doc
+    return region_replay.project(text or fx.module({name: cases[name][1 + side]}), name, "old")[2].doc
 
 
-def graphs(name):
-    return {s: graph(name, k) for k, s in enumerate(("old", "new"))}
+def graphs(name, cases=CASES):
+    return {s: graph(name, k, cases=cases) for k, s in enumerate(("old", "new"))}
 
 
 def unknowns(doc):

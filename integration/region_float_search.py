@@ -1,4 +1,4 @@
-"""Search for proofs and counterexamples of functions with floating-point conversions and arithmetic (Phase 2.9, A2 and B2).
+"""Search for proofs and counterexamples of functions with floating-point conversions and arithmetic (Phase 2.9, A2, B2 and C1).
 Untrusted.
 
 `FloatComposer` finds the steps of a composition. It pairs the sites of the two sides by the value that they compute, and it
@@ -351,6 +351,8 @@ def results(inst, values, fresh, coin):
         return lambda i: payload >> i & 1 if i < f.frac - 1 else 0 if i < f.frac else 1 if i < f.width - 1 else None
     if POISON in values or None in values:
         return [POISON if POISON in values else None]
+    if inst[0] == "int" and type(values[0]) is not int:
+        return [pattern(fresh, f.width, lambda i: None)]
     if all(type(v) is int for v in values):
         exact = float_arith.exact(inst, kinds, values)
         if exact is not None:
@@ -494,8 +496,16 @@ def clash(old, new):
 
 
 def special(w, conversions, rng):
-    """Patterns that separate NaN results: the boundary values of the formats, also in the low bits of a wider input."""
+    """Patterns that separate NaN results: the boundary values of the formats, also in the low bits of a wider input.
+    For the conversion of an integer: the first integers that the format does not have, and the limits of the integer type."""
     found = []
+    for v, frac in sorted({(inst[2], FORMATS[inst[3]].frac) for inst in conversions if inst[0] == "int"}):
+        if v <= w:
+            found += [x % (1 << v) for k in (frac + 1, frac + 2) for x in ((1 << k) + 1, (1 << k) + 3, -(1 << k) - 1)]
+            found += [(1 << v) - 1, 1 << v - 1, (1 << v - 1) - 1]
+            if v > 24 > frac:
+                # Above the point between two results, by less than binary32 has: a second rounding gives another result.
+                found.append(1 << 24 | 1 << 23 - frac | 1)
     for f in sorted({f for inst in conversions for f in formats(inst)}):
         if f.width > w:
             continue
@@ -503,6 +513,12 @@ def special(w, conversions, rng):
             found += [f.nan(sign, 0, 1), f.nan(sign, 1, 1), f.nan(sign, 1, 0), f.nan(sign, 0, rng.getrandbits(f.frac - 1) | 1),
                       f.top << f.frac | sign << f.width - 1, 1 | sign << f.width - 1, sign << f.width - 1,
                       f.bias << f.frac | sign << f.width - 1]
+        # The point between 1 and the next value of a narrower format, and its two neighbors: two roundings are not one.
+        for frac in sorted({g.frac for g in FORMATS.values() if g.frac < f.frac}):
+            middle = f.bias << f.frac | 1 << f.frac - frac - 1
+            found += [middle, middle + 1, middle - 1]
+        # The value below 1. A narrower format rounds it to 1, and an integer has 0.
+        found.append((f.bias << f.frac) - 1)
     return list(dict.fromkeys(found))
 
 
@@ -512,15 +528,15 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
     widths = dict(inputs)
     sites = [i for p in (source, target_program) for insts, _ in p.blocks for i in insts if is_fp(i)]
     lists = [special(w, sites, rng) or [0] for _, w in inputs]
-    same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 32)] if inputs else [{}]
+    same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 128)] if inputs else [{}]
     mixed = [{name: rng.choice(values) for (name, _), values in zip(inputs, lists)} for _ in range(count if len(inputs) > 1 else 0)]
 
     def corner(inst):
         if is_fp(inst):
-            return rng.randrange(2 if inst[0] == "canon" else 6)
+            return rng.randrange(dict(int=1, canon=2).get(inst[0], 6))
         w = target(inst)[0]
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) else 0 for k in (0, 1, 2, 4)]
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4)]
     for given in itertools.chain(same, mixed, entry_states(inputs, count, rng)):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         for choose in [*fixed_choices, *[corner] * 12]:

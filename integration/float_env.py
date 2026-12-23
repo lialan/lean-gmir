@@ -102,12 +102,8 @@ def machine(function):
     return found
 
 
-def read(text, name, conversion=False):
-    """The denormal modes of one function. Each other property must have its default value.
-
-    `conversion` is for an integer conversion. Its result does not depend on the denormal modes and on the IEEE
-    mode, so these are not read, and the result is None. Each other test is the same.
-    """
+def read(text, name):
+    """The denormal modes of one function. Each other property must have its default value."""
     # These modules read the families, and a family reads this file.
     from region_graph import read_functions
     from target import Unknown, describe
@@ -120,14 +116,11 @@ def read(text, name, conversion=False):
     words = functions[name]["header"].split()
     for k, w in enumerate(words):
         key = w.strip('"')
-        if key == "strictfp" or key.startswith("denormal-fp-math") and not conversion:
+        if key == "strictfp" or key.startswith("denormal-fp-math"):
             raise Gap("fp-environment: " + key)
-        if key in FREE_ATTRIBUTES and not (conversion and key == "amdgpu-ieee") and \
-                words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
+        if key in FREE_ATTRIBUTES and words[k + 1:k + 3] != ["=", f'"{FREE_ATTRIBUTES[key]}"']:
             raise Gap("fp-environment: " + key)
     fields = machine(read_functions(text)[name])
-    if conversion:
-        return None
     modes = attribute(words)
     if fields["ieee"] != "true" or SHADERS & set(words) and '"amdgpu-ieee"' not in words:
         raise Gap("fp-environment: ieee")
@@ -144,13 +137,17 @@ def other_mode(modes):
     return None if modes == Modes() else "fp-environment: a denormal mode that is not the default one"
 
 
-def gap(text, name):
-    """The reason why the function has no default environment, or None."""
+def gap(text, name, integer=False):
+    """The reason why the function has no default environment, or None.
+
+    With `integer` the operation is a conversion from or to an integer. It gives one result in each denormal mode
+    (`toInt_small` and `fromInteger_normal` in GMIR/FPInteger.lean), but the text must still state the modes consistently.
+    """
     try:
         modes = read(text, name)
     except Gap as exc:
         return str(exc)
-    return other_mode(modes)
+    return None if integer else other_mode(modes)
 
 
 __all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported"]

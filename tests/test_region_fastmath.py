@@ -22,9 +22,9 @@ import float_boundary
 import float_env
 import float_flags
 import region_float as rf
-from convert_cases import CASES as ROUNDINGS, OPEN, PAIRS as CONVERSIONS
+from convert_cases import GUARDED
 from fastmath_cases import CHOICES, FAST_WORDS, GAPS, LICENCES, LOST, PAIRS, binary, cmp, literal, separate, three
-from flag_ledger import AXIOM_LISTS, LEDGER, MINIMUM
+from flag_ledger import AXIOM_LISTS, CONVERSIONS, LEDGER, MINIMUM, UNDECIDED
 from arith_site_cases import test as compare
 from region_choice import behaviors, refines
 from region_float import SINGLE, Env, Unsupported
@@ -379,8 +379,8 @@ class Boundary(unittest.TestCase):
 class Ledger(unittest.TestCase):
     def test_the_rows(self):
         self.assertEqual(list(LEDGER), [f"29C{k:02}" for k in range(1, 16)])
-        tables = dict(production={**CONVERSIONS, **PAIRS}, functions={**ROUNDINGS, **OPEN, **CHOICES}, licences=LICENCES,
-                      undecided={**LICENCES, **GAPS})
+        tables = dict(production={**CONVERSIONS, **PAIRS}, functions={**GUARDED, **CHOICES}, licences=LICENCES,
+                      undecided={**LICENCES, **GAPS, **UNDECIDED})
         for key, row in LEDGER.items():
             with self.subTest(key=key):
                 self.assertTrue(row["production"] or row["functions"] or row["licences"])
@@ -394,8 +394,8 @@ class Ledger(unittest.TestCase):
     def test_each_case_has_one_row(self):
         found = [n for row in LEDGER.values() for f in ("production", "functions", "licences", "undecided") for n in row[f]]
         self.assertEqual(len(found), len(set(found)), sorted(n for n in set(found) if found.count(n) > 1))
-        self.assertEqual(set(found), {*CONVERSIONS, *ROUNDINGS, *PAIRS, *CHOICES, *LICENCES, *GAPS, "guarded_trip",
-                                      "guarded_trip_wide"})
+        self.assertEqual(set(found), {*CONVERSIONS, *UNDECIDED, *PAIRS, *CHOICES, *LICENCES, *GAPS, "guarded_phi",
+                                      "guarded_phi_wide"})
 
     def test_each_flag_has_three_cases(self):
         """Permitted, a control without the condition, and a case outside the permission. The last one has no positive claim."""
@@ -546,12 +546,12 @@ class Lean(unittest.TestCase):
 
         want = {}
         for name in ("guarded_trip", "guarded_trip_wide"):
-            old, new = OPEN[name]
+            old, new, _ = GUARDED[name.replace("trip", "phi")]
             first, names = echo(old)
             want[name] = [first, echo(new, 8)[0]]
             self.assertIn(8, names.values())
         self.assertEqual(self.table("tests/RegionTripFact.lean", 5), want)
-        self.assertIs(CONVERSIONS["trip_ui_i32_f32"][2], False)
+        self.assertEqual(CONVERSIONS["trip_ui_i32_f32"][3], "REFUTED")
 
 
 if __name__ == "__main__":

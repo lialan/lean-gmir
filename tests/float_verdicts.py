@@ -1,4 +1,5 @@
-"""The production and tampering helpers of the floating-point tests (Phase 2.9): test_region_float.py and test_region_arith.py.
+"""The production and tampering helpers of the floating-point tests (Phase 2.9): test_region_float.py, test_region_arith.py and
+test_region_convert.py.
 
 A class has `cases`, a table with the form of `float_cases.CASES`. These classes have no test of their own.
 """
@@ -73,7 +74,7 @@ class Verdicts:
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
                 self.assertEqual(self.cases[name][3], want)
-                self.assertEqual((row["status"], row["scope"]), (want, "Function"), row)
+                self.assertEqual((row["status"], row["scope"], row["function"]["status"]), (want, "Function", want), row)
                 self.assertEqual((again["status"], again["claim"]["status"], again["function"]["status"]), ("ACCEPTED", want, want))
                 self.assertEqual(row["function"]["axioms"], AXIOMS)
                 if model_of(name, self.cases[name]) is region_float.FPProgram:
@@ -86,6 +87,8 @@ class Verdicts:
         for name in names:
             with self.subTest(name):
                 self.assertEqual((self.rows[name]["status"], self.replays[name]["claim"]["status"]), ("UNSUPPORTED",) * 2)
+                # Strict replay does not read report.json, so the report has its own check.
+                self.assertNotIn((self.rows[name]["function"] or {}).get("status"), (PROVED, REFUTED), self.rows[name])
                 self.assertFalse(self.replays[name].get("function"))
                 self.assertTrue((self.rows[name]["reason"] or "").startswith(self.cases[name][3] or ""), self.rows[name]["reason"])
 

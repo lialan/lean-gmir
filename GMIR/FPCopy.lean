@@ -41,6 +41,7 @@ def uses : FPInst → List (Nat × Nat)
   | .base _ => []
   | .cast a _ _ src | .castIn _ _ a _ _ src => [(a.width, src)]
   | .canonIn _ _ f _ src => [(f.width, src)]
+  | .int _ v _ _ src => [(v, src)]
   | .canon f _ src | .root f _ src | .flip f _ src => [(f.width, src)]
   | .arith _ f _ a b | .extreme _ f _ a b => [(f.width, a), (f.width, b)]
   | .fused _ f _ a b c => [(f.width, a), (f.width, b), (f.width, c)]
@@ -182,7 +183,7 @@ theorem step_same {env : FPEnv} {i : FPInst} {D : List (Nat × Nat)} {s s' : Reg
         subst e
         exact .inr ⟨_, _, rfl, rfl, fun _ _ _ => rfl⟩
       | cons d D => exact absurd (c d (.head _)) (by simp [clear])
-  | cast | castIn | canon | canonIn | root | flip =>
+  | cast | castIn | canon | canonIn | root | flip | int =>
     exact .inr ⟨_, _, rfl, rfl, put h (congrArg _ (read (.head _)))⟩
   | arith | extreme =>
     exact .inr ⟨_, _, rfl, rfl, put h (congr (congrArg _ (read (.head _))) (read (.tail _ (.head _))))⟩
@@ -272,7 +273,7 @@ theorem step_tracks {env : FPEnv} {i : FPInst} {T : Taint} {s : Regs} (n : Nat) 
         exact h.put (by simp [Expr.eval])
       | _ => cases p
     | _ => cases p
-  | cast | castIn | canon | canonIn | root | flip =>
+  | cast | castIn | canon | canonIn | root | flip | int =>
     refine ⟨_, rfl, h.put ?_⟩
     simp only [uses, List.any_cons, List.any_nil, Bool.or_false]
     rw [siteValue_poison]; exact h _ _
@@ -318,6 +319,7 @@ def copyInst (M : Names) (k : Nat) : FPInst → Option FPInst
   | .canonIn i o f _ x => (M f.width x).map fun x => .canonIn i o f k x
   | .root f _ x => (M f.width x).map fun x => .root f k x
   | .flip f _ x => (M f.width x).map fun x => .flip f k x
+  | .int s v f _ x => (M v x).map fun x => .int s v f k x
   | .arith op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .arith op f k a b
   | .extreme op f _ a b => (M f.width a).bind fun a => (M f.width b).map fun b => .extreme op f k a b
   | .fused op f _ a b c => (M f.width a).bind fun a => (M f.width b).bind fun b => (M f.width c).map fun c =>
@@ -401,7 +403,7 @@ theorem copyInst_step {M : Names} {k : Nat} {i j : FPInst} (e : copyInst M k i =
         exact ⟨_, _, rfl, rfl, at_new (.refl (.val c))⟩
       | _ => cases e
     | _ => cases e
-  | cast | castIn | canon | canonIn | root | flip =>
+  | cast | castIn | canon | canonIn | root | flip | int =>
     simp only [copyInst, Option.map_eq_some_iff] at e
     obtain ⟨x, ex, rfl⟩ := e
     refine ⟨_, _, rfl, rfl, ?_⟩

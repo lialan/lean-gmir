@@ -1,9 +1,13 @@
-"""An independent executor for the MIR pairs of float_cases.py and float_arith_cases.py (Phase 2.9, 29A01 to 29B09).
+"""An independent executor for the MIR pairs of float_cases.py, float_arith_cases.py and convert_cases.py (Phase 2.9, 29A01
+to 29B09, 29C01 to 29C07).
 
 It reads MIR text and uses no reader, graph, format table or semantics of the product. The numeric results come from
 float_reference.py, which rounds exact fractions. The NaN results are the text of LangRef.md at the model pin, "Behavior of
 Floating-Point NaN values": the sign is free, and the rest is the preferred NaN, the quieted operand, the unchanged operand
 or an extra payload of the target.
+
+A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, and a poison result of
+the old side permits each result of the new side.
 
 `Target` has the things that LangRef leaves to a target. A verdict must be correct for each target.
 """
@@ -17,6 +21,7 @@ import float_reference as ref
 
 FORMATS = dict(f16=(16, 10), bf16=(16, 7), f32=(32, 23), f64=(64, 52))
 WORDS = dict(half="f16", bfloat="bf16", float="f32", double="f64")
+POISON = "poison"
 
 
 class Target(NamedTuple):
@@ -107,6 +112,29 @@ def width(ty):
     return int(re.sub(r"\D*", "", ty, count=1))
 
 
+def signed(x, w):
+    return x - (1 << w) if x >> w - 1 else x
+
+
+def integral(code, op, ty, src, values):
+    """The result of an operation with an integer result, or of a conversion from an integer. None for another operation."""
+    x, w, v = values[0], width(ty), width(src) if src else None
+    if m := re.fullmatch("G_([SU])ITOFP", op):
+        return ref.from_int(m[1] == "S", v, ty, x)
+    if m := re.fullmatch("G_FPTO([SU])I(_SAT)?", op):
+        found = ref.to_int(m[1] == "S", w, src, x, bool(m[2]))
+        return POISON if found is None else found
+    if op == "G_SEXT":
+        return signed(x, v) % (1 << w)
+    if op == "G_ICMP":
+        y = values[1]
+        return int(dict(eq=x == y, ne=x != y, ult=x < y, ule=x <= y, slt=signed(x, v) < signed(y, v))[re.search(r"\((\w+)\)", code)[1]])
+    if op in ("G_LSHR", "G_ADD", "G_OR"):
+        y = values[1]
+        return (x >> y if y < w else POISON) if op == "G_LSHR" else (x + y) % (1 << w) if op == "G_ADD" else x | y
+    return None
+
+
 def outcomes(lines, entry, target):
     """The set of all observed results for one entry state."""
     blocks, found = parse(lines), set()
@@ -128,6 +156,7 @@ def outcomes(lines, entry, target):
         left, code = s.split(" = ", 1)
         m = re.match(r"(%\w+):_\((\w+)\)", left)
         name, ty = (m[1], m[2]) if m else (left, None)
+        nneg, code = code.startswith("nneg "), code.removeprefix("nneg ")
         op, *_ = code.split()
         args = re.findall(r"[%$]\w[\w.]*", code)
         if op == "G_PHI":
@@ -140,7 +169,12 @@ def outcomes(lines, entry, target):
         else:
             x = regs[args[0]]
             src = types.get(args[0])
-            if op in ("COPY", "G_BITCAST", "G_ZEXT"):
+            if POISON in (known := [regs[a] for a in args if a in regs]):
+                values = [POISON]
+            elif (one := integral(code, op, ty, src, known) if ty else None) is not None:
+                # LangRef.md, `nneg` of uitofp: a negative operand gives poison.
+                values = [POISON if nneg and signed(x, width(src)) < 0 else one]
+            elif op in ("COPY", "G_BITCAST", "G_ZEXT"):
                 values = [x]
             elif op == "G_ANYEXT":
                 # Two values of the high bits. The two sides use the same ones, so a comparison of the sets is fair.
@@ -198,6 +232,15 @@ def entries(old):
         # Numbers with many significand bits, for the rounding of an operation.
         rng = random.Random(1)
         special += [rng.getrandbits(m) | (top // 2 + k % 3 - 1) << m for k in range(16)]
+    if re.search("G_FPTO|G_.ITOFP|G_FPTRUNC", text):
+        # The points between two results, the limits of the integer types, and the first integers without an exact value.
+        near = [Fraction(n, 4) for n in (7, 2, 510, 514, 1023, 1200, 800)]
+        near += [1 + Fraction(1, 1 << k) + d for k in (8, 11, 24) for d in (0, Fraction(1, 1 << 25), Fraction(1, 1 << 29))]
+        near += [Fraction((1 << k) - 1) for k in (7, 8, 15, 16, 31, 32, 63, 64)]
+        special += [ref.encode(fmt, s * x) for fmt in FORMATS if re.search(rf"\({fmt}\)", text) for x in near for s in (1, -1)]
+        special += [0x1010001, 0x1002001]       # Above the point between two bf16 or f16 values, by less than f32 has.
+        special += [s * n % (1 << 64) for k in (3, 7, 8, 11, 15, 24, 25, 31, 53, 63) for n in ((1 << k), (1 << k) + 1, (1 << k) + 3)
+                    for s in (1, -1)]
     special = list(dict.fromkeys(special)) or [0, 1, 0xffffffff]
     if not inputs:
         return [{}]
@@ -207,10 +250,15 @@ def entries(old):
         special, special[1:] + special[:1]) for y in (0, 1, 0xffffffff, x, x ^ 1 << inputs[first] - 1, after)[:6 if others else 1]]
 
 
+def permits(old, new):
+    """Each result of the new side is a result of the old side. Poison of the old side is each value."""
+    return new <= old or all(any(all(a in (POISON, b) for a, b in zip(x, y)) for x in old) for y in new)
+
+
 def verdict(old, new):
     """PROVED if each result of the new side is a result of the old side on the tested states, for each target. REFUTED if a
     state of each target has another result. None if the targets differ."""
     answers = set()
     for target in TARGETS:
-        answers.add(all(outcomes(new, e, target) <= outcomes(old, e, target) for e in entries(old)))
+        answers.add(all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old)))
     return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(answers))

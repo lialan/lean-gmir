@@ -1,9 +1,10 @@
 # Floating-point formats, NaN results, comparison and basic arithmetic
 
 Declaration: [floats.py](../../integration/families/floats.py). Manual: [Instruction families](../families.md).
-Scope: Phase 2.9, items 29A01 to 29A08 and 29B01 to 29B09. The expected results are in [ledger.json](../phase29/ledger.json).
+Scope: Phase 2.9, items 29A01 to 29A08, 29B01 to 29B09 and 29C01 to 29C03. The expected results are in [ledger.json](../phase29/ledger.json).
 The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
 [Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fast-math.md).
+The conversions from and to an integer are in the family [conversions](conversions.md). This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
@@ -71,7 +72,7 @@ A step `float` has one rule for one conversion without a partner on the other si
 
 | Rule | Use |
 | --- | --- |
-| `extend`, `truncate` | An extension and the later truncation to the same format give the operand (`Trip.half`, `Trip.bfloat`) |
+| `extend`, `truncate` | An extension and the later truncation to the same format give the operand (`Trip.half`, `Trip.bfloat`. Through `f64`: `Trip.halfDouble`, `Trip.bfloatDouble`, `Trip.singleDouble`) |
 | `twin` | A second old conversion of one operand repeats the choice of the first |
 | `constant` | An old conversion of a constant has a given permitted result |
 | `old`, `new` | No later instruction needs the result |
@@ -92,6 +93,12 @@ a region, and strict replay renders and checks the whole theorem again.
 One other NaN encoding is no refutation. The old set of results decides. This page freezes the case. Stage D closes F01 with
 a replay of the vector function (29D04).
 
+## Two roundings (29C03)
+
+A conversion of a finite value is one rounding. `f64` to `f16` through `f32` has two, so it is another function: at
+`0x3ff0020000008000` the results are `0x3c01` and `0x3c00`. The same applies to `bf16` at `0x3ff0100000800000`. No rule joins the
+two paths, and `gmir diff` refutes both directions.
+
 ## Limits
 
 These forms give no verdict, with a reason:
@@ -103,7 +110,6 @@ These forms give no verdict, with a reason:
 - The new side adds a conversion that no old conversion covers, also if the operand is a constant number. `gmir diff` finds
   a counterexample if there is one.
 - A conditional block that becomes empty. This is a limit of the alignment for all operations.
-- `f64` to a narrow format and back: the search has no rule for the pair.
 
 `WAITS FOR 29-A` (batch A): function verdicts in other denormal modes (29A10, 29A11), and the defects `statement-half`, `statement-s16` and
 `mode-only` of the ledger. The first two are in `gmir verify FILE`, which this family does not use.

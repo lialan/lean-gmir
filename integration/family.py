@@ -245,6 +245,7 @@ def check(family, name):
         want(callable(op.types), "types is missing")
         want(op.copy or callable(op.run), "run is missing")
         want(type(op.stable) is bool, "stable is missing")
+        want(type(op.derived) is bool, "derived must be bool")
         texts = op.lean if type(op.lean) is tuple else (op.lean,)
         want((op.lean is not None) + bool(op.copy) + bool(op.expand) == 1, "set exactly one of lean, expand and copy")
         want(op.lean is None or all(callable(x) or type(x) is str and x for x in texts), "lean is missing")

@@ -1066,14 +1066,19 @@
     "trip": {
      "kind": "P",
      "expected": "extend, then truncate, for each pair of formats",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c01",
+      "test_region_convert.Lean.test_theorems"
+     ]
     },
     "reverse": {
      "kind": "R",
      "expected": "truncate to f16, then extend, at 1 + 2^-23",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c01"
+     ]
     }
    }
   },
@@ -1083,20 +1088,26 @@
     "f16": {
      "kind": "P",
      "expected": "1 + 2^-11 and its two neighbors",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c02"
+     ]
     },
     "bf16": {
      "kind": "P",
      "expected": "1 + 2^-8 and its two neighbors",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c02"
+     ]
     },
     "shared": {
      "kind": "R",
      "expected": "The f16 limit in the place of the bf16 limit",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c02"
+     ]
     }
    }
   },
@@ -1106,14 +1117,20 @@
     "twice": {
      "kind": "R",
      "expected": "f64 to f16 directly, to a path through f32, at 1 + 2^-11 + 2^-25, and the opposite",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c03",
+      "test_region_convert.Production.test_each_refutation_has_a_state"
+     ]
     },
     "bf16": {
      "kind": "R",
      "expected": "f64 to bf16 directly, to a path through f32 with two ordinary roundings, at 1 + 2^-8 + 2^-29",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c03",
+      "test_region_convert.Production.test_each_refutation_has_a_state"
+     ]
     }
    }
   },
@@ -1123,32 +1140,45 @@
     "values": {
      "kind": "P",
      "expected": "1.75 and -1.75, -0, and -0.5 to unsigned, which is 0",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c04"
+     ]
     },
     "truncated": {
      "kind": "P",
      "expected": "127.5 and -128.5 to i8 are in range after the truncation: 127 and -128",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c04"
+     ]
     },
     "limits": {
      "kind": "P",
      "expected": "The last value in range and the first one out of range, for i8, i16, i32 and i64",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c04",
+      "test_region_convert.Table.test_rows"
+     ]
     },
     "poison": {
      "kind": "P",
      "expected": "NaN, both infinities and a value out of range are poison, so each target result is permitted",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c04",
+      "test_region_convert.Table.test_all_f16_operands",
+      "test_region_convert.Table.test_all_bf16_operands"
+     ]
     },
     "new_poison": {
      "kind": "R",
      "expected": "A target with a new poison result",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c04"
+     ]
     }
    }
   },
@@ -1158,38 +1188,52 @@
     "limits": {
      "kind": "P",
      "expected": "300 and -200 to i8, signed and unsigned",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05"
+     ]
     },
     "special": {
      "kind": "P",
      "expected": "NaN gives 0, and an infinity gives the limit",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05"
+     ]
     },
     "modular": {
      "kind": "R",
      "expected": "The low bits in the place of the limit",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05"
+     ]
     },
     "to_sat": {
      "kind": "P",
      "expected": "The ordinary conversion to the saturating one",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05",
+      "test_region_convert.Lean.test_theorems"
+     ]
     },
     "from_sat": {
      "kind": "R",
      "expected": "The saturating conversion to the ordinary one. The poison is in the target",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05",
+      "test_region_convert.Lean.test_theorems"
+     ]
     },
     "half_i64": {
      "kind": "R",
      "expected": "The candidate of forms.json: G_FPTOSI_SAT f16 to i64 through i32 with a zero extension",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c05"
+     ]
     }
    }
   },
@@ -1199,20 +1243,28 @@
     "ties": {
      "kind": "P",
      "expected": "2^24, 2^24 + 1 and 2^24 + 2 to f32, 2^53 + 1 to f64, and 2^24 + 2^16 + 1 to bf16",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c06",
+      "test_region_convert.Forgery.test_forged_integer_constant",
+      "test_region_convert.Search.test_the_bf16_sequences"
+     ]
     },
     "signed": {
      "kind": "R",
      "expected": "The same bits as signed and as unsigned",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c06"
+     ]
     },
     "negative": {
      "kind": "P",
      "expected": "-8 to f32 is exact. -(2^24 + 1) to f32 and -(2^53 + 1) to f64 are rounded",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c06"
+     ]
     }
    }
   },
@@ -1222,20 +1274,29 @@
     "bounded": {
      "kind": "P",
      "expected": "int to fp to int for a range that the integer facts of Phase 2.7 give",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c07",
+      "test_region_convert.Lean.test_the_strategy_needs_a_bound"
+     ]
     },
     "guarded": {
      "kind": "P",
      "expected": "The same with a bound from a branch",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "WAITS FOR 29-C",
+     "evidence": [
+      "test_region_convert.Contexts.test_a_guarded_trip_has_no_wrong_verdict"
+     ],
+     "closes": "29-C"
     },
     "unbounded": {
      "kind": "R",
      "expected": "2^24 + 1 through f32",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_region_convert.Production.test_29c07",
+      "test_region_convert.Lean.test_the_strategy_needs_a_bound"
+     ]
     }
    }
   },

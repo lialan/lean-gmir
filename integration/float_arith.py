@@ -7,6 +7,7 @@ from fractions import Fraction
 from math import isqrt
 
 from float_format import cast_value, nan_result, rounded, carried
+from region_convert import from_integer
 
 # The opcode -> the constructor of `GMIR.FPArithOp`.
 BINARY = {"G_FADD": "add", "G_FSUB": "sub", "G_FMUL": "mul", "G_FDIV": "div"}
@@ -57,6 +58,8 @@ def nans(f, xs):
 def exact(inst, formats, xs):
     """The result of a site that is not a NaN, or None. `inst` is a site of region_float.py, and `xs` are its operands."""
     kind, f = inst[0], formats[0]
+    if kind == "int":
+        return from_integer(inst[1], f, inst[2], *xs)
     if any(map(f.is_nan, xs)):
         return None
     if kind == "arith":

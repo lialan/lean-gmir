@@ -1,5 +1,6 @@
 import GMIR.FPConvert
 import GMIR.BFloat
+import GMIR.FactFolds
 
 /-!
 Conversions between integers and floating point (Phase 2.9, C1: 29C04 to 29C07).
@@ -305,8 +306,8 @@ def back (sat s : Bool) {f v : Nat} (x : Expr f) : Expr v := if sat then .fromFP
 
 /-- 29C07, the interface for an integer fact: the magnitude of `x` is at most the limit of the format.
 
-WAITS FOR 2.7 A: a fact of an edge or of another block gives `fact`. The theorems below get it from the
-width of the integer and from the mask of a G_AND. -/
+`trip_width` and `trip_masked` get it from the width of the integer and from the mask of a G_AND. `boundFact` gets it from an
+equation or a premise of a local statement, so from the facts of region_facts.py. There is no second known-bits analysis. -/
 theorem trip_bounded (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (hf : f = 16 ∨ f = 32 ∨ f = 64)
     (fact : ∀ y, x.eval e = .val y → (number s y).natAbs ≤ exactLimit f) :
     (back sat s (.toFP s x : Expr f) : Expr v).eval e = x.eval e := by
@@ -358,6 +359,83 @@ theorem trip_masked (e : Env) (sat s : Bool) {f v : Nat} (x : Expr v) (m : BitVe
     (back sat s (.toFP s (.bin .and x (.lit m)) : Expr f) : Expr v).eval e = (Expr.bin .and x (.lit m)).eval e :=
   trip_bounded e sat s _ hf fun y h => Nat.le_trans (mask_fact e s x m sign y h) small
 
+/-! ### The bound from the equations of a local statement
+
+A fact of Phase 2.7 is an equation or a premise in the local statement (GMIR/Facts.lean). `roundTrip` evaluates the statement
+on defined operands, and then one of these four equations removes the round trip. `boundFact` proves its bound from the value
+of the integer. So the bound of `x` has no second analysis: a mask, a shift, an extension or a premise is in the value. -/
+
+section Values
+variable {v : Nat} (f : Nat) (hf : f = 16 ∨ f = 32 ∨ f = 64) (y : BitVec v)
+
+include hf in
+theorem value_of (s : Bool) (h : (number s y).natAbs ≤ exactLimit f) :
+    truncateFP s (.val (fromInteger f (number s y))) = .val y ∧ saturatingInteger v s (fromInteger f (number s y)) = y := by
+  obtain ⟨n, i⟩ := exact_integer hf h v
+  simp only [truncate_eq, integer_eq, saturatingInteger, n, i, sat_number, Bool.false_eq_true, ite_false, ite_true, and_self]
+
+include hf in
+theorem trip_ui (h : y.toNat ≤ exactLimit f) : truncateFP false (.val (fromInteger f (y.toNat : Int))) = .val y :=
+  (value_of f hf y false (by simpa [number] using h)).1
+
+include hf in
+theorem trip_ui_sat (h : y.toNat ≤ exactLimit f) : saturatingInteger v false (fromInteger f (y.toNat : Int)) = y :=
+  (value_of f hf y false (by simpa [number] using h)).2
+
+include hf in
+theorem trip_si (h : y.toInt.natAbs ≤ exactLimit f) : truncateFP true (.val (fromInteger f y.toInt)) = .val y :=
+  (value_of f hf y true (by simpa [number] using h)).1
+
+include hf in
+theorem trip_si_sat (h : y.toInt.natAbs ≤ exactLimit f) : saturatingInteger v true (fromInteger f y.toInt) = y :=
+  (value_of f hf y true (by simpa [number] using h)).2
+
+end Values
+
+theorem convert_val (s : Bool) {v w : Nat} (x : BitVec v) :
+    (convert s (.val x) : Value w) = .val (fromInteger w (if s then x.toInt else (x.toNat : Int))) := rfl
+theorem convert_poison (s : Bool) {v w : Nat} : (convert s (.poison : Value v) : Value w) = .poison := rfl
+
+theorem exactLimit_half : exactLimit 16 = 2048 := by decide +kernel
+theorem exactLimit_single : exactLimit 32 = 16777216 := by decide +kernel
+theorem exactLimit_double : exactLimit 64 = 9007199254740992 := by decide +kernel
+
+theorem and_le {w : Nat} (x m : BitVec w) (n : Nat) (h : m.toNat ≤ n) : (x &&& m).toNat ≤ n := by
+  rw [BitVec.toNat_and]; exact Nat.le_trans Nat.and_le_right h
+theorem le_and {w : Nat} (x m : BitVec w) (n : Nat) (h : m.toNat ≤ n) : (m &&& x).toNat ≤ n := by
+  rw [BitVec.toNat_and]; exact Nat.le_trans Nat.and_le_left h
+theorem lshr_le {w : Nat} (x : BitVec w) (k n : Nat) (h : (2 ^ w - 1) / 2 ^ k ≤ n) : (x >>> k).toNat ≤ n := by
+  rw [BitVec.toNat_ushiftRight, Nat.shiftRight_eq_div_pow]
+  exact Nat.le_trans (Nat.div_le_div_right (by have := x.isLt; omega)) h
+theorem zext_le {w v : Nat} (x : BitVec w) (n : Nat) (h : 2 ^ w - 1 ≤ n) : (x.setWidth v).toNat ≤ n := by
+  rw [BitVec.toNat_setWidth]; exact Nat.le_trans (Nat.mod_le _ _) (by have := x.isLt; omega)
+
+/-- A signed value with a clear sign bit is its unsigned value. -/
+theorem signed_le {w n : Nat} (x : BitVec w) (h : x.toNat ≤ n) (sign : 2 * n < 2 ^ w) : x.toInt.natAbs ≤ n := by
+  rw [BitVec.toInt_eq_toNat_of_lt (by omega)]; simpa using h
+
+theorem sext_le {w v n : Nat} (x : BitVec w) (le : w ≤ v) (h : 2 ^ (w - 1) ≤ n) : (x.signExtend v).toInt.natAbs ≤ n := by
+  rw [BitVec.toInt_signExtend_of_le le]
+  have a := BitVec.toInt_lt (x := x)
+  have b := BitVec.le_toInt (x := x)
+  have q : (2 : Int) ^ (w - 1) = ((2 ^ (w - 1) : Nat) : Int) := by simp
+  omega
+
+/-- The bound of one round trip, from the value or from a premise. -/
+macro "boundFact" : tactic => `(tactic| (
+  try simp only [exactLimit_half, exactLimit_single, exactLimit_double]
+  first
+  | exact and_le _ _ _ (by decide)
+  | exact le_and _ _ _ (by decide)
+  | exact lshr_le _ _ _ (by decide)
+  | exact zext_le _ _ (by decide)
+  | exact sext_le _ (by decide) (by decide)
+  | exact Nat.le_trans (signed_le _ (and_le _ _ _ (Nat.le_refl _)) (by decide)) (by decide)
+  | exact Nat.le_trans (signed_le _ (lshr_le _ _ _ (Nat.le_refl _)) (by decide)) (by decide)
+  | exact Nat.le_trans (signed_le _ (zext_le _ _ (Nat.le_refl _)) (by decide)) (by decide)
+  | (simp only [FactFolds.ult_iff, FactFolds.ule_iff, BitVec.reduceToNat] at *; omega)
+  | (simp only [FactFolds.ult_iff, FactFolds.ule_iff, BitVec.reduceToNat] at *; exact signed_le _ (by omega) (by decide))))
+
 /-- A binary32 value to bf16 and back to binary32: the instructions of `region_convert.bfloat_steps`. -/
 def throughBFloat (x : Expr 32) : Expr 32 :=
   .shl (.resize false (.resize false (.lshr (.bin .add (.bin .add x (.lit 0x7fff#32))
@@ -374,6 +452,39 @@ theorem bfloat_exact {i : Int} (h : i.natAbs ≤ 256) :
   have e : (if decide (i < 0) then -((i.natAbs : Nat) : Int) else (i.natAbs : Nat)) = i := by
     simp only [decide_eq_true_eq]; split <;> omega
   simpa only [e] using k
+
+theorem bfloat_ui {v : Nat} (y : BitVec v) (h : y.toNat ≤ 256) :
+    ((((fromInteger 32 (y.toNat : Int) + 0x7fff#32 + ((fromInteger 32 (y.toNat : Int) >>> 16) &&& 1#32)) >>> 16).setWidth 16
+      ).setWidth 32 <<< 16 : BitVec 32) = fromInteger 32 (y.toNat : Int) := bfloat_exact (by simpa using h)
+
+theorem bfloat_si {v : Nat} (y : BitVec v) (h : y.toInt.natAbs ≤ 256) :
+    ((((fromInteger 32 y.toInt + 0x7fff#32 + ((fromInteger 32 y.toInt >>> 16) &&& 1#32)) >>> 16).setWidth 16
+      ).setWidth 32 <<< 16 : BitVec 32) = fromInteger 32 y.toInt := bfloat_exact h
+
+open DivisionFolds FactFolds in
+/-- Remove each round trip of an integer with a bound, then close the goals that stay. The strategy `roundTrip`. -/
+macro "roundTrips" : tactic => `(tactic| (
+  -- No `rfl` and no `trivial` before the rewrites: each of them would compute a conversion.
+  all_goals simp only [convert_val, convert_poison, truncateFP_poison, add, sub, band, bor, bxor, requireBit, strict_val,
+    DivisionFolds.strict_left, DivisionFolds.strict_right, strict_if_left, strict_if_right, compare_val, compare_left, compare_right, compare_if_left,
+    compare_if_right, choose_val, choose_poison, choose_if, resize_val, resize_poison, resize_if, shift_val, shift_left,
+    shift_right, shift_if_left, shift_if_right, ofBool_iff, DivisionFolds.refines_poison, refines_if, refines_of_if, BitVec.reduceToNat,
+    Nat.reduceLT, Bool.false_eq_true, ite_false, ite_true, if_false, if_true, implies_true, and_true, true_and]
+  all_goals repeat' (first | with_reducible (refine ⟨?_, ?_⟩) | with_reducible intro _)
+  all_goals try simp (disch := boundFact) only [bfloat_ui, bfloat_si]
+  all_goals try simp (disch := boundFact) only [
+    trip_ui 16 (.inl rfl), trip_ui 32 (.inr (.inl rfl)), trip_ui 64 (.inr (.inr rfl)),
+    trip_ui_sat 16 (.inl rfl), trip_ui_sat 32 (.inr (.inl rfl)), trip_ui_sat 64 (.inr (.inr rfl)),
+    trip_si 16 (.inl rfl), trip_si 32 (.inr (.inl rfl)), trip_si 64 (.inr (.inr rfl)),
+    trip_si_sat 16 (.inl rfl), trip_si_sat 32 (.inr (.inl rfl)), trip_si_sat 64 (.inr (.inr rfl))]
+  all_goals first
+    | with_reducible rfl
+    -- A conversion that stays has no bound. `proof.prove_batch` reads the message as an open goal.
+    | ((first
+        | fail_if_success (conv => pattern (fromInteger _ _))
+        | fail "tactic failed: a conversion has no bound")
+       divisionCases
+       all_goals factFold)))
 
 /-- 29C07 for bf16, the interface for an integer fact: the magnitude of `x` is at most 256. -/
 theorem trip_bfloat_bounded (e : Env) (sat s : Bool) {v : Nat} (x : Expr v)

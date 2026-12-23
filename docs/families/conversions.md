@@ -1,13 +1,82 @@
 # Conversions between integers and floating point
 
 Declaration: [conversions.py](../../integration/families/conversions.py). Manual: [Instruction families](../families.md).
+Scope: Phase 2.9, items 29C01 to 29C07. The expected results are in [ledger.json](../phase29/ledger.json) and
+[convert_cases.py](../../tests/convert_cases.py).
 
-| Opcodes | Value |
-| --- | --- |
-| `G_SITOFP`, `G_UITOFP` | The rounded value of the integer |
-| `G_FPTOSI`, `G_FPTOUI` | The integer part, or poison if it does not fit |
-| `G_FPTOSI_SAT`, `G_FPTOUI_SAT` | The integer part, limited to the type. A NaN gives zero |
+| Opcodes | Rounding | NaN | Infinity, or out of range |
+| --- | --- | --- | --- |
+| `G_SITOFP`, `G_UITOFP` | To nearest, ties to even. The integer 0 gives +0 | No operand is a NaN | Infinity after an overflow |
+| `G_FPTOSI`, `G_FPTOUI` | Toward zero | Poison | Poison |
+| `G_FPTOSI_SAT`, `G_FPTOUI_SAT` | Toward zero | 0 | The nearest limit of the integer type |
 
-The operations are `derived`: the types of a graph do not name a floating-point format, so only the family
-[floats](floats.md) writes them. The step `conversion` uses the rules of `region_convert.py`.
-[Conversions](../phase29/conversions.md) has the widths, the sources and the limits.
+Source: LangRef.md at the model pin, `fptoui`, `fptosi`, `uitofp`, `sitofp`, `llvm.fptoui.sat.*` and `llvm.fptosi.sat.*`.
+
+- The range test is on the integer after the truncation. -0.5 to an unsigned type is 0, and -1 is poison.
+- The floating-point side is `f16`, `bf16`, `f32` or `f64`. The integer has 1 to 64 bits.
+- `s16` and `i16` name no format on the floating-point side (`fp-format-unknown`).
+- Each operation has one result, so a function with only these operations has no choice.
+
+The conversions between two formats, `G_FPEXT` and `G_FPTRUNC`, are in the family [floats](floats.md).
+
+## Reading
+
+The types of a graph do not name a floating-point format. So these operations are `derived`: only the function `lower` of the
+family `floats` writes them, after it read the declared types and the environment. A graph from another place has no meaning.
+
+The Lean evaluator selects a format by its width, and 16 bits are `f16`. So `bf16` has its own reading:
+
+| Conversion | Reading | Lean |
+| --- | --- | --- |
+| From `bf16` | The value is the upper half of a binary32 value | `bfloatTo_eq` |
+| An integer of at most 24 bits to `bf16` | Binary32 has the integer exactly. The step from there is the only rounding | `bfloatFrom_eq` |
+| An integer of more than 24 bits to `bf16` | One site `int` with one rounding. Two roundings through binary32 are wrong at 2^24 + 2^16 + 1 | `intValue` |
+
+## Environment
+
+A conversion needs the default rounding, so `strictfp` and the fast-math attributes give no verdict (`fp-environment`). A denormal
+mode has no effect: a subnormal operand gives the integer 0 (`toInt_small`), and no result is subnormal (`fromInteger_normal`).
+So these operations have a meaning in each denormal mode, if the function attribute and `machineFunctionInfo` agree. A
+`G_FPEXT` or `G_FPTRUNC` in the same function still needs the default mode.
+
+## Proof rules
+
+| Theorem | Rewrite | Condition |
+| --- | --- | --- |
+| `saturate` | The ordinary conversion to the saturating one | None. The opposite direction adds poison and has no rule |
+| `trip_width` | Integer to floating point and back, to the integer, in both directions | At most 11, 24 or 53 bits for `f16`, `f32`, `f64`. One bit more if signed |
+| `trip_masked` | The same for a `G_AND` with a constant | The mask is at most 2^11, 2^24 or 2^53. If signed, the mask clears the sign bit |
+| `trip_bfloat_width`, `trip_bfloat_masked` | The same two through `bf16` | At most 8 bits, 9 if signed. The mask is at most 2^8 |
+| `Trip.halfDouble`, `Trip.bfloatDouble`, `Trip.singleDouble` | `G_FPEXT` to `f64`, then `G_FPTRUNC` back, to the value | None |
+
+The step `conversion` gives the first four rules. Lean checks each condition again. The opcodes of the round trip must have the
+same sign.
+
+**Facts of integers (29C07).** The strategy `roundTrip` takes the bound from an integer fact of Phase 2.7. Such a fact is an
+equation or a premise of the local statement: a mask, a shift, an extension or a comparison. The tactic `boundFact` proves that
+the fact gives the bound, and one of the four equations `trip_ui`, `trip_ui_sat`, `trip_si` and `trip_si_sat` removes the round
+trip. There is no second analysis of known bits. If the bound is one bit too wide, the goal stays open.
+
+## Limits
+
+These correct pairs get no verdict. `OPEN` in `convert_cases.py` has the first two.
+
+- The new side adds a `G_FPEXT` before the conversion to an integer, and no old conversion covers it (`si_through_f64`).
+- A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
+- A bound from a branch (`GUARDED`, 29C07.guarded): `WAITS FOR 29-C`.
+
+These forms give no verdict, with a reason: a flag, for example `nneg` (29C08 to 29C15 in stage 29-C), an undef operand, and a
+vector (29D01).
+
+`gmir verify FILE` has a different reader. It takes `s16` as `f16`, and the defect `statement-s16-proved` of the ledger stays open
+for stage 29-C.
+
+## Tests
+
+```sh
+lake env lean tests/RegionConvert.lean
+PYTHONPATH=tests:region-core/tests python3 -B -S -m unittest test_region_convert
+```
+
+`float_reference.py` and `float_model.py` give the expected results and share no code with the product. The test compares each
+`f16` and `bf16` operand with them.

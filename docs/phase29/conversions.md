@@ -19,7 +19,7 @@ results and the environment.
 | --- | --- |
 | It has `G_SITOFP`, `G_UITOFP`, `G_FPTOSI`, `G_FPTOUI`, `G_FPTOSI_SAT` or `G_FPTOUI_SAT` on `f16`, `bf16`, `f32` or `f64`, and integer or bit operations | `PROVED` or `REFUTED`, by the function theorem |
 | It has `G_FPEXT` or `G_FPTRUNC` | function verdict in the default environment, by the rules of [Floating point](../families/floats.md) |
-| It converts an integer of more than 24 bits to `bf16` | no function verdict: WAITS FOR 2.9 A3 |
+| It converts an integer of more than 24 bits to `bf16` | `PROVED` or `REFUTED`, as an `FPProgram` with one site `int` |
 | It has a flag on a conversion, for example `nneg` | [Fast-math flags](fast-math.md) |
 
 An integer conversion has no NaN result and no free bit. It is deterministic, so
@@ -42,8 +42,8 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The source is
   0, and −1 to unsigned is poison.
 - The integer 0 gives +0.
 - The FP side is `f16`, `bf16`, `f32` or `f64`, and the integer has 1 to 64 bits.
-  An integer of more than 24 bits to `bf16` is a gap, because two roundings are
-  not one (WAITS FOR 2.9 A3).
+  An integer of more than 24 bits to `bf16` has one site with one rounding
+  (`intValue`), because two roundings are not one.
 - `s16` and `i16` name no format. A conversion on them is `fp-format-unknown`.
 
 `fromInteger_eq` connects the primitive for `G_SITOFP` with `FloatingFold.pack`,
@@ -73,7 +73,7 @@ denormal mode and the IEEE mode have no effect on an integer conversion:
 | `trip_width` | integer to FP and back, to the integer. Also the opposite direction | the width is at most 11, 24 or 53 bits (`f16`, `f32`, `f64`), and one more for a signed integer |
 | `trip_masked` | the same, for the result of `G_AND` with a constant | the mask is at most 2¹¹, 2²⁴ or 2⁵³. For a signed integer it also clears the sign bit |
 | `trip_bfloat_width`, `trip_bfloat_masked` | the same two through `bf16` | the width is at most 8, and 9 for a signed integer. The mask is at most 2⁸ |
-| `trip_region` | `G_FPEXT`, then `G_FPTRUNC`, to the value | `f16` or `bf16` through `f32`, and `f16` or `f32` through `f64` |
+| `trip_region` | `G_FPEXT`, then `G_FPTRUNC`, to the value | `f16` or `bf16` through `f32`, and `f16`, `bf16` or `f32` through `f64` |
 | `convertExtended`, `convertZeroExtended` | a conversion of an extended integer to the conversion of the integer | Phase 2.4 |
 
 `region_convert.rule` finds all of them except the last two in a local rewrite, also below a
@@ -90,29 +90,29 @@ fact of the 2.7 A draft.
 ## Expected results
 
 The table was written from LangRef before the first run. `ROWS` in
-`convert_cases.py` has 248 single conversions. They include each NaN class and
+`convert_cases.py` has 277 single conversions. They include each NaN class and
 each infinity for four formats and four widths.
 
 | ID | Case | Result |
 | --- | --- | --- |
-| 29C01 | `trip_f16_f64`, `trip_f32_f64` (and `trip_f16` of 29A05): extend, then truncate, to the value | proved |
+| 29C01 | `trip_f16_f64`, `trip_bf16_f64`, `trip_f32_f64` (and `trip_f16` of 29A05): extend, then truncate, to the value | proved |
 | 29C01 | `narrow_f32_f16`, `narrow_f32_bf16`: truncate, then extend, to the value | refuted at 1 + 2⁻²³ |
 | 29C02 | f32 to `f16` at 1 + 2⁻¹¹, and at the values directly below and above | 1, 1, 1 + 2⁻¹⁰ |
 | 29C02 | f32 to `bf16` at 1 + 2⁻⁸, and at the values directly below and above | 1, 1, 1 + 2⁻⁷ |
-| 29C02 | `f16_midpoint_bf16`: the `f16` threshold for `bf16` | refuted |
-| 29C03 | `round_twice`, `round_once`: f64 to `f16`, directly and through f32 | refuted at 1 + 2⁻¹¹ + 2⁻²⁵: `0x3c01` and `0x3c00` |
+| 29C02 | `f16_point_for_bf16`: the `f16` threshold for `bf16` | refuted |
+| 29C03 | `round_twice_f16`, `round_once_f16`: f64 to `f16`, directly and through f32 | refuted at 1 + 2⁻¹¹ + 2⁻²⁵: `0x3c01` and `0x3c00` |
 | 29C03 | `narrow_then_integer`: the f32 value below 2 to `i32`, directly and through `f16` | refuted: 1 and 2 |
 | 29C04 | ±1.75, −0, −0.5 to unsigned, 127.9 to `i8`, the limits of each width | value |
 | 29C04 | −1 to unsigned, NaN, ±∞, the first value out of range | poison |
-| 29C05 | `si_to_sat`, `ui_to_sat`, `si_to_sat_f16` | proved |
-| 29C05 | `sat_to_si`, `sat_to_ui` | refuted: the new side is poison |
+| 29C05 | `s_to_sat_*`, `u_to_sat_*` | proved |
+| 29C05 | `s_from_sat_*`, `u_from_sat_*` | refuted: the new side is poison |
 | 29C05 | 300 and −200 to `i8`: 127 and −128 signed, 255 and 0 unsigned | proved |
-| 29C05 | `sat_300_modular`, `sat_modular`: the low bits instead of the limit | refuted |
+| 29C05 | `sat_*_low_bits`, `sat_s_modular`, `sat_u_modular`: the low bits instead of the limit | refuted |
 | 29C06 | 2²⁴, 2²⁴ + 1, 2²⁴ + 2 in f32, 2⁵³ + 1 in f64, and negative values | ties to even |
-| 29C06 | `si_or_ui`, `ui_or_si`: the same bits as signed and unsigned | refuted |
-| 29C07 | `trip_*` with a width or a mask | proved |
-| 29C07 | `trip_ui_i32_f32`, `trip_si_i32_f32`, `trip_si_i16_f16`, `trip_masked_wide` | refuted: the integer is not exact |
-| 29C04 to 29C07 | `bf16_*`: the same operations with `bf16`, in both directions | proved and refuted |
+| 29C06 | `si_or_ui_*`, `ui_or_si_*`: the same bits as signed and unsigned | refuted |
+| 29C07 | `trip_*` with a width, `fact_*` with a mask, a shift or an extension | proved |
+| 29C07 | `trip_ui_i32_f32`, `trip_si_i32_f32`, `trip_si_i16_f16`, `fact_mask_wide` | refuted: the integer is not exact |
+| 29C04 to 29C07 | names with `bf16`: the same operations with `bf16`, in both directions | proved and refuted |
 | 29C06 | 257 and 259 to `bf16` | `0x4380` and `0x4382`, ties to even |
 
 A source with a poison result permits each target result. `ui_minus_one_is_poison`
@@ -123,7 +123,7 @@ is thus proved, and it is not evidence for the value 7.
 - A function verdict for `G_FPEXT` and `G_FPTRUNC` in another denormal mode: WAITS FOR 29-A.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
 - FP flags and `nneg`: [fast-math.md](fast-math.md).
-- An integer of more than 24 bits to `bf16`: WAITS FOR 2.9 A3.
+- A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).
 - Vectors: [vectors-memory.md](vectors-memory.md).
 
 ## Commands

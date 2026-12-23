@@ -51,6 +51,8 @@ def run_texts(here, texts):
     code, answer, err = replay(here / "out")
     if code:
         raise AssertionError(err)
+    if answer.get("status") != "ACCEPTED":
+        raise AssertionError(f"strict replay has the status {answer.get('status')!r}")
     return json.loads((here / "out/report.json").read_text())["functions"], answer["manifests"]
 
 

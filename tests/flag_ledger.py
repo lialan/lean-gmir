@@ -1,10 +1,11 @@
 """The evidence for 29C01 to 29C15. The rows for 29B01 to 29B13 are in float_ledger.py.
 
-    production   pairs of MIR functions with a verdict of `gmir diff`. PAIRS of convert_cases.py and fastmath_cases.py
-    functions    pairs with a theorem about the imported programs, for each `FPEnv`: CASES of convert_cases.py, CHOICES
-                 of fastmath_cases.py, and `guarded_trip`. They have no production verdict
+    production   pairs of MIR functions with a verdict of `gmir diff`. convert_cases.py, and PAIRS of fastmath_cases.py
+    functions    pairs with a theorem about the imported programs, for each `FPEnv`: CHOICES of fastmath_cases.py, and
+                 `guarded_phi`. They have no production verdict
     licences     pairs of LICENCES of fastmath_cases.py with `Licence.Permitted` or `Licence.Forbidden`
-    undecided    pairs of LICENCES without a claim, and forms of GAPS that the import refuses
+    undecided    pairs of LICENCES without a claim, forms of GAPS that the import refuses, and pairs of convert_cases.py
+                 without a verdict
     mathematics  theorems about values. They are not about a function
     tests        tests against the text of the pin or against a reference
     open         the missing part, with the stage that supplies it
@@ -12,12 +13,17 @@
 `Ledger` in tests/test_region_fastmath.py tests that each name exists, that each pair has one row, that each flag has a
 permitted case, a refused case and a case outside its permission, and that each theorem has an audit of its axioms.
 """
-from convert_cases import CASES as ROUNDINGS, PAIRS as CONVERSIONS
+import convert_cases
 from fastmath_cases import CHOICES, PAIRS
 
 AXIOM_LISTS = ("tests/RegionConvert.lean", "tests/RegionFastMath.lean", "tests/RegionLicence.lean", "tests/RegionTripFact.lean")
 C2 = "2.6 C2: production verdict and strict replay for a function with a choice"
 LICENCE = "2.6 C2: production verdict for a function with a rewrite flag"
+
+
+ALL = convert_cases.build()
+CONVERSIONS = {n: c for n, c in ALL.items() if c[3] in (convert_cases.PROVED, convert_cases.REFUTED)}
+UNDECIDED = {n: c for n, c in ALL.items() if n not in CONVERSIONS}
 
 
 def names(table, *prefixes):
@@ -33,27 +39,25 @@ def flag(prefix, **kw):
     return row(names(PAIRS, prefix), names(CHOICES, prefix), **kw)
 
 
-SATURATED = [n for n in CONVERSIONS if "sat" in n and "trip" not in n]
-TRIPS = [n for n in CONVERSIONS if "trip" in n]
-FROM = [n for n in CONVERSIONS if n not in (*SATURATED, *TRIPS) and n.startswith((
-    "si_2_", "si_negative", "si_or_ui", "ui_or_si", "zext_", "sext_", "bf16_257", "bf16_259", "bf16_negative", "bf16_si_or_ui",
-    "bf16_zext_", "bf16_sext_"))]
-TO = [n for n in CONVERSIONS if n not in (*SATURATED, *TRIPS, *FROM, "ui_nneg")]
+def of(item, *more):
+    """The pairs of convert_cases.py with a case of the item, and `more`."""
+    return [*(n for n, c in CONVERSIONS.items() if any(x.startswith(item + ".") for x in c[0])), *more]
+
+
 TABLE = "test_region_convert.Table."
 MEANING = "test_region_fastmath.Meaning."
 
 LEDGER = {
-    "29C01": row(functions=["trip_f16_f64", "trip_f32_f64", "narrow_f32_f16", "narrow_f32_bf16"],
-                 mathematics=["trip_region", "FPRound.trip_16_32"], missing=[C2]),
-    "29C02": row(functions=[n for n in ROUNDINGS if "tie" in n or "above" in n or "below" in n or "midpoint" in n], missing=[C2]),
-    "29C03": row(functions=["round_twice", "round_once", "narrow_then_integer"],
-                 tests=["test_region_convert.Execution.test_two_roundings"], missing=[C2]),
-    "29C04": row(TO, mathematics=["truncate_eq", "bfloatTo_eq"],
-                 tests=[TABLE + "test_rows", TABLE + "test_all_f16_operands", TABLE + "test_all_bf16_operands"]),
-    "29C05": row(SATURATED, mathematics=["saturate"], tests=[TABLE + "test_the_saturating_result_refines_the_ordinary_one"]),
-    "29C06": row(FROM, mathematics=["fromInteger_eq", "bfloatFrom_eq"], tests=[TABLE + "test_random_operands"],
-                 missing=["2.9 A3: an integer of more than 24 bits to bf16"]),
-    "29C07": row(TRIPS, functions=["guarded_trip", "guarded_trip_wide"],
+    "29C01": row(of("29C01"), mathematics=["trip_region", "FPRound.trip_16_32"]),
+    "29C02": row(of("29C02")),
+    "29C03": row(of("29C03", "narrow_then_integer"), tests=["test_region_convert.Execution.test_two_roundings"]),
+    "29C04": row(of("29C04", "bf16_or_f16"), undecided=["si_through_f64"], mathematics=["truncate_eq", "bfloatTo_eq"],
+                 tests=[TABLE + "test_rows", TABLE + "test_all_f16_operands", TABLE + "test_all_bf16_operands"],
+                 missing=["a rule for a conversion that only the new side has"]),
+    "29C05": row(of("29C05"), mathematics=["saturate"], tests=[TABLE + "test_the_saturating_result_refines_the_ordinary_one"]),
+    "29C06": row(of("29C06", "site_and_masks", "site_of_other_value"), undecided=["type_s16", "unused_s16"],
+                 mathematics=["fromInteger_eq", "bfloatFrom_eq"], tests=[TABLE + "test_random_operands"]),
+    "29C07": row(of("29C07"), functions=["guarded_phi", "guarded_phi_wide"], undecided=["fact_zext_i32_bf16"],
                  mathematics=["trip_bounded", "trip_width", "trip_masked", "trip_rule", "needs_the_fact"],
                  missing=["2.7 A: the search for a fact of an edge in the production path"]),
     "29C08": flag("nnan_", undecided=["nnan_fmad", "nnan_s16", "nnan_undefined"], mathematics=["guard_select", "nan_mask"],

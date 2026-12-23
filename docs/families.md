@@ -9,7 +9,7 @@ modules read the declarations. They have no list of operations.
 
 | Subject | Field | Reader |
 | --- | --- | --- |
-| Operand and type rules | `Operation.operands`, `types`, `limits`, `gap`, `declared`, `formats`, `variadic`, `literals` | `region_graph.py`, `region_program.py` |
+| Operand and type rules | `Operation.operands`, `types`, `limits`, `gap`, `declared`, `formats`, `variadic`, `literals`, `derived` | `region_graph.py`, `region_program.py` |
 | Immediate | `Operation.immediate` | `region_graph.py`, `mir.py` |
 | Results | `Operation.outs`, and one `lean` text for each result | `region_program.py` |
 | Flags | `Operation.flags` | `mir.py`, `region_program.py` |
@@ -101,6 +101,9 @@ A constructor of `Expr` has one definition for local statements, programs, repla
 needs lines in `GMIR/Region.lean`, `GMIR/Decode.lean`, `GMIR/Mono.lean` and each other file with a complete match on `Expr`.
 The families cannot move these lines, because a second definition would be a second semantics. Use `expand` if
 it can state the value.
+
+If the types of a graph do not decide the meaning, `lower` can write an operation that is `derived`. The reader of MIR gives
+such an opcode no meaning. [conversions](families/conversions.md) is an example.
 
 ### Lines that two branches add
 

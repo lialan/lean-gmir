@@ -53,7 +53,7 @@ def sites_of(text, name, side, other):
     except Gap as exc:
         modes = str(exc)
     graph, licence = region_float.with_sites(graph_of(text, name, side, other=lambda: other).doc, modes,
-                                             region_float.environment(text, name, conversion=True), architecture(text) == "amdgcn")
+                                             region_float.environment(text, name), architecture(text) == "amdgcn")
     if licence:
         raise Unsupported("fp-flags")  # The claim has no rule for a rewrite flag.
     return graph

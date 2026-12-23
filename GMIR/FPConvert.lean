@@ -1,5 +1,5 @@
+import GMIR.FPFits
 import GMIR.FPProgram
-import GMIR.FPRound
 
 /-!
 Precision and integer conversions (Phase 2.9, C1: 29C01, 29C04 to 29C07).
@@ -15,6 +15,8 @@ module connects the three primitives with one rounding (`fromInteger_eq`,
 
 namespace GMIR.FPConvert
 open RegionCore FloatingFold FPBits FPRound
+
+set_option exponentiation.threshold 1100
 
 /-! ## 29C01: each value and each NaN, there and back -/
 
@@ -97,25 +99,116 @@ theorem trip_single_double {x : Nat} (lt : x < 2 ^ 32) : tripOK .single .double 
         carry, Nat.reducePow, Nat.reduceSub, Nat.reduceLeDiff, ite_true, ite_false, Bool.and_eq_true, beq_iff_eq,
         bne_iff_ne] <;> omega
 
+/-! ## `bf16` through `f64`
+
+`bf16` has no width of its own in `FloatingFold`, so the proof goes through the `f32` pattern with the same value. -/
+
+theorem units_double (y : BitVec 64) : FPFormat.double.units y.toNat = units y := by
+  have h : hidden 64 = 2 ^ FPFormat.double.frac := by decide +kernel
+  rw [FPFormat.units_mag (by simp [FPFormat.all])]
+  simp only [units, h, magnitude, Nat.shiftLeft_eq, FPFormat.magUnits]
+  rfl
+
+theorem units_single (y : BitVec 32) : FPFormat.single.units y.toNat = units y := by
+  have h : hidden 32 = 2 ^ FPFormat.single.frac := by decide +kernel
+  rw [FPFormat.units_mag (by simp [FPFormat.all])]
+  simp only [units, h, magnitude, Nat.shiftLeft_eq, FPFormat.magUnits]
+  rfl
+
+theorem double_bfloat {x : Nat} (lt : x < 65536) (fin : FPFormat.bfloat.exponent x ≠ FPFormat.bfloat.top) :
+    castValue .double .bfloat (castValue .bfloat .double x) = x ∧ castValue .bfloat .double x < 2 ^ 64 ∧
+      FPFormat.double.isNaN (castValue .bfloat .double x) = false := by
+  have t : (BitVec.ofNat 32 (x * 65536)).toNat = x * 65536 := by
+    rw [BitVec.toNat_ofNat]; exact Nat.mod_eq_of_lt (by omega)
+  have f : magnitude (BitVec.ofNat 32 (x * 65536)) < infinity 32 := by
+    rw [magnitude, t, show infinity 32 = 2139095040 by decide +kernel]
+    simp only [FPFormat.exponent, FPFormat.top, FPFormat.bfloat, Nat.reducePow, Nat.reduceSub] at fin ⊢
+    omega
+  obtain ⟨fit, small⟩ := widen_fits (v := 64) (d := 925) (b := 278) f (by decide) (by decide +kernel) (by decide +kernel)
+  have wide := resize_fits (v := 64) (d := 925) (by decide +kernel) f fit small
+  have top := infinity_lt 64 small
+  have c : castValue .bfloat .double x = (resize 64 (BitVec.ofNat 32 (x * 65536))).toNat := by
+    rw [castValue, ite_eq_left rfl, ite_eq_right (by decide)]; rfl
+  have m := withSign_magnitude (v := 64) (by decide) (BitVec.ofNat 32 (x * 65536)).msb top
+  have value := units_pattern (v := 64) (by decide) (BitVec.ofNat 32 (x * 65536)).msb fit small
+  have msb := withSign_msb (v := 64) (by decide) (BitVec.ofNat 32 (x * 65536)).msb top
+  rw [← wide] at m value msb
+  rw [c]
+  generalize resize 64 (BitVec.ofNat 32 (x * 65536)) = y at m value msb
+  have e : FPFormat.double.exponent y.toNat ≠ FPFormat.double.top := by
+    have l : magnitude y < infinity 64 := by rw [m]; exact small
+    rw [magnitude, show infinity 64 = 9218868437227405312 by decide +kernel] at l
+    simp only [FPFormat.exponent, FPFormat.top, FPFormat.double, Nat.reducePow, Nat.reduceSub] at l ⊢
+    omega
+  have s : (FPFormat.double.sign y.toNat == 1) = (FPFormat.bfloat.sign x == 1) := by
+    have a : y.msb = (FPFormat.double.sign y.toNat == 1) := by
+      have := y.isLt
+      rw [BitVec.msb_eq_decide, Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq]
+      simp only [FPFormat.sign, FPFormat.double, Nat.reducePow, Nat.reduceSub] at this ⊢; omega
+    have b : (BitVec.ofNat 32 (x * 65536)).msb = (FPFormat.bfloat.sign x == 1) := by
+      rw [BitVec.msb_eq_decide, t, Bool.eq_iff_iff, decide_eq_true_eq, beq_iff_eq]
+      simp only [FPFormat.sign, FPFormat.bfloat, Nat.reducePow, Nat.reduceSub]; omega
+    rw [← a, msb, b]
+  refine ⟨?_, y.isLt, by simp [FPFormat.isNaN, e]⟩
+  rw [castValue_round (by simp [FPFormat.all]) (by simp [FPFormat.all]) (by decide) y.isLt e, s, units_double, value]
+  have u : units (BitVec.ofNat 32 (x * 65536)) = FPFormat.bfloat.units x * 65536 := by
+    rw [← units_single, t]; exact units_bfloat x
+  have scale : 65536 * 2 ^ 925 * FPFormat.bfloat.one = FPFormat.double.one := by decide +kernel
+  have r := round_scale .bfloat (FPFormat.bfloat.sign x == 1) (FPFormat.bfloat.units x) 1 (c := FPFormat.double.one)
+    (Nat.two_pow_pos _)
+  rw [u, Nat.mul_assoc, Nat.mul_assoc, ← Nat.mul_assoc 65536, scale]
+  rw [Nat.one_mul] at r
+  rw [r, FPFormat.round_eq]
+  have exact := FPFormat.roundBits_exact .bfloat (FPFormat.bfloat.sign x == 1)
+    (x % 2 ^ (FPFormat.bfloat.width - 1)) (b := 1) (by decide)
+  rw [← FPFormat.units_mag (by simp [FPFormat.all]), Nat.mul_one] at exact
+  rw [exact]
+  simp only [FPFormat.exponent, FPFormat.top, FPFormat.sign, FPFormat.bfloat, Nat.reducePow,
+    Nat.reduceSub, Nat.reduceMul, beq_iff_eq] at lt fin ⊢
+  split <;> omega
+
+theorem trip_bfloat_double {x : Nat} (lt : x < 2 ^ 16) : tripOK .bfloat .double x = true := by
+  by_cases fin : FPFormat.bfloat.exponent x = FPFormat.bfloat.top
+  · by_cases fr : x % 128 = 0
+    · have e : x = 32640 ∨ x = 65408 := by
+        simp only [FPFormat.exponent, FPFormat.top, FPFormat.bfloat, Nat.reducePow, Nat.reduceSub] at fin lt; omega
+      rcases e with rfl | rfl <;> decide +kernel
+    · simp only [FPFormat.exponent, FPFormat.top, FPFormat.bfloat, Nat.reducePow, Nat.reduceSub] at fin lt
+      refine trip_of_nan (y := x / 32768 * 2 ^ 63 + 2047 * 2 ^ 52 + x % 128 * 2 ^ 45) ?_ ?_ ?_ ?_ lt ?_ ?_ ?_ <;>
+        simp only [castUnchanged, FPFormat.isNaN, FPFormat.nan, FPFormat.encode, FPFormat.sign, FPFormat.quietBit,
+          FPFormat.payload, FPFormat.exponent, FPFormat.fraction, FPFormat.top, FPFormat.bfloat, FPFormat.double,
+          carry, Nat.reducePow, Nat.reduceSub, Nat.reduceLeDiff, ite_true, ite_false, Bool.and_eq_true, beq_iff_eq,
+          bne_iff_ne] <;> omega
+  · obtain ⟨back, small, ny⟩ := double_bfloat lt fin
+    have n : FPFormat.bfloat.isNaN x = false := by simp [FPFormat.isNaN, fin]
+    have lx : x < 2 ^ FPFormat.bfloat.width := lt
+    have ly : castValue .bfloat .double x < 2 ^ FPFormat.double.width := small
+    simp [tripOK, tripVia, stepOK, n, ny, back, lx, ly]
+
+/-! The pairs of a narrow and a wide format for `FPSim.extend` and `FPSim.truncate`. `Trip.half` and `Trip.bfloat`
+are the pairs with `f32`. No other pair of formats has a narrow and a wide side. -/
+
+theorem Trip.halfDouble : Trip .half .double := ⟨by decide, by decide, by decide, fun _ lt => trip_half_double lt⟩
+theorem Trip.bfloatDouble : Trip .bfloat .double := ⟨by decide, by decide, by decide, fun _ lt => trip_bfloat_double lt⟩
+theorem Trip.singleDouble : Trip .single .double := ⟨by decide, by decide, by decide, fun _ lt => trip_single_double lt⟩
+
 /-- The pairs of a narrow and a wide format where extend, then truncate, can return each operand. -/
 def tripPairs : List (FPFormat × FPFormat) :=
-  [(.half, .single), (.bfloat, .single), (.half, .double), (.single, .double)]
+  [(.half, .single), (.bfloat, .single), (.half, .double), (.bfloat, .double), (.single, .double)]
 
-theorem trip_pairs {a b : FPFormat} (h : (a, b) ∈ tripPairs) {x : Nat} (lt : x < 2 ^ a.width) : tripOK a b x = true := by
+theorem trip_pairs {a b : FPFormat} (h : (a, b) ∈ tripPairs) : Trip a b := by
   simp only [tripPairs, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at h
-  rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
-  · exact trip_half lt
-  · exact trip_bfloat lt
-  · exact trip_half_double lt
-  · exact trip_single_double lt
+  rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  · exact GMIR.Trip.half
+  · exact GMIR.Trip.bfloat
+  · exact Trip.halfDouble
+  · exact Trip.bfloatDouble
+  · exact Trip.singleDouble
 
 /-- 29C01: the region of the fold `G_FPTRUNC (G_FPEXT x) => x` for each pair of `tripPairs`. -/
 theorem trip_region {a b : FPFormat} (h : (a, b) ∈ tripPairs) (x x' y z : Nat) :
     FPValid [.cast a b y x, .cast b a z y] [] [(a.width, x, x')] [(a.width, z, x')] := by
-  have wide : 6 ≤ 2 ^ a.coins ∧ 6 ≤ 2 ^ b.coins := by
-    simp only [tripPairs, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at h
-    rcases h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> decide
-  obtain ⟨c1, c2⟩ := wide
+  obtain ⟨_, c1, c2, trip⟩ := trip_pairs h
   refine FPValid.of_coins ?_
   · intro env so sn hin ns
     have r : GMIR.Refines (so a.width x) (sn a.width x') := hin (a.width, x, x') (List.mem_singleton.2 rfl)
@@ -129,7 +222,7 @@ theorem trip_region {a b : FPFormat} (h : (a, b) ∈ tripPairs) (x x' y z : Nat)
       rw [e]
       exact True.intro
     | val v =>
-      have ok := trip_pairs h (x := v.toNat) v.isLt
+      have ok := trip v.toNat v.isLt
       simp only [tripOK, Bool.and_eq_true] at ok
       obtain ⟨lt, n, hn, en⟩ := stepOK_run ok.1 c2
       obtain ⟨_, m, hm, em⟩ := stepOK_run ok.2 c1

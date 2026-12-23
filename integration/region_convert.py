@@ -9,17 +9,21 @@ operations and bit operations is thus a `Program`, and the production path gives
 G_FPEXT and G_FPTRUNC have a choice. They are in region_float.py.
 
 The width of the FP value selects the format in the Lean evaluator (`FloatingFold`, `fromInteger`): 16 is
-binary16. A `bf16` value never reaches it. `bfloat_steps` writes such a conversion with binary32, for the
-production path and for `FPProgram` in the same way.
+binary16. A `bf16` value never reaches it. `bfloat_steps` writes such a conversion with binary32, and an integer that is too
+wide for that gets one site with one rounding (`intValue` in GMIR/FPSemantics.lean).
 
 Semantic sources at the model pin: LangRef.md, `fptoui`, `fptosi`, `uitofp`, `sitofp`, `llvm.fptoui.sat.*` and
 `llvm.fptosi.sat.*`; GenericOpcodes.td. GMIR/FPInteger.lean has the theorems.
 """
+from fractions import Fraction
+
+from float_format import DOUBLE, HALF, SINGLE, rounded
+
 FROM_INTEGER = ("G_SITOFP", "G_UITOFP")
 TO_INTEGER = ("G_FPTOSI", "G_FPTOUI")
 SATURATING = ("G_FPTOSI_SAT", "G_FPTOUI_SAT")
 # The meaning of these keys does not depend on the LLVM revision. families/conversions.py declares them as
-# `derived`, because the types of a graph do not name a floating-point format: only region_float.py reads them.
+# `derived`, because the types of a graph do not name a floating-point format: only families/floats.py writes them.
 KEYS = (*FROM_INTEGER, *TO_INTEGER, *SATURATING)
 # The constructors of `GMIR.Expr`, as (operands, `Operation.lean`).
 SHAPES = {
@@ -56,8 +60,6 @@ def bounds(key, w):
 
 def from_integer(key, f, v, x):
     """The pattern of format `f` for the `v`-bit integer `x`."""
-    from fractions import Fraction
-    from region_float import rounded  # region_float imports the modules that import this one
     value = x - (1 << v) if signed(key) and x >> v - 1 else x
     return rounded(f, Fraction(value), int(value < 0))
 
@@ -86,7 +88,6 @@ def function(key, out, operand):
     """The evaluator of region_semantics.py. It returns None for a form that the model does not have."""
     if not legal(key, out, operand):
         return None
-    from region_float import DOUBLE, HALF, SINGLE
     integer, fp = sides(key, out, operand)
     f = {16: HALF, 32: SINGLE, 64: DOUBLE}[fp]
     return lambda x: apply(key, f, integer, x)
@@ -118,8 +119,8 @@ def root(nodes, src, dst):
     `saturate`: the saturating conversion refines the ordinary one. The opposite direction has no rule.
     `trip_width` and `trip_masked`: an integer that the format has exactly comes back. The width or the mask of a
     G_AND is the fact. `trip_bfloat_width` and `trip_bfloat_masked` are the same for the sequence of
-    `bfloat_steps`. The conditions stay for `decide`. A fact from the guard or an edge WAITS FOR 2.7 A
-    (`trip_bounded` and `trip_bfloat_bounded` are the interface).
+    `bfloat_steps`. The conditions stay for `decide`. A bound from another equation or from a
+    premise is the subject of the strategy `roundTrip`.
     """
     def node(ref):
         return nodes[ref[1]] if ref[0] == "n" else (None, None, None)
@@ -147,6 +148,33 @@ def root(nodes, src, dst):
             if mask <= 1 << limit and (not signed(key) or 2 * mask < 1 << v):
                 return equal.format(f"FPConvert.{name}_masked {flags} _ 0x{zs[1][2]}{more} (by decide) (by decide)")
     return None
+
+
+def trip_candidate(dag, layout):
+    """A round trip int -> FP -> int in the budget of a case split: each input adds a poison case."""
+    if layout and "scalable" in layout or "nodes" not in dag or dag["guard"] != ["true"]:
+        return False
+    names = {op for op, _, _ in dag["nodes"]}
+    return (1 <= len(dag["inputs"]) <= 4 and len(dag["nodes"]) <= 32 and bool(names & set(FROM_INTEGER))
+            and bool(names & {*TO_INTEGER, *SATURATING}))
+
+
+def trip_theorem(dag):
+    """The bound of the integer comes from its value or from a premise of the statement (`boundFact`)."""
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+open GMIR.DivisionFolds GMIR.FactFolds GMIR.FPConvert GMIR.FloatingFold in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases}
+  roundTrips
+"""
 
 
 def through_bfloat(nodes, ref):
