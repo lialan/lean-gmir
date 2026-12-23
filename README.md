@@ -4,6 +4,8 @@ lean-gmir uses Lean 4 to check rewrites of LLVM GlobalISel's generic machine
 IR (GMIR). Give it the original instructions, a replacement and any input
 assumptions. It tries to prove the rewrite correct or find a counterexample.
 
+[Project website](https://alanli.org/lean-gmir/) · [Proving equivalence across a compiler diff](https://alanli.org/lean-gmir/framework.html)
+
 ## Quick start
 
 [Install lean-gmir](docs/install.md), then run this example in the same shell.
