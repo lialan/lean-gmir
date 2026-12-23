@@ -592,6 +592,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         raise Unsupported("nondeterministic-value: total correctness")
     # Each contextual step has its certificate, and a document without facts has no such step.
     region_context.certificates(doc)
+    if floats and "facts" in doc:
+        raise Unsupported("floating-point conversion: contextual facts")    # `FPSim` has no form with facts.
     # A step numbers the new side by an instruction of the old side or by a position after all of them.
     # The rename step writes tables as long as the largest number, so a larger one is rejected here.
     # Only the rounding directions extend the limit: `Composer` numbers them after the results of MIR. The other
@@ -609,10 +611,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if each and choices and "schedule" in doc:
         # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
         raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
-    if floats and (each or "facts" in doc):
+    if floats and each:
         # The theorems of GMIR/FPProgram.lean are about one reading and one order of the instructions, without facts.
-        # The check of `schedule` below rejects another order.
-        raise Unsupported("nondeterministic-value: a conversion with facts or in each reading")
+        # The check of `facts` above rejects facts, and the check of `schedule` below rejects another order.
+        raise Unsupported("nondeterministic-value: a conversion in each reading")
     ranges = {}
     if each:
         try:
@@ -927,7 +929,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
             proofs.extend(lemmas)
-            claim = f"{'EachBlockOn' if each else 'Choice' * choices + 'BlockSimOn'} P G (P {b})"
+            claim = f"{'EachBlockOn' if each else prefix + 'BlockSimOn'} P G (P {b})"
             jump += " "
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")

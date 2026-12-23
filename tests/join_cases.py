@@ -105,7 +105,7 @@ def assertions(out):
         out[f"assert_{name}"] = (diamond(other, "%b:_(i32) = G_AND %w, %m255\n", phi, start),
                                  diamond(other, "%b:_(i32) = COPY %w(i32)\n", phi, start), expected)
     alignments(out)
-    # region_pointer.py gives a pointer its address, so the promise about a pointer has a verdict too.
+    # The pointer form has the same meaning (integration/region_pointer.py): only the old program can rely on the promise.
     align = "%p:_(p0) = G_INTTOPTR %q(i64)\n%w:_(p0) = G_ASSERT_ALIGN %p, 16\n%t:_(i64) = G_PTRTOINT %w(p0)\n%r = G_TRUNC %t(i64)"
     straight(out, "assert_align_pointer", "%q:_(i64) = G_ZEXT %x(i32)\n" + align + TAIL, "%r = G_XOR %x, #0" + TAIL, PROVED, REFUTED)
 

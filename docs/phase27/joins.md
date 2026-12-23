@@ -67,9 +67,9 @@ The meaning gives poison to the result of the assertion. It says nothing about t
 cannot limit the inputs of the old program.
 
 The value of `G_ASSERT_ALIGN` can be an integer or a pointer. The AMDGPU rules have S32, S64 and the pointer types
-(`AMDGPURegBankLegalizeRules.cpp`). The integer form is in the model. The alignment is a power of two and at most 2^w, as in
-a local statement. For the pointer form, `region_pointer.py` writes other operations with the same meaning
-([Pointers](../phase28/pointers.md)).
+(`AMDGPURegBankLegalizeRules.cpp`). The alignment is a power of two. In the integer form it is at most 2^w, as in a local
+statement. The function path writes the pointer form as integer operations on the address, with the same meaning
+([Pointers](../phase28/pointers.md)). `assert_align_pointer` is the case for it.
 
 The three assertions are `stable` ([Assertions](../families/assertions.md)). A saved pair without a compiler identity can thus
 use them. This relies on the meaning above for all LLVM revisions that have these operations.
@@ -158,7 +158,7 @@ lake build
 lake env lean tests/RegionJoins.lean
 python3 -B tests/test_joins.py Expectations Alignments Meaning
 python3 -B tests/test_joins.py Production
-GMIR_LLC=/path/to/llc python3 -B tests/test_joins.py Combiner
+GMIR_LLC=/path/to/llc python3 -B tests/test_joins.py Verifier Combiner
 gmir pass tests/codegen/context-facts.mir --llc /path/to/llc --output out
 # Batch A, 27A01 to 27A18. IN, OUT and READ must not exist.
 python3 -B -S tests/batch_a.py inputs IN --llc /path/to/llc
@@ -168,6 +168,12 @@ python3 -B -S tests/batch_a.py check IN OUT READ
 
 `Expectations` compares each pair of [join_cases.py](../../tests/join_cases.py) with an interpreter of the MIR text. It uses
 nothing of the pipeline.
+
+The product reads each pair of the case tables as a snapshot before the legalizer, with live-in registers and full copies of
+the inputs ([legal_mir.py](../../tests/legal_mir.py)). A 2-bit or 8-bit value is a `G_TRUNC` of a 32-bit register.
+`test_joins.Verifier` shows that MachineVerifier accepts both sides of each pair, and that it rejects the same function without
+the live-in list or with a narrow `COPY`. `batch_a.py inputs` runs MachineVerifier on each MIR file of the batch and stops if
+it rejects one.
 
 ## Limits
 
@@ -182,3 +188,5 @@ nothing of the pipeline.
   other code"). The result is then `REGIONS_PROVED` and not a verdict of the function.
 - A region that changes several blocks, and a definition that contains a division, give no contextual proof.
 - A fact about a vector is a fact about one lane ([vector-flow.md](vector-flow.md)).
+- A function with `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` gets no proof with facts, because `FPSim` has no form with
+  facts (WAITS FOR 29-C, see [facts.md](facts.md)). Its other proofs and refutations are as before.

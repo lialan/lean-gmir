@@ -8,7 +8,8 @@
 
 `inputs` writes the pairs of fact_cases.py, join_cases.py and context_choice_cases.py, the input of the real combiner and the
 variants of its two snapshots (combiner_cases.py). llc makes these snapshots. LEDGER has the expected result of each case
-before the run. `check` and `record` start no command of the product and write nothing into OUT. They fail in these cases:
+before the run. legal_mir.py gives the snapshots, and `inputs` fails if MachineVerifier of LLC rejects one of the MIR files.
+`check` and `record` start no command of the product and write nothing into OUT. They fail in these cases:
 
 - a case has another result than LEDGER says, or no result, or an answer belongs to no case;
 - a claim has no evidence of its own that strict replay accepted (`verdicts.faults`);
@@ -16,10 +17,11 @@ before the run. `check` and `record` start no command of the product and write n
 - the change of the real combiner is proved without a fact of the code before the region.
 
 READ/cases.json has each claim with its theorem, the digests of its input and of its manifest, the contextual statements, and
-the time of the command. The record in docs/ has the fields that do not depend on the checker files or on the run.
+with `--times DIR` the seconds of its command (`DIR/COMMAND.json` of the capture). The record in docs/ has the fields that do not depend on the checker files or on the run.
 """
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import re
@@ -32,6 +34,7 @@ import context_choice_cases
 import fact_cases
 from flag_cases import OPEN, PROVED, REFUTED, VALID
 import join_cases
+import legal_mir
 import region_fixtures as fx
 import verdict
 import verdicts
@@ -131,7 +134,7 @@ def make_inputs(out, llc):
         names = list(cases)
         for k in range(0, len(names), GROUP):
             part = {n: cases[n] for n in names[k:k + GROUP]}
-            pair(f"{kind}-{k // GROUP}", *(fx.module({n: c[s] for n, c in part.items()}) for s in (0, 1)), {n: n for n in part})
+            pair(f"{kind}-{k // GROUP}", *(legal_mir.module({n: c[s] for n, c in part.items()}) for s in (0, 1)), {n: n for n in part})
     # The real pass. A run without proofs gives the snapshots. llc writes the path of its input into them, so they get another
     # text there: equal inputs have equal files.
     (out / "real.mir").write_bytes(combiner_cases.INPUT.read_bytes())
@@ -148,9 +151,16 @@ def make_inputs(out, llc):
     pair("snapshots", before, after, {})
     for kind, (source, target) in combiner_cases.variants(before, after).items():
         pair(kind, source, target, {f"{kind}_{n}": n for n in combiner_cases.USED})
+    files = sorted(out.rglob("*.mir"))
+    with ThreadPoolExecutor(8) as pool:
+        found = {p: x for p, x in zip(files, pool.map(lambda p: legal_mir.errors(llc, p.read_text()), files), strict=True) if x}
+    for p, x in found.items():
+        print(f"FAIL MachineVerifier rejects {p.relative_to(out)}:\n{x[:3000]}", file=sys.stderr)
+    if found or not files:
+        raise SystemExit("an input is no MIR that LLVM accepts")
     (out / "jobs.json").write_text(json.dumps(jobs, indent=1) + "\n")
     (out / "cases.json").write_text(json.dumps(places, indent=1) + "\n")
-    print(len(places), "cases,", len(jobs), "commands")
+    print(len(places), "cases,", len(jobs), "commands. MachineVerifier accepts the", len(files), "MIR files")
 
 
 def agrees(expected, row, whole=True):
@@ -171,10 +181,8 @@ def counterexample(kind, name, given):
     from test_control import run
     from test_flags import allowed, registers
     if kind == "choices":
-        source, target, _ = context_choice_cases.build()[name]
-        entry = {n: (2, given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
-        return test_joins.new_behavior(source, target, entry) is not None
-    source, target, _ = MODULES[kind].build()[name]
+        return test_joins.choice_difference(name, given) is not None
+    source, target = (legal_mir.readable(x) for x in MODULES[kind].build()[name][:2])
     values = registers((None, None)) | given
     return not allowed(run(test_joins.lower(source), values, 5000), run(test_joins.lower(target), values, 5000))
 
@@ -300,7 +308,8 @@ def table(doc):
     out = ["# Acceptance batch A of Phase 2.7", "",
            "[batch_a.py](../../tests/batch_a.py) makes this file from [batch-a.json](batch-a.json). Nobody edits it.",
            "[facts.md](facts.md) and [joins.md](joins.md) explain the cases. Each result has the scope of the production function,",
-           "and strict replay accepted it. A case with no verdict is expected to have none.", "",
+           "and strict replay accepted it. A case with no verdict is expected to have none.",
+           "MachineVerifier of LLVM accepts each input.", "",
            "The state of each ID is for the scope of the production function. P is a function proof, R is a refutation, G is a refusal,",
            "T is a general theorem and I is the captured run. `batch_a.py check` decides P, R and I. T needs",
            "[RegionFacts.lean](../../tests/RegionFacts.lean) and [RegionJoins.lean](../../tests/RegionJoins.lean), and G needs the named tests.", "",
@@ -329,12 +338,16 @@ def main():
         for x in ("inputs", "outputs", "read"):
             p.add_argument(x, type=Path)
         p.add_argument("--record", type=Path, default=RECORD)
+        p.add_argument("--times", type=Path, help="the directory of the capture with COMMAND.json")
     args = parser.parse_args()
     if args.command == "inputs":
         make_inputs(args.inputs, args.llc)
         return 0
     rows, wrong = measure(args)
     args.read.mkdir(parents=True, exist_ok=True)
+    if args.times:
+        for x in rows.values():
+            x["commandSeconds"] = json.loads((args.times / f"{x['command']}.json").read_text())["seconds"]
     (args.read / "cases.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if not wrong and args.command == "record":
         doc = document(rows)

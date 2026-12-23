@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 import fact_cases
+import legal_mir
 import region_facts
 import region_fixtures as fx
 import proof
@@ -188,6 +189,7 @@ class Meaning(test_flags.Comparison, unittest.TestCase):
 @fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = fact_cases
+    MODULE = staticmethod(legal_mir.module)
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 4
     UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")

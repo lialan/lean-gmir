@@ -155,8 +155,9 @@ fact, edge, point, order or certificate is rejected
 | Item | Status | Owner |
 | --- | --- | --- |
 | A fact about one lane of a vector. The program model has scalar registers only | WAITS FOR 27-C | Stage D of Phase 2.7 closes it |
+| Facts in a function with `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE`. `FPSim` has no form with facts | WAITS FOR 29-C | 29C07 needs it |
 
-The tree has a draft of this item: facts of lanes in [vector-flow.md](vector-flow.md). The owner
+The tree has a draft of the first item: facts of lanes in [vector-flow.md](vector-flow.md). The owner
 stage changes the status.
 
 ## Reproduction

@@ -4,7 +4,7 @@
 of the pipeline and no Lean. `Meaning` makes Lean check tests/RegionJoins.lean, which also has the cases of 27A16.
 `Production` runs the pairs through `gmir diff` and strict replay, and `Choices` those of context_choice_cases.py.
 `Combiner` runs the AMDGPU pre-legalizer combiner on tests/codegen/context-facts.mir with `gmir pass`. It needs `llc`: set
-GMIR_LLC or put it on PATH.
+GMIR_LLC or put it on PATH. `Verifier` needs it too: MachineVerifier must accept each snapshot of the case tables.
 """
 from concurrent.futures import ProcessPoolExecutor
 import copy
@@ -22,7 +22,9 @@ import unittest
 
 import combiner_cases
 import context_choice_cases
+import fact_cases
 import join_cases
+import legal_mir
 import region_asserts
 import region_fixtures as fx
 import region_joins
@@ -163,6 +165,7 @@ def evidence(path):
 @fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = join_cases
+    MODULE = staticmethod(legal_mir.module)
     # Each shard is two processes, and each process rechecks the library in the kernel once.
     SHARDS = 8
     UNDECIDED = (*test_flags.Pairs.UNDECIDED, "REGIONS_REFUTED")
@@ -289,7 +292,24 @@ def new_behavior(source, target, entry):
     return next((t for t in sorted(new, key=str) if not any(reference_allows(s, t) for s in old)), None)
 
 
+def choice_difference(name, given):
+    """`new_behavior` of one pair of context_choice_cases.py, in the form that the product reads, for its 32-bit inputs."""
+    source, target = (legal_mir.readable(x) for x in context_choice_cases.build()[name][:2])
+    entry = {n: (legal_mir.width(n), given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
+    return new_behavior(source, target, entry)
+
+
 class ChoiceExpectations(unittest.TestCase):
+    def test_the_production_form_has_the_same_behaviors(self):
+        """The product reads 32-bit inputs, and only their two low bits count."""
+        for name, sides in context_choice_cases.build().items():
+            for lines in sides[:2]:
+                for entry in shared_entries(lines, lines):
+                    for high in (0, 1 << 31):
+                        with self.subTest(name, entry=entry, high=high):
+                            full = {n: (32, None if v is None else v | high) for n, (_, v) in entry.items()}
+                            self.assertEqual(Reference(legal_mir.readable(lines)).results(full), Reference(lines).results(entry))
+
     def test_each_expectation_agrees_with_the_reference(self):
         """27A16: each entry state and each choice. The reference reads the MIR text only."""
         for name, (source, target, expected) in context_choice_cases.build().items():
@@ -306,16 +326,16 @@ class ChoiceExpectations(unittest.TestCase):
 class Choices(test_flags.Pairs, unittest.TestCase):
     """27A16 in the function pipeline: facts go past a choice site and say nothing about its result."""
     CASES = context_choice_cases
+    MODULE = staticmethod(legal_mir.module)
     SHARDS = 2
 
     def test_the_verdicts_agree_with_langref(self):
         """The entry state of each refutation has a target behavior that the source does not permit."""
-        for name, (source, target, expected) in self.cases.items():
+        for name, (_, _, expected) in self.cases.items():
             if expected == REFUTED:
                 with self.subTest(name):
                     given = self.rows[name]["function"]["inputs"]
-                    entry = {n: (2, given.get(n)) for n in ("$vgpr0", "$vgpr1") if any(n in s for s in source)}
-                    self.assertIsNotNone(new_behavior(source, target, entry), given)
+                    self.assertIsNotNone(choice_difference(name, given), given)
 
     def test_the_facts_are_in_the_theorem(self):
         for name, joins in dict(freeze_repeated=False, freeze_after_join=True).items():
@@ -334,6 +354,59 @@ class Choices(test_flags.Pairs, unittest.TestCase):
         forged = dict(copy.deepcopy(doc), graphs={s: region_program.digest(graphs[s]) for s in graphs})
         with self.assertRaises((region_program.Rejected, RegionError)):
             region_program.check(forged, graphs, jobs)
+
+
+@fx.real_library_check
+class Floats(unittest.TestCase):
+    """`FPSim` has no form with facts, so a function with a conversion gets no theorem that uses them (WAITS FOR 29-C)."""
+
+    def test_a_function_with_a_conversion_has_no_theorem_with_facts(self):
+        def converted(lines):
+            """The same function with a conversion that both sides have."""
+            at = next(k for k, x in enumerate(lines) if "COPY $vgpr1" in x) + 1
+            x = re.match(r"%\d+", next(x for x in lines if "COPY $vgpr0" in x))[0]
+            return [*lines[:at], f"%9100:_(f16) = G_TRUNC {x}(i32)", "%9101:_(f32) = G_FPEXT %9100(f16)", *lines[at:]]
+        source, target, _ = join_cases.build()["join_and_63"]
+        pairs = dict(plain=(source, target), converted=(converted(source), converted(target)))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side, name in enumerate(("before", "after")):
+                (root / f"{name}.mir").write_text(legal_mir.module({n: p[side] for n, p in pairs.items()}))
+            shot = gmir("diff", root / "before.mir", root / "after.mir", "--forward", "--output", root / "out", env=environment({}))
+            self.assertEqual(shot.returncode, 0, shot.stdout + shot.stderr)
+            rows = json.loads((root / "out/report.json").read_text())["functions"]
+            self.assertEqual((rows["plain"]["status"], rows["plain"]["scope"]), (PROVED, "Function"))
+            self.assertNotEqual(rows["converted"]["scope"], "Function", rows["converted"])
+            paths = {n: next((root / "out").glob(f"evidence/*-{n}")) for n in pairs}
+            doc, _, jobs = evidence(paths["plain"])
+            graphs = {s: json.loads((paths["converted"] / f"graph.{s}.json").read_text()) for s in ("old", "new")}
+            # The trusted part refuses such a document too. Without this line it would write a term without a meaning.
+            forged = dict(doc, graphs={s: region_program.digest(graphs[s]) for s in graphs})
+            with self.assertRaisesRegex(region_program.Unsupported, "contextual facts"):
+                region_program.render(forged, graphs, jobs)
+
+
+@unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
+class Verifier(unittest.TestCase):
+    """The snapshots of the case tables are MIR that LLVM accepts. batch_a.py checks each input of the batch again."""
+    TABLES = dict(facts=fact_cases, joins=join_cases, choices=context_choice_cases)
+
+    def test_llvm_accepts_both_sides(self):
+        for name, table in self.TABLES.items():
+            for side in (0, 1):
+                with self.subTest(name, side=side):
+                    cases = {n: c[side] for n, c in table.build().items()}
+                    text = legal_mir.module(cases)
+                    self.assertEqual([text.count(x) for x in ("tracksRegLiveness: true", "legalized:       false", "    liveins: ")], [len(cases)] * 3)
+                    self.assertIsNone(legal_mir.errors(LLC, text))
+
+    def test_llvm_rejects_the_short_form(self):
+        """The check has an effect: without a live-in list or with a narrow COPY the answer is an error."""
+        text = legal_mir.module({"f": context_choice_cases.build()["freeze_pair"][0]})
+        self.assertIn("undefined physical register", legal_mir.errors(LLC, text.replace("    liveins: $vgpr0\n", "")))
+        short = re.sub(r"    (%\w+):_\(i32\) = COPY (\$vgpr0)\n    (%\w+):_\(i2\) = G_TRUNC \1\(i32\)\n", r"    \3:_(i2) = COPY \2\n", text)
+        self.assertNotEqual(short, text)
+        self.assertRegex(legal_mir.errors(LLC, short), "(?i)copy")
 
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")

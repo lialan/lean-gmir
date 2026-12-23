@@ -23,7 +23,8 @@ the result, and the source always refines the result. A wrong promise is no unde
 the source register, so an assertion that the new program adds cannot limit the inputs of the old program. A local
 statement has the same meaning (`instruction` in fixed.py), node for node.
 
-This file has the integer form of G_ASSERT_ALIGN only. region_pointer.py writes the pointer form with other operations.
+This file has the integer form of G_ASSERT_ALIGN only. region_pointer.py writes the pointer form as integer operations with
+the same meaning.
 """
 import re
 

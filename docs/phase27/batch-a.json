@@ -236,25 +236,28 @@
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "VALID",
+   "expected": "PROVED",
    "inputs": null,
    "joins": 0,
-   "reason": "unmodeled-opcode",
-   "scope": "ValueSlice",
-   "status": "UNSUPPORTED",
-   "theorem": null
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
   },
   "assert_align_pointer_back": {
    "conclusion": "behavioral_refinement",
    "contexts": 0,
    "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 1,
+    "$vgpr1": 0
+   },
    "joins": 0,
-   "reason": "unmodeled-opcode",
-   "scope": "ValueSlice",
-   "status": "UNSUPPORTED",
-   "theorem": null
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "assert_align_too_large": {
    "conclusion": "behavioral_refinement",
