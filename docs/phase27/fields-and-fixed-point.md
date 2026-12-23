@@ -132,6 +132,20 @@ A local statement with such an operation starts with the line `partial results`.
 statement holds only for operands in the range. Only a function claim can show the range. So `gmir verify`, `prove`,
 `export-lean` and `replay CERTIFICATE` give UNSUPPORTED for a text with this line, also if its certificate is correct.
 
+The first lines of a statement have one order: `undefined division`, `partial results`, `given N`.
+
+### Contextual facts and the place of an object
+
+Two other parts of the function model have their own theorems. This table says if a theorem joins them with the range:
+
+| Part | Theorem | Together with an operation that has a range |
+|---|---|---|
+| [Contextual facts](facts.md) | `Program.refinesInEach_of_factBlocks` gives the conclusion for each reading. No such theorem exists for a program with choices | A proof with facts is possible without choices. With choices, no proof with facts. A proof without facts, and a refutation, stay possible |
+| [A refutation for each place of an object](../phase28/pointers.md) | `Program.refutesAbove_sound` runs both sides with poison registers. It does not examine the operands | No refutation |
+
+The checker refuses facts with a range and choices, and a refutation for each place with a range, also in strict replay,
+with a reason that starts with `unspecified-result`. The report of a function can show the earlier status of its regions. `test_range_facts.py` has the cases.
+
 ### Standalone rewrites of a division
 
 `integration/models.py` matches the lowering of a fixed-point division in a rewrite without a function. The lowering theorem
@@ -157,6 +171,7 @@ four and five bits: a form is accepted exactly if each quotient fits.
     python3 tests/test_fixed_point.py
     python3 tests/test_readings.py
     python3 tests/test_ranges.py
+    python3 tests/test_range_facts.py
     python3 tests/test_scalar_forms.py
     python3 tests/test_scalar_pairs.py
 

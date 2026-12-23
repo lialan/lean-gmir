@@ -430,8 +430,8 @@ of its own source.
 the rules for a whole function. [Instructions with two
 results](phase26/multi-result.md) defines overflow, carry and combined division
 there.
-A statement can have premises. The line `given N` (after `undefined division`, if that
-line is there) says that the first `N` values of the source `ret` are conditions of the
+A statement can have premises. The line `given N` (after `undefined division` and `partial
+results`, if those lines are there) says that the first `N` values of the source `ret` are conditions of the
 context. Each one is an `i1` value. The target has `i1 true` in their place, and the other
 outputs count only where each premise is a defined 1. The result of such a statement is
 conditional, and the report says so in `premises`. [Contextual facts](phase27/facts.md)

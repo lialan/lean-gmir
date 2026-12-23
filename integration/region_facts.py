@@ -22,7 +22,6 @@ import region_joins
 import region_partial
 import traps
 from region_compose import Failure, fail, literal, reads
-from mir import PARTIAL
 from region_graph import Syntax
 from region_program import can_trap, is_site, signature, target
 
@@ -200,10 +199,7 @@ class ContextSyntax(Syntax):
         self.given = given
 
     def header(self, dag):
-        # `mir.parse_text` reads the premises before the line `partial results`.
-        lines = Syntax.header(dag)
-        at = lines.index(PARTIAL) if PARTIAL in lines else len(lines)
-        return [*lines[:at], *([f"given {self.given}"] if self.given else []), *lines[at:]]
+        return [*Syntax.header(dag), *([f"given {self.given}"] if self.given else [])]
 
 
 class Expressions:

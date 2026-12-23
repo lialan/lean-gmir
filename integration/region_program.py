@@ -604,8 +604,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if each and total:
         raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
     if each and choices and "facts" in doc:
-        # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program.
-        raise Unsupported("nondeterministic-value: contextual facts in each reading")
+        # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program, and this claim needs `RefinesInEach`.
+        raise Unsupported(region_partial.REASON + "contextual facts have no theorem for each reading of a program with choices")
     if each and choices and "schedule" in doc:
         # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
         raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
@@ -1106,13 +1106,16 @@ def render_refutation(graphs, inputs, ends, contract):
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
     # A family can need the difference for each value of the registers that `inputs` omits.
-    above = any([family.refutation(graphs, inputs, sides) for family in families.FAMILIES if family.refutation])
+    placed = any([family.refutation(graphs, inputs, sides) for family in families.FAMILIES if family.refutation])
     # The inputs are independent. A proof can use that, because it covers more states. A refutation cannot: two views
     # of one register, also of two functions, have values that no machine state gives.
     shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])
     require(not shared, f"a refutation cannot select registers that share storage: {shared}")
     choices, each = sides["old"].CHOICES, region_partial.needs_check(*sides.values())
-    if above and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
+    if placed and each:
+        # `refutesAbove` runs both sides with poison registers and does not examine the operands in each reading.
+        raise Unsupported(region_partial.REASON + "a refutation for each value of a register examines no operand range")
+    if placed and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.
@@ -1130,8 +1133,6 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
-    if above and each:
-        raise Unsupported("unspecified-result: a refutation for each value of a register")
     if each and choices and floats:
         # `FPProgram.Refuted` is about one reading of the program.
         raise Unsupported("unspecified-result: a conversion in each reading")
@@ -1198,7 +1199,7 @@ def render_refutation(graphs, inputs, ends, contract):
         statement = f"¬ GMIR.Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
                    f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)")
-    elif above:
+    elif placed:
         out.append(f"theorem each (t : Regs) (h : (entryRegs {lean_list(entry)}).Above t) : ¬ old.RefinesOn new (· = t) := "
                    f"Program.refutesAbove_sound (n := {ends['old']['fuel']}) (m := {ends['new']['fuel']}) (by decide +kernel) h rfl")
         out.append("theorem top : ¬ old.Refines new := Program.not_refines_of_each each")

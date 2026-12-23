@@ -13,8 +13,7 @@ document says so (`FactFlow.mk`), and that each contextual statement is the stat
 from region_core.canon import require
 
 import region_joins
-import traps
-from mir import GIVEN
+from mir import conditions
 
 FIELDS = {"region", "defs", "conds", "base"}
 
@@ -26,8 +25,7 @@ def rows(value, name):
 
 def guarded(text):
     """The certificate has premises or trap conditions, so its statement is a `guardRule`."""
-    lines = text.decode().split("\n", 1)
-    return lines[0] == traps.HEADER or GIVEN.fullmatch(lines[0]) is not None
+    return any(conditions(text.decode()))
 
 
 class Facts:

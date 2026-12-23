@@ -67,7 +67,7 @@ ret %a1, %a2
 ret i1 true, %b1
 ```
 
-`given N` comes after the line `undefined division` if the statement has both. The
+`given N` comes after the lines `undefined division` and `partial results` if the statement has them. The
 statement has the form `guardRule` ([Traps.lean](../../GMIR/Traps.lean)). A certificate
 of a statement with premises is a conditional result. It becomes a part of a function
 theorem only through `InstsSimUnder.context`, which asks for the fact of each premise.

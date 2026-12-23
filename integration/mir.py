@@ -620,24 +620,24 @@ def statement_lines(text):
 
 
 def take_header(lines):
-    """Remove the lines `undefined division`, `given N` and `partial results` from the front, in this order.
+    """Remove the lines `undefined division`, `partial results` and `given N` from the front, in this order.
 
-    Return if the first is there, N or 0, and if the last is there.
+    Return if the first is there, if the second is there, and N or 0.
     """
     trapping = bool(lines) and lines[0][1] == UNDEFINED
     if trapping:
         lines.popleft()
-    given = GIVEN.fullmatch(lines[0][1]) if lines else None
-    if given:
-        lines.popleft()
     partial = bool(lines) and lines[0][1] == PARTIAL
     if partial:
         lines.popleft()
-    return trapping, int(given[1]) if given else 0, partial
+    given = GIVEN.fullmatch(lines[0][1]) if lines else None
+    if given:
+        lines.popleft()
+    return trapping, partial, int(given[1]) if given else 0
 
 
 def header(text):
-    """`take_header` for a text, as `parse_text` reads it."""
+    """`take_header` for a text as `parse_text` reads it."""
     lines = statement_lines(text)
     if lines and lines[0][1].startswith("target "):
         lines.popleft()
@@ -645,13 +645,14 @@ def header(text):
 
 
 def conditions(text):
-    """The conditions of a text: `undefined division`, and N or 0. With one, the two directions have different conditions."""
-    return header(text)[:2]
+    """The line `undefined division` and N of `given N`. With one of them, the two directions have different conditions."""
+    trapping, _, given = header(text)
+    return trapping, given
 
 
 def partial_text(text):
     """True if `parse_text` reads the line `partial results` in the text."""
-    return header(text)[2]
+    return header(text)[1]
 
 
 def parse_text(text, *, input_types=None):
@@ -662,7 +663,7 @@ def parse_text(text, *, input_types=None):
         profile = " ".join((triple, cpu, mode))
         if profile not in (GFX1100, AARCH64):
             raise Unsupported("target " + profile)
-    trapping, given, partial = take_header(lines)
+    trapping, partial, given = take_header(lines)
     explicit = lines and lines[0][1].startswith("inputs ")
     declared = bindings(lines.popleft()[1][7:]) if explicit else []
     types = dict(declared)
@@ -852,8 +853,7 @@ def read_rewrite(text, *, reverse=False):
                 raise Unsupported("expected a captured stack pointer and matching restore")
             raise Unsupported("expected a wave-width SI_LOOP mask exit PHI")
         obj = parse_text(text)
-        trapping, given = obj.pop("trapping", False), obj.pop("given", 0)
-        partial = obj.pop("partial", False)
+        trapping, partial, given = obj.pop("trapping", False), obj.pop("partial", False), obj.pop("given", 0)
         types = [w for _,w in obj["inputs"]]
         types.extend(w for key in ("source","target") for _,_,ws,_ in obj[key] for w in ws)
         if any(isinstance(t, tuple) and t[1] == "bf16" for t in types):

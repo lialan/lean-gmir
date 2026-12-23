@@ -65,6 +65,7 @@ COMPARED = """
     test_phase26_fixes
     test_pipeline
     test_refinement
+    test_range_facts
     test_region_alignment
     test_region_baseline
     test_region_capture

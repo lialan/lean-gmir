@@ -104,10 +104,10 @@ WHOLE = {("test_" + m, c) for m, c in (
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
     ("facts", "Production"),
     ("legalizer", "Legalizer"), ("memory_contract", "Contract"), ("memory_contract", "Replay"),
-    ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"),
     *(("pointers", x) for x in ("Global", "Private", "Integers", "Each", "Spaces")),
     *(("objects", x) for x in ("Frames", "Printed", "Globals", "Alignment", "Casts", "Local")),
-    ("placement", "Names"), ("placement", "Pressure"))}
+    ("placement", "Names"), ("placement", "Pressure"),
+    ("fixed_point", "Rounding"), ("range_facts", "Production"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)

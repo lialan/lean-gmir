@@ -135,7 +135,7 @@ class Statements(unittest.TestCase):
                     terms.run(code, state)
                     value = state[8, 3 + divide]
                     text, _ = terms.render([*given, (value, value)], 1)
-                    head = ["undefined division"] * divide + ["given 1"] + ["partial results"] * ("SAT" not in key)
+                    head = ["undefined division"] * divide + ["partial results"] * ("SAT" not in key) + ["given 1"]
                     self.assertEqual(text.split("\ninputs")[0].split("\n"), head)
                     read_rewrite(text)
 
