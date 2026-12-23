@@ -473,7 +473,7 @@ class MemoryProgram(ChoiceProgram):
         self.found = effects(graph)
         self.objects = [f["object"] for f in memory["frames"]]
         super().__init__(graph)
-        self.require_unambiguous()
+        self.require_supported()
 
     def register(self, read):
         atom = self.atom(read)

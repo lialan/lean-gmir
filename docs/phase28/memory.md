@@ -81,6 +81,8 @@ another effect is refused.
 | No memory operand, more than one, or one that contradicts the instruction | `missing-memory-operand`, `multiple-memory-operands`, `contradictory-memory-operand` |
 | Space 0 together with space 3 or 5 | `mixed-address-spaces` |
 | A stored value or an address that depends on `undef` before a freeze | `ambiguous-undefined-value` |
+| A PHI, or a physical register, with a value from `IMPLICIT_DEF` on some paths | `implicit-def-copy`, as in a function without memory |
+| `G_FPEXT`, `G_FPTRUNC` or `G_FCANONICALIZE` in a function with memory | `unmodeled-opcode`. The theorem has no rule for their set of NaN results. The memory batch of Phase 2.9 (29-D) adds it |
 
 A gap ends the verdict for the function. No effect is removed, and no effect is taken as an operation without effect.
 
@@ -172,7 +174,7 @@ code with the pipeline checks each verdict. `test_memory.Forged` changes the evi
 | 28A11 | `MemoryTrace.frame`; `adjacent_*` |
 | 28A12 | `choice_one`, `choice_split` |
 | 28A13.1 | `MemoryEffect.run_load`, `run_store`, `run_reads`, `run_poison`, `run_denied`; `space_*`, `certified*` |
-| 28A14.1 | `MemoryEffect.run_frame`, `MemoryProgram.covered`, `sequential_refuses`; `Kernel.test_a_changed_effect_is_refused`, `Forged` |
+| 28A14.1 | `MemoryEffect.run_frame`, `MemoryProgram.covered`, `sequential_refuses`; `effect_*`, `choice_conversion`, `choice_undef_phi`; `Kernel.test_a_changed_effect_is_refused`, `Forged` |
 | 28A15.4, 28A15.5 | `store_deleted`; `new_load`, `new_store_same`, `new_alignment` |
 | 28A16 | `only_memory*`, `nothing`; `Reader.test_an_empty_contract_is_rejected` |
 

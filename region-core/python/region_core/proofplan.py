@@ -18,11 +18,6 @@ def of_edges(given):
     return {key for name, key in given.items() if name.startswith("edge-")}
 
 
-def uses_no_region(composition):
-    """A memory composition rests on no region record. It names each certificate that it uses (`evidence.planned`)."""
-    return (composition or {}).get("schema") == "MemoryComposition/v1"
-
-
 def build(plan, contract, coverage, regions, relations, instances, theorem=None, composition=None):
     """`theorem` names the kernel-checked theorem about the whole function, and `composition` is its input.
 
@@ -38,7 +33,7 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     """
     used = evidence.planned(composition) if theorem is not None else {}
     given = evidence.contextual(composition) if theorem is not None else {}
-    own = theorem is not None and (evidence.alone(composition) or uses_no_region(composition))
+    alone = theorem is not None and evidence.alone(composition)
     by_region = {x["regionId"]: x for x in instances}
     nodes, templates, specs, where = [], {}, {}, {}
     for x in instances:
@@ -99,17 +94,17 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     for cut in plan["cuts"]:
         ports = [p["id"] for p in cut["ports"]]
         nodes.append(node("boundary", needs={ids[where[p]] for p in ports}, requires=ports, covered=cut["id"]))
-    aside = len(nodes) if own else len(idle)   # The nodes before this one are no premise of the theorem.
-    if own:
+    aside = len(nodes) if alone else len(idle)   # The nodes before this one are no premise of the theorem.
+    if alone:
         for name, places in used.items():
             nodes.append(node("planned", statement=name.removesuffix(".gmir"), covered=places))
         nodes.append(node("composition", needs={x["id"] for x in nodes[aside:]}, covered=digest(composition)))
     loops = {}
     for x in relations["obligations"]:
         loops.setdefault(x["loop"], []).append(x)
-    whole = nodes[-1]["id"] if own else None
+    whole = nodes[-1]["id"] if alone else None
     for loop, rows in sorted(loops.items()):
-        nodes.append(node("loop", needs={whole} if own else {ids["apply", r] for x in rows for r in x["regions"]},
+        nodes.append(node("loop", needs={whole} if alone else {ids["apply", r] for x in rows for r in x["regions"]},
                           requires=[x["id"] for x in rows], covered=loop))
     nodes.append(node("root", needs={x["id"] for x in nodes[aside:]}, ensures=[
         local_id(o) for o in contract["observations"]], covered=coverage["status"]))
@@ -136,7 +131,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
     """
     used = evidence.planned(composition) if doc["theorem"] is not None else {}
     given = evidence.contextual(composition) if doc["theorem"] is not None else {}
-    own = doc["theorem"] is not None and (evidence.alone(composition) or uses_no_region(composition))
+    alone = doc["theorem"] is not None and evidence.alone(composition)
     needed = {given.get(x["regionId"], x["statementKey"]) for x in instances} | of_edges(given)
     proved = {x["statementKey"] for x in instances if x["status"] == "PROVED"} | set(given.values())
     steps, whole, premises = {}, None, set()
@@ -151,13 +146,13 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
         key, kind, at = row["id"], row["kind"], row["coveredIds"]
         deps = set(row["dependencies"])
         require(key not in seen and deps <= seen.keys(), "proof-plan.nodes duplicate, cycle or dangling dependency")
-        premise = kind in ("planned", "composition", "loop", "root") if own else (
+        premise = kind in ("planned", "composition", "loop", "root") if alone else (
             not given or kind != "local" or row["statementKey"] in needed)
         require(row["status"] == "checked" if doc["theorem"] is not None and premise else
                 kind == "local" or row["status"] == "unresolved", "proof-plan.nodes unsupported promotion")
         require(kind != "local" or row["status"] != "checked" or row["statementKey"] in proved,
                 "proof-plan.nodes a checked statement without a proof")
-        if (own or given) and premise:
+        if (alone or given) and premise:
             require(deps <= premises, "proof-plan.nodes the theorem does not use this premise")
             premises.add(key)
         if kind == "planned":
@@ -165,7 +160,7 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
             require(used.get(name) == at and name not in steps, "proof-plan.nodes planned step")
             steps[name] = key
         if kind == "composition":
-            require(own and whole is None and at == digest(composition) and steps.keys() == used.keys()
+            require(alone and whole is None and at == digest(composition) and steps.keys() == used.keys()
                     and deps == set(steps.values()), "proof-plan.nodes composition")
             whole = key
         if kind == "local":
@@ -196,11 +191,11 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
                 owner[p] = key
         if kind == "loop" and relations is not None:
             require(at in duties and at not in loops and row["requires"] == [x["id"] for x in duties[at]]
-                    and (deps == {whole} if own else {apps.get(r) for x in duties[at] for r in x["regions"]} <= deps),
+                    and (deps == {whole} if alone else {apps.get(r) for x in duties[at] for r in x["regions"]} <= deps),
                     "proof-plan.nodes loop")
             loops.add(at)
         if kind == "root":
-            require(deps == (premises - {key} if own or given else seen.keys()) and (whole is not None or not own),
+            require(deps == (premises - {key} if alone or given else seen.keys()) and (whole is not None or not alone),
                     "proof-plan.nodes root")
         seen[key], uses[key] = row, []
         for d in deps:

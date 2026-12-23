@@ -241,7 +241,7 @@ def prepare(directory, adapter):
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
         # A memory composition names each certificate that it uses, and Lean checks each instruction of both functions.
-        demand(memory or complete, "function.json", "a region is not proved")
+        demand(complete, "function.json", "a region is not proved")
         for x in contexts:
             job = certificates[x["certificate"]], (directory / x["rewrite"]).read_bytes()
             demand(jobs.setdefault(x["certificate"], job) == job, "composition.contexts[].certificate",

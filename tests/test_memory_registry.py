@@ -149,6 +149,10 @@ class Registry(unittest.TestCase):
                 for x in s.get("evidence", ()):
                     path, _, name = x.partition(":")
                     text = (fx.ROOT / path).read_text()
+                    if path.endswith(".lean") and "." in name:
+                        # The complete name of the declaration. Its last part alone could be another theorem of the file.
+                        self.assertRegex(text, rf"(?m)^theorem {re.escape(name)}(?![\w.'])")
+                        continue
                     for word in re.findall(r"\w+", name):
                         self.assertRegex(text, rf"\b(class|def|theorem) (\w+\.)*{word}\b")
         self.assertEqual({s["text"] for s in SUBCASES if s["id"].startswith(("28B11", "28B12"))}, {c["function"] for c in CASES})

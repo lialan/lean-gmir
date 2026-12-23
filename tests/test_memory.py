@@ -324,6 +324,12 @@ class Effects(MemoryPairs, unittest.TestCase):
                 self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
                 self.assertIn(reason, row["function"]["reason"], name)
 
+    def test_a_choice_without_a_rule_is_named(self):
+        for name, reason in (("choice_conversion", "unmodeled-opcode"), ("choice_undef_phi", "implicit-def-copy")):
+            row = self.rows[name]
+            self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
+            self.assertIn(reason, row["function"]["reason"], name)
+
     def test_a_certificate_is_used(self):
         for name in ("certified", "certified_constant"):
             doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
@@ -566,6 +572,15 @@ class Reader(unittest.TestCase):
         for memory in (None, {}, dict(observed="")):
             with self.assertRaises(RegionError):
                 contract.build(rows[0][2], rows[1][2], [r[1] for r in rows], "x", memory=memory)
+
+    def test_a_memory_composition_rests_on_no_region(self):
+        """`evidence.alone` is for a float step and for a memory composition, also if that one names no certificate."""
+        doc = dict(schema="MemoryComposition/v1", blocks=[dict(steps=[dict(rule="store")])])
+        self.assertTrue(evidence.alone(doc))
+        self.assertEqual(evidence.planned(doc), {})
+        self.assertFalse(evidence.alone(dict(doc, schema="Composition/v1", blocks=[dict(steps=[dict(kind="step")])])))
+        with self.assertRaisesRegex(RegionError, "contextual"):
+            evidence.contextual(dict(doc, contexts=[dict(region="r", rewrite="x.mir")]))
 
     def test_the_contract_does_not_depend_on_the_side(self):
         for name in ("frame_no_store", "only_memory_moved", "forward"):

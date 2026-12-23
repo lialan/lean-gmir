@@ -90,12 +90,14 @@ def planned(composition):
 
 def alone(composition):
     """The composition has a step with its own rule or statement, so its theorem rests on no region record.
+    A memory composition never uses such a record. It names each certificate that it uses, and it can have none.
 
     Lean checks that the steps cover both functions. `planned` refuses such a step beside the certificate of a region,
     and `contextual` refuses it beside a contextual certificate.
     """
-    return any(type(s) is dict and s.get("kind") in OWN
-               for block in (composition or {}).get("blocks", ()) for s in block["steps"])
+    composition = composition or {}
+    return composition.get("schema") == "MemoryComposition/v1" or any(
+        type(s) is dict and s.get("kind") in OWN for block in composition.get("blocks", ()) for s in block["steps"])
 
 
 def contextual(composition):
