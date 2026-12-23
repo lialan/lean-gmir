@@ -188,13 +188,15 @@ class Composer:
             if prog.CHOICES and not self.PLANS and (sorted(prog.where.values()) != [
                     (b, k) for b, (insts, _) in enumerate(prog.blocks) for k in range(len(insts))]):
                 # An undef operand or a use of IMPLICIT_DEF puts a site before its instruction, and so does the
-                # rounding direction of a fixed-point operation. `region_schedule` needs a unit for each instruction.
+                # rounding direction of a fixed-point operation. Only `region_plan` has units for them, and
+                # `region_schedule` needs a unit for each instruction.
                 fail("need-stronger-fact", "an instruction has an undefined operand")
         self.schedule = None
         if scheduled:
             if old.CHOICES and region_partial.needs_check(old, new):
-                # GMIR/ChoiceReorder.lean is about one reading of the program.
-                fail("try-other-cut", "no rule for another order of nondeterministic values in each reading")
+                # GMIR/ChoiceReorder.lean is about one reading of the program, and GMIR/ChoiceReading.lean has no theorem about
+                # another order. Without choices, `Program.RefinesInEach.reorder` (GMIR/Reading.lean) is that theorem.
+                fail("try-other-cut", "no other order of a function with choices and an operation that has a range")
             if old.FLOATS:
                 # GMIR/FPProgram.lean has no theorem about another order.
                 fail("try-other-cut", "no other order of a function with a floating-point site")

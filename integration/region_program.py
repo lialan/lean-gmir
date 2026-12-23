@@ -609,8 +609,9 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program, and this claim needs `RefinesInEach`.
         raise Unsupported(region_partial.REASON + "contextual facts have no theorem for each reading of a program with choices")
     if each and choices and "schedule" in doc:
-        # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
-        raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
+        # `ChoiceProgram.Refines.reorder` (GMIR/ChoiceReorder.lean) is about one reading of the program. Without choices,
+        # `Program.RefinesInEach.reorder` (GMIR/Reading.lean) is about each reading.
+        raise Unsupported(region_partial.REASON + "another order of the instructions has no theorem for each reading of a program with choices")
     if each and floats:
         # `FPSim.base` carries `ChoicesSim` over, and this claim needs `EachChoices`. The theorems of GMIR/FPProgram.lean are
         # about one reading and one order of the instructions, without facts. The check of `facts` above rejects facts, and

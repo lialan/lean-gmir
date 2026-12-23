@@ -47,8 +47,10 @@ No opcode has the state `OPEN`. These forms of supported opcodes are open:
 |---|---|
 | `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | WAITS FOR 27-B |
 | The flag `unpredictable` of `G_SELECT` | WAITS FOR 27-B |
-| A function that needs [contextual facts](facts.md) and has choices and an operation with a [range](fields-and-fixed-point.md#contextual-facts-the-place-of-an-object-and-conversions) | WAITS FOR 27-B |
+| A function that needs [contextual facts](facts.md) and has choices and an operation with a [range](fields-and-fixed-point.md#combinations-with-other-parts-of-the-function-model) | WAITS FOR 27-B |
 | A function that has a [floating-point conversion](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
+| A function that has a [memory access](../phase28/memory.md) and an operation with a range | WAITS FOR 27-B |
+| A function that needs another order of its instructions, for example for the lanes of a [vector](vectors.md), and has choices and an operation with a range | WAITS FOR 27-B |
 
 Each entry gives no verdict now, and the report has the reason. Stage D closes all entries of the phase.
 

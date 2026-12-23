@@ -57,9 +57,9 @@ import json
 import re
 
 import proof
+import region_pointer   # It puts region-core on the path, so it comes before the other modules.
 import region_bulk
 import region_partial
-import region_pointer
 import region_unread
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
 from region_core import evidence
@@ -544,8 +544,9 @@ def programs(graphs, request):
     require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
     sides = {s: MemoryProgram(graphs[s], memory) for s in ("old", "new")}
     if region_partial.needs_check(*sides.values()):
-        # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean).
-        raise Unsupported("unspecified-result: a function with memory in each reading")
+        # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and
+        # `MemoryProgram.refutes` examines no operand range.
+        raise Unsupported(region_partial.REASON + "a function with memory has no theorem about the range of an operand")
     return sides, memory
 
 

@@ -1,9 +1,11 @@
-"""An operation with a range (GMIR/InRange.lean) together with contextual facts, the place of an object and conversions.
+"""An operation with a range (GMIR/InRange.lean) together with contextual facts, the place of an object, conversions,
+memory and another order of the instructions.
 
-`Program.refinesInEach_of_factBlocks` (GMIR/Reading.lean) joins facts with the readings of a poison operand. No theorem does
-that for a program with choices. `FPProgram.Refines` says nothing about the readings of a poison operand or about the range, and
-`Program.refutesAbove` and `FPProgram.refutes` examine no operand. So the checker must refuse these combinations. `Refusals`
-needs no Lean. `Production` and `Conversions` run `gmir diff` and strict replay.
+`Program.refinesInEach_of_factBlocks` and `Program.RefinesInEach.reorder` (GMIR/Reading.lean) join facts and another order with
+the readings of a poison operand. No theorem does that for a program with choices. `FPProgram.Refines` and
+`MemoryProgram.Refines` say nothing about the readings of a poison operand or about the range, and `Program.refutesAbove`,
+`FPProgram.refutes` and `MemoryProgram.refutes` examine no operand. So the checker must refuse these combinations. `Refusals`
+needs no Lean. The other classes run `gmir diff` and strict replay.
 """
 from pathlib import Path
 import tempfile
@@ -14,6 +16,9 @@ from unittest import mock
 import region_fixtures as fx
 import families
 import float_cases
+import memory_cases
+import region_compose
+import region_memory
 import region_program
 import region_replay
 import test_flags
@@ -21,11 +26,12 @@ from control_cases import diamond
 from fact_cases import OTHER, SMALL, constant, less
 from flag_cases import PROVED, REFUTED, VALID
 from mir import PARTIAL, UNDEFINED, Invalid, Unsupported, conditions, partial_text, read_rewrite
-from region_core.canon import digest
+from region_core.canon import digest, loads
 from region_core.contract import REFINES
 from slots import slot
-from test_choice_production import run_pairs
+from test_choice_production import run_pairs, run_texts
 from test_flags import AXIOMS
+from test_region_realign import NEW, OLD, ended
 
 
 def build():
@@ -65,6 +71,40 @@ def conversions():
         out["fold_" + name] = both(trip), both(keep), PROVED if decided else None
         out["reverse_" + name] = both(keep), both(trip), REFUTED if decided else None
     return out
+
+
+# The operations of `memory`, and if a claim about each one needs no range.
+DECIDED = dict(register=False, product=False, constant=True, saturated=True)
+
+
+def memory():
+    """A store of %x to the address %p with another calculation of the address, and a store of another value.
+
+    Both sides return the same operation of %x and %y. The operands are always in the range.
+    """
+    entry = "%fifteen = 15\n%nine = 9\n%one = 1\n%left:_(i32) = G_AND %x, %fifteen\n%right:_(i32) = G_AND %y, %fifteen\n"
+    code = dict(register="%r:_(i32) = G_UBFX %x, %right(i32), %one\n", product="%r:_(i32) = G_SMULFIX %left, %right, 1\n",
+                constant="%r:_(i32) = G_UBFX %x, %nine(i32), %one\n", saturated="%r:_(i32) = G_SMULFIXSAT %left, %right, 1\n")
+    out = {}
+    for name, line in code.items():
+        for kind, old, new, expected in (("address", "%at = %p + 0\nstore i32 %x, %at", "store i32 %x, %p", PROVED),
+                                         ("value", "store i32 %x, %p", "store i32 %y, %p", REFUTED)):
+            sides = [memory_cases.lines(entry + line + x) for x in (old, new)]
+            out[f"{kind}_{name}"] = *sides, expected if DECIDED[name] else None
+    return out
+
+
+def orders():
+    """The pair of test_region_realign.py that needs another order of the block, with an unchanged operation of %x and %y.
+
+    A field with an offset from a register has a range and no choice, so the claim has the range and another order. A product has
+    a rounding direction, which is a choice. So `region_plan` composes this pair, and its windows need no other order. The claim
+    then has the range.
+    """
+    code = dict(register="%n = G_AND %y, #15\n%u = G_UBFX %x, %n(i32), #1\n",
+                product="%n = G_AND %y, #15\n%m = G_AND %x, #15\n%u = G_SMULFIX %n, %m, 1\n",
+                constant="%u = G_UBFX %x, #9(i32), #1\n")
+    return {name: (*(ended(line + x, "%r %s %u") for x in (OLD, NEW)), PROVED) for name, line in code.items()}
 
 
 def graphs(text=None, choice=""):
@@ -115,6 +155,47 @@ class Refusals(unittest.TestCase):
                         except ValueError:
                             pass    # The document has no names.
 
+    def test_memory_and_a_range_are_refused(self):
+        """Each kind of a range. A claim and a refutation both start with `region_memory.programs`."""
+        for name, (old, new, expected) in memory().items():
+            rows = [region_replay.project(memory_cases.module({"f": x}), "f", s)[2].doc for x, s in ((old, "old"), (new, "new"))]
+            part = dict(region_memory.memory_contract(rows, ()), layout=region_memory.LAYOUT, addressSpaces=[])
+            sides, request = dict(old=rows[0], new=rows[1]), dict(conclusion=REFINES, memory=part)
+            doc = dict(model=digest(part), graphs={s: digest(g) for s, g in sides.items()})
+            with self.subTest(name):
+                if expected:
+                    self.assertEqual(set(region_memory.programs(sides, request)[0]), {"old", "new"})
+                    continue
+                for call in (lambda: region_memory.render(doc, sides, request),
+                             lambda: region_memory.render_refutation(sides, {}, {}, {}, request)):
+                    with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: a function with memory"):
+                        call()
+
+    def test_another_order_a_range_and_a_choice_are_refused(self):
+        """Neither the composer nor the renderer accepts another order then. Without a choice, the theorem is about each reading."""
+        for choice in ("", "%q = G_FREEZE %y\n"):
+            for name, code in dict(register="%u = G_UBFX %x, %n(i32), #1", constant="%u = G_UBFX %x, #9(i32), #1").items():
+                sides = graphs(fx.module({"f": ended(f"%n = G_AND %y, #15\n{choice}{code}\n%s = G_ADD %x, %y", "%u %s")}))
+                size = len(sides["old"]["instrs"])
+                coverage = dict(deletions=[], contextBlocks=[dict(map="parallel", oldNodes=[[0, size]], newNodes=[[0, size]])])
+                doc = region_compose.compose(sides, coverage, [])
+                theorem = region_program.render(doc, sides, {})[2]
+                rows = {s: [list(range(len(insts))) for insts, _ in p.blocks] for s, p in region_program.programs(sides).items()}
+                with self.subTest(name, choice=bool(choice)):
+                    self.assertIn("ChoiceProgram." if choice else "GMIR.Program.", theorem)
+                    self.assertEqual("RefinesInRange" in theorem, name == "register")
+                    if name == "constant" or not choice:
+                        source, _, again = region_program.render(dict(doc, schedule=rows), sides, {})
+                        self.assertEqual(again, theorem)
+                        kind = "RefinesInEach" if name == "register" else "Refines"
+                        self.assertIn(f"Program.{kind}.reorder topSteps ", source)
+                        continue
+                    with self.assertRaisesRegex(region_compose.Failure, "choices and an operation that has a range"):
+                        region_compose.Composer(sides, coverage, [], scheduled=True)
+                    for value in (rows, None):
+                        with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: another order .* with choices"):
+                            region_program.render(dict(doc, schedule=value), sides, {})
+
     def test_the_first_lines_have_one_order(self):
         """`undefined division`, `partial results`, `given N`. Another order, or a missing first or second line, is no statement."""
         body = ("inputs %x:_(i8), %y:_(i8)\n%c:_(i1) = G_ICMP intpred(ult), %x, i8 4\n%q:_(i8) = G_UDIV %x, %y\n"
@@ -153,15 +234,18 @@ class Production(test_flags.Pairs, unittest.TestCase):
             self.assertIn(f"Program.{kind} ", self.rows[name]["function"]["theorem"])
 
 
-@fx.real_library_check
-class Conversions(unittest.TestCase):
+class Combined:
+    """Run the pairs. A pair whose range has no theorem gets no verdict, and each other pair keeps its verdict."""
+    REASON = "unspecified-result: "
+    THEOREMS = {}
+
     @classmethod
     def setUpClass(cls):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
-        cls.cases = conversions()
+        cls.cases, cls.root = cls.build(), Path(tmp.name) / "run"
         with slot():
-            cls.rows, found = run_pairs(Path(tmp.name) / "run", {n: c[:2] for n, c in cls.cases.items()}, legalized=False)
+            cls.rows, found = cls.run_cases(cls.root, {n: c[:2] for n, c in cls.cases.items()})
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in found}
 
     def test_the_range_removes_the_verdict(self):
@@ -174,11 +258,45 @@ class Conversions(unittest.TestCase):
                     self.assertNotIn(row["status"], (PROVED, REFUTED))
                     self.assertNotIn(function.get("status"), (PROVED, REFUTED))
                     self.assertFalse(again.get("function"))
-                    self.assertIn("unspecified-result: ", str(row))
+                    self.assertIn(self.REASON, str(row))
                     continue
                 self.assertEqual((row["status"], row["scope"], again["function"]["status"]), (expected, "Function", expected), row)
                 self.assertEqual(function["axioms"], AXIOMS)
-                self.assertIn("FPProgram." + ("Refines" if expected == PROVED else "Refuted"), function["theorem"])
+                self.assertIn(self.THEOREMS[expected], function["theorem"])
+
+
+@fx.real_library_check
+class Conversions(Combined, unittest.TestCase):
+    THEOREMS = {PROVED: "FPProgram.Refines", REFUTED: "FPProgram.Refuted"}
+    build = staticmethod(conversions)
+
+    @staticmethod
+    def run_cases(here, cases):
+        return run_pairs(here, cases, legalized=False)
+
+
+@fx.real_library_check
+class Memory(Combined, unittest.TestCase):
+    THEOREMS = {PROVED: "GMIR.MemoryProgram.Refines", REFUTED: "¬ GMIR.MemoryProgram.Refines"}
+    build = staticmethod(memory)
+
+    @staticmethod
+    def run_cases(here, cases):
+        return run_texts(here, [memory_cases.module({n: c[side] for n, c in cases.items()}) for side in (0, 1)])
+
+
+@fx.real_library_check
+class Orders(Combined, unittest.TestCase):
+    THEOREMS = {PROVED: "Program.Refines"}
+    build, run_cases = staticmethod(orders), staticmethod(run_pairs)
+
+    def test_a_claim_with_a_range_and_a_choice_uses_no_other_order(self):
+        for name, theorem, scheduled in (("constant", "GMIR.Program.Refines ", True), ("register", "GMIR.Program.RefinesInRange ", True),
+                                         ("product", "ChoiceProgram.RefinesInRange ", False)):
+            with self.subTest(name):
+                path, = self.root.glob(f"out/evidence/*-{name}/composition.json")
+                self.assertEqual("schedule" in loads(path.read_bytes()), scheduled)
+                self.assertIn(theorem, self.rows[name]["function"]["theorem"])
 
 
 if __name__ == "__main__":
