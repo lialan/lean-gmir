@@ -8,9 +8,10 @@ This module has the types of the declarations and small helpers. It imports noth
 mir.py and traps.py read the families.
 
 Two kinds of field occur. A checker field decides what a claim says, or what strict replay accepts: `types`, `limits`,
-`lean`, `expand`, `flags`, `stable`, `derived`, `rounding`, `lower`, `project`, `pair`, `refutation` and the strategies. A wrong
-value there can state another program. Lean prints each program back, and `region_program.check` compares it with the projection, but the reading of
-MIR stays outside Lean. The other fields only guide the search: `run`, `traps`, `limit` and `defined`. Tests compare them with Lean.
+`lean`, `expand`, `flags`, `stable`, `rounding`, `derived`, `lower`, `project`, `pair`, `refutation` and the strategies. A
+wrong value there can state another program. Lean prints each program back, and `region_program.check` compares it with the
+projection, but the reading of MIR stays outside Lean. The other fields only guide the search: `run`, `traps`, `limit` and
+`defined`. Tests compare them with Lean.
 """
 from collections import namedtuple
 from dataclasses import dataclass, fields

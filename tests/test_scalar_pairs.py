@@ -128,7 +128,17 @@ def inreg(w, args, sizes, code):
     return signed(args[0] % (1 << n), n) % (1 << w)
 
 
-test_fields.REFERENCES.update({name: operation(f) for name, f in OPERATIONS.items()}, G_ICMP=icmp, G_SEXT_INREG=inreg)
+def promise(keeps):
+    """An assertion gives its operand, or poison if the operand does not have the bits that the immediate promises."""
+    def value(w, args, sizes, code):
+        return args[0] if args[0] is not None and keeps(split(args[0], w), int(code.rpartition(", ")[2])) else None
+    return value
+
+
+test_fields.REFERENCES.update(
+    {name: operation(f) for name, f in OPERATIONS.items()}, G_ICMP=icmp, G_SEXT_INREG=inreg,
+    G_ASSERT_ZEXT=promise(lambda bits, n: not any(bits[n:])), G_ASSERT_SEXT=promise(lambda bits, n: len(set(bits[n - 1:])) == 1),
+    G_ASSERT_ALIGN=promise(lambda bits, n: zeros(bits) >= min(n.bit_length() - 1, len(bits))))
 
 
 class Inventory(unittest.TestCase):
@@ -158,8 +168,7 @@ class Inventory(unittest.TestCase):
         newer = {"G_" + op for op in scalar_cases.NEWER}
         self.assertEqual(ops - found[flag_cases.PROVED], newer)
         self.assertLessEqual(newer, found[flag_cases.VALID])
-        # test_joins.py has G_ASSERT_SEXT only on the new side of a refutation (`assert_sext_itself`).
-        self.assertEqual(ops - found[flag_cases.REFUTED], {"G_ASSERT_SEXT"})
+        self.assertEqual(ops - found[flag_cases.REFUTED], set())
         proved = " ".join(s for a, _, want in scalar_cases.pinned().values() if want == flag_cases.PROVED for s in a)
         self.assertEqual({op for op in newer if not re.search(op + r"\b", proved)}, set())
         table = opcode_table()

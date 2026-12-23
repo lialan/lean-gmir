@@ -140,9 +140,9 @@ Five other parts of the function model have their own theorems. This table says 
 
 | Part | Theorem | Together with an operation that has a range |
 |---|---|---|
-| [Contextual facts](facts.md) | `Program.refinesInEach_of_factBlocks` gives the conclusion for each reading. No such theorem exists for a program with choices | A proof with facts is possible without choices. With choices, no proof with facts. A proof without facts, and a refutation, stay possible |
+| [Contextual facts](facts.md) | `Program.refinesInEach_of_factBlocks` gives the conclusion for each reading. For a program with choices, `ChoiceProgram.refines_of_factBlocks` gives `Refines` only | A proof with facts is possible without choices. With choices, no proof with facts. A proof without facts, and a refutation, stay possible |
 | [A refutation for each place of an object](../phase28/pointers.md) | `Program.refutesAbove_sound` runs both sides with poison registers. It does not examine the operands | No refutation |
-| [Floating-point conversions](../families/floats.md) | `FPProgram.Refines` has no conclusion for each reading, and `FPProgram.refutes` does not examine the operands | No verdict |
+| [Floating-point conversions and arithmetic](../families/floats.md) | `FPProgram.Refines` has no conclusion for each reading, and `FPProgram.refutes` does not examine the operands | No verdict |
 | [Memory](../phase28/memory.md) | `MemoryProgram.Refines` has no conclusion for each reading, and `MemoryProgram.refutes` does not examine the operands | No verdict |
 | Another order of the instructions (`GMIR/Reorder.lean`, `GMIR/ChoiceReorder.lean`) | `Program.RefinesInEach.reorder` (`GMIR/Reading.lean`) gives the conclusion for each reading. `ChoiceProgram.Refines.reorder` gives `Refines` only | A proof with another order is possible without choices. With choices, no proof with another order. A proof without it, and a refutation, stay possible |
 

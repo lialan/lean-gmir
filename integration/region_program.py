@@ -616,7 +616,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         # `FPSim.base` carries `ChoicesSim` over, and this claim needs `EachChoices`. The theorems of GMIR/FPProgram.lean are
         # about one reading and one order of the instructions, without facts. The check of `facts` above rejects facts, and
         # the check of `schedule` below rejects another order.
-        raise Unsupported(region_partial.REASON + "a function with a conversion has no theorem for each reading of a poison operand")
+        raise Unsupported(region_partial.REASON + "a function with a floating-point site has no theorem for each reading of a poison operand")
     ranges = {}
     if each:
         try:
@@ -749,6 +749,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 for side in ("old", "new"):
                     parts[side].append(texts[side])
                 a, c = (lists[s][0] if lists[s] else None for s in ("old", "new"))
+                # `each` and `facts` never occur together here: the start of this function refuses that pair with choices.
                 claim = f"{rel(current)} {texts['old']} {texts['new']} {rel(step['to'])} :="
                 out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} " + lean_site_step(a, c))
                 if each:
@@ -1124,7 +1125,7 @@ def render_refutation(graphs, inputs, ends, contract):
     if each and sides["old"].FLOATS:
         # `FPProgram.Refuted` is about one reading of the program. `FPProgram.refutes` runs the target with symbolic bits and
         # does not examine the operands in each reading.
-        raise Unsupported(region_partial.REASON + "a refutation of a function with a conversion examines no operand range")
+        raise Unsupported(region_partial.REASON + "a refutation of a function with a floating-point site examines no operand range")
     if placed and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:

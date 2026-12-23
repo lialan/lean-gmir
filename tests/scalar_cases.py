@@ -80,6 +80,9 @@ PAIRS = {
                      narrow("G_TRUNC", 8)),
     "TRUNC_SSAT_U": (narrow("G_TRUNC_SSAT_U", 8), "%a = G_SMAX %x, #0\n%r = G_UMIN %a, #255", "%r = G_UMIN %x, #255"),
     "TRUNC_USAT_U": (narrow("G_TRUNC_USAT_U", 8), "%r = G_UMIN %x, #255", "%a = G_SMAX %x, #0\n%r = G_UMIN %a, #255"),
+    "ASSERT_ZEXT": ("%r = G_ASSERT_ZEXT %x, 8", "%r = G_AND %x, #255", "%r = G_AND %x, #127"),
+    "ASSERT_SEXT": ("%r = G_ASSERT_SEXT %x, 8", "%r = G_SEXT_INREG %x, 8", "%r = G_AND %x, #255"),
+    "ASSERT_ALIGN": ("%r = G_ASSERT_ALIGN %x, 16", "%r = G_AND %x, #-16", "%r = G_AND %x, #-32"),
     "SHL": ("%r = G_SHL %x, #3", "%r = G_MUL %x, #8", "%r = G_MUL %x, #4"),
     "LSHR": ("%r = G_LSHR %x, #31", SIGN + "%r = G_ZEXT %q(i1)", SIGN + "%r = G_SEXT %q(i1)"),
     "ASHR": ("%r = G_ASHR %x, #31", SIGN + "%r = G_SEXT %q(i1)", SIGN + "%r = G_ZEXT %q(i1)"),
@@ -120,8 +123,8 @@ PAIRS |= {f"ICMP_{p}": (compare(p), compare(SWAPPED[p], "%y", "%x"), compare(WRO
 # `pinned` has the same pairs for a capture whose record names the pinned compiler. They have a proof there.
 NEWER = set("""ABDS ABDU CLMUL CLMULH CLMULR CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SAVGCEIL SAVGFLOOR SCMP TRUNC_SSAT_S
 TRUNC_SSAT_U TRUNC_USAT_U UAVGCEIL UAVGFLOOR UCMP""".split())
-# LLVM gives no result for zero, so the correct rewrite has one direction only.
-ONE_WAY = {"CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON"}
+# The operation has no result for zero, or for a wrong promise. So the correct rewrite has one direction only.
+ONE_WAY = {"CTLZ_ZERO_POISON", "CTTZ_ZERO_POISON", "ASSERT_ZEXT", "ASSERT_SEXT", "ASSERT_ALIGN"}
 # Widths from one bit to more than 64 bits, on opcodes with a carry, a sign or an order (27B16).
 WIDTHS = (1, 7, 8, 24, 64, 96, 128)
 

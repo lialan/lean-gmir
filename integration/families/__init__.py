@@ -81,14 +81,14 @@ def split(key):
 def modeled(key):
     """The reader gives the operation of the key a meaning: a family declares it, and its immediate is a listed value.
 
-    A `derived` operation has none there, and neither has a form with a free rounding direction.
+    A `derived` operation has none there. A form with a free rounding direction has none either: its value is a choice.
     """
     op, _ = split(key)
     return op is not None and not op.derived and permitted(op, key)
 
 
 def permitted(op, key):
-    """The immediate of the key is one of the listed values, or the operation lists none."""
+    """The immediate of the key is one of the listed values, or the operation lists none and has no rounding direction."""
     if op.immediate is None:
         return ":" not in key
     return key.partition(":")[2] in op.immediate.values if op.immediate.values or op.rounding else True

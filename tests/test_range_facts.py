@@ -1,5 +1,5 @@
-"""An operation with a range (GMIR/InRange.lean) together with contextual facts, the place of an object, conversions,
-memory and another order of the instructions.
+"""An operation with a range (GMIR/InRange.lean) together with contextual facts, the place of an object, floating-point
+operations, memory and another order of the instructions.
 
 `Program.refinesInEach_of_factBlocks` and `Program.RefinesInEach.reorder` (GMIR/Reading.lean) join facts and another order with
 the readings of a poison operand. No theorem does that for a program with choices. `FPProgram.Refines` and
@@ -15,6 +15,7 @@ from unittest import mock
 
 import region_fixtures as fx
 import families
+import float_arith_cases
 import float_cases
 import memory_cases
 import region_compose
@@ -44,20 +45,25 @@ def build():
         for bound, value in ((128, -128), (255, -1)):
             entry = (SMALL + constant("k", "i8", value) + constant("m", "i32", 15) + constant("nine", "i32", 9)
                      + "%n:_(i32) = G_AND %y, %m\n" + less("ult", "h", "k"))
-            sides = [diamond(OTHER, f"%w:_(i32) = G_{op} %h(i8)\n%b:_(i32) = G_UBFX %w, {offset}(i32), %one\n", cond=entry)
-                     for op in ("ZEXT", "SEXT")]
+            code = [f"%w:_(i32) = G_{op} %h(i8)\n%b:_(i32) = G_UBFX %w, {offset}(i32), %one\n" for op in ("ZEXT", "SEXT")]
             # The correct pair with an operation that has a range needs facts in each reading. The tool does not have to prove it.
-            out[f"field_{kind}_{bound}"] = *sides, REFUTED if bound == 255 else VALID if kind == "register" else PROVED
+            expected = REFUTED if bound == 255 else VALID if kind == "register" else PROVED
+            out[f"field_{kind}_{bound}"] = *(diamond(OTHER, x, cond=entry) for x in code), expected
+            # The other arm reads a choice. Facts go past a choice site too (GMIR/ChoiceFacts.lean), but not with a range.
+            other, free = OTHER.replace("%y", "%free"), "%free:_(i32) = G_FREEZE %y\n"
+            out[f"frozen_{kind}_{bound}"] = *(diamond(other, x, cond=free + entry) for x in code), expected
     return out
 
 
 def conversions():
-    """The conversion pairs of f16 in float_cases.py, with an unchanged operation of $vgpr1 and $vgpr2 on both sides.
+    """Conversion and arithmetic pairs of f16, with an unchanged operation of $vgpr1 and $vgpr2 on both sides.
 
     A field with an offset from a register and a product without saturation have a range, and here it always holds. A field
-    with constants and a product with saturation have none, so the verdict of the conversions stays.
+    with constants and a product with saturation have none, so the verdict of the floating-point pair stays.
     """
     trip, keep = float_cases.trip("f16"), float_cases.keep("f16")
+    times_one, plus_zero = (float_arith_cases.binary("f16", op, x) for op, x in (
+        ("G_FMUL", float_arith_cases.one("f16")), ("G_FADD", 0)))
     entry = ["%50:_(i32) = COPY $vgpr1", "%51:_(i32) = COPY $vgpr2", "%52:_(i32) = G_CONSTANT i32 15",
              "%53:_(i32) = G_CONSTANT i32 9", "%54:_(i32) = G_CONSTANT i32 1", "%55:_(i32) = G_AND %51, %52",
              "%56:_(i32) = G_AND %50, %52"]
@@ -70,6 +76,9 @@ def conversions():
         decided = name in ("constant", "saturated")
         out["fold_" + name] = both(trip), both(keep), PROVED if decided else None
         out["reverse_" + name] = both(keep), both(trip), REFUTED if decided else None
+        # `x * 1.0` can give `x`. `x + 0.0` changes the sign of a negative zero.
+        out["times_one_" + name] = both(times_one), both(keep), PROVED if decided else None
+        out["plus_zero_" + name] = both(plus_zero), both(keep), REFUTED if decided else None
     return out
 
 
@@ -123,6 +132,11 @@ class Refusals(unittest.TestCase):
         doc = dict(conclusion=REFINES, graphs={s: digest(g) for s, g in sides.items()}, blocks=[], facts=[], contexts=[])
         with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: contextual facts"):
             region_program.render(doc, sides, {})
+        # The theorem with facts for a program with choices has no range either.
+        sides = graphs(fx.module({"f": build()["frozen_register_128"][0]}))
+        self.assertTrue(region_program.model(sides).CHOICES)
+        with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: contextual facts"):
+            region_program.render(dict(doc, graphs={s: digest(g) for s, g in sides.items()}), sides, {})
 
     def test_a_refutation_for_each_place_and_a_range_is_refused(self):
         family = types.SimpleNamespace(refutation=lambda *args: True)
@@ -137,15 +151,15 @@ class Refusals(unittest.TestCase):
         """Each kind of a range, for a claim and for a refutation. The other two operations pass this check."""
         ends = dict(old=dict(kind="returns", fuel=1, every=True), new=dict(kind="returns", coins=[[0] * 16]))
         contract = dict(conclusion=REFINES, entry=dict(inputs=[dict(location=f"$vgpr{k}", type="i32") for k in range(3)]))
-        for name, (_, new, expected) in conversions().items():
-            sides = graphs(fx.module({"f": new}, legalized=False))
+        for name, code, expected in ((n, x, c[2]) for n, c in conversions().items() for x in c[:2]):
+            sides = graphs(fx.module({"f": code}, legalized=False))
             doc = dict(conclusion=REFINES, graphs={s: digest(g) for s, g in sides.items()}, blocks=[],
                        names=dict(new=None))
             for call in (lambda: region_program.render(doc, sides, {}),
                          lambda: region_program.render_refutation(sides, {f"$vgpr{k}": 1 for k in range(3)}, ends, contract)):
                 with self.subTest(name):
                     if region_program.model(sides).FLOATS and expected is None:
-                        with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: a (function|refutation of a function) with a conv"):
+                        with self.assertRaisesRegex(region_program.Unsupported, "unspecified-result: a (function|refutation of a function) with a floating-point site"):
                             call()
                     else:
                         try:
@@ -230,8 +244,11 @@ class Production(test_flags.Pairs, unittest.TestCase):
                     self.assertIn((given["$vgpr0"] & 255, given["$vgpr1"] & 15 if kind == "register" else 9), bad)
 
     def test_the_claims_name_the_range(self):
-        for name, kind in (("field_register_255", "RefutedInRange"), ("field_constant_128", "Refines")):
-            self.assertIn(f"Program.{kind} ", self.rows[name]["function"]["theorem"])
+        for name, kind in (("field_register_255", "GMIR.Program.RefutedInRange"), ("field_constant_128", "GMIR.Program.Refines"),
+                           ("frozen_register_255", "GMIR.ChoiceProgram.RefutedInRange"),
+                           ("frozen_constant_128", "GMIR.ChoiceProgram.Refines")):
+            with self.subTest(name):
+                self.assertIn(kind + " ", self.rows[name]["function"]["theorem"])
 
 
 class Combined:

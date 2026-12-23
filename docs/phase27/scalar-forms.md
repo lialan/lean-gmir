@@ -31,7 +31,7 @@ three-way comparisons, the saturating truncations, `G_CTLS`, `G_CTLZ_ZERO_POISON
 - A capture whose record names the pinned revision gets a proof. `Pinned` in `test_scalar_pairs.py` runs the pairs
   through `gmir offline` with such a record. The record is a statement of the test. No compiler wrote these texts.
 
-The pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
+More pairs of `G_ASSERT_ZEXT`, `G_ASSERT_SEXT` and `G_ASSERT_ALIGN` are in [join_cases.py](../../tests/join_cases.py)
 ([Assertions](joins.md)). `G_ASSERT_SEXT` is there only on the new side of a refutation. The pairs of
 `G_CONSTANT_FOLD_BARRIER` and of the merges with more than eight parts are in
 [wide_cases.py](../../tests/wide_cases.py) ([Integer flows](integer-flows.md)).
@@ -48,7 +48,7 @@ No opcode has the state `OPEN`. These forms of supported opcodes are open:
 | `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | WAITS FOR 27-B |
 | The flag `unpredictable` of `G_SELECT` | WAITS FOR 27-B |
 | A function that needs [contextual facts](facts.md) and has choices and an operation with a [range](fields-and-fixed-point.md#combinations-with-other-parts-of-the-function-model) | WAITS FOR 27-B |
-| A function that has a [floating-point conversion](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
+| A function that has a [floating-point conversion or floating-point arithmetic](../families/floats.md) and an operation with a range | WAITS FOR 27-B |
 | A function that has a [memory access](../phase28/memory.md) and an operation with a range | WAITS FOR 27-B |
 | A function that needs another order of its instructions, for example for the lanes of a [vector](vectors.md), and has choices and an operation with a range | WAITS FOR 27-B |
 

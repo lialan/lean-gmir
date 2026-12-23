@@ -9,7 +9,7 @@ import unittest
 import region_fixtures as fx
 import families
 from families import compare
-from families.floats import CONVERSIONS
+from families.floats import ARITHMETIC, CONVERSIONS
 import region_choice
 import region_program
 import region_replay
@@ -185,8 +185,10 @@ class Forms(unittest.TestCase):
         table = {k.partition(":")[0] for k in opcode_table()["operations"]}
         self.assertEqual({op for op in self.supported() if op not in table},
                          # A quotient can be inexact at each scale, so these divisions always have a choice.
-                         # The conversions of families/floats.py are no scalar integer forms. test_region_float.py has them.
-                         {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF", *CONVERSIONS}), *(op for op in FIXED if "DIV" in op)})
+                         # The operations of families/floats.py are no scalar integer forms. test_region_float.py and
+                         # test_region_arith.py have them.
+                         {"G_CONSTANT", *(families.CHOICES.keys() - {"IMPLICIT_DEF", *CONVERSIONS, *ARITHMETIC}),
+                          *(op for op in FIXED if "DIV" in op)})
         self.assertFalse(OPEN.keys() & table)
 
     def test_an_open_opcode_has_no_function_model(self):
