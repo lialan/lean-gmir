@@ -8,7 +8,7 @@ come from a 32-bit register. LLVM accepts neither. `valid` changes only the way 
 - a table entry without an end returns its output registers.
 
 `module` writes a snapshot before the legalizer, because AMDGPU has no legal operation on 2 or 8 bits there, and it turns
-the liveness of the physical registers on. `errors` runs MachineVerifier.
+the liveness of the physical registers on. `errors` runs MachineVerifier, and `unnoticed` shows that this check has an effect.
 """
 import os
 from pathlib import Path
@@ -75,3 +75,15 @@ def errors(llc, text):
         run = subprocess.run([llc, *target, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, str(path)],
                              capture_output=True, text=True)
     return None if run.returncode == 0 else run.stderr or f"exit code {run.returncode}"
+
+
+def unnoticed(llc):
+    """The names of the illegal functions that MachineVerifier does not reject for their own reason. An empty list is good."""
+    text = module({"f": ["%0:_(i2) = COPY $vgpr0", "%1:_(i2) = G_FREEZE %0", "S_ENDPGM 0, implicit %1(i2)"]})
+    legal = "    %2:_(i32) = COPY $vgpr0\n    %0:_(i2) = G_TRUNC %2(i32)\n"
+    assert "    liveins: $vgpr0\n" in text and legal in text, text
+    if errors(llc, text):
+        return ["the legal function"]
+    illegal = dict(no_live_in=(text.replace("    liveins: $vgpr0\n", ""), "undefined physical register"),
+                   narrow_copy=(text.replace(legal, "    %0:_(i2) = COPY $vgpr0\n"), "Copy Instruction is illegal with mismatching sizes"))
+    return [name for name, (changed, reason) in illegal.items() if reason not in (errors(llc, changed) or "")]

@@ -173,7 +173,7 @@ The product reads each pair of the case tables as a snapshot before the legalize
 the inputs ([legal_mir.py](../../tests/legal_mir.py)). A 2-bit or 8-bit value is a `G_TRUNC` of a 32-bit register.
 `test_joins.Verifier` shows that MachineVerifier accepts both sides of each pair, and that it rejects the same function without
 the live-in list or with a narrow `COPY`. `batch_a.py inputs` runs MachineVerifier on each MIR file of the batch and stops if
-it rejects one.
+it rejects one, or if it accepts one of the two illegal forms.
 
 ## Limits
 

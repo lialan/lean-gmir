@@ -151,6 +151,8 @@ def make_inputs(out, llc):
     pair("snapshots", before, after, {})
     for kind, (source, target) in combiner_cases.variants(before, after).items():
         pair(kind, source, target, {f"{kind}_{n}": n for n in combiner_cases.USED})
+    if missed := legal_mir.unnoticed(llc):
+        raise SystemExit(f"MachineVerifier gives a wrong answer for {missed}")
     files = sorted(out.rglob("*.mir"))
     with ThreadPoolExecutor(8) as pool:
         found = {p: x for p, x in zip(files, pool.map(lambda p: legal_mir.errors(llc, p.read_text()), files), strict=True) if x}

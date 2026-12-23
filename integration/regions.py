@@ -361,8 +361,8 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract) or self.unchanged or self.witness or self.composed
-                or self.refuted or not self.records or len(self.records) != len(self.regions)
+        if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract)
+                or self.unchanged or self.witness or self.composed or self.refuted or not self.records or len(self.records) != len(self.regions)
                 or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
                 or any(x["failure"] for x in self.records)):
             return None

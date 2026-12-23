@@ -3,6 +3,7 @@
 [batch_a.py](../../tests/batch_a.py) makes this file from [batch-a.json](batch-a.json). Nobody edits it.
 [facts.md](facts.md) and [joins.md](joins.md) explain the cases. Each result has the scope of the production function,
 and strict replay accepted it. A case with no verdict is expected to have none.
+MachineVerifier of LLVM accepts each input.
 
 The state of each ID is for the scope of the production function. P is a function proof, R is a refutation, G is a refusal,
 T is a general theorem and I is the captured run. `batch_a.py check` decides P, R and I. T needs

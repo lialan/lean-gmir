@@ -402,11 +402,7 @@ class Verifier(unittest.TestCase):
 
     def test_llvm_rejects_the_short_form(self):
         """The check has an effect: without a live-in list or with a narrow COPY the answer is an error."""
-        text = legal_mir.module({"f": context_choice_cases.build()["freeze_pair"][0]})
-        self.assertIn("undefined physical register", legal_mir.errors(LLC, text.replace("    liveins: $vgpr0\n", "")))
-        short = re.sub(r"    (%\w+):_\(i32\) = COPY (\$vgpr0)\n    (%\w+):_\(i2\) = G_TRUNC \1\(i32\)\n", r"    \3:_(i2) = COPY \2\n", text)
-        self.assertNotEqual(short, text)
-        self.assertRegex(legal_mir.errors(LLC, short), "(?i)copy")
+        self.assertEqual(legal_mir.unnoticed(LLC), [])
 
 
 @unittest.skipUnless(LLC, "set GMIR_LLC or put llc on PATH")
