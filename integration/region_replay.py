@@ -9,6 +9,7 @@ import tempfile
 
 import families
 import proof
+import region_pointer
 import verdict
 from family import Source
 from mir import Invalid, Unsupported, read_rewrite
@@ -19,6 +20,7 @@ from region_core import check as core
 from region_core.binding import BindingError, demand
 from region_core.canon import RegionError, digest, expand, sha256
 from region_core import contract, evidence, schema
+from region_core.contract import observes_memory
 from region_core.graph.model import Graph, content_digest
 from worker import HEADER, run_tree
 
@@ -115,6 +117,8 @@ class Adapter:
         except region_program.Unsupported as exc:
             raise BindingError("contract.memory: " + str(exc)) from exc
 
+    placement = staticmethod(region_pointer.placement)
+
     def __init__(self):
         self.audited = False
 
@@ -172,7 +176,7 @@ class Adapter:
         """Render the function-level theorem again and let Lean check it."""
         self.audit()
         try:
-            if "memory" in contract:
+            if observes_memory(contract):
                 demand("summary" in composition, "memory.json: no summary of the memory effects")
                 return region_memory.check(composition, graphs, contract)
             return region_program.check(composition, graphs, jobs, contract=contract)
@@ -183,7 +187,7 @@ class Adapter:
         """Let the kernel check the recorded ending of both functions again."""
         self.audit()
         try:
-            if "memory" in contract:
+            if observes_memory(contract):
                 return region_memory.check_refutation(graphs, inputs, ends, memory, contract)
             return region_program.check_refutation(graphs, inputs, ends, contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:

@@ -162,6 +162,8 @@ def build():
         return code(5, f"{first}\n{second}\n{text}", result, **kw)
     # 28A04: frame objects.
     add("frame_chain", stack(zero + "%q = %f + 4\n%r = %q + 4"), stack(zero + "%r = %f + 8"), PROVED)
+    # 28A02: the largest offset in the object, which has 16 bytes.
+    add("frame_largest", stack(zero + "%q = %f + 8\n%r = %q + 7"), stack(zero + "%r = %f + 15"), PROVED)
     add("frame_offsets", stack(zero + "%r = %f + 4"), stack(zero + "%r = %f + 8"), REFUTED)
     add("frame_objects", stack(zero, "%f"), stack(one, "%g"), REFUTED)
     # The names say that the objects are apart, but the claim has no such premise. It is not a counterexample either.
@@ -239,12 +241,17 @@ def build():
     add("global_local_range", code(3, ranged + "%q = %r + 4\n%t = %q + 4", "%t"), code(3, ranged + "%q = %r + 8", "%q"), OPEN)
     # The compiler knows this address and can write it as a constant.
     add("global_local_constant", code(3, "%u:_(P) = G_GLOBAL_VALUE @u", "%u"), code(3, "%r:_(P) = G_CONSTANT i32 0"), OPEN)
+    # Two offsets from it differ at each address, as in `global_local_offsets`.
     add("global_absolute", code(1, "%s:_(P) = G_GLOBAL_VALUE @s", "%s"),
-        code(1, "%s:_(P) = G_GLOBAL_VALUE @s\n%r = %s + 8"), OPEN)
+        code(1, "%s:_(P) = G_GLOBAL_VALUE @s\n%r = %s + 8"), REFUTED)
     # Only the content of the metadata is different: the addresses are 24 and 40.
     fixed, moved = (f"%{x}:_(P) = G_GLOBAL_VALUE @{x}\n" for x in "ut")
     add("global_metadata", code(3, moved + "%q = %t + 4\n%r = %q + 4"), code(3, moved + "%r = %t + 8"), OPEN)
     add("global_metadata_same", code(3, fixed + "%q = %u + 4\n%r = %q + 4"), code(3, fixed + "%r = %u + 8"), PROVED)
+    # Two offsets in one object of local memory differ at each address. The compiler can know the address itself.
+    both("global_local_offsets", code(3, fixed + "%r = %u + 4"), code(3, fixed + "%r = %u + 8"), REFUTED)
+    add("global_constant_offsets", code(4, c + "%r = %c + 8"), code(4, c + "%r = %c + 16"), REFUTED)
+    add("global_local_mask", code(3, fixed + "%r = %u & -32"), code(3, fixed, "%u"), OPEN)
     # The legalizer writes a trap for local memory in a function that is not a module entry.
     seven = "%r:_(P) = G_CONSTANT i32 7"
     add("global_local_dead", code(3, seven), code(3, fixed + seven), PROVED)
@@ -292,6 +299,10 @@ def build():
             code(x, f"%x:_(p{y}) = G_BITCAST %p(P)" + end.format(12), ty=f"p{y}"), PROVED)
         add(f"null_{x}_{y}", code(x, f"%n:_(P) = G_CONSTANT i64 0\n%r:_(p{y}) = G_ADDRSPACE_CAST %n(P)", ty=f"p{y}"),
             code(x, f"%r:_(p{y}) = G_CONSTANT i64 0", ty=f"p{y}"), PROVED)
+        # `nonnull` gives poison for null, so the target can drop it and cannot add it.
+        plain, flagged = (code(x, f"%r:_(p{y}) = {word}G_ADDRSPACE_CAST %p(P)", ty=f"p{y}") for word in ("", "nonnull "))
+        add(f"null_{x}_{y}_flag_drop", flagged, plain, PROVED)
+        add(f"null_{x}_{y}_flag_add", plain, flagged, REFUTED)
     # 28A07: flat and local. Null is 0 in flat and -1 in local.
     to_local, to_flat = "%r:_(p3) = G_ADDRSPACE_CAST %p(P)", "%r:_(p0) = G_ADDRSPACE_CAST %p(P)"
     low = "%i:_(i64) = G_PTRTOINT %p(P)\n%t:_(i32) = G_TRUNC %i(i64)\n%l:_(p3) = G_INTTOPTR %t(i32)\n"
@@ -301,6 +312,10 @@ def build():
     add("local_from_flat_legalized", code(0, to_local, ty="p3"), code(0, legal, ty="p3"), PROVED)
     add("local_from_flat_lifted", code(0, legal, ty="p3"), code(0, to_local, ty="p3"), PROVED)
     add("local_from_flat_unchecked", code(0, to_local, ty="p3"), code(0, low, "%l", ty="p3"), REFUTED)
+    # With `nonnull` the legalizer omits the check of null (AMDGPULegalizerInfo.cpp:2645).
+    known = to_local.replace("G_ADDR", "nonnull G_ADDR")
+    add("local_from_flat_nonnull", code(0, known, ty="p3"), code(0, low, "%l", ty="p3"), PROVED)
+    add("local_from_flat_nonnull_add", code(0, to_local, ty="p3"), code(0, known, ty="p3"), REFUTED)
     null = "%n:_(P) = G_CONSTANT i64 0\n%r:_(p3) = G_ADDRSPACE_CAST %n(P)"
     add("local_from_flat_null", code(0, null, ty="p3"), code(0, "%r:_(p3) = G_CONSTANT i32 -1", ty="p3"), PROVED)
     add("local_from_flat_null_zero", code(0, null, ty="p3"), code(0, "%r:_(p3) = G_CONSTANT i32 0", ty="p3"), REFUTED)
@@ -312,12 +327,16 @@ def build():
     add("local_to_flat_legalized", code(3, to_flat, ty="p0"), code(3, legal, ty="p0"), PROVED)
     null = "%n:_(P) = G_CONSTANT i32 -1\n%r:_(p0) = G_ADDRSPACE_CAST %n(P)"
     add("local_to_flat_null", code(3, null, ty="p0"), code(3, "%r:_(p0) = G_CONSTANT i64 0", ty="p0"), PROVED)
-    # The aperture is fixed by the hardware and is not in the module, so these pairs have no verdict.
+    known = to_flat.replace("G_ADDR", "nonnull G_ADDR")
+    add("local_to_flat_nonnull", code(3, known, ty="p0"), code(3, high, "%m", ty="p0"), PROVED)
+    # The aperture is fixed by the hardware and is not in the module. Each difference of these pairs needs its value.
+    add("local_to_flat_nonnull_add", code(3, to_flat, ty="p0"), code(3, known, ty="p0"), OPEN)
     add("local_to_flat_unchecked", code(3, to_flat, ty="p0"), code(3, high, "%m", ty="p0"), OPEN)
     add("local_flat_local", code(3, "%x:_(p0) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p0)"),
         code(3, "", "%p"), OPEN)
-    add("flat_local_flat", code(0, "%x:_(p3) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p3)"),
-        code(0, "", "%p"), OPEN)
+    # The flat address 0xffffffff becomes the local null and then the flat null, for each aperture.
+    both("flat_local_flat", code(0, "%x:_(p3) = G_ADDRSPACE_CAST %p(P)\n%r:_(P) = G_ADDRSPACE_CAST %x(p3)"),
+         code(0, "", "%p"), REFUTED)
     # A bitcast between the 32-bit spaces is no cast that the target defines.
     add("bitcast_3_5", code(3, "%x:_(p5) = G_BITCAST %p(P)\n%r:_(P) = G_BITCAST %x(p5)"), code(3, "", "%p"), OPEN)
     # Null of the private space is -1. The address 0 is another address.

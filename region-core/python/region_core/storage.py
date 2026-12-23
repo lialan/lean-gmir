@@ -24,6 +24,9 @@ def units(reg, fp=True):
     if m := re.fullmatch(r"(src_(?:shared|private)_base)(_lo|_hi)?", name):
         # AMDGPU aperture registers (SIRegisterInfo.td). They are read-only.
         return frozenset([m[1]])
+    if name.startswith("object."):
+        # The address of an object (`region_pointer.OBJECT`). It is an input of the function and no register.
+        return frozenset([name])
     return None
 
 

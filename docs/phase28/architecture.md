@@ -94,7 +94,9 @@ for this test. It is no model of a wave, and no verdict uses it.
 
 `ComparisonContract/v1`, revision 6, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
 calculates it from the two graphs and the two target descriptions. A pair without a memory
-effect has no such part.
+effect and without a pointer has no such part. A pair with pointers only has it, because the widths and the
+null values are in it. The optional part `placement` names the assumptions about the addresses of objects
+([pointers.md](pointers.md)).
 
 | Field | Value | Meaning |
 | --- | --- | --- |
@@ -105,6 +107,7 @@ effect has no such part.
 | `alias` | `unknown-without-proof` | Two addresses can be equal or overlap until a proof says that they do not |
 | `validity` | `checked-at-each-access` | A valid access is no premise. An invalid access of the old side is undefined behavior; one that only the new side has is a difference |
 | `bytes` | `defined-or-poison` | An **assumption** about the entry state: no byte is `undef`. See below |
+| `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, it has no model, and no function claim is possible. `modeled`: each such instruction has a model |
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |
 | `addressSpaces` | Space, pointer width, index width, null value, spaces that can name one byte | Only the spaces 0, 1, 3, 4 and 5, and only if the layout states the expected widths |
 
@@ -134,8 +137,8 @@ The part is in the digest of the contract, and the semantic key and the manifest
 the part again from the stored MIR, and refuses
 
 - another value in a field,
-- evidence without the part for a pair with a memory effect, and evidence with the part for another pair,
-- a function claim for a pair with this part and without the observation (`contract.memory_gaps`).
+- evidence without the part for a pair with a memory effect or a pointer, and evidence with the part for another pair,
+- a function claim for a pair with an access that has no model, or without the observation (`contract.memory_gaps`).
 
 So old evidence without the part, or of another model, cannot decide a request with memory. The tests are in
 [test_memory_contract.py](../../tests/test_memory_contract.py).
@@ -145,6 +148,14 @@ So old evidence without the part, or of another model, cannot decide a request w
 Volatile and atomic accesses, fences, barriers, unknown calls and unknown memory effects keep their gap, and the function gets
 no verdict. The memory part of the contract gives them no meaning. If only one side has such an instruction, the
 pair still gets no verdict. The interpretation of a new form always starts here: without a rule there is no verdict.
+
+The memory event of an instruction in the graph has the kind, the volatile flag, the orders and the fence flag. The kind is
+the gap: `memory-effect`, `atomic-effect` or `fence-effect`, and `volatile-effect` for a volatile access. So a rule for plain
+accesses cannot permit an atomic access or a fence. Some opcodes have an effect and no event, because the reader gives them
+another gap. `region_memory.EFFECTS` lists them. Add an opcode there before you remove its gap.
+
+A frame object permits an access in `[0, size)` only (`frameAccess` in [Pointer.lean](../../GMIR/Pointer.lean)). An address
+below the base gives no result: its offset wraps to a value after the end (`frame_access_inside`, `frame_access_below`).
 
 ## Obligations of the next stages
 

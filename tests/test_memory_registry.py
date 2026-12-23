@@ -249,7 +249,10 @@ class Pinned(unittest.TestCase):
 
 
 class Historical(unittest.TestCase):
-    """The nine cases in production. The registry keeps the result of the stage base. Stage B made them PROVED."""
+    """The nine cases in production. The registry keeps the result of the stage base. Stage B made them PROVED.
+
+    Stage A gave the pointers of these cases a type, so the gap `unmodeled-type` of the stage base is gone.
+    """
 
     def test_each_case_has_its_expected_result(self):
         with tempfile.TemporaryDirectory() as d:
@@ -267,7 +270,10 @@ class Historical(unittest.TestCase):
                     rows, where = found[Path(case["file"]).stem]
                     row = rows[case["function"]]
                     self.assertEqual((row["status"], row["scope"]), (case["expected"]["status"], "Function"))
-                    self.assertIn("memory-effect", {g["name"] for g in row["gaps"]})
+                    gaps = {g["name"] for g in row["gaps"]}
+                    self.assertIn("memory-effect", gaps)
+                    self.assertIn("unmodeled-type", case["baseline"]["gaps"])
+                    self.assertEqual(gaps, set(case["baseline"]["gaps"]) - {"unmodeled-type"})
                     made = loads((where[case["function"]] / "contract.json").read_bytes())["memory"]
                     self.assertEqual((made["model"], made["interference"], made["layout"]), ("sequential", "no-other-agent", "little-endian"))
                     self.assertEqual([s["space"] for s in made["addressSpaces"]], [0, 1, 3, 4, 5])

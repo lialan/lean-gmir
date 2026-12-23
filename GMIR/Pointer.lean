@@ -1,4 +1,5 @@
 import GMIR.Flags
+import GMIR.MemoryEffect
 
 /-!
 Pointers, objects, conversions and alignment (28A01 to 28A08).
@@ -273,6 +274,118 @@ theorem flat_round_trip_is_wrong (aperture : BitVec 32) :
   have := (BitVec.add_right_inj aperture).mp ((BitVec.add_zero aperture).trans this)
   exact absurd this (by decide)
 
+/-- 28A07: the rows for a cast with `nonnull`. In a space with null 0 the pointer minus 1 wraps for null only, and
+    then the result is poison (LangRef, addrspacecast). -/
+theorem nonnull_rows (e : Env) (p : Expr 64) (x : BitVec 64) (h : p.eval e = .val x) :
+    (Expr.bin .add (Flags.subNUW p (.lit 1)) (.lit 1)).eval e = if x = flatNull then .poison else .val x := by
+  have one : (Expr.lit 1 : Expr 64).eval e = .val 1 := rfl
+  have key := Flags.sub_nuw_iff e h one (.bin .sub p (.lit 1))
+  by_cases n : x = flatNull
+  · have wraps : ¬ (1 : BitVec 64).toNat ≤ x.toNat := by subst n; decide
+    simp only [Expr.eval, Flags.subNUW] at key ⊢
+    rw [key.2 wraps]
+    simp [n, Op.eval, add, strict]
+  · have ok : (1 : BitVec 64).toNat ≤ x.toNat := by
+      have : x.toNat ≠ 0 := fun z => n (BitVec.eq_of_toNat_eq (by simpa [flatNull] using z))
+      have : (1 : BitVec 64).toNat = 1 := rfl
+      omega
+    simp only [Expr.eval, Flags.subNUW] at key ⊢
+    rw [key.1 ok, h]
+    simp only [n, ite_false, Op.eval, add, sub, strict]
+    exact congrArg Value.val (BitVec.sub_add_cancel x 1)
+
+/-- The same for the local space, whose null is -1: the pointer plus 1 wraps for null only. -/
+theorem nonnull_local_rows (e : Env) (p : Expr 32) (x : BitVec 32) (h : p.eval e = .val x) :
+    (Expr.bin .sub (Flags.addNUW p (.lit 1)) (.lit 1)).eval e = if x = segmentNull then .poison else .val x := by
+  have one : (Expr.lit 1 : Expr 32).eval e = .val 1 := rfl
+  have key := Flags.add_nuw_iff e h one (.bin .add p (.lit 1))
+  by_cases n : x = segmentNull
+  · have wraps : ¬ x.toNat + (1 : BitVec 32).toNat < 2 ^ 32 := by subst n; decide
+    simp only [Expr.eval, Flags.addNUW] at key ⊢
+    rw [key.2 wraps]
+    simp [n, Op.eval, sub, strict]
+  · have ok : x.toNat + (1 : BitVec 32).toNat < 2 ^ 32 := by
+      have : x.toNat ≠ 4294967295 := fun z => n (BitVec.eq_of_toNat_eq z)
+      have : (1 : BitVec 32).toNat = 1 := rfl
+      have := x.isLt
+      omega
+    simp only [Expr.eval, Flags.addNUW] at key ⊢
+    rw [key.1 ok, h]
+    simp only [n, ite_false, Op.eval, add, sub, strict]
+    exact congrArg Value.val (BitVec.add_sub_cancel x 1)
+
+/-- 28A07: a cast from flat to local with `nonnull` needs no selection. Null gives poison before the truncation. -/
+theorem flatToLocal_nonnull_rows (e : Env) (p : Expr 64) (x : BitVec 64) (h : p.eval e = .val x) :
+    (Expr.resize false (.bin .add (Flags.subNUW p (.lit 1)) (.lit 1)) : Expr 32).eval e =
+      if x = flatNull then .poison else .val (flatToLocal x) := by
+  have key := nonnull_rows e p x h
+  simp only [Expr.eval] at key ⊢
+  rw [key]
+  by_cases n : x = flatNull <;> simp [n, resizeVal, flatToLocal]
+
+/-- The same for local to flat: a local pointer that is not null has the aperture as its high half. -/
+theorem localToFlat_nonnull (aperture p : BitVec 32) (h : p ≠ segmentNull) : localToFlat aperture p = aperture ++ p := by
+  simp [localToFlat, h]
+
+/-! ## Access to a frame object -/
+
+/-- The permission of the store of a frame object: read and write in `[0, size)`, and nothing else. -/
+def frameAccess (size : Nat) (a : Nat) : Nat := if a < size then 2 else 0
+
+/-- 28A02: an access that is defined is inside the object. The address `a` cannot be below the base `c`: the offset
+    `a - c` wraps then, and it is at or after the end of the object. -/
+theorem frame_access_inside {e : MemoryEffect} {x y : World} {k b size : Nat} (place : e.place = .frame k b)
+    (pos : 0 < e.size) (perm : ∀ i, x.mem.access (16 + k) i = frameAccess size i) {a c : BitVec e.aw}
+    (ha : x.regs e.aw e.addr = .val a) (hc : x.regs e.aw b = .val c) (fits : c.toNat + size ≤ 2 ^ e.aw)
+    (h : e.run x = some y) : c.toNat ≤ a.toNat ∧ a.toNat + e.size ≤ c.toNat + size := by
+  unfold MemoryEffect.run at h
+  cases cell : e.cell x.regs with
+  | none => rw [cell] at h; cases h
+  | some o =>
+    rw [cell] at h
+    unfold MemoryEffect.cell at cell
+    simp only [ha, hc, place] at cell
+    split at cell
+    case isFalse => cases cell
+    case isTrue bound =>
+      cases cell
+      have allowed : x.mem.allows e.level e.place.view (a - c).toNat e.size = true := by
+        by_cases g : x.mem.allows e.level e.place.view (a - c).toNat e.size = true
+        · exact g
+        · dsimp only at h
+          rw [ite_eq_right g] at h
+          cases h
+      have level : 1 ≤ e.level := by unfold MemoryEffect.level; split <;> omega
+      have inside : ∀ i, i < e.size → (a - c).toNat + i < size := by
+        intro i hi
+        have := of_decide_eq_true (List.all_eq_true.mp allowed i (List.mem_range.mpr hi))
+        rw [place, show (Place.frame k b).view = 16 + k from rfl, perm, frameAccess] at this
+        split at this
+        · assumption
+        · omega
+      have first := inside 0 pos
+      have last := inside (e.size - 1) (by omega)
+      rw [BitVec.toNat_sub] at first last
+      have la := a.isLt
+      have lc := c.isLt
+      by_cases order : c.toNat ≤ a.toNat
+      · have wrap : (2 ^ e.aw - c.toNat + a.toNat) % 2 ^ e.aw = a.toNat - c.toNat := by
+          rw [show 2 ^ e.aw - c.toNat + a.toNat = a.toNat - c.toNat + 2 ^ e.aw by omega, Nat.add_mod_right]
+          exact Nat.mod_eq_of_lt (by omega)
+        rw [wrap] at last
+        omega
+      · rw [Nat.mod_eq_of_lt (by omega)] at first
+        omega
+
+/-- 28A02: an access below the base of a frame object is undefined. -/
+theorem frame_access_below {e : MemoryEffect} {x : World} {k b size : Nat} (place : e.place = .frame k b)
+    (pos : 0 < e.size) (perm : ∀ i, x.mem.access (16 + k) i = frameAccess size i) {a c : BitVec e.aw}
+    (ha : x.regs e.aw e.addr = .val a) (hc : x.regs e.aw b = .val c) (fits : c.toNat + size ≤ 2 ^ e.aw)
+    (below : a.toNat < c.toNat) : e.run x = none := by
+  cases h : e.run x with
+  | none => rfl
+  | some y => exact absurd (frame_access_inside place pos perm ha hc fits h).1 (by omega)
+
 /-! ## Alignment -/
 
 /-- Clear the `k` low bits. -/
@@ -366,5 +479,126 @@ theorem assertAlign_shifts {w : Nat} (e : Env) (x : Expr w) {k : Nat} (hk : k < 
     · simp [eq, amount, hk]
     · have ne : (a == a >>> k <<< k) = false := by simpa using Ne.symm eq
       simp [eq, ne]
+
+/-! ## `nusw` -/
+
+/-- `nusw G_PTR_ADD`: the address is an unsigned number and the offset is a signed number. The result is poison if
+    their sum is not an address (LangRef, getelementptr). -/
+def signedAdd {w : Nat} (p o : BitVec w) : Value w :=
+  if 0 ≤ (p.toNat : Int) + o.toInt ∧ (p.toNat : Int) + o.toInt < (2 ^ w : Nat) then .val (p + o) else .poison
+
+/-- The rows for a constant offset that is not negative: `nuw G_ADD`. -/
+theorem nusw_nonneg_rows {w : Nat} (e : Env) (p o : Expr w) {x y : BitVec w} (hp : p.eval e = .val x) (ho : o.eval e = .val y)
+    (s : 0 ≤ y.toInt) : (Flags.addNUW p o).eval e = signedAdd x y := by
+  have key := Flags.add_nuw_iff e hp ho (.bin .add p o)
+  have big : y.toInt = y.toNat := by
+    rw [BitVec.toInt_eq_toNat_cond] at s ⊢
+    have := y.isLt
+    split at s <;> split <;> omega
+  unfold signedAdd Flags.addNUW
+  rw [big]
+  by_cases f : x.toNat + y.toNat < 2 ^ w
+  · rw [key.1 f, ite_eq_left ⟨by omega, by omega⟩]
+    simp [Expr.eval, hp, ho, Op.eval, add, strict]
+  · rw [key.2 f, ite_eq_right (by omega)]
+
+/-- The rows for a constant offset that is negative: `nuw G_SUB` of its magnitude. -/
+theorem nusw_neg_rows {w : Nat} (e : Env) (p o : Expr w) {x y : BitVec w} (hp : p.eval e = .val x) (ho : o.eval e = .val (-y))
+    (s : y.toInt < 0) : (Flags.subNUW p o).eval e = signedAdd x y := by
+  have key := Flags.sub_nuw_iff e hp ho (.bin .sub p o)
+  have lt := y.isLt
+  have big : y.toInt = (y.toNat : Int) - (2 ^ w : Nat) := by
+    rw [BitVec.toInt_eq_toNat_cond] at s ⊢
+    split at s <;> split <;> omega
+  have pos : 0 < y.toNat := by
+    rcases Nat.eq_zero_or_pos y.toNat with z | z
+    · have : y = 0 := BitVec.eq_of_toNat_eq (by simpa using z)
+      subst this
+      simp at s
+    · exact z
+  have neg : (-y).toNat = 2 ^ w - y.toNat := by
+    rw [BitVec.toNat_neg]
+    exact Nat.mod_eq_of_lt (by omega)
+  have lx := x.isLt
+  unfold signedAdd Flags.subNUW
+  rw [big]
+  by_cases f : (-y).toNat ≤ x.toNat
+  · rw [key.1 f, ite_eq_left ⟨by omega, by omega⟩]
+    simp [Expr.eval, hp, ho, Op.eval, sub, strict, BitVec.sub_eq_add_neg]
+  · rw [key.2 f, ite_eq_right (by omega)]
+
+/-- The general condition: the sum is less than the address exactly if the offset is negative. -/
+theorem nusw_condition {w : Nat} (p o : BitVec w) :
+    ((p + o).ult p = o.slt 0) ↔ 0 ≤ (p.toNat : Int) + o.toInt ∧ (p.toNat : Int) + o.toInt < (2 ^ w : Nat) := by
+  have lp := p.isLt
+  have lo := o.isLt
+  rw [BitVec.slt_eq_decide, BitVec.ult_eq_decide, decide_eq_decide, BitVec.toNat_add]
+  have z : (0 : BitVec w).toInt = 0 := BitVec.toInt_zero
+  rw [z, BitVec.toInt_eq_toNat_cond]
+  by_cases c : p.toNat + o.toNat < 2 ^ w
+  · rw [Nat.mod_eq_of_lt c]
+    split <;> omega
+  · have m : (p.toNat + o.toNat) % 2 ^ w = p.toNat + o.toNat - 2 ^ w := by
+      rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
+    rw [m]
+    split <;> omega
+
+/-- The rows for another offset. `nuw G_ADD` of a bit and itself is poison if the bit is 1, and otherwise 0. -/
+theorem nusw_rows {w : Nat} (e : Env) (p o : Expr w) {x y : BitVec w} (hp : p.eval e = .val x) (ho : o.eval e = .val y) :
+    let sum : Expr w := .bin .add p o
+    let bad : Expr 1 := .bin .xor (.cmp .slt o (.lit 0)) (.cmp .ult sum p)
+    (Expr.bin .or sum (.resize false (Flags.addNUW bad bad))).eval e = signedAdd x y := by
+  intro sum bad
+  have key := nusw_condition x y
+  have hs : sum.eval e = .val (x + y) := by simp [sum, Expr.eval, hp, ho, Op.eval, add, strict]
+  have hb : bad.eval e = .val (BitVec.ofBool (y.slt 0) ^^^ BitVec.ofBool ((x + y).ult x)) := by
+    simp only [bad, Expr.eval, hs, hp, ho, compareVal]
+    rfl
+  have flag := Flags.add_nuw_iff e hb hb (.bin .add bad bad)
+  unfold signedAdd
+  simp only [Expr.eval, Op.eval, hs]
+  cases a : (x + y).ult x <;> cases b : y.slt 0
+  all_goals rw [a, b] at key flag hb
+  all_goals simp only [reduceCtorEq, false_iff, true_iff] at key
+  all_goals first
+    | rw [ite_eq_left key]
+      have := flag.1 (by decide)
+      simp only [Flags.addNUW] at this ⊢
+      rw [this]
+      simp [Expr.eval, hb, Op.eval, add, strict, resizeVal, bor]
+    | rw [ite_eq_right key]
+      have := flag.2 (by decide)
+      simp only [Flags.addNUW] at this ⊢
+      rw [this]
+      simp [resizeVal, bor, strict]
+
+/-- The offset 0 is in range at each address, so `nusw` adds no condition. -/
+theorem nusw_zero_rows {w : Nat} (x : BitVec w) : signedAdd x 0 = .val (x + 0) := by
+  have := x.isLt
+  have z : (0 : BitVec w).toInt = 0 := BitVec.toInt_zero
+  unfold signedAdd
+  rw [z, ite_eq_left ⟨by omega, by omega⟩]
+
+/-- `nuw` and `nusw` have no common address if the offset is negative. -/
+theorem nusw_nuw_neg {w : Nat} (x y : BitVec w) (s : y.toInt < 0) (f : x.toNat + y.toNat < 2 ^ w) : signedAdd x y = .poison := by
+  have big : y.toInt = (y.toNat : Int) - (2 ^ w : Nat) := by
+    rw [BitVec.toInt_eq_toNat_cond] at s ⊢
+    split at s <;> split <;> omega
+  unfold signedAdd
+  rw [big, ite_eq_right (by omega)]
+
+/-- The rows for this case: `exact G_LSHR` of 1 by 1 is poison. -/
+theorem poison_rows {w : Nat} (hw : 1 < w) (e : Env) :
+    let one : Expr w := .lit 1
+    (Expr.requireBit (.cmp .eq one (.shl (.lshr one one) one)) (.lshr one one)).eval e = .poison := by
+  have unit : 1 % 2 ^ w = 1 := Nat.mod_eq_of_lt (Nat.one_lt_two_pow (by omega))
+  have low : 1#w >>> 1 = 0#w := by
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_ushiftRight, unit]
+  have ne : (1#w == 0#w) = false := beq_eq_false_iff_ne.mpr fun h => by
+    have := congrArg BitVec.toNat h
+    simp only [BitVec.toNat_ofNat, unit, Nat.zero_mod] at this
+    omega
+  simp [Expr.eval, compareVal, shift, unit, hw, GMIR.requireBit, choose, low, ne]
 
 end GMIR.Pointer

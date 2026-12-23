@@ -124,17 +124,23 @@ def memory_gaps(contract):
 
     The contract already names the memory model, the execution scope and the interference assumption. The function
     theorem with memory needs the observation of the memory. The adapter gives it only if each effect has a model.
+    A pair that only calculates addresses has the memory part too, because the part has the widths and the null values.
+    It has no access, so this rule does not block it.
     """
-    return ["memory-semantics"] if "memory" in contract and not observes_memory(contract) else []
+    if "memory" not in contract:
+        return []
+    accesses = contract["memory"].get("accesses")
+    return [] if accesses == "none" or accesses == "modeled" and observes_memory(contract) else ["memory-semantics"]
 
 
-def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=None):
+def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=None, placement=None):
     """Derive inputs and ordered observations from both graphs.
 
     `memory` is the memory part that the adapter derives from both graphs and both profiles, or None if neither
-    side has a memory effect. This module does not interpret it: it binds it to the digest of the contract. With
-    `observed` the part is an observation of its own, so a function without a register result has a contract. A
+    side has a memory effect or a pointer. This module does not interpret it: it binds it to the digest of the contract.
+    With `observed` the part is an observation of its own, so a function without a register result has a contract. A
     function with neither has none.
+    `placement` has the names of the assumptions about the addresses of objects, or it is None if no side reads one.
     """
     inputs = []
     for loc, ty in sorted({**new.locations, **old.locations}.items()):
@@ -163,17 +169,27 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
                         observations=observations, events=[],
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
                         target=target(profiles), graphs=dict(old=old.digest, new=new.digest),
-                        **({} if memory is None else dict(memory=memory)))
+                        **{k: v for k, v in dict(memory=memory, placement=placement).items() if v is not None})
 
 
-def assumptions(ends):
-    """What a refutation needs in addition to the contract. `ends` names the ending of each side.
+# Only a refutation needs this one: it shows one place of a symbol, and a linker must be able to select it.
+RELOCATION = "symbol-can-have-each-aligned-address"
+
+
+def assumptions(contract, ends=None):
+    """The named assumptions of a result under `contract`. `ends` names the ending of each side of a refutation.
+
+    The report and strict replay show this list for each function claim. All names except the last one are in the
+    contract, thus also in its digest.
 
     LLVM may treat silent divergence as undefined behavior (`mustprogress`).
     The contract keeps it defined. Only a refutation from a source that
     diverges depends on this choice.
     """
-    return ["source-divergence-is-defined"] if ends["old"]["kind"] == "diverges" else []
+    memory = contract.get("memory", {})
+    named = [f"memory-{k}:{memory[k]}" for k in ("interference", "bytes")] if memory.get("accesses", "none") != "none" else []
+    named += [x for x in contract.get("placement", ()) if ends or x != RELOCATION]
+    return named + (["source-divergence-is-defined"] if ends and ends["old"]["kind"] == "diverges" else [])
 
 
 def uses_entry(g, loc):

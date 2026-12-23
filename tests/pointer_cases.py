@@ -1,16 +1,19 @@
 """MIR pairs for addresses, conversions and masks (28A01, 28A02, 28A05 to 28A08).
 
 Each entry is (source, target, expectation). The expectations were written before the first run.
-OPEN means that the function must get no verdict: the pair needs a rule that the model does not have.
+OPEN means that the function must get no verdict: the pair needs a rule that the model does not have. VALID means that the pair is
+correct and that the search does not have to prove it.
 The outputs are address bits. No pair reads memory.
 """
 import re
 
-from flag_cases import OPEN, PROVED, REFUTED
+from flag_cases import OPEN, PROVED, REFUTED, VALID
 
 # Address space -> (input register, integer type of an address and of an index).
 PLACES = {0: ("$vgpr0_vgpr1", "i64"), 1: ("$vgpr0_vgpr1", "i64"), 3: ("$vgpr0", "i32"), 4: ("$vgpr0_vgpr1", "i64"),
           5: ("$vgpr0", "i32")}
+# The register of an offset that is a second input.
+OFFSET = {1: "$vgpr2_vgpr3", 5: "$vgpr1"}
 
 
 def body(space, lines, result, ty=None):
@@ -56,9 +59,31 @@ def build():
         add(f"nuw_drop_p{space}", one(12, "nuw "), one(12), PROVED)
         add(f"nuw_add_p{space}", one(12), one(12, "nuw "), REFUTED)
         add(f"nuw_wraps_p{space}", around, body(space, [const("%1", -1), step("%2", "%p", "%1", "nuw ")], "%2"), REFUTED)
-        # `inbounds` and `nusw` need the object and the signed rule.
+        # `nusw` gives poison if the unsigned address plus the signed offset is no address.
+        moved = body(space, [f"%1:_(N) = G_PTRTOINT %p(P)", step("%2", "%p", "%1")], "%2")
+        for name, k in (("", 12), ("_negative", -4)):
+            add(f"nusw_drop{name}_p{space}", one(k, "nusw "), one(k), PROVED)
+            add(f"nusw_add{name}_p{space}", one(k), one(k, "nusw "), REFUTED)
+        # The offset 0 never gives poison. `nusw` with it is the model graph of the plain addition, so the target adds more.
+        add(f"nusw_add_zero_p{space}", one(12), body(space, [const("%1", 0), step("%2", "%p", "%1", "nusw "), const("%3", 12),
+                                                             step("%4", "%2", "%3")], "%4"), PROVED)
+        # The offset is no constant. An address plus itself is an address for each sign: 2p, or 2p - 2^w for a large p.
+        # So the flag adds no condition, and the pair is correct. The search does not prove it. (The first expectation was
+        # REFUTED. That was an error, and `run` in test_pointers.py shows it.)
+        add(f"nusw_add_variable_p{space}", moved, [x.replace("G_PTR_ADD", "nusw G_PTR_ADD") for x in moved], VALID)
+        # The offset is a second input. Each sign occurs.
+        plain, flagged = (body(space, [f"%1:_(N) = COPY {OFFSET[space]}", step("%2", "%p", "%1", flag)], "%2") for flag in ("", "nusw "))
+        add(f"nusw_drop_input_p{space}", flagged, plain, PROVED)
+        add(f"nusw_add_input_p{space}", plain, flagged, REFUTED)
+        # For an offset that is not negative the two flags have one condition. The two instructions alone are one model
+        # graph, so each side also has another offset. For -4 they never hold together.
+        first, second = ([const("%1", 12), step("%2", "%p", "%1", flag)] for flag in ("nuw ", "nusw "))
+        add(f"nusw_is_nuw_p{space}", body(space, [*first, const("%3", 4), step("%4", "%2", "%3"), step("%5", "%4", "%3")], "%5"),
+            body(space, [*second, const("%3", 8), step("%4", "%2", "%3")], "%4"), PROVED)
+        add(f"nusw_not_nuw_p{space}", one(-4, "nusw "), one(-4, "nuw "), REFUTED)
+        add(f"nusw_nuw_poison_p{space}", one(-4, "nuw nusw "), one(7), PROVED)
+        # `inbounds` needs the object.
         add(f"inbounds_p{space}", one(12), one(12, "inbounds "), OPEN)
-        add(f"nusw_p{space}", one(12), one(12, "nusw "), OPEN)
         # 28A08: a mask on a known multiple of 16, and on that address plus 4.
         clear = [const("%1", -16), "%2:_(P) = G_PTRMASK %p, %1(N)"]
         add(f"mask_twice_p{space}", body(space, [*clear, "%3:_(P) = G_PTRMASK %2, %1(N)"], "%3"), body(space, clear, "%2"), PROVED)
@@ -75,9 +100,26 @@ def build():
         cut = body(space, ["%1:_(N) = G_PTRTOINT %p(P)", f"%2:_({half}) = G_TRUNC %1(N)", f"%3:_(N) = G_ZEXT %2({half})",
                            "%4:_(P) = G_INTTOPTR %3(N)"], "%4")
         add(f"round_trip_cut_p{space}", same, cut, REFUTED)
-        # 28A06: the opcode text does not define a cast between different widths.
-        add(f"narrow_cast_p{space}", same, body(space, [f"%1:_({half}) = G_PTRTOINT %p(P)", f"%2:_(P) = G_INTTOPTR %1({half})"],
-                                               "%2"), OPEN)
+        # 28A05: a narrower integer is a truncation and a wider one is a zero extension (LangRef, ptrtoint).
+        narrow = body(space, [f"%1:_({half}) = G_PTRTOINT %p(P)", f"%2:_(P) = G_INTTOPTR %1({half})"], "%2")
+        add(f"narrow_cast_p{space}", same, narrow, REFUTED)
+        add(f"narrow_cast_explicit_p{space}", cut, narrow, PROVED)
+        double = "i128" if index == "i64" else "i64"
+        add(f"wide_cast_p{space}", body(space, [f"%1:_({double}) = G_PTRTOINT %p(P)", f"%2:_(P) = G_INTTOPTR %1({double})"], "%2"),
+            same, PROVED)
+        # Each space has the same addition and the same mask.
+        def moves(*offsets):
+            lines, at = [], "%p"
+            for k, x in enumerate(offsets):
+                lines += [const(f"%{2 * k + 1}", x), step(f"%{2 * k + 2}", at, f"%{2 * k + 1}")]
+                at = f"%{2 * k + 2}"
+            return body(space, lines, at)
+        add(f"sum_p{space}", moves(4, 8), moves(12), PROVED)
+        add(f"sum_p{space}_wrong", moves(4, 8), moves(11), REFUTED)
+        masks = [body(space, [const("%1", k), "%2:_(P) = G_PTRMASK %p, %1(N)"], "%2") for k in (-16, -32)]
+        twice = body(space, [const("%1", -16), const("%2", -32), "%3:_(P) = G_PTRMASK %p, %1(N)", "%4:_(P) = G_PTRMASK %3, %2(N)"], "%4")
+        add(f"masks_p{space}", twice, masks[1], PROVED)
+        add(f"masks_p{space}_wrong", masks[0], masks[1], REFUTED)
     # 28A07: the casts between 0, 1 and 4 keep each bit, so null stays null. The private space reads state, and
     # object_cases.py has the local space.
     for a, b in ((0, 1), (1, 0), (0, 4), (4, 0), (1, 4), (4, 1)):

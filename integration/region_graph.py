@@ -43,6 +43,9 @@ CHOICES = frozenset(families.CHOICES)
 ARCHITECTURES = ("amdgcn", "amdgpu", "r600", "aarch64", "arm", "riscv", "x86_64", "i386", "i686", "mips", "powerpc", "ppc",
                  "spirv", "wasm")
 SAFE = re.compile(r"[-\w.$]+")
+# The orders of an atomic access (`toIRString`), and the numbers of `AtomicOrdering` that G_FENCE prints.
+ORDERS = {1: "unordered", 2: "monotonic", 4: "acquire", 5: "release", 6: "acq_rel", 7: "seq_cst"}
+ORDER = re.compile(rf"\b(?:{'|'.join(ORDERS.values())}|syncscope)\b")
 
 
 @cache
@@ -444,7 +447,7 @@ class Builder:
         formatted = any(s in FLOATS for s in spelled)
         if memory or re.search(r"_(?:SEXT|ZEXT|INDEXED)?_?(LOAD|STORE|ATOMIC|FENCE|MEM)", op) or op in (
                 "G_LOAD", "G_STORE", "G_SEXTLOAD", "G_ZEXTLOAD", "G_FENCE"):
-            record["effects"] = effects(events=[dict(kind="memory-effect", volatile="volatile" in (memory or ""))])
+            record["effects"] = effects(events=[memory_event(op, args, memory)])
         elif problems:
             if decl and decl.declared and len(spelled) == 1 + decl.operands and (wrong := decl.declared(spelled)):
                 raise Invalid(f"{wrong} at {ident}")
@@ -634,6 +637,21 @@ class Builder:
 
 def effects(events=(), unknowns=()):
     return dict(mayRead=[], mayWrite=[], mustWrite=[], guardedWrites=[], events=list(events), unknowns=list(unknowns))
+
+
+def memory_event(op, args, memory):
+    """The event of one instruction that can access or order memory: its kind, the volatile flag, the orders and the fence.
+
+    The kind is the name of the gap, so an atomic access and a fence never count as a plain access. An order can be
+    in the memory operand or, for G_FENCE, in the first operand. The names of IR values and the quoted words are no order.
+    """
+    text = re.sub(r'"[^"]*"|[%@$][-\w$.]+', "", memory or "")
+    orders = list(dict.fromkeys(ORDER.findall(text)))
+    fence = "FENCE" in op
+    if fence:
+        orders += [ORDERS.get(int(a), "unknown") for a in args[:1] if a.isdecimal()]
+    kind = "fence-effect" if fence else "atomic-effect" if orders or "ATOMIC" in op else "memory-effect"
+    return dict(kind=kind, volatile="volatile" in (memory or ""), orders=orders, fence=fence)
 
 
 def split(item):

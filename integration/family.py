@@ -190,7 +190,8 @@ class Family:
                 `region_replay.project` calls it. `region_graph.graph_of` does not: its graph has the operations of the MIR
     pair        pair(old, new): raise mir.Unsupported if the two graphs have no common statement
     refutation  refutation(graphs, inputs, sides): raise RegionError if the entry state is not a state of the machine.
-                `sides` has the two programs of the claim
+                `sides` has the two programs of the claim. The answer is True if the difference must exist for each
+                value of the registers that the entry state omits
     """
     name: str
     operations: tuple

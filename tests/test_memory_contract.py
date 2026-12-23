@@ -25,6 +25,7 @@ from test_regions import gmir
 
 PART = dict(model="sequential", modelVersion=1, scope="one-execution-context", interference="no-other-agent",
             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access", bytes="defined-or-poison",
+            accesses="unmodeled",
             layout="little-endian", addressSpaces=[
                 dict(space=0, pointer=64, index=64, null="0", mayAlias=[0, 1, 3, 4, 5]),
                 dict(space=1, pointer=64, index=64, null="0", mayAlias=[0, 1, 4]),
@@ -52,7 +53,16 @@ def store(flags="", keep=True):
     return text if keep else text[:4] + text[5:]
 
 
-# Name to (old, new). The volatile pairs may get no function verdict. The last two have no memory effect.
+def order(op, *rest):
+    """An atomic access or a fence beside a change that is correct without it."""
+    text = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2", *rest, "%2:_(i32) = G_CONSTANT i32 0",
+            f"%3:_(i32) = G_{op} %1, %2", "$vgpr0 = COPY %3(i32)"]
+    return text
+
+
+ATOMIC = "%4:_(i32) = G_ATOMICRMW_ADD %0(p1), %1 :: ({}load store {} (s32), addrspace 1)"
+POINTER = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i64) = G_CONSTANT i64 {}", "%2:_(p1) = G_PTR_ADD %0, %1(i64)", "$vgpr0_vgpr1 = COPY %2(p1)"]
+# Name to (old, new). Only the pairs in `PURE`, which have no memory effect, and in `MODELED` may get a function verdict.
 PAIRS = {
     "after_a_load": (load("ADD", 0), load("SUB", 0)),
     "zero_extension": (load("AND", 255, what="G_ZEXTLOAD %0(p1) :: ", ty="s8"), load("OR", 0, what="G_ZEXTLOAD %0(p1) :: ", ty="s8")),
@@ -60,13 +70,28 @@ PAIRS = {
     "store_removed": (store(), store(keep=False)),
     "store_added": (store(keep=False), store()),
     "volatile_store_removed": (store("volatile "), store(keep=False)),
+    "atomic": tuple(order(op, ATOMIC.format("", "monotonic")) for op in ("ADD", "SUB")),
+    "atomic_scope": tuple(order(op, ATOMIC.format("", 'syncscope("agent") seq_cst')) for op in ("ADD", "SUB")),
+    "volatile_atomic": tuple(order(op, ATOMIC.format("volatile ", "seq_cst")) for op in ("ADD", "SUB")),
+    "atomic_removed": (order("ADD", ATOMIC.format("", "monotonic")), order("ADD")),
+    "atomic_load": tuple(load(op, 0, what="G_LOAD %0(p1) :: ", ty="s32").copy() for op in ("ADD", "SUB")),
+    "fence": tuple(order(op, "G_FENCE 5, 3") for op in ("ADD", "SUB")),
+    "fence_removed": (order("ADD", "G_FENCE 7, 1"), order("ADD")),
+    "pointer_only": ([x.format(4) for x in POINTER], [x.format(4) for x in POINTER[:2]] + ["%3:_(i64) = G_CONSTANT i64 0",
+                     "%4:_(p1) = G_PTR_ADD %0, %3(i64)", "%2:_(p1) = G_PTR_ADD %4, %1(i64)", POINTER[3]]),
     "add_zero": (fx.block("%a = G_ADD %x, #0\n%r = G_XOR %a, %y", "%r"), fx.block("%r = G_XOR %x, %y", "%r")),
     "add_one": (fx.block("%a = G_ADD %x, #1\n%r = G_XOR %a, %y", "%r"), fx.block("%r = G_XOR %x, %y", "%r")),
 }
 PAIRS["volatile_load"] = tuple([x.replace("(load", "(volatile load") for x in side] for side in PAIRS["volatile_load"])
-PURE = {"add_zero": "PROVED", "add_one": "REFUTED"}
+PAIRS["atomic_load"] = tuple([x.replace("(load (s32)", "(load acquire (s32)") for x in side] for side in PAIRS["atomic_load"])
+PURE = {"add_zero": "PROVED", "add_one": "REFUTED", "pointer_only": "PROVED"}
 # Each effect has a model. For the first pair the search has no rule, so there is no claim.
 MODELED = {"after_a_load": "UNKNOWN", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
+# The gaps of the memory events by the first words of the name. Every other pair with an effect has `memory-effect`.
+EVENTS = {"volatile": "volatile-effect", "atomic": "atomic-effect", "fence": "fence-effect"}
+# The reason why the reader gives a pair no observation, if it is not `volatile-effect`.
+REASONS = dict(dict.fromkeys(("atomic", "atomic_scope", "atomic_removed", "fence", "fence_removed"), "unmodeled-memory-opcode"),
+               atomic_load="atomic-effect")
 
 
 def documents(name):
@@ -108,7 +133,38 @@ class Contract(unittest.TestCase):
     def test_each_pair_with_an_effect_names_the_model(self):
         for name in PAIRS:
             with self.subTest(name):
-                self.assertEqual(self.part(name), None if name in PURE else dict(PART, **OBSERVED) if name in MODELED else PART)
+                want = dict(PART, accesses="none") if name == "pointer_only" else None if name in PURE else (
+                    dict(PART, **OBSERVED) if name in MODELED else PART)
+                self.assertEqual(self.part(name), want)
+
+    def test_a_row_names_the_assumptions_of_the_memory_claim(self):
+        for name, row in self.rows.items():
+            with self.subTest(name):
+                self.assertEqual(row["assumptions"], [] if name in PURE else [
+                    "memory-interference:no-other-agent", "memory-bytes:defined-or-poison"])
+
+    def test_an_event_has_the_order_the_volatile_flag_and_the_fence(self):
+        want = dict(after_a_load=("memory-effect", False, [], False), volatile_load=("memory-effect", True, [], False),
+                    atomic=("atomic-effect", False, ["monotonic"], False),
+                    atomic_scope=("atomic-effect", False, ["syncscope", "seq_cst"], False),
+                    volatile_atomic=("atomic-effect", True, ["seq_cst"], False), atomic_load=("atomic-effect", False, ["acquire"], False),
+                    fence=("fence-effect", False, ["release"], True), fence_removed=("fence-effect", False, ["seq_cst"], True))
+        for name, row in want.items():
+            with self.subTest(name):
+                graph = loads((self.where[name] / "graph.old.json").read_bytes())
+                event, = [e for i in graph["instrs"] if i["effects"] for e in i["effects"]["events"]]
+                self.assertEqual((event["kind"], event["volatile"], event["orders"], event["fence"]), row)
+
+    def test_an_opcode_with_another_gap_is_an_access_too(self):
+        """No event says so, because the reader gives these opcodes another gap. A later stage removes that gap."""
+        def graph(op):
+            return dict(instrs=[dict(opKey=op, effects=None)])
+        for op in ("G_MEMCPY", "G_MEMCPY_INLINE", "G_MEMMOVE", "G_MEMSET", "G_BZERO", "G_INDEXED_LOAD", "G_ATOMIC_CMPXCHG", "G_FENCE",
+                   "G_INTRINSIC_W_SIDE_EFFECTS intrinsic(@llvm.x)", "G_INTRINSIC_CONVERGENT_W_SIDE_EFFECTS", "G_SI_CALL", "SI_CALL",
+                   "INLINEASM", "S_BARRIER", "G_TRAP", "G_VAARG", "G_PREFETCH"):
+            self.assertTrue(region_memory.has_effect(graph(op)), op)
+        for op in ("G_PTR_ADD", "G_ADD", "COPY", "phi", "S_ENDPGM:0", "G_INTRINSIC intrinsic(@llvm.x)", "G_FRAME_INDEX %stack.0", "br"):
+            self.assertFalse(region_memory.has_effect(graph(op)), op)
 
     def test_only_a_pair_with_a_model_of_each_effect_gets_a_function_verdict(self):
         """A store that only one side has is an effect too: nothing removes it, and nothing takes it as a pure operation."""
@@ -125,8 +181,7 @@ class Contract(unittest.TestCase):
                 self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"))
                 self.assertFalse({"function.json", "refutation.json"} & {p.name for p in self.where[name].iterdir()})
                 gaps = {g["name"] for g in row["gaps"]}
-                self.assertTrue({"memory-effect", "volatile-effect"} & gaps, gaps)
-                self.assertEqual("volatile-effect" in gaps, name.startswith("volatile"), gaps)
+                self.assertEqual(gaps & {"memory-effect", *EVENTS.values()}, {EVENTS.get(name.partition("_")[0], "memory-effect")})
 
     def test_the_part_follows_the_target(self):
         """A space without a stated width, another target and a missing or a different layout have no interpretation."""
@@ -183,7 +238,17 @@ class Model(unittest.TestCase):
                 self.assertEqual(contracts.memory_gaps(made), ["memory-semantics"] if open_ else [])
                 self.assertEqual(contracts.observes_memory(made), name in MODELED)
                 reason = region_memory.gap(graphs["old"], graphs["new"], profiles)
-                self.assertEqual(reason and reason.partition(":")[0], "volatile-effect" if open_ else None)
+                self.assertEqual(reason and reason.partition(":")[0], REASONS.get(name, "volatile-effect") if open_ else None)
+
+    def test_an_opcode_without_an_event_blocks_each_claim(self):
+        """The other effects of the pair have a model, so the contract has the observation. It permits no claim."""
+        graphs, profiles, made = documents("store_removed")
+        self.assertEqual((made["memory"]["accesses"], contracts.memory_gaps(made)), ("modeled", []))
+        row = next(x for x in graphs["old"]["instrs"] if x["opKey"] == "COPY")
+        graphs["old"]["instrs"].append(dict(row, id="extra", opKey="G_BZERO", defs=[], reads=[], writes=[], effects=None))
+        memory = region_memory.contract(graphs["old"], graphs["new"], profiles)
+        self.assertEqual(memory["accesses"], "unmodeled")
+        self.assertEqual(contracts.memory_gaps(dict(made, memory=memory)), ["memory-semantics"])
 
     def test_the_search_proposes_the_expected_verdict(self):
         for name, status in MODELED.items():
@@ -271,7 +336,9 @@ class Replay(unittest.TestCase):
 
     def test_another_value(self):
         """28D13 needs this for each value. The values outside the schema are refused by the schema."""
-        changes = dict(layout=lambda m: m.update(layout="big-endian"), unknown=lambda m: m.update(layout="unknown"),
+        # The rule for claims reads `accesses`, so "none" would permit a verdict.
+        changes = dict(accesses=lambda m: m.update(accesses="none"), unmodeled=lambda m: m.update(accesses="unmodeled"),
+                       layout=lambda m: m.update(layout="big-endian"), unknown=lambda m: m.update(layout="unknown"),
                        version=lambda m: m.update(modelVersion=2), null=lambda m: m["addressSpaces"][2].update(null="0"),
                        width=lambda m: m["addressSpaces"][2].update(pointer=64), alias=lambda m: m["addressSpaces"][1].update(mayAlias=[1]),
                        fewer=lambda m: m["addressSpaces"].pop(),
@@ -280,6 +347,11 @@ class Replay(unittest.TestCase):
         for case, change in changes.items():
             out, where = self.forge("after_a_load", "value-" + case)
             edit(where, "contract.json", lambda d, change=change: change(d["memory"]))
+            rebuild(where)
+            cases.append((out, "contract.memory"))
+        for value in ("none", "modeled"):
+            out, where = self.forge("volatile_load", "open-" + value)
+            edit(where, "contract.json", lambda d, value=value: d["memory"].update(accesses=value))
             rebuild(where)
             cases.append((out, "contract.memory"))
         for key in ("model", "scope", "interference", "observation", "alias", "validity", "bytes"):

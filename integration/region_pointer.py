@@ -40,9 +40,11 @@ function gets no verdict.
 Local memory has an address only in a module entry function. The legalizer writes
 a trap for a use in another function, so such a use has no model.
 
-The captures do not state the offset of a frame object from the stack base: spills and
-scavenging slots can come before it, and a kernel has a constant base. So the distance
-of two objects is a fact that the compiler knows and this model does not.
+The captures do not state the offset of a frame object from the stack base: slots for callee-saved
+registers and scavenging slots come before it, and a kernel has a constant base. So two functions with one stack
+table can get two addresses for one index. The claim thus compares both functions at the same place, for
+each possible place. This is an assumption and no fact. `placement` gives its name, and that of the
+assumption about a linker. The names are in the contract, so the evidence, the report and strict replay have them.
 
 `G_ASSERT_ALIGN` gives poison if the promise is false. It says nothing about its
 operand, so another use of the operand on another path gets no alignment.
@@ -57,14 +59,15 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
   null 0 becomes -1. From local to flat, the high half is the aperture and null -1 becomes 0. The aperture is
   the high half of $src_shared_base, which is an input here. A subtarget without this register loads the
   aperture from memory (2497-2568). The input is then only the name of an unknown aperture: a proof holds for
-  each value, and no refutation uses it.
+  each value, and a refutation must hold for each value (`Program.refutesAbove_sound` in GMIR/Above.lean).
 * AMDGPULegalizerInfo.cpp:2628-2763: each other cast reads the scratch base, the lane number or function
   information, or has no defined result.
 * AMDGPULegalizerInfo.cpp:3410-3427: local memory in a function that is not a module entry.
 * AMDGPUBaseInfo.h:1419-1466: the calling conventions of a module entry.
 * AMDGPUMachineFunctionInfo.cpp:88-145, 196-213: `!absolute_symbol` with one element gives the address of
   local memory. Each other variable gets the next free address at its first use.
-* PrologEpilogInserter.cpp:716-742, 862-1121: the offsets of the frame objects.
+* PrologEpilogInserter.cpp:716-742, 862-1121: the offsets of the frame objects. The slots of the callee-saved
+  registers (908-922) and an early scavenging slot (935-945) come before the other objects.
 * MIRPrinter.cpp:470-495: the number and the alloca name of a frame object.
 * legalize-addrspacecast.mir: the legalizer writes the casts that keep the bits as G_BITCAST.
 * GISelValueTracking.cpp:61-68, 422-427, 849-858: the immediate of G_ASSERT_ALIGN is the alignment in
@@ -73,19 +76,28 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 """
 from functools import lru_cache
 import hashlib
+from itertools import product
 import json
+from pathlib import Path
 import re
+import sys
 
-from mir import Invalid
-from region_core.canon import RegionError
-import target
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT / "region-core/python") not in sys.path:
+    sys.path.insert(0, str(ROOT / "region-core/python"))
+
+from mir import Invalid  # noqa: E402
+from region_core.canon import RegionError  # noqa: E402
+from region_core.exec import POISON, run  # noqa: E402
+import target  # noqa: E402
 
 # Pointer width and index width of the integral spaces that this model accepts.
 SPACES = {0: (64, 64), 1: (64, 64), 3: (32, 32), 4: (64, 64), 5: (32, 32)}
 # A cast between two of these spaces keeps each bit, so it also keeps null (0 in each of them).
 SAME_BITS = frozenset((0, 1, 4))
 ARCHITECTURES = ("amdgcn", "amdgpu")
-# State of the machine that the hardware fixes. A proof covers each value. A refutation cannot select one.
+# State of the machine that the hardware fixes. A proof covers each value. A refutation cannot select one: its entry
+# state omits the register, and the kernel shows the difference for each value.
 APERTURE = "$src_shared_base"
 FIXED = (APERTURE, "$src_private_base", "$src_flat_scratch_base")
 POINTER = re.compile(r"p(0|[1-9][0-9]*)")
@@ -350,6 +362,23 @@ class Machine:
         return short([rows[operand], ties.get(self.name, (None,))[0]])
 
 
+def placement(old, new):
+    """The names of the assumptions about the addresses of the objects that two graphs read, or None without an object.
+
+    * `frame-index-has-one-address`: both functions run with one address for each index of the stack table. The
+      claim holds for each such address. The later passes can give the two functions different frames.
+    * `symbol-has-one-address`: both functions run with one address for each symbol with one declaration.
+    * `symbol-can-have-each-aligned-address`: a refutation shows one place of a symbol. A linker can select this place.
+      No refutation needs this for a symbol that the compiler places.
+    """
+    found = [d for g in (old, new) for i in g.doc["instrs"] for r in i["reads"] if (d := described(r.get("loc", "")))]
+    symbols = [d for d in found if d[0] == "global"]
+    names = (["frame-index-has-one-address"] if len(symbols) < len(found) else []) + (
+        ["symbol-has-one-address"] if symbols else []) + (
+        ["symbol-can-have-each-aligned-address"] if any(d[4] != "fixed" for d in symbols) else [])
+    return names or None
+
+
 def described(name):
     """(class, name in MIR, size, align, kind) of an object input, or None for another location."""
     m = OBJECT.fullmatch(name)
@@ -379,6 +408,35 @@ def place(row):
     return row
 
 
+def fixed(graphs):
+    """The registers of `FIXED` that one function reads or observes."""
+    reads = [r for g in graphs.values() for i in g["instrs"] for r in i["reads"]]
+    reads += [o["read"] for g in graphs.values() for x in g["exits"] for o in x["observes"]]
+    return {r["loc"] for r in reads if r.get("loc", "").startswith(FIXED)}
+
+
+def independent(graphs, witness, types, semantics):
+    """A counterexample that does not select a register of `FIXED`, or `witness` if the search finds none. Not trusted.
+
+    The register is poison in the runs, so a defined result does not depend on it. `types` gives the type of each input.
+    """
+    given = witness["inputs"]
+    omitted = [x for x in given if x.startswith(FIXED)]
+    if not omitted:
+        return witness
+    free = [x for x in given if x not in omitted and not described(x)][:3]
+    corners = [list(dict.fromkeys([given[x], *(v % (1 << int(types[x][1:])) for v in (0, 1, -1, (1 << 32) - 1))])) for x in free]
+    for values in product(*corners):
+        row = {**{x: v for x, v in given.items() if x not in omitted}, **dict(zip(free, values, strict=True))}
+        old, new = (run(g, {**row, **dict.fromkeys(omitted, POISON)}, semantics, limit=2000) for g in graphs)
+        if old["status"] == new["status"] == "done" and old["observed"].keys() == new["observed"].keys() and \
+                POISON not in new["observed"].values():
+            for slot, x in old["observed"].items():
+                if x != POISON and x != new["observed"][slot]:
+                    return dict(witness, inputs=row, slot=slot[1], old=x, new=new["observed"][slot])
+    return witness
+
+
 def require_layout(graphs, inputs):
     """Reject a counterexample that needs a place of the objects which the declarations do not permit.
 
@@ -390,12 +448,14 @@ def require_layout(graphs, inputs):
         if not condition:
             raise RegionError("object layout: " + message)
     names = {r["loc"] for g in graphs.values() for i in g["instrs"] for r in i["reads"] if "loc" in r}
-    demand(not any(x.startswith(FIXED) for x in names), "a refutation cannot select an aperture")
+    demand(not any(x.startswith(FIXED) for x in inputs), "a refutation cannot select an aperture")
     spans, objects = [], sorted(filter(described, names))
     for x in objects:
         cls, name, size, align, kind = described(x)
         label = f"{cls} object {name}"
-        demand(kind != "fixed", f"the compiler can know the address of {label}")
+        # The compiler can know this address. Two offsets from it are different at each address, and nothing else is
+        # (`require_each_place`).
+        demand(kind != "fixed" or len(objects) == 1, f"the compiler can know the address of {label}")
         raw = inputs.get(x)
         demand(type(raw) is int, f"no address for {label}")
         base = raw & -align
@@ -429,10 +489,11 @@ def require_each_place(old, new, objects):
       objects depends on the place (`distance_depends_on_the_place`).
 
     A function pair with one global and no frame object is not checked: a linker can put the global at each aligned
-    address.
+    address. The contract names this assumption (`symbol-can-have-each-aligned-address`). The compiler places a `fixed`
+    global, so this exception does not hold for it.
     """
     rows = {k: described(x) for k, x in objects.items()}
-    if len(rows) < 2 and all(r[0] == "global" for r in rows.values()):
+    if len(rows) < 2 and all(r[0] == "global" and r[4] != "fixed" for r in rows.values()):
         return
 
     def demand(condition, message):
@@ -549,14 +610,16 @@ def meaning(op, flags, defs, reads, known):
     if any(s is None and bits(t) is None for s, t in zip((out, *given), (*defs, *reads))):
         return "unmodeled-type"
     if op in ("G_ADDRSPACE_CAST", "G_BITCAST"):
-        # Also `nonnull`: null gives poison (LangRef, addrspacecast), and this model has no such rule yet.
-        if op == "G_ADDRSPACE_CAST" and {out, given[0]} == {0, 3} and not flags:
+        nonnull = op == "G_ADDRSPACE_CAST" and list(flags) == ["nonnull"]
+        if op == "G_ADDRSPACE_CAST" and {out, given[0]} == {0, 3} and (nonnull or not flags):
             return "local-cast"
+        if {out, given[0]} <= SAME_BITS and nonnull:
+            return "nonnull-cast"
         return ("COPY", []) if {out, given[0]} <= SAME_BITS and not flags else "unmodeled-address-space-cast"
     if op in ("G_PTRTOINT", "G_INTTOPTR"):
-        # The opcode text does not define another width.
-        same = known[given[0] if out is None else out][0] == bits(defs[0] if out is None else reads[0])
-        return ("COPY", []) if same and not flags else "unmodeled-pointer-width"
+        # Another width is a truncation or a zero extension (LangRef, ptrtoint and inttoptr).
+        w, v = (bits(t) if s is None else known[s][0] for s, t in ((out, defs[0]), (given[0], reads[0])))
+        return ("COPY" if w == v else "G_TRUNC" if w < v else "G_ZEXT", []) if not flags else "unmodeled-pointer-flag"
     width, index = known[out]
     if bits(reads[1]) != index:
         if op == "G_PTR_ADD":
@@ -566,8 +629,10 @@ def meaning(op, flags, defs, reads, known):
         return "unmodeled-pointer-width"
     if op == "G_PTRMASK":
         return ("G_AND", []) if not flags else "unmodeled-pointer-flag"
-    # `nusw` and `inbounds` need the signed offset rule and the object. They are a gap and are never dropped.
-    return ("G_ADD", list(flags)) if set(flags) <= {"nuw"} else "unmodeled-pointer-flag"
+    # `inbounds` needs the object. It is a gap and is never dropped.
+    if not set(flags) <= {"nuw", "nusw"}:
+        return "unmodeled-pointer-flag"
+    return "signed-offset" if "nusw" in flags else ("G_ADD", list(flags))
 
 
 def constant(value, ty):
@@ -593,8 +658,53 @@ def assertion(imm, read, ty):
     return None if k >= int(ty[1:]) else [constant(k, ty), ("G_LSHR", ["exact"], [read, 0]), ("G_SHL", [], [1, 0])]
 
 
-def local_cast(read):
-    """The rows of a cast between the spaces 0 and 3 (`flatToLocal_rows`, `localToFlat_rows`)."""
+def nonnull(read):
+    """The rows of a pointer that is poison if it is null (LangRef, addrspacecast), as `nonnull_rows` proves.
+
+    Null is 0 in a space of 64 bits and -1 in space 3. The first operation wraps for null only, and the second one
+    gives the pointer again.
+    """
+    down, up = ("G_SUB", "G_ADD") if read["type"] == "i64" else ("G_ADD", "G_SUB")
+    return [constant(1, read["type"]), (down, ["nuw"], [read, 0], read["type"]), (up, [], [1, 0], read["type"])]
+
+
+def signed_offset(pointer, offset, value, unsigned):
+    """The rows of `nusw G_PTR_ADD`: poison if the unsigned address plus the signed offset is no address.
+
+    `value` is the constant offset, or None. A constant gives one operation (`nusw_nonneg_rows`, `nusw_neg_rows`), and
+    0 gives no condition (`nusw_zero_rows`). A negative constant with `nuw` gives poison at each address
+    (`nusw_nuw_neg`, `poison_rows`).
+    Otherwise the sum is less than the address exactly if the offset is negative (`nusw_rows`).
+    """
+    ty, w = pointer["type"], int(pointer["type"][1:])
+    if value == 0:
+        return [("G_ADD", [], [pointer, offset])]
+    if value is not None and value < 1 << (w - 1):
+        return [("G_ADD", ["nuw"], [pointer, offset])]      # `nuw` has the same condition then.
+    if value is not None and not unsigned:
+        return [constant(-value, ty), ("G_SUB", ["nuw"], [pointer, 0])]
+    if value is not None:
+        return [constant(1, ty), ("G_LSHR", ["exact"], [0, 0])]
+    # `nuw G_ADD` of a bit and itself is poison if the bit is 1, and otherwise 0.
+    return [("G_ADD", ["nuw"] if unsigned else [], [pointer, offset]), ("G_ICMP:slt", [], [offset, constant(0, ty)[2][0]], "i1"),
+            ("G_ICMP:ult", [], [0, pointer], "i1"), ("G_XOR", [], [1, 2], "i1"), ("G_ADD", ["nuw"], [3, 3], "i1"),
+            ("G_ZEXT", [], [4]), ("G_OR", [], [0, 5])]
+
+
+def local_cast(read, known=False):
+    """The rows of a cast between the spaces 0 and 3 (`flatToLocal_rows`, `localToFlat_rows`).
+
+    With `nonnull` (`known`) the pointer is poison or not null, so no row selects a null (`flatToLocal_nonnull_rows`,
+    `localToFlat_nonnull`). The legalizer omits the selection too.
+    """
+    if known:
+        rows = nonnull(read)
+        if read["type"] == "i64":
+            return [*rows, ("G_TRUNC", [], [2], "i32")]
+        # The check of the pointer comes last. It then stands beside the use, as in the legalized form.
+        moved = [(op, flags, [x + 4 if type(x) is int else x for x in reads], *own) for op, flags, reads, *own in rows]
+        return [("COPY", [], [dict(loc=APERTURE, type="i64")], "i64"), constant(32, "i64"), ("G_LSHR", [], [0, 1], "i64"),
+                ("G_TRUNC", [], [2], "i32"), *moved, ("G_MERGE_VALUES", [], [6, 3], "i64")]
     if read["type"] == "i64":
         return [("G_TRUNC", [], [read], "i32"), constant(0, "i64"), ("G_ICMP:ne", [], [read, 1], "i1"),
                 constant(-1, "i32"), ("G_SELECT", [], [2, 0, 3], "i32")]
@@ -633,6 +743,7 @@ def lower(doc, machine):
     def retype(read):
         read["type"] = plain(read["type"])
     settled, before = set(), {}
+    numbers = {f"{i['id']}#0": int(i["reads"][0]["imm"], 16) for i in doc["instrs"] if i["opKey"] == "const"}
     for ins in doc["instrs"]:
         defs, reads = list(ins["defs"]), [r["type"] for r in ins["reads"]]
         carried = [w["value"]["type"] for w in ins["writes"]]
@@ -650,8 +761,15 @@ def lower(doc, machine):
                 done = meaning(op, ins["flags"], defs, reads, known)
             except Invalid as exc:
                 raise Invalid(f"{exc} at {ins['id']}") from exc
-            if done == "local-cast":
-                before[ins["id"]] = expand(ins, plain(defs[0]), local_cast(dict(ins["reads"][0], type=plain(reads[0]))))
+            if done == "signed-offset":
+                pointer, offset = (dict(r, type=plain(t)) for r, t in zip(ins["reads"], reads, strict=True))
+                value = int(offset["imm"], 16) if "imm" in offset else numbers.get(offset.get("def"))
+                before[ins["id"]] = expand(ins, plain(defs[0]), signed_offset(pointer, offset, value, "nuw" in ins["flags"]))
+                continue
+            if done in ("local-cast", "nonnull-cast"):
+                read = dict(ins["reads"][0], type=plain(reads[0]))
+                rows = local_cast(read, bool(ins["flags"])) if done == "local-cast" else nonnull(read)
+                before[ins["id"]] = expand(ins, plain(defs[0]), rows)
                 continue
             if type(done) is str:
                 effects["unknowns"] = [done]

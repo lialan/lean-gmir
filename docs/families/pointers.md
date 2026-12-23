@@ -2,10 +2,18 @@
 
 Declaration: [pointers.py](../../integration/families/pointers.py). Manual: [Instruction families](../families.md).
 
-The family declares no operation. The hook `lower` replaces a pointer operation of AMDGPU by integer operations on
-addresses (`region_pointer.py`). It needs the text of the module, and the other side for the objects that both sides share.
+The family declares no operation. Its `lower` replaces each supported pointer operation by integer operations on the
+address, before all later steps. [region_pointer.py](../../integration/region_pointer.py) is the reader. It needs the text of
+the module, and the other side for the objects that both sides share.
 
-The hook `refutation` accepts a counterexample only if the objects can have these addresses, and only if the difference
-does not depend on the place of an object. A refutation thus never uses the address of a stack or global object.
+| Opcodes | Value |
+| --- | --- |
+| `G_PTR_ADD`, `G_PTRMASK` | Addition (with `nuw` and `nusw`) and AND of addresses |
+| `G_PTRTOINT`, `G_INTTOPTR` | The same bits, a truncation or a zero extension |
+| `G_ADDRSPACE_CAST` | Between the spaces 0, 1, 3 and 4, with the null value of each space and `nonnull` |
+| `G_FRAME_INDEX`, `G_GLOBAL_VALUE` | The address of an object: an input of the function |
+| `G_ASSERT_ALIGN` | The operand, or poison |
 
-[Pointers](../phase28/pointers.md) has the address spaces, the sources and the limits.
+`refutation` rejects a counterexample that needs an impossible place of an object, or whose difference depends on this place.
+The proofs are in `GMIR/Pointer.lean`. [Pointers](../phase28/pointers.md) has the rules, the assumptions, the limits and
+the sources.

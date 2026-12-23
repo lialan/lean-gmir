@@ -125,6 +125,13 @@
   "optional": {
    "memory": {
     "object": {
+     "accesses": {
+      "enum": [
+       "none",
+       "unmodeled",
+       "modeled"
+      ]
+     },
      "alias": {
       "enum": [
        "unknown-without-proof"
@@ -199,6 +206,15 @@
        }
       }
      }
+    }
+   },
+   "placement": {
+    "list": {
+     "enum": [
+      "frame-index-has-one-address",
+      "symbol-has-one-address",
+      "symbol-can-have-each-aligned-address"
+     ]
     }
    }
   }

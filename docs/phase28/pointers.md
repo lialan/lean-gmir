@@ -12,7 +12,7 @@ address. Then the existing function theorem applies. A verdict compares address
 bits and poison. It does not state that a pointer can be dereferenced or which
 object it can access. Two pointers with equal bits can have different
 permissions (`address_is_not_permission`). [memory.md](memory.md) gives the meaning
-of a memory access.
+of a memory access, and [architecture.md](architecture.md) defines the memory model.
 
 ## Address spaces
 
@@ -34,12 +34,12 @@ support for such a space.
 
 | MIR | Meaning | No verdict |
 | --- | --- | --- |
-| `G_PTR_ADD` | Addition modulo the width. `nuw` gives poison if the unsigned addition wraps. | `nusw`, `inbounds` |
+| `G_PTR_ADD` | Addition modulo the width. `nuw` gives poison if the unsigned addition wraps. `nusw` gives poison if the unsigned address plus the signed offset is no address. | `inbounds` |
 | `G_PTRMASK` | Bitwise AND | Mask of another width |
-| `G_PTRTOINT`, `G_INTTOPTR` | The same bits | Another width |
-| `G_ADDRSPACE_CAST` between 0, 1 and 4, and `G_BITCAST` between them | The same bits | `nonnull` |
-| `G_ADDRSPACE_CAST` 0 to 3 | The low half. Null 0 becomes -1. | `nonnull` |
-| `G_ADDRSPACE_CAST` 3 to 0 | The aperture and the address. Null -1 becomes 0. | `nonnull` |
+| `G_PTRTOINT`, `G_INTTOPTR` | The same bits. A narrower result is a truncation and a wider one is a zero extension. | A non-integral space |
+| `G_ADDRSPACE_CAST` between 0, 1 and 4, and `G_BITCAST` between them | The same bits | |
+| `G_ADDRSPACE_CAST` 0 to 3 | The low half. Null 0 becomes -1. | |
+| `G_ADDRSPACE_CAST` 3 to 0 | The aperture and the address. Null -1 becomes 0. | |
 | Other `G_ADDRSPACE_CAST` | None | All |
 | `G_CONSTANT` with a pointer type | The bits | Another width |
 | `G_MERGE_VALUES` with a pointer result | The integer parts, low part first | Pointer parts |
@@ -51,8 +51,14 @@ support for such a space.
 To form an address outside an object is defined. Only an access needs the object
 (`form_outside_object`).
 
-A cast with `nonnull` gives poison for null (LangRef, `addrspacecast`). The model
-has no such rule yet, so the cast gives no verdict.
+A cast with `nonnull` gives poison for null (LangRef, `addrspacecast`). Null is the
+null of the source space. The reader writes the pointer minus 1 plus 1 with `nuw`,
+which wraps for null only (`nonnull_rows`, `nonnull_local_rows`).
+
+`nusw` with a constant offset is one operation: `nuw G_ADD` for a positive offset
+(`nusw_nonneg_rows`) and `nuw G_SUB` for a negative one (`nusw_neg_rows`). The offset 0
+adds no condition. `nuw nusw` with a negative constant is poison at each address
+(`nusw_nuw_neg`). Another offset needs a comparison (`nusw_rows`).
 
 ### Aperture
 
@@ -60,8 +66,9 @@ The aperture is the high half of the local address window. The hardware fixes it
 and the module does not state it. A subtarget with aperture registers reads it from
 `$src_shared_base`. An older subtarget, for example gfx803, loads it from memory. The
 model uses the name `$src_shared_base` for both. It is an input of the function, so a
-proof covers each aperture. A refutation cannot select one: a pair that needs an aperture is
-never `REFUTED`. The round trip from local to flat to local needs an aperture
+proof covers each aperture. A refutation cannot select one. The entry state of a refutation
+omits the register, and the kernel checks the difference for each value (`Program.refutesAbove_sound` in
+[Above.lean](../../GMIR/Above.lean)). A pair whose difference needs one aperture is not `REFUTED`. The round trip from local to flat to local needs an aperture
 that is not zero (`local_round_trip`). The tool has no such premise, so it gives
 no verdict for this round trip. The round trip from flat to local to flat is not
 the identity (`flat_round_trip_is_wrong`).
@@ -118,7 +125,8 @@ The rule can refuse a correct pair, for example if a compiler adds an alloca.
 - `weak` marks an object that can share its address: a weak or external symbol, or
   a constant that can merge. A refutation cannot compare it with another object.
 - `fixed` marks an object whose address the compiler can select, for example local
-  memory. It is never part of a refutation.
+  memory. A refutation can use one such object if the difference exists at each place. It
+  cannot use it together with another object.
 - Local memory has an address only in a module entry function: a kernel, a shader,
   `amdgpu_gfx` or `amdgpu_cs_chain`. In another function the legalizer writes a trap,
   so the use has no model. `@llvm.amdgcn.module.lds` is the exception.
@@ -126,6 +134,32 @@ The rule can refuse a correct pair, for example if a compiler adds an alloca.
 These forms have no model: a fixed or dead frame object, an object on another
 stack, an alias, a thread-local variable, a symbol with an offset and dynamic local
 memory (a variable of size 0 in space 3, or an external one of unknown size).
+
+### Named assumptions
+
+The captures do not state where a frame object or a symbol is. A claim that reads such
+an address depends on an assumption. The part `placement` of the contract names it.
+So the name is in the digest of the contract, in the report (`assumptions`) and in the
+answer of the strict replay, and the strict replay makes the list again from the MIR.
+
+| Name | Meaning | In a claim |
+| --- | --- | --- |
+| `frame-index-has-one-address` | Both functions run with one address for each index of the stack table. The claim holds for each such address. | Each claim with a frame address |
+| `symbol-has-one-address` | Both functions run with one address for each symbol with one declaration. | Each claim with the address of a global |
+| `symbol-can-have-each-aligned-address` | A linker can select the place that the refutation shows. | Only a refutation, and only for a symbol that the compiler does not place |
+
+The first assumption is necessary. An equal stack table does not give equal frames.
+`PEI::calculateFrameObjectOffsets` (PrologEpilogInserter.cpp:908-945 at the model pin) places the
+slots of the callee-saved registers and an early scavenging slot before the other objects,
+and these slots are not in the table before register allocation.
+`test_placement.Pressure` compiles two functions with one table and another register
+pressure. llc places the object `a` at the offset 4 in one function and at 0 in the other. The
+result for this pair is `UNKNOWN`, because its sides differ in the order of independent
+instructions. The row shows the assumption also without a claim, and each `PROVED` or
+`REFUTED` that reads a frame address shows it.
+
+A claim with a memory access also names `memory-interference:no-other-agent` and
+`memory-bytes:defined-or-poison`.
 
 ### Refutation and the place of the objects
 
@@ -158,7 +192,7 @@ on an address then. The results decide:
 
 The check applies if the function pair uses a frame object or more than one object.
 One global alone can have each aligned address, because a linker places it. The
-strict replay repeats the check.
+claim names this assumption. The strict replay repeats the check.
 
 The rule can refuse a correct refutation. For example, `frame_mask_weak` clears four
 bits of an object with an alignment of 4. In the frame of this test the object is at
@@ -191,12 +225,12 @@ alignment. `p + 4` does not keep an alignment of 16 (`mask_after_add`).
 | Item | Cases | Theorems |
 | --- | --- | --- |
 | 28A01 | `chain_*`, `frame_chain`, `global_chain` | `ptrAdd_chain`, `read_chain`, `read_adjacent_differs` |
-| 28A02 | `zero_*`, `negative_*`, `wraps_*`, `nuw_*` | `ptrAdd_back`, `form_outside_object` |
+| 28A02 | `zero_*`, `negative_*`, `wraps_*`, `frame_largest`, `nuw_*`, `nusw_*` | `ptrAdd_back`, `form_outside_object`, `frame_access_inside`, `frame_access_below`, `nusw_rows` |
 | 28A03 | Abstract only | `ptrAdd_chain`, `full_width_add_is_wrong` |
 | 28A04 | `frame_*`, `global_*`, `llc_*` | `Object.offsets_differ`, `Object.Apart.addresses_differ`, `offsets_differ_at_each_place`, `distance_depends_on_the_place` |
-| 28A05 | `round_trip_*` | `narrow_round_trip`, `address_is_not_permission` |
-| 28A06 | `narrow_cast_*`, `buffer_*`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
-| 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null` |
+| 28A05 | `round_trip_*`, `narrow_cast_*`, `wide_cast_*` | `narrow_round_trip`, `address_is_not_permission` |
+| 28A06 | `buffer_*`, `cast_5_0_state`, `bitcast_3_5`, `test_non_integral_and_reserved_spaces`, `test_non_integral_casts_keep_a_gap` | |
+| 28A07 | `cast_*`, `legalized_*`, `null_*`, `local_*`, `flat_local_flat` | `flatToLocal_rows`, `localToFlat_rows`, `local_null`, `nonnull_rows`, `flatToLocal_nonnull_rows`, `localToFlat_nonnull` |
 | 28A08 | `mask_*`, `frame_mask*`, `global_mask*`, `assert_*` | `mask_aligned`, `mask_after_add`, `aligned_add_mask`, `assertAlign_shifts` |
 
 The pairs are in [pointer_cases.py](../../tests/pointer_cases.py) and
@@ -206,16 +240,29 @@ pipeline checks each verdict. The difference of the bytes at `p + 12` and `p + 1
 is a theorem (`read_adjacent_differs`). The function pair `chain_*_wrong` compares
 the addresses, because a load has no function semantics yet.
 
+## Limits
+
+These correct pairs get no function verdict. No wrong verdict follows from them.
+
+- `inbounds`, because it needs the object. The gap is `unmodeled-pointer-flag`.
+- `nusw` with an offset that the function calculates from the same pointer. The search ends
+  with `UNKNOWN`, or the composition gives `REGIONS_PROVED`.
+- Local to flat to local, because the aperture has no premise.
+- Vectors of pointers. Stage 28-B owns them.
+
 ```sh
 lake build
 python3 tests/test_pointers.py
 python3 tests/test_objects.py
+python3 tests/test_placement.py
 ```
 
 ## Sources
 
 The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`. The head of
-`region_pointer.py` lists the files and lines.
+`region_pointer.py` lists the files and lines. The register-pressure test uses the llc
+that `docs/phase26/coverage.json` names as `historical`, because no binary of the pin
+exists on the machine.
 
 The LLVM text on `G_PTR_ADD` does not define `nuw`. The rule here is the one of
 `getelementptr` in LangRef.

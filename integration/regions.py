@@ -19,6 +19,7 @@ import region_cycle
 import region_facts
 import region_memory
 import region_memory_search
+import region_pointer
 import region_plan
 import region_program
 import region_rank
@@ -174,7 +175,8 @@ class Case:
             self.unchanged = content_digest(dict(old.doc, side="")) == content_digest(dict(new.doc, side=""))
             self.contract = contract.build(old, new, self.profiles, semantic_profile(old, new),
                                            conclusion=conclusion(),
-                                           memory=region_memory.contract(old.doc, new.doc, self.profiles))
+                                           memory=region_memory.contract(old.doc, new.doc, self.profiles),
+                                           placement=region_pointer.placement(old, new))
             self.files["contract.json"] = self.contract
         with clock("seeds_ms"):
             trusted = self.capture["source"] == "same-run" or self.capture["pairCheck"]["status"] == "pass"
@@ -552,6 +554,7 @@ class Case:
             self.planner.plan.doc, self.contract, self.files["coverage.json"], self.regions, self.relations,
             self.records, theorem=checked["theorem"], composition=doc)
         self.composed = dict(status="PROVED", theorem=checked["theorem"], axioms=checked["axioms"],
+                             assumptions=contract.assumptions(self.contract),
                              leanMs=checked["leanMs"], closes=[g["name"] for g in self.files["coverage.json"]["gaps"]],
                              **{k: checked[k] for k in ("transport",) if k in checked})
         self.function = self.composed
@@ -665,6 +668,8 @@ class Case:
         if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
             return
         try:
+            self.witness = region_pointer.independent(
+                (self.old, self.new), self.witness, {x["location"]: x["type"] for x in self.contract["entry"]["inputs"]}, Semantics)
             checked = region_program.check_refutation(
                 graphs, self.witness["inputs"], self.witness["ends"], self.contract)
         except Exception as exc:  # Not confirmed: the row stays UNKNOWN with `unconfirmed-witness`.
@@ -684,7 +689,7 @@ class Case:
         self.refuted = dict(status="REFUTED", theorem=checked["theorem"], axioms=checked["axioms"],
                             leanMs=checked["leanMs"], inputs=self.witness["inputs"],
                             ends={s: e["kind"] for s, e in self.witness["ends"].items()},
-                            assumptions=contract.assumptions(self.witness["ends"]))
+                            assumptions=contract.assumptions(self.contract, self.witness["ends"]))
         self.function = self.refuted
 
     def summary(self):
@@ -763,6 +768,8 @@ class Case:
             regions=self.rows,
             target=self.contract["target"] if self.planner else None,
             **({k: v for k, v in self.contract.items() if k == "memory"} if self.planner else {}),
+            assumptions=(self.function if self.composed or self.refuted else {}).get(
+                "assumptions", contract.assumptions(self.contract)) if self.planner else [],
             scope="Function" if self.composed or self.refuted else "ValueSlice" if self.rows else None,
             coverage=covered.get("status", "none"), regionCounts=dict(ops), regionInstances=len(self.rows),
             witnesses=[dict(inputs=self.witness["inputs"], slot=self.witness["slot"], old=self.witness["old"],

@@ -1071,14 +1071,15 @@ def render_refutation(graphs, inputs, ends, contract):
     sides = programs(graphs)
     types = {x["location"]: x["type"] for x in contract["entry"]["inputs"]}
     require(type(inputs) is dict and type(ends) is dict and ends.keys() == {"old", "new"}, "refutation inputs")
-    for family in families.FAMILIES:
-        if family.refutation:
-            family.refutation(graphs, inputs, sides)
+    # A family can need the difference for each value of the registers that `inputs` omits.
+    above = any([family.refutation(graphs, inputs, sides) for family in families.FAMILIES if family.refutation])
     # The inputs are independent. A proof can use that, because it covers more states. A refutation cannot: two views
     # of one register, also of two functions, have values that no machine state gives.
     shared = shared_storage([x for x in {*types, *inputs} if not region_pointer.described(x)])
     require(not shared, f"a refutation cannot select registers that share storage: {shared}")
     choices = sides["old"].CHOICES
+    if above and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
+        raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
         # One target execution, and a kernel check of EVERY source execution from the same entry state.
         from region_choice import lean_choice_ends
@@ -1095,6 +1096,8 @@ def render_refutation(graphs, inputs, ends, contract):
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
     each = region_partial.needs_check(*sides.values())
+    if above and each:
+        raise Unsupported("unspecified-result: a refutation for each value of a register")
     if each and choices:
         try:
             region_partial.require_fields(sides["new"], state, ends["new"]["coins"])
@@ -1148,6 +1151,10 @@ def render_refutation(graphs, inputs, ends, contract):
         statement = f"Program.Total Refutation.old Refutation.new (GMIR.DefinedOn {given})"
         out.append(f"theorem top : ¬ old.Total new (DefinedOn {given}) := Program.not_total_of_refutes "
                    f"(xs := {lean_list(entry)}) {given_ends} (by decide +kernel) (by decide +kernel)")
+    elif above:
+        out.append(f"theorem each (t : Regs) (h : (entryRegs {lean_list(entry)}).Above t) : ¬ old.RefinesOn new (· = t) := "
+                   f"Program.refutesAbove_sound (n := {ends['old']['fuel']}) (m := {ends['new']['fuel']}) (by decide +kernel) h rfl")
+        out.append("theorem top : ¬ old.Refines new := Program.not_refines_of_each each")
     else:
         out.append(f"theorem top : ¬ old.Refines new := Program.not_refines_of_refutes (z := entryRegs "
                    f"{lean_list(entry)}) {given_ends} (by decide +kernel)")

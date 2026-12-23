@@ -320,6 +320,7 @@ SAMPLES = (None, 0, 1, 2, 3, 12, 15, 16, 64, 255, 0x7fff, 0x8000, 0xffff, 1 << 1
 class Pairs:
     """Run the pairs of `CASES` through `gmir diff` and strict replay, and compare them with `run`."""
     CASES = None
+    # Gives the text of one side for {name: lines}.
     MODULE = staticmethod(fx.module)
     SAMPLES = SAMPLES
     SHARDS = SHARDS

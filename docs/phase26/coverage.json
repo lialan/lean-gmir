@@ -2045,78 +2045,72 @@
    "28A01": {
     "kind": "T/P/R",
     "subcases": [
-     {"id": "28A01.1", "text": "(p+4)+8 for p+12 in one object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A01.2", "text": "p+11 for p+12, with different adjacent bytes", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A01.1", "text": "(p+4)+8 for p+12 in one object", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:ptrAdd_chain", "GMIR/Pointer.lean:read_chain", "tests/test_pointers.py:Global.test_the_verdicts_agree_with_langref", "tests/test_pointers.py:Private.test_the_verdicts_agree_with_langref", "tests/test_pointers.py:Each.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Frames.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Globals.test_the_verdicts_agree_with_langref", "tests/test_placement.py:Names.test_the_report_and_strict_replay_show_the_names"]},
+     {"id": "28A01.2", "text": "p+11 for p+12, with different adjacent bytes", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:read_adjacent_differs", "tests/test_pointers.py:Global.test_the_verdicts_agree_with_langref", "tests/test_pointers.py:Private.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Frames.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A02": {
     "kind": "T/P/G",
     "subcases": [
-     {"id": "28A02.1", "text": "Zero and negative offsets", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A02.2", "text": "The largest offset in the object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A02.3", "text": "An address outside the object without an access is no undefined behavior", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A02.4", "text": "An access outside the object", "expected": "undefined behavior", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A02.1", "text": "Zero and negative offsets", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:ptrAdd_zero", "GMIR/Pointer.lean:ptrAdd_back", "GMIR/Pointer.lean:nusw_rows", "tests/test_pointers.py:Global.test_the_verdicts_agree_with_langref", "tests/test_pointers.py:Private.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A02.2", "text": "The largest offset in the object", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_objects.py:Frames.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A02.3", "text": "An address outside the object without an access is no undefined behavior", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:form_outside_object", "tests/test_pointers.py:Global.test_the_verdicts_agree_with_langref", "tests/test_pointers.py:Private.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A02.4", "text": "An access outside the object", "expected": "undefined behavior", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:frame_access_inside", "GMIR/Pointer.lean:frame_access_below"]}
     ]
    },
    "28A03": {
     "kind": "T",
     "subcases": [
-     {
-      "id": "28A03.1",
-      "text": "Pointer width and index width are different: a full-width addition is wrong",
-      "expected": "Lean theorem. The target has no production support",
-      "owner": "28A",
-      "status": "NOT RUN"
-     }
+     {"id": "28A03.1", "text": "Pointer width and index width are different: a full-width addition is wrong", "expected": "Lean theorem. The target has no production support", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:full_width_add_is_wrong", "GMIR/Pointer.lean:ptrAdd_high", "tests/test_pointers.py:Reader.test_the_layout_decides_the_spaces"]}
     ]
    },
    "28A04": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28A04.1", "text": "Two offsets in one frame object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A04.2", "text": "Two live frame objects", "expected": "different objects", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A04.3", "text": "One name in two captures", "expected": "one object only with evidence", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A04.4", "text": "Weak symbols, aliases and constants that can merge", "expected": "no conclusion from the names", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A04.1", "text": "Two offsets in one frame object", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:offsets_differ_at_each_place", "tests/test_objects.py:Frames.test_the_verdicts_agree_with_langref", "tests/test_placement.py:Pressure.test_no_claim_hides_the_assumption"]},
+     {"id": "28A04.2", "text": "Two live frame objects", "expected": "different objects", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:distance_depends_on_the_place", "tests/test_objects.py:Frames.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Layout.test_a_refutation_holds_at_each_place"]},
+     {"id": "28A04.3", "text": "One name in two captures", "expected": "one object only with evidence", "owner": "28A", "status": "PASS", "evidence": ["tests/test_objects.py:Import.test_an_object_without_a_partner_is_no_input", "tests/test_objects.py:Import.test_each_field_of_the_stack_table_decides", "tests/test_objects.py:Import.test_a_replayed_refutation_needs_the_same_objects", "tests/test_placement.py:Pressure.test_one_table_has_two_frames"]},
+     {"id": "28A04.4", "text": "Weak symbols, aliases and constants that can merge", "expected": "no conclusion from the names", "owner": "28A", "status": "PASS", "evidence": ["tests/test_objects.py:Globals.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Globals.test_an_open_pair_names_its_gap", "tests/test_objects.py:Layout.test_possible_places"]}
     ]
    },
    "28A05": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28A05.1", "text": "The round trip with an equal width", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A05.2", "text": "A truncation loses the high bits", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A05.3", "text": "An equal address gives no permission", "expected": "Lean theorem", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A05.1", "text": "The round trip with an equal width", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Integers.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A05.2", "text": "A truncation loses the high bits", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:narrow_round_trip", "tests/test_pointers.py:Integers.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A05.3", "text": "An equal address gives no permission", "expected": "Lean theorem", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:address_is_not_permission"]}
     ]
    },
    "28A06": {
     "kind": "G",
     "subcases": [
-     {"id": "28A06.1", "text": "Non-integral pointers", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A06.2", "text": "A conversion with external state", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A06.3", "text": "The p8 profile keeps its contract", "expected": "unchanged", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A06.1", "text": "Non-integral pointers", "expected": "UNSUPPORTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Reader.test_non_integral_casts_keep_a_gap", "tests/test_pointers.py:Integers.test_an_open_pair_names_its_gap"]},
+     {"id": "28A06.2", "text": "A conversion with external state", "expected": "UNSUPPORTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_an_open_pair_names_its_gap", "tests/test_pointers.py:Reader.test_non_integral_and_reserved_spaces"]},
+     {"id": "28A06.3", "text": "The p8 profile keeps its contract", "expected": "unchanged", "owner": "28A", "status": "PASS", "evidence": ["GMIR/PtrMask.lean:paddedMask", "tests/test_cli.py"]}
     ]
    },
    "28A07": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28A07.1", "text": "0 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.2", "text": "1 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.3", "text": "0 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.4", "text": "4 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.5", "text": "1 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.6", "text": "4 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.7", "text": "0 to 3, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.8", "text": "3 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.9", "text": "Flat to local to flat", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.10", "text": "nonnull", "expected": "poison for null", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A07.11", "text": "Each other pair", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A07.1", "text": "0 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.2", "text": "1 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.3", "text": "0 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.4", "text": "4 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.5", "text": "1 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.6", "text": "4 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.7", "text": "0 to 3, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:flatToLocal_rows", "tests/test_objects.py:Local.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.8", "text": "3 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:localToFlat_rows", "GMIR/Pointer.lean:local_null", "tests/test_objects.py:Local.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.9", "text": "Flat to local to flat", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:flat_round_trip_is_wrong", "GMIR/Above.lean", "tests/test_objects.py:Local.test_a_counterexample_cannot_use_the_aperture"]},
+     {"id": "28A07.10", "text": "nonnull", "expected": "poison for null", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:nonnull_rows", "GMIR/Pointer.lean:nonnull_local_rows", "GMIR/Pointer.lean:flatToLocal_nonnull_rows", "GMIR/Pointer.lean:localToFlat_nonnull", "tests/test_objects.py:Casts.test_the_verdicts_agree_with_langref", "tests/test_objects.py:Local.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A07.11", "text": "Each other pair", "expected": "UNSUPPORTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_pointers.py:Spaces.test_an_open_pair_names_its_gap", "tests/test_pointers.py:Reader.test_non_integral_and_reserved_spaces"]}
     ]
    },
    "28A08": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28A08.1", "text": "A mask of the low four bits of an address with alignment 16", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A08.2", "text": "The same mask of p+4", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A08.3", "text": "G_ASSERT_ALIGN: its source, and its end at another block", "expected": "PROVED on the path, no verdict elsewhere", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A08.1", "text": "A mask of the low four bits of an address with alignment 16", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:mask_aligned", "tests/test_objects.py:Alignment.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A08.2", "text": "The same mask of p+4", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:mask_after_add", "tests/test_objects.py:Alignment.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A08.3", "text": "G_ASSERT_ALIGN: its source, and its end at another block", "expected": "PROVED on the path, no verdict elsewhere", "owner": "28A", "status": "PASS", "evidence": ["GMIR/Pointer.lean:assertAlign_shifts", "tests/test_objects.py:Alignment.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A09": {

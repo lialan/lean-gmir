@@ -111,7 +111,8 @@ def prepare(directory, adapter):
     # Lean decides which conclusion holds: each one has its own theorem statement.
     demand(contract["conclusion"] in (contracts.REFINES, contracts.TOTAL), "contract.conclusion")
     again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new),
-                            conclusion=contract["conclusion"], memory=adapter.memory(old, new, profiles))
+                            conclusion=contract["conclusion"], memory=adapter.memory(old, new, profiles),
+                            placement=adapter.placement(old, new))
     # An optional part that only one of the two contracts has is a difference too.
     demand(set(again) == set(contract), "contract", "other parts: " + ", ".join(sorted(set(again) ^ set(contract))))
     for k in again:
@@ -272,7 +273,7 @@ def prepare(directory, adapter):
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),
-                      function, refutation, contract.get("memory"))
+                      contract, function, refutation)
     return list(jobs.values()), finish
 
 
@@ -282,18 +283,19 @@ def check(directory, adapter):
     return finish(adapter.replay(jobs) if jobs else [])
 
 
-def report(regions, records, jobs, gaps, results, stale, function=None, refutation=None, memory=None):
+def report(regions, records, jobs, gaps, results, stale, contract, function=None, refutation=None):
     # The adapter rechecks the library before its first certificate or function theorem, and only then.
     proofs = [*(["certificates"] if jobs else []), *(["library"] if jobs or function or refutation else [])]
     axioms = {a for r in results.values() for a in r["axioms"]} | set((function or refutation or {}).get("axioms", ()))
     # Each claim about memory names its execution scope and its interference assumption.
-    scope = dict(memory=memory) if memory else {}
+    scope = {k: v for k, v in contract.items() if k == "memory"}
     return dict(
         status="ACCEPTED", function=dict(status="PROVED", theorem=function["theorem"], scope="Function",
+                                         assumptions=contracts.assumptions(contract),
                                          conclusion=function["conclusion"], **scope) if function else dict(
             status="REFUTED", theorem=refutation["theorem"], scope="Function", inputs=refutation["inputs"],
             ends={s: e["kind"] for s, e in refutation["ends"].items()},
-            assumptions=contracts.assumptions(refutation["ends"]),
+            assumptions=contracts.assumptions(contract, refutation["ends"]),
             conclusion=refutation["conclusion"], **scope) if refutation else None,
         regions=len(regions), bindingChecks=len(records), uniqueCertificates=len(jobs),
         proved=sum(x["status"] == "PROVED" for x in records), refuted=sum(x["status"] == "REFUTED" for x in records),

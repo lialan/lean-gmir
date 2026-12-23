@@ -26,8 +26,10 @@ AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
 WIDE = "$vgpr0_vgpr1"
 # Size and alignment in bytes. The objects of one list have no common byte.
 GLOBAL = {"@a": (64, 16), "@b": (8, 8), "@w": (8, 8), "@c": (32, 32)}
+# Objects whose address the compiler selects. A witness can show another address if the difference does not depend on it.
+LDS = {"@u": (128, 16), "@s": (8, 8)}
 # `!absolute_symbol` gives the address of these objects.
-FIXED = {"@u": 16, "@llvm.amdgcn.module.lds": 16}
+FIXED = {"@u": 16, "@s": 64, "@llvm.amdgcn.module.lds": 16}
 
 
 def width(ty):
@@ -115,6 +117,8 @@ def run(lines, inputs, objects):
             regs[name] = values[0] >> values[1]
         elif op == "G_MERGE_VALUES":
             regs[name] = values[0] | values[1] << 32
+        elif "nonnull " in text and values[0] == ((1 << 32) - 1 if f"{args[0]}:_(p3)" in " ".join(lines) else 0):
+            regs[name] = None
         elif op == "G_ADDRSPACE_CAST" and ty == "p3":
             regs[name] = values[0] % size if values[0] else size - 1
         elif op == "G_ADDRSPACE_CAST" and f"{args[0]}:_(p3)" in " ".join(lines):
@@ -186,7 +190,7 @@ class Production(test_flags.Pairs):
             with self.subTest(name):
                 frame = frame_objects(source)
                 self.assertEqual(frame, frame_objects(target))
-                sizes, points = {**frame, **GLOBAL}, [point(k, frame) for k in range(300)]
+                sizes, points = {**frame, **GLOBAL, **LDS}, [point(k, frame) for k in range(300)]
                 self.assertEqual(any(differs(source, target, p) for p in points), expected == REFUTED)
                 if expected != REFUTED:
                     continue
@@ -195,7 +199,11 @@ class Production(test_flags.Pairs):
                 given = self.rows[name]["function"]["inputs"]
                 objects = {("%" if d[0] == "frame" else "@") + d[1]: v & -d[3]
                            for x, v in given.items() if (d := region_pointer.described(x))}
-                self.assertTrue(differs(source, target, ({"$vgpr2": 0, **given}, objects)), given)
+                # An aperture is no input of the witness. The difference exists for each aperture.
+                self.assertNotIn("$src_shared_base", given)
+                for base in (0, (1 << 64) - 1, 1 << 32, rng.getrandbits(64)):
+                    state = {"$vgpr2": 0, "$src_shared_base": base, **given}
+                    self.assertTrue(differs(source, target, (state, objects)), (given, base))
                 # The addresses of the witness are possible.
                 for x, base in objects.items():
                     size, align = sizes[x]
@@ -243,7 +251,7 @@ class Globals(Production, unittest.TestCase):
                 global_mergeable="can have one address", global_alias="unmodeled-object",
                 global_declared_twice=UNMATCHED, global_local_empty="unmodeled-object",
                 global_local=UNMATCHED, global_local_chain=UNMATCHED, global_local_range=UNMATCHED,
-                global_local_constant="the compiler can know the address", global_absolute="the compiler can know the address",
+                global_local_constant=PLACE, global_local_mask=PLACE,
                 global_metadata=UNMATCHED, global_callee_trap="unmodeled-object", global_renamed=UNMATCHED,
                 global_local_dynamic="unmodeled-object", global_unmentioned=UNMATCHED, **back("global_exchanged"),
                 **back("global_distance", gap=PLACE))
@@ -282,10 +290,31 @@ class Casts(Production, unittest.TestCase):
     GAPS = dict(bitcast_3_5="unmodeled-address-space-cast")
 
 
+@fx.real_library_check
 class Local(Production, unittest.TestCase):
     CASES = Group("local_.*|flat_.*")
-    GAPS = dict.fromkeys(("local_to_flat_unchecked", "local_flat_local", "flat_local_flat"),
+    GAPS = dict.fromkeys(("local_to_flat_unchecked", "local_to_flat_nonnull_add", "local_flat_local"),
                          "a refutation cannot select an aperture")
+
+    def test_a_counterexample_cannot_use_the_aperture(self):
+        """The strict replay rejects a selected aperture, and an omitted one that decides the result."""
+        adapter, end = region_replay.Adapter(), dict(kind="returns", fuel=9)
+        adapter.audited = True  # The library check is not the subject.
+        contract = dict(entry=dict(inputs=[dict(location=x, type="i64") for x in ("$src_shared_base", WIDE)]),
+                        conclusion="behavioral_refinement")
+        for name in ("flat_local_flat", "flat_local_flat_back"):
+            graphs = {s: region_graph.graph_of(object_cases.module({"f": x}), "f", s).doc
+                      for s, x in zip(("old", "new"), self.cases[name])}
+
+            def check(inputs, old=end):
+                return adapter.refutation_check(graphs, inputs, dict(old=old, new=end), contract)
+            self.assertEqual(check({WIDE: (1 << 32) - 1})["theorem"], region_program.REFUTATION)
+            for inputs, message in (({WIDE: (1 << 32) - 1, "$src_shared_base": 1 << 40}, "cannot select an aperture"),
+                                    ({WIDE: 5}, "did not confirm"), ({WIDE: 0}, "did not confirm")):
+                with self.subTest(name, inputs=inputs), self.assertRaisesRegex(BindingError, message):
+                    check(inputs)
+            with self.subTest(name), self.assertRaisesRegex(BindingError, "two functions that return"):
+                check({WIDE: (1 << 32) - 1}, dict(kind="undefined", fuel=9))
 
 
 PRODUCTION = (Frames, Globals, Alignment, Casts, Local, Printed)
@@ -385,6 +414,7 @@ class Import(unittest.TestCase):
             with self.subTest(name), self.assertRaises((BindingError, region_program.Unsupported)):
                 adapter.refutation_check(*witness(graphs(name), good[like]))
 
+    @fx.real_library_check
     def test_the_pairs_of_the_review_have_no_verdict(self):
         """The interpreter with the addresses that llc selects, and the strict replay of a verdict on these pairs."""
         pairs = object_cases.llc_pairs()
@@ -514,13 +544,14 @@ class Layout(unittest.TestCase):
         other = "$object.global.g.ba9876543210.size8.align8.strong"
         fixed = "$object.global.l.0123456789ab.size4.align4.fixed"
         # The low bits of the input are not part of the address. Two spaces have separate memories.
-        for good in ({a: 4096, b: 4112}, {a: 4111}, {a: 4096, g: 4096}, {w: 64}, {a: 4096, "$vgpr0": 4200}, {"$vgpr0": 0}):
+        for good in ({a: 4096, b: 4112}, {a: 4111}, {a: 4096, g: 4096}, {w: 64}, {a: 4096, "$vgpr0": 4200}, {"$vgpr0": 0},
+                     {fixed: 64}):    # `require_each_place` decides about one object that the compiler places.
             with self.subTest(good):
                 self.check(good)
         for bad, reason in (({a: 0}, "address"), ({a: 15}, "address"), ({a: (1 << 32) - 16}, "address"),
                             ({a: 65528}, None), ({a: 65536}, "address"), ({a: 4096, b: 4104}, "overlap"),
                             ({g: 64, w: 128}, "one address"), ({g: 64, other: 128}, "two declarations"),
-                            ({fixed: 64}, "can know"), ({"$src_shared_base": 1 << 32}, "aperture"), ({a: 4096, "$vgpr0": 4100}, "address of an object")):
+                            ({fixed: 64, g: 128}, "can know"), ({"$src_shared_base": 1 << 32}, "aperture"), ({a: 4096, "$vgpr0": 4100}, "address of an object")):
             with self.subTest(bad):
                 if reason is None:
                     self.check(bad)

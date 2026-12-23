@@ -19,9 +19,9 @@ The memory part of the comparison contract (28G06). `contract` names the memory 
 interference assumption, the observation policy and the interpretation of the address spaces.
 docs/phase28/architecture.md defines each value. The part is in the contract, thus in its digest, in the semantic key
 and in each evidence manifest, and strict replay calculates it again from the stored MIR. Each pair with a memory
-effect has it. Only a pair whose effects all have a model has the observation (`observed`, `spaces`, `premises`,
-`frames`). Without the observation the pair gets no function verdict (`region_core.contract.memory_gaps`). A pair
-without the part has no instruction that this reader knows as a memory access. That is no statement about an unknown
+effect or a pointer has it, and `accesses` says which. Only a pair whose effects all have a model has the observation
+(`observed`, `spaces`, `premises`, `frames`). Without the observation a pair with an effect gets no function verdict
+(`region_core.contract.memory_gaps`). A pair without the part has no instruction that this reader knows as a memory access. That is no statement about an unknown
 instruction, which has a gap of its own.
 
 Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
@@ -305,8 +305,30 @@ def interpretation(layout, triple):
                  mayAlias=[k for k in MAY_ALIAS[n] if k in known]) for n in known]
 
 
+# Opcodes that can access or order memory and that have no memory event, because the reader gives them another gap.
+# Add an opcode here before a stage removes its gap.
+EFFECTS = re.compile(r"G_BZERO|G_PREFETCH|G_TRAP|G_DEBUGTRAP|G_UBSANTRAP|G_VASTART|G_VAARG|G_INTRINSIC(_CONVERGENT)?_W_SIDE_EFFECTS|"
+                     r"INLINEASM(_BR)?|G_INVOKE_REGION_START|G_SI_CALL\w*|S(I)?_(CALL|BARRIER|WAITCNT|TCRETURN)\w*|\w*(LOAD|STORE|ATOMIC|FENCE|MEM(CPY|MOVE|SET))\w*")
+POINTER = re.compile(r"(?:<[^<>]*\b)?p\d+>?")
+
+
+def untracked(ins):
+    """The instruction can access or order memory, and it has no memory event."""
+    return not is_access(ins) and bool(EFFECTS.fullmatch(ins["opKey"].partition(" ")[0]))
+
+
+def has_effect(graph):
+    """One instruction can access or order memory: it has an event of any kind, or its opcode is in `EFFECTS`."""
+    return any(is_access(ins) or untracked(ins) for ins in graph["instrs"])
+
+
+def has_pointer(graph):
+    """The text of one instruction has a pointer type. The graph itself can have the integer type of the same width."""
+    return any(POINTER.fullmatch(t) for ins in graph["instrs"] for t in ins.get("origin", {}).get("types", ()))
+
+
 def described(profiles):
-    """The part of the contract that the model and the target give. Each pair with a memory effect has it.
+    """The part of the contract that the model and the target give. Each pair with a memory effect or a pointer has it.
 
     Neither one side nor a search result selects a value. If the two layouts are different, no space has an
     interpretation, and the contract has the gap `target-mismatch`. The same holds for the byte order.
@@ -318,14 +340,19 @@ def described(profiles):
 
 
 def contract(old, new, profiles):
-    """What the claim about a pair fixes about memory, or None if there is no memory effect.
+    """What the claim about a pair fixes about memory, or None if there is no memory effect and no pointer.
 
-    Without a sure observation the part has only the model and the target, and no function claim is possible. A function
-    that returns no register needs the memory observation. There the gap is raised, and the pair has no contract.
+    A pair with pointers and without an access has the part too, because the widths and the null values are in it.
+    `accesses` then says `none`. Without a sure observation of an access the part has only the model and the target, and
+    no function claim is possible. A function that returns no register needs the memory observation. There the gap is
+    raised, and the pair has no contract.
     """
-    if not present([old, new]):
+    access = has_effect(old) or has_effect(new)
+    if not (access or has_pointer(old) or has_pointer(new)):
         return None
-    part = described(profiles)
+    part = dict(described(profiles), accesses="unmodeled" if access else "none")
+    if not present([old, new]):
+        return part
     try:
         return dict(part, **memory_contract([old, new], profiles))
     except Unsupported:
@@ -359,7 +386,9 @@ def memory_contract(graphs, profiles):
     if 0 in spaces and WINDOWS & set(spaces):
         raise Unsupported("mixed-address-spaces: a flat pointer can name local or private memory")
     names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
-    return dict(MODEL, observed=OBSERVED, spaces=spaces, premises=premises(profiles), frames=[
+    # An instruction in `EFFECTS` without an event has no model. The pair keeps the observation, and no claim is possible.
+    accesses = "unmodeled" if any(untracked(ins) for g in graphs for ins in g["instrs"]) else "modeled"
+    return dict(MODEL, accesses=accesses, observed=OBSERVED, spaces=spaces, premises=premises(profiles), frames=[
         dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names])
 
 

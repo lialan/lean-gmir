@@ -16,7 +16,9 @@ import region_replay
 import test_flags
 from flag_cases import OPEN, REFUTED
 from mir import Invalid
+from region_core import contract
 from region_core.binding import BindingError
+from region_core.storage import shared_inputs
 
 WIDE = "$vgpr0_vgpr1"
 LAYOUT = ("e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32-p7:160:256:256:32-p8:128:128:128:48-"
@@ -28,7 +30,7 @@ def width(ty):
 
 
 def run(lines, address):
-    """The address bits that the function returns. None is poison."""
+    """The address bits that the function returns. None is poison. `address` is a pair if an offset is a second input."""
     regs = {}
     for line in lines:
         if line.startswith("$"):
@@ -37,14 +39,17 @@ def run(lines, address):
         size, args = 1 << width(ty), [regs[x] for x in re.findall(r"%\d+", code)]
         op = re.search(r"COPY|G_[A-Z_]+", code)[0]
         if op == "COPY":
-            regs[name] = address % size
+            regs[name] = (address if type(address) is int else address[code.split()[-1] in pointer_cases.OFFSET.values()]) % size
         elif op == "G_CONSTANT":
             regs[name] = int(code.split()[-1]) % size
         elif None in args:
             regs[name] = None
         elif op == "G_PTR_ADD":
             total = sum(args)
-            regs[name] = None if "nuw" in code and total >= size else total % size
+            # `nusw` reads the offset as a signed number.
+            signed = args[0] + args[1] - size * (args[1] >= size // 2)
+            bad = "nuw " in code and total >= size or "nusw " in code and not 0 <= signed < size
+            regs[name] = None if bad else total % size
         elif op == "G_PTRMASK":
             regs[name] = args[0] & args[1]
         else:
@@ -75,6 +80,9 @@ class Production(test_flags.Pairs):
             wide = WIDE in source[0]
             top = 1 << (64 if wide else 32)
             points = [0, 1, 4, 15, 16, top // 2 - 1, top // 2, top - 12, top - 1, *(rng.randrange(top) for _ in range(200))]
+            second = next((x for x in pointer_cases.OFFSET.values() if f"COPY {x}" in "\n".join(source)), None)
+            if second:
+                points = [(x, y) for x in points[:9] for y in points]
 
             def differs(x):
                 a, b = run(source, x), run(target, x)
@@ -83,19 +91,19 @@ class Production(test_flags.Pairs):
                 self.assertEqual(any(map(differs, points)), expected == REFUTED)
                 if expected == REFUTED:
                     given = self.rows[name]["function"]["inputs"]
-                    self.assertTrue(differs(given[WIDE if wide else "$vgpr0"]), given)
+                    first = given[WIDE if wide else "$vgpr0"]
+                    self.assertTrue(differs((first, given[second]) if second else first), given)
 
     def test_an_open_pair_names_its_gap(self):
         """The reason is the missing rule, not a missing opcode."""
-        want = dict(inbounds="unmodeled-pointer-flag", nusw="unmodeled-pointer-flag", narrow="unmodeled-pointer-width",
-                    cast="unmodeled-address-space-cast", views="register-overlap", buffer="unmodeled-address-space")
+        want = dict(inbounds="unmodeled-pointer-flag", cast="unmodeled-address-space-cast", views="register-overlap", buffer="unmodeled-address-space")
         for name, (_, _, expected) in self.cases.items():
             if expected == OPEN:
                 with self.subTest(name):
                     self.assertIn(want[name.partition("_")[0]], str(self.rows[name]))
 
 
-ARITHMETIC = "(?!round_trip|narrow_cast|cast_).*_p{}(_.*)?"
+ARITHMETIC = "(?!round_trip|narrow_cast|wide_cast|cast_|sum_|masks?_p).*_p{}(_.*)?"
 
 
 class Global(Production, unittest.TestCase):
@@ -107,9 +115,14 @@ class Private(Production, unittest.TestCase):
 
 
 class Integers(Production, unittest.TestCase):
-    CASES = Group("(round_trip|narrow_cast|views|buffer)_.*")
+    CASES = Group("(round_trip|narrow_cast|wide_cast|views|buffer)_.*")
     # The layout of the target, which lists the non-integral spaces.
     MODULE = staticmethod(lambda functions: fx.module(functions).replace(fx.LAYOUT, LAYOUT))
+
+
+class Each(Production, unittest.TestCase):
+    """The addition and the mask in each supported space."""
+    CASES = Group("(sum|masks)_p.*")
 
 
 class Spaces(Production, unittest.TestCase):
@@ -118,7 +131,7 @@ class Spaces(Production, unittest.TestCase):
 
 class Reader(unittest.TestCase):
     def test_each_pair_is_in_one_group(self):
-        names = [n for group in (Global, Private, Integers, Spaces) for n in group.CASES.build()]
+        names = [n for group in (Global, Private, Integers, Each, Spaces) for n in group.CASES.build()]
         self.assertEqual(sorted(names), sorted(pointer_cases.build()))
 
     def test_two_views_of_one_register(self):
@@ -174,6 +187,23 @@ class Reader(unittest.TestCase):
                       ["$vgpr2_vgpr3", "$vgpr2_hi16"], ["$xmm0_lo16", "$xmm0_hi16"]):
             with self.subTest(names):
                 self.assertIsNotNone(region_program.shared_storage(names))
+
+    def test_two_functions_with_views_of_one_register(self):
+        """The pair 0 and the low half 1 are no machine state. The contract blocks each claim, also in strict replay."""
+        source, target, _ = pointer_cases.build()["views_shared"]
+        graphs = [region_graph.graph_of(fx.module({"f": x}), "f", s) for s, x in (("old", source), ("new", target))]
+        inputs = [dict(location=x, type=t, old=x in graphs[0].locations, new=x in graphs[1].locations)
+                  for x, t in (("$vgpr2", "i32"), ("$vgpr2_vgpr3", "i64"))]
+        self.assertEqual(contract.register_overlap(dict(entry=dict(inputs=inputs))), ("$vgpr2", "$vgpr2_vgpr3"))
+
+    def test_the_inputs_that_share_storage(self):
+        """An aperture is one register with two halves. An object is no register, so it shares nothing."""
+        one, two = "$object.frame.0.0123456789ab.size4.align4.strong", "$object.frame.1.0123456789ab.size4.align4.strong"
+        for a, b in (([one], [two]), ([one, "$vgpr0"], [two, "$sgpr0"]), (["$src_shared_base"], ["$vgpr0", one]),
+                     (["$src_shared_base"], ["$src_private_base"])):
+            with self.subTest(a=a, b=b):
+                self.assertIsNone(shared_inputs(a, b))
+        self.assertEqual(shared_inputs(["$src_shared_base"], ["$src_shared_base_hi"]), ("$src_shared_base", "$src_shared_base_hi"))
 
     def test_non_integral_casts_keep_a_gap(self):
         """28A06: equal widths are not sufficient. The buffer spaces are non-integral."""
