@@ -204,12 +204,15 @@ def evidence_of(out, job, at):
     """The evidence directory of one answer and its entry in the index of the output, or None.
 
     A capture with several passes has a manifest of one function for each pass. `at` is then `RUN:functions:NAME`.
+    A comparison of given files has the name of the comparison in its answers. `at` is then `COMPARISON:NAME`.
     """
     run, _, function = at.rpartition(":functions:")
+    comparison, _, function = function.rpartition(":")
     cut = passes(out, job)[int(run)].removeprefix("-run-pass=") if run else None
     path = out / job / "out/run.json"
     index = json.loads(path.read_text())["manifests"] if path.is_file() else []
-    found = [x for x in index if x["function"] == function and (cut is None or x["pass"] == cut)]
+    found = [x for x in index if x["function"] == function and (cut is None or x["pass"] == cut)
+             and (not comparison or x["comparison"] == comparison)]
     return (out / job / "out" / found[0]["path"], found[0]) if len(found) == 1 else None
 
 

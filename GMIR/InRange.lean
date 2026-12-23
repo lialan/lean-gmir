@@ -40,31 +40,40 @@ def fieldInRange {v : Nat} (w : Nat) : Value v → Value v → Bool
   | .val o, .val s => fieldRange w o.toNat s.toNat
   | _, _ => true
 
+def Value.isVal {w : Nat} : Value w → Bool
+  | .val _ => true
+  | .poison => false
+
+/-- A truth value in a wide register: 0 and 1 have a meaning. GenericOpcode.md says "zero or non-zero", and the boolean
+    content of a target can define bit 0 only, so the pin does not decide another value. -/
+def truthInRange {v : Nat} : Value v → Bool
+  | .val x => decide (x.toNat ≤ 1)
+  | .poison => true
+
 /-- The operands are in the range that LLVM defines, or one of them is poison. Only the operation of the
     instruction itself is examined, which is the only place the renderer puts one. -/
 def Expr.inRange (e : Env) : {w : Nat} → Expr w → Bool
   | w, .field _ _ _ o k => fieldInRange w (o.eval e) (k.eval e)
   | w, .bfx _ _ o k => fieldRange w o.toNat k.toNat
   | _, .fix op scale _ _ a b _ => op.inRange scale (a.eval e) (b.eval e)
+  | _, .truth a => truthInRange (a.eval e)
   | _, .requireBit _ a => a.inRange e
   | _, _ => true
 
-def Value.isVal {w : Nat} : Value w → Bool
-  | .val _ => true
-  | .poison => false
-
-/-- The operands are defined and in the range. A saturating operation has a result for all operands. -/
+/-- The operands are defined and in the range. A saturating operation has a result for all operands. A poison truth value
+    is a poison condition, which LLVM defines. -/
 def Expr.decided (e : Env) : {w : Nat} → Expr w → Bool
   | w, .field _ _ _ o k => fieldRuns w (o.eval e) (k.eval e)
   | w, .bfx _ _ o k => fieldRange w o.toNat k.toNat
   | _, .fix op scale _ _ a b _ =>
     op.sat || ((a.eval e).isVal && (b.eval e).isVal && op.inRange scale (a.eval e) (b.eval e))
+  | _, .truth a => truthInRange (a.eval e)
   | _, .requireBit _ a => a.decided e
   | _, _ => true
 
 /-- The operation has a range. -/
 def Expr.ranged : {w : Nat} → Expr w → Bool
-  | _, .field .. | _, .bfx .. | _, .fix .. => true
+  | _, .field .. | _, .bfx .. | _, .fix .. | _, .truth .. => true
   | _, .requireBit _ a => a.ranged
   | _, _ => false
 
@@ -415,6 +424,7 @@ def Expr.rangeOK (r : (w i : Nat) → ValueSpan) : {w : Nat} → Expr w → Bool
   | w, .field _ _ _ o k => decide (1 ≤ (k.span r).ulo) && decide ((o.span r).uhi + (k.span r).uhi ≤ w)
   | w, .bfx _ _ o k => fieldRange w o.toNat k.toNat
   | w, .fix op scale _ _ a b _ => op.boxOK w scale (a.span r) (b.span r)
+  | _, .truth a => decide ((a.span r).uhi ≤ 1)
   | _, .requireBit _ a => a.rangeOK r
   | _, _ => true
 
@@ -427,6 +437,14 @@ theorem Expr.rangeOK_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w 
     cases x
     case requireBit c a => exact absurd rfl (no _ _)
     case bfx => exact ok
+    case truth a =>
+      simp only [Expr.rangeOK, decide_eq_true_eq] at ok
+      simp only [Expr.inRange]
+      cases ea : a.eval e with
+      | poison => rfl
+      | val y =>
+        obtain ⟨_, le, _, _⟩ := Expr.span_sound h a y ea
+        exact decide_eq_true (by omega)
     case fix op scale edge ub up a b => exact FixOp.boxOK_sound ok (Expr.span_sound h _) (Expr.span_sound h _)
     case field signed ub o k a =>
       simp only [Expr.rangeOK, Bool.and_eq_true, decide_eq_true_eq] at ok

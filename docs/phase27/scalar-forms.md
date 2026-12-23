@@ -53,6 +53,18 @@ No opcode has the state `OPEN`. These forms of supported opcodes are open:
 | A function that needs another order of its instructions, for example for the lanes of a [vector](vectors.md), and has choices and an operation with a range | WAITS FOR 27-B |
 
 Each entry gives no verdict now, and the report has the reason. Stage D closes all entries of the phase.
+## Closed entries
+
+Stage 27-B closed all entries that waited for it.
+
+| Entry | Evidence |
+|---|---|
+| `G_CONSTANT_FOLD_BARRIER` in a function (27B15) | [Integer flows](integer-flows.md#constant-fold-barrier), `barrier_*` in wide_cases.py |
+| `G_MERGE_VALUES` with more than eight parts (27B14) | [Integer flows](integer-flows.md#merge-and-unmerge), `pieces_*` in wide_cases.py |
+| `S.OVERFLOW.wide`, `S.CARRY.wide`, `S.ICMP.wide`, `S.SELECT.wide`, `S.BRCOND.wide`: a truth value of more than one bit (27B08, 27B13) | [Truth values](../families/truths.md), test_truths.py |
+| The flag `unpredictable` of `G_SELECT`, and the flag `samesign` of `G_ICMP` | `unpredictable_*` and `samesign_*` in truth_cases.py |
+| A proof of a 64-bit or wider operation from parts (27B14) | [Integer flows](integer-flows.md#words), test_integer_flows.py |
+| An operation with a range together with contextual facts, a floating-point site, a memory access or another order | [Combinations](fields-and-fixed-point.md#combinations-with-other-parts-of-the-function-model), test_range_facts.py |
 
 A legal form of a supported opcode can still have no proof, for example a 64-bit product as 32-bit products (27B14).
 [integer-flows.md](integer-flows.md) lists the known cases.
@@ -81,3 +93,5 @@ verdict for the function (`READS_MORE` in [field_cases.py](../../tests/field_cas
     python3 tests/test_special_folds.py
     python3 tests/test_fields.py
     python3 tests/test_scalar_domains.py
+    python3 tests/test_truths.py
+    python3 tests/test_integer_flows.py

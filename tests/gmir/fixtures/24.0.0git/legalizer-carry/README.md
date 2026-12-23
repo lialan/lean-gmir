@@ -14,7 +14,7 @@ The trailing spaces are output of the compiler. Do not remove them. The root `.g
 | Functions | Result |
 |---|---|
 | `test_add_s96` | PROVED for the complete function. The mutant uses the carry of the low word (`%10`) in the high word, in place of `%12`. It is REFUTED |
-| `test_add_s24`, `test_add_s33` | PROVED for the complete function |
+| `test_add_s24`, `test_add_s33`, `test_add_v2s32`, `test_add_v4s16` | PROVED for the complete function |
 | `test_add_s32`, `test_add_s16`, `test_add_v2s16`, `test_add_s64` | The Legalizer does not change them |
 | `test_add_s7` | No verdict, `nondeterministic-value`: the free bits of a `G_ANYEXT` after arithmetic |
-| `test_add_v2s32`, `test_add_v3s16`, `test_add_v4s16` | No verdict, `unmodeled-type` or `unmodeled-opcode`: vectors |
+| `test_add_v3s16` | No verdict: a vector with an odd number of lanes |

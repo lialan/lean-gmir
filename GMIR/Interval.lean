@@ -562,7 +562,7 @@ theorem Expr.span_sound {r : (w i : Nat) → ValueSpan} {e : Env} (h : ∀ w i, 
   | _, .within .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .fpSign ..
-  | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
+  | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
   | _, .fromFP .. | _, .toFP .. | _, .cmp .. | _, .abs ..
   | _, .truncSat .. | _, .extract .. | _, .insert ..
   | _, .fix .. | _, .fixRuns .. | _, .merge .. | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift ..

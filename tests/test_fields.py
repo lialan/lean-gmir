@@ -218,7 +218,7 @@ def in_one_block(lines):
 
 
 def execute(lines, inputs, outside=None, states=None):
-    """`run` for a function with one conditional branch and no PHI (`field_cases.guarded`)."""
+    """`run` for a function with one conditional branch (`field_cases.guarded`), and with one join (`field_cases.joined`)."""
     if in_one_block(lines):
         return run(lines, inputs, outside, states)
     at = next(k for k, x in enumerate(lines) if x.startswith("G_BRCOND"))
@@ -231,10 +231,17 @@ def execute(lines, inputs, outside=None, states=None):
         return test_flags.TRAP
     if predicate[0] == "s":
         x, y = (test_flags.signed(v, 32) for v in (x, y))
-    taken = dict(ule=x <= y, ult=x < y, ugt=x > y, sle=x <= y)[predicate]
+    taken = dict(ule=x <= y, ult=x < y, ugt=x > y, sle=x <= y, slt=x < y)[predicate]
     first, second = lines.index("bb.1:"), lines.index("bb.2:")
     head = [x for x in lines[:at] if x != compare]
-    return run(head + (lines[second + 1:] if taken else lines[first + 1:second]), inputs, outside, states)
+    end = lines.index("bb.3:") if "bb.3:" in lines else len(lines)
+    body = head + (lines[second + 1:end] if taken else lines[first + 1:second])
+    # Each PHI of the join is a copy of the value from the arm that ran. No PHI reads another PHI here.
+    came = "%bb.2" if taken else "%bb.1"
+    for x in lines[end + 1:]:
+        target, _, code = x.partition(" = G_PHI ")
+        body.append(f"{target} = COPY {dict((b, v) for v, b in re.findall(r'(%[0-9]+)[(]i32[)], (%bb[.][0-9]+)', code))[came]}(i32)" if code else x)
+    return run(body, inputs, outside, states)
 
 
 class Cases(unittest.TestCase):
@@ -256,7 +263,7 @@ class Cases(unittest.TestCase):
         that has operands from registers has no such counterexample.
         """
         rng = random.Random(5)
-        samples = (*test_flags.SAMPLES, 4, 8, 29, 0x80, 0xab00, 0x12345678, 0x00ff0000, 0x00040004, 0xff000000)
+        samples = (*test_flags.SAMPLES, 4, 8, 16, 17, 29, 0x80, 0xab00, 0x12345678, 0x00ff0000, 0x00040004, 0xff000000)
         points = [*itertools.product(samples, samples), *((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(200))]
         for name, (source, target, expected) in field_cases.build().items():
             if expected == flag_cases.OPEN and "dynamic" not in name and "unbounded" not in name:

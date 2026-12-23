@@ -19,11 +19,11 @@ import fixed_point
 import region_compose
 import region_invariants
 import region_joins
-import region_partial
 import traps
 from region_compose import Failure, fail, literal, reads
 from region_float import floating
 from region_graph import Syntax
+from region_partial import on_edge
 from region_program import can_trap, is_site, signature, target
 
 # The size of one local statement. More facts than this do not help a proof that needs a few of them.
@@ -38,8 +38,9 @@ class Available:
         self.kill, self.definition = {}, {}
         for b, (insts, term) in enumerate(blocks):
             for k, inst in enumerate(insts):
-                # A choice site and an instruction that reads its own result give no equation, and a division can trap.
-                if not is_site(inst) and inst[:2] not in reads(inst) and not can_trap(inst):
+                # A choice site and an instruction that reads its own result give no equation, and a division can trap. The
+                # value of an operation can depend on the question of the edge (GMIR/ChoiceReading.lean).
+                if not is_site(inst) and inst[:2] not in reads(inst) and not can_trap(inst) and not on_edge(inst[2]):
                     self.add(("def", b, k), [inst[:2], *reads(inst)])
                     self.definition.setdefault(inst[:2], []).append(("def", b, k))
             if term[0] == "brcond":
@@ -379,8 +380,6 @@ class ContextComposer(region_compose.Composer):
         self.chosen, self.available = chosen, None
         coverage, instances = peel(graphs, *absorb(graphs, coverage, instances, chosen), chosen)
         super().__init__(graphs, coverage, instances, scheduled)
-        if self.old.CHOICES and region_partial.needs_check(self.old, self.new):
-            fail("need-stronger-fact", "no rule for facts and nondeterministic values in each reading")
 
     def folded(self, k, side, indexes):
         # A fact replaces each producer that the statement folds.

@@ -5,6 +5,8 @@ tests/gmir/fixtures/24.0.0git/legalizer-*/pass.log whitespace=-blank-at-eol,-bla
 GMIR.lean merge=union
 tests/gmir/fixtures/zextload-from-and/* -whitespace
 # Byte-exact compiler output.
+tests/gmir/fixtures/24.0.0git/legalizer-*/*.mir -whitespace
+tests/gmir/fixtures/24.0.0git/legalizer-*/pass.log -whitespace
 tests/gmir/fixtures/historical-loads/**/*.mir -whitespace
 tests/gmir/fixtures/memory-only-kernel/* -whitespace
 tests/gmir/fixtures/load-compute-store/* -whitespace

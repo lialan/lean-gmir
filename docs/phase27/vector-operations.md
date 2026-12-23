@@ -103,7 +103,7 @@ its revision (`4991ea572754f3b9411c6ec4afc8ccf506369633` when this document was 
 
 | Item | Waits for | Interface now | Closed by |
 | --- | --- | --- | --- |
-| Lanes of a comparison result, a condition or a carry with more than one bit, and the flag `samesign` | WAITS FOR 27-B: the scalar rule ([scalar-forms.md](scalar-forms.md)) | The reader refuses the scalar form and so each lane. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-D, after 27-B. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
+| Lanes of a comparison result, a condition or a carry with more than one bit. The flag `samesign` on lanes, and one scalar condition with more than one bit for a complete vector, are ready (`lanes_*` in truth_cases.py) | Stage 27-D. The scalar rule is ready ([truths](../families/truths.md)) | `lower` of the scalar rule does not change a lane, so each lane stays refused. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-D. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
 
 ## Acceptance cases
 

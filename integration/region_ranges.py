@@ -13,6 +13,7 @@ A span is `(ulo, uhi, slo, shi)`: the limits of the unsigned and of the signed i
 import fixed_point
 
 FIELDS = ("G_UBFX", "G_SBFX")
+TRUTH = "TRUTH"         # A truth value of more than one bit (integration/families/truths.py).
 WIDEN = 3       # A bound that still changes after this number of visits of a loop header becomes the limit of its type.
 OPPOSITE = dict(eq="ne", ne="eq", slt="sge", sge="slt", sgt="sle", sle="sgt", ult="uge", uge="ult", ugt="ule", ule="ugt")
 
@@ -128,6 +129,8 @@ def ranged(expr):
         return None
     if parts(expr[1])[0] in FIELDS:
         return "field"
+    if expr[1] == TRUTH:
+        return "truth"
     form = fixed_point.parse(expr[1])
     return "fix" if form and not form[2] else None
 
@@ -167,7 +170,8 @@ class Facts:
         if not is_site(inst) and target in tracked:
             w, dst, expr = inst
             fresh = self.span(w, expr)
-            if expr[0] == "op" and parts(expr[1])[0] == "G_ICMP" and all(a[0] == "in" for a in expr[3]):
+            # `Expr.testOf` reads a comparison without a flag.
+            if expr[0] == "op" and parts(expr[1])[0] == "G_ICMP" and "+" not in expr[1] and all(a[0] == "in" for a in expr[3]):
                 (_, a, n), (_, b, _) = expr[3]
                 if (n, a) != target and (n, b) != target:
                     test = dst, parts(expr[1])[1], n, a, b
@@ -224,6 +228,8 @@ def in_range(facts, w, expr):
     kind = ranged(expr)
     if kind is None:
         return True
+    if kind == "truth":
+        return facts.look(expr[3][0])[1] <= 1
     p, q, *rest = map(facts.look, expr[3])
     if kind == "field":
         return rest[0][0] >= 1 and q[1] + rest[0][1] <= w

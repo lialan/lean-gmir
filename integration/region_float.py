@@ -999,29 +999,34 @@ def fp_step(step, olds, news, facts):
         f"{rule_of('siteFacts', inst)} {lean_op(inst)} {' '.join(map(str, registers))} {facts}"
 
 
-def lean_steps(b, rows):
+def lean_steps(b, rows, each=False):
     """The steps of one block as `FPSim`: (lines, old texts, new texts, names of the theorems).
 
+    With `each` they are `FPEach` (GMIR/FPReading.lean): the step holds in each reading of a poison operand.
+
     A row is (step, relation before, relation after, old instructions, new instructions, texts, proof). `texts` and `proof`
-    belong to `ChoicesSim`. They are None for a step with an FP site.
+    belong to `ChoicesSim`, or to `EachChoices` with `each`. They are None for a step with an FP site.
     """
     lines, parts, chain, facts = [], dict(old=[], new=[]), [], "[]"
+    sim = "FPEach" if each else "FPSim"
     last = max((k for k, row in enumerate(rows) if row[0].get("rule") in READERS), default=-1)
     for k, (step, before, after, olds, news, texts, proof) in enumerate(rows):
         if proof is None:
             texts = [f"([{lean_fp(x[0])}] : List FPInst)" if x else "([] : List FPInst)" for x in (olds, news)]
             proof, then = fp_step(step, olds, news, facts)
+            if each:
+                proof = f".sites ({proof.replace('.', 'FPSim.', 1)}) {TEST}"
         else:
             texts = [f"({t}.map FPInst.base)" for t in texts]
             proof, then = f".base {proof}", f"keepFacts {texts[0]} {facts}"
-        head = f"theorem f_{b}_{k} : FPSim {before} {facts} {texts[0]} {texts[1]} {after}"
+        head = f"theorem f_{b}_{k} : {sim} {before} {facts} {texts[0]} {texts[1]} {after}"
         if k < last:
             lines.append(f"def F_{b}_{k} : List OldFact := {then}")
             facts = f"F_{b}_{k}"
             lines.append(f"{head} {facts} := {proof}")
         else:
             facts = "[]"
-            lines.append(f"{head} [] := FPSim.forget ({proof.replace('.', 'FPSim.', 1)})")
+            lines.append(f"{head} [] := {sim}.forget ({proof.replace('.', sim + '.', 1)})")
         for side, text in zip(("old", "new"), texts, strict=True):
             parts[side].append(text)
         chain.append(f"f_{b}_{k}")

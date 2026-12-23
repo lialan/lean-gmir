@@ -115,6 +115,33 @@ theorem verified : rewrite.Valid := by
 """
 
 
+def premise_candidate(dag, layout):
+    """A statement with premises about a field with operands from registers. Each input adds a poison case."""
+    ops = [(op, args) for op, _, args in dag["nodes"]]
+    return (not (layout and "scalable" in layout) and dag["guard"] == ["true"] and 1 <= len(dag["inputs"]) <= 4
+            and any(op == "require" for op, _ in ops)
+            and any(op in ("G_UBFX", "G_SBFX") and any(a[0] != "lit" for a in args[1:]) for op, args in ops))
+
+
+def premise_theorem(dag):
+    """The operands of the two fields are equal under the premises (GMIR/FieldFolds.lean)."""
+    cases = " <;> ".join(f"cases e.read {w} {i}" for i, w in enumerate(dag["inputs"]))
+    return f"""
+set_option linter.all false in
+open GMIR.DivisionFolds GMIR.FactFolds GMIR.FieldFolds in
+theorem verified : rewrite.Valid := by
+  intro e he hg o ho
+  clear he hg
+  simp only [rewrite, List.mem_cons, List.not_mem_nil, or_false] at ho
+  rcases ho with {" | ".join(["rfl"] * len(dag["outputs"]))}
+  all_goals
+    simp only [Expr.eval, Op.eval]
+    {cases}
+  all_goals divisionCases
+  all_goals fieldFold
+"""
+
+
 def buffer_mask(dag, src, dst):
     nodes = dag["nodes"]
 
@@ -214,10 +241,11 @@ FAMILY = Family(
                     defined=True, planned=False, literals=1, limits=field_limits)
           for name, sign in (("G_UBFX", False), ("G_SBFX", True))),
     ),
-    strategies=(Strategy("fields", 60, candidate, theorem),
+    strategies=(Strategy("fieldFacts", 45, premise_candidate, premise_theorem), Strategy("fields", 60, candidate, theorem),
                 Strategy("scalars", 110, _scalars.candidate, _scalars.theorem)),
     steps=(Step("bufferMask", buffer_mask), Step("bitField", field_step)),
     tests=("test_bits", "test_fields"),
     document="docs/families/fields.md",
-    lemmas=("GMIR/Fields.lean", "GMIR/Parts.lean", "GMIR/FieldRules.lean", "GMIR/BitFieldBounds.lean", "GMIR/ScalarFolds.lean"),
+    lemmas=("GMIR/Fields.lean", "GMIR/Parts.lean", "GMIR/FieldRules.lean", "GMIR/BitFieldBounds.lean", "GMIR/ScalarFolds.lean",
+            "GMIR/FieldFolds.lean"),
 )

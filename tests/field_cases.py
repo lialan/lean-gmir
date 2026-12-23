@@ -125,6 +125,56 @@ def guarded(pred, limit, code):
     return fx.number(GUARD.format(limit, pred, code).splitlines())
 
 
+# The offset and the size come from the arm that ran before: 0 and (y & 15) + 1, or two constants.
+JOINED = """bb.0:
+%x:_(i32) = COPY $vgpr0
+%y:_(i32) = COPY $vgpr1
+%k:_(i32) = G_CONSTANT i32 0
+%m:_(i32) = G_CONSTANT i32 15
+%i:_(i32) = G_CONSTANT i32 1
+%w:_(i32) = G_CONSTANT i32 32
+%c:_(i1) = G_ICMP intpred(slt), %y(i32), %k
+G_BRCOND %c(i1), %bb.2
+G_BR %bb.1
+bb.1:
+%h:_(i32) = G_AND %y, %m
+%s1:_(i32) = G_ADD %h, %i
+G_BR %bb.3
+bb.2:
+%o2:_(i32) = G_CONSTANT i32 {}
+%s2:_(i32) = G_CONSTANT i32 {}
+G_BR %bb.3
+bb.3:
+%o:_(i32) = G_PHI %k(i32), %bb.1, %o2(i32), %bb.2
+%s:_(i32) = G_PHI %s1(i32), %bb.1, %s2(i32), %bb.2
+{}
+$vgpr0 = COPY %r(i32)
+S_ENDPGM 0, implicit $vgpr0"""
+
+
+def joined(at, size, code):
+    return fx.number(JOINED.format(at, size, code).splitlines())
+
+
+def branch_sizes(out, op, right):
+    """27B02: a size whose bound comes from a branch, and an offset and a size that come from two arms."""
+    key, field = op.lower() + "_dynamic", f"%r:_(i32) = G_{op} %x, %o(i32), %s"
+    clear = f"""%q:_(i32) = G_SUB {{}}, %s
+%a:_(i32) = G_{right} %x, %o(i32)
+%b:_(i32) = G_SHL %a, %q(i32)
+%r:_(i32) = G_{right} %b, %q(i32)"""
+    parts = "%i:_(i32) = G_CONSTANT i32 1\n%w:_(i32) = G_CONSTANT i32 32\n%o:_(i32) = G_AND %x, %m\n%s:_(i32) = G_ADD %y, %i\n"
+    # y <= 16 gives offset + size <= 15 + 17. With y <= 17 the sum can be 33.
+    for name, limit, want in (("", 17, PROVED), ("_too_large", 18, OPEN)):
+        out[f"{key}_guarded_size{name}"] = guarded("ult", limit, parts + field), guarded("ult", limit, parts + clear.format("%w")), want
+    out[f"{key}_guarded_size_wrong"] = guarded("ult", 17, parts + field), guarded("ult", 17, parts + clear.format("%l")), REFUTED
+    # The certificate has one interval for each value. In `_correlated` each arm is in the range, but the largest offset and
+    # the largest size come from different arms, so there is no function proof.
+    for name, at, size, want in (("", 16, 12, PROVED), ("_correlated", 20, 12, VALID), ("_too_large", 20, 13, OPEN)):
+        out[f"{key}_joined{name}"] = joined(at, size, field), joined(at, size, clear.format("%w")), want
+    out[f"{key}_joined_wrong"] = joined(16, 12, field), joined(16, 11, field), REFUTED
+
+
 def dynamic(out):
     """27B02 and 27B03: an offset or a size from a register.
 
@@ -178,7 +228,8 @@ def dynamic(out):
                                         ("guard_too_large", "ule", 29, OPEN), ("guard_other_arm", "ugt", 28, OPEN),
                                         ("guard_signed", "sle", 28, OPEN)):
             out[f"{key}_{name}"] = guarded(pred, limit, old), guarded(pred, limit, new), want
-        out[f"{key}_guard_wrong"] = guarded("ule", 28, old), guarded("ule", 28, new.replace("%y(i32)", "%n(i32)")), REFUTED
+        branch_sizes(out, op, right)
+        out[f"{key}_guard_wrong"] =guarded("ule", 28, old), guarded("ule", 28, new.replace("%y(i32)", "%n(i32)")), REFUTED
     both(out, "dynamic_field_sign", LOW + "%r = G_UBFX %x, %o, #4", LOW + "%r = G_SBFX %x, %o, #4", REFUTED)
     both(out, "dynamic_field_mask", LOW + "%r = G_UBFX %x, %o, #4", LOW + "%a = G_LSHR %x, %o\n%r = G_AND %a, #15",
          PROVED, OPEN)

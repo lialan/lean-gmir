@@ -143,7 +143,7 @@ theorem traps_same {w : Nat} {D : List (Nat × Nat)} {s s' : Regs} (h : Same D s
     simp only [Expr.traps, Expr.avoids_eval (x := o) m.1.2 h, Expr.avoids_eval (x := k) m.2 h]
   | .input _, _ | .lit _, _ | .within .., _ | .bin .., _ | .mulLow .., _ | .maskedField .., _ | .classMask .., _
   | .fraction .., _ | .exponent .., _ | .scaledNibble .., _ | .orc _, _ | .rotateBy .., _ | .shlSat .., _ | .cmp3 .., _
-  | .shl .., _ | .lshr .., _ | .ashr .., _ | .fpSign .., _ | .copySign .., _ | .fpClass .., _ | .fcmp .., _ | .fpResize _, _
+  | .shl .., _ | .lshr .., _ | .ashr .., _ | .fpSign .., _ | .copySign .., _ | .fpClass .., _ | .truth _, _ | .fcmp .., _ | .fpResize _, _
   | .fromFPSat .., _ | .fromFP .., _ | .toFP .., _ | .sextInReg .., _ | .resize .., _ | .cmp .., _ | .abs _, _
   | .select .., _ | .truncSat .., _ | .extract .., _ | .insert .., _ | .bfx .., _ | .fixRuns .., _ | .merge _, _
   | .part .., _ | .count .., _ | .reverse .., _ | .funnelShift .., _ | .carryLow .., _ | .carryOut .., _ | .wrapped .., _ | .overflow .., _ => rfl

@@ -119,6 +119,7 @@ def Expr.monoOn (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .ashr x y => x.monoOn ok && y.monoOn ok
   | _, .sextInReg _ x => x.monoOn ok
   | _, .resize _ x => x.monoOn ok
+  | _, .truth x => x.monoOn ok
   | _, .cmp _ x y => x.monoOn ok && y.monoOn ok
   | _, .abs x => x.monoOn ok
   | _, .select x y z => x.monoOn ok && y.monoOn ok && z.monoOn ok
@@ -223,7 +224,7 @@ theorem Expr.eval_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 (f := fun u => resizeVal true (resizeVal (w := k) false u)) rfl (Expr.eval_mono x m)
-  | _, .resize _ x, m => by
+  | _, .resize _ x, m | _, .truth x, m => by
     simp only [Expr.monoOn] at m
     simp only [Expr.eval]
     exact mono1 rfl (Expr.eval_mono x m)
@@ -413,7 +414,7 @@ theorem Expr.traps_mono : {w : Nat} → (x : Expr w) → x.monoOn ok = true →
   | _, .extract .., _, _ | _, .insert .., _, _ | _, .part .., _, _
   | _, .funnelShift .., _, _ | _, .overflow .., _, _ | _, .wrapped .., _, _
   | _, .carryLow .., _, _ | _, .carryOut .., _, _ | _, .copySign .., _, _
-  | _, .fpClass .., _, _ | _, .fcmp .., _, _ | _, .fromFPSat .., _, _
+  | _, .fpClass .., _, _ | _, .truth .., _, _ | _, .fcmp .., _, _ | _, .fromFPSat .., _, _
   | _, .fromFP .., _, _ | _, .toFP .., _, _ => rfl
   | _, .within .., m, _ | _, .mulLow .., m, _
   | _, .maskedField .., m, _ | _, .classMask .., m, _ | _, .fraction .., m, _
@@ -458,6 +459,7 @@ def Expr.subst (σ : Sym) : {w : Nat} → Expr w → Expr w
   | _, .toFP s x => .toFP s (x.subst σ)
   | _, .sextInReg k x => .sextInReg k (x.subst σ)
   | _, .resize s x => .resize s (x.subst σ)
+  | _, .truth x => .truth (x.subst σ)
   | _, .cmp p x y => .cmp p (x.subst σ) (y.subst σ)
   | _, .abs x => .abs (x.subst σ)
   | _, .select x y z => .select (x.subst σ) (y.subst σ) (z.subst σ)
@@ -521,6 +523,7 @@ theorem Expr.eval_subst (σ : Sym) (e : Env) : {w : Nat} → (x : Expr w) →
   | _, .toFP _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .sextInReg _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .resize _ x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
+  | _, .truth x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .cmp _ x y => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x, Expr.eval_subst σ e y]
   | _, .abs x => by simp only [Expr.subst, Expr.eval, Expr.eval_subst σ e x]
   | _, .select x y z => by

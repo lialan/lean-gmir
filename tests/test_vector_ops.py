@@ -480,11 +480,9 @@ class Import(unittest.TestCase):
                 self.program(types, code, to)
 
     def test_a_wide_predicate_has_no_program(self):
-        """27-Bcore owns the scalar rule of a comparison result, a condition or a carry of more than one bit."""
+        """The scalar rule (families/truths.py) does not change a lane. test_truths.py has the forms with a scalar condition."""
         v, wide = self.V, "<4 x i8>"
-        for types, code, to in (([v, v], "G_ICMP intpred(ult), %o0, %o1", wide), ([wide, v, v], "G_SELECT %o0, %o1, %o2", v),
-                                (["i32", v, v], "G_SELECT %o0, %o1, %o2", v),
-                                ([v, v], "samesign G_ICMP intpred(ult), %o0, %o1", "<4 x i1>")):
+        for types, code, to in (([v, v], "G_ICMP intpred(ult), %o0, %o1", wide), ([wide, v, v], "G_SELECT %o0, %o1, %o2", v)):
             with self.subTest(code=code, to=to), self.assertRaises((Unsupported, region_program.Unsupported)):
                 self.program(types, code, to)
 

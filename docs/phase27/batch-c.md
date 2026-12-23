@@ -30,8 +30,8 @@ named tests. 27C19 has only functions that must have no claim. MachineVerifier o
 | 27C16 | PASS | PRGTI | 13 | 4 | 1 | `GMIR.Cast.lower_sound` | `test_vector_ops.Production.test_a_big_endian_module_has_no_claim` |
 | 27C17 | PASS | PRGTI | 6 | 10 | 2 | `GMIR.ChoiceProgram.refines_of_factBlocks`, `GMIR.ChoiceProgram.Refines.reorder`, `RegionVectors.splat_lanes_equal`, `RegionVectors.split_lanes_differ` | `test_vector_flow.Production` |
 | 27C18 | PASS | PRGTI | 9 | 9 | 4 | `GMIR.Program.refines_of_factBlocks` | `test_vector_flow.Passes` |
-| 27C19 | PASS | GI | 0 | 0 | 29 | - | `test_vector.Import`, `test_vector_ops.Import` |
-| 27C20 | PASS | PRGTI | 49 | 60 | 23 | `GMIR.LaneOp.lower_sound` | `test_vector_flow.Scalar` |
+| 27C19 | PASS | GI | 0 | 0 | 28 | - | `test_vector.Import`, `test_vector_ops.Import` |
+| 27C20 | PASS | PRGTI | 50 | 61 | 21 | `GMIR.LaneOp.lower_sound` | `test_vector_flow.Scalar` |
 
 ## The real passes (27C18)
 
@@ -52,4 +52,4 @@ LLVM test is such a change. The lanes are those of the interpreter of the tests 
 | `mutant_v2s16_trunc_different_bitcast_lshr16` | new | `$vgpr0[0:2xi16]` = 1, `$vgpr0[1:2xi16]` = 0 | [1, 0] | [1, 1] | [1] |
 | `mutant_v2s16_trunc_same_bitcast_lshr16` | new | `$vgpr0[0:2xi16]` = 1, `$vgpr0[1:2xi16]` = 0 | [1, 0] | [1, 1] | [1] |
 
-769 cases: 7 INVALID_INPUT, 13 NO_GMIR_CHANGE, 402 PROVED, 288 REFUTED, 1 REGIONS_PROVED, 9 REGIONS_REFUTED, 7 UNKNOWN, 42 UNSUPPORTED. 8 function theorems use a contextual statement.
+768 cases: 7 INVALID_INPUT, 13 NO_GMIR_CHANGE, 403 PROVED, 289 REFUTED, 8 REGIONS_REFUTED, 7 UNKNOWN, 41 UNSUPPORTED. 8 function theorems use a contextual statement.

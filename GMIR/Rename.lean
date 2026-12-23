@@ -67,7 +67,7 @@ theorem Expr.traps_subst (σ : Sym) (inputs : ∀ w i, ∃ j, σ w i = .input j)
   | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
-  | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
+  | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
   | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp .. | _, .abs ..
   | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .fixRuns .. | _, .merge ..
   | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift .. | _, .carryLow ..

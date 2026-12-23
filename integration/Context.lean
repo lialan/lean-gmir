@@ -41,7 +41,7 @@ def Expr.noWithin : {w : Nat} → Expr w → Bool
   | _, .mulLow _ _ _ a b | _, .classMask _ a b => Expr.noWithin a && Expr.noWithin b
   | _, .maskedField _ _ a b c => Expr.noWithin a && Expr.noWithin b && Expr.noWithin c
   | _, .orc a | _, .fraction _ a | _, .exponent _ a | _, .scaledNibble _ a
-  | _, .fpSign _ a | _, .fpClass _ a | _, .fpResize a
+  | _, .fpSign _ a | _, .fpClass _ a | _, .truth a | _, .fpResize a
   | _, .fromFPSat _ a | _, .fromFP _ a | _, .toFP _ a | _, .sextInReg _ a
   | _, .resize _ a | _, .abs a | _, .truncSat _ a | _, .extract _ a
   | _, .bfx _ a _ _ | _, .part a _ | _, .count _ a | _, .reverse _ a => Expr.noWithin a

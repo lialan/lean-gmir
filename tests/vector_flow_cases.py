@@ -150,7 +150,7 @@ def outside():
 
     `error` is what MachineVerifier says about the form, or None if the form is legal. A claim would need a silent change of the
     type, or it would lose the effect of an access. The sides differ in a right change of a scalar, so a function with a form
-    of the model has a proof: `supported` is such a function.
+    of the model has a proof: `supported` and `supported_load` are such functions.
     """
     scalable, half, p1 = "<vscale x 4 x i32>", V2, "p1"
     # LLVM permits a COPY from a register to a scalable vector with this minimum size.
@@ -171,8 +171,7 @@ def outside():
         scalable=("G_ADD %s, %s", scalable, None), scalable_splat=("G_SPLAT_VECTOR %x(i32)", scalable, None),
         wrong_flag=("exact G_ADD %a, %b", V4, None), flag_of_logic=("nuw G_AND %a, %b", V4, None), float_lanes=("G_FADD %a, %b", V4, None),
         compress=("G_VECTOR_COMPRESS %a, %m(<4 x i1>), %b", V4, None), pointers=("G_PTRTOINT %w(<2 x p1>)", "<2 x i64>", None),
-        volatile=("G_LOAD %g(p1) :: (volatile load (<4 x s32>), addrspace 1)", V4, None),
-        load=("G_LOAD %g(p1) :: (load (<4 x s32>), addrspace 1)", V4, None))
+        volatile=("G_LOAD %g(p1) :: (volatile load (<4 x s32>), addrspace 1)", V4, None))
     made = {"m": op("m", "G_TRUNC %b(<4 x i32>)", "<4 x i1>")}
     out = {}
 
@@ -185,6 +184,7 @@ def outside():
     for name, (code, to, error) in rows.items():
         out[name] = *both(code, to), error
     out["supported"] = *both("G_ADD %a, %b", V4), None
+    out["supported_load"] = *both("G_LOAD %g(p1) :: (load (<4 x s32>), addrspace 1)", V4), None
     return out
 
 

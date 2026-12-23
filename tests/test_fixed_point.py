@@ -403,6 +403,19 @@ class Production(Readings, unittest.TestCase):
                 p.write_bytes(data)
 
 
+class Rounded(unittest.TestCase):
+    def test_the_rounding_operand_of_a_statement_is_a_literal(self):
+        """A product with the scale 0 is exact. A JSON statement cannot give its direction from a register or as another bit."""
+        def text(direction):
+            product = ["%r", "G_SMULFIXSAT:0", [8], ["%x", "%y", direction]]
+            return json.dumps(dict(inputs=[["%x", 8], ["%y", 8], ["%d", 1]], guard=["true"], outputs=[["%r", "%r"]],
+                                   source=[product], target=[product]))
+        mir.read_rewrite(text(["lit", 1, "0"]))
+        for wrong in ("%d", ["lit", 1, "1"]):
+            with self.subTest(wrong), self.assertRaisesRegex(Invalid, "rounding operand of G_SMULFIXSAT:0"):
+                mir.read_rewrite(text(wrong))
+
+
 class Standalone(unittest.TestCase):
     """A standalone rewrite of a quotient without saturation. No function shows that the quotient fits, so its form must."""
 

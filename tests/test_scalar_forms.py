@@ -32,7 +32,7 @@ FAMILIES = {family: ["G_" + op for op in ops.split()] for family, ops in {
     "Structure": "MERGE_VALUES UNMERGE_VALUES BITCAST"}.items()}
 # The pinned revision does not have these opcodes (integration/opcodes.txt).
 ABSENT = {"G_UMULL", "G_SMULL"}
-# No function verdict. Each value is the stage that owns the opcode (docs/phase27/scalar-forms.md).
+# No function verdict. Each value is the stage that owns the opcode (WAITS FOR in docs/phase27/scalar-forms.md).
 OPEN = {}
 FIXED = {f"G_{sign}{op}FIX{end}" for sign in "SU" for op in ("MUL", "DIV") for end in ("", "SAT")}
 PAIRS = {op for op in FAMILIES["Overflow and wide results"] if op[-1] in "OE"}

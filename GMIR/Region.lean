@@ -128,6 +128,9 @@ inductive Expr : Nat → Type where
   | toFP (signed : Bool) (a : Expr m) : Expr n
   | sextInReg (k : Nat) (a : Expr n) : Expr n
   | resize (signed : Bool) (a : Expr m) : Expr n
+  -- The truth value that a register of more than one bit holds. A target with the content "zero or one" gives only
+  -- 0 and 1 a meaning, so a claim must show that the register has no other value (GMIR/InRange.lean).
+  | truth (a : Expr m) : Expr 1
   | cmp (pred : Pred) (a b : Expr n) : Expr 1
   | abs (x : Expr n) : Expr n
   | select (c : Expr 1) (a b : Expr n) : Expr n
@@ -288,6 +291,7 @@ def Expr.eval (e : Env) : {w : Nat} → Expr w → Value w
   | _, .toFP s a => convert s (a.eval e)
   | _, .sextInReg k a => resizeVal true (resizeVal (w := k) false (a.eval e))
   | _, .resize s a => resizeVal s (a.eval e)
+  | _, .truth a => resizeVal false (a.eval e)
   | _, .cmp p a b => compareVal p (a.eval e) (b.eval e)
   | _, .abs x => absVal (x.eval e)
   | _, .select c a b => choose (c.eval e) (a.eval e) (b.eval e)
@@ -362,6 +366,7 @@ def Expr.emit : {w : Nat} → Expr w → Graph
   | w, .sextInReg k a => do node ("G_SEXT_INREG:" ++ toString k) [w] [← a.emit]
   | w, @Expr.resize v _ s a => do
     node (if v > w then "G_TRUNC" else if s then "G_SEXT" else "G_ZEXT") [w] [← a.emit]
+  | _, .truth a => do node "TRUTH" [1] [← a.emit]
   | _, .cmp p a b => do node ("G_ICMP:" ++ p.name) [1] [← a.emit, ← b.emit]
   | w, .abs x => do node "G_ABS" [w] [← x.emit]
   | w, .select c a b => do node "G_SELECT" [w] [← c.emit, ← a.emit, ← b.emit]

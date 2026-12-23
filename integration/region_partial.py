@@ -1,12 +1,13 @@
 """Operations that LLVM defines on a range of operands only (Phase 2.7, B2 and B3).
 
-Three operations of the program model have operands without a result, and the pin does not say what
+Some operations of the program model have operands without a result, and the pin does not say what
 such an execution does:
 
 * `G_UBFX` and `G_SBFX` with an offset or a size from a register. GenericOpcode.md gives the range
   `0 <= lsb < lsb + width <= source bitwidth` and no result outside it.
 * `G_SMULFIX` and `G_UMULFIX` if the product does not fit, `G_SDIVFIX` and `G_UDIVFIX` if the quotient does not
   fit. LangRef.md calls it undefined behavior.
+* `TRUTH`, a condition or a carry of more than one bit (integration/families/truths.py), if it is not 0 or 1.
 
 So a claim about a function with such an operation also says that no execution leaves the range:
 
@@ -46,8 +47,9 @@ def partial(expr):
 
 
 def limited(expr):
-    """The claim needs the range of this operation: a field from registers, or a product or quotient without saturation."""
-    return is_field(expr) or region_ranges.ranged(expr) == "fix"
+    """The claim needs the range of this operation: a field from registers, a product or quotient without saturation, or a
+    truth value of more than one bit."""
+    return is_field(expr) or region_ranges.ranged(expr) in ("fix", "truth")
 
 
 def has_range(key):
@@ -107,8 +109,10 @@ def exchanged(key):
     return (*key[:3], key[4], key[3], *key[5:]) if key[0] == "product" else key
 
 
-def matches(kind, lists, step):
+def matches(kind, lists, step, context=None):
     """The positions `ks` of `EachSim.region`, or None if the step needs no pairs.
+
+    `context` has the instructions that define old registers, for a region with facts (`EachSimUnder.context`).
 
     Raise `LookupError` if the new side of this step can lack a result where the old side has one.
     """
@@ -118,10 +122,17 @@ def matches(kind, lists, step):
     if kind == "newOnly":
         raise LookupError("only the new side has an operation without a result for some operands")
     terms = region_traps.Terms()
-    old = region_traps.of_instructions(terms, lists["old"], [(w, a) for w, a, _ in step["ins"]],
-                                       step["oldConst"], condition)
-    new = region_traps.of_instructions(terms, lists["new"], [(w, b) for w, _, b in step["ins"]],
-                                       step["newConst"], condition)
+    if context is None:
+        old = region_traps.of_instructions(terms, lists["old"], [(w, a) for w, a, _ in step["ins"]],
+                                           step["oldConst"], condition)
+        new = region_traps.of_instructions(terms, lists["new"], [(w, b) for w, _, b in step["ins"]],
+                                           step["newConst"], condition)
+    else:
+        state = {}
+        region_traps.of_instructions(terms, context, [], [], condition, state)
+        start = {(w, b): state[w, a] if (w, a) in state else terms.node("free", w, a) for w, a, b in step["ins"]}
+        old = region_traps.of_instructions(terms, lists["old"], [], [], condition, state)
+        new = region_traps.of_instructions(terms, lists["new"], [], step["newConst"], condition, start)
     known = {}
     for k, key in enumerate(old):
         known.setdefault(key, (k, False))
@@ -140,6 +151,8 @@ def decided(expr, values):
     if is_field(expr):
         at, size = values[1:]
         return POISON not in (at, size) and 0 < size <= expr[2] - at
+    if region_ranges.ranged(expr) == "truth":
+        return values[0] == POISON or values[0] <= 1
     if region_ranges.ranged(expr) != "fix":
         return True
     form, w = fixed_point.parse(expr[1]), expr[2]

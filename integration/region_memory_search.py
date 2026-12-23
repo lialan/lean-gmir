@@ -26,6 +26,7 @@ import region_bulk_search as bulk
 import region_flow_search as flow
 import region_load_search as loads
 import region_memory
+import region_partial
 import region_pointer
 import region_summary as summaries
 import region_unread
@@ -184,8 +185,8 @@ class Memory:
     def after(self, inst, at, old):
         kept = self.forget(defined(inst), old)
         kept = kept.but(bits=[*loads.row(inst, self.bits, defined(inst)), *kept.bits])
-        if is_site(inst):
-            return kept
+        if is_site(inst) or region_partial.on_edge(inst[2]):
+            return kept     # The value of such an operation has two readings, and `MemRel.defs` states one.
         found = root(self.facts, inst)
         return kept.but(facts=[*([(inst[0], inst[1], *found)] if found and found[0] != inst[1] else []), *kept.facts],
                         defs=[*([at] if (inst[0], inst[1]) not in reads(inst) else []), *kept.defs])
@@ -241,6 +242,7 @@ class Planner:
         sides, self.memory = region_memory.programs(graphs, request)
         self.model = digest(request["memory"])
         self.old, self.new = sides["old"], sides["new"]
+        self.each = region_partial.needs_check(self.old, self.new)
         if len(self.old.blocks) != len(self.new.blocks):
             raise Failure("the block counts differ")
         self.kill = max([n for p in sides.values() for n in p.names.values()], default=0) + 1
@@ -434,7 +436,15 @@ class Planner:
                 yield step("region", size, 0, self.write(found, set(xs)), summaries.region(mem, part, old))
             yield from proved(step, found, mem, j)
             plain = a is not None and not is_site(a)
-            if plain and a[1] < LOCATIONS:
+            # Only `EachMemory.pair` has a theorem for such an operation of the new side (GMIR/MemoryReading.lean). So the old
+            # one waits for it, while the new side has other instructions.
+            waits = self.each and [x is not None and not is_site(x) and not region_partial.settled(dict(old=[], new=[x]))
+                                   for x in (a, c)]
+            if waits and all(waits) and mem.free(defined(a)) and (ins := self.match(found, a, c)) is not None:
+                yield step("pair", 1, 1, self.write(found, [defined(a)], [defined(c)], [(a[0], a[1], c[1])]),
+                           mem.after(a, (b, i), old), **ins)
+                return
+            if plain and a[1] < LOCATIONS and not (waits and waits[0] and not waits[1] and c is not None):
                 x = defined(a)
                 if mem.free(x) and (test := bulk.tested(a)) and test[2] != x[1]:
                     after = mem.after(a, (b, i), old)
@@ -452,7 +462,7 @@ class Planner:
                 # The rule `sums` needs the constants of a sum among its own instructions. So a constant that has a partner can
                 # still be the start of a longer part.
                 y, constant, whole = defined(c), literal(c) is not None, False
-                for at in mem.defs:
+                for at in mem.defs if not (waits and waits[1]) else ():
                     d = old(at)
                     ins = None if can_trap(d) else self.match(found, d, c)
                     if ins is not None:

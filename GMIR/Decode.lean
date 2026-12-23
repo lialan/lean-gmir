@@ -229,6 +229,9 @@ def instruction (_ : Guard) (op : String) (ws : List Nat) (args : List Term) : R
       let some mask := field.toNat? | throw "floating class"
       if mask ≥ 1024 then throw "floating class"
       return [⟨1,.fpClass mask a.term,cost⟩]
+    if op == "TRUTH" then
+      if w != 1 || a.w < 2 then throw "truth value"
+      return [⟨1,.truth a.term,cost⟩]
     if op == "G_FNEG" || op == "G_FABS" then
       if !FPBits.supported w then throw "floating width"
       return [⟨w,.fpSign (op == "G_FNEG") (← a.atWidth w),cost⟩]

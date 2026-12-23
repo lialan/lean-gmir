@@ -514,7 +514,7 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
   | _, .requireBit .., _, h | _, .within .., _, h | _, .mulLow .., _, h | _, .maskedField .., _, h
   | _, .classMask .., _, h | _, .fraction .., _, h | _, .exponent .., _, h | _, .scaledNibble .., _, h
   | _, .orc .., _, h | _, .division .., _, h | _, .rotateBy .., _, h | _, .shlSat .., _, h | _, .cmp3 .., _, h
-  | _, .fpSign .., _, h | _, .copySign .., _, h | _, .fpClass .., _, h | _, .fcmp .., _, h | _, .fpResize .., _, h
+  | _, .fpSign .., _, h | _, .copySign .., _, h | _, .fpClass .., _, h | _, .truth .., _, h | _, .fcmp .., _, h | _, .fpResize .., _, h
   | _, .fromFPSat .., _, h | _, .fromFP .., _, h | _, .toFP .., _, h | _, .abs .., _, h | _, .select .., _, h
   | _, .truncSat .., _, h | _, .extract .., _, h | _, .insert .., _, h | _, .bfx .., _, h | _, .merge .., _, h
   | _, .count .., _, h | _, .reverse .., _, h | _, .funnelShift .., _, h | _, .carryLow .., _, h

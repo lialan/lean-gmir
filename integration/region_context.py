@@ -31,8 +31,9 @@ def guarded(text):
 class Facts:
     """The facts of one composition document as Lean terms."""
 
-    def __init__(self, doc, blocks, lean_inst, cases):
-        self.blocks, self.lean_inst = blocks, lean_inst
+    def __init__(self, doc, blocks, lean_inst, cases, each=False):
+        """`each`: the claim is about each reading of an operation with a range (GMIR/Reading.lean)."""
+        self.blocks, self.lean_inst, self.each = blocks, lean_inst, each
         self.start = doc["facts"]
         require(type(self.start) is list and len(self.start) == len(blocks), "composition.facts")
         require(self.start[0] == [], "composition.facts of the entry block")
@@ -105,24 +106,44 @@ class Facts:
                 out.append(f".before {before.index(ref)}")
         return "[" + ", ".join(out) + "]"
 
-    def step(self, b, k, at, count, before, step, contextual, relations, names, each):
-        """The step theorem with the facts before and after it. `each`: in each reading (GMIR/Reading.lean)."""
+    def step(self, b, k, at, count, before, step, contextual, relations, names, sites=None):
+        """The step theorem with the facts before and after it.
+
+        `sites` has the two lists of a program with choices, if the claim is about each reading.
+        """
         def made(ref):
             return ref[2] - at if ref[0] == "def" and ref[1] == b and at <= ref[2] < at + count else None
         why = self.origins(before, step["facts"], made)
+        flow = f"(.mk {why} (by decide +kernel) rfl)"
+        if sites:
+            # The second flow is about the other answer to the question of the edge (GMIR/ChoiceRangeFacts.lean).
+            proof = f".det r_{b}_{k} {flow} (by decide +kernel)" if contextual else f".step s_{b}_{k} {flow} {flow}"
+            return (f"theorem f_{b}_{k} : EachChoicesOn {self.list(before)} {relations[0]} {sites['old']} {sites['new']} "
+                    f"{relations[1]} {self.list(step['facts'])} := {proof}")
         sim = f"s_{b}_{k}" if contextual else f"(s_{b}_{k}.under _)"
-        return (f"theorem f_{b}_{k} : {'EachSimOn' if each else 'InstsSimOn'} {self.list(before)} {relations[0]} {names['old']} {names['new']} "
-                f"{relations[1]} {self.list(step['facts'])} := .step {sim} (.mk {why} (by decide +kernel) rfl)")
+        on = "EachSimOn" if self.each else "InstsSimOn"
+        return (f"theorem f_{b}_{k} : {on} {self.list(before)} {relations[0]} {names['old']} {names['new']} "
+                f"{relations[1]} {self.list(step['facts'])} := .step {sim} {flow}")
 
     def site(self, b, k, before, step, relations, texts):
         """The step theorem of a choice site. Lean checks that each fact about another register stays."""
         require(all(ref in before for ref in step["facts"]), "composition fact without a reason")
         keep = rows([before.index(ref) for ref in step["facts"]], "facts")
-        return (f"theorem f_{b}_{k} : ChoicesSimOn {self.list(before)} {relations[0]} {texts['old']} {texts['new']} "
-                f"{relations[1]} {self.list(step['facts'])} := .step s_{b}_{k} (.kept {keep} (by decide +kernel) rfl)")
+        on, rule, only = ("EachChoicesOn", "site", " (by decide +kernel)") if self.each else ("ChoicesSimOn", "step", "")
+        return (f"theorem f_{b}_{k} : {on} {self.list(before)} {relations[0]} {texts['old']} {texts['new']} "
+                f"{relations[1]} {self.list(step['facts'])} := .{rule} s_{b}_{k} (.kept {keep} (by decide +kernel) rfl){only}")
 
-    def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text, lifted):
-        """The theorem of a changed region that uses facts. `lifted`: the caller lifts it to each reading."""
+    def instructions(self, step):
+        """The instructions that define old registers in the context of a step."""
+        return [region_joins.instruction(ref) if ref[0] == "value" else self.blocks[ref[1]][0][ref[2]]
+                for ref in step["context"]["defs"]]
+
+    def used(self, before, step):
+        """The positions of the facts of a context (`qs`)."""
+        return rows([before.index(r) for r in (*step["context"]["defs"], *step["context"]["conds"])], "facts")
+
+    def region(self, b, k, before, step, names, relations, ins, consts, outs, case, text):
+        """The theorem of a changed region that uses facts."""
         context, plan, a, c = step["context"], step.get("traps"), names["old"], names["new"]
         # This rule states each output of its certificate on its own.
         require(step["oldConst"] == [] and not step.get("keep") and "slots" not in step, "composition step context constants")
@@ -141,8 +162,8 @@ class Facts:
             f"theorem b_{b}_{k} : {f'guardRule {cs} {ct} {rule}' if guard else rule} = {case}.rewrite := rfl",
             f"theorem v_{b}_{k} : TrapValid {cs} {ct} {rule} := "
             + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
-            f"theorem {'i' if lifted else 's'}_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
-            f".context (qs := {rows([before.index(r) for r in used], 'facts')}) "
+            f"theorem {'i' if self.each else 's'}_{b}_{k} : InstsSimUnder {self.list(before)} {relations[0]} {a} {c} {relations[1]} := "
+            f".context (qs := {self.used(before, step)}) "
             f"(us := {rows(plan['shared'], 'composition step traps')}) (ks := {rows(plan['all'], 'composition step traps')}) "
             f"rfl v_{b}_{k} rfl (by decide +kernel)"]
 

@@ -34,9 +34,9 @@ This is a run of the frozen compiler. It is not a run of the model pin (`HEADER[
 | Functions | Result |
 |---|---|
 | `add_i17`, `and_i8`, `select_i8`, `saddo`, `ssubo`, `umulo`, `smulo`, `insert_i32`, `unmerge_i8` | PROVED for the complete function. A mutant of each one with one change is REFUTED |
+| `extract_i16` | PROVED for the complete function. It reads `$vgpr0_vgpr1` before it writes `$vgpr0` |
 | `add_i64`, `sub_i64`, `and_i64`, `xor_i64`, `shl_i16`, `zext_i64`, `sext_i64` | The Legalizer does not change them |
 | `add_i8`, `sub_i8`, `mul_i8`, `add_nuw_i8`, `shl_i8`, `lshr_i8`, `ashr_i8`, `freeze_i8` | No verdict, `nondeterministic-value`: the free bits of a `G_ANYEXT` or a `G_FREEZE` |
-| `extract_i16` | No verdict, `register-alias`: `$vgpr0` is a part of the input `$vgpr0_vgpr1` |
 
 The capture has no chain of carries, because a 64-bit sum is legal on this target. For the chains, see
 the capture [legalizer-carry](../legalizer-carry/README.md) and `sub_s96` in

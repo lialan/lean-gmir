@@ -95,7 +95,7 @@ def value(op, flags, w, args, widths):
         bad = "nuw" in flags and lost or "nsw" in flags and lost != sign * (2 ** b - 1)
         return None if bad else a * 2 ** b % 2 ** w
     if op == "G_ICMP":
-        return int(a < b)
+        return None if "samesign" in flags and (s < 0) != (t < 0) else int(a < b)
     if op == "G_OR":
         return None if "disjoint" in flags and any(a >> k & b >> k & 1 for k in range(w)) else a | b
     return dict(G_AND=a & b, G_XOR=a ^ b)[op]
@@ -268,8 +268,10 @@ class Meaning(Comparison, unittest.TestCase):
             combinations |= {"+".join((op, *some)) for n in range(1, len(flags) + 1)
                              for some in itertools.combinations(flags, n)}
         self.assertEqual(combinations, set(DEFINITIONS))
-        for op in ("G_AND", "G_XOR", "G_UREM", "G_SREM", "G_SEXT", "G_ICMP:ult"):
+        for op in ("G_AND", "G_XOR", "G_UREM", "G_SREM", "G_SEXT"):
             self.assertEqual(region_program.legal_flags(op), [])
+        # test_truths.py has the tests of this flag.
+        self.assertEqual(region_program.legal_flags("G_ICMP:ult"), ["samesign"])
         for key in ("G_ADD+exact", "G_ADD+disjoint", "G_ZEXT+nuw", "G_UREM+exact", "G_OR+nuw"):
             with self.subTest(key), self.assertRaises(RegionError):
                 region_program.lean_expr(("op", key, 32, [("in", 0, 32), ("in", 1, 32)]))
@@ -423,7 +425,7 @@ class Production(Pairs, unittest.TestCase):
     def test_the_flag_is_in_the_theorem(self):
         """The Lean text of each function theorem has the condition of each flag."""
         for name, want in dict(add_both_drop=2, mul_nsw_drop=1, trunc_both_drop=2, zext_nneg_drop=1, or_disjoint_drop=1,
-                               sdiv_exact_drop=1).items():
+                               sdiv_exact_drop=1, icmp_samesign_drop=1).items():
             path, = self.root.glob(f"*/out/evidence/*-{name}")
             graph = json.loads((path / "graph.old.json").read_bytes())
             text = "".join(map(region_program.lean_inst, region_program.program(graph).blocks[0][0]))

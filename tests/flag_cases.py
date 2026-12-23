@@ -119,10 +119,12 @@ def build():
             sext_nneg="%h:_(i16) = G_TRUNC %x(i32)\n%r = {}G_SEXT %h(i16)|nneg",
             zext_nuw="%h:_(i16) = G_TRUNC %x(i32)\n%r = {}G_ZEXT %h(i16)|nuw",
             udiv_nuw="%r = {}G_UDIV %x, #12|nuw", urem_exact="%r = {}G_UREM %x, #12|exact",
-            or_mixed="%r = {}G_OR %x, %y|nuw disjoint",
-            icmp_samesign="%c:_(i1) = {}G_ICMP intpred(ult), %x(i32), %y\n%r = G_ZEXT %c(i1)|samesign").items():
+            or_mixed="%r = {}G_OR %x, %y|nuw disjoint").items():
         text, _, flag = code.partition("|")
         plain, flagged = (text.format(f) + TAIL for f in ("", flag + " "))
         add(out, f"illegal_{name}_add", plain, flagged, OPEN)
         add(out, f"illegal_{name}_drop", flagged, plain, OPEN)
+    less = "%c:_(i1) = {}G_ICMP intpred(ult), %x(i32), %y\n%r = G_ZEXT %c(i1)" + TAIL
+    add(out, "icmp_samesign_add", less.format(""), less.format("samesign "), REFUTED)
+    add(out, "icmp_samesign_drop", less.format("samesign "), less.format(""), PROVED)
     return out

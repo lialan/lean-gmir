@@ -112,7 +112,7 @@ def pairs():
         "%b = G_AND %x, #15\n%a = G_AND %x, #255\n%r = G_XOR %b, %y\n%s = G_XOR %a, %y", "%r %s")
     add("add_nuw", "%a = G_ADD %x, #1\n%r = G_XOR %a, %y", "%a = nuw G_ADD %x, #1\n%r = G_XOR %a, %y")
     add("drop_nuw", "%a = nuw G_ADD %x, #1\n%r = G_XOR %a, %y", "%a = G_ADD %x, #1\n%r = G_XOR %a, %y")
-    # The local rules state `samesign`. The function model does not, so these pairs stay open.
+    # The function model states `samesign` since Phase 2.7 (integration/families/compare.py).
     less = "%c:_(i1) = {}G_ICMP intpred(ult), %x(i32), %y\n%a = G_ZEXT %c(i1)\n%r = G_XOR %a, %y"
     add("add_samesign", less.format(""), less.format("samesign "))
     add("drop_samesign", less.format("samesign "), less.format(""))

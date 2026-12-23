@@ -555,7 +555,8 @@ def operands_of(inst, regs):
 def choices(inst, regs, fresh, coin):
     """`choiceAlts`: the results of a site of GMIR/Choice.lean."""
     w = target(inst)[0]
-    anything = [coin % (1 << w)] if coin is not None else [pattern(fresh, w, lambda i: None)]
+    # `anyAlts`: one bit has its two values as separate results.
+    anything = [coin % (1 << w)] if coin is not None else [0, 1] if w == 1 else [pattern(fresh, w, lambda i: None)]
     if inst[0] == "pick":
         return anything
     if inst[0] == "freeze":

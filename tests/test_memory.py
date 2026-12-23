@@ -480,7 +480,7 @@ class Real(unittest.TestCase):
     """Changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners.
 
     The first 13 are those of stage A. The eight pairs with an extending load came with stage Bcore, and the eight divisions of
-    vectors with stage Ccore."""
+    vectors with stage Ccore. The comparison with a result of 32 bits has the rule of families/truths.py."""
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
     SEARCH = "memory: block 0 has no proof with these rules"
     # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
@@ -496,7 +496,7 @@ class Real(unittest.TestCase):
                                                        "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv",
                                                        *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv")
                                                          for n in (2, 4))), SEARCH),
-        "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="unmodeled-opcode")}
+        "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="PROVED")}
 
     def test_verdicts_and_strict_replay(self):
         self.assertEqual(sum(map(len, self.WANT.values())), 29)

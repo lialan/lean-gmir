@@ -228,6 +228,23 @@ class Domains(unittest.TestCase):
                      for x in (f"COPY %a(i{w})", "G_CONSTANT_FOLD_BARRIER %a")]
             self.assertEqual(*texts)
 
+    def test_the_examples_of_the_assignment(self):
+        """The bytes that section 8 of the assignment names, with their results written here as numbers."""
+        examples = (("G_ROTL", (0x81, 1), 0x03, 8), ("G_ROTL", (0x81, 9), 0x03, 8), ("G_ROTR", (0x81, 1), 0xc0, 8),
+                    ("G_FSHL", (0x12, 0x34, 0), 0x12, 8), ("G_FSHR", (0x12, 0x34, 0), 0x34, 8),
+                    ("G_FSHL", (0x12, 0x34, 4), 0x23, 8), ("G_FSHR", (0x12, 0x34, 12), 0x23, 8),
+                    ("G_UAVGFLOOR", (254, 255), 254, 8), ("G_UAVGCEIL", (254, 255), 255, 8),
+                    ("G_ICMP:slt", (0x80, 0x01), 1, 1), ("G_ICMP:ult", (0x80, 0x01), 0, 1))
+        jobs = []
+        for key, args, want, w in examples:
+            sizes = [8] * len(args)
+            with self.subTest(key=key, args=args):
+                self.assertEqual(reference(key, sizes, [w], args), (want,))
+                self.assertEqual(tuple(Semantics.function(key, (), ("i8",) * len(args), (f"i{w}",))(*args)), (want,))
+            jobs.append(operation(key, sizes, [w], [args], []))
+        replies = call("evalBatch", jobs)
+        self.assertEqual([[int(x, 16) for x, _ in r["rows"][0]["outputs"]] for r in replies], [[want] for _, _, want, _ in examples])
+
     def test_the_record_is_current(self):
         self.assertEqual(json.loads(RECORD.read_text()), json.loads(text(self.record)))
 

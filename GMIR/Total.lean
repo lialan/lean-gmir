@@ -174,7 +174,7 @@ def Expr.defd (ok : Nat → Nat → Bool) : {w : Nat} → Expr w → Bool
   | _, .insert _ x y => Expr.defd ok x && Expr.defd ok y
   | _, .select c x y | _, .carryLow _ x y c | _, .carryOut _ x y c =>
     Expr.defd ok c && (Expr.defd ok x && Expr.defd ok y)
-  | _, .resize _ x | _, .sextInReg _ x | _, .abs x | _, .truncSat _ x | _, .extract _ x
+  | _, .resize _ x | _, .truth x | _, .sextInReg _ x | _, .abs x | _, .truncSat _ x | _, .extract _ x
   | _, .bfx _ x _ _ | _, .part x _ | _, .reverse _ x => Expr.defd ok x
   | _, .count op x => op.total && Expr.defd ok x
   | _, .merge xs => Pieces.defd ok xs
@@ -261,7 +261,7 @@ theorem Expr.defd_eval {ok : Nat → Nat → Bool} {e : Env}
     obtain ⟨b, hb⟩ := Expr.defd_eval h y d.2.2
     simp only [Expr.eval, ha, hb, hk]
     exact ⟨_, rfl⟩
-  | _, .resize _ x, d | _, .sextInReg _ x, d | _, .abs x, d | _, .truncSat _ x, d | _, .extract _ x, d
+  | _, .resize _ x, d | _, .truth x, d | _, .sextInReg _ x, d | _, .abs x, d | _, .truncSat _ x, d | _, .extract _ x, d
   | _, .bfx _ x _ _, d | _, .part x _, d => by
     simp only [Expr.defd] at d
     obtain ⟨a, ha⟩ := Expr.defd_eval h x d

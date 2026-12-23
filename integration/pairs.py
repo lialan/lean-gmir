@@ -12,7 +12,7 @@ CARRY = {"G_UADDE", "G_SADDE", "G_USUBE", "G_SSUBE"}
 DIVREM = {"G_SDIVREM", "G_UDIVREM"}
 PAIRS = OVERFLOW | CARRY | DIVREM
 OTHERS = {"G_ADD", "G_SUB", "G_MUL", "G_UMULH", "G_SMULH", "G_AND", "G_OR", "G_XOR", "G_TRUNC", "G_ZEXT", "G_SEXT",
-          "G_LSHR", "G_ASHR", "G_SHL", "G_MERGE_VALUES", "G_SELECT", "G_SDIV", "G_UDIV", "G_SREM", "G_UREM"}
+          "G_LSHR", "G_ASHR", "G_SHL", "G_MERGE_VALUES", "G_UNMERGE_VALUES", "G_SELECT", "TRUTH", "G_SDIV", "G_UDIV", "G_SREM", "G_UREM"}
 
 
 def ops_of(dag):
@@ -50,6 +50,9 @@ def theorem(dag):
         # A poison value of such an input contradicts the precondition.
         cases += f" <;> try (exfalso; simp [{', '.join(f'h{i}' for i in given)}] at hg; done)"
     widths = sorted({w for op, ws, _ in dag["nodes"] if op == "G_SMULO" for w in ws[:1] if w > 1})
+    # The carry is bit 0 of a register that holds 0 or 1 (integration/families/truths.py).
+    truth = "\n  all_goals try simp (disch := decide) only [TruthFolds.truthMask, TruthFolds.truthWide, TruthFolds.truthBit]" \
+        if "TRUTH" in ops_of(dag) else ""
     products = "".join(f", pairSmul (w := {w}) (by decide)" for w in widths)
     return PRELUDE + f"""
 set_option linter.unusedSimpArgs false in
@@ -62,13 +65,17 @@ theorem verified : rewrite.Valid := by
     simp only [Expr.eval, Pieces.eval, Op.eval, Overflow.eval]
     {cases} <;>
       simp only [Carry.eval, uaddo, add, sub, band, bor, bxor, strict, resizeVal, compareVal,
-        choose, shift, Refines, BitVec.reduceToNat, Nat.reduceLT, ite_true, ite_false, Bool.false_eq_true, ↓reduceIte]
+        choose, shift, Refines, BitVec.reduceToNat, Nat.reduceLT, ite_true, ite_false, Bool.false_eq_true, ↓reduceIte]{truth}
   all_goals first
     | done
     | exact True.intro
     | with_reducible rfl
     | (simp (disch := decide) only [WordFolds.exactAdd, WordFolds.exactSub, WordFolds.exactWord, WordFolds.exactAddLoss,
          WordFolds.exactSubLoss]
+       done)
+    | (simp (disch := decide) only [TruthFolds.umulLoss, TruthFolds.smulLoss]
+       done)
+    | (simp (disch := decide) only [TruthFolds.mulLow, TruthFolds.smulLow]
        done)
     | (simp only [BitVec.saddOverflow_eq, BitVec.ssubOverflow_eq, BitVec.slt_zero_eq_msb, BitVec.msb_and,
          BitVec.msb_xor]

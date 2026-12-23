@@ -102,8 +102,8 @@ replay. [batch_c.py](../../tests/batch_c.py) runs all of them together, and
 
 The product and MachineVerifier get the same text (`legal_mir.declared`): each function and its
 entry block declare the registers that the function reads. MachineVerifier accepts each
-pair. The forms of 27C19 have two classes. The legal ones, for example a volatile load, an
-ordinary load and a scalable vector, must pass MachineVerifier. For the illegal ones, it must
+pair. The forms of 27C19 have two classes. The legal ones, for example a volatile load
+and a scalable vector, must pass MachineVerifier. For the illegal ones, it must
 give the error of the form. The same function with a form of the model has a proof, so the
 form is the reason of the refusal.
 
@@ -140,6 +140,7 @@ For 27C20, the verdicts of the scalar suites (`test_flags`, `test_shifts`,
   one block. The result is a region status and never a verdict of the function.
 - A vector load or store is not a part of this stage. The lane-wise value of an access belongs to Phase 2.8
   ([forms.md](../phase28/forms.md), [resize.md](../phase28/resize.md)).
+- [Stores and vectors in memory](../phase28/stores.md) has the rules of a vector load and of a vector store.
 - A refutation of a function with choices examines each choice of the old side. The pairs
   use frozen values of 2 bits, so that this is complete.
 - A lane of an entry register can be poison. The AMDGPU legalizer often converts `<2 x s16>`

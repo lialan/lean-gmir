@@ -303,11 +303,18 @@ pair),
                                            [*head, "%9:_(i32) = exact G_LSHR %0, %1", *tail]))
         self.assertNotEqual(row["status"], "PROVED")
         self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
-        # A flag that the model does not know stops the composition, also if both sides have it.
+        # The flag of a comparison is a part of the theorem too.
         less = ["%5:_(i1) = samesign G_ICMP intpred(ult), %4(i32), %1", "%9:_(i32) = G_ZEXT %5(i1)"]
-        row, _ = self.diff("samesign", ([*head, *low, "%4:_(i32) = COPY %0", *less, *tail],
-                                        [*head, *low, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in less],
-                                         *tail]))
+        row, path = self.diff("samesign", ([*head, *low, "%4:_(i32) = COPY %0", *less, *tail],
+                                           [*head, *low, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in less],
+                                            *tail]))
+        self.assertEqual((row["status"], (row.get("function") or {}).get("status")), ("PROVED", "PROVED"), row)
+        self.assertIn("requireBit", self.source(path))
+        # A flag that the model does not know stops the composition, also if both sides have it.
+        fast = ["%5:_(f32) = G_BITCAST %4(i32)", "%6:_(f32) = nnan G_FADD %5, %5", "%9:_(i32) = G_BITCAST %6(f32)"]
+        row, _ = self.diff("nnan", ([*head, "%4:_(i32) = COPY %0", *fast, *tail],
+                                    [*head, "%4:_(i32) = COPY %0", *[x.replace("%4(i32)", "%0(i32)") for x in fast], *tail]))
+        self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
         self.assertNotEqual((row.get("function") or {}).get("status"), "PROVED")
 
     def source(self, path):

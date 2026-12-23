@@ -111,6 +111,7 @@ EXCLUDED = dict(
     test_region_choice="It calls the executor and the renderer for the pairs of choice_cases, which is a compared table.",
     test_ranges="It calls the renderer and the search for bounds, and checks their text with Lean. It gives no request.",
     test_region_core_exe="It tests the second executable `gmir-core`. Its pair is the count-mask fixture, which is compared.",
+    test_scalar_domains="It compares the evaluators of the operations with a reference. It gives no request.",
     test_scalar_forms="It calls the reader and the renderer for each legal form. It gives no request.",
     test_worker="It tests the protocol of the worker process. It gives no request.",
     bench_regions="A benchmark, not a test.",
@@ -133,7 +134,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_c bench_library_cache bench_regions bench_wordsym byte_model float_captures float_pairs float_reference form_probes legal_mir library_isolation live_repo matrix production_requests "
+TOOLS = set("batch_a batch_c batch_b bench_library_cache bench_regions bench_wordsym byte_model float_captures float_pairs float_reference form_probes legal_mir library_isolation live_repo matrix production_requests "
             "float_verdicts region_fixtures run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}

@@ -318,15 +318,16 @@ class Production(test_vector.Production):
     def test_forms_outside_the_model(self):
         """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal."""
         cases = vector_flow_cases.outside()
-        _, control = self.diff("supported", {"supported": cases.pop("supported")})
-        self.assertEqual((control["supported"]["status"], control["supported"]["scope"]), (PROVED, "Function"))
+        controls = {n: cases.pop(n) for n in ("supported", "supported_load")}
+        _, found = self.diff("supported", controls)
+        self.assertEqual({n: (r["status"], r["scope"]) for n, r in found.items()}, dict.fromkeys(controls, (PROVED, "Function")))
         rows = self.unclaimed(cases)
         for name, (*_, error) in cases.items():
             with self.subTest(name):
                 illegal = error is not None and name != "step"      # The product knows no G_STEP_VECTOR at all.
                 self.assertEqual(rows[name]["status"], "INVALID_INPUT" if illegal else "UNSUPPORTED", rows[name]["reason"])
-        self.assertEqual({n: rows[n]["reason"] for n in ("load", "volatile", "scalable")},
-                         dict(load="memory-effect", volatile="volatile-effect", scalable="unmodeled-type"))
+        self.assertEqual({n: rows[n]["reason"] for n in ("volatile", "scalable")},
+                         dict(volatile="volatile-effect", scalable="unmodeled-type"))
 
     # These need compositions and pairs of vector_cases.py.
     test_an_order_is_checked = None

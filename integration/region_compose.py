@@ -193,10 +193,6 @@ class Composer:
                 fail("need-stronger-fact", "an instruction has an undefined operand")
         self.schedule = None
         if scheduled:
-            if old.CHOICES and region_partial.needs_check(old, new):
-                # GMIR/ChoiceReorder.lean is about one reading of the program, and GMIR/ChoiceReading.lean has no theorem about
-                # another order. Without choices, `Program.RefinesInEach.reorder` (GMIR/Reading.lean) is that theorem.
-                fail("try-other-cut", "no other order of a function with choices and an operation that has a range")
             if old.FLOATS:
                 # GMIR/FPProgram.lean has no theorem about another order.
                 fail("try-other-cut", "no other order of a function with a floating-point site")

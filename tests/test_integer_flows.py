@@ -9,7 +9,6 @@ frames of the pass and the identity of the compiler. `RealCarry` has the same fo
 with a chain of carries. `Legalizer` has more functions, from the recorded output in the tests of LLVM (legalizer_cases.py).
 A mutant changes one operand, opcode or literal of the output.
 """
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 from pathlib import Path
@@ -25,6 +24,7 @@ import test_flags
 import wide_cases
 from flag_cases import PROVED, REFUTED
 from region_core.exec import POISON
+from slots import each
 from test_region_report import environment, replay
 from test_regions import gmir
 from test_scalar_domains import reference
@@ -45,9 +45,8 @@ MUTANTS = {
 }
 # The Combiner does not change this function.
 UNCHANGED = {"test_and_mask_hi_16bit_mask_rhs"}
-# Correct changes without a function proof. In the first one the region reads a producer that is not next to it
-# (`try-other-cut`). In the second one the search leaves an open goal for the local statement.
-UNPROVED = {"test_and_mask_hi_with_merge_unmerge", "test_or_mask_hi_with_merge_unmerge"}
+# A correct change without a function proof: the search leaves an open goal for the local statement.
+UNPROVED = {"test_or_mask_hi_with_merge_unmerge"}
 
 # The same for the frozen Legalizer capture.
 LEGALIZED = fx.FROZEN / "legalizer-integer"
@@ -64,17 +63,16 @@ LEGALIZED_MUTANTS = {
 }
 # The Legalizer does not change these functions.
 LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sext_i64"}
-# Correct changes without a function proof: free bits of a G_ANYEXT after arithmetic, and one `register-alias`.
-LEGALIZED_UNPROVED = {"add_i8", "sub_i8", "mul_i8", "add_nuw_i8", "shl_i8", "lshr_i8", "ashr_i8", "freeze_i8", "extract_i16"}
+# Correct changes without a function proof: free bits of a G_ANYEXT after arithmetic.
+LEGALIZED_UNPROVED = {"add_i8", "sub_i8", "mul_i8", "add_nuw_i8", "shl_i8", "lshr_i8", "ashr_i8", "freeze_i8"}
 
 # The same for the frozen Legalizer capture of legalize-add.mir: 96-bit addition as a chain of carries.
 CARRY = fx.FROZEN / "legalizer-carry"
 CARRY_MUTANTS = {"test_add_s96": ("G_UADDE %5, %8, %12", "G_UADDE %5, %8, %10")}  # The carry of the wrong word.
 CARRY_LEGAL = {"test_add_s32", "test_add_s16", "test_add_v2s16", "test_add_s64"}
-# Vectors are not in the function model.
-CARRY_VECTORS = {"test_add_v2s32", "test_add_v3s16", "test_add_v4s16"}
-# The last function is a correct change: free bits of a G_ANYEXT after arithmetic.
-CARRY_UNPROVED = CARRY_VECTORS | {"test_add_s7"}
+# Correct changes without a function proof. The first one has a vector of an odd number of lanes. The second one has free
+# bits of a G_ANYEXT after arithmetic.
+CARRY_UNPROVED = {"test_add_v3s16", "test_add_s7"}
 
 
 def width(ty):
@@ -190,12 +188,28 @@ def disagreements(source, target, rng, count=400):
 
 def functions(path):
     """The bodies of a MIR file by function."""
+    return functions_of(path.read_text())
+
+
+def functions_of(text):
     out = {}
-    for doc in re.split(r"^---\n", path.read_text(), flags=re.M):
+    for doc in re.split(r"^---\n", text, flags=re.M):
         if name := re.search(r"^name: +(\S+)$", doc, re.M):
             body = doc.partition("body: ")[2].partition("\n...")[0]
             out[name[1]] = [s.strip() for s in body.splitlines()[1:] if s.strip()]
     return out
+
+
+def mutated(text, mutants):
+    """The output of a pass with one changed place in each function of `mutants`."""
+    docs = re.split(r"(?m)^(?=---\n)", text)
+    for k, doc in enumerate(docs):
+        name = re.search(r"^name: +(\S+)$", doc, re.M)
+        if name and name[1] in mutants:
+            old, new = mutants[name[1]]
+            assert doc.count(old) == 1, name[1]
+            docs[k] = doc.replace(old, new)
+    return "".join(docs)
 
 
 def captured(directory, mutants):
@@ -272,8 +286,6 @@ class Legalizer(Pairs, unittest.TestCase):
 class Captured:
     """An untouched capture, and the same capture with one changed operand in some functions."""
     DIRECTORY = MUTANTS = UNCHANGED = UNPROVED = None
-    # Functions whose mutant has a refutation, although the correct change has no proof.
-    MUTANTS_OF_UNPROVED = frozenset()
     PREFIX = ""
 
     @classmethod
@@ -286,16 +298,10 @@ class Captured:
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        docs = re.split(r"(?m)^(?=---\n)", (cls.DIRECTORY / "after.mir").read_text())
-        for k, doc in enumerate(docs):
-            name = re.search(r"^name: +(\S+)$", doc, re.M)
-            if name and name[1] in cls.MUTANTS:
-                old, new = cls.MUTANTS[name[1]]
-                assert doc.count(old) == 1, name[1]
-                docs[k] = doc.replace(old, new)
-        (cls.root / "mutant.mir").write_text("".join(docs))
+        (cls.root / "mutant.mir").write_text(mutated((cls.DIRECTORY / "after.mir").read_text(), cls.MUTANTS))
 
-        def side(key, after):
+        def side(item):
+            key, after = item
             out = cls.root / key
             done = cls.verify(key, after, out)
             if done.returncode:
@@ -306,14 +312,13 @@ class Captured:
             rows = json.loads((out / "report.json").read_text())["functions"]
             return ({n.removeprefix(cls.PREFIX): r for n, r in rows.items() if n.startswith(cls.PREFIX)},
                     {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]})
-        with ThreadPoolExecutor(2) as pool:
-            found = list(pool.map(side, ("real", "mutant"), (cls.DIRECTORY / "after.mir", cls.root / "mutant.mir")))
+        found = each(side, (("real", cls.DIRECTORY / "after.mir"), ("mutant", cls.root / "mutant.mir")))
         cls.rows, cls.replays = (dict(zip(("real", "mutant"), x)) for x in zip(*found))
 
     def test_the_real_transformations_are_proved(self):
         rows, names = self.rows["real"], set(functions(self.DIRECTORY / "after.mir"))
         self.assertEqual(names - self.UNCHANGED, rows.keys() - self.UNCHANGED)
-        self.assertLessEqual(self.MUTANTS.keys(), names - self.UNCHANGED - self.UNPROVED | self.MUTANTS_OF_UNPROVED)
+        self.assertLessEqual(self.MUTANTS.keys(), names - self.UNCHANGED - self.UNPROVED)
         for name, row in rows.items():
             with self.subTest(name):
                 if name in self.UNPROVED:
@@ -353,7 +358,6 @@ class Captured:
 class Combiner(Captured, unittest.TestCase):
     """The two files of the capture through `gmir diff`."""
     DIRECTORY, MUTANTS, UNCHANGED, UNPROVED = CAPTURE, MUTANTS, UNCHANGED, UNPROVED
-    MUTANTS_OF_UNPROVED = frozenset({"test_and_mask_hi_with_merge_unmerge"})
 
     @classmethod
     def verify(cls, key, after, out):

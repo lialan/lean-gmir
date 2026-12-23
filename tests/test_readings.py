@@ -1,6 +1,6 @@
 """The claims about operations without a result for some operands (GMIR/Reading.lean, Phase 2.7, B2 and B3).
 
-`Lean` checks tests/RegionReading.lean and tests/RegionRange.lean. `Production` runs a few pairs of field_cases.py and fixed_cases.py through
+`Lean` checks tests/RegionReading.lean, tests/RegionRange.lean and tests/RegionScalars.lean. `Production` runs a few pairs of field_cases.py and fixed_cases.py through
 `gmir diff` in the default mode, with `--total`, and in the chunk mode, and then through strict replay.
 """
 import json
@@ -19,7 +19,7 @@ from test_region_compose import AXIOMS
 from test_region_report import environment, replay
 from test_regions import gmir
 
-SOURCES = [(fx.ROOT / "tests" / name).read_text() for name in ("RegionReading.lean", "RegionRange.lean")]
+SOURCES = [(fx.ROOT / "tests" / name).read_text() for name in ("RegionReading.lean", "RegionRange.lean", "RegionScalars.lean")]
 EACH = "GMIR.Program.RefinesInRange Composition.old Composition.new"
 SOME = "GMIR.Program.RefutedInRange Refutation.old Refutation.new (GMIR.entryRegs "
 # The old side has an operation without a result for some operands.

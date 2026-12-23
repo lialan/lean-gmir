@@ -129,8 +129,13 @@ import GMIR.FPLane
 import GMIR.FPMemory
 import GMIR.MemoryProjection
 import GMIR.Above
+import GMIR.TruthFolds
+import GMIR.FieldFolds
+import GMIR.ChoiceRangeFacts
 import GMIR.Interval
 import GMIR.InRange
+import GMIR.FPReading
+import GMIR.MemoryReading
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++
   GMIR.fixedCasts ++ GMIR.fixedSelects ++ GMIR.flagless ++ GMIR.shifts ++ GMIR.comparisons ++ GMIR.conversions ++ GMIR.extended ++ GMIR.maskFolds ++ GMIR.lowRules ++ GMIR.parts ++ GMIR.folds ++ GMIR.narrow ++
   [8,16,32,64].flatMap GMIR.coverFolds ++ GMIR.combined ++ GMIR.trailingRules ++ GMIR.selectRules ++

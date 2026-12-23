@@ -50,6 +50,7 @@ a Lean constructor or a proof strategy.
 | [pointers](families/pointers.md) | Addresses of AMDGPU as integers |
 | [loads](families/loads.md) | Indexed loads, vector loads and vector stores as ordinary accesses |
 | [transfers](families/transfers.md) | Copies, moves and fills of a fixed length as ordinary accesses |
+| [truths](families/truths.md) | A truth value with more than one bit |
 
 A new family does not need a line in this table. Its page in `docs/families` is its entry.
 

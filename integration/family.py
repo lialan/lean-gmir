@@ -66,6 +66,7 @@ class Operation:
               text is the reason of the gap
     gap       gap(outs, ins) -> reason or None: valid MIR that this model gives no value
     flags     flag -> condition(Flagged) -> tree: the legal flags that the model states. GMIR/Flags.lean has their meaning
+    hints     flags that say nothing about the value, for example `unpredictable`. The reader drops them
     expand    expand(w, args, extra) -> tree: the Lean value as nested nodes of operations that have `lean`. Then `lean` is
               None, and mir.py replaces the opcode in a local statement by these nodes
     traps     traps(w, values, extra) -> bool: immediate undefined behavior, with the condition of a division. traps.py writes
@@ -88,6 +89,7 @@ class Operation:
     limits: Optional[Callable] = None
     gap: Optional[Callable] = None
     flags: Mapping = None
+    hints: tuple = ()
     expand: Optional[Callable] = None
     traps: Optional[Callable] = None
     rounding: Optional[Callable] = None

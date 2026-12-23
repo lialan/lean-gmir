@@ -383,7 +383,7 @@ def adapters():
     machine = line_of("GMIR/Program.lean", r"^def Program.machine")[0]
     adapter = line_of("integration/region_replay.py", r"^class Adapter")[0]
     render = line_of("integration/region_program.py", r"^def render\(")[0]
-    top = line_of("integration/region_program.py", r"\{kind\}\.refines_of_blocks G")[0]
+    top = line_of("integration/region_program.py", r"else 'refines'\}_of_\" \+")[0]
     choice = line_of("GMIR/Choice.lean", r"^theorem ChoiceProgram\.refines_of_blocks\b")[0]
     slots = line_of("tests/RegionMutableSlots.lean", r"^abbrev slotM")[0]
     theorem = line_of("tests/RegionMutableSlots.lean", r"^theorem count_mask_slots \(")[0]

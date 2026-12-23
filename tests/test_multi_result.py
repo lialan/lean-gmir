@@ -206,7 +206,10 @@ def reference(op, w, *xs):
     a, b = (x - (1 << w) if sign and x >> w - 1 else x for x in xs[:2])
     if op in DIVREM:
         # The quotient truncates to zero and the remainder has the sign of the dividend.
-        found = [(q, a - q * b) for q in range(low, high + 1) if b and abs(a - q * b) < abs(b)
+        # At most one quotient has this property. At a large width only the two candidates by size are examined.
+        size = abs(a) // abs(b) if b else 0
+        quotients = range(low, high + 1) if w <= 8 else [q for q in {size, -size} if low <= q <= high]
+        found = [(q, a - q * b) for q in quotients if b and abs(a - q * b) < abs(b)
                  and (a - q * b == 0 or (a - q * b < 0) == (a < 0))]
         return tuple(x % (1 << w) for x in found[0]) if found else None
     c = xs[2] if len(xs) > 2 else 0

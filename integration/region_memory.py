@@ -74,7 +74,7 @@ from region_core import evidence
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
 from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, certificate_source, echo_inst, echo_term, lean_inst,
-                            lean_list, lean_term, location, run_lean, shared_storage, triples, width)
+                            lean_list, lean_term, location, run_lean, shared_storage, target, triples, width)
 from target import byte_order
 
 ACCESS = re.compile(
@@ -653,13 +653,40 @@ def programs(graphs, request, refute=False):
     memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
     require(memory and given and given.get("layout") == LAYOUT and "addressSpaces" in given, "contract.memory")
     require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
-    sides = {s: MemoryProgram(region_bulk.reading(graphs[s], (s == "old") == refute), memory, whole=s == "old")
-             for s in ("old", "new")}
-    if region_partial.needs_check(*sides.values()):
-        # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and
-        # `MemoryProgram.refutes` examines no operand range.
-        raise Unsupported(region_partial.REASON + "a function with memory has no theorem about the range of an operand")
-    return sides, memory
+    return {s: MemoryProgram(region_bulk.reading(graphs[s], (s == "old") == refute), memory, whole=s == "old")
+            for s in ("old", "new")}, memory
+
+
+def written(inst):
+    """The register `(width, number)` of an instruction. A store writes none, and `MemoryInst.after` also forgets its value."""
+    return (inst[1]["w"], inst[1]["reg"]) if inst[0] == "access" else target(inst)
+
+
+def range_lines(sides):
+    """The theorems that no execution of a side leaves the range of an operation, or no lines if no operation has one."""
+    if not region_partial.needs_check(*sides.values()):
+        return []
+    out = []
+    for s in ("old", "new"):
+        try:
+            registers, bounds = region_partial.range_proof(sides[s], written)
+        except LookupError as exc:
+            raise Unsupported(region_partial.REASON + str(exc)) from exc
+        out.append(f"theorem range_{s} : {s}.InRange := MemoryProgram.inRange_of_rangesOK (T := {registers}) (Γ := {bounds}) {DECIDE}")
+    return out
+
+
+def in_each_reading(rule, body, lists, template):
+    """`EachMemory` (GMIR/MemoryReading.lean) from `body`, the proof of `MemorySim` for one step.
+
+    `lists` has the instructions of each side, and `template` the arguments of `EachMemory.pair`.
+    """
+    pure = {s: [i for i in x if i[0] != "access"] for s, x in lists.items()}
+    if region_partial.settled(pure):
+        return f".plain ({body}) {DECIDE}"
+    if rule != "pair":
+        raise Unsupported(region_partial.REASON + f"the memory step {rule} has an operation without a result for some operands")
+    return f".pair {template} {DECIDE}"
 
 
 # The Lean text of a proof
@@ -961,8 +988,8 @@ def lean_programs(sides, memory):
     return out
 
 
-def statement(memory):
-    return f"GMIR.MemoryProgram.Refines {lean_contract(memory)} Memory.old Memory.new"
+def statement(memory, claim="Refines"):
+    return f"GMIR.MemoryProgram.{claim} {lean_contract(memory)} Memory.old Memory.new"
 
 
 def render(doc, graphs, request, certificates=None):
@@ -979,6 +1006,8 @@ def render(doc, graphs, request, certificates=None):
     bad = region_bulk.partly_undefined(graphs["old"], sides["old"].found)
     if bad:
         raise Unsupported("partly-undefined-copy: " + bad)
+    ranges = range_lines(sides)
+    each = bool(ranges)     # The claim then holds in each reading of a poison operand.
     count = len(sides["old"].blocks)
     require(all(len(x) == count for x in (sides["new"].blocks, doc["blocks"], doc["gamma"], doc["entry"])),
             "memory composition block count")
@@ -1073,7 +1102,11 @@ def render(doc, graphs, request, certificates=None):
                 out.extend(lines)
             else:
                 body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))
-            out.append(f"theorem s_{name}_{k} : MemorySim {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
+            if each:
+                span = {s: sides[s].blocks[b][0][at[s] - take[s]:at[s]] for s in lists}
+                body = in_each_reading(rule, body, span, " ".join([row.get("template", ""), *(
+                    lean_list(str(names(x, "operand")) for x in row[n]) for n in ("left", "right") if n in row)]))
+            out.append(f"theorem s_{name}_{k} : {'EachMemory' if each else 'MemorySim'} {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
                        f"  {body}")
             done.append(f"s_{name}_{k}")
             for s in lists:
@@ -1087,7 +1120,7 @@ def render(doc, graphs, request, certificates=None):
 
         def claim(start, lists):
             ends = " ".join(f"⟨{lists[s]}, {lean_term(sides[s].blocks[b][1])}⟩" for s in ("old", "new"))
-            return f"MemoryBlockSim contract G L {start[0]} {start[1]} {ends}"
+            return f"{'EachMemoryBlock' if each else 'MemoryBlockSim'} contract G L {start[0]} {start[1]} {ends}"
         if "cases" not in block:
             for s in ("old", "new"):
                 require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
@@ -1111,10 +1144,15 @@ def render(doc, graphs, request, certificates=None):
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
-    out.append(f"theorem top : old.Refines contract new := MemoryProgram.refines_of_blocks G L {DECIDE} {spine}")
+    claim = statement(memory, "RefinesInRange" if each else "Refines")
+    if each:
+        out.append(f"theorem each : old.RefinesInEach contract new := MemoryProgram.refinesInEach_of_blocks G L {DECIDE} {spine}")
+        out += [*ranges, "theorem top : old.RefinesInRange contract new := ⟨each, range_old, range_new⟩"]
+    else:
+        out.append(f"theorem top : old.Refines contract new := MemoryProgram.refines_of_blocks G L {DECIDE} {spine}")
     out.append("end Memory")
-    out += [TRAILER.format(statement="_root_." + statement(memory)), SUMMARY]
-    return "\n".join(out) + "\n", sides, memory, statement(memory)
+    out += [TRAILER.format(statement="_root_." + claim), SUMMARY]
+    return "\n".join(out) + "\n", sides, memory, claim
 
 
 # The Lean text of a refutation
@@ -1188,19 +1226,22 @@ def render_refutation(graphs, inputs, ends, witness, request):
     require(all(r[3] in (1, 2) and (r[0] or r[1]) for r in witness["rows"]) and not wraps(witness["rows"]),
             "refutation permissions")
     require_frames(graphs, inputs, witness["rows"])
-    traps = str(ends["new"]["kind"] == "undefined").lower()
+    ranges, traps = range_lines(sides), str(ends["new"]["kind"] == "undefined").lower()
+    claim = statement(memory, "RefutedInRange") if ranges else "¬ " + statement(memory)
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     idle = region_unread.unread(sides["old"].blocks)
     rule = f"MemoryProgram.not_refines_without (killSet {idle})" if idle else "MemoryProgram.not_refines_of_refutes"
+    top = ("theorem top : old.RefutedInRange contract new := MemoryProgram.refutedInRange (w := witness) " + DECIDE +
+           " range_old range_new") if ranges else f"theorem top : ¬ old.Refines contract new := {rule} (w := witness) " + DECIDE
     out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
            f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
            f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "
            f"probes := {rows_of(witness['probes'], 2, 'probes')} }}",
-           f"theorem top : ¬ old.Refines contract new := {rule} (w := witness) " + DECIDE,
+           *ranges, top,
            f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
-           "end Memory", TRAILER.format(statement="¬ _root_." + statement(memory))]
-    return "\n".join(out) + "\n", sides, memory, "¬ " + statement(memory)
+           "end Memory", TRAILER.format(statement=claim.replace("GMIR.", "_root_.GMIR.", 1))]
+    return "\n".join(out) + "\n", sides, memory, claim
 
 
 def checked(rendered, message, timeout):

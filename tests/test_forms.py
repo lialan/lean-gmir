@@ -389,12 +389,12 @@ class Pinned(unittest.TestCase):
 class Reader(unittest.TestCase):
     """`form_probes.measurement` on a small output of the product: each kind of answer, and then each fault."""
     NAMES = ("S.WRAP/G_ADD", "S.BARRIER/G_CONSTANT_FOLD_BARRIER", "V.REDUCE.wide/G_VECREDUCE_ADD", "S.ANYEXT/G_ANYEXT-terminal-wrong",
-             "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.FIX.vector/G_SDIVFIX")
-    # The record is older than the function models of packages B and C. These are the present answers of the function path. A vector
-    # bit field is now an error of the complete file. The answers of the rewrite path did not change.
+             "AMB.SINGLE_PIECE/G_MERGE_VALUES", "INAPP.BFX.vector/G_UBFX", "DEF.EFFECT/G_READCYCLECOUNTER")
+    # The record of F0 is older than the function model of the packages B and C. These are the present answers of the function path.
+    # The answers of the rewrite path did not change.
     BFX = "INVALID_INPUT (G_UBFX has no vector form: [<2 x i32>, i32, i32 -> <2 x i32>] at bb.0/8)"
-    LATER = {"S.BARRIER/G_CONSTANT_FOLD_BARRIER": dict(function="PROVED", mutant="REFUTED"),
-             "V.REDUCE.wide/G_VECREDUCE_ADD": dict(function="PROVED", mutant="REFUTED"),
+    LATER = {"V.REDUCE.wide/G_VECREDUCE_ADD": dict(function="PROVED", mutant="REFUTED"),
+             "S.BARRIER/G_CONSTANT_FOLD_BARRIER": dict(function="PROVED", mutant="REFUTED"),
              "INAPP.BFX.vector/G_UBFX": dict(function=BFX, mutant=BFX)}
 
     @classmethod

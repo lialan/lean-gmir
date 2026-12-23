@@ -1,0 +1,281 @@
+"""Truth values with more than one bit, `samesign` and `unpredictable` in production (Phase 2.7, 27B08, 27B13 and 27B16).
+
+`run` interprets the MIR text with its blocks and uses nothing of the pipeline. A condition or a carry input that is not 0 or
+1 has no single meaning at the pin (docs/families/truths.md). `run` then says UNSPECIFIED, and such a run decides nothing.
+"""
+import itertools
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+import unittest
+
+import region_fixtures as fx
+import region_capture
+import region_replay
+import test_flags
+import truth_cases
+from region_core.canon import RegionError
+from region_core.exec import POISON
+from test_region_replay import edit, reseal
+from test_scalar_domains import reference
+from truth_cases import OPEN, PROVED, REFUTED
+
+UNDEFINED, UNSPECIFIED, DIVERGES = "undefined", "unspecified", "diverges"
+LIMITS = (0, 1, 2, 3, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff)
+STEPS = 100     # Block visits. The loops of the cases halve a 32-bit register, so a longer run repeats a state.
+
+
+class Stop(Exception):
+    """The run ends without an output: one of the three words above."""
+
+
+TYPE = r"<\d+ x \w+>|\w+"
+
+
+def width(ty):
+    """The width of a scalar, or of one lane."""
+    return int(re.fullmatch(r"(?:<\d+ x )?[si](\d+)>?", ty)[1])
+
+
+def truth(value):
+    """A condition or a carry input. Poison is undefined behavior for a branch only, so the caller handles it."""
+    if value not in (0, 1, None):
+        raise Stop(UNSPECIFIED)
+    return value
+
+
+def split(lines):
+    """The lines of each block, by its number."""
+    blocks, now = {}, None
+    for line in lines:
+        if m := re.match(r"bb\.(\d+):$", line):
+            now = blocks.setdefault(int(m[1]), [])
+        elif line and not line.startswith(("liveins:", "successors:")):
+            now.append(line)
+    return blocks
+
+
+def apply(code, outs, args, sizes):
+    """The results of one operation. None is poison."""
+    op = re.match(r"(?:[a-z]+ )*([A-Z_0-9]+)", code)[1]
+    if op == "COPY":
+        return args
+    if op == "G_BUILD_VECTOR":
+        return [tuple(args)]
+    if any(type(a) is tuple for a in args):
+        if op == "G_UNMERGE_VALUES":
+            return list(args[0])
+        # Each lane alone. A scalar condition is the condition of each lane.
+        count, = {len(a) for a in args if type(a) is tuple}
+        rows = [apply(code, outs, [a[k] if type(a) is tuple else a for a in args], sizes) for k in range(count)]
+        return [tuple(x) for x in zip(*rows)]
+    if op == "G_CONSTANT":
+        return [int(code.split()[-1]) % (1 << outs[0])]
+    if op == "G_ICMP":
+        found, = reference("G_ICMP:" + re.search(r"intpred\((\w+)\)", code)[1], sizes, [1], args)
+        if code.startswith("samesign") and None not in args and args[0] >> sizes[0] - 1 != args[1] >> sizes[1] - 1:
+            return [None]
+        return [found]      # The scalar boolean content of the target is zero or one.
+    if op == "G_SELECT":
+        c = truth(args[0])
+        return [None if c is None else args[1] if c else args[2]]
+    if op in ("G_MERGE_VALUES", "G_UNMERGE_VALUES"):
+        if None in args:
+            return [None] * len(outs)
+        whole = sum(v << sizes[0] * k for k, v in enumerate(args))
+        return [whole >> outs[0] * k & (1 << outs[0]) - 1 for k in range(len(outs))]
+    if re.fullmatch(r"G_[US](ADD|SUB|MUL)[OE]", op):
+        args = [*args[:2], *map(truth, args[2:])]
+        return list(reference(op, [*sizes[:2], *(1 for _ in sizes[2:])], [outs[0], 1], args))
+    return list(reference(op, sizes, outs, args))
+
+
+def run(lines, given):
+    """The output registers of the function, or the reason why there are none."""
+    blocks, regs, sizes, state, written, at, before = split(lines), {}, {}, dict(given), {}, 0, None
+    try:
+        for _ in range(STEPS):
+            following, phis = None, {}
+            for line in blocks[at]:
+                target, _, code = line.rpartition(" = ")
+                if code.startswith("G_PHI"):
+                    name, ty = re.fullmatch(r"(%\w+):_\((\w+)\)", target).groups()
+                    value, = (v for v, b in re.findall(r"(%\d+)\(\w+\), %bb\.(\d+)", code) if int(b) == before)
+                    phis[name], sizes[name] = regs[value], width(ty)
+                    continue
+                regs.update(phis)
+                phis = {}
+                if m := re.match(r"G_BRCOND (%\w+)\(\w+\), %bb\.(\d+)", line):
+                    c = truth(regs[m[1]])
+                    if c is None:
+                        raise Stop(UNDEFINED)
+                    if c:
+                        following = int(m[2])
+                        break
+                elif m := re.match(r"G_BR %bb\.(\d+)", line):
+                    following = int(m[1])
+                    break
+                elif line.startswith("S_ENDPGM"):
+                    return written
+                elif target.startswith("$"):
+                    written[target] = regs[re.search(r"%\w+", code)[0]]
+                elif target:
+                    defs = re.findall(rf"(%\w+):_\(({TYPE})\)", target)
+                    names = re.findall(r"%\w+|\$\w+", code)
+                    args = [state[n] if n[0] == "$" else regs[n] for n in names]
+                    outs = [width(t) for _, t in defs]
+                    found = apply(code, outs, args, [32 if n[0] == "$" else sizes[n] for n in names])
+                    for (n, _), w, v in zip(defs, outs, found, strict=True):
+                        assert all(x is None or 0 <= x < 1 << w for x in (v if type(v) is tuple else [v])), (line, v)
+                        regs[n], sizes[n] = v, w
+                else:
+                    raise AssertionError(line)
+            assert following is not None, at
+            before, at = at, following
+        return DIVERGES
+    except Stop as exc:
+        return exc.args[0]
+
+
+def allowed(source, target):
+    """The target result refines the source result, or None if one of the runs has no single meaning."""
+    if UNSPECIFIED in (source, target):
+        return None
+    if source == UNDEFINED or type(source) is str or type(target) is str:
+        return source == UNDEFINED or source == target
+    return source.keys() == target.keys() and all(v in (None, target[k]) for k, v in source.items())
+
+
+def samples(count=600):
+    rng = random.Random(11)
+    yield from itertools.product(LIMITS, repeat=3)
+    for _ in range(count):
+        yield tuple(rng.choice(LIMITS) if rng.random() < 0.5 else rng.getrandbits(32) for _ in range(3))
+
+
+def registers(values):
+    return {f"$vgpr{k}": v for k, v in enumerate(values)}
+
+
+class Reference(unittest.TestCase):
+    def test_the_expected_verdicts(self):
+        """A pair without a verdict has a run without a single meaning. A proved pair has no such run and no difference."""
+        for name, (source, target, expected) in truth_cases.build().items():
+            answers = {allowed(run(source, given), run(target, given)) for given in map(registers, samples())}
+            with self.subTest(name):
+                if expected == PROVED:
+                    self.assertEqual(answers, {True})
+                elif expected == REFUTED:
+                    self.assertIn(False, answers)
+                else:
+                    self.assertEqual((expected, None in answers), (OPEN, True))
+
+    def test_a_truth_value_is_not_all_ones(self):
+        """The register of a true comparison is 1, and the one of `G_SEXT` is all ones."""
+        source, target, _ = truth_cases.build()["icmp_sign_extended"]
+        given = registers((1, 2, 0))
+        self.assertEqual((run(source, given), run(target, given)), ({"$vgpr0": 1}, {"$vgpr0": 0xffffffff}))
+
+
+class Reader(unittest.TestCase):
+    @staticmethod
+    def graph(code, **form):
+        return region_replay.project(fx.module({"f": code}, **form), "f", "old")[2].doc
+
+    def test_the_rows(self):
+        """A wide operand is `TRUTH`, a wide result is an extension, and a one-bit form does not change."""
+        cases = truth_cases.build()
+        for name, side, want in (("select_compared", 0, ["TRUTH", "G_ZEXT"]), ("select_compared", 1, []),
+                                 ("branch_compared", 0, ["TRUTH", "G_ZEXT"]), ("branch_compared", 1, []),
+                                 ("uadde", 0, ["TRUTH", "G_ZEXT"]), ("uaddo", 0, ["G_ZEXT"])):
+            keys = [x["opKey"] for x in self.graph(cases[name][side])["instrs"]]
+            with self.subTest(name, side=side):
+                self.assertEqual(sorted(k for k in keys if k in ("TRUTH", "G_ZEXT")), sorted(want))
+
+    def test_a_target_without_the_boolean_content_has_a_gap(self):
+        """The reader knows the content for AMDGPU and AArch64. For another target a wide condition has no meaning."""
+        graph = self.graph(truth_cases.build()["branch_compared"][0], triple="riscv64-unknown-elf", cpu="generic", features="")
+        self.assertNotIn("TRUTH", [x["opKey"] for x in graph["instrs"]])
+        self.assertTrue(graph["unknowns"])
+
+    def test_a_capture_is_compared_without_a_source(self):
+        """`region_capture` reads a function without its module. A wide truth value must not stop it or hide a change."""
+        for name in ("select_compared", "branch_compared", "uadde", "uaddo"):
+            source, target, _ = truth_cases.build()[name]
+            text, other = fx.module({"f": source}), fx.module({"f": target})
+            with self.subTest(name):
+                self.assertTrue(region_capture.same_function(text, text, "f"))
+                self.assertFalse(region_capture.same_function(text, other, "f"))
+
+
+@fx.real_library_check
+class Production(test_flags.Pairs, unittest.TestCase):
+    CASES = truth_cases
+    SHARDS = 8
+
+    def test_the_verdicts_agree_with_langref(self):
+        """The input of each kernel refutation is a counterexample of `run`, and no operand there is outside the range."""
+        for name, (source, target, expected) in self.cases.items():
+            if expected == REFUTED:
+                given = registers((None,) * 3)
+                given.update({k: None if v == POISON else v for k, v in self.rows[name]["function"]["inputs"].items()})
+                with self.subTest(name):
+                    self.assertIs(allowed(run(source, given), run(target, given)), False, given)
+
+    def test_the_claim_has_the_range(self):
+        for name, want in (("select_masked", "GMIR.Program.RefinesInRange "), ("select_free_wrong", "GMIR.Program.RefutedInRange "),
+                           ("branch_loop", "GMIR.Program.RefinesInRange "), ("uaddo", "GMIR.Program.Refines ")):
+            with self.subTest(name):
+                self.assertIn(want, self.rows[name]["function"]["theorem"])
+        for name, (_, _, expected) in self.cases.items():
+            if expected == OPEN:
+                with self.subTest(name):
+                    self.assertIn("unspecified-result", json.dumps(self.rows[name]))
+
+    def test_evidence_without_the_range_is_rejected(self):
+        """`G_TRUNC` has the same value as `TRUTH` and no range. A graph with it is no graph of the captured MIR."""
+        for name in ("select_masked", "branch_loop"):
+            path, = self.root.glob(f"*/out/evidence/*-{name}")
+
+            def total(doc):
+                found = [x for x in doc["instrs"] if x["opKey"] == "TRUTH"]
+                self.assertTrue(found)
+                for x in found:
+                    x["opKey"] = "G_TRUNC"
+            before = {p: p.read_bytes() for p in path.iterdir() if p.is_file()}
+            try:
+                edit(path, "graph.old.json", total)
+                reseal(path)
+                with self.subTest(name), self.assertRaises((RegionError, region_replay.proof.Rejected)):
+                    region_replay.strict(path)
+            finally:
+                for p, data in before.items():
+                    p.write_bytes(data)
+
+
+class Verifier(unittest.TestCase):
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_pairs_are_valid_mir(self):
+        """The machine verifier of LLVM accepts both sides of each pair. It rejects a body without its live-in registers."""
+        cases, tracked = truth_cases.build(), ("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            def verify(text):
+                path = Path(tmp) / "input.mir"
+                path.write_text(text)
+                return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
+                                      capture_output=True, text=True)
+            for side in (0, 1):
+                text = fx.module({n: c[side] for n, c in cases.items()}).replace(*tracked)
+                run_ = verify(text)
+                self.assertEqual(run_.returncode, 0, run_.stderr[:3000])
+            run_ = verify(text.replace(truth_cases.LIVE + "\n", ""))
+            self.assertNotEqual(run_.returncode, 0)
+            self.assertIn("undefined physical register", run_.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

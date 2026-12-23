@@ -27,4 +27,3 @@ functions of the source files are left out.
 | `test_mul_s64`, `test_mul_s96` | A product as 32-bit products. The strategy `words` is linear |
 | `saddsat_s16` | A planned `G_ANYEXT` and a saturating sum in the high half. The Lean budget ends |
 | `saddsat_s64` | A signed comparison of a sum of two words. No strategy has both |
-| `test_uadde_s64`, `test_merge_s64_s16_s16_s16_s16` | `register-alias`: an output register is a part of another input register, or the reverse |

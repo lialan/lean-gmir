@@ -101,7 +101,8 @@ the proof. The bounds come from these facts:
   So the bound of a loop counter comes from the comparison in the loop header.
 
 Limits: the bounds are intervals. The tool does not find a relation between two registers. For example, a proof of
-`offset + size <= 32` for two registers needs bounds whose sum is at most 32.
+`offset + size <= 32` for two registers needs bounds whose sum is at most 32. A join loses which arm gave a value: with the offset 20 and
+the size 12 from one arm and the size 16 from the other arm, there is no proof (`*_joined_correlated` in field_cases.py).
 
 Some operations have no input outside their range, so they need no fact about the operands. An example is
 `G_UDIVFIX` with the scale 0.
@@ -137,8 +138,9 @@ The first lines of a statement have one order: `undefined division`, `partial re
 ### Combinations with other parts of the function model
 
 Five other parts of the function model have their own theorems. This table says if a theorem joins them with the range:
+Other parts of the function model have their own theorems. Each row has the theorem that joins the part with the range:
 
-| Part | Theorem | Together with an operation that has a range |
+| Part | Theorem | Claim |
 |---|---|---|
 | [Contextual facts](facts.md) | `Program.refinesInEach_of_factBlocks` gives the conclusion for each reading. For a program with choices, `ChoiceProgram.refines_of_factBlocks` gives `Refines` only | A proof with facts is possible without choices. With choices, no proof with facts. A proof without facts, and a refutation, stay possible |
 | [A refutation for each place of an object](../phase28/pointers.md) | `Program.refutesAbove_sound` runs both sides with poison registers. It does not examine the operands | No refutation |
@@ -152,9 +154,22 @@ memory with a range, and another order with a range and choices, also in strict 
 search does not propose one, so the report has the reason of the composition without it. An operation without a range, for
 example a field with constants, has no such limit.
 `test_range_facts.py` has the cases.
+| [Contextual facts](facts.md) | `Program.refinesInEach_of_factBlocks` (`GMIR/Reading.lean`), and the form with choices in `GMIR/ChoiceRangeFacts.lean` | `RefinesInRange` |
+| Another order of the instructions (`GMIR/Reorder.lean`, `GMIR/ChoiceReorder.lean`) | `RefinesInEach.reorder` of the two program models | `RefinesInRange` |
+| [Floating-point conversions and arithmetic](../families/floats.md) | `FPEach` and `FPProgram.RefinesInRange` (`GMIR/FPReading.lean`) | `RefinesInRange`, `RefutedInRange` |
+| [Memory](../phase28/memory.md) | `EachMemory` and `MemoryProgram.RefinesInRange` (`GMIR/MemoryReading.lean`) | `RefinesInRange`, `RefutedInRange` |
+| [A refutation for each place of an object](../phase28/pointers.md) | None. `Program.refutesAbove_sound` runs both sides with poison registers and does not examine the operands | No refutation |
+
+- The checker calculates the range again for each claim, also in strict replay. Without a range proof there is no verdict,
+  and the reason starts with `unspecified-result`.
+- A memory claim keeps its sequential contract and its interference assumption. The range adds no statement about memory.
+- A memory step with an operation of the new side needs the same operation on the old side (the rule `pair`).
+- A refutation with a floating-point site or a memory access needs the range of all executions, not only of the counterexample.
+
+`test_range_facts.py` has the cases. An operation without a range, for example a field with constants, keeps the claim without it.
 
 A [conversion between an integer and `f16`, `f32` or `f64`](../families/conversions.md) is an expression and no site, so a function with
-it and an operation with a range gets a claim with the range. A conversion with a site, for example `i32` to `bf16`, gets no verdict.
+it and an operation with a range gets a claim with the range. A conversion with a site, for example `i32` to `bf16`, uses `FPProgram`.
 An [extending load](../phase28/loads.md) is a memory access.
 
 ### Standalone rewrites of a division
@@ -208,11 +223,11 @@ The finite checks supplement the theorems. They do not replace them.
 
 | ID | Evidence |
 |---|---|
-| 27B02 | `field_cases.py`: offset, size and both from registers, bounds from the same block and from an earlier block (`*_guard`), the top bit, one bit, the full width, and the sign (`field_sign`, `dynamic_field_sign`) |
+| 27B02 | `field_cases.py`: offset, size and both from registers, bounds from the same block, from an earlier block (`*_guard`, `*_guarded_size`) and from two arms (`*_joined`), the top bit, one bit, the full width, and the sign (`field_sign`, `dynamic_field_sign`) |
 | 27B03 | `field_cases.py`: the size 0, the offset at the width, the sum past the width and a sum that wraps, as constants and from registers. All of them are OPEN |
 | 27B04 | `field_cases.py`: `insert_extract_*`, `insert_keeps_*`, and each offset that is wrong by one bit |
 | 27B05 | `fixed_cases.py`, `rounding_cases.py`: the minimum, an interior and the maximum scale of the products, exact and inexact |
 | 27B06 | The same files: divisions, a zero divisor (`*_divisor_zero`, `*_new`), a quotient that does not fit |
 | 27B07 | The same files: `*sat_wrap`, `*sat_is_not_mul`, and the limits in `test_bcore_semantics.py` |
 
-Package B has its acceptance run after stage 27-B. This table does not replace it.
+[Integer flows](integer-flows.md#acceptance-cases) has the table of all cases of package B.

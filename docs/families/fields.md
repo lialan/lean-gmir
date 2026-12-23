@@ -13,6 +13,9 @@ this range, so a function with such constants is `UNSUPPORTED` (`AMB.BFX_RANGE` 
 [inventory](../phase26/coverage.json)). If the offset or the size is a register, the claim needs a proof that
 no execution leaves the range ([Range](../phase27/fields-and-fixed-point.md#range)).
 
+A merge has at most 64 parts. The strategy `fieldFacts` proves two fields equal under the premises of a statement
+(`GMIR/FieldFolds.lean`).
+
 The strategy `fields` uses `GMIR/Fields.lean`. The strategy `scalars` (`_scalars.py`) uses `GMIR/ScalarFolds.lean` for
 small statements that the general case split does not prove. The steps `bufferMask` and `bitField` prove single outputs.
 [Bit-level composition](../phase26/bit-composition.md) has the restrictions and the sources.

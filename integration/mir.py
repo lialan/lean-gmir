@@ -276,6 +276,11 @@ FLAGS = {
 for _op in OPERATIONS.values():
     for _flag in _op.flags or ():
         FLAGS.setdefault(_flag, set()).add(_op.name)
+# These flags are legal on their operations and have no meaning for the value (`family.Operation.hints`).
+HINTS = {}
+for _op in OPERATIONS.values():
+    for _flag in _op.hints:
+        HINTS.setdefault(_flag, set()).add(_op.name)
 
 
 ASSERTIONS = {"G_ASSERT_ZEXT", "G_ASSERT_SEXT", "G_ASSERT_ALIGN"}
@@ -501,14 +506,15 @@ def parse_side(lines, inputs, profile, *, infer=False, guards=None):
         expect(len(parts) == 2, f"line {number} expected opcode and operands")
         op, arguments = parts
         flags = set()
-        while op in FLAGS:
+        while op in FLAGS or op in HINTS:
             expect(op not in flags, f"duplicate flag {op}")
             flags.add(op)
             op, arguments = array(arguments.split(None, 1), 2)
         if op in ("nsz", "arcp", "contract", "afn", "reassoc", "nofpexcept"):
             raise Unsupported("unmodeled floating-point flag " + op)
         for flag in flags:
-            expect(op in FLAGS[flag], f"invalid flag {flag} on {op}")
+            expect(op in FLAGS.get(flag, HINTS.get(flag)), f"invalid flag {flag} on {op}")
+        flags -= HINTS.keys()
         if "inbounds" in flags:
             flags.add("nusw")
         expect(op not in ("require", "within"), "reserved opcode")
@@ -613,8 +619,8 @@ PARTIAL = "partial results"
 
 
 def is_partial(op, args):
-    """A bit field with an operand from a register, or a fixed-point product without saturation."""
-    return op in ("G_SBFX", "G_UBFX") and any(type(a) is not list or a[0] != "lit" for a in args[1:]) or \
+    """A bit field with an operand from a register, a fixed-point product without saturation, or a wide truth value."""
+    return op == "TRUTH" or op in ("G_SBFX", "G_UBFX") and any(type(a) is not list or a[0] != "lit" for a in args[1:]) or \
         op in ("G_SMULFIX:0", "G_UMULFIX:0")
 
 
@@ -1031,6 +1037,8 @@ def read_rewrite(text, *, reverse=False):
                 if type(a) is not list:
                     expect(type(a) is str and (a in inputs or a.partition(".")[0] in definitions),
                            "undefined or forward reference")
+            # `parse_side` writes this literal. An operand that can be poison would make an exact product poison.
+            expect(not (op in OPS and op.partition(":")[0] in MULFIX) or args[2:] == [["lit", 1, "0"]], "rounding operand of " + op)
             if is_partial(op, args) and not partial:
                 raise Unsupported("variable bitfield range" if op in ("G_SBFX", "G_UBFX") else "range of " + op)
             definitions[x] = (op, ws, args)

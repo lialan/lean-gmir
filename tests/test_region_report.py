@@ -26,7 +26,7 @@ def setUpModule():
 RETURNS = "behavioral_refinement"
 TOTAL = "total_on_admissible_inputs"
 DECISIVE_BASES = ("function-theorem", "function-refutation")
-NAMES = ("drop_samesign", "two_adjacent", "add_samesign", "two_consumers_wrong")
+NAMES = ("field_kept", "two_adjacent", "field_kept_wrong", "two_consumers_wrong")
 # GMIR_LEAN_SECONDS lowers the Lean budget of the function-level theorem (region_program.run_lean).
 # distinct_32 needs about 2.4 s of Lean and changed_48 about 1.1 s, so 1 s stops at least distinct_32.
 LIMIT_SECONDS = "1"
@@ -48,6 +48,12 @@ def environment(extra):
 def sources():
     pairs = fx.pairs()
     pairs["distinct_32"] = chain(32, lambda k: 2 * k + 1)
+    # Both sides keep a field with the size 0. LLVM defines no result for it, so there is no verdict about the function, and
+    # the changed region next to it has a local one.
+    field = "%n = G_SUB %y, %y\n%k = G_UBFX %y, %x, %n\n"
+    for name, mask in (("field_kept", 15), ("field_kept_wrong", 7)):
+        pairs[name] = tuple(fx.block(field + s + "\n%r = G_XOR %b, %y", "%r %k", 2)
+                            for s in ("%a = G_AND %x, #255\n%b = G_AND %a, #15", f"%b = G_AND %x, #{mask}"))
     for old, new in pairs.values():
         assert not any("S_ENDPGM" in s for s in (*old, *new))
     return pairs
@@ -111,15 +117,15 @@ class Basis(unittest.TestCase):
             x.update(status="PROVED", basis="legacy-rewrite")
 
         return {
-            "status-total": ("total", "drop_samesign", lambda x: x.update(status="PROVED")),
+            "status-total": ("total", "field_kept", lambda x: x.update(status="PROVED")),
             "status-compiled": ("compiled", "two_adjacent", lambda x: x.update(status="PROVED")),
-            "theorem-default": ("default", "drop_samesign", lambda x: x.update(basis="function-theorem")),
-            "theorem-total": ("total", "drop_samesign", lambda x: x.update(basis="function-theorem")),
-            "theorem-total-proved": ("total", "drop_samesign", lambda x: x.update(basis="function-theorem",
+            "theorem-default": ("default", "field_kept", lambda x: x.update(basis="function-theorem")),
+            "theorem-total": ("total", "field_kept", lambda x: x.update(basis="function-theorem")),
+            "theorem-total-proved": ("total", "field_kept", lambda x: x.update(basis="function-theorem",
                                                                                status="PROVED")),
             "conclusion-default": ("default", "two_adjacent", lambda x: x.update(conclusion=TOTAL)),
             "conclusion-total": ("total", "two_adjacent", lambda x: x.update(conclusion=RETURNS)),
-            "legacy-on-total": ("total", "drop_samesign", legacy_on_total),
+            "legacy-on-total": ("total", "field_kept", legacy_on_total),
             "direction": ("default", "two_adjacent", lambda x: x.update(direction="reverse")),
             "identity": ("default", "two_adjacent", lambda x: x.update(semanticKey="0" * 64)),
         }
@@ -160,10 +166,10 @@ class Basis(unittest.TestCase):
 
     def test_missing_semantics(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL), ("compiled", RETURNS)):
-            row, _, _ = self.agree(mode, "drop_samesign", "REGIONS_PROVED", "regions", conclusion)
+            row, _, _ = self.agree(mode, "field_kept", "REGIONS_PROVED", "regions", conclusion)
             self.assertEqual(row["scope"], "ValueSlice")
             if mode != "compiled":
-                self.assertEqual(row["function"]["reason"], "composition: instruction-flags")
+                self.assertTrue(row["function"]["reason"].startswith("composition: unspecified-result"), row["function"])
                 self.counts(mode, {"regions": 2, "function-theorem": 1, "function-refutation": 1})
         self.counts("compiled", {"regions": 4})
 
@@ -176,10 +182,10 @@ class Basis(unittest.TestCase):
                 self.assertEqual("GMIR.Program.Total" in row["function"]["theorem"], mode == "total")
 
     def test_compiled_never_proves(self):
-        for name in ("drop_samesign", "two_adjacent"):
+        for name in ("field_kept", "two_adjacent"):
             row, _, _ = self.agree("compiled", name, "REGIONS_PROVED", "regions", RETURNS)
             self.assertTrue(row["function"]["reason"].startswith("compiled-transport"), row["function"])
-        for name in ("add_samesign", "two_consumers_wrong"):
+        for name in ("field_kept_wrong", "two_consumers_wrong"):
             self.agree("compiled", name, "REGIONS_REFUTED", "regions", RETURNS)
 
     def test_time_limit(self):
@@ -202,7 +208,7 @@ class Basis(unittest.TestCase):
 
     def test_local_refutation_is_not_a_function_refutation(self):
         for mode, conclusion in (("default", RETURNS), ("total", TOTAL)):
-            row, _, _ = self.agree(mode, "add_samesign", "REGIONS_REFUTED", "regions", conclusion)
+            row, _, _ = self.agree(mode, "field_kept_wrong", "REGIONS_REFUTED", "regions", conclusion)
             self.assertEqual(row["scope"], "ValueSlice")
             self.assertTrue(row["function"]["reason"].startswith("refutation:"), row["function"])
             self.agree(mode, "two_consumers_wrong", "REFUTED", "function-refutation", conclusion)

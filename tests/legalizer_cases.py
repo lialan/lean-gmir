@@ -10,7 +10,7 @@ A mutant changes one operand, one opcode or one literal of the recorded output.
 import re
 
 import region_fixtures as fx
-from flag_cases import OPEN, PROVED, REFUTED, VALID
+from flag_cases import PROVED, REFUTED, VALID
 
 DIRECTORY = fx.ROOT / "tests/gmir/fixtures/legalizer"
 NAME = re.compile(r"\[\[(\w+)(:%\[0-9\]\+)?\]\]")
@@ -46,15 +46,14 @@ CASES = {
     "add_s96": ("legalize-add.mir", "test_add_s96", "GFX9", PROVED, ("G_UADDE %4, %7, %11", "G_UADDE %4, %7, %9")),
     "sub_s24": ("legalize-sub.mir", "test_sub_s24", "GFX6", PROVED, ("G_SUB %0, %1", "G_SUB %1, %0")),
     "sub_s96": ("legalize-sub.mir", "test_sub_s96", "GFX9", PROVED, ("G_USUBE %4, %7, %11", "G_USUBE %7, %4, %11")),
-    # `register-alias`, no verdict: $vgpr2 is a part of the input $vgpr2_vgpr3. In merge_s64_s16x4 the input $vgpr1 is a
-    # part of the output $vgpr1_vgpr2.
-    "uadde_s64": ("legalize-uadde.mir", "test_uadde_s64", "CHECK", OPEN, None),
+    # $vgpr2 is a part of the input $vgpr2_vgpr3. In merge_s64_s16x4 the input $vgpr1 is a part of the output $vgpr1_vgpr2.
+    "uadde_s64": ("legalize-uadde.mir", "test_uadde_s64", "CHECK", PROVED, None),
     "mul_s64": ("legalize-mul.mir", "test_mul_s64", "GFX6", VALID, ("G_ADD %10, %9", "G_ADD %10, %8")),
     "mul_s96": ("legalize-mul.mir", "test_mul_s96", "GFX6", VALID, ("G_ADD %27, %18", "G_ADD %27, %14")),
     "saddsat_s16": ("legalize-saddsat.mir", "saddsat_s16", "GFX6", VALID, None),
     "saddsat_s64": ("legalize-saddsat.mir", "saddsat_s64", "GFX6", VALID, ("G_XOR %13, %12", "G_AND %13, %12")),
     "merge_s32_s8x4": ("legalize-merge-values.mir", "test_merge_s32_s8_s8_s8_s8", "CHECK", PROVED, ("i32 24", "i32 23")),
-    "merge_s64_s16x4": ("legalize-merge-values.mir", "test_merge_s64_s16_s16_s16_s16", "CHECK", OPEN, None),
+    "merge_s64_s16x4": ("legalize-merge-values.mir", "test_merge_s64_s16_s16_s16_s16", "CHECK", PROVED, None),
     "merge_s96_s8x12": ("legalize-merge-values.mir", "test_merge_s96_s8_s8_s8_s8_s8_s8_s8_s8_s8_s8_s8_s8", "CHECK", PROVED,
                         ("G_OR %33, %36", "G_OR %33, %31")),
 }

@@ -57,8 +57,7 @@ def of_statement(terms, dag, side):
     for n in postorder(dag, side):
         op, flags, types, args = dag["nodes"][n]
         refs = [ref(a) for a in args]
-        # A copy has no node in the certificate and is no operation of the program. Nor has a scalar G_BITCAST
-        # or a G_CONSTANT_FOLD_BARRIER.
+        # A copy has no node in the certificate and is no operation of the program. Nor have a scalar G_BITCAST and a barrier.
         ids[n] = refs[0] if op in ("COPY", "G_BITCAST", "G_CONSTANT_FOLD_BARRIER") else terms.node("op", op, frozenset(flags), types[0], *refs)
         key = terms.trap(op, int(types[0][1:]), refs)
         if key and key not in found:
@@ -66,12 +65,13 @@ def of_statement(terms, dag, side):
     return found
 
 
-def of_instructions(terms, insts, inputs, consts, condition=None):
+def of_instructions(terms, insts, inputs, consts, condition=None, state=None):
     """`trapConds` of one side: one key for each division of the list that can trap.
 
     `condition(width, expression, operands)` gives another key for each instruction, or None (`needConds`).
+    `state` has the values of registers at the start. It has those at the end after the call.
     """
-    state, found = {}, []
+    state, found = {} if state is None else state, []
     for w, r, value in consts:
         state.setdefault((w, r), terms.node("lit", f"i{w}", value))
     for k, key in enumerate(inputs):

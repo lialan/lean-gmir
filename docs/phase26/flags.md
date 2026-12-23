@@ -64,7 +64,7 @@ strict replay all use this renderer.
 | --- | --- |
 | A legal flag of the table above | The function theorem contains the condition |
 | An illegal flag, for example `nuw G_XOR` | `UNSUPPORTED`, `unmodeled-flag` |
-| `samesign G_ICMP` | Local region results only. The function model does not state this flag |
+| `samesign G_ICMP` | The function theorem contains the condition (Phase 2.7, [comparisons](../families/compare.md)) |
 
 The tool never removes a flag to get a verdict.
 

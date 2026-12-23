@@ -1414,15 +1414,24 @@ theorem wideAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z :
       | known c => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
       | bits ls => exact wide_mixed size z h env hu hv hw (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inr ⟨_, rfl⟩) (.inl ⟨_, rfl⟩) n hc
 
-/-- An arbitrary value. -/
+/-- An arbitrary value. One bit has its two values as separate results: an operation with a range needs a known direction
+    of the rounding (GMIR/FPReading.lean). -/
 def anyAlts (next w : Nat) : Option Nat → List SVal
-  | none => [.bits (pattern next w fun _ => none)]
+  | none => if w = 1 then [.known 0, .known 1] else [.bits (pattern next w fun _ => none)]
   | some n => [.known n]
 
 theorem anyAlts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (w n : Nat) {coin : Option Nat}
     (hc : coin = none ∨ coin = some n) : Described ρ next (.val (BitVec.ofNat w n)) (anyAlts next w coin) := by
   rcases hc with rfl | rfl
-  · exact .pattern size (List.mem_singleton.2 rfl) fun _ _ _ e => by cases e
+  · simp only [anyAlts]
+    split
+    · next one =>
+      subst one
+      rcases Nat.mod_two_eq_zero_or_one n with e | e
+      · exact .plain size (List.mem_cons_self ..) (congrArg Value.val (BitVec.eq_of_toNat_eq (by simp [e])))
+      · exact .plain size (List.mem_cons_of_mem _ (List.mem_singleton.2 rfl))
+          (congrArg Value.val (BitVec.eq_of_toNat_eq (by simp [e])))
+    · exact .pattern size (List.mem_singleton.2 rfl) fun _ _ _ e => by cases e
   · exact .plain size (List.mem_singleton.2 rfl) rfl
 
 /-- The results of a site of GMIR/Choice.lean. -/

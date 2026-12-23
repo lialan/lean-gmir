@@ -65,7 +65,7 @@ theorem Expr.flagInduction {P : {w : Nat} → Expr w → Prop} (flag : ∀ {w : 
   | _, .input _ | _, .lit _ | _, .within .. | _, .bin .. | _, .mulLow .. | _, .maskedField .. | _, .classMask ..
   | _, .fraction .. | _, .exponent .. | _, .scaledNibble .. | _, .orc .. | _, .division .. | _, .rotateBy ..
   | _, .shlSat .. | _, .cmp3 .. | _, .shl .. | _, .lshr .. | _, .ashr .. | _, .fpSign ..
-  | _, .copySign .. | _, .fpClass .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
+  | _, .copySign .. | _, .fpClass .. | _, .truth .. | _, .fcmp .. | _, .fpResize .. | _, .fromFPSat ..
   | _, .fromFP .. | _, .toFP .. | _, .sextInReg .. | _, .resize .. | _, .cmp .. | _, .abs ..
   | _, .select .. | _, .truncSat .. | _, .extract .. | _, .insert .. | _, .bfx .. | _, .field ..
   | _, .fix .. | _, .fixRuns .. | _, .merge .. | _, .part .. | _, .count .. | _, .reverse .. | _, .funnelShift ..
@@ -434,6 +434,49 @@ theorem EachSimUnder.region {fs : List Inst} {D D' : Rel} {A B : List Inst} {ins
     · exact one
   simp only at v
   rw [same] at v
+  exact v.eq_of_val
+
+/-- The conditions of each side as functions of the old registers `base` of a context (GMIR/Facts.lean). -/
+def Context.oldNeeds (C : Context) (A : List Inst) (ca : List (Nat × Nat × Nat)) : List (Bool × Expr 1) :=
+  needConds A (C.sym ca)
+def Context.newNeeds (C : Context) (B : List Inst) (ins ca cb : List (Nat × Nat × Nat)) : List (Bool × Expr 1) :=
+  (GMIR.newNeeds B ins cb).map fun c => (c.1, C.old ins ca c.2)
+
+def contextNeedsOK (D : Rel) (B : List Inst) (ins ca cb : List (Nat × Nat × Nat)) : Bool :=
+  ins.all (fun x => D.related x.1 x.2.1 x.2.2) && subsetOf ca D.oldConst && subsetOf cb D.newConst &&
+  (newNeeds B ins cb).all fun c => c.2.monoOn (inputOK ins)
+
+/-- `EachSimUnder.region` through the definitions of a context. An operand of the new side can be a constant that the old
+    side has in a register with a fact. -/
+theorem EachSimUnder.context {fs : List Inst} {D D' : Rel} {C : Context} {A B : List Inst}
+    {ins ca cb : List (Nat × Nat × Nat)} {qs : List Nat} {ks : List (Nat × Bool)} (facts : pickFacts fs qs = C.facts)
+    (h : InstsSimUnder fs D A B D') (new : C.newNeeds B ins ca cb = pickNeeds (C.oldNeeds A ca) ks)
+    (ok : contextNeedsOK D B ins ca cb = true) : EachSimUnder fs D A B D' := by
+  simp only [contextNeedsOK, Bool.and_eq_true, List.all_eq_true, subsetOf, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨hin, hca⟩, hcb⟩, mono⟩ := ok
+  intro r so sn hf hd to run
+  have here : FactsOn so C.facts := facts ▸ hf.pick qs
+  have so_init := C.sym_describes here fun w i n c => hd.oldConst w i n (hca _ c)
+  have sn_init := initSym_eval (ins.map fun x => (x.1, x.2.2)) cb sn fun w i n c => hd.newConst w i n (hcb _ c)
+  obtain ⟨run, holds⟩ := (execInsts_read so_init).1 run
+  obtain ⟨tn, runs, ht⟩ := h so sn hf hd to run
+  refine ⟨tn, (execInsts_read sn_init).2 ⟨runs, ?_⟩, ht⟩
+  show r.Holds (newEnv ins sn) (GMIR.newNeeds B ins cb)
+  intro c m on
+  have at_old : (C.old ins ca c.2).eval (C.env so) = c.2.eval (oldEnv ins so) := by
+    show (c.2.subst _).eval (plainEnv _) = _
+    rw [Expr.eval_subst, slotSym_env so_init]
+  have picked : (c.1, C.old ins ca c.2) ∈ pickNeeds (C.oldNeeds A ca) ks := new ▸ List.mem_map.2 ⟨c, m, rfl⟩
+  obtain ⟨k, _, g⟩ := List.mem_filterMap.1 picked
+  obtain ⟨d, get, e⟩ := Option.map_eq_some_iff.1 g
+  obtain ⟨family, cond⟩ := Prod.mk.inj e
+  have one : d.2.eval (C.env so) = .val 1 := holds d (List.mem_of_getElem? get) (by rw [family]; exact on)
+  have same : (if k.2 then d.2.exchange else d.2).eval (C.env so) = .val 1 := by
+    split
+    · rw [Expr.exchange_eval]; exact one
+    · exact one
+  have v := Expr.eval_mono (region_envs hd hin) c.2 (mono c m)
+  rw [← at_old, ← cond, same] at v
   exact v.eq_of_val
 
 /-- A changed region. Each operation of the new side that can lack a result has the condition of one on the

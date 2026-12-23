@@ -309,6 +309,9 @@ class Builder:
 
     def instruction(self, block, ident, n, left, flags, op, args, memory):
         item = self.f["body"][n]
+        # A hint has no effect on the value or on poison, so two functions that differ in it only are equal here.
+        hints = families.OPERATIONS[op].hints if op in families.OPERATIONS else ()
+        flags = [f for f in flags if f not in hints]
         record = dict(id=ident, origin=dict(line=n, types=re.findall(rf"\(({TYPE})\)", item["text"])),
                       opKey=op, flags=sorted(flags), valueIdentity="structural", defs=[], reads=[], writes=[],
                       effects=None)

@@ -605,22 +605,11 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     ups = {s: [n for name, n in real[s].names.items() if name.endswith(UP)] for s in ("old", "new")}
     size = max([real["old"].size, *(n + 1 for n in ups["old"])]) + real["new"].size + len(ups["new"])
     # LLVM gives some operations a result on a range of operands only. Then the claim holds in all readings of a
-    # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and both sides stay in the range (GMIR/InRange.lean).
+    # poison operand (GMIR/Reading.lean, GMIR/ChoiceReading.lean, GMIR/FPReading.lean), and both sides stay in the range
+    # (GMIR/InRange.lean).
     each = region_partial.needs_check(*real.values())
     if each and total:
         raise Unsupported("unspecified-result: the total conclusion has no proof that each operand is in its range")
-    if each and choices and "facts" in doc:
-        # The theorems of GMIR/ChoiceFacts.lean are about one reading of the program, and this claim needs `RefinesInEach`.
-        raise Unsupported(region_partial.REASON + "contextual facts have no theorem for each reading of a program with choices")
-    if each and choices and "schedule" in doc:
-        # `ChoiceProgram.Refines.reorder` (GMIR/ChoiceReorder.lean) is about one reading of the program. Without choices,
-        # `Program.RefinesInEach.reorder` (GMIR/Reading.lean) is about each reading.
-        raise Unsupported(region_partial.REASON + "another order of the instructions has no theorem for each reading of a program with choices")
-    if each and floats:
-        # `FPSim.base` carries `ChoicesSim` over, and this claim needs `EachChoices`. The theorems of GMIR/FPProgram.lean are
-        # about one reading and one order of the instructions, without facts. The check of `facts` above rejects facts, and
-        # the check of `schedule` below rejects another order.
-        raise Unsupported(region_partial.REASON + "a function with a floating-point site has no theorem for each reading of a poison operand")
     ranges = {}
     if each:
         try:
@@ -664,11 +653,13 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     out.append("attribute [local irreducible] BlockSim InstsSim Program.Refines"
                + " ChoiceBlockSim ChoicesSim ChoiceProgram.Refines" * choices
                + " FPBlockSim FPSim FPProgram.Refines" * floats
-               + " EachChoiceBlock EachChoices ChoiceProgram.RefinesInEach" * (choices and each)
                + " EachBlock EachSim Program.RefinesInEach" * each
-               + (" BlockSimOn InstsSimOn InstsSimUnder FactFlow" if "facts" in doc else "")
+               + " EachChoiceBlock EachChoices ChoiceProgram.RefinesInEach" * (choices and each)
+               + " FPEachBlock FPEach FPProgram.RefinesInEach" * (floats and each)
+               + " BlockSimOn InstsSimOn InstsSimUnder FactFlow" * ("facts" in doc)
                + " ChoiceBlockSimOn ChoicesSimOn ChoicesSimUnder ChoiceFlow" * (choices and "facts" in doc)
-               + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc))
+               + " EachBlockOn EachSimOn EachSimUnder" * (each and "facts" in doc)
+               + " EachChoiceBlockOn EachChoicesOn" * (choices and each and "facts" in doc))
     out.append("namespace Composition")
     triples(doc["kill"], 2, "composition.kill")
     if any(i >= COMPACT for _, i in doc["kill"]):
@@ -690,7 +681,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => {rel(doc['gamma'][0])}")
     # With facts, each step also says which facts hold before and after it (GMIR/Facts.lean, GMIR/ChoiceFacts.lean).
     facts = region_context.Facts(doc, sides["old"].blocks, lean_inst, {
-        name: (f"Case{k}", certificates[name][1]) for name, k in cases.items()}) if "facts" in doc else None
+        name: (f"Case{k}", certificates[name][1]) for name, k in cases.items()}, each) if "facts" in doc else None
     if facts:
         out.extend(facts.header())
 
@@ -753,7 +744,6 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 for side in ("old", "new"):
                     parts[side].append(texts[side])
                 a, c = (lists[s][0] if lists[s] else None for s in ("old", "new"))
-                # `each` and `facts` never occur together here: the start of this function refuses that pair with choices.
                 claim = f"{rel(current)} {texts['old']} {texts['new']} {rel(step['to'])} :="
                 out.append(f"theorem {'h' if each else 's'}_{b}_{k} : ChoicesSim {claim} " + lean_site_step(a, c))
                 if each:
@@ -766,7 +756,8 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                 continue
             require(kind != "site", "composition site step")
             try:
-                needs = region_partial.matches(kind, lists, step) if each else None
+                needs = region_partial.matches(
+                    kind, lists, step, facts.instructions(step) if facts and "context" in step else None) if each else None
             except LookupError as exc:
                 raise Unsupported(region_partial.REASON + str(exc)) from exc
             shared = kind in ("same", "step")
@@ -844,7 +835,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                         out.extend(facts.region(
                             b, k, known, step, names, (rel(current), rel(step["to"])), ins, cb,
                             marked([[f, *r] for f, r in zip(flips or [False] * count_outs, step["outs"], strict=True)]),
-                            f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1], lifted))
+                            f"Case{cases[step['certificate']]}", certificates[step["certificate"]][1]))
                     elif "traps" in step:
                         # The new side can trap, or the local statement is about divisions that can (`InstsSim.traps`).
                         # The numbers name conditions of `oldConds` and `newConds`. Lean computes both lists.
@@ -895,32 +886,35 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
                     if "context" not in step:
                         out.append(f"{head} .{lemma}{given} v{tag} {'rfl ' if given else ''}(by decide +kernel)")
                 if lifted:
-                    each_name = f"{'r' if choices else 's'}{tag}"
-                    under = f"EachSimUnder {facts.list(known)}" if "context" in step else "EachSim"
-                    if needs is None:
-                        out.append(f"theorem {each_name} : {under} {claim} .plain i{tag} (by decide +kernel)")
-                    else:
+                    under = "context" in step
+                    if under and edges:
+                        raise Unsupported(region_partial.REASON + "contextual facts have one answer for a result that fits on one side only")
+                    lemma = f".plain i{tag} (by decide +kernel)"
+                    if needs is not None:
                         # The kernel compares each condition of the new side with the named condition of the old side.
                         pairs = lean_list(f"({n}, {str(swap).lower()})" for n, swap in needs)
-                        out.append(f"theorem {each_name} : {under} {claim} .region (ins := {ins}) (ca := {ca}) (cb := {cb}) "
-                                   f"(ks := {pairs}) i{tag} rfl (by decide +kernel)")
+                        rule, of = (f".context (C := X{tag}) (qs := {facts.used(known, step)})", "rfl ") if under else (".region", "")
+                        lemma = f"{rule} (ins := {ins}) (ca := {ca}) (cb := {cb}) (ks := {pairs}) {of}i{tag} rfl (by decide +kernel)"
+                    sim = f"EachSimUnder {facts.list(known)}" if under else "EachSim"
+                    out.append(f"theorem {'r' if choices else 's'}{tag} : {sim} {claim} {lemma}")
                 by_edge[edge] = names
             for side in ("old", "new"):
                 parts[side].append(mapped(by_edge[False][side]))
-            if choices and lifted:
+            if choices and lifted and "context" not in step:
                 claim = f"{rel(current)} {parts['old'][-1]} {parts['new'][-1]} {rel(step['to'])} :="
                 rule = f".detEdges r_{b}_{k} rx_{b}_{k} rfl rfl" if edges else f".det r_{b}_{k} (by decide +kernel)"
                 out.append(f"theorem s_{b}_{k} : EachChoices {claim} {rule}")
             if facts:
                 out.append(facts.step(b, k, at["old"] - take["old"], take["old"], known, step, "context" in step,
-                                      (rel(current), rel(step["to"])), by_edge[False], each))
+                                      (rel(current), rel(step["to"])), by_edge[False],
+                                      {s: parts[s][-1] for s in parts} if choices and each else None))
                 known = step["facts"]
             name = f"{'f' if facts else 's'}_{b}_{k}"
             chain.append(f"({'ChoicesSimOn' if facts else 'ChoicesSim'}.det {name})" if choices and not each else name)
             current = step["to"]
         if floats:
             lines, parts, chain = lean_steps(b, [(*row, None if proof is None else texts, proof) for row, *texts, proof in zip(
-                sites_of, parts["old"], parts["new"], chain, strict=True)])
+                sites_of, parts["old"], parts["new"], chain, strict=True)], each)
             out.extend(lines)
         for side in ("old", "new"):
             require(at[side] == len(sides[side].blocks[b][0]), "composition steps do not cover the block")
@@ -931,13 +925,12 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         term = "(.nil _ _)" if facts or floats else "(.nil _)"
         for name in reversed(chain):
             term = f"({name}.append {term})"
-        claim, jump = ("FPBlockSim" if floats else ("EachChoiceBlock" if each else "ChoiceBlockSim") if choices else
-                       "EachBlock" if each else "BlockSim") + " G", ""
+        claim, jump = (("FPEachBlock" if floats else "EachChoiceBlock" if choices else "EachBlock") if each else prefix + "BlockSim") + " G", ""
         if facts:
             lemmas, jump = facts.joins.block(b, sides["old"].blocks[b][1], known)
             proofs.extend(lemmas)
-            claim = f"{'EachBlockOn' if each else prefix + 'BlockSimOn'} P G (P {b})"
-            jump += " "
+            on = ("EachChoiceBlockOn" if choices else "EachBlockOn") if each else prefix + "BlockSimOn"
+            claim, jump = f"{on} P G (P {b})", jump + " "
         proofs.append(f"theorem blk_{b} : {claim} {rel(doc['gamma'][b])} {bodies['old'][-1]} "
                       f"{bodies['new'][-1]} := .mk {term} {jump}(by decide +kernel)")
     if facts:
@@ -969,9 +962,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
     refines = "RefinesInEach" if each else "Refines"
-    lift = f"{kind}.refines_of_factBlocks P G rfl" if facts else f"{kind}.refines_of_blocks G"
-    if each:
-        lift = f"{kind}.refinesInEach_of_factBlocks P G rfl" if facts else f"{kind}.refinesInEach_of_blocks G"
+    lift = f"{kind}.{'refinesInEach' if each else 'refines'}_of_" + ("factBlocks P G rfl" if facts else "blocks G")
     out.append(f"theorem top{first or stages[0]} : old{first}.{refines} new{first or stages[0]} := "
                f"{lift} (by decide +kernel) {spine}")
     if schedule is not None:
@@ -992,7 +983,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
         # The kernel computes the bounds again from the certificate, for the two programs of the claim.
         for side, (registers, bounds) in ranges.items():
             shown = side if choices else side + ".withChoices"
-            out.append(f"theorem range_{side} : {shown}.InRange := ChoiceProgram.inRange_of_rangesOK "
+            out.append(f"theorem range_{side} : {shown}.InRange := {'FP' if floats else 'Choice'}Program.inRange_of_rangesOK "
                        f"(T := {registers}) (Γ := {bounds}) (by decide +kernel)")
         out.append(f"theorem inRange : {kind}.RefinesInRange old new := ⟨top, range_old, range_new⟩")
         statement, proved = f"{kind}.RefinesInRange Composition.old Composition.new", "inRange"
@@ -1127,10 +1118,6 @@ def render_refutation(graphs, inputs, ends, contract):
     if placed and each:
         # `refutesAbove` runs both sides with poison registers and does not examine the operands in each reading.
         raise Unsupported(region_partial.REASON + "a refutation for each value of a register examines no operand range")
-    if each and sides["old"].FLOATS:
-        # `FPProgram.Refuted` is about one reading of the program. `FPProgram.refutes` runs the target with symbolic bits and
-        # does not examine the operands in each reading.
-        raise Unsupported(region_partial.REASON + "a refutation of a function with a floating-point site examines no operand range")
     if placed and (choices or contract["conclusion"] == TOTAL or {e.get("kind") for e in ends.values()} != {"returns"}):
         raise Unsupported("a refutation for each value of a register needs two functions that return")
     if choices:
@@ -1149,10 +1136,14 @@ def render_refutation(graphs, inputs, ends, contract):
         require(0 <= value < 1 << w, "refutation input value")
         entry.append(f"({w}, {location(name)}, {value})")
         state[w, location(name)] = value
+    ranges = {}
     if each:
         try:
+            if choices and floats:
+                # `FPProgram.refutes` runs the target with symbolic bits. So the claim has the range of each execution.
+                ranges = {s: region_partial.range_proof(sides[s], target) for s in ("old", "new")}
             # The kernel decides it again. This gives the reason, and it examines one source execution only.
-            for side in ("old", "new"):
+            for side in ("old", "new") if not ranges else ():
                 if not choices or side == "new":
                     region_partial.require_decided(sides[side], state, ends["new"]["coins"] if choices else None)
         except LookupError as exc:
@@ -1163,7 +1154,14 @@ def render_refutation(graphs, inputs, ends, contract):
     if choices:
         kind = "FPProgram" if floats else "ChoiceProgram"
         out += [f"def {side} : {kind} := {sides[side].lean()}" for side in ("old", "new")]
-        if floats:
+        if each and floats:
+            statement = "GMIR.FPProgram.RefutedInRange Refutation.old Refutation.new"
+            for side, (registers, bounds) in ranges.items():
+                out.append(f"theorem range_{side} : {side}.InRange := FPProgram.inRange_of_rangesOK "
+                           f"(T := {registers}) (Γ := {bounds}) (by decide +kernel)")
+            out.append(f"theorem top : old.RefutedInRange new := FPProgram.refutedInRange (z := {lean_list(entry)}) "
+                       f"(fuel := {fuel}) (coins := {coins}) (by decide +kernel) range_old range_new")
+        elif floats:
             # The pin leaves a part of the NaN results to the target. The refutation holds for each target.
             statement = "GMIR.FPProgram.Refuted Refutation.old Refutation.new"
             out.append(f"theorem top : old.Refuted new := FPProgram.refuted_of_refutes (z := {lean_list(entry)}) "

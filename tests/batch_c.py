@@ -82,7 +82,7 @@ LEDGER = {
 
 def refused():
     """27C19: name -> the two sides. No function has a claim. The first table has forms that LLVM rejects or the model does not have."""
-    return {**{f"outside_{n}": c[:2] for n, c in vector_flow_cases.outside().items() if n != "supported"},
+    return {**{f"outside_{n}": c[:2] for n, c in vector_flow_cases.outside().items() if not n.startswith("supported")},
             **{f"names_{n}": c[:2] for n, c in vector_cases.rejected().items()},
             **{f"alias_{n}": c[:2] for n, c in register_view_cases.aliased().items()},
             **{f"unmodeled_{n}": c[:2] for n, c in vector_ops_cases.unmodeled().items()}}

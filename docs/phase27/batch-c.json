@@ -7437,6 +7437,33 @@
    "status": "PROVED",
    "theorem": "GMIR.Program.Refines Composition.old Composition.new"
   },
+  "icmp_samesign_add": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr0": 4294967295,
+    "$vgpr1": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "icmp_samesign_drop": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
   "illegal_add_disjoint_add": {
    "conclusion": "behavioral_refinement",
    "contexts": 0,
@@ -7507,30 +7534,6 @@
    "reason": "unmodeled-flag",
    "scope": "ValueSlice",
    "status": "UNSUPPORTED",
-   "theorem": null
-  },
-  "illegal_icmp_samesign_add": {
-   "conclusion": "behavioral_refinement",
-   "contexts": 0,
-   "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
-   "joins": 0,
-   "reason": "refutation: instruction-flags",
-   "scope": "ValueSlice",
-   "status": "REGIONS_REFUTED",
-   "theorem": null
-  },
-  "illegal_icmp_samesign_drop": {
-   "conclusion": "behavioral_refinement",
-   "contexts": 0,
-   "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
-   "joins": 0,
-   "reason": "composition: instruction-flags",
-   "scope": "ValueSlice",
-   "status": "REGIONS_PROVED",
    "theorem": null
   },
   "illegal_or_mixed_add": {
@@ -8504,18 +8507,6 @@
    "reason": "G_ADD operands need the same number of lanes: [<4 x i32>, <2 x i32> -> <4 x i32>] at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
-   "theorem": null
-  },
-  "outside_load": {
-   "conclusion": "behavioral_refinement",
-   "contexts": 0,
-   "direction": "new_refines_old",
-   "expected": "OPEN",
-   "inputs": null,
-   "joins": 0,
-   "reason": "memory-effect",
-   "scope": "ValueSlice",
-   "status": "UNSUPPORTED",
    "theorem": null
   },
   "outside_pointers": {
@@ -11400,7 +11391,6 @@
     "outside_flag_of_logic",
     "outside_float_lanes",
     "outside_lane_count",
-    "outside_load",
     "outside_pointers",
     "outside_predicate_shape",
     "outside_scalable",
@@ -11479,14 +11469,14 @@
     "i96_or_disjoint_drop",
     "i96_sub_nsw_add",
     "i96_sub_nsw_drop",
+    "icmp_samesign_add",
+    "icmp_samesign_drop",
     "illegal_add_disjoint_add",
     "illegal_add_disjoint_drop",
     "illegal_add_exact_add",
     "illegal_add_exact_drop",
     "illegal_and_nneg_add",
     "illegal_and_nneg_drop",
-    "illegal_icmp_samesign_add",
-    "illegal_icmp_samesign_drop",
     "illegal_or_mixed_add",
     "illegal_or_mixed_drop",
     "illegal_sext_nneg_add",
