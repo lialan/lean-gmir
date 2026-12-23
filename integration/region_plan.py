@@ -401,7 +401,7 @@ class PlainSyntax(Syntax):
 
 class PlannedComposer(region_compose.Composer):
     """A composition whose changed code is a list of planned windows."""
-    PLANS = True
+    PLANS = LOOSE = True
     guesses = True
 
     def start(self):

@@ -87,12 +87,13 @@ def unread(graph):
     return out
 
 
-def matching(block, graphs, plans=False):
+def matching(block, graphs, loose=False):
     """One partner for each instruction of a context block with an explicit map.
 
     A side can load one constant several times. A constant without a partner of its own stays on its side
     alone (`spare`), and so does an instruction that nothing reads. Another instruction without a partner has no
-    rule, but `region_plan` can put it into a window, and `region_float_search` has a step for a conversion (`plans`).
+    rule here. With `loose` the composer has rules for it: `region_plan` can put it into a window, and
+    `region_float_search` has a step for a conversion.
     """
     pairs, used = [], dict(old=set(), new=set())
     for a, b in sorted(map(tuple, block["map"])):
@@ -102,7 +103,7 @@ def matching(block, graphs, plans=False):
             used["new"].add(b)
     spare = {s: [i for i in expand(block[s + "Nodes"], len(graphs[s]["instrs"])) if i not in used[s]]
              for s in ("old", "new")}
-    alone = [] if plans else [(s, i) for s in spare for i in spare[s] if graphs[s]["instrs"][i]["opKey"] != "const"]
+    alone = [] if loose else [(s, i) for s in spare for i in spare[s] if graphs[s]["instrs"][i]["opKey"] != "const"]
     idle = {s: unread(graphs[s]) for s in graphs} if alone else {}
     if any(i not in idle[s] for s, i in alone):
         # An instruction with several partners can join the changed part with all of them, for example equal lanes.
@@ -113,7 +114,7 @@ def matching(block, graphs, plans=False):
     return dict(old=[a for a, _ in pairs], new=[b for _, b in pairs]), spare
 
 
-def classify(graphs, coverage, instances, side, plans=False):
+def classify(graphs, coverage, instances, side, loose=False):
     """Map each instruction index to its role."""
     graph, kinds = graphs[side], {}
 
@@ -126,7 +127,7 @@ def classify(graphs, coverage, instances, side, plans=False):
         if block["map"] == "parallel":
             nodes = expand(block[side + "Nodes"], limit)
         else:
-            paired, spare = matching(block, graphs, plans)
+            paired, spare = matching(block, graphs, loose)
             nodes = paired[side]
             for index in spare[side]:
                 put(index, ("delete", "duplicate"))
@@ -143,13 +144,14 @@ def classify(graphs, coverage, instances, side, plans=False):
 
 
 class Composer:
+    LOOSE = False   # A context block can have an instruction without a partner.
     PLANS = False   # `region_plan.PlannedComposer` finds its units itself.
 
     def __init__(self, graphs, coverage, instances, scheduled=False):
         self.graphs, self.instances = graphs, instances
         # The unit of the alignment is one result: (instruction index, result slot). An instruction
         # without a result has slot 0.
-        self.kinds = {s: {item: role for index, role in classify(graphs, coverage, instances, s, self.PLANS).items()
+        self.kinds = {s: {item: role for index, role in classify(graphs, coverage, instances, s, self.LOOSE).items()
                           for item in self.items(s, index)} for s in ("old", "new")}
         # `programs` also rejects a function whose choices have no agreed meaning.
         real = region_program.programs(graphs)
@@ -193,6 +195,9 @@ class Composer:
             if old.CHOICES and region_partial.needs_check(old, new):
                 # GMIR/ChoiceReorder.lean is about one reading of the program.
                 fail("try-other-cut", "no rule for another order of nondeterministic values in each reading")
+            if old.FLOATS:
+                # GMIR/FPProgram.lean has no theorem about another order.
+                fail("try-other-cut", "no other order of a function with a floating-point site")
             self.schedule = region_schedule.propose(old, new, self.kinds, self.partner, reads, target)
             if self.schedule is None:
                 fail("try-other-cut", "no other order of the instructions")

@@ -24,6 +24,7 @@ import region_compose
 import region_fixtures as fx
 import region_graph
 import region_program
+import region_replay
 import region_schedule
 import region_vector
 import test_flags
@@ -426,6 +427,21 @@ class Schedule(unittest.TestCase):
         insts = [(32, 1, "a"), (32, 2, "b"), (32, 1, "c"), (32, 3, "d")]
         reads = dict(a=[(32, 9)], b=[(32, 1)], c=[(32, 8)], d=[(32, 8)])
         self.assertEqual(region_schedule.depends(insts, lambda i: reads[i[2]], lambda i: i[:2]), [set(), {0}, {0, 1}, set()])
+
+    def test_a_floating_point_site_keeps_its_order(self):
+        """`FPProgram` has no theorem about another order, so neither the composer nor the renderer accepts one."""
+        code = fx.number(["%a:_(f16) = COPY $vgpr0_lo16", "%b:_(f32) = G_FPEXT %a(f16)", "%c:_(f16) = G_FCANONICALIZE %a",
+                          "S_ENDPGM 0, implicit %b(f32), implicit %c(f16)"])
+        # `project` writes the formats into the keys of the conversions. `graph_of` does not.
+        graphs = {s: region_replay.project(fx.module({"f": code}), "f", s)[2].doc for s in ("old", "new")}
+        coverage = dict(deletions=[], contextBlocks=[dict(map="parallel", oldNodes=[[0, 3]], newNodes=[[0, 3]])])
+        doc = region_compose.compose(graphs, coverage, [])
+        self.assertIn("FPProgram.Refines", region_program.render(doc, graphs, {})[2])
+        with self.assertRaisesRegex(region_compose.Failure, "floating-point site"):
+            region_compose.Composer(graphs, coverage, [], scheduled=True)
+        for row in ([0, 1, 2], [0, 2, 1]):
+            with self.subTest(row), self.assertRaisesRegex(RegionError, "composition.schedule with a floating-point site"):
+                region_program.render(dict(doc, schedule=dict(old=[row], new=[row])), graphs, {})
 
 
 class Slots(unittest.TestCase):

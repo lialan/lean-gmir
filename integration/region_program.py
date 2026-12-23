@@ -609,9 +609,10 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     if each and choices and "schedule" in doc:
         # The theorem of GMIR/ChoiceReorder.lean is about one reading of the program.
         raise Unsupported("nondeterministic-value: another order of the instructions in each reading")
-    if floats and (each or "facts" in doc or "schedule" in doc):
+    if floats and (each or "facts" in doc):
         # The theorems of GMIR/FPProgram.lean are about one reading and one order of the instructions, without facts.
-        raise Unsupported("nondeterministic-value: a conversion with facts, in each reading or in another order")
+        # The check of `schedule` below rejects another order.
+        raise Unsupported("nondeterministic-value: a conversion with facts or in each reading")
     ranges = {}
     if each:
         try:
@@ -630,6 +631,7 @@ def render(doc, graphs, certificates, compiled=False, contract=None):
     # `ChoiceProgram.reorder`).
     schedule = doc.get("schedule")
     if schedule is not None:
+        require(not floats, "composition.schedule with a floating-point site")
         require(type(schedule) is dict and schedule.keys() == {"old", "new"}, "composition.schedule")
         sides = {s: region_schedule.arranged(sides[s], schedule[s]) for s in ("old", "new")}
     numbers = {sides["new"].names[k]: n for k, n in real["new"].names.items()}
