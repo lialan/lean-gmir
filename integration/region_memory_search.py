@@ -473,7 +473,7 @@ class Planner:
             if a is not None and a[0] == "anyext":
                 yield from choose(step, found, mem, a, insts, live[j])
             elif a is not None and a[0] != "access" and is_site(a) and mem.free(defined(a)):
-                yield step("oldSite", 1, 0, self.write(found, [defined(a)]), mem.after(a, (b, i), old))
+                yield step("forgetChoice", 1, 0, self.write(found, [defined(a)]), mem.after(a, (b, i), old))
             if a is not None and a[0] == "access":
                 if a[1]["kind"] == "store":
                     if bulk.rewrites(mem, a[1]):
@@ -536,6 +536,10 @@ class Planner:
                 e, f = a[1], c[1]
                 if e["kind"] != f["kind"] or not self.twin(found, e, f):
                     return
+                if e["kind"] == "store" and not self.related(found, e["w"], e["reg"], f["reg"]) and \
+                        self.poisoned(mem, old, e["w"], e["reg"]):
+                    out = e["w"], e["reg"], f["reg"]
+                    yield step("poison", 0, 0, found | {out}, mem, outs=[list(out)])
                 span = mem.locate(e)
                 if e["kind"] == "load":
                     x, y = (e["w"], e["reg"]), (f["w"], f["reg"])
@@ -674,6 +678,18 @@ class Planner:
         if spare:
             return spare
         raise Failure(f"block {b} has no proof with these rules")
+
+    @staticmethod
+    def poisoned(mem, old, w, q):
+        """`MemRel.poisoned` in GMIR/MemoryVector.lean."""
+        root_, _ = resolve(mem.facts, w, q)
+        for i in map(old, mem.defs):
+            if root_ is not None and defined(i) == (w, root_) and i[2][0] == "op" and i[2][1] == "G_SHL" and i[2][3][1][0] == "in":
+                _, k, v = i[2][3][1]
+                base, c = resolve(mem.facts, v, k)
+                if base is None and c % 2 ** v >= w:
+                    return True
+        return False
 
     def implied(self, pairs, mem, live):
         """Outputs of `MemorySim.sums` without a new instruction: an old register that is equal to a related one."""

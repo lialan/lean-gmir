@@ -17,38 +17,35 @@ def field (n : Nat) : MemoryState where
 /-- The address 8 in register 0, and the lanes 0x2211 and 0x4433 in the registers 1 and 2. -/
 def regs (a : Nat) : Regs := ((Regs.set (fun _ _ => .poison) 64 0 (.val (BitVec.ofNat 64 a))).set 16 1 (.val 0x2211)).set 16 2 (.val 0x4433)
 
-def vector : VectorLoad := {
-  lane := { kind := .store, place := .space 1, aw := 64, addr := 0, size := 2, align := 4, w := 16, reg := 0 }
-  all := 9
-  lanes := [(0, 0, 1), (11, 12, 2)] }
+def vector : Option (List MemoryInst) :=
+  ({ kind := .store, place := .space 1, aw := 64, addr := 0, size := 4, align := 4, w := 16, reg := 0, lanes := 2 } : MemoryEffect).vector 2
+    [(11, 1), (12, 2)] (some 9)
+example : vector.isSome = true := by decide +kernel
 
 /-- The bytes 8 to 12 after the store, or `none` for undefined behavior. -/
 def stored (s : Regs) (n : Nat) : Option (List (Value 8)) :=
-  (runFixed vector.store ⟨s, field n⟩).map fun x => (List.range 5).map fun i => x.mem.bytes 0 (8 + i)
+  vector.bind fun A => (runAll A ⟨s, field n⟩).map fun x => (List.range 5).map fun i => x.mem.bytes 0 (8 + i)
 
 -- 28C04: the lane 0 is at the lowest address, and the byte after the vector stays.
-example : stored (regs 8) 4 = some [.val 0x11, .val 0x22, .val 0x33, .val 0x44, .val 0xee] := by decide
--- 28C04: a poison lane makes only its own bytes poison. No byte keeps the 0 of the complete store.
-example : stored ((regs 8).set 16 1 .poison) 4 = some [.poison, .poison, .val 0x33, .val 0x44, .val 0xee] := by decide
+example : stored (regs 8) 4 = some [.val 0x11, .val 0x22, .val 0x33, .val 0x44, .val 0xee] := by decide +kernel
+-- 28C04: a poison lane makes only its own bytes poison.
+example : stored ((regs 8).set 16 1 .poison) 4 = some [.poison, .poison, .val 0x33, .val 0x44, .val 0xee] := by decide +kernel
 -- 28C04: the permission and the alignment are those of the complete range.
-example : stored (regs 8) 3 = none := by decide
-example : stored (regs 10) 4 = none := by decide
+example : stored (regs 8) 3 = none := by decide +kernel
+example : stored (regs 10) 4 = none := by decide +kernel
 
 -- 28C04, 28A13: what the instructions of the importer do, for each vector store.
-example (v : VectorLoad) (kind : v.lane.kind = .store) (pos : 0 < v.lane.size) (x y : World)
-    (fits : ∀ a, v.complete.cell x.regs = some a → a + v.lanes.length * v.lane.size ≤ 2 ^ v.lane.aw)
-    (fresh : ∀ n ∈ v.all :: places v.lanes, n ≠ v.lane.addr ∧ (∀ t ∈ v.lanes, n ≠ t.2.2) ∧ ∀ q, v.lane.place.base = some q → n ≠ q)
-    (run : MemoryRuns v.store x (some y)) : ∃ a, v.complete.cell x.regs = some a ∧
-      y.mem = x.mem.storeLanes v.lane.place.store a v.lane.size v.lane.big (v.lanes.map fun t => x.regs v.lane.w t.2.2) := by
-  have g := v.store_runs kind pos x fits fresh _ run
+example {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat} {A : List MemoryInst} (h : e.vector b l c = some A)
+    (kind : e.kind = .store) (x y : World) (fits : ∀ a, e.cell x.regs = some a → a + e.size ≤ 2 ^ e.aw)
+    (run : MemoryRuns A x (some y)) : ∃ a, e.whole x = some a ∧
+      y.mem = x.mem.storeLanes e.place.store a b e.big (l.map fun p => x.regs (8 * b) p.2) := by
+  have g := MemoryEffect.vector_store_runs h kind x fits
   split at g
-  · cases g
-  · rename_i a e
-    split at g
-    · obtain ⟨z, ez, _, m⟩ := g
-      cases ez
-      exact ⟨a, e, m⟩
-    · cases g
+  · cases (g _).1 run
+  · rename_i a found
+    obtain ⟨s, runs, _⟩ := g
+    cases (runs _).1 run
+    exact ⟨a, found, rfl⟩
 
 /-! ## Accesses with other sizes -/
 

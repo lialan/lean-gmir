@@ -267,6 +267,10 @@ class Program:
     CHOICES = False     # `region_choice.ChoiceProgram` can have choice sites.
     FLOATS = False      # `region_float.FPProgram` can have floating-point sites too.
 
+    def several(self, ins):
+        """`instructions` has a rule for this instruction with several results."""
+        return is_result(ins["opKey"].split(" ")[0])
+
     def __init__(self, graph, names=None, order=None):
         """`order` lists the blocks of the graph in another order. The entry block stays first."""
         instrs = graph["instrs"]
@@ -276,7 +280,7 @@ class Program:
                          and "imm" in ins["reads"][0]}
         self._keys = {ins["id"]: ins["opKey"] for ins in instrs}
         self.index = {ins["id"]: k for k, ins in enumerate(instrs)}
-        if any(len(ins["defs"]) > 1 and not is_result(ins["opKey"].split(" ")[0]) for ins in instrs):
+        if any(len(ins["defs"]) > 1 and not self.several(ins) for ins in instrs):
             raise Unsupported("unmodeled-multi-result")
         defined = {f"{ins['id']}#{k}": t for ins in instrs for k, t in enumerate(ins["defs"])}
         plain, self.size = numbering(instrs)

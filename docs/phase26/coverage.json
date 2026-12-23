@@ -1821,10 +1821,10 @@
    {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean", "GMIR/LoadFacts.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean", "GMIR/MemoryContext.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks", "rowFact_spec"], "owner": "27-A", "baseline": "In production for registers of a program without memory. In a program with memory, a load is a source of facts about bits, and each block has a relation at its entry (28B). See interfaces."},
    {
     "component": "Alias of two accesses",
-    "files": ["integration/region_memory.py"],
-    "names": ["MAY_ALIAS"],
+    "files": ["GMIR/MemoryAlias.lean", "integration/region_memory.py"],
+    "names": ["Span.alias", "Span.alias_sound", "MemRel.evidence", "MAY_ALIAS"],
     "owner": "28C",
-    "baseline": "None at the stage base. The table of the spaces is no statement about two addresses."
+    "baseline": "None at the base of stage G. In production since stage Ccore. The table of the spaces is no statement about two addresses."
    },
    {
     "component": "Pointer addresses in local statements of p0",
@@ -1897,7 +1897,7 @@
     "id": "vector-lanes",
     "status": "AVAILABLE",
     "neededBy": ["28A13", "28A14", "28C04"],
-    "interface": "A fixed vector is the list of its lanes, lane 0 first, and each lane is an integer with its own poison. A vector access gives lane k the bytes from k * element bytes on. Lanes are elements of an LLVM vector and not lanes of a wave.",
+    "interface": "A fixed vector is the list of its lanes, lane 0 first, and each lane is an integer with its own poison. A vector access gives lane k the bytes from k * element bytes on. Lanes are elements of an LLVM vector and not lanes of a wave. GMIR/MemoryVector.lean has it for a pointer and for a frame object.",
     "withoutIt": "No verdict for load-vector-16 and store-vector-16."
    },
    {
@@ -1918,7 +1918,7 @@
     "id": "load-of-several-stores",
     "status": "AVAILABLE",
     "neededBy": ["28B01"],
-    "interface": "A load whose bytes come from several stores has the value that the bytes give together.",
+    "interface": "A load whose bytes come from several stores has the value that the bytes give together. GMIR/MemoryAlias.lean has it (MemRel.gathered).",
     "withoutIt": "No PROVED for the pair endian_little: four byte stores and a load of the word 0x67452301. The value is a theorem in tests/RegionLoads.lean, and the pair endian_big is REFUTED."
    },
    {
@@ -2167,11 +2167,11 @@
     "subcases": [
      {"id": "28A13.1", "text": "Meaning of the effect: Ordinary load and store", "expected": "Lean theorem and PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:MemoryState.load_store", "GMIR/MemoryEffect.lean:MemoryEffect.run_load", "GMIR/MemoryEffect.lean:MemoryEffect.run_store", "GMIR/MemoryEffect.lean:MemoryEffect.run_poison", "GMIR/MemoryEffect.lean:MemoryEffect.run_denied", "GMIR/MemoryProgram.lean:MemoryInst.access_sequential", "tests/test_memory.py:Reader.test_each_field_comes_from_the_operand", "tests/test_memory.py:Effects.test_the_verdicts_agree_with_langref", "tests/test_memory.py:Real.test_verdicts_and_strict_replay"]},
      {"id": "28A13.2", "text": "Meaning of the effect: Extending load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryLoad.lean:MemoryEffect.expand_runs", "tests/test_loads.py:Extensions", "tests/test_loads.py:Bytes.test_the_effect_reads_the_memory_type"]},
-     {"id": "28A13.3", "text": "Meaning of the effect: Truncating store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A13.3", "text": "Meaning of the effect: Truncating store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.truncate_runs", "tests/RegionStores.lean", "tests/test_stores.py:Narrow"]},
      {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:IndexedLoad.expand_runs", "tests/test_memory_forms.py:Indexed", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_address_of_an_indexed_load"]},
-     {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:VectorLoad.expand_runs", "tests/test_memory_forms.py:Vectors", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_accesses_of_a_vector_load"]},
-     {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.indexed_runs", "tests/RegionStores.lean", "tests/test_stores.py:Indexed"]},
+     {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_load_runs", "tests/test_memory_forms.py:Vectors", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_accesses_of_a_vector_load"]},
+     {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_store_runs", "tests/test_stores.py:Vectors", "tests/test_stores.py:Shapes.test_the_program_of_a_vector_access"]},
      {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"},
      {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryFlow.lean:MemoryProgram.refines_of_blocks", "GMIR/MemoryContext.lean:MemorySim.contextual", "tests/test_memory_forms.py:Flow", "tests/test_memory_context.py:Paths.test_the_condition_is_a_premise"]},
      {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"}
@@ -2182,11 +2182,11 @@
     "subcases": [
      {"id": "28A14.1", "text": "Complete effect: Ordinary load and store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:MemoryEffect.run_frame", "GMIR/MemoryProgram.lean:MemoryProgram.covered", "GMIR/MemoryModel.lean:sequential_refuses", "tests/test_memory.py:Kernel.test_a_changed_effect_is_refused", "tests/test_memory.py:Kernel.test_the_echo_shows_a_consistent_change", "tests/test_memory.py:Effects.test_an_unknown_effect_is_named_and_not_dropped", "tests/test_memory.py:Effects.test_a_choice_without_a_rule_is_named", "tests/test_memory.py:Forged.test_changed_evidence_is_rejected"]},
      {"id": "28A14.2", "text": "Complete effect: Extending load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Forged", "tests/test_loads.py:Kernel.test_lean_compares_the_program_with_the_accesses_of_mir", "tests/test_loads.py:Extensions"]},
-     {"id": "28A14.3", "text": "Complete effect: Truncating store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A14.3", "text": "Complete effect: Truncating store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Narrow.test_a_changed_memory_type_is_rejected", "tests/test_stores.py:Reader.test_each_other_store_is_a_gap", "tests/test_stores.py:Kernel.test_the_program_has_the_meaning_of_the_effect"]},
      {"id": "28A14.4", "text": "Complete effect: Indexed load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Indexed.test_a_changed_form_is_rejected", "tests/test_memory_forms.py:Indexed.test_the_reasons", "tests/test_memory_forms.py:Indexed"]},
-     {"id": "28A14.5", "text": "Complete effect: Indexed store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A14.5", "text": "Complete effect: Indexed store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Indexed.test_a_changed_mode_is_rejected", "tests/test_stores.py:Indexed.test_a_dead_update_keeps_the_store", "tests/test_stores.py:Kernel.test_the_program_has_the_meaning_of_the_effect"]},
      {"id": "28A14.6", "text": "Complete effect: Vector load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Vectors.test_a_smaller_effect_is_rejected", "tests/test_memory_forms.py:Vectors.test_the_complete_range_is_the_reason", "tests/test_memory_forms.py:Vectors.test_each_gap_has_a_name"]},
-     {"id": "28A14.7", "text": "Complete effect: Vector store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A14.7", "text": "Complete effect: Vector store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Vectors.test_a_changed_shape_is_rejected", "tests/test_stores.py:Vectors.test_the_range_of_the_access_is_checked", "tests/test_stores.py:Shapes.test_the_program_of_a_vector_access"]},
      {
       "id": "28A14.8",
       "text": "Complete effect: Bulk operations of a fixed length",
@@ -2331,63 +2331,63 @@
    "28C01": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C01.1", "text": "Store 0x11223344, store i8 0xaa at p+1, load", "expected": "0x1122aa44", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C01.2", "text": "p+2 for p+1", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C01.1", "text": "Store 0x11223344, store i8 0xaa at p+1, load", "expected": "0x1122aa44", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "GMIR/MemoryAlias.lean:MemorySim.learn", "tests/test_stores.py:Overlap", "tests/test_stores.py:Overlap.test_a_changed_part_is_rejected"]},
+     {"id": "28C01.2", "text": "p+2 for p+1", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Overlap"]}
     ]
    },
    "28C02": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C02.1", "text": "A narrow store of 0x123456ab", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C02.2", "text": "A store of 4 bytes", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C02.1", "text": "A narrow store of 0x123456ab", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.truncate_runs", "tests/RegionStores.lean", "tests/test_stores.py:Narrow"]},
+     {"id": "28C02.2", "text": "A store of 4 bytes", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Narrow.test_only_the_memory_type_is_written"]}
     ]
    },
    "28C03": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C03.1", "text": "An indexed store: address, new pointer, memory", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C03.2", "text": "The new pointer is dead: the store stays", "expected": "REFUTED if it is removed", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C03.1", "text": "An indexed store: address, new pointer, memory", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.indexed_runs", "tests/RegionStores.lean", "tests/test_stores.py:Indexed"]},
+     {"id": "28C03.2", "text": "The new pointer is dead: the store stays", "expected": "REFUTED if it is removed", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Indexed.test_a_dead_update_keeps_the_store"]}
     ]
    },
    "28C04": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28C04.1", "text": "Store and load of a vector", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C04.2", "text": "Two lanes change places", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C04.3", "text": "An adjacent byte", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C04.4", "text": "A poison lane", "expected": "by the model, or a stated limit", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C04.5", "text": "A larger alignment", "expected": "not PROVED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C04.1", "text": "Store and load of a vector", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_store_runs", "GMIR/MemoryVector.lean:MemoryEffect.vector_load_runs", "GMIR/MemoryStore.lean:MemoryState.storeLanes_get", "tests/RegionStores.lean", "tests/test_stores.py:Vectors", "tests/test_stores.py:Real"]},
+     {"id": "28C04.2", "text": "Two lanes change places", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Vectors", "tests/test_stores.py:Real"]},
+     {"id": "28C04.3", "text": "An adjacent byte", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryState.storeLanes_other", "tests/RegionStores.lean", "tests/test_stores.py:Vectors"]},
+     {"id": "28C04.4", "text": "A poison lane", "expected": "by the model, or a stated limit", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemorySim.poison", "tests/RegionStores.lean", "tests/test_stores.py:Vectors.test_a_poison_lane_is_the_difference", "tests/test_stores.py:Vectors.test_each_gap_has_a_name"]},
+     {"id": "28C04.5", "text": "A larger alignment", "expected": "not PROVED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Vectors.test_the_range_of_the_access_is_checked"]}
     ]
    },
    "28C05": {
     "kind": "T/P/G",
     "subcases": [
-     {"id": "28C05.1", "text": "p and p+4 with 4 bytes", "expected": "no overlap", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C05.2", "text": "p and p+3", "expected": "one common byte", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C05.3", "text": "i8 and i32 at p", "expected": "no forwarding of the complete value", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C05.1", "text": "p and p+4 with 4 bytes", "expected": "no overlap", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryAlias.lean:Span.alias_sound", "tests/RegionStores.lean", "tests/test_stores.py:Widths"]},
+     {"id": "28C05.2", "text": "p and p+3", "expected": "one common byte", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryAlias.lean:Span.alias_sound", "tests/RegionStores.lean", "tests/test_stores.py:Widths"]},
+     {"id": "28C05.3", "text": "i8 and i32 at p", "expected": "no forwarding of the complete value", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryAlias.lean:Span.alias_sound", "tests/RegionStores.lean", "tests/test_stores.py:Widths", "tests/test_stores.py:Kernel.test_a_smaller_store_does_not_replace_a_store"]}
     ]
    },
    "28C06": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C06.1", "text": "Ranges without overlap: forward x", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C06.2", "text": "p can be q", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C06.1", "text": "Ranges without overlap: forward x", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Order"]},
+     {"id": "28C06.2", "text": "p can be q", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_stores.py:Order.test_the_counterexamples_have_overlaps", "tests/test_stores.py:Kernel.test_no_store_can_be_ignored"]}
     ]
    },
-   "28C07": {"kind": "R", "subcases": [{"id": "28C07.1", "text": "p is not q, and q is p+1", "expected": "REFUTED or no verdict", "owner": "28C", "status": "NOT RUN"}]},
+   "28C07": {"kind": "R", "subcases": [{"id": "28C07.1", "text": "p is not q, and q is p+1", "expected": "REFUTED or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryAlias.lean:evidence_sound", "tests/RegionStores.lean", "tests/test_stores.py:Order.test_the_counterexamples_have_overlaps", "tests/test_stores.py:Order.test_the_alignment_is_a_part_of_the_evidence"]}]},
    "28C08": {
     "kind": "P/G",
     "subcases": [
-     {"id": "28C08.1", "text": "A range separates two offsets", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C08.2", "text": "No upper limit, or an addition that can wrap", "expected": "the statement is void", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C08.1", "text": "A range separates two offsets", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryAlias.lean:evidence_sound", "tests/RegionStores.lean", "tests/test_stores.py:Ranges.test_the_range_is_a_part_of_the_evidence"]},
+     {"id": "28C08.2", "text": "No upper limit, or an addition that can wrap", "expected": "the statement is void", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Ranges", "tests/test_stores.py:Kernel.test_no_evidence_for_ranges"]}
     ]
    },
    "28C09": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28C09.1", "text": "A store on one path", "expected": "no old memory fact", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C09.2", "text": "A store on a back edge", "expected": "no old memory fact", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C09.3", "text": "A value that is already in a register", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C09.1", "text": "A store on one path", "expected": "no old memory fact", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Paths.test_the_facts_at_the_entry_of_a_block", "tests/test_stores.py:Kernel.test_no_fact_of_one_edge_only"]},
+     {"id": "28C09.2", "text": "A store on a back edge", "expected": "no old memory fact", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Paths.test_each_loop_duty_names_the_relation_of_the_memories", "tests/test_stores.py:Kernel.test_no_fact_of_one_edge_only"]},
+     {"id": "28C09.3", "text": "A value that is already in a register", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["tests/RegionStores.lean", "tests/test_stores.py:Paths"]}
     ]
    },
    "28C10": {

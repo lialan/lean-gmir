@@ -6,23 +6,24 @@ known bits. [memory.md](memory.md) gives the effect, the state and the claim, wi
 
 ## Indexed and vector loads
 
-There is no second semantics of memory. The family `loads` writes each form as instructions that already have a meaning
+There is no second semantics of memory. The family `loads` writes an indexed load as instructions that already have a meaning
 ([region_load.py](../../integration/region_load.py)), before the search, the proof, the refutation and strict replay see the
 function.
 
 | Form | Instructions |
 | --- | --- |
 | `G_INDEXED_LOAD`, `G_INDEXED_ZEXTLOAD`, `G_INDEXED_SEXTLOAD` | `G_PTR_ADD` of base and offset, then the load. The address is the new one if the last operand is 1 (pre-indexed), and the base if it is 0 (post-indexed). |
-| `G_LOAD` of `<N x iW>` | One load of the complete range, one load for each lane, and a `G_BUILD_VECTOR` of the lanes, which the family `vectors` reads |
+| `G_LOAD` of `<N x iW>` | One load for each lane, and then one load of the complete range ([region_memory.py](../../integration/region_memory.py)) |
 
-[MemoryForms.lean](../../GMIR/MemoryForms.lean) states what each form means and proves that the instructions compute it:
-`IndexedLoad.expand_runs` and `VectorLoad.expand_runs`. A test compares the instructions of the importer with `expand` in these
-theorems.
+`IndexedLoad.expand_runs` in [MemoryForms.lean](../../GMIR/MemoryForms.lean) and `MemoryEffect.vector_load_runs` in
+[MemoryVector.lean](../../GMIR/MemoryVector.lean) state what each form means and prove that the instructions compute it. A test
+compares the instructions of the importer with the lists in these theorems. [stores.md](stores.md) says when the new function has
+the load of the complete range.
 
 - An indexed load has two results of one execution: the value and the new address. If the access is undefined, the complete
   instruction is undefined.
 - A vector load is one access. The alignment and the permission are those of the complete range, also if nothing reads some
-  lane. The first load decides this, and nothing reads its value.
+  lane. The load of the complete range decides this, and nothing reads its value.
 - Lane 0 is at the lowest address. A poison byte makes only its own lane poison.
 - The lanes are elements of one LLVM vector. They are not EXEC lanes and not waves.
 
@@ -32,7 +33,7 @@ their results say nothing about code that AMDGPU generates.
 
 These forms have no model and get no verdict: elements that are not whole bytes, vectors of pointers, an extending vector load,
 a register with more elements than the memory type, a memory type with another shape, an alignment that is not a power of two,
-more than 1024 bits, and each gap of the scalar load. The stores of these forms
+and each gap of the scalar load. The stores of these forms
 belong to package C: [stores.md](stores.md) has indexed stores, and [resize.md](resize.md) has vector stores.
 
 ## Facts across blocks
@@ -142,7 +143,7 @@ pair, except the two sides with two memory operands (`vector_gap_two`), which te
 | 28B12 | Four historical cases P and their mutants R. `two_select` P, `two_select_small`, `two_select_mixed` R |
 | 28A13.2, 28A14.2 (extending load) | `MemoryEffect.expand_runs` T, `test_loads.Extensions` P and R, the changed evidence of `test_loads.Forged` |
 | 28A13.4, 28A14.4 (indexed load) | `IndexedLoad.expand_runs` T, `index_*` P and R; `index_new`, `index_alignment` R, `index_volatile` G, `test_a_changed_form_is_rejected` |
-| 28A13.6, 28A14.6 (vector load) | `VectorLoad.expand_runs` T, `vector_lane*`, `vector_16_*`, `vector_after_store*` P and R; `vector_new_range`, `vector_unused_new`, `vector_lane_alignment` R, `vector_gap_*` G, `test_a_smaller_effect_is_rejected` |
+| 28A13.6, 28A14.6 (vector load) | `MemoryEffect.vector_load_runs` T, `vector_lane*`, `vector_16_*`, `vector_after_store*` P and R; `vector_new_range`, `vector_unused_new`, `vector_lane_alignment` R, `vector_gap_*` G, `test_a_smaller_effect_is_rejected` |
 | 28A13.9, 28A14.9 (access under a condition) | `MemorySim.contextual` T, `guard_*`, `path_*` P and R, `test_a_changed_condition_is_rejected`, `test_a_changed_entry_is_rejected` |
 | 28A15.2 (a redundant load) | `test_loads.Repeated`, `vector_twice`, `flow_repeat` P |
 

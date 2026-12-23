@@ -194,6 +194,14 @@ def build():
     pair("unsure_copy", UNSURE + "copy 8 %q, %p", UNSURE + "copy 8 %q, %p" + UNUSED, OPEN)
     pair("unsure_copy_other", UNSURE + "copy 8 %q, %p", UNSURE + "copy 8 %q, %p\n%h1:_(i32) = G_ADD %x, %y\n"
          "%i:_(i1) = G_ICMP intpred(ult), %h1(i32), %x\n%w:_(i32) = G_SELECT %i(i1), %x, %y\n%d = %q + 4\nstore i32 %w, %d, align 1", OPEN)
+    # The same with a vector access: only the last lane can be poison.
+    lanes = ("%g:_(i32) = nuw G_ADD %x, %y\n%v:_(<2 x i32>) = G_BUILD_VECTOR %y(i32), %g(i32)\n"
+             "G_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>), align 4, addrspace 1)\n")
+    pair("unsure_copy_lane", lanes + "copy 8 %q, %p", lanes + "copy 8 %q, %p" + UNUSED, OPEN)
+    loaded = lanes + ("%w:_(<2 x i32>) = G_LOAD %p(p1) :: (load (<2 x s32>), align 4, addrspace 1)\n"
+                      "%w0:_(i32), %w1:_(i32) = G_UNMERGE_VALUES %w(<2 x i32>)\n"
+                      "store i32 %x, %l\n%b = %l + 4\nstore i32 %w1, %b\ncopy 8 %q, %l")
+    pair("unsure_copy_loaded_lane", loaded, loaded + UNUSED, OPEN)
     pair("sure_copy", UNSURE.replace("nuw ", "") + "copy 8 %q, %p", UNSURE.replace("nuw ", "") + "copy 8 %q, %p" + UNUSED, PROVED)
 
     # No meaning here: the length, the size and the attributes.

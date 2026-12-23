@@ -40,15 +40,19 @@ lines. docs/phase26/coverage.json has the quotes for `stores` and `constants`, a
   memory type and a G_ANYEXT. So the high bits have the rule of G_ANYEXT in region_choice.py: one arbitrary value
   for each execution of the load.
 * MachineVerifier.cpp:1277-1287: an extending load reads fewer bits than its result, and a G_LOAD not more.
-* GenericOpcode.md:891, G_STORE: "If the stored value size is greater than the memory size, the high bits are
-  implicitly truncated". MachineVerifier.cpp:1303-1307: a G_STORE does not write more bytes than its value has.
-* GenericOpcode.md:869 and 910, G_INDEXED_LOAD and G_INDEXED_STORE: the new address is the base plus the offset. The
-  access is at the base if the last operand is 0 (post-indexed), and at the new address if it is 1 (pre-indexed).
-  GenericOpcodes.td:1446 gives the order of the operands: value, base, offset, mode.
 * AMDGPULegalizerInfo.cpp:571-603, shouldWidenLoad: "A load is known dereferenceable up to the alignment". The target uses this
   only for a size that is no power of two. The model has no such permission, so it could refute a correct legalizer output.
+* GenericOpcode.md:884-885, G_STORE: "If the stored value size is greater than the memory size, the high bits are
+  implicitly truncated". MachineVerifier.cpp:1301-1304: a G_STORE does not write more bytes than its value has.
+* GenericOpcode.md:869-871 and 905, G_INDEXED_LOAD and G_INDEXED_STORE: the new address is the base plus the offset. The
+  access is at the base if the last operand is 0 (post-indexed), and at the new address if it is 1 (pre-indexed).
+  GenericOpcodes.td:1446-1449 gives the order of the operands: value, base, offset, mode.
 * LangRef, load and store: an access with a wrong alignment is undefined. The bytes of an integer are in
   the order of the data layout, which is little-endian for AMDGPU.
+* LangRef.md:4953-4965, vector type: the elements have the layout of an array if they are byte sized, and there is no padding.
+  "For little endian element zero is put in the least significant bits of the integer", so it is at the lowest address.
+  The alignment and the range of the access are those of the complete vector. LangRef does not say what one poison element
+  does to the bytes of the others. As in an array, each element has its own bytes here, and only these become poison.
 * LangRef, alloca: the memory is not initialized, and it is released when the function returns.
 
 A byte of a frame object that is not initialized is `undef` in LangRef and poison in GMIR/MemoryProgram.lean. Poison
@@ -56,6 +60,7 @@ permits more. So a proof needs that the old side never reads such a byte (`unini
 needs that the new side never reads one (`MemoryProgram.readsDefined`).
 """
 import json
+import math
 import re
 
 import proof
@@ -74,9 +79,12 @@ from target import byte_order
 
 ACCESS = re.compile(
     r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE|G_INDEXED_STORE [01]) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
-    r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?|unknown-address)"
+    r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?|unknown-address|`[^`]*`)"
     r"(?: [+-] [0-9]+)?)?(?:, align (?P<align>[1-9][0-9]*))?(?:, addrspace (?P<space>[1-9][0-9]*))?\)"
     r" \[(?P<defs>[^\[\]]*) <- (?P<reads>[^\[\]]*)\]")
+# A load or a store of a vector. region_vector.py leaves it as one instruction with an operand or a result for each lane.
+VECTOR = re.compile(r"(?P<head>G_LOAD|G_STORE) :: \((?P<kind>load|store) \(<(?P<n>[1-9][0-9]*) x [si](?P<w>[1-9][0-9]*)>\)(?P<rest>.*) "
+                    r"\[(?P<types>[^\[\]]*)\] \[(?P<now>[^\[\]]*)\]")
 ATTRIBUTE = re.compile(r"\((?:[^()]*\b(?:non-temporal|dereferenceable|invariant)\b|\"[^\"]*\" )|, (?:basealign|![a-z])")
 ATOMIC = re.compile(r"\b(?:syncscope|unordered|monotonic|acquire|release|acq_rel|seq_cst)\b")
 # The rule for the high bits of a register that is wider than the memory type.
@@ -237,6 +245,34 @@ def access(ins, frames, choices):
         raise Unsupported(f"{name}: {ins['id']}")
     if any(e.get("volatile") for e in ins["effects"]["events"]):
         gap("volatile-effect")
+    vector = VECTOR.fullmatch(key)
+    if vector:
+        n, w = int(vector["n"]), int(vector["w"])
+        form, load = f"<{n} x i{w}>", vector["head"] == "G_LOAD"
+        values = [dict({"def": f"{ins['id']}#{k}"}, type=t) for k, t in enumerate(ins["defs"])] if load else ins["reads"][:-1]
+        # An older compiler prints the element type `s32` for `i32`.
+        types = re.sub(r"<([0-9]+) x s([0-9]+)>", r"<\1 x i\2>", vector["types"])
+        # region_load.py makes the lanes before region_pointer.py, so region_vector.py wrote these types: reads -> results.
+        reads, _, result = types.partition(" -> ")
+        pointer = reads.split(", ")[-1]
+        if (reads, result) != ((pointer, form) if load else (f"{form}, {pointer}", "")):
+            gap("unmodeled-memory-operand")
+        if w % 8:
+            gap("unmodeled-memory-width")
+        if n < 2 or [v["type"] for v in values] != [f"i{w}"] * n:
+            gap("unmodeled-memory-operand")
+        # One access to the complete range. `MemoryProgram` divides it into its lanes.
+        bits = n * w
+        key = (f"{vector['head']} :: ({vector['kind']} (s{bits}){vector['rest']} [" +
+               (f"i{bits} <- {pointer}]" if load else f" <- i{bits}, {pointer}]"))
+        complete = dict({"def": ins["id"] + "!vector"}, type=f"i{bits}")
+        out = access(dict(ins, opKey=key, defs=[f"i{bits}"] if load else [],
+                          reads=[ins["reads"][0]] if load else [complete, ins["reads"][-1]]), frames, ())
+        if any("def" not in v for v in values):
+            gap("unmodeled-memory-operand")
+        if any(source(x) in choices for x in ins["reads"]):
+            gap("ambiguous-undefined-value")
+        return dict(out, value=complete, lanes=values)
     m = ACCESS.fullmatch(key)
     if not m:
         op = key.partition(" ")[0]
@@ -474,13 +510,22 @@ def uninitialized(graph, found):
 
 
 class MemoryProgram(ChoiceProgram):
-    """One side as `GMIR.MemoryProgram`. An access is the instruction ("access", effect)."""
+    """One side as `GMIR.MemoryProgram`. An access is the instruction ("access", effect).
 
-    def __init__(self, graph, memory):
+    `whole` adds the load of the complete range to each vector access. It does not change the meaning if the alignment
+    is large enough (`MemoryEffect.vector` in GMIR/MemoryVector.lean). The old side always has it, so that a vector access of
+    the new side with a smaller alignment has a partner.
+    """
+
+    def __init__(self, graph, memory, whole=False):
+        self.whole = whole
         self.graph, self.found = graph, effects(graph)
         self.objects = [f["object"] for f in memory["frames"]]
         super().__init__(graph)
         self.require_supported()
+
+    def several(self, ins):
+        return "lanes" in self.found.get(ins["id"], ()) or super().several(ins)
 
     def register(self, read):
         atom = self.atom(read)
@@ -488,10 +533,38 @@ class MemoryProgram(ChoiceProgram):
             raise Unsupported("unmodeled-memory-operand")
         return atom[2], atom[1]
 
+    def lanes(self, name):
+        """The lanes and the complete range of a vector access: [(effect, offset of the lane or None)]."""
+        def own(key, w):
+            return self.names[key] if key in self.names else self.fresh(key, w)
+        e = self.found[name]
+        (aw, addr), count, origin, place = self.register(e["address"]), len(e["lanes"]), self.index[name], e["place"]
+        if place[0] == "frame":
+            place = "frame", self.objects.index(place[1]), self.names[place[2]]
+        size, rows = e["size"] // count, []
+        for k, value in enumerate(e["lanes"]):
+            w, reg = self.register(value)
+            rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=own(f"{name}!a{k}", aw), size=size,
+                              align=math.gcd(e["align"], k * size), w=w, reg=reg, origin=origin), k * size))
+        if self.whole or e["align"] < e["size"]:
+            w = 8 * e["size"]
+            rows.append((dict(kind="load", place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
+                              reg=own(name + "!vector", w), origin=origin), None))
+        return addr, rows
+
     def instructions(self, ins):
         if not is_access(ins):
             return super().instructions(ins)
         e, first, more = self.found[ins["id"]], [], []
+        if "lanes" in e:
+            # `MemoryEffect.vector` in GMIR/MemoryVector.lean
+            addr, rows = self.lanes(ins["id"])
+            for lane, at in rows:
+                if at is not None:
+                    w = lane["aw"]
+                    first.append((w, lane["addr"], ("op", "G_ADD", w, [("in", addr, w), ("lit", w, format(at, f"0{(w + 3) // 4}x"))])))
+                first.append(("access", lane))
+            return first
         if "truncate" in e:
             # `MemoryEffect.truncate` in GMIR/MemoryStore.lean: the low bits, then a store of these bytes.
             (w, reg), v = self.register(e["truncate"]), width(e["value"]["type"])
@@ -525,6 +598,9 @@ class MemoryProgram(ChoiceProgram):
                 if name not in self.found:
                     continue
                 e, bytes_ = self.found[name], None
+                if "lanes" in e:
+                    rows += [(dict(lane, extend="none"), None) for lane, _ in self.lanes(name)[1]]
+                    continue
                 (aw, addr), place = self.register(e["address"]), e["place"]
                 w, reg = self.register(e["value"])
                 if e["extend"] != "none":
@@ -574,7 +650,7 @@ def programs(graphs, request):
     memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
     require(memory and given and given.get("layout") == LAYOUT and "addressSpaces" in given, "contract.memory")
     require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
-    sides = {s: MemoryProgram(graphs[s], memory) for s in ("old", "new")}
+    sides = {s: MemoryProgram(graphs[s], memory, whole=s == "old") for s in ("old", "new")}
     if region_partial.needs_check(*sides.values()):
         # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean), and
         # `MemoryProgram.refutes` examines no operand range.
@@ -592,6 +668,8 @@ RULES = {
     "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1),
     # GMIR/MemoryAlias.lean
     "learn": (0, 0),
+    # GMIR/MemoryVector.lean
+    "poison": (0, 0), "forgetChoice": (1, 0),
     # GMIR/MemoryLoad.lean
     "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0),
     # GMIR/MemoryMerge.lean
@@ -601,7 +679,7 @@ RULES = {
     # GMIR/MemorySummary.lean
     "region": (None, 0),
     # GMIR/MemorySites.lean
-    "oldSite": (1, 0), "newSite": (0, 1),
+    "newSite": (0, 1),
     # GMIR/MemoryBulk.lean
     "passed": (1, 0), "safe": (0, 1), "distant": (0, 0), "rewrite": (1, 0), "between": (1, None)}
 DECIDE = "(by decide +kernel)"
@@ -704,14 +782,18 @@ def lean_step(rule, step, old, new, at):
     if rule == "learn":
         require(before == target, "memory step relation")
         return f"MemorySim.learn (D := {before}) {known} {DECIDE}"
+    if rule == "poison":
+        return f"MemorySim.poison (D := {before}) (D' := {target}) {known} {triples(step['outs'], 3, 'outs')} {DECIDE}"
     if rule in ("oldOnly", "newOnly"):
         return det(f"InstsSim.{rule} {DECIDE}", old, new)
     if rule == "pair":
         return det(same(old[0], new[0], target), old, new)
     if rule == "site":
         return pure(f"ChoicesSim.same {DECIDE}", old, new)
-    if rule in ("oldSite", "newSite"):
+    if rule == "newSite":
         return pure(f"ChoicesSim.{rule} {DECIDE}", old, new)
+    if rule == "forgetChoice":
+        return f"MemorySim.forgetChoice (D := {before}) (D' := {target}) {known} (i := {old[0]}) {DECIDE}"
     if rule == "again":
         a, outs = step["of"], triples(step["outs"], 3, "outs")
         return (f"MemorySim.again {known} (D := {before}) (D' := {target}) (a := {a}) (b := {new[0]}) (D₁ := ⟨K, {outs}, [], [], []⟩) "

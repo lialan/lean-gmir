@@ -315,7 +315,8 @@ class Effects(MemoryPairs, unittest.TestCase):
     REASON = dict(
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
-        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand")
+        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand",
+        vector_store="unmodeled-memory-operand")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
         for name, reason in self.REASON.items():
@@ -478,7 +479,8 @@ FORGERIES = [
 class Real(unittest.TestCase):
     """Changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners.
 
-    The first 13 are those of stage A. The eight pairs with an extending load came with stage Bcore."""
+    The first 13 are those of stage A. The eight pairs with an extending load came with stage Bcore, and the eight divisions of
+    vectors with stage Ccore."""
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
     SEARCH = "memory: block 0 has no proof with these rules"
     # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
@@ -491,11 +493,13 @@ class Real(unittest.TestCase):
             ("zextload_from_inreg", "zext_inreg_8_zextload_s8", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s16",
              "zext_inreg_16_zextload_s32"), "PROVED"),
         "prelegalizer-combiner-divrem": dict.fromkeys(("test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem",
-                                                       "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv"), SEARCH),
+                                                       "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv",
+                                                       *(f"test_{x}_v{n}" for x in ("sdiv_srem", "srem_sdiv", "udiv_urem", "urem_udiv")
+                                                         for n in (2, 4))), SEARCH),
         "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="unmodeled-opcode")}
 
     def test_verdicts_and_strict_replay(self):
-        self.assertEqual(sum(map(len, self.WANT.values())), 21)
+        self.assertEqual(sum(map(len, self.WANT.values())), 29)
         with tempfile.TemporaryDirectory() as d:
             def one(name):
                 out = Path(d) / name

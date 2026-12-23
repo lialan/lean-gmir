@@ -252,8 +252,11 @@ def build():
             invariant="%a = load i32 %p, invariant",
             nontemporal="%a = load i32 %p, non-temporal",
             no_operand="%a:_(i32) = G_LOAD %p(p1)",
+            vector_load="%a:_(<2 x p1>) = G_LOAD %p(p1) :: (load (<2 x p1>), addrspace 1)",
+            vector_store="%v:_(<2 x p1>) = G_BUILD_VECTOR %p(p1), %q(p1)\nG_STORE %v(<2 x p1>), %p(p1) :: (store (<2 x p1>), addrspace 1)",
             ).items():
-        # Truncating and indexed stores have a model: `narrow_*` and `index_*` of store_cases.py.
+        # Truncating and indexed stores and vectors of integers have a model: `narrow_*`, `index_*` and `vector_*` of store_cases.py.
+        # Indexed loads have one in form_cases.py, and copies of a fixed length in bulk_cases.py.
         # With a register result, a dropped effect would give PROVED here: the results are equal.
         pair("effect_" + name, text + "\n" + more, more, OPEN)
         pair("effect_" + name + "_new", more, text + "\n" + more, OPEN)

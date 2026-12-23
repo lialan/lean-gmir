@@ -112,7 +112,7 @@ import GMIR.MemoryStore
 import GMIR.MemoryForms
 import GMIR.FPRefute
 import GMIR.MemoryModel
-import GMIR.MemoryLanes
+import GMIR.MemoryVector
 import GMIR.MemoryWeave
 import GMIR.MemoryOrigin
 import GMIR.MemoryResize

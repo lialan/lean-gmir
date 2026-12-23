@@ -16,29 +16,61 @@ of instructions with one plain `MemoryEffect` from each store. A theorem in
 | --- | --- | --- |
 | `G_STORE`, equal widths | The store | `MemoryEffect.run_store` |
 | `G_STORE`, wider register | The low bits into a new register, then the store of this register | `MemoryEffect.truncate_runs` |
-| `G_STORE` of `<N x iW>` | A store of 0 to the complete range, then one store for each lane | `VectorLoad.store_runs` ([resize.md](resize.md)) |
 | `G_INDEXED_STORE` | The new address, then the store at the base (mode 0) or at the new address (mode 1) | `MemoryEffect.indexed_runs` |
+| `G_STORE`, `G_LOAD` of a vector | For each lane its address and one access, then one load of the complete range | `MemoryEffect.vector_store_runs`, `vector_load_runs` |
 
 The memory operand gives the number of bytes. Each other byte stays
 (`MemoryState.store_other`). A stored poison value makes the bytes poison, and it is
 not undefined behavior.
 
 An indexed store has two results: the new address and the bytes. If nothing uses the
-new address, the store is still there.
+new address, the store is still there. The AMDGPU legalizer refuses `G_INDEXED_STORE`, and
+no AMDGPU combine makes one. So the pairs `index_*` are an abstract model: they have the
+generic meaning of the opcode in a module for AMDGPU before the legalizer, and they are no
+result about code that LLVM makes for AMDGPU.
 
 No verdict:
 
 | Form | Answer |
 | --- | --- |
-| Vector store with a type outside [resize.md](resize.md) | `unmodeled-memory-operand` |
+| A vector of pointers, a memory type with another shape than the register | `unmodeled-memory-operand` |
 | A memory type with a part of a byte, or wider than the register | `unmodeled-memory-width` |
 | An indexed store whose address is a frame object | `escaped-object` |
 | A store of a value that has more than one possible value | `ambiguous-undefined-value` |
 | Volatile, atomic | `volatile-effect`, `atomic-effect` |
 
-`MemoryState.storeLanes` gives the layout of a vector of fixed length, and
-`storeLanes_get` and `storeLanes_other` are the round trip and the bytes outside. This
-is what a vector store writes. A poison lane makes only its own bytes poison.
+## Vectors
+
+A vector access is one access to its complete range
+([MemoryVector.lean](../../GMIR/MemoryVector.lean)). Each lane has a register of its own
+([vectors.md](../phase27/vectors.md)). `MemoryState.storeLanes` gives the layout: the lane
+0 is at the lowest address, and no byte is between two lanes. `storeLanes_get` is the round
+trip, and `storeLanes_other` is about the bytes outside.
+
+The importer writes one access for each lane. The access has undefined behavior exactly if
+the complete range has: a wrong alignment, an address range that goes around the end of the
+address space, or a byte without permission. The lanes alone do not see the second
+condition. So a load of the complete range follows them, into a register that nothing uses.
+The old function always has it. The new function has it if the alignment is less than the
+size of the vector. With a larger alignment, an aligned address is never near the end. The
+theorems cover both lists.
+
+**Poison.** A poison lane makes only its own bytes poison, and a poison byte makes only its
+own lane poison. The step `poison` relates a poison register of the old function to each
+value of the new function. These cases have no verdict:
+
+- A lane without a value (`G_IMPLICIT_DEF` before a freeze): `ambiguous-undefined-value`. The
+  model of memory has poison and no `undef`.
+- The old function stores a poison lane, and the new function does not write these bytes
+  (`vector_poison_deleted`). This is correct, and no rule proves it.
+- A part of the bits of a lane is poison. A register is poison as a whole.
+- The poison comes from another instruction than a left shift by a constant that is at least
+  the width. The importer writes a poison lane as this shift, and `Inst.poisons` knows only
+  this form.
+
+LangRef gives a vector with byte-sized elements the layout of an array. It has no sentence
+about the bytes of the other elements if one element is poison. The model treats each
+element as its own value, as in an array.
 
 ## Alias answers
 
@@ -98,6 +130,13 @@ and the obligations of a loop point to it (`composition.entry`).
 
 ## Limits
 
+- The search does not find a partner for an address that only the new function calculates
+  before its first access (`vector_copy_early`, no verdict).
+- Two scalar stores with a small alignment do not give a vector store
+  (`vector_weak_back`, no verdict). They can go around the end of the address space. No
+  object is there, so this is no refutation.
+- The known bits of a load can name one register. A load with bytes of two different unknown
+  registers, for example across two lanes, has no proof. The wrong value is still refuted.
 - No rule moves a load of the new side before the first load of the old side
   (`loop_hoist_apart`, no verdict).
 - A bound needs at most three steps back through the definitions.
@@ -105,18 +144,19 @@ and the obligations of a loop point to it (`composition.entry`).
 - The claim needs that no other agent changes the memory
   (`interference: no-other-agent`).
 
-## Ledger of 28C01 to 28C09, without 28C04
+## Ledger of 28C01 to 28C09
 
 P is proved, R is refuted, G is no verdict, T is a theorem in `RegionStores.lean`. The
 names are pairs of `store_cases.py`. The expected results were written before the first run.
-One changed after it: `loop_hoist_apart` is a correct pair, and it has no verdict.
+Three changed after it: `loop_hoist_apart`, `vector_copy_early` and `vector_poison_deleted`
+are correct pairs, and they have no verdict.
 
 | Item | Evidence |
 | --- | --- |
 | 28C01 | Both values T. `overlay` P, `overlay_moved` R by the register, `overlay_moved_memory` R by memory only, `overlay_any` P for each stored word, `overlay_stale`, `overlay_order`, `overlay_any_wrong` R |
-| 28C02 | The bytes T. `narrow`, `narrow_any*`, `narrow_half*`, `narrow_mask` P, `narrow_wide*`, `narrow_size`, `narrow_high_byte`, `narrow_mask_small`, `narrow_deleted`, `narrow_new`, `narrow_merge` R |
-| 28C03 | Both modes T. `index_pre*`, `index_post*`, `index_dead`, `index_dead_pre`, `index_forward` P. `index_mode*`, `index_update_wrong`, `index_dead_deleted*`, `index_live_deleted`, `index_value`, `index_new` R |
-| 28C04 | Layout, swapped lanes, next byte, poison lane and round trip T. The verdicts are in [resize.md](resize.md). |
+| 28C02 | The bytes T. `narrow`, `narrow_any*`, `narrow_half*`, `narrow_mask` P, `narrow_wide*`, `narrow_size`, `narrow_high_byte`, `narrow_mask_small`, `narrow_deleted`, `narrow_new`, `narrow_merge` R. Registers of 16 and 64 bits and local memory: `narrow_short`, `narrow_long`, `narrow_local` P, `narrow_*_wide` R |
+| 28C03 | An abstract model, see above. Both modes T. `index_pre*`, `index_post*`, `index_dead`, `index_dead_pre`, `index_forward` P. `index_mode*`, `index_update_wrong`, `index_dead_deleted*`, `index_live_deleted`, `index_value`, `index_new` R |
+| 28C04 | Both accesses and the layout T. `vector_scalars*`, `vector_round`, `vector_round_scalar`, `vector_round_byte`, `vector_copy`, `vector_beside`, `vector_half*`, `vector_three*`, `vector_weak`, `vector_aligned_back`, `vector_load_unused`, `vector_poison`, `vector_poison_lane`, `vector_choice_dead`, `vector_quad*`, `vector_long`, `vector_frame` P. `vector_swapped*`, `vector_round_swapped`, `vector_wide`, `vector_inside`, `vector_deleted`, `vector_new`, `vector_aligned`, `vector_aligned_scalars`, `vector_load_new`, `vector_load_aligned`, `vector_poison_back`, `vector_choice_dead_swapped`, `vector_quad*_swapped`, `vector_long_swapped`, `vector_frame_swapped` R. `vector_undefined`, `vector_pointers`, `vector_volatile` G |
 | 28C05 | The answers T. `next_word`, `last_byte_below`, `last_byte_itself`, `start_wide` P, `last_byte`, `last_byte_old`, `start_narrow`, `start_dead` R |
 | 28C06 | What `apart` permits T. `order_apart*`, `order_last` P, `order_free`, `order_moved` R |
 | 28C07 | `distinct_aligned` P, `distinct_weak`, `distinct_half` R with addresses 1 to 3 bytes apart, `distinct_other_path`, `distinct_unknown` R. The false claim for `q = p + 1` T. |
@@ -127,10 +167,36 @@ An interpreter of the MIR text that shares no code with the pipeline checks each
 Each test of `Kernel` in `test_stores.py` replaces a rule of the search with a wrong one,
 and Lean rejects the proposals.
 
+## Real workloads
+
+The two pairs are unchanged copies from the local corpus `corpus5`. The compiler of the corpus is another build than the
+pin: it prints `s32` for `i32`, and its combiner drops the IR pointer of the memory operand, which the LLVM test at the pin
+expects. No rule uses this pointer.
+
+`combine-extract-vector-load` is a test of LLVM for the AMDGPU prelegalizer combiner. The
+combiner loads one lane of `<4 x s32>` or `<2 x s32>` instead of the vector.
+`test_stores.Real` runs its three functions with strict replay, and they are `PROVED`. At
+the base of stage G they had no verdict.
+
+Two of the functions load from the address 0. With the wrong lane, they have no verdict: the
+model has no object at the address 0, so there is no counterexample. The same functions at
+the address 4096 are `REFUTED` with the wrong lane, and `PROVED` with the correct lane.
+
+`prelegalizer-combiner-shuffle` is another test of this combiner. In four functions the combiner removes a shuffle and its
+undefined operand. They are `PROVED`. With a wrong lane they have no verdict: a
+refutation covers each value of an undefined value of the old function, and 16 bits in eight elements are too many. The other two functions store an
+undefined lane, which the model of memory does not have (`ambiguous-undefined-value`).
+
+The eight vector functions of `prelegalizer-combiner-divrem` have a model now and no proof, as the six scalar functions: the
+combiner changes two divisions to `G_SDIVREM` or `G_UDIVREM`, and no memory rule is missing. The owner is 28D.
+
 ## Owners of open items
 
 | Item | Owner |
 | --- | --- |
+| A store of a poison lane that the new function does not have | Batch C |
+| Forwarding, dead stores and joined accesses as a complete family (28C10 to 28C13) | Batch C |
+| Effect summary of a region (28C14, 28C15) | C4 |
 | Bulk operations | None, see [bulk.md](bulk.md) |
 
 ## Commands

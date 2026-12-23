@@ -1,27 +1,36 @@
 """Stores, overlaps, alias facts and facts of several blocks in the function theorem (28C01 to 28C09).
 
-test_vector_stores.py has 28C04.
-
 The production classes run the pairs of store_cases.py through `gmir diff` and strict replay. Each verdict is compared with
 `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader` and
 `Kernel` test the trusted importer and the Lean text: a search that believes a wrong alias fact gets no proof.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+from pathlib import Path
 import random
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import flag_cases
 import memory_cases
 import region_alias_search
+import region_fixtures as fx
 import region_memory
 import region_memory_search
 import region_program
+import region_replay
 import store_cases
 import test_memory
-from test_memory import JOBS, State, allowed, width
+import test_memory_registry
+from region_core.canon import RegionError
+from slots import each
+from test_memory import State, allowed, replay, width
+from test_region_replay import edit
+from test_regions import gmir
 
 CASES = store_cases.build()
 PLACES = (0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1008, 0x1010, 0x2000)
@@ -47,6 +56,42 @@ STORE = re.compile(r"(?:(%\d+):_\(p\d\) = )?G_(INDEXED_)?STORE (%\d+)\(\w+\), (%
 LOAD = re.compile(r"(%\d+):_\((\w+)\) = G_LOAD (%\d+)\(p\d\) :: \(load \(s(\d+)\)(?:, align (\d+))?(?:, addrspace (\d))?\)")
 
 
+VSTORE = re.compile(r"G_STORE (%\d+)\(<\d+ x i\d+>\), (%\d+)\(p\d\) :: \(store \(<(\d+) x s(\d+)>\)"
+                    r"(?:, align (\d+))?(?:, addrspace (\d))?\)")
+VLOAD = re.compile(r"(%\d+):_\(<\d+ x i\d+>\) = G_LOAD (%\d+)\(p\d\) :: \(load \(<(\d+) x s(\d+)>\)"
+                   r"(?:, align (\d+))?(?:, addrspace (\d))?\)")
+
+
+def lanes(line, regs, state):
+    """One instruction with a vector operand, on lists of lanes. "undefined", or None if this is another instruction."""
+    if m := VSTORE.fullmatch(line) or VLOAD.fullmatch(line):
+        store = line.startswith("G_STORE")
+        count, size = int(m[3]), int(m[4]) // 8
+        # One access: the alignment and the permission are those of the complete vector.
+        keys = state.access(int(m[6] or 0), regs[m[2]], count * size, int(m[5] or count * size), 2 if store else 1)
+        if keys is None:
+            return "undefined"
+        rows = [keys[k * size:(k + 1) * size] for k in range(count)]
+        if store:
+            for row, value in zip(rows, regs[m[1]]):
+                state.cells.update({k: None if value is None else value >> 8 * n & 255 for n, k in enumerate(row)})
+        else:
+            found = [[state.cells.get(k) for k in row] for row in rows]
+            regs[m[1]] = [None if None in x else sum(b << 8 * k for k, b in enumerate(x)) for x in found]
+        return "done"
+    if m := re.fullmatch(r"(%\d+):_\([^=]*\) = (G_BUILD_VECTOR|G_SHUFFLE_VECTOR|G_EXTRACT_VECTOR_ELT) (.*)", line):
+        args = [regs[x] for x in re.findall(r"%\d+", m[3])]
+        if m[2] == "G_BUILD_VECTOR":
+            regs[m[1]] = args
+        elif m[2] == "G_SHUFFLE_VECTOR":
+            mask = re.search(r"shufflemask\((.*)\)", m[3])[1].split(", ")
+            regs[m[1]] = [None if x == "undef" else (args[0] + args[1])[int(x)] for x in mask]
+        else:
+            regs[m[1]] = args[0][args[1]] if args[1] is not None and args[1] < len(args[0]) else None
+        return "done"
+    return None
+
+
 def run(lines, state):
     """(result register or None, bytes outside the frame), or "undefined"."""
     lines = [x for x in lines if not x.startswith("stack: ")]
@@ -70,6 +115,9 @@ def run(lines, state):
                     continue
             came, block = block, line.split("%")[-1]
             at = lines.index(block + ":") + 1
+        elif done := lanes(line, regs, state):
+            if done == "undefined":
+                return done
         elif m := STORE.fullmatch(line):
             value, base, size = regs[m[3]], regs[m[4]], int(m[7]) // 8
             place = base
@@ -104,6 +152,9 @@ def run(lines, state):
             if op == "G_CONSTANT":
                 regs[name] = int(text.split()[-1]) % (1 << w)
                 continue
+            if op == "G_IMPLICIT_DEF":
+                regs[name] = 0      # One possible value. In the pairs with a verdict nothing uses it.
+                continue
             values = [regs[x] for x in args]
             if None in values:
                 regs[name] = None
@@ -115,7 +166,7 @@ def run(lines, state):
                 continue
             kind = re.search(r"intpred\((\w+)\)", text)
             regs[name] = {
-                "COPY": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_SEXT": lambda: signed(a, narrow),
+                "COPY": lambda: a, "G_FREEZE": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_SEXT": lambda: signed(a, narrow),
                 "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
                 "G_SUB": lambda: a - b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b,
                 "G_ICMP": lambda: int({"ne": a != b, "eq": a == b, "ult": a < b}[kind[1]])}[op]() % (1 << w)
@@ -123,6 +174,7 @@ def run(lines, state):
 
 class StorePairs(test_memory.MemoryPairs):
     """`IDS` selects the pairs of one class."""
+    MODULE = staticmethod(store_cases.module)
 
     @classmethod
     def setUpClass(cls):
@@ -173,6 +225,21 @@ class StorePairs(test_memory.MemoryPairs):
         doc = json.loads((self.evidence(name) / "refutation.json").read_bytes())
         return doc["inputs"], doc["memory"]
 
+    def rejected(self, name, file, change, reason):
+        """Strict replay refuses the changed evidence, although each digest is correct again. The change is in a copy."""
+        source = self.evidence(name)
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            # The complete output, because the snapshots of the input are beside the evidence.
+            out = Path(tmp) / "out"
+            shutil.copytree(source.parents[1], out)
+            path = out / "evidence" / source.name
+            edit(path, file, change)
+            test_memory.Forged.seal(path)
+            with self.subTest((name, file, reason)):
+                with self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
+                    region_replay.strict(path)
+                self.assertIn(reason, str(found.exception))
+
     def rules(self, name):
         doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
         return {s["rule"] for b in doc["blocks"] for s in b["steps"]}
@@ -182,6 +249,7 @@ def aparts(d):
     return [a for m in d["memories"] for a in m["aparts"]]
 
 
+@fx.real_library_check
 class Overlap(StorePairs, unittest.TestCase):
     """28C01: a byte inside a word."""
     IDS = ("28C01",)
@@ -202,6 +270,7 @@ class Overlap(StorePairs, unittest.TestCase):
         self.rejected("overlay", "memory.json", drop, "Lean rejected")
 
 
+@fx.real_library_check
 class Narrow(StorePairs, unittest.TestCase):
     """28C02: a store of fewer bits than the register has."""
     IDS = ("28C02",)
@@ -223,8 +292,10 @@ class Narrow(StorePairs, unittest.TestCase):
             row = next(x for x in d["instrs"] if region_memory.is_access(x))
             row["opKey"] = row["opKey"].replace("(store (s8)", "(store (s16)")
         self.rejected("narrow_any", "graph.old.json", wide, "graph.")
+        self.rejected("narrow_any", "graph.old.json", test_memory.no_effect, "graph.")
 
 
+@fx.real_library_check
 class Indexed(StorePairs, unittest.TestCase):
     """28C03: a store with an address update."""
     IDS = ("28C03",)
@@ -239,13 +310,142 @@ class Indexed(StorePairs, unittest.TestCase):
             row = next(x for x in d["instrs"] if region_memory.is_access(x))
             row["opKey"] = row["opKey"].replace("G_INDEXED_STORE 0", "G_INDEXED_STORE 1")
         self.rejected("index_post", "graph.old.json", mode, "graph.")
+        self.rejected("index_post", "graph.old.json", test_memory.no_effect, "graph.")
 
 
+@fx.real_library_check
+class Vectors(StorePairs, unittest.TestCase):
+    """28C04: a vector access is one access to its complete range, and each lane has its own bytes."""
+    IDS = ("28C04",)
+    GAPS = dict(vector_undefined="ambiguous-undefined-value", vector_pointers="unmodeled-memory-operand",
+                vector_volatile="volatile-effect")
+
+    def test_each_gap_has_a_name(self):
+        for name, reason in self.GAPS.items():
+            row = self.all[1][name]
+            self.assertEqual(row["status"], "UNSUPPORTED", row)
+            self.assertIn(reason, json.dumps(row), name)
+
+    def test_the_range_of_the_access_is_checked(self):
+        """The new side with a small alignment has the load of the complete range, and the kernel needs a partner for it."""
+        doc = json.loads((self.evidence("vector_aligned_back") / "memory.json").read_bytes())
+        steps = [s["rule"] for b in doc["blocks"] for s in b["steps"]]
+        self.assertEqual((steps.count("store"), steps.count("load")), (2, 1))
+
+    def test_a_poison_lane_is_the_difference(self):
+        inputs, memory = self.witness("vector_poison_back")
+        base = inputs["$vgpr0_vgpr1"]
+        self.assertTrue(memory["probes"] and {a - base for _, a in memory["probes"]} <= {4, 5, 6, 7}, memory)
+
+    def test_only_an_unused_choice_can_go(self):
+        self.assertIn("forgetChoice", self.rules("vector_choice_dead"))
+
+        def another(d):
+            next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "forgetChoice")["rule"] = "oldOnly"
+        self.rejected("vector_choice_dead", "memory.json", another, "Lean rejected")
+
+        graphs, made = test_memory.documents("vector_choice_dead", *CASES["vector_choice_dead"][:2])
+        undefined = next(i[1:3] for i in region_memory.programs(graphs, made)[0]["old"].blocks[0][0] if i[0] == "pick")
+
+        def kept(d):
+            # As if a new register had the value of the choice.
+            step = next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "forgetChoice")
+            rows = d["relations"][step["to"]]
+            rows.append([*undefined, rows[0][2]])
+        self.rejected("vector_choice_dead", "memory.json", kept, "Lean rejected")
+
+    def test_a_changed_shape_is_rejected(self):
+        def swap(d):
+            row = next(x for x in d["instrs"] if region_memory.is_access(x))
+            row["reads"][0], row["reads"][1] = row["reads"][1], row["reads"][0]
+        self.rejected("vector_scalars", "graph.old.json", swap, "graph.")
+
+        def shape(d):
+            row = next(x for x in d["instrs"] if region_memory.is_access(x))
+            row["opKey"] = row["opKey"].replace("(<2 x s32>)", "(<4 x s16>)")
+        self.rejected("vector_scalars", "graph.old.json", shape, "graph.")
+        self.rejected("vector_scalars", "graph.old.json", test_memory.no_effect, "graph.")
+
+
+@fx.real_library_check
+class Real(unittest.TestCase):
+    """A real output of the AMDGPU prelegalizer combiner: one lane of a vector load becomes a load of this lane."""
+    FILES = fx.ROOT / "tests/gmir/fixtures/memory/combine-extract-vector-load"
+    CONSTANT = {"test_ptradd_crash__offset_smaller", "test_ptradd_crash__offset_wider"}     # The address is the constant 0.
+    PROVED = {*CONSTANT, "extracting_vec_elt_with_const_idx_preserves_load_mmo_pointer"}
+
+    def test_the_workload_and_its_mutants(self):
+        texts = [(self.FILES / (n + ".mir")).read_text() for n in ("before", "after")]
+
+        def at(k, address):
+            """The snapshot with another constant address in the two functions."""
+            old = "%0:_(p1) = G_CONSTANT i64 0\n" if k == 0 else "%7:_(p1) = G_CONSTANT i64 12\n"
+            self.assertEqual(texts[k].count(old), 2)
+            return texts[k].replace(old, old.split("i64")[0] + f"i64 {address}\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            def one(case):
+                name, *sides = case
+                folder = Path(tmp) / name
+                folder.mkdir()
+                for which, text in zip(("before", "after"), sides, strict=True):
+                    (folder / (which + ".mir")).write_text(text)
+                run = gmir("diff", folder / "before.mir", folder / "after.mir", "--forward", "--output", folder / "out")
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                rows = json.loads((folder / "out/report.json").read_text())["functions"]
+                code, answer, error = replay(folder / "out")
+                self.assertEqual(code, 0, error)
+                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+                self.assertEqual({n: rows[n]["status"] for n in self.PROVED}, {n: again[n] for n in self.PROVED})
+                return {n: rows[n]["status"] for n in self.PROVED if rows[n]["scope"] == "Function"}
+            real, null, moved, wrong = each(one, (
+                ("real", *texts), ("null", texts[0], at(1, 8)), ("moved", at(0, 4096), at(1, 4108)), ("wrong", at(0, 4096), at(1, 4104))))
+        self.assertEqual(real, dict.fromkeys(self.PROVED, "PROVED"))
+        # The lane 2 for the lane 3. No object is at address 0, so there this is no counterexample, and no rule proves it.
+        self.assertEqual(null.keys() & self.CONSTANT, set())
+        self.assertEqual({moved[n] for n in self.CONSTANT}, {"PROVED"})
+        self.assertEqual({wrong[n] for n in self.CONSTANT}, {"REFUTED"})
+
+
+    def test_dead_undefined_lanes_and_wrong_lanes(self):
+        """The combiner removes a shuffle and its undefined operand. Each wrong output has another lane.
+
+        A wrong output has no verdict: a refutation covers each value of the undefined operand, and there are too many."""
+        files = fx.ROOT / "tests/gmir/fixtures/memory/prelegalizer-combiner-shuffle"
+        before, after = ((files / (n + ".mir")).read_text() for n in ("before", "after"))
+        wrong = after
+        changes = {"shuffle_vector_to_extract": ("%10(s16), %11(s16), %12(s16)\n", "%11(s16), %10(s16), %12(s16)\n"),
+                   "shuffle_vector_to_extract2": ("G_BUILD_VECTOR %8(s16), %9(s16)\n", "G_BUILD_VECTOR %9(s16), %8(s16)\n"),
+                   "shuffle_vector_to_extract_odd_elements": ("G_BUILD_VECTOR %5(s16), %6(s16), %7(s16)\n", "G_BUILD_VECTOR %5(s16), %7(s16), %6(s16)\n"),
+                   "shuffle_vector_to_copy": ("%7:_(s32) = G_CONSTANT i32 8\n", "%7:_(s32) = G_CONSTANT i32 10\n")}
+        for good, bad in changes.values():
+            self.assertEqual(wrong.count(good), 1, good)
+            wrong = wrong.replace(good, bad)
+        with tempfile.TemporaryDirectory() as tmp:
+            def one(case):
+                name, text = case
+                folder = Path(tmp) / name
+                folder.mkdir()
+                (folder / "after.mir").write_text(text)
+                run = gmir("diff", files / "before.mir", folder / "after.mir", "--forward", "--output", folder / "out")
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                rows = json.loads((folder / "out/report.json").read_text())["functions"]
+                code, answer, error = replay(folder / "out")
+                self.assertEqual(code, 0, error)
+                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+                return {n: (rows[n]["status"], rows[n]["scope"], again[n]) for n in changes}
+            right, other = each(one, (("right", after), ("wrong", wrong)))
+        self.assertIn("IMPLICIT_DEF", before)
+        self.assertEqual(right, dict.fromkeys(changes, ("PROVED", "Function", "PROVED")))
+        self.assertEqual(other, dict.fromkeys(changes, ("UNKNOWN", None, "UNKNOWN")))
+
+
+@fx.real_library_check
 class Widths(StorePairs, unittest.TestCase):
     """28C05: adjacent ranges, one common byte, and equal starts with different sizes."""
     IDS = ("28C05",)
 
 
+@fx.real_library_check
 class Order(StorePairs, unittest.TestCase):
     """28C06 and 28C07: a store between a store and a load."""
     IDS = ("28C06", "28C07")
@@ -273,6 +473,7 @@ class Order(StorePairs, unittest.TestCase):
         self.rejected("distinct_aligned", "memory.json", drop, "Lean rejected")
 
 
+@fx.real_library_check
 class Ranges(StorePairs, unittest.TestCase):
     """28C08: a constant and a symbolic offset."""
     IDS = ("28C08",)
@@ -284,6 +485,7 @@ class Ranges(StorePairs, unittest.TestCase):
         self.rejected("range_bound", "memory.json", forget, "Lean rejected")
 
 
+@fx.real_library_check
 class Paths(StorePairs, unittest.TestCase):
     """28C09: a fact of one block in another block."""
     IDS = ("28C09",)
@@ -339,6 +541,18 @@ class Reader(unittest.TestCase):
         self.assertNotEqual(pre["address"], pre["update"]["base"])
         self.assertNotIn("truncate", self.effect("store i32 %x, %p"))
 
+    def test_the_older_names_of_types_and_of_the_address(self):
+        """The compiler of the historical corpus prints `s32` for `i32`, and a constant address between backquotes."""
+        lines, found = store_cases.lines("%v = vec i32 %x, %y\nvstore 2 i32 %v, %p, align 4", "%x"), []
+        for text in (lambda t: re.sub(r"([(]|x )i32([)>])", r"\1s32\2", t).replace(
+                "(<2 x s32>), align 4", "(<2 x s32>) into `ptr addrspace(1) null`, align 4"), lambda t: t):
+            graphs, _ = test_memory.documents("f", lines, lines, text)
+            found.append(next(iter(region_memory.effects(graphs["old"]).values())))
+            self.assertEqual("`" in json.dumps(graphs["old"]), len(found) == 1)
+        old, new = found
+        self.assertEqual((old["size"], old["align"], len(old["lanes"])), (8, 4, 2))
+        self.assertEqual({k: v for k, v in old.items() if k != "origin"}, {k: v for k, v in new.items() if k != "origin"})
+
     def test_each_other_store_is_a_gap(self):
         k = "%k:_(i64) = G_CONSTANT i64 4\n"
         for line, reason in (
@@ -362,20 +576,46 @@ class Reader(unittest.TestCase):
         with self.assertRaisesRegex(region_program.Unsupported, "escaped-object"):
             region_memory.effects(graphs["old"])
 
+    @unittest.skipUnless(test_memory_registry.available(), "the pinned LLVM revision is not on this machine")
+    def test_the_pinned_sources_have_the_cited_rules(self):
+        """Each rule for a store that the text of region_memory.py cites is in the pinned revision at the cited line."""
+        opcodes, reference = "llvm/docs/GlobalISel/GenericOpcode.md", "llvm/docs/LangRef.md"
+        verifier, table = "llvm/lib/CodeGen/MachineVerifier.cpp", "llvm/include/llvm/Target/GenericOpcodes.td"
+        cited = " ".join(region_memory.__doc__.split())
+        for path, where, rows in (
+                (opcodes, "GenericOpcode.md:884-885", {884: "If the stored value size is greater than the memory size,",
+                                                       885: "the high bits are implicitly truncated."}),
+                (opcodes, "GenericOpcode.md:869-871 and 905", {
+                    869: r"\$newaddr is set to \$base + \$offset.", 870: r"If \$am is 0 (post-indexed), then the value is loaded from \$base",
+                    871: r"then the value is loaded from \$newaddr.", 905: "See description of G_INDEXED_LOAD for indexing behaviour."}),
+                (verifier, "MachineVerifier.cpp:1301-1304", {1301: "MI->getOpcode() == TargetOpcode::G_STORE",
+                                                            1304: "store memory size cannot exceed value size"}),
+                (table, "GenericOpcodes.td:1446-1449", {1446: "def G_INDEXED_STORE", 1448: "(ins type1:$src, ptype0:$base, ptype2:$offset,",
+                                                       1449: "unknown:$am"}),
+                (reference, "LangRef.md:4953-4965", {4953: "vector elements are laid out in memory in the same way as", 4954: "array types",
+                                                     4955: "elements are byte sized", 4962: "packed together (without padding)",
+                                                     4963: "For little endian element zero",
+                                                     4964: "is put in the least significant bits of the integer"})):
+            self.assertIn(where, cited)
+            lines = test_memory_registry.show(path)
+            for number_, text in rows.items():
+                self.assertIn(text, lines[number_ - 1], f"{path}:{number_}")
+
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*store_cases.ID)), set(CASES))
-        self.assertEqual(sorted(store_cases.ID), [f"28C0{k}" for k in range(1, 10) if k != 4])
-        classes = (Overlap, Narrow, Indexed, Widths, Order, Ranges, Paths)
+        self.assertEqual(sorted(store_cases.ID), [f"28C0{k}" for k in range(1, 10)])
+        classes = (Overlap, Narrow, Indexed, Vectors, Widths, Order, Ranges, Paths)
         self.assertEqual(sorted(i for c in classes for i in c.IDS), sorted(store_cases.ID))
 
 
+@fx.real_library_check
 class Kernel(unittest.TestCase):
     """The Lean text. The search is not trusted: each wrong alias rule gives a proposal that Lean refuses."""
 
     def verdict(self, name):
         graphs, made = test_memory.documents(name, *CASES[name][:2])
         try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=300)
+            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
         except region_memory_search.Failure:
             return "no proof"
         except region_program.Rejected as exc:
@@ -384,10 +624,9 @@ class Kernel(unittest.TestCase):
 
     def refused(self, names, target, **wrong):
         """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""
-        with ThreadPoolExecutor(JOBS) as pool:
-            self.assertEqual(list(pool.map(self.verdict, names)), ["no proof"] * len(names))
-            with patch.multiple(target, **wrong):
-                self.assertEqual(list(pool.map(self.verdict, names)), ["rejected"] * len(names), list(wrong))
+        self.assertEqual(each(self.verdict, names), ["no proof"] * len(names))
+        with patch.multiple(target, **wrong):
+            self.assertEqual(each(self.verdict, names), ["rejected"] * len(names), list(wrong))
 
     def test_no_evidence_for_ranges(self):
         self.refused(["distinct_weak", "distinct_half", "distinct_unknown", "range_none", "range_large", "range_wrap",
@@ -434,8 +673,54 @@ class Kernel(unittest.TestCase):
         test_memory.Theorems().lean("\n".join(body))
 
 
+@fx.real_library_check
+class Shapes(unittest.TestCase):
+    def test_the_program_of_a_vector_access(self):
+        """The importer writes the list of `MemoryEffect.vector` in GMIR/MemoryVector.lean. The old side always has the load of
+        the complete range, and the new side has it if the alignment is less than the size."""
+        body = []
+        for line in ("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, align 4", "%w = vload 2 i32 %l, align 2"):
+            lines = store_cases.lines("%v = vec i32 %x, %y\n" + line, "%x")
+            graphs, made = test_memory.documents("f", lines, lines)
+            sides = region_memory.programs(graphs, made)[0]
+            for side, whole in ("old", True), ("new", "align" in line):
+                insts, e = sides[side].blocks[0][0], next(iter(sides[side].found.values()))
+                at = [n for n, i in enumerate(insts) if i[0] == "access"]
+                self.assertEqual(len(at), 2 + whole)
+                rows = [insts[n][1] for n in at]
+                pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in rows[:2])
+                insts = insts[at[0] - 1:at[-1] + 1]
+                texts = ", ".join(".access " + region_memory.lean_effect(i[1]) if i[0] == "access" else
+                                  f".pure (.det {region_program.lean_inst(i)})" for i in insts)
+                (aw, addr), = {(i[0], i[2][3][0][1]) for i in insts if i[0] != "access"}
+                last = f"(some {rows[2]['reg']})" if whole else "none"
+                effect = (f"kind := .{e['kind']}, place := .space {e['place'][1]}, aw := {aw}, addr := {addr}, size := 8, "
+                          f"align := {e['align']}, w := 32, reg := 0, lanes := 2, origin := {rows[0]['origin']}")
+                body.append(f"example : MemoryEffect.vector {{ {effect} }} 4 [{pairs}] {last} = some [{texts}] := rfl")
+        test_memory.Theorems().lean("\n".join(body))
+
+
 class Theorems(test_memory.Theorems):
-    FILES = ("MemorySim", "MemoryFlow", "MemoryAlias", "MemoryStore")
+    FILES = ("MemorySim", "MemoryFlow", "MemoryAlias", "MemoryStore", "MemoryVector")
+
+
+class Verifier(unittest.TestCase):
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_snapshots_are_valid_mir(self):
+        """The machine verifier accepts both sides of each pair. An older llc needs the explicit property."""
+        with tempfile.TemporaryDirectory() as tmp:
+            def verify(text):
+                path = Path(tmp) / "input.mir"
+                path.write_text(text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n"))
+                return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
+                                      capture_output=True, text=True)
+            for side in (0, 1):
+                text = store_cases.module({n: c[side] for n, c in CASES.items()})
+                run = verify(text)
+                self.assertEqual(run.returncode, 0, run.stderr[:3000])
+            run = verify(re.sub(r"(?m)^    liveins: .*\n", "", text))
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("undefined physical register", run.stderr)
 
 
 if __name__ == "__main__":

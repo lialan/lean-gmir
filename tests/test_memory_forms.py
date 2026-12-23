@@ -2,7 +2,7 @@
 
 The production classes run the pairs of form_cases.py through `gmir diff` and strict replay. Each verdict is compared
 with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. It reads a
-vector and an indexed load directly, and does not know the instructions that region_load.py makes from them.
+vector and an indexed load directly, and does not know the instructions that the importer makes from them.
 """
 import json
 from pathlib import Path
@@ -151,6 +151,23 @@ def run(lines, state, picks):
     return ends([x.split()[0] for x in lines if x.startswith("$")])
 
 
+def vector_list(side):
+    """The Lean statement: the instructions of the only vector access of `side` are the list of `MemoryEffect.vector`."""
+    e, = (x for x in side.found.values() if "lanes" in x)
+    rows, count = side.blocks[0][0], len(e["lanes"])
+    # The accesses of one instruction have one origin. The address of the lane 0 is the instruction before the first one.
+    origin = next(k for k, x in side.index.items() if side.found.get(k) is e)
+    at = [k for k, x in enumerate(rows) if x[0] == "access" and x[1]["origin"] == side.index[origin]]
+    part = rows[at[0] - 1:at[-1] + 1]
+    lanes, whole = [rows[k][1] for k in at[:count]], [rows[k][1] for k in at[count:]]
+    text = ", ".join(f".access {region_memory.lean_effect(x[1])}" if x[0] == "access" else f".pure (.det {region_program.lean_inst(x)})" for x in part)
+    effect = (f"kind := .{e['kind']}, place := .{' '.join(map(str, lanes[0]['place']))}, aw := {lanes[0]['aw']}, addr := {part[0][2][3][0][1]}, "
+              f"size := {e['size']}, align := {e['align']}, w := {lanes[0]['w']}, reg := 0, lanes := {count}, origin := {lanes[0]['origin']}")
+    pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in lanes)
+    last = f"(some {whole[0]['reg']})" if whole else "none"
+    return f"example : MemoryEffect.vector {{ {effect} }} {lanes[0]['size']} [{pairs}] {last} = some [{text}] := by rfl"
+
+
 @fx.real_library_check
 class FormPairs(test_loads.LoadPairs):
     """`IDS` selects the pairs of one class."""
@@ -247,10 +264,14 @@ class Vectors(FormPairs, unittest.TestCase):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
 
     def test_a_smaller_effect_is_rejected(self):
-        """28A14: without the complete access, only the lanes that the function uses would need a permission."""
-        def change(rows, d):
-            row = next(x for x in d["instrs"] if x["id"].endswith("!all"))
-            rows(d, row)
+        """28A14: with a smaller effect, the function would need less permission."""
+        def change(name, file, rows):
+            def changed(d):
+                row, before = next(x for x in d["instrs"] if region_memory.is_access(x)), json.dumps(d)
+                rows(d, row)
+                self.assertNotEqual(json.dumps(d), before)
+            changed.__name__ = rows.__name__
+            self.rejected(name, file, changed, "graph.")
 
         def gone(d, row):
             d["instrs"].remove(row)
@@ -258,14 +279,18 @@ class Vectors(FormPairs, unittest.TestCase):
                 b["instrs"] = [x for x in b["instrs"] if x != row["id"]]
 
         def smaller(d, row):
-            row["opKey"] = row["opKey"].replace("(s64)", "(s32)")
-            row["defs"] = ["i32"]
+            row["opKey"] = row["opKey"].replace("x s32>)", "x s16>)")
 
         def weaker(d, row):
-            row["opKey"] = row["opKey"].replace("align 8", "align 1")
-        for rows in (gone, smaller, weaker):
-            self.rejected("vector_lane", "graph.old.json", lambda d: change(rows, d), "graph.")
-        self.rejected("vector_new_range", "graph.new.json", lambda d: change(gone, d), "graph.")
+            row["opKey"] = row["opKey"].replace("x s32>)", "x s32>), align 1")
+
+        def dropped(d, row):
+            row["effects"] = None
+        for rows in (smaller, weaker, dropped):
+            change("vector_lane", "graph.old.json", rows)
+        # Nothing reads these lanes, so only the access itself can be the difference.
+        change("vector_unused", "graph.old.json", gone)
+        change("vector_unused_new", "graph.new.json", gone)
 
 
 class Joins(FormPairs, unittest.TestCase):
@@ -331,7 +356,7 @@ class Reader(unittest.TestCase):
 
     def test_the_accesses_of_a_vector_load(self):
         rows = [x[1] for x in self.accesses("%v = vload 4 i16 %p, align 4") if x[0] == "access"]
-        self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(8, 4, 64), (2, 4, 16), (2, 2, 16), (2, 4, 16), (2, 2, 16)])
+        self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(2, 4, 16), (2, 2, 16), (2, 4, 16), (2, 2, 16), (8, 4, 64)])
 
 
 @fx.real_library_check
@@ -376,7 +401,7 @@ class Kernel(unittest.TestCase):
         return "[" + ", ".join(map(one, rows)) + "]"
 
     def test_the_program_has_the_expansions_of_the_theorems(self):
-        """`IndexedLoad.expand` and `VectorLoad.expand` in GMIR/MemoryForms.lean are what the importer makes."""
+        """`IndexedLoad.expand` in GMIR/MemoryForms.lean and `MemoryEffect.vector` in GMIR/MemoryVector.lean are what the importer makes."""
         # The number of the defining instruction (`origin`) has no effect on a run.
         body = ["def bare : MemoryInst → MemoryInst | .access e => .access { e with origin := 0 } | i => i"]
         for form, pre in (("pre", "true"), ("post", "false")):
@@ -387,15 +412,10 @@ class Kernel(unittest.TestCase):
                         f"addr := {base}, size := {e['size']}, align := {e['align']}, w := {e['w']}, reg := {e['reg']} }}, offset := {offset}, "
                         f"next := {total[1]}, pre := {pre} }}).map bare = {self.shown(rows[k:k + 2])} := by rfl")
         for n, w, more in ((2, 32, ""), (4, 16, ", align 4"), (4, 8, "")):
-            rows, k = self.program(f"%v = vload {n} i{w} %p{more}")
-            part = rows[k:k + 2 + 3 * (n - 1)]
-            (_, whole), (_, e), *rest = part
-            lanes = [f"(0, 0, {e['reg']})"]
-            for a, b, (_, c) in zip(*[iter(rest)] * 3):
-                lanes.append(f"({a[1]}, {b[1]}, {c['reg']})")
-            body.append(f"example : (VectorLoad.expand {{ lane := {{ kind := .load, place := .space {e['place'][1]}, aw := {e['aw']}, "
-                        f"addr := {e['addr']}, size := {e['size']}, align := {whole['align']}, w := {e['w']}, reg := 0 }}, all := {whole['reg']}, "
-                        f"lanes := [{', '.join(lanes)}] }}).map bare = {self.shown(part)} := by rfl")
+            lines = form_cases.lines(f"%v = vload {n} i{w} %p{more}", "%x", "i32", False)
+            graphs, made = test_memory.documents("f", lines, lines)
+            sides, _ = region_memory.programs(graphs, made)
+            body += map(vector_list, sides.values())
         test_memory.Theorems().lean("\n".join(body))
 
 

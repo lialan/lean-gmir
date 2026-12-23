@@ -57,7 +57,7 @@ They are in [MemoryBulk.lean](../../GMIR/MemoryBulk.lean).
 | `distant` | The ranges of a passed test, and their parts, have no common byte |
 | `rewrite` | The store writes the bytes that are there already: a copy of a range to itself |
 | `between` | Some new loads run before an old store. This is the expansion of a move, where each load comes first |
-| `oldSite`, `newSite` | A choice on one side only, for example an unused `G_IMPLICIT_DEF` ([MemorySites.lean](../../GMIR/MemorySites.lean)) |
+| `forgetChoice`, `newSite` | A choice on one side only, for example an unused `G_IMPLICIT_DEF` ([MemoryVector.lean](../../GMIR/MemoryVector.lean), [MemorySites.lean](../../GMIR/MemorySites.lean)) |
 
 ## Limits
 

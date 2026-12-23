@@ -89,6 +89,8 @@ COMPARED = """
     test_scalar_pairs
     test_shifts
     test_slices
+    test_stores
+    test_vector_stores
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
 EXCLUDED = dict(
@@ -109,7 +111,7 @@ EXCLUDED = dict(
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
 OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
-           historical_cases="test_historical_loads")
+           historical_cases="test_historical_loads", store_cases="test_stores")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.

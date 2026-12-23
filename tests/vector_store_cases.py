@@ -67,8 +67,8 @@ def build():
     # A poison lane makes only its own bytes poison. A poison i64 makes all of them poison.
     half = POISON + "%v = vec 2 i32 %g, %y\nvstore 2 i32 %v, %p\n"
     pair("poison_other", half + HIGH + "%r = load i32 %a", half + "%r:_(i32) = COPY %y", PROVED)
-    # A correct rewrite. The first expectation was PROVED, but no rule uses that an operation always gives poison.
-    pair("poison_filled", half, kept, OPEN, None)
+    # The rule `poison`: a poison lane of the old side stands for each value of the new side.
+    pair("poison_filled", half, kept, PROVED, None)
     pair("poison_made", kept, half, REFUTED, None)
     whole = POISON + "%zl = zext i64 %g\n%zy = zext i64 %y\n%h = shl i64 %zy, 32\n%w = or i64 %h, %zl\nstore i64 %w, %p\n"
     pair("poison_whole", half, whole, REFUTED, None)

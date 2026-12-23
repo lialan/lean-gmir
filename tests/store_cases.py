@@ -2,19 +2,31 @@
 
 Each entry is (source, target, expectation), and the expectations were written before the first run. One of them changed
 after it: `loop_hoist_apart` is OPEN, because no rule proves this correct pair. OPEN means that the function must get no
-verdict. The short forms are those of memory_cases.py and load_cases.py, and also:
+verdict. The same holds for `vector_copy_early` and `vector_poison_deleted`. The short forms are those of memory_cases.py and load_cases.py, and also:
 
     tstore T M %v, %a [, flags]            G_STORE of the memory type M, which is smaller than the type T of %v
     %g = istore pre|post T %v, %a, %k      G_INDEXED_STORE. %k is an i64
+    %v = vec T %x, %y ...                  G_BUILD_VECTOR with the element type T
+    vstore N T %v, %a [, flags]            G_STORE of a vector with N elements
+    %v = vload N T %a [, flags]            G_LOAD of a vector
+
+`module` writes MIR that the machine verifier accepts (test_stores.Verifier): the live-in registers are declared, a narrow
+result is extended before the copy to its register, and the snapshot is from before the legalizer, which removes narrow values.
 """
 import re
 
 import load_cases
+import memory_cases
 from flag_cases import OPEN, PROVED, REFUTED
 from memory_cases import INPUTS, operand
 
 
 def lines(text, result="%r", ty="i32", framed=False):
+    if ty in ("i8", "i16"):
+        # A physical register has 32 bits.
+        tail = f"\n%wide:_(i32) = G_ZEXT {result}({ty})"
+        text = text[:-len("ret")].rstrip() + tail + "\nret" if text.rstrip().endswith("\nret") else text + tail
+        result, ty = "%wide", "i32"
     types, out = {**{n: t for n, (t, _) in INPUTS.items()}, "%s": "p5", "%t": "p5"}, []
     for line in filter(None, map(str.strip, text.splitlines())):
         if m := re.fullmatch(r"tstore (\w+) (s\d+) (%\w+), (%\w+)(?:, (.*))?", line):
@@ -24,12 +36,40 @@ def lines(text, result="%r", ty="i32", framed=False):
             types[m[1]] = space = types[m[5]]
             line = f"{m[1]}:_({space}) = G_INDEXED_STORE {m[4]}({m[3]}), {m[5]}, {m[6]}(i64), {int(m[2] == 'pre')} " + \
                 operand("store", m[3], int(space[1:]), m[7] or "")
+        elif m := re.fullmatch(r"(%\w+) = vec (\w+) (.*)", line):
+            items = m[3].split(", ")
+            line = f"{m[1]}:_(<{len(items)} x {m[2]}>) = G_BUILD_VECTOR " + ", ".join(f"{x}({m[2]})" for x in items)
+        elif m := re.fullmatch(r"vstore (\d+) i(\d+) (%\w+), (%\w+)(?:, (.*))?", line):
+            space = types[m[4]]
+            line = f"G_STORE {m[3]}(<{m[1]} x i{m[2]}>), {m[4]}({space}) " + vector("store", m[1], m[2], int(space[1:]), m[5] or "")
+        elif m := re.fullmatch(r"(%\w+) = vload (\d+) i(\d+) (%\w+)(?:, (.*))?", line):
+            space = types[m[4]]
+            line = f"{m[1]}:_(<{m[2]} x i{m[3]}>) = G_LOAD {m[4]}({space}) " + vector("load", m[2], m[3], int(space[1:]), m[5] or "")
         elif m := re.fullmatch(r"(%\w+) = (%\w+) \+ .*", line):
             types[m[1]] = types[m[2]]
         elif m := re.match(r"(%\w+):_\((p\d)\) = ", line):
             types[m[1]] = m[2]
         out.append(line)
     return load_cases.lines("\n".join(out), result, ty, framed)
+
+
+def vector(kind, n, w, space, more):
+    return operand(kind, "i1", space, more).replace("(s1)", f"(<{n} x s{w}>)")
+
+
+def module(functions):
+    """memory_cases.module with the live-in registers of each function and of its entry block, before the legalizer."""
+    text = memory_cases.module(functions).replace("\nlegalized:       true\n", "\nlegalized:       false\n")
+    head, *parts = re.split(r"(?m)^(?=---\nname:)", text)
+    for k, part in enumerate(parts):
+        entry = part.partition("\n  bb.1:")[0]
+        read = list(dict.fromkeys(re.findall(r"= COPY (\$\w+)$", entry, re.M)))
+        if read:
+            rows = "".join(f"  - {{ reg: '{x}' }}\n" for x in read)
+            part = part.replace("\nbody:", f"\nliveins:\n{rows}body:", 1)
+            part = part.replace("  bb.0:\n", f"  bb.0:\n    liveins: {', '.join(read)}\n", 1)
+        parts[k] = part
+    return head + "".join(parts)
 
 
 # Block 1 runs only if the condition %i is true. The blocks 0, 1 and 2 have the texts `before`, `inside` and `after`.
@@ -108,6 +148,15 @@ def build():
     pair("narrow_high_byte", "tstore i32 s8 %x, %p", "%h = lshr i32 %x, 8\ntstore i32 s8 %h, %p", REFUTED, None)
     pair("narrow_mask", "%m = and i32 %x, 255\ntstore i32 s8 %m, %p", "tstore i32 s8 %x, %p", PROVED, None)
     pair("narrow_mask_small", "%m = and i32 %x, 127\ntstore i32 s8 %m, %p", "tstore i32 s8 %x, %p", REFUTED, None)
+    # A register of 16 or 64 bits, and local memory.
+    short = "%b = trunc i16 %x\n"
+    pair("narrow_short", short + "tstore i16 s8 %b, %p", short + "%c1 = trunc i8 %b\nstore i8 %c1, %p", PROVED, None)
+    pair("narrow_short_wide", short + "tstore i16 s8 %b, %p", short + "store i16 %b, %p, align 1", REFUTED, None)
+    long = "%w = zext i64 %x\n"
+    pair("narrow_long", long + "tstore i64 s32 %w, %p", long + "%c1 = trunc i32 %w\nstore i32 %c1, %p", PROVED, None)
+    pair("narrow_long_wide", long + "tstore i64 s32 %w, %p", long + "store i64 %w, %p, align 4", REFUTED, None)
+    pair("narrow_local", "tstore i32 s16 %x, %l", "%b = trunc i16 %x\nstore i16 %b, %l", PROVED, None)
+    pair("narrow_local_wide", "tstore i32 s16 %x, %l", "store i32 %x, %l, align 2", REFUTED, None)
     pair("narrow_deleted", "tstore i32 s8 %x, %p", "", REFUTED, "%y")
     pair("narrow_new", "", "tstore i32 s8 %x, %p", REFUTED, "%y")
     pair("narrow_merge", "tstore i32 s8 %x, %p\n%h = lshr i32 %x, 8\n%a = %p + 1\ntstore i32 s8 %h, %a", "tstore i32 s16 %x, %p",
@@ -130,7 +179,82 @@ def build():
     pair("index_value", post, k + "%g = istore post i32 %y, %p, %k", REFUTED, "%g", ty="p1")
     pair("index_forward", pre + "%r = load i32 %g", pre + "%r:_(i32) = COPY %x", PROVED)
 
-    # 28C04: vector_store_cases.py.
+    # 28C04: the lane 0 is at the lowest address.
+    two = "%v = vec i32 %x, %y\n"
+    straight = two + "vstore 2 i32 %v, %p"
+    scalars = "%a = %p + 4\nstore i32 %x, %p, align 8\nstore i32 %y, %a"
+    both("vector_scalars", straight, scalars, None)
+    pair("vector_scalars_register", straight, scalars, PROVED, "%n")
+    pair("vector_swapped", straight, "%v = vec i32 %y, %x\nvstore 2 i32 %v, %p", REFUTED, None)
+    pair("vector_swapped_scalars", straight, "%a = %p + 4\nstore i32 %y, %p, align 8\nstore i32 %x, %a", REFUTED, None)
+    pair("vector_deleted", straight, "", REFUTED, "%n")
+    pair("vector_new", "", straight, REFUTED, "%n")
+    # The bytes next to the vector.
+    pair("vector_wide", straight, "%v = vec i32 %x, %y, %x, %y\nvstore 4 i32 %v, %p, align 8", REFUTED, None)
+    beside = "%a = %p + 8\nstore i32 %n, %a\n" + straight + "\n"
+    pair("vector_beside", beside + "%r = load i32 %a", beside + "%r:_(i32) = COPY %n", PROVED)
+    inside = "%a = %p + 4\nstore i32 %n, %a\n" + straight + "\n"
+    pair("vector_inside", inside + "%r = load i32 %a", inside + "%r:_(i32) = COPY %n", REFUTED)
+    # A stronger alignment is a new condition. A weaker one is none.
+    weak = two + "vstore 2 i32 %v, %p, align 4"
+    pair("vector_aligned", weak, straight, REFUTED, None)
+    pair("vector_aligned_back", straight, weak, PROVED, None)
+    apart = "%a = %p + 4\nstore i32 %x, %p\nstore i32 %y, %a"
+    pair("vector_weak", weak, apart, PROVED, None)
+    # Two scalar stores can go around the end of the address space, and the vector store can not. No object is there, so this
+    # is no counterexample.
+    pair("vector_weak_back", apart, weak, OPEN, None)
+    pair("vector_aligned_scalars", apart, straight, REFUTED, None)
+    # Round trips.
+    back = straight + "\n%u = vload 2 i32 %p\n"
+    lane = "%k:_(i32) = G_CONSTANT i32 {}\n%r:_(i32) = G_EXTRACT_VECTOR_ELT %u(<2 x i32>), %k(i32)"
+    pair("vector_round", back + lane.format(1), straight + "\n%r:_(i32) = COPY %y", PROVED)
+    pair("vector_round_swapped", back + lane.format(1), straight + "\n%r:_(i32) = COPY %x", REFUTED)
+    pair("vector_round_scalar", straight + "\n%a = %p + 4\n%r = load i32 %a", straight + "\n%r:_(i32) = COPY %y", PROVED)
+    pair("vector_round_byte", straight + "\n%a = %p + 5\n%r = load i8 %a", straight + "\n%h = lshr i32 %y, 8\n%r = trunc i8 %h",
+         PROVED, ty="i8")
+    pair("vector_copy", "%v = vload 2 i32 %p\nvstore 2 i32 %v, %q", "%v0 = load i32 %p, align 8\n%a = %p + 4\n%v1 = load i32 %a\n"
+         "store i32 %v0, %q, align 8\n%b = %q + 4\nstore i32 %v1, %b", PROVED, None)
+    # The search finds no old register for an address that only the new side has before the first access.
+    pair("vector_copy_early", "%v = vload 2 i32 %p\nvstore 2 i32 %v, %q", "%a = %p + 4\n%b = %q + 4\n%v0 = load i32 %p, align 8\n"
+         "%v1 = load i32 %a\nstore i32 %v0, %q, align 8\nstore i32 %v1, %b", OPEN, None)
+    pair("vector_load_unused", "%v = vload 2 i32 %p", "", PROVED, "%n")
+    pair("vector_load_new", "", "%v = vload 2 i32 %p", REFUTED, "%n")
+    pair("vector_load_aligned", "%u = vload 2 i32 %p, align 4\n" + lane.format(0), "%u = vload 2 i32 %p\n" + lane.format(0), REFUTED)
+    # Other shapes. 16 bytes in one access: <4 x i32> and <2 x i64>.
+    four = "%v = vec i32 %x, %y, %n, %x\nvstore 4 i32 %v, {}\n"
+    third = "%u = vload 4 i32 {}\n" + lane.format(2).replace("<2 x", "<4 x")
+    for name, at in (("vector_quad", "%p"), ("vector_quad_local", "%l")):
+        pair(name, four.format(at) + third.format(at), four.format(at) + "%r:_(i32) = COPY %n", PROVED)
+        pair(name + "_swapped", four.format(at), four.format(at).replace("%y, %n", "%n, %y"), REFUTED, None)
+    long = "%a1 = zext i64 %x\n%a2 = zext i64 %y\n"
+    wide = long + "%v = vec i64 %a1, %a2\nvstore 2 i64 %v, %p\n"
+    pair("vector_long", wide, long + "%a = %p + 8\nstore i64 %a1, %p, align 16\nstore i64 %a2, %a", PROVED, None)
+    pair("vector_long_swapped", wide, wide.replace("%a1, %a2", "%a2, %a1"), REFUTED, None)
+    half = "%b = trunc i16 %x\n%c1 = trunc i16 %y\n"
+    both("vector_half", half + "%v = vec i16 %b, %c1\nvstore 2 i16 %v, %p", half + "%a = %p + 2\nstore i16 %b, %p, align 4\nstore i16 %c1, %a",
+         None)
+    both("vector_three", "%v = vec i32 %x, %y, %n\nvstore 3 i32 %v, %p, align 16", "%a = %p + 4\n%b = %p + 8\nstore i32 %x, %p, align 16\n"
+         "store i32 %y, %a\nstore i32 %n, %b, align 8", None)
+    # A poison lane makes only its own bytes poison.
+    hole = two + "%w:_(<2 x i32>) = G_SHUFFLE_VECTOR %v(<2 x i32>), %v, shufflemask(0, undef)\nvstore 2 i32 %w, %p"
+    pair("vector_poison", hole, straight, PROVED, None)
+    pair("vector_poison_back", straight, hole, REFUTED, None)
+    pair("vector_poison_lane", hole + "\n%r = load i32 %p", hole + "\n%r:_(i32) = COPY %x", PROVED)
+    # Correct, but no rule says that the new side can keep old bytes where the old side has poison.
+    pair("vector_poison_deleted", hole, "store i32 %x, %p, align 8", OPEN, None)
+    # A choice that only the old side has, and that nothing uses. A refutation covers each value of the choice, so it has 8 bits.
+    idle = "%u:_(i8) = G_IMPLICIT_DEF\n%w0:_(i32) = G_FREEZE %y\n"
+    pair("vector_choice_dead", idle + two + "vstore 2 i32 %v, %p", straight, PROVED, None)
+    pair("vector_choice_dead_swapped", idle + two + "vstore 2 i32 %v, %p", straight.replace("%x, %y", "%y, %x"), REFUTED, None)
+    # A lane without a value, a pointer lane, a part of a byte and a volatile access have no rule.
+    nothing = "%u:_(i32) = G_IMPLICIT_DEF\n%v = vec i32 %x, %u\nvstore 2 i32 %v, %p"
+    pair("vector_undefined", nothing, "store i32 %x, %p, align 8", OPEN, "%n")
+    pair("vector_pointers", "%v:_(<2 x p1>) = G_BUILD_VECTOR %p(p1), %q(p1)\nG_STORE %v(<2 x p1>), %p(p1) :: (store (<2 x p1>), addrspace 1)",
+         "", OPEN, "%n")
+    pair("vector_volatile", straight.replace("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, volatile"), "", OPEN, "%n")
+    pair("vector_frame", two + "vstore 2 i32 %v, %s\n%r = load i32 %s", two + "vstore 2 i32 %v, %s\n%r:_(i32) = COPY %x", PROVED)
+    pair("vector_frame_swapped", two + "vstore 2 i32 %v, %s\n%r = load i32 %s", two + "vstore 2 i32 %v, %s\n%r:_(i32) = COPY %y", REFUTED)
 
     # 28C05: ranges of 4 bytes at p, and equal starts with different sizes.
     pair("next_word", "%a = %p + 4\nstore i32 %x, %p\nstore i32 %y, %a\n%r = load i32 %p",
@@ -230,6 +354,7 @@ ID = {
     "28C01": ("overlay*",),
     "28C02": ("narrow*",),
     "28C03": ("index_*",),
+    "28C04": ("vector_*",),
     "28C05": ("next_word", "last_byte*", "start_*"),
     "28C06": ("order_*",),
     "28C07": ("distinct_*",),

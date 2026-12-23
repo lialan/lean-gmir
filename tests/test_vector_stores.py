@@ -1,17 +1,16 @@
 """Stores of fixed-length vectors in the function theorem (28C04, 28A13 to 28A15).
 
 The production classes run the pairs of vector_store_cases.py through `gmir diff` and strict replay, and compare each verdict
-with byte_model.py. The importer writes a vector store as plain stores (region_load.py). `Kernel` compares these instructions
-with `VectorLoad.store` in GMIR/MemoryLanes.lean, about which `VectorLoad.store_runs` is the theorem.
+with byte_model.py. The importer writes a vector store as plain accesses (region_memory.py). `Kernel` compares these instructions
+with `MemoryEffect.vector` in GMIR/MemoryVector.lean, about which `MemoryEffect.vector_store_runs` is the theorem.
 """
 import json
 import unittest
 
 import form_cases
-import region_load
 import region_memory
-import region_program
 import test_memory
+import test_memory_forms
 import vector_store_cases
 from byte_model import ModelPairs, select
 
@@ -33,29 +32,35 @@ class Layout(ModelPairs, unittest.TestCase):
         self.assertTrue({a - inputs["$vgpr0_vgpr1"] for _, a in memory["probes"]} <= {2, 3}, memory)
 
     def test_a_smaller_effect_is_rejected(self):
-        """28A14: each access of the vector store is a part of the evidence, also the one of the complete range."""
+        """28A14: the range, the alignment and each lane of the vector store are a part of the evidence."""
         def gone(d, row):
             d["instrs"].remove(row)
             for b in d["blocks"]:
                 b["instrs"] = [x for x in b["instrs"] if x != row["id"]]
 
         def smaller(d, row):
-            row["opKey"] = row["opKey"].replace("(s64)", "(s32)").replace("(s32)", "(s16)")
+            row["opKey"] = row["opKey"].replace("x s32>)", "x s16>)")
 
         def weaker(d, row):
-            row["opKey"] = row["opKey"].replace("align 8", "align 1").replace("align 4", "align 1")
+            row["opKey"] = row["opKey"].replace("x s32>)", "x s32>), align 1")
+
+        def shorter(d, row):
+            del row["reads"][1]
 
         def dropped(d, row):
             row["effects"] = None
-        for part in ("!all", "!1"):
-            for change in (gone, smaller, weaker, dropped):
-                self.rejected("merged", "graph.new.json", lambda d: change(d, next(
-                    x for x in d["instrs"] if x["id"].endswith(part))), "graph.")
+        for change in (gone, smaller, weaker, shorter, dropped):
+            def changed(d):
+                before = json.dumps(d)
+                change(d, next(x for x in d["instrs"] if region_memory.is_access(x)))
+                self.assertNotEqual(json.dumps(d), before)
+            changed.__name__ = change.__name__
+            self.rejected("merged", "graph.new.json", changed, "graph.")
 
     def test_a_swapped_lane_in_the_evidence_is_rejected(self):
         def swap(d):
-            one, two = (next(x for x in d["instrs"] if x["id"].endswith(k)) for k in ("!0", "!1"))
-            one["reads"][0], two["reads"][0] = two["reads"][0], one["reads"][0]
+            reads = next(x for x in d["instrs"] if region_memory.is_access(x))["reads"]
+            reads[0], reads[1] = reads[1], reads[0]
         self.rejected("merged", "graph.new.json", swap, "graph.")
 
 
@@ -81,24 +86,26 @@ class Effects(ModelPairs, unittest.TestCase):
 class Reader(unittest.TestCase):
     """The importer. No Lean."""
 
-    def accesses(self, text):
-        lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", False)
+    def accesses(self, text, framed=False):
+        lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", framed)
         graphs, made = test_memory.documents("f", lines, lines)
         return [x[1] for x in region_memory.programs(graphs, made)[0]["old"].blocks[0][0] if x[0] == "access"]
 
     def test_the_accesses_of_a_vector_store(self):
         rows = self.accesses("%b = trunc i16 %x\n%v = vec 3 i16 %b, %b, %b\nvstore 3 i16 %v, %p, align 4")
         self.assertEqual([(x["kind"], x["size"], x["align"], x["w"]) for x in rows],
-                         [("store", 6, 4, 48), ("store", 2, 4, 16), ("store", 2, 2, 16), ("store", 2, 4, 16)])
+                         [("store", 2, 4, 16), ("store", 2, 2, 16), ("store", 2, 4, 16), ("load", 6, 4, 48)])
+
+    def test_a_vector_store_to_a_frame_object(self):
+        rows = self.accesses("%v = vec 2 i32 %x, %x\nvstore 2 i32 %v, %s, align 4", True)
+        self.assertEqual([(x["kind"], x["place"][0], x["size"]) for x in rows], [("store", "frame", 4), ("store", "frame", 4), ("load", "frame", 8)])
 
     def test_the_largest_range(self):
         wide = "%b = trunc i8 %x\n%v = vec {0} i8 " + ", ".join(["%b"] * 64) + "\nvstore {0} i8 %v, %p"
-        self.assertEqual(self.accesses(wide.format(64))[0]["size"], 64)
-        # 64 lanes of 32 bits are 2048 bits.
+        self.assertEqual(self.accesses(wide.format(64))[-1]["size"], 64)
+        # 64 lanes of 32 bits are 2048 bits. region_vector.py reads no vector with more lanes.
         big = f"%v = vec 64 i32 {', '.join(['%x'] * 64)}\nvstore 64 i32 %v, %p"
-        with self.assertRaises(region_program.Unsupported):
-            self.accesses(big)
-        self.assertEqual(region_load.MAX_BITS, 1024)
+        self.assertEqual(self.accesses(big)[-1]["size"], 256)
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(vector_store_cases, vector_store_cases.ID)), set(vector_store_cases.build()))
@@ -107,32 +114,20 @@ class Reader(unittest.TestCase):
 
 class Kernel(unittest.TestCase):
     def test_the_program_is_the_list_of_the_theorem(self):
-        # The number of the defining instruction (`origin`) has no effect on a run.
-        body = ["def bare : MemoryInst → MemoryInst | .access e => .access { e with origin := 0 } | i => i"]
-        for n, w, place, more in ((2, 32, "%p", ""), (3, 16, "%p", ", align 4"), (4, 8, "%l", "")):
+        body = []
+        for n, w, place, more in ((2, 32, "%p", ""), (3, 16, "%p", ", align 4"), (4, 8, "%l", ""), (2, 32, "%s", ", align 4")):
             text = f"%b = trunc i{w} %x\n" if w < 32 else ""
             value = "%b" if w < 32 else "%x"
             text += f"%v = vec {n} i{w} {', '.join([value] * n)}\nvstore {n} i{w} %v, {place}{more}"
-            lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", False)
+            lines = form_cases.lines(vector_store_cases.expand(text), "%x", "i32", place == "%s")
             graphs, made = test_memory.documents("f", lines, lines)
-            rows = region_memory.programs(graphs, made)[0]["old"].blocks[0][0]
-            k = next(k for k, x in enumerate(rows) if x[0] == "access")
-            part = rows[k - 1:k + 2 + 3 * (n - 1)]
-            (_, zero, _), (_, whole), (_, e), *rest = part
-            self.assertEqual((whole["reg"], whole["size"]), (zero, n * w // 8))
-            lanes = [f"(0, 0, {e['reg']})"]
-            for a, b, (_, c) in zip(*[iter(rest)] * 3):
-                lanes.append(f"({a[1]}, {b[1]}, {c['reg']})")
-            shown = ", ".join(f".access {region_memory.lean_effect(dict(x[1], origin=0))}" if x[0] == "access" else
-                              f".pure (.det {region_program.lean_inst(x)})" for x in part)
-            body.append(f"example : (VectorLoad.store {{ lane := {{ kind := .store, place := .space {e['place'][1]}, aw := {e['aw']}, "
-                        f"addr := {e['addr']}, size := {e['size']}, align := {whole['align']}, w := {e['w']}, reg := 0 }}, all := {zero}, "
-                        f"lanes := [{', '.join(lanes)}] }}).map bare = [{shown}] := by rfl")
+            # Only the new side can have the list without the load of the complete range.
+            body += map(test_memory_forms.vector_list, region_memory.programs(graphs, made)[0].values())
         test_memory.Theorems().lean("\n".join(body))
 
 
 class Theorems(test_memory.Theorems):
-    FILES = ("MemoryLanes", "MemoryForms", "MemoryStore", "MemorySim")
+    FILES = ("MemoryVector", "MemoryForms", "MemoryStore", "MemorySim")
 
 
 if __name__ == "__main__":

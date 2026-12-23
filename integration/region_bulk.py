@@ -43,7 +43,7 @@ import re
 
 import region_pointer
 
-# The complete range is one register of the model, as for a vector (region_load.MAX_BITS).
+# The complete range is one register of the model, as for a vector.
 MAX_BYTES = 128
 COPIES = ("G_MEMCPY", "G_MEMCPY_INLINE", "G_MEMMOVE")
 FILLS = ("G_MEMSET", "G_MEMSET_INLINE", "G_BZERO")
@@ -276,10 +276,11 @@ def partly_undefined(graph, found):
     while size != len(made) + len(dirty):
         size = len(made) + len(dirty)
         made |= {to for to, reads in moves if any(source(r) in made for r in reads)}
-        # The stored value is the first operand, also for a truncating or an indexed store.
-        dirty |= {i for i in stores if source(by_name[i]["reads"][0]) in made}
+        # The stored value is the first operand, also for a truncating or an indexed store. A vector has one value for each lane.
+        dirty |= {i for i, e in stores.items() if any(source(r) in made for r in e.get("lanes") or by_name[i]["reads"][:1])}
         areas = {memory(stores[i]) for i in dirty}
-        made |= {i + "#0" for i, e in found.items() if e["kind"] == "load" and memory(e) in areas}
+        made |= {f"{i}#{k}" for i, e in found.items() if e["kind"] == "load" and memory(e) in areas
+                 for k in range(len(by_name[i]["defs"]))}
     if not dirty:
         return None
     after = {}

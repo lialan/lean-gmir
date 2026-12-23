@@ -10,6 +10,7 @@ import unittest
 from byte_model import ModelPairs, WrongSearch, select
 import bulk_cases
 import memory_cases
+import region_bulk
 import region_bulk_search
 import region_graph
 import region_memory
@@ -25,7 +26,7 @@ class Copies(ModelPairs, unittest.TestCase):
 
     def test_a_partly_undefined_source_has_no_verdict(self):
         """The program can make one part of the source poison. The model would make the complete destination poison."""
-        for name in ("unsure_copy", "copy_frame_undefined"):
+        for name in ("unsure_copy", "unsure_copy_lane", "unsure_copy_loaded_lane", "copy_frame_undefined"):
             row = self.all[1][name]
             self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
             self.assertRegex((row.get("function") or {}).get("reason") or row["reason"], "partly-undefined-copy|uninitialized-memory")
@@ -129,6 +130,13 @@ class Reader(unittest.TestCase):
         keys = self.keys("copy 8 %l, %q, align 4 2")
         self.assertIn("G_LOAD :: (load (s64), align 2, addrspace 1)", keys)
         self.assertIn("G_STORE :: (store (s64), align 4, addrspace 3)", keys)
+
+    def test_a_poison_lane_makes_the_copy_partly_undefined(self):
+        """Each lane of a vector store and of a vector load counts, and not only the first one."""
+        for name, expected in dict(unsure_copy=True, unsure_copy_lane=True, unsure_copy_loaded_lane=True, sure_copy=False).items():
+            texts = [memory_cases.module({name: lines}) for lines in CASES[name][:2]]
+            doc = test_memory.project(texts[0], name, "old", other=lambda: texts[1])[2].doc
+            self.assertEqual(bool(region_bulk.partly_undefined(doc, region_memory.effects(doc))), expected, name)
 
     def test_the_length_zero_leaves_no_instruction(self):
         self.assertFalse([k for k in self.keys("copy 0 %p, %q") if "::" in k])

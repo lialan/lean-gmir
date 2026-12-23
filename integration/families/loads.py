@@ -1,4 +1,4 @@
-"""Indexed loads, vector loads and vector stores as ordinary accesses. integration/region_load.py is the reader and has the sources.
+"""Indexed loads as ordinary accesses, and the lanes of each vector access. integration/region_load.py is the reader and has the sources.
 
 The family declares no operation: `lower` replaces each form by instructions that already have a meaning. It runs before the
 families `pointers` and `vectors`, because the hooks run in the order of the names. `pointers` then reads the new addresses.
@@ -19,7 +19,7 @@ FAMILY = Family(
     operations=(),
     tests=("test_memory_forms", "test_historical_loads", "test_memory_context", "test_memory_lanes", "test_vector_stores", "tests/RegionForms.lean"),
     document="docs/families/loads.md",
-    lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryLanes.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean",
+    lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryVector.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean",
             "GMIR/MemoryContext.lean"),
     lower=lower,
 )

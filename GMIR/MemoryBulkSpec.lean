@@ -1,5 +1,6 @@
 import GMIR.MemoryBulk
-import GMIR.MemoryLanes
+import GMIR.MemoryForms
+import GMIR.MemoryStore
 
 /-!
 What the bulk operations of a fixed length mean, and that the instructions of the importer compute it (Phase 2.8, D1).

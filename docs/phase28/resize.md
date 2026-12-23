@@ -12,27 +12,16 @@ The tests are [test_vector_stores.py](../../tests/test_vector_stores.py),
 
 ## Vector stores
 
-`integration/region_load.py` writes a `G_STORE` of `<N x iW>` as a store of 0 to the
-complete range, and then one store for each lane. `VectorLoad.store_runs` in
-[MemoryLanes.lean](../../GMIR/MemoryLanes.lean) proves what this list does:
-
-- It is undefined exactly if the complete range has a wrong alignment, goes around the
-  end of the address space, or has a byte without the permission to write. The first
-  store is there for this. The conditions of the lanes alone are weaker.
-- The lanes then write each byte of the range (`MemoryState.storeLanes`). No byte keeps
-  the 0. Lane 0 is at the lowest address, and no byte is between two lanes.
-- A poison lane makes only its own bytes poison. No other byte changes.
-
-A test compares the instructions of the importer with the list in the theorem. The lanes
-are elements of one LLVM vector. They are not EXEC lanes and not waves.
+[stores.md](stores.md) defines a vector access. The importer writes one store for each lane,
+and then a load of the complete range. `MemoryEffect.vector_store_runs` in
+[MemoryVector.lean](../../GMIR/MemoryVector.lean) proves what this list does. The access can
+be to an address space or to a frame object. The lanes are elements of one LLVM vector. They
+are not EXEC lanes and not waves.
 
 No verdict, with a named reason: elements that are not whole bytes, vectors of pointers,
 a memory type with another shape than the value (`(store (s64))` for `<2 x i32>`), an
-alignment that is not a power of two, more than 1024 bits, more than one memory operand,
-volatile, atomic, and each attribute without a model.
-
-Limit of poison: no rule uses that an operation always gives poison. So a store with a
-poison lane that gets a value on the new side has no verdict (`poison_filled`).
+alignment that is not a power of two, more than one memory operand, volatile, atomic, and
+each attribute without a model.
 
 ## The rules
 
@@ -87,18 +76,17 @@ wrong, and Lean rejects the proposals.
 
 P is proved, R is refuted, G is no verdict, T is a theorem or an example in
 `RegionResize.lean`. The names are pairs of `vector_store_cases.py` (28C04, 28A14) and
-`resize_cases.py`. The expected results were written before the first run. Two changed after
-it, both from P to G: `poison_filled` is a correct pair without a rule, and the first
-expectation for `part_load` was wrong.
+`resize_cases.py`. The expected results were written before the first run. One changed after
+it, from P to G: the first expectation for `part_load` was wrong.
 
 | Item | Evidence |
 | --- | --- |
-| 28C04 | `VectorLoad.store_runs`, `storeLanes_get`, `storeLanes_other` T. `round_low`, `round_high`, `round_vector`, `merged`, `split`, `poison_other`, `align_weaker`, `dead`, `local`, `frame`, `path` P. `round_high_wrong`, `round_deleted`, `swapped`, `merged_swapped`, `split_missing`, `neighbour`, `poison_made`, `poison_whole`, `align_stronger`, `dead_part`, `path_always` R. `poison_filled` G. |
+| 28C04 | `MemoryEffect.vector_store_runs`, `storeLanes_get`, `storeLanes_other` T. `round_low`, `round_high`, `round_vector`, `merged`, `split`, `poison_other`, `poison_filled`, `align_weaker`, `dead`, `local`, `frame`, `path` P. `round_high_wrong`, `round_deleted`, `swapped`, `merged_swapped`, `split_missing`, `neighbour`, `poison_made`, `poison_whole`, `align_stronger`, `dead_part`, `path_always` R. |
 | 28C10 | `forward`, `forward_back`, `forward_frame`, `forward_local`, `forward_path` P, `forward_deleted`, `forward_wrong` R |
 | 28C11 | The bits of the part T. `part_word`, `part_any`, `part_two`, `part_over`, `part_load_join`, `part_load_split` P, `part_word_swapped`, `part_word_deleted`, `part_any_high`, `part_two_swapped`, `part_over_stale`, `part_over_place`, `part_load_offset`, `part_load_join_swapped`, `part_load_join_stale`, `part_load_split_wrong` R |
 | 28C12 | `split` T. `dead_full`, `dead_wide`, `dead_two*`, `dead_read_forward`, `dead_read_apart`, `dead_paths`, `dead_loop`, `dead_over` P, `dead_part`, `dead_over_part`, `dead_first_kept`, `dead_read`, `dead_read_any`, `dead_paths_skipped`, `dead_paths_part`, `dead_loop_part` R |
 | 28C13 | Alignment, permission and end of the range T. `merge_halves`, `merge_halves_order`, `merge_halves_back`, `merge_bytes*`, `merge_constants`, `merge_local`, `merge_between_apart`, `merge_paths` P, `merge_hole`, `merge_two_objects`, `merge_load_beyond`, `merge_load_hole`, `merge_weak_aligned`, `merge_halves_swapped`, `merge_constants_order`, `merge_between`, `merge_paths_skipped` R, `merge_weak`, `merge_weak_local`, `merge_values` G |
-| 28A13 vector store | `VectorLoad.store_runs` T, the pairs of 28C04 |
+| 28A13 vector store | `MemoryEffect.vector_store_runs` T, the pairs of 28C04 |
 | 28A14 vector store | `new_store`, `new_range` R by the new bytes, `align_stronger` R by the complete range, `gap_*` G, `test_a_smaller_effect_is_rejected` |
 | 28A15 with C | `forward*`, `dead_*`, `merge_*`: the two sides have different numbers of accesses |
 | Only the memory is different | `forward_deleted`, `dead_first_kept`, `split_missing` R |

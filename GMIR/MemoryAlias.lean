@@ -59,7 +59,7 @@ def Span.alias (l d : Span) : AliasAnswer :=
   else .unknown
 
 theorem Span.ahead_at {l d : Span} {s : Regs} {k : Nat} (h : l.ahead d = some k) (r : l.root = d.root)
-    (fits : l.Fits s) (small : k = 0 ∨ k < l.size) (pos : 0 < l.size) : d.at s = l.at s + k := by
+    (fits : l.Fits s) (small : k = 0 ∨ k < l.size) (_pos : 0 < l.size) : d.at s = l.at s + k := by
   unfold Span.ahead at h
   unfold Span.Fits at fits
   unfold Span.at at *

@@ -16,9 +16,8 @@ The first theorem says that exactly `size` bytes change. The second says that th
 one instruction: a program that does not use the new address must still have the store.
 
 **Vectors.** `MemoryState.storeLanes` gives the layout of a vector of fixed length: the lane 0 is at the lowest address, and
-no byte is between two lanes. `MemoryEffect.supported` needs `lanes = 1`: the importer writes a vector store as plain
-accesses, and `VectorLoad.store_runs` in GMIR/MemoryLanes.lean proves that they write `storeLanes`.
-A poison lane makes only its own bytes poison (`storeLanes_get`).
+no byte is between two lanes. A poison lane makes only its own bytes poison (`storeLanes_get`). GMIR/MemoryVector.lean has the
+program of a vector access, and its theorems use `storeLanes` and `loadLane`.
 -/
 
 namespace GMIR
@@ -163,6 +162,14 @@ def MemoryState.storeLanes {w : Nat} (m : MemoryState) (st a n : Nat) (big : Boo
   | x :: xs => (m.store st a n big x).storeLanes st (a + n) n big xs
 
 def MemoryState.loadLane (m : MemoryState) (st a n : Nat) (big : Bool) (w k : Nat) : Value w := m.load st (a + k * n) n big w
+
+theorem MemoryState.same {m m' : MemoryState} (a : m.access = m'.access) (b : ∀ st i, m.bytes st i = m'.bytes st i) : m = m' := by
+  cases m
+  cases m'
+  have := funext fun st => funext (b st)
+  simp only at a this
+  subst a this
+  rfl
 
 /-- No byte outside the vector changes. -/
 theorem MemoryState.storeLanes_other {w n : Nat} {big : Bool} {st st' b : Nat} : ∀ (xs : List (Value w)) (m : MemoryState) (a : Nat),

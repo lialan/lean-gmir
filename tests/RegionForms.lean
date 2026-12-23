@@ -36,19 +36,21 @@ example (i : IndexedLoad) (kind : i.load.kind = .load) (fresh : i.next ≠ i.loa
 
 /-- The two lanes of a load of `<2 x i16>`, or `none` for undefined behavior. -/
 def lanes (m : MemoryState) : Option (Value 16 × Value 16) :=
-  (runFixed (VectorLoad.expand { lane := { load 2 with align := 4 }, all := 10, lanes := [(11, 12, 13), (14, 15, 16)] }) ⟨start, m⟩).map
-    fun x => (x.regs 16 13, x.regs 16 16)
+  (({ load 4 with w := 16, lanes := 2 } : MemoryEffect).vector 2 [(12, 13), (15, 16)] (some 10)).bind fun A =>
+    (runAll A ⟨start, m⟩).map fun x => (x.regs 16 13, x.regs 16 16)
 
 /-- As `bytes`, but the byte `k` can be read and is poison. -/
 def hole (bs : List Nat) (k : Nat) : MemoryState :=
   { bytes bs with bytes := fun st a => if a = 16 + k then .poison else (bytes bs).bytes st a }
 
 -- 28A13: the lane 0 is at the lowest address, and each lane is little-endian.
-example : lanes (bytes [1, 2, 3, 4]) = some (.val 0x0201, .val 0x0403) := by decide
+example : lanes (bytes [1, 2, 3, 4]) = some (.val 0x0201, .val 0x0403) := by decide +kernel
 -- 28A13: a poison byte makes only its own lane poison.
-example : lanes (hole [1, 2, 3, 4] 3) = some (.val 0x0201, .poison) := by decide
+example : lanes (hole [1, 2, 3, 4] 3) = some (.val 0x0201, .poison) := by decide +kernel
+-- 28A13: the importer writes a list that the theorem accepts. So `none` below is undefined behavior.
+example : (({ load 4 with w := 16, lanes := 2 } : MemoryEffect).vector 2 [(12, 13), (15, 16)] (some 10)).isSome = true := by decide +kernel
 -- 28A14: the complete range needs a permission, also for a lane that nothing reads.
-example : lanes (bytes [1, 2, 3]) = none := by decide
+example : lanes (bytes [1, 2, 3]) = none := by decide +kernel
 
 /-- Nothing is known about a register except that `f` holds for its value. -/
 def known (r : Nat) (f : Fact) : Nat → Nat → Option Fact := fun w q => if q = r then some f else some (.self w q)

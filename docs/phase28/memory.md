@@ -69,6 +69,8 @@ another effect is refused.
 | --- | --- |
 | `G_LOAD`, `G_STORE` of an integer or a pointer of the spaces 0, 1, 3, 4 and 5, with the width of the register | `MemoryEffect.run` |
 | `G_LOAD`, `G_ZEXTLOAD` and `G_SEXTLOAD` of fewer bytes than the register has | `MemoryEffect.expand` ([loads.md](loads.md)) |
+| `G_STORE` of fewer bytes than the register has, `G_INDEXED_STORE` | `MemoryEffect.truncate`, `MemoryEffect.indexed` ([stores.md](stores.md)) |
+| `G_LOAD`, `G_STORE` of a vector of integers in one address space or in a frame object | `MemoryEffect.vector` ([stores.md](stores.md)) |
 | The address is poison, not a multiple of the alignment, or wraps; or a byte has no permission | Undefined behavior |
 | A store in space 4 | `store-to-constant-memory` |
 | Indexed load, vector load | [forms.md](forms.md) |
@@ -99,6 +101,7 @@ LangRef gives `undef` for such a byte, and the model has poison, which permits m
 The search ([region_memory_search.py](../../integration/region_memory_search.py)) proposes a list of steps, and the kernel checks
 each one. It has no list of cases. [forms.md](forms.md) describes what is known at the entry of a block. The relation of the memories (`MemRel` in [MemorySim.lean](../../GMIR/MemorySim.lean)) has the known
 values of bytes (`held`), the bytes that can be different (`dirty`), and the frame objects that nobody reads later (`lost`).
+The document `memory.json` has this relation for the entry of each block (`entry`), see [stores.md](stores.md).
 
 | Step | Theorem | Use |
 | --- | --- | --- |
@@ -110,18 +113,21 @@ values of bytes (`held`), the bytes that can be different (`dirty`), and the fra
 | `pair`, `again`, `sums`, `site` | `InstsSim.congr`, `MemorySim.again`, `MemorySim.sums`, `ChoicesSim.same` | Equal operations, equal sums with constants, equal choices |
 | `certified` | `MemorySim.certified` | A changed calculation with the local certificate of its region |
 | `known`, `narrow`, `choose`, `forgetSite` | [loads.md](loads.md) | Known bits of loaded values |
-| `passed`, `safe`, `cases`, `distant`, `rewrite`, `between`, `oldSite`, `newSite` | [bulk.md](bulk.md) | Copies, moves and unused choices |
+| `passed`, `safe`, `cases`, `distant`, `rewrite`, `between`, `newSite` | [bulk.md](bulk.md) | Copies, moves and unused choices |
 | `merge` | [forms.md](forms.md) | Known bits of a value from two values |
-| `learn` | [stores.md](stores.md) | Ranges without a common byte, and values that come from several stores |
 | `weave`, `split` | [resize.md](resize.md) | Values and stores in parts |
 | `region` | [MemorySummary.lean](../../GMIR/MemorySummary.lean) | A complete region of the old side in one step |
+| `learn` | `MemorySim.learn` | Ranges without a common byte, and values that come from several stores ([stores.md](stores.md)) |
+| `poison` | `MemorySim.poison` | A poison register of the old function stands for each value of the new function |
+| `forgetChoice` | `MemorySim.forgetChoice` | A dead `G_IMPLICIT_DEF` or `G_FREEZE` that only the old function has |
 
 `Inst.fold` calculates an operation with constant operands. A `certified` step reads constants of the new side, so a relation of the
 registers can have constants. Only `newOnly`, `again`, `sums` and `certified` add one. If no proof with a certificate exists, the search
 tries without certificates. At a return, `dirty` must have no observed byte (`MemRel.closed`).
 
 Two accesses do not overlap only if they have one base and their constant offsets show it, if their stores are different
-(`Span.apart`), or if a fact of the path shows it ([stores.md](stores.md), [bulk.md](bulk.md)). Two pointer arguments in the spaces 0, 1 and 4 can overlap without such a fact.
+(`Span.apart`), or if the facts of the path show it (`MemRel.evidence`, [stores.md](stores.md), [bulk.md](bulk.md)). Without such a fact, two pointer
+arguments in the spaces 0, 1 and 4 can always overlap.
 
 ## Limits of a refutation
 
@@ -146,7 +152,7 @@ These wrong pairs can stay `UNKNOWN` or `UNSUPPORTED`. No wrong verdict follows 
 The local corpus has 21 changed pairs in which each memory access has a model. They come from the LLVM tests of the
 AMDGPU combiners, and are in [fixtures/memory](../../tests/gmir/fixtures/memory). `test_memory.Real` runs them with
 strict replay. Stage A had 13 of them, and four of the 13 were `PROVED`. The other eight have an extending load
-([loads.md](loads.md)). Now 12 of the 21 are `PROVED`:
+([loads.md](loads.md)). [stores.md](stores.md#real-workloads) has the pairs with a vector load. Now 12 of the 21 are `PROVED`:
 
 | Pair | Change |
 | --- | --- |
@@ -187,7 +193,7 @@ These subcases need an operation of a later package. The field `owner` in
 | Owner | Subcases |
 | --- | --- |
 | 28B | 28A13.2, .4, .6, .9; 28A14.2, .4, .6, .9; 28A15.2 |
-| 28C | 28A13.3, .5, .7; 28A14.3, .5, .7; 28A15.1, 28A15.3 |
+| 28C | 28A13.3, .5, .7; 28A14.3, .5, .7: closed in [stores.md](stores.md). 28A15.1, 28A15.3 |
 | 28D | 28A13.8, .10; 28A14.8, .10 |
 
 The pairs `forward*`, `load_twice*`, `dead_store*`, `branch*` and `loop*` already run here. They show that the theorem of this stage covers
@@ -198,9 +204,9 @@ The drafts of the later stages have this evidence. P is proved, R is refuted, G 
 | Subcase | Evidence | State of the draft |
 | --- | --- | --- |
 | 28A13 extending load | `MemoryEffect.expand_runs` T, `fuse_*` of `load_cases.py` P | closed |
-| 28A13 indexed load, vector load | `IndexedLoad.expand_runs`, `VectorLoad.expand_runs` T, `index_*`, `vector_*` of `form_cases.py` P and R | closed |
+| 28A13 indexed load, vector load | `IndexedLoad.expand_runs`, `MemoryEffect.vector_load_runs` T, `index_*`, `vector_*` of `form_cases.py` P and R | closed |
 | 28A13 truncating and indexed store | `truncate_runs`, `indexed_runs` T, `narrow_*`, `index_*` of `store_cases.py` P and R | closed |
-| 28A13 vector store | `VectorLoad.store_runs`, `storeLanes_get`, `storeLanes_other` T, `vector_store_cases.py` P and R | closed |
+| 28A13 vector store | `MemoryEffect.vector_store_runs`, `storeLanes_get`, `storeLanes_other` T, `vector_store_cases.py` P and R | closed |
 | 28A13 bulk operations | `move_runs`, `CopyTest.program_runs`, `fill_runs` T, `bulk_cases.py` P and R | closed |
 | 28A14 conditional access | `branch`, `branch_used` P, `branch_speculated`, `branch_deleted` R | closed |
 | 28A14 repeated access in a loop | `loop` P, `loop_value` R, `loop_*` of `composition_cases.py` P and R | closed |
