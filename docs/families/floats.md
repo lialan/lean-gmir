@@ -32,6 +32,10 @@ operation gets its formats from the declared types of its registers. A width is 
 and the reason starts with `fp-format-unknown`. The key of an operation contains the formats, for example `G_FPEXT:f16:f32`.
 So `f16` and `bf16` never have the same key.
 
+The same rule applies to the result of `G_FCONSTANT`. The keyword of its immediate (`half`, `bfloat`) is no evidence for the
+format of the register, because the verifier compares only the size. If the type and the keyword name two formats, there is no
+verdict (`fp-format-mismatch`).
+
 A value is its bit pattern. No step uses a host float, and no step concludes equal bits from equal numbers.
 
 ## NaN results

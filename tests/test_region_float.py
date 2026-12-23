@@ -18,6 +18,7 @@ import float_cases
 import float_env
 import float_model
 import float_reference as ref
+import region_choice
 import region_float
 import region_float_search as search
 import region_program
@@ -25,14 +26,24 @@ import region_replay
 from float_format import FORMATS, cast_value, fixed, permitted
 from region_core.canon import RegionError
 from slots import each, slot
-from test_choice_production import run_pairs
-from test_flags import AXIOMS, gmir, environment, replay
+from test_choice_production import run_pairs, run_texts
+from test_flags import AXIOMS
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 CASES = float_cases.build()
 PAIRS = [(a, b) for a in FORMATS for b in FORMATS if FORMATS[a].width != FORMATS[b].width]
 TOP = "GMIR.{0}.Refines Composition.old Composition.new"
+# 29A01: the frozen patterns of docs/phase29/ledger.json as numbers. The two signs of 0, the least and the largest subnormal, the
+# least and the largest normal number, infinity, the quiet and the signaling NaN, then 1.0.
+BOUNDARY = {ty: [int(x, 16) for x in text.split()] for ty, text in dict(
+    f16="0000 8000 0001 8001 03ff 83ff 0400 8400 7bff fbff 7c00 fc00 7e00 fe00 7c01 fc01 3c00",
+    bf16="0000 8000 0001 8001 007f 807f 0080 8080 7f7f ff7f 7f80 ff80 7fc0 ffc0 7f81 ff81 3f80",
+    f32="""00000000 80000000 00000001 80000001 007fffff 807fffff 00800000 80800000 7f7fffff ff7fffff 7f800000 ff800000
+        7fc00000 ffc00000 7f800001 ff800001 3f800000""",
+    f64="""0000000000000000 8000000000000000 0000000000000001 8000000000000001 000fffffffffffff 800fffffffffffff
+        0010000000000000 8010000000000000 7fefffffffffffff ffefffffffffffff 7ff0000000000000 fff0000000000000
+        7ff8000000000000 fff8000000000000 7ff0000000000001 fff0000000000001 3ff0000000000000""").items()}
 
 
 def graph(name, side=0, text=None):
@@ -96,9 +107,25 @@ class Semantics(unittest.TestCase):
 class Import(unittest.TestCase):
     def test_a_type_without_a_format_names_the_gap(self):
         """29A02: `s16` and `i16` name no format, also in a vector (29A08.format)."""
-        for name in ("trip_s16", "trip_i16", "neg_s16", "history_s16"):
+        names = [n for n, c in CASES.items() if c[3] == "fp-format-unknown"]
+        self.assertLessEqual({"trip_s16", "trip_i16", "neg_s16", "history_s16", "constant_half_s16", "constant_half_i16",
+                              "constant_bfloat_s16", "constant_bfloat_i16"}, set(names))
+        for name in names:
             with self.subTest(name):
                 self.assertTrue(any(u.startswith("fp-format-unknown") for u in unknowns(graph(name))))
+
+    def test_a_constant_of_another_format_is_refused(self):
+        """29A02: the register type and the keyword of the immediate must name one format."""
+        keywords = {**float_cases.KEYWORD, "s32": "float", "i32": "float", "s64": "double", "i64": "double"}
+        for ty, right in keywords.items():
+            for word in ("half", "bfloat", "float", "double"):
+                w, digits = int(re.sub(r"\D", "", ty.replace("bf", "f"))), dict(half=4, bfloat=4, float=8, double=16)[word]
+                if w != digits * 4:
+                    continue    # The verifier rejects it.
+                with self.subTest(ty=ty, word=word):
+                    text = fx.module(dict(f=[f"%0:_({ty}) = G_FCONSTANT {word} f0x{0x3c00:0{digits}X}"]))
+                    want = [] if word == right else ["fp-format-mismatch: constant"]
+                    self.assertEqual(unknowns(graph("f", text=text)), want)
 
     def test_the_operation_names_its_formats(self):
         """29A02: equal bits and equal widths with two formats are two operations."""
@@ -109,8 +136,21 @@ class Import(unittest.TestCase):
         """29A01: no import changes a bit, for each boundary pattern."""
         for ty in FORMATS:
             found = [i["reads"][0]["imm"] for i in graph("import_" + ty)["instrs"] if i["opKey"] == "const"]
-            self.assertEqual([int(x, 16) for x in found], float_cases.boundary(ty))
-            self.assertEqual(len(set(found)), 13)
+            self.assertEqual([int(x, 16) for x in found], BOUNDARY[ty])
+            self.assertEqual(len(set(found)), len(BOUNDARY[ty]))
+
+    def test_the_boundary_is_the_frozen_list(self):
+        """29A01: each pattern that the ledger names is in the cases, and its negative form too."""
+        rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]["29A01"]["cases"]
+        self.assertEqual(set(rows), set(FORMATS))
+        for ty, f in FORMATS.items():
+            with self.subTest(ty):
+                self.assertEqual(float_cases.boundary(ty), BOUNDARY[ty])
+                named = {int(x, 16) for x in re.findall(r"0x([0-9a-f]+)", rows[ty]["expected"])}
+                self.assertEqual(bool(named), ty != "f64")
+                self.assertLessEqual(named | {x | f.signbit for x in named}, set(BOUNDARY[ty]))
+                # The same boundaries in each format: each class of llvm.is.fpclass with the same number of patterns.
+                self.assertEqual(*([sorted(ref.class_bit(t, x) for x in BOUNDARY[t]) for t in (ty, "f32")]))
 
     def test_environments(self):
         """29A04.target: a conversion has a meaning in the default environment only, and the reason names the difference."""
@@ -173,14 +213,25 @@ class Lean(unittest.TestCase):
     def test_the_python_results_are_the_lean_results(self):
         rows = []
         for a, b in PAIRS:
-            f, g = FORMATS[a], FORMATS[b]
-            for x in [*float_cases.boundary(a), *(random.Random(a + b).getrandbits(f.width) for _ in range(40))]:
+            f, g, rng = FORMATS[a], FORMATS[b], random.Random(a + b)
+            samples = [rng.getrandbits(f.width) for _ in range(40)]
+            self.assertGreater(len(set(samples)), 30)
+            for x in [*float_cases.boundary(a), *samples]:
                 rows += [f"(castRun .none {f.lean} {g.lean} {x} {k}, {fixed(f, g, x, k)})" for k in range(6)]
+            # A choice number that is too large for the result format: a site uses its low bits.
+            inst, nan = ("cast", a, b, g.width, 1, 0), f.nan(0, 0, 1)
+            for n in (4 + (1 << g.coins), 2 + (3 << g.coins), 1 + (1 << g.coins + 3)):
+                value = region_choice.run_one(inst, {(f.width, 0): nan}, n)[g.width, 1]
+                self.assertEqual(value, region_choice.run_one(inst, {(f.width, 0): nan}, n % (1 << g.coins))[g.width, 1])
+                rows.append(f"(castRun .none {f.lean} {g.lean} {nan} ({n} % 2 ^ FPFormat.coins {g.lean}), {value})")
         for f in FORMATS.values():
             rows += [f"((FPFormat.{f.lean.lstrip('.')}).classBit {x}, {1 << ref.class_bit(f.name, x)})" for x in float_cases.boundary(f.name)]
         parts = [rows[k:k + 200] for k in range(0, len(rows), 200)]
         text = "import GMIR.FPProgram\nopen GMIR\n" + "".join(
             f"example : ([{', '.join(p)}] : List (Nat × Nat)).all (fun x => x.1 == x.2) = true := by decide +kernel\n" for p in parts)
+        # 29A01: `boundary_classes` is about the frozen patterns.
+        text += "".join(f"example : (FPFormat.boundary {f.lean}).map Prod.fst = {BOUNDARY[f.name]} := by decide +kernel\n"
+                        for f in FORMATS.values())
         self.lean(text=text)
 
 
@@ -193,8 +244,9 @@ class Production(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
 
         def job(k):
-            # Each replay checks the library, so two groups are faster than many.
-            return run_pairs(cls.root / str(k), {n: CASES[n][1:3] for n in list(CASES)[k::2]})
+            # Each replay checks the library, so two groups are faster than many. The AMDGPU legalizer replaces the `bf16`
+            # conversions, so the snapshots come from before it, as in the historical pair.
+            return run_pairs(cls.root / str(k), {n: CASES[n][1:3] for n in list(CASES)[k::2]}, legalized=False)
         first, second = each(job, range(2))
         cls.enterClassContext(slot())
         cls.rows = {**first[0], **second[0]}
@@ -222,7 +274,7 @@ class Production(unittest.TestCase):
     def refused(self, *names):
         for name in names:
             with self.subTest(name):
-                self.assertEqual(self.rows[name]["status"], "UNSUPPORTED")
+                self.assertEqual((self.rows[name]["status"], self.replays[name]["claim"]["status"]), ("UNSUPPORTED",) * 2)
                 self.assertFalse(self.replays[name].get("function"))
                 self.assertTrue((self.rows[name]["reason"] or "").startswith(CASES[name][3] or ""), self.rows[name]["reason"])
 
@@ -247,7 +299,8 @@ class Production(unittest.TestCase):
     def test_29a02(self):
         self.decided(PROVED, "one_f16", "small_bf16")
         self.decided(REFUTED, "one_as_bf16")
-        self.refused("trip_s16", "trip_i16", "neg_s16")
+        self.refused("trip_s16", "trip_i16", "neg_s16", "constant_half_s16", "constant_half_i16", "constant_bfloat_s16",
+                     "constant_bfloat_i16")
 
     def test_29a03(self):
         self.decided(PROVED, "bitcasts")
@@ -269,7 +322,7 @@ class Production(unittest.TestCase):
         self.assertEqual(doc["ends"]["new"].keys(), {"kind", "coins"})
 
     def test_29a07(self):
-        self.decided(PROVED, *self.of("29A07.sign", PROVED))
+        self.decided(PROVED, *self.of("29A07.sign", PROVED), *self.of("29A07.canonicalize", PROVED))
         self.decided(REFUTED, *self.of("29A07.sign", REFUTED), *self.of("29A07.canonicalize", REFUTED))
 
     def test_29a08(self):
@@ -306,20 +359,26 @@ class Production(unittest.TestCase):
         self.assertEqual(nodes["root"]["dependencies"], [nodes["composition"]["id"]])
 
 
+@fx.real_library_check
 class Environments(unittest.TestCase):
     def test_29a04(self):
-        """The target has no flush and no NaN rule here: each environment that is not the default one has no verdict."""
+        """The target has no flush and no NaN rule here: each environment that is not the default one has no verdict.
+        Strict replay gives the same answers."""
         with tempfile.TemporaryDirectory() as tmp, slot():
-            here = Path(tmp)
-            for which, text in zip(("before", "after"), with_attributes(list(float_cases.ENVIRONMENTS))):
-                (here / (which + ".mir")).write_text(text)
-            run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=environment({}))
-            self.assertEqual(run.returncode, 0, run.stderr)
-            rows = json.loads((here / "out/report.json").read_text())["functions"]
+            rows, manifests = run_texts(Path(tmp) / "0", with_attributes(list(float_cases.ENVIRONMENTS)))
+        replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
+        self.assertEqual((set(rows), set(replays)), (set(float_cases.ENVIRONMENTS),) * 2)
         for name, (_, want) in float_cases.ENVIRONMENTS.items():
             with self.subTest(name):
-                self.assertEqual(rows[name]["status"], "UNSUPPORTED" if want else PROVED, rows[name])
-                self.assertTrue((rows[name].get("reason") or "").startswith(want or ""), rows[name])
+                row, again = rows[name], replays[name]
+                status = "UNSUPPORTED" if want else PROVED
+                self.assertEqual((row["status"], again["claim"]["status"]), (status, status), row)
+                self.assertTrue((row.get("reason") or "").startswith(want or ""), row)
+                if want:
+                    self.assertFalse(again.get("function"))
+                else:
+                    self.assertEqual((again["status"], again["function"]["status"]), ("ACCEPTED", PROVED))
+                    self.assertEqual((row["function"]["theorem"], row["function"]["axioms"]), (TOP.format("FPProgram"), AXIOMS))
 
 
 @fx.real_library_check

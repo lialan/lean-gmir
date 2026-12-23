@@ -33,13 +33,18 @@ REFUSED = {**dict.fromkeys(("c15_operand_mixed", "c15_operand_mixed_back"), "imp
            **dict.fromkeys(("c15_undef_phi", "c15_undef_phi_back", "c15_undef_phi_value"), "implicit-def-copy: ")}
 
 
-def run_pairs(here, cases):
-    """`gmir diff` and strict replay of the pairs: the report rows and the replayed manifests."""
+def run_pairs(here, cases, **form):
+    """`gmir diff` and strict replay of the pairs: the report rows and the replayed manifests. `form` is for `fx.module`."""
+    return run_texts(here, [fx.module({n: c[side] for n, c in cases.items()}, **form) for side in (0, 1)])
+
+
+def run_texts(here, texts):
+    """The same for the two texts of a module."""
     # Each process checks the library first, so few processes with several threads are the fastest.
     env = environment({"GMIR_COMPOSERS": "4", "LEAN_NUM_THREADS": "4"})
     here.mkdir()
-    for side, which in enumerate(("before", "after")):
-        (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
+    for which, text in zip(("before", "after"), texts, strict=True):
+        (here / (which + ".mir")).write_text(text)
     run = gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out", env=env)
     if run.returncode:
         raise AssertionError(run.stdout + run.stderr)

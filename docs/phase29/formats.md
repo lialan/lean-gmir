@@ -44,8 +44,9 @@ bits, thus has the status `NO_GMIR_CHANGE`.
 - `s16` and `i16` do not identify a format. An FP operation on them has no
   meaning here, and the import stops with `fp-format-unknown`. The pattern
   `0x3c00` is 1 in `f16` and 2⁻⁷ in `bf16`.
-- A `G_FCONSTANT` has the format of its keyword. A register type with a different
-  format is `fp-format-mismatch`.
+- A `G_FCONSTANT` has the format of its register type. The keyword is no evidence
+  for a format, so `s16` and `i16` are `fp-format-unknown`. A keyword with a
+  different format is `fp-format-mismatch`.
 - A constant is read as text, with integers and exact fractions. No value goes
   through a host float, so the sign of a zero and each NaN bit stay. A constant
   that overflows, or that underflows to zero, is a gap.

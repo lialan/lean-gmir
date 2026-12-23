@@ -103,9 +103,10 @@ def ordEq (x y : Nat) : Bool :=
 def boundary : List (Nat × Nat) :=
   let minus := 2 ^ (f.width - 1)
   let inf := f.top * 2 ^ f.frac
-  [(0, 64), (minus, 32), (1, 128), (minus + 1, 16), (2 ^ f.frac - 1, 128), (2 ^ f.frac, 256),
-   (minus + 2 ^ f.frac, 8), (inf - 1, 256), (inf, 512), (minus + inf, 4),
-   (inf + 2 ^ (f.frac - 1), 2), (inf + 1, 1), (minus + inf + 1, 1)]
+  [(0, 64), (minus, 32), (1, 128), (minus + 1, 16), (2 ^ f.frac - 1, 128), (minus + 2 ^ f.frac - 1, 16),
+   (2 ^ f.frac, 256), (minus + 2 ^ f.frac, 8), (inf - 1, 256), (minus + inf - 1, 8), (inf, 512), (minus + inf, 4),
+   (inf + 2 ^ (f.frac - 1), 2), (minus + inf + 2 ^ (f.frac - 1), 2), (inf + 1, 1), (minus + inf + 1, 1),
+   (f.bias * 2 ^ f.frac, 256)]
 
 /-- The three fields determine the pattern, so reading a pattern loses nothing. -/
 theorem encode_fields {f : FPFormat} (h : f ∈ all) {x : Nat} (lt : x < 2 ^ f.width) :

@@ -10,11 +10,12 @@ WIDTH = dict(f16=16, bf16=16, f32=32, f64=64)
 
 
 def boundary(ty):
-    """The 13 patterns of 29A01: zeros, subnormals, normals, infinities, NaNs of each kind and sign, and 1.0."""
+    """The patterns of 29A01: zero, the least and the largest subnormal and normal number, infinity, a quiet and a signaling
+    NaN, each one with both signs, and 1.0. `BOUNDARY` in test_region_float.py has the same patterns as numbers."""
     m, w = FRACTION[ty], WIDTH[ty]
     sign, top = 1 << w - 1, (1 << w - 1) - (1 << m)
-    return [0, sign, 1, (1 << m) - 1, 1 << m, top - 1, top, sign | top, top | 1 << m - 1, sign | top | 1 << m - 1,
-            top | 1, sign | top | 1, ((1 << w - 2 - m) - 1) << m]
+    magnitudes = 0, 1, (1 << m) - 1, 1 << m, top - 1, top, top | 1 << m - 1, top | 1
+    return [*(s | x for x in magnitudes for s in (0, sign)), ((1 << w - 2 - m) - 1) << m]
 
 
 def number(value, w):
@@ -79,6 +80,14 @@ def observed(second, ty="f16"):
             "$vgpr0 = COPY %4(i32)", "$vgpr1 = COPY %5(i32)"]
 
 
+def canonical(second, ty):
+    """The bits of two reads of a result of G_FCANONICALIZE. `second` makes an own operation for the second read."""
+    other = [f"%3:_({ty}) = G_FCANONICALIZE %1"] if second else []
+    return ["%0:_(i32) = COPY $vgpr0", f"%1:_({ty}) = G_TRUNC %0(i32)", f"%2:_({ty}) = G_FCANONICALIZE %1", *other,
+            f"%4:_(i32) = G_ZEXT %2({ty})", f"%5:_(i32) = G_ZEXT {'%3' if second else '%2'}({ty})",
+            "$vgpr0 = COPY %4(i32)", "$vgpr1 = COPY %5(i32)"]
+
+
 def difference(second):
     """The same with one observation: the XOR of both reads."""
     lines = observed(second)[:-2]
@@ -135,7 +144,8 @@ def build():
         old, new = (constants(ty, boundary(ty), f) for f in (floating, integral))
         c["import_" + ty] = (f"29A01.{ty}",), old, new, PROVED
         # The signaling NaN becomes the quiet NaN with its payload.
-        quiet = [v | 1 << FRACTION[ty] - 1 if v == boundary(ty)[10] else v for v in boundary(ty)]
+        signaling = (1 << WIDTH[ty] - 1) - (1 << FRACTION[ty]) | 1
+        quiet = [v | 1 << FRACTION[ty] - 1 if v == signaling else v for v in boundary(ty)]
         c["import_quieted_" + ty] = (f"29A01.{ty}",), old, constants(ty, quiet, integral), REFUTED
     # 29A02
     c["one_f16"] = ("29A02.typed",), extended("f16", 0x3C00), single("1.000000e+00"), PROVED
@@ -145,6 +155,12 @@ def build():
     c["trip_i16"] = ("29A02.untyped",), trip("i16"), keep("i16"), "fp-format-unknown"
     c["neg_s16"] = ("29A02.untyped",), narrow("s16", "%2:_(s16) = G_FNEG %1", "%3:_(s16) = G_FNEG %2", result="%3"), keep(
         "s16"), "fp-format-unknown"
+    # The keyword of a constant names a format, but the type of its register does not.
+    for word in ("half", "bfloat"):
+        for ty in ("s16", "i16"):
+            tail = f"%1:_(i32) = G_ZEXT %0({ty})", "$vgpr0 = COPY %1(i32)"
+            c[f"constant_{word}_{ty}"] = ("29A02.untyped",), [f"%0:_({ty}) = G_FCONSTANT {word} f0x3C00", *tail], [
+                f"%0:_({ty}) = G_CONSTANT i16 15360", *tail], "fp-format-unknown"
     # 29A03
     c["bitcasts"] = ("29A03.bitcast",), narrow("f16", "%2:_(i16) = G_BITCAST %1(f16)", "%3:_(f16) = G_BITCAST %2(i16)",
                                                result="%3"), keep("f16"), PROVED
@@ -176,6 +192,9 @@ def build():
             ty, f"%2:_({ty}) = G_FCANONICALIZE %1", result="%2"), keep(ty), REFUTED
         c["add_canonicalize_" + ty] = ("29A07.canonicalize",), keep(ty), narrow(
             ty, f"%2:_({ty}) = G_FCANONICALIZE %1", result="%2"), REFUTED
+        # One execution is a restriction of two. The answer for the opposite direction depends on the target: with one
+        # canonical NaN both programs are equal, and with a free sign they are not. So there is no case for it.
+        c["merge_canonicalize_" + ty] = ("29A07.canonicalize",), canonical(True, ty), canonical(False, ty), PROVED
     for ty in ("f32", "f64"):
         w = WIDTH[ty]
         for op, name, mask in (("G_FNEG", "XOR", 1 << w - 1), ("G_FABS", "AND", (1 << w - 1) - 1)):

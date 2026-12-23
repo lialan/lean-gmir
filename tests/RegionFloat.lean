@@ -70,7 +70,7 @@ example : shared.refutes shared [(16, 0, 0x7e00)] 1 [[46]] = false := by decide 
 
 /-- The theorems of the library that carry an item of the kind T. The name of the item is first. -/
 def library : List (String × Lean.Name) := [
-  -- The 13 patterns of each format: the class of each one, and no two are one pattern.
+  -- The boundary patterns of each format, with both signs: the class of each one, and no two are one pattern.
   ("29A01", ``FPFormat.boundary_classes), ("29A01.f32", ``FPFormat.single_patterns),
   ("29A02", ``FPFormat.half_3c00), ("29A02", ``FPFormat.bfloat_3c00),
   -- +0 and -0 are equal numbers with different bits.

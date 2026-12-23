@@ -461,8 +461,8 @@ def meaning(key, extra, out, types, printed):
         f = next((f for f in FORMATS.values() if f.keyword == word), None)
         if types or f is None or not text:
             raise Unsupported("fp-constant: " + " ".join(extra)[:40])
-        # The keyword names the format. A register type with another format contradicts it.
-        if out not in (f.name, f"i{f.width}"):
+        # The register type names the format. The keyword of the immediate is no evidence: the verifier compares its size only.
+        if format_of(out) != f:
             raise Unsupported("fp-format-mismatch: constant")
         return key, (f,), constant_bits(f, text)
     if key in COMPARISONS or key == "G_FCOPYSIGN" or key in BINARY or key in FUSED or key in EXTREMA:

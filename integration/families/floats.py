@@ -82,6 +82,7 @@ def run(x, read, number):
     if value == POISON:
         return POISON
     a, b = formats(x)
+    number %= 1 << (b or a).coins   # As `lean_value` does.
     if b is None and a.is_nan(value):
         return a.nan(number & 1, 1, a.payload(value))
     return fixed(a, b, value, number if number >> 1 & 3 != 3 else number & 1)
