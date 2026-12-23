@@ -59,6 +59,7 @@ MODULES = dict(
     test_region_chunks=(9, 3),
     test_region_replay=(10, 5),
     test_region_hardening=(10, 3),
+    test_memory_contract=(10, 3),
     test_forgery=(10, 1),
     test_hardening=(10, 1),
     test_region_isolated_core=(11, 1),
@@ -76,6 +77,7 @@ MODULES = dict(
     test_multi_result=(12, 1),
     test_bits=(12, 1),
     test_coverage=(12, 1),
+    test_memory_registry=(12, 1),
     test_phase26_fixes=(12, 12),
     test_entry_parity=(12, 1),
     test_legalizer=(14, 1),
@@ -97,7 +99,7 @@ CONSUMER = {"test_" + m for m in (
 WHOLE = {("test_" + m, c) for m, c in (
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
-    ("legalizer", "Legalizer"))}
+    ("legalizer", "Legalizer"), ("memory_contract", "Contract"), ("memory_contract", "Replay"))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")
 FOREIGN = re.compile(r"aarch64|riscv|mips|test_pack|test_known_tuple", re.I)

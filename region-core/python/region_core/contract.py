@@ -114,11 +114,27 @@ def capture_gaps(capture):
     return (["untrusted-capture"] if untrusted else []) + (["target-override"] if overridden else [])
 
 
+def observes_memory(contract):
+    """Each memory effect of the pair has a model, and the claim is also about the final memory."""
+    return "observed" in contract.get("memory", {})
+
+
+def memory_gaps(contract):
+    """Coverage gaps of a pair with a memory effect without a model. Each one blocks each function claim in strict replay.
+
+    The contract already names the memory model, the execution scope and the interference assumption. The function
+    theorem with memory needs the observation of the memory. The adapter gives it only if each effect has a model.
+    """
+    return ["memory-semantics"] if "memory" in contract and not observes_memory(contract) else []
+
+
 def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=None):
     """Derive inputs and ordered observations from both graphs.
 
-    `memory` is the memory observation that the adapter derives from both graphs, or None. It is an observation of
-    its own, so a function without a register result has a contract. A function with neither has none.
+    `memory` is the memory part that the adapter derives from both graphs and both profiles, or None if neither
+    side has a memory effect. This module does not interpret it: it binds it to the digest of the contract. With
+    `observed` the part is an observation of its own, so a function without a register result has a contract. A
+    function with neither has none.
     """
     inputs = []
     for loc, ty in sorted({**new.locations, **old.locations}.items()):
@@ -136,8 +152,8 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
         require(exit_form(old, x) == exit_form(new, y), "observations use different places")
         observations += [dict(exit=k, slot=o["slot"], type=o["type"], old=o["read"], new=p["read"])
                          for o, p in zip(x["observes"], y["observes"])]
-    require(memory is None or type(memory) is dict and memory.get("observed"), "contract.memory")
-    require(observations or memory, "no observable output")
+    require(memory is None or type(memory) is dict and memory and memory.get("observed", True), "contract.memory")
+    require(observations or memory and memory.get("observed"), "no observable output")
     require(conclusion in (REFINES, TOTAL), "contract.conclusion")
     # `admissible` is a conjunction of conditions on the entry state. The empty one admits each
     # state. The total conclusion holds on the entry states where each input is defined.
@@ -147,7 +163,7 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
                         observations=observations, events=[],
                         profiles=dict(old=digest(profiles[0]), new=digest(profiles[1])),
                         target=target(profiles), graphs=dict(old=old.digest, new=new.digest),
-                        **(dict(memory=memory) if memory else {}))
+                        **({} if memory is None else dict(memory=memory)))
 
 
 def assumptions(ends):

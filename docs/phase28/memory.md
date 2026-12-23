@@ -25,7 +25,7 @@ complete kernel. The tool does not infer that global or local memory is private.
 | Effect | `MemoryEffect` in [MemoryEffect.lean](../../GMIR/MemoryEffect.lean) | What one instruction requests: kind, place, address, size, alignment, value, order, lanes, guard, update, source, origin |
 | State | `MemoryState` in the same file | The bytes of each store and the permissions of each address space |
 | Semantics | `MemoryEffect.run` in the same file | The result and the next state for an effect in a state, or undefined behavior |
-| Observation policy | `MemoryContract.observes` in [MemoryProgram.lean](../../GMIR/MemoryProgram.lean) | The bytes that a caller can see after the return |
+| Observation policy | `MemoryContract.observes` in [MemoryProgram.lean](../../GMIR/MemoryProgram.lean), for the general `ObservationPolicy` in [MemoryModel.lean](../../GMIR/MemoryModel.lean) | The bytes that a caller can see after the return |
 
 Dependencies go in one direction: the effect depends on registers only, the
 semantics on the effect and the state, the program on the semantics, and the
@@ -39,12 +39,14 @@ field, and the tool compares it with the effects that it reads from the MIR.
 ## The contract (input for 28G06)
 
 `ComparisonContract/v1` has the optional part `memory`. It is part of the contract
-digest, thus of the semantic key.
+digest, thus of the semantic key. Each pair with a memory effect has the part.
+[architecture.md](architecture.md) defines the fields that the model and the target give. A pair has `observed`,
+`spaces`, `frames` and `premises` only if each effect has a model.
 
 | Field | Value |
 | --- | --- |
 | `model`, `scope`, `interference` | `sequential`, `one-execution-context`, `no-other-agent` |
-| `layout` | `little-endian`, from the data layout that the target must state |
+| `layout` | From the data layout that the target must state. A claim needs `little-endian` |
 | `observed` | Each byte of each address space at a return |
 | `spaces` | The address spaces that the two functions access |
 | `frames` | The accessed frame objects, with size and `observed: false` |

@@ -328,7 +328,7 @@ class Case:
         necessary if each choice is in unchanged code: then the certificates of the regions are sufficient.
         """
         self.plan = None
-        if not self.planner or "memory" in self.contract:
+        if not self.planner or contract.observes_memory(self.contract):
             return []  # `compose_memory` proves the choices of a function with memory.
         if self.unchanged or self.witness or not self.nondeterministic() or \
                 contract.target_gaps(self.contract) or contract.capture_gaps(self.capture) or \
@@ -358,7 +358,7 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
-        if (transport() != "kernel-chunks" or not self.planner or "memory" in self.contract or self.unchanged or self.witness or self.composed
+        if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract) or self.unchanged or self.witness or self.composed
                 or self.refuted or not self.records or len(self.records) != len(self.regions)
                 or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
                 or any(x["failure"] for x in self.records)):
@@ -405,11 +405,11 @@ class Case:
             return  # Two machines or two entry states: the contract allows no function claim, proved or refuted.
         if self.planner and contract.capture_gaps(self.capture):
             return  # The dump format may have changed. Strict replay rejects each function claim here.
-        if self.planner and "memory" in self.contract:
+        if self.planner and contract.observes_memory(self.contract):
             if not self.unchanged:
                 self.compose_memory()
             return
-        if self.planner and not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc)):
+        if self.planner and not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc, self.profiles)):
             # A memory effect without a model. The coverage has the gap, and this is its name.
             self.function = dict(status="UNSUPPORTED", reason=gap)
             return
@@ -708,7 +708,7 @@ class Case:
             # P1 proves no loop duty. Around a loop, nothing ties the local
             # counterexample to the sampled difference of the whole function.
             return "REGIONS_REFUTED", None
-        if "memory" in self.contract and self.function:
+        if contract.observes_memory(self.contract) and self.function:
             return self.function["status"], self.function["reason"]
         if self.witness:
             if blocked := contract.target_gaps(self.contract):

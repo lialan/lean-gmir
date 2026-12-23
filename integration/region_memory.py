@@ -15,8 +15,21 @@ A frame object is not observed, because its lifetime ends at the return. This ne
 function (`frames`). Each other use of the address is the gap `escaped-object`. The two graphs and this rule
 give the contract. No document of a search and no instruction of one side can make it smaller.
 
+The memory part of the comparison contract (28G06). `contract` names the memory model, the execution scope, the
+interference assumption, the observation policy and the interpretation of the address spaces.
+docs/phase28/architecture.md defines each value. The part is in the contract, thus in its digest, in the semantic key
+and in each evidence manifest, and strict replay calculates it again from the stored MIR. Each pair with a memory
+effect has it. Only a pair whose effects all have a model has the observation (`observed`, `spaces`, `premises`,
+`frames`). Without the observation the pair gets no function verdict (`region_core.contract.memory_gaps`). A pair
+without the part has no instruction that this reader knows as a memory access. That is no statement about an unknown
+instruction, which has a gap of its own.
+
 Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
+* TargetDataLayout.cpp:249-253: the widths, and the non-integral spaces 7, 8 and 9.
+* AMDGPUAddrSpace.h:198-209, getNullPointerValue: -1 for private, local, region and VGPR, and 0 for each other space.
+* AMDGPU.h:672-706, addrspacesMayAlias: the spaces whose pointers can name one byte. The table says `false` for two
+  constant pointers, because nothing writes through them. They can name one byte, so MAY_ALIAS has the pair (4, 4).
 * MachineOperand.cpp:1241-1403, MachineMemOperand::print: the printed form. Without `align` the alignment is the
   size of the access. `addrspace` is printed if it is not 0.
 * MachineVerifier.cpp:1258-1321: one memory operand, and a pointer as the address.
@@ -49,6 +62,7 @@ from region_core.contract import REFINES
 from region_graph import overlapping
 from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, echo_inst, echo_term, lean_inst,
                             lean_list, lean_term, location, run_lean, triples, width)
+from target import byte_order
 
 ACCESS = re.compile(
     r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE|G_INDEXED_STORE [01]) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
@@ -61,8 +75,17 @@ LOADS = {"G_LOAD": "any", "G_ZEXTLOAD": "zero", "G_SEXTLOAD": "sign"}
 STORES = ("G_STORE", "G_INDEXED_STORE")
 # These pointers can name the same bytes as a flat pointer, but at another number.
 WINDOWS = frozenset((3, 5))
-MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent",
-             layout="little-endian", observed="each byte of each address space at a return")
+# Raise the version for each change of the meaning of a value below. Old evidence is then stale.
+MODEL = dict(model="sequential", modelVersion=1, scope="one-execution-context", interference="no-other-agent",
+             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access",
+             bytes="defined-or-poison")
+OBSERVED = "each byte of each address space at a return"
+# The only byte order that `lean_effect` and `echo_effect` give an access.
+LAYOUT = "little-endian"
+# Address space: the widths of the pointer and of the index, and the null value.
+SPACES = {0: (64, 64, 0), 1: (64, 64, 0), 3: (32, 32, -1), 4: (64, 64, 0), 5: (32, 32, -1)}
+MAY_ALIAS = {0: (0, 1, 3, 4, 5), 1: (0, 1, 4), 3: (0, 3), 4: (0, 1, 4), 5: (0, 5)}
+ARCHITECTURES = ("amdgcn", "amdgpu")
 
 
 def is_access(ins):
@@ -261,40 +284,82 @@ def premises(profiles):
     return sorted({x for h in headers for x in PREMISES.findall(h)})
 
 
-def contract(old, new, profiles):
-    """What the claim about a pair fixes about memory, or None if there is no memory effect or no sure observation.
+def pointers(layout):
+    """Address space -> (pointer width, index width) for each integral space that the data layout states."""
+    found, excluded = {}, set()
+    for part in layout.split("-"):
+        if m := re.fullmatch(r"p(\d*):(\d+)(?::(\d+))?(?::(\d+))?(?::(\d+))?", part):
+            found[int(m[1] or 0)] = int(m[2]), int(m[5] or m[2])
+        elif part.startswith("ni:"):
+            excluded |= {int(x) for x in part.split(":")[1:]}
+    return {k: v for k, v in found.items() if k not in excluded}
 
-    A function that returns no register needs the memory observation. There the gap is raised, and the pair has no
-    contract.
+
+def interpretation(layout, triple):
+    """The address spaces with an accepted interpretation. A space that the layout omits or changes has none."""
+    if triple.partition("-")[0].rstrip("0123456789.") not in ARCHITECTURES:
+        return []
+    stated = pointers(layout)
+    known = [n for n, (pointer, index, _) in SPACES.items() if stated.get(n) == (pointer, index)]
+    return [dict(space=n, pointer=SPACES[n][0], index=SPACES[n][1], null=str(SPACES[n][2]),
+                 mayAlias=[k for k in MAY_ALIAS[n] if k in known]) for n in known]
+
+
+def described(profiles):
+    """The part of the contract that the model and the target give. Each pair with a memory effect has it.
+
+    Neither one side nor a search result selects a value. If the two layouts are different, no space has an
+    interpretation, and the contract has the gap `target-mismatch`. The same holds for the byte order.
     """
+    machines = {(m["datalayout"], m["triple"]) for m in (p["provenance"]["machine"] for p in profiles)}
+    layout, triple = machines.pop() if len(machines) == 1 else ("", "")
+    order = {True: "little-endian", False: "big-endian", None: "unknown"}[byte_order(layout)]
+    return dict(MODEL, layout=order, addressSpaces=interpretation(layout, triple))
+
+
+def contract(old, new, profiles):
+    """What the claim about a pair fixes about memory, or None if there is no memory effect.
+
+    Without a sure observation the part has only the model and the target, and no function claim is possible. A function
+    that returns no register needs the memory observation. There the gap is raised, and the pair has no contract.
+    """
+    if not present([old, new]):
+        return None
+    part = described(profiles)
     try:
-        return memory_contract([old, new], profiles)
+        return dict(part, **memory_contract([old, new], profiles))
     except Unsupported:
         if not any(x["observes"] for g in (old, new) for x in g["exits"]):
             raise
-        return None
+        return part
 
 
-def gap(old, new):
-    """The reason why a pair with a memory effect has no memory contract, or None."""
+def gap(old, new, profiles):
+    """The reason why a pair with a memory effect has no memory observation, or None."""
     try:
-        memory_contract([old, new], ())
+        memory_contract([old, new], profiles)
     except Unsupported as exc:
         return str(exc)
     return None
 
 
 def memory_contract(graphs, profiles):
-    """As `contract`. Raises Unsupported with the gap. The result does not depend on the order of the graphs."""
+    """The model and the observation, or None if there is no memory effect. Raises Unsupported with the gap.
+
+    The result does not depend on the order of the graphs. `profiles` is empty if the caller compares the result with a
+    contract that binds the profiles already.
+    """
     if not present(graphs):
         return None
+    if profiles and (order := described(profiles)["layout"]) != LAYOUT:
+        raise Unsupported("unmodeled-byte-order: " + order)
     rows = [list(effects(g).values()) for g in graphs]
     places = [e["place"] for part in rows for e in part]
     spaces = sorted({p[1] for p in places if p[0] == "space"})
     if 0 in spaces and WINDOWS & set(spaces):
         raise Unsupported("mixed-address-spaces: a flat pointer can name local or private memory")
     names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
-    return dict(MODEL, spaces=spaces, premises=premises(profiles), frames=[
+    return dict(MODEL, observed=OBSERVED, spaces=spaces, premises=premises(profiles), frames=[
         dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names])
 
 
@@ -405,9 +470,11 @@ def programs(graphs, request):
     """Both programs of a claim. `request` is the comparison contract, and its memory part must be the one of the graphs."""
     if request["conclusion"] != REFINES:
         raise Unsupported("memory-termination: the total conclusion has no memory rule")
-    # The premises come from the profiles, which the contract binds. Everything else is here again from the graphs.
+    # The premises, the byte order and the address spaces come from the profiles, which the contract binds. Everything
+    # else is here again from the graphs.
     memory, given = memory_contract([graphs["old"], graphs["new"]], ()), request.get("memory")
-    require(memory and given and dict(given, premises=[]) == memory, "contract.memory")
+    require(memory and given and given.get("layout") == LAYOUT and "addressSpaces" in given, "contract.memory")
+    require(dict(given, premises=[]) == dict(memory, layout=LAYOUT, addressSpaces=given["addressSpaces"]), "contract.memory")
     sides = {s: MemoryProgram(graphs[s], memory) for s in ("old", "new")}
     if region_partial.needs_check(*sides.values()):
         # `MemoryProgram.Refines` is about one reading of the program (GMIR/Reading.lean, GMIR/ChoiceReading.lean).

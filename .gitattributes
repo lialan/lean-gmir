@@ -4,3 +4,5 @@ tests/gmir/fixtures/24.0.0git/legalizer-*/pass.log whitespace=-blank-at-eol,-bla
 # Two branches can each add an import line at one place. docs/families.md has the rule.
 GMIR.lean merge=union
 tests/gmir/fixtures/zextload-from-and/* -whitespace
+# Byte-exact compiler output.
+tests/gmir/fixtures/historical-loads/**/*.mir -whitespace

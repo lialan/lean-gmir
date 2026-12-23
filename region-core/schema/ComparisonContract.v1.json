@@ -125,14 +125,14 @@
   "optional": {
    "memory": {
     "object": {
-     "model": {
+     "alias": {
       "enum": [
-       "sequential"
+       "unknown-without-proof"
       ]
      },
-     "scope": {
+     "bytes": {
       "enum": [
-       "one-execution-context"
+       "defined-or-poison"
       ]
      },
      "interference": {
@@ -142,9 +142,47 @@
      },
      "layout": {
       "enum": [
-       "little-endian"
+       "little-endian",
+       "big-endian",
+       "unknown"
       ]
      },
+     "model": {
+      "enum": [
+       "sequential"
+      ]
+     },
+     "modelVersion": "int",
+     "observation": {
+      "enum": [
+       "returns-and-final-memory"
+      ]
+     },
+     "scope": {
+      "enum": [
+       "one-execution-context"
+      ]
+     },
+     "addressSpaces": {
+      "list": {
+       "object": {
+        "index": "int",
+        "mayAlias": {
+         "list": "int"
+        },
+        "null": "str",
+        "pointer": "int",
+        "space": "int"
+       }
+      }
+     },
+     "validity": {
+      "enum": [
+       "checked-at-each-access"
+      ]
+     }
+    },
+    "optional": {
      "observed": "str",
      "spaces": {
       "list": "int"
@@ -166,6 +204,6 @@
   }
  },
  "defs": {},
- "revision": 5,
+ "revision": 6,
  "schema": "ComparisonContract/v1"
 }

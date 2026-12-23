@@ -312,7 +312,9 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
         for name in ("only_memory", "only_memory_deleted"):
             request = json.loads((self.evidence(name) / "contract.json").read_bytes())
             self.assertEqual((request["observations"], request["events"]), ([], []))
-            self.assertEqual(request["memory"], dict(region_memory.MODEL, spaces=[1], frames=[], premises=[]))
+            self.assertEqual(request["memory"], dict(
+                region_memory.MODEL, layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], frames=[], premises=[],
+                addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
             self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
             self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
 
@@ -419,7 +421,9 @@ class Reader(unittest.TestCase):
         for name in ("frame_no_store", "only_memory_moved", "forward"):
             graphs, made = documents(name)
             back = region_memory.memory_contract([graphs["new"], graphs["old"]], ())
-            self.assertEqual(back, made["memory"], name)
+            # The byte order and the address spaces come from the profiles, and not from a graph.
+            target = {k: made["memory"][k] for k in ("layout", "addressSpaces")}
+            self.assertEqual(dict(back, **target), made["memory"], name)
 
     def test_the_proposal_can_not_change_the_claim(self):
         graphs, made = documents("only_memory")

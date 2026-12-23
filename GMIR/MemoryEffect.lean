@@ -1,7 +1,7 @@
 import GMIR.Choice
 
 /-!
-Sequential memory of one execution context (Phase 2.8, 28A09 to 28A14).
+Sequential memory of one execution context: the frozen effect, state and semantics (Phase 2.8, 28G05, 28A09 to 28A14).
 
 Four concepts, each with one definition:
 
@@ -10,9 +10,10 @@ Four concepts, each with one definition:
 | memory effect | `MemoryEffect` | one access request with its attributes, as the instruction states it |
 | memory state | `MemoryState` | the bytes and the permissions |
 | memory semantics | `MemoryEffect.run` | the results and the next state that a state and an effect permit |
-| observation policy | `MemoryContract.observes` in `MemoryProgram.lean` | the memory that a caller can see |
+| observation policy | `ObservationPolicy` in `MemoryModel.lean`, `MemoryContract.observes` in `MemoryProgram.lean` | the memory that a caller can see |
 
-The state is a map from a store and an address to a byte. A byte is eight bits or poison.
+The state is a map from a store and an address to a byte. A byte is eight bits or poison. It is never `undef`: the
+contract has this assumption about the entry state (`bytes`), and docs/phase28/architecture.md has the consequences.
 
 * The address spaces 0, 1 and 4 have one store, because their pointers name the same bytes. The spaces
   3 and 5 have one store each. A flat address of local or private memory names a byte of another store, so
@@ -28,7 +29,9 @@ around the address space, or if a byte has no permission.
 This is sequential memory. No other agent changes the bytes, and no other agent sees an intermediate state.
 A `MemoryEffect` can describe more than this semantics covers: extensions, lanes, guards, address updates,
 bulk operations, volatile and atomic accesses. `MemoryEffect.supported` is false for each of them, and
-a `MemoryProgram` cannot contain one. So an unsupported effect never becomes a pure instruction.
+a `MemoryProgram` cannot contain one. So an unsupported effect never becomes a pure instruction. `run` alone does
+not test it, so no other program and no other proof may use `run` directly for an effect of the MIR: `sequential` in
+`MemoryModel.lean` gives an unsupported effect no result at all, not even undefined behavior.
 -/
 
 namespace GMIR
@@ -261,7 +264,9 @@ def Place.store : Place → Nat
 
 def MemoryEffect.level (e : MemoryEffect) : Nat := if e.kind = .load then 1 else 2
 
-/-- The effects that `run` interprets. Each other effect stays outside every program. -/
+/-- The effects that `run` interprets. Each other effect has no meaning here and stays outside every program. A store
+    to space 4 is one of them: AMDGPUUsage says that constant memory does not change, and it does not say what such a
+    store does. -/
 def MemoryEffect.supported (e : MemoryEffect) : Bool :=
   (e.kind == .load || e.kind == .store) && decide (0 < e.size) && e.w == 8 * e.size && decide (0 < e.align) &&
   (match e.place with

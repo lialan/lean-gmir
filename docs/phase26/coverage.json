@@ -36,6 +36,2712 @@
   "C": "docs/phase26/choices.md",
   "D": "docs/phase26/package-d.md"
  },
+ "memory": {
+  "comment": "The frozen scope of Phase 2.8, stage G: layout, forms, inputs, expected results, owners and the ledger. The expected results are older than the observations. A stage changes only `status` and `evidence` of its subcases, and removes no row. tests/test_memory_registry.py checks this part. Status: PASS, FAIL, BLOCKED, NOT RUN or VERSION-INAPPLICABLE.",
+  "stageBase": "c7b6d980c8b2b49da5d8336c82a0f115148454dc",
+  "dependencies": {
+   "accepted": ["Phase 2.5", "Phase 2.6", "Phase 2.7 stage Modular"],
+   "lean": "leanprover/lean4:v4.37.0",
+   "note": "No other stage of Phase 2.7 is in the stage base. See interfaces."
+  },
+  "target": {
+   "triple": "amdgcn-amd-amdhsa",
+   "cpu": "gfx1250",
+   "features": "+wavefrontsize32",
+   "byteOrder": "little-endian",
+   "mandatorySpaces": [1, 3, 4, 5],
+   "layoutSource": "TargetDataLayout.cpp:249-253",
+   "unalignedAccess": "On by default for amdhsa",
+   "crossCheck": {
+    "architecture": "aarch64",
+    "use": "The indexed accesses, which AMDGPU does not have, and one comparison in 28D09. Its results are no AMDGPU results.",
+    "evidence": ["a64-indexed-store", "a64-indexed-store-s32", "a64-indexed-load", "a64-indexed-ext"]
+   }
+  },
+  "vocabulary": {
+   "classification": {
+    "mandatory": "The specification requires it, and gfx1250 supports it, or it is a valid input of the legalizer.",
+    "deferred": "It exists, but it is outside the scope or needs a contract that does not exist. No verdict until then.",
+    "version-inapplicable": "The pinned target has no such form. The evidence says why.",
+    "ambiguous": "Two texts of the pin conflict, or none gives a meaning. `handling` has the rule. No claim for the form."
+   },
+   "alignment": {
+    "natural": "The alignment is at least the access size.",
+    "weak-legal": "Smaller than the access size, and legal in one access without unaligned access mode. See `access`.",
+    "weak-hsa": "Smaller again, down to 1. Legal in one access only if unaligned access mode is on. It is on by default only for amdhsa.",
+    "n/a": "The operation does not access memory."
+   },
+   "observability": {
+    "value": "The result register.",
+    "pointer": "The bits of the result pointer and the object that it refers to.",
+    "validity": "An access that is not valid is undefined behavior. The set of bytes that are accessed is observable in this way.",
+    "bytes": "The final bytes of memory that stays visible to the caller.",
+    "frame": "Every other byte keeps its value.",
+    "local-bytes": "Bytes of a stack object. They are not visible after return if the address does not escape. The escape condition needs a proof."
+   },
+   "source": {
+    "mir": "The machine instruction: opcode, low-level types, operands and flags. The specification does not name this source; it is separate here because it is not an MMO field.",
+    "target": "Data layout, subtarget and legalizer rules.",
+    "mmo": "MachineMemOperand.",
+    "ir": "IR objects and metadata that the function or the memory operand refers to.",
+    "runtime": "Register and memory input, and state that the loader or hardware supplies."
+   }
+  },
+  "origins": {
+   "pointer": {"opcode": ["mir"], "form": ["mir"], "addressSpaces": ["mir"], "widths": [], "alignment": [], "observability": ["mir", "runtime"]},
+   "cast": {"opcode": ["mir"], "form": ["mir", "target", "runtime"], "addressSpaces": ["mir"], "widths": [], "alignment": [], "observability": ["mir", "runtime"]},
+   "object": {"opcode": ["mir"], "form": ["mir", "ir", "target"], "addressSpaces": ["mir"], "widths": [], "alignment": [], "observability": ["mir", "ir", "runtime"]},
+   "access": {"opcode": ["mir"], "form": ["mir", "mmo"], "addressSpaces": ["mir", "mmo"], "widths": ["mmo"], "alignment": ["mmo", "target"], "observability": ["mir", "ir", "runtime"]},
+   "bulk": {"opcode": ["mir"], "form": ["mir", "mmo"], "addressSpaces": ["mir", "mmo"], "widths": ["mir"], "alignment": ["mmo", "target"], "observability": ["mir", "ir", "runtime"]}
+  },
+  "addressSpaces": [
+   {
+    "space": 0,
+    "name": "flat",
+    "pointerBits": 64,
+    "indexBits": 64,
+    "pointerAlignBits": 64,
+    "null": 0,
+    "integral": true,
+    "casts": {"1": "bit-preserving", "4": "bit-preserving", "3": "aperture", "5": "wave state", "6": "truncate"},
+    "notModeled": "The object that a flat address selects (global, local or private) depends on runtime apertures.",
+    "mayAlias": [0, 1, 3, 4, 5],
+    "evidence": ["dl1", "as0", "null-default", "doc-flat", "noop-cast", "flat-to-seg", "alias-flat"]
+   },
+   {
+    "space": 1,
+    "name": "global",
+    "pointerBits": 64,
+    "indexBits": 64,
+    "pointerAlignBits": 64,
+    "null": 0,
+    "integral": true,
+    "casts": {"0": "bit-preserving", "4": "bit-preserving", "6": "truncate"},
+    "notModeled": "Accesses by other threads and by the host.",
+    "mayAlias": [0, 1, 4],
+    "evidence": ["dl1", "as1", "null-default", "doc-global", "noop-cast", "alias-global"]
+   },
+   {
+    "space": 2,
+    "name": "region",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": -1,
+    "integral": true,
+    "casts": {},
+    "notModeled": "Memory access: gfx1250 has no GDS feature. Pointer arithmetic is legal, but this run defers it.",
+    "evidence": ["dl1", "as2", "null-region", "gfx12-no-gds", "gfx1250-common-no-gds", "gfx1250-no-gds", "null-minus-one"]
+   },
+   {
+    "space": 3,
+    "name": "local",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": -1,
+    "integral": true,
+    "casts": {"0": "aperture"},
+    "notModeled": "Accesses by other threads of the work-group.",
+    "mayAlias": [0, 3],
+    "evidence": ["dl1", "as3", "null-local", "doc-local", "seg-to-flat", "null-minus-one", "alias-local"]
+   },
+   {
+    "space": 4,
+    "name": "constant",
+    "pointerBits": 64,
+    "indexBits": 64,
+    "pointerAlignBits": 64,
+    "null": 0,
+    "integral": true,
+    "casts": {"0": "bit-preserving", "1": "bit-preserving", "6": "truncate"},
+    "notModeled": "The result of a store. The documentation says that the data does not change during a kernel.",
+    "mayAlias": [0, 1, 4],
+    "evidence": ["dl1", "as4", "null-default", "doc-constant", "noop-cast", "alias-constant"]
+   },
+   {
+    "space": 5,
+    "name": "private",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": -1,
+    "integral": true,
+    "casts": {"0": "wave state"},
+    "notModeled": "The per-lane backing address. On gfx1250 the flat form contains the lane number and the scratch base.",
+    "mayAlias": [0, 5],
+    "evidence": ["dl1", "as5", "null-private", "doc-private", "scratch-gfx1250", "priv-to-flat", "null-minus-one", "alias-private"]
+   },
+   {
+    "space": 6,
+    "name": "constant 32-bit",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": 0,
+    "integral": true,
+    "casts": {"0": "add high bits", "1": "add high bits", "4": "add high bits"},
+    "notModeled": "The high 32 bits. They come from function information. If they are not 0, null does not become null.",
+    "evidence": ["dl1", "as6", "null-default", "c32-high"]
+   },
+   {
+    "space": 7,
+    "name": "buffer fat pointer",
+    "pointerBits": 160,
+    "indexBits": 32,
+    "pointerAlignBits": 256,
+    "null": 0,
+    "integral": false,
+    "casts": {},
+    "notModeled": "All of it. Non-integral. The pointer must be lowered before GlobalISel.",
+    "evidence": ["dl2", "as7", "null-default", "ni", "buf-access"]
+   },
+   {
+    "space": 8,
+    "name": "buffer resource",
+    "pointerBits": 128,
+    "indexBits": 48,
+    "pointerAlignBits": 128,
+    "null": 0,
+    "integral": false,
+    "casts": {},
+    "notModeled": "Address arithmetic and direct access. Non-integral. IR permits a cast to 7 and 9; the GlobalISel legalizer has no such cast.",
+    "evidence": ["dl2", "as8", "null-default", "ni", "doc-rsrc-gep", "buf-ptradd"]
+   },
+   {
+    "space": 9,
+    "name": "buffer strided pointer",
+    "pointerBits": 192,
+    "indexBits": 32,
+    "pointerAlignBits": 256,
+    "null": 0,
+    "integral": false,
+    "casts": {},
+    "notModeled": "All of it. Non-integral and experimental. The documentation gives no null value; 0 comes from the code default.",
+    "evidence": ["dl2", "as9", "null-default", "ni", "buf-access"]
+   },
+   {
+    "space": 13,
+    "name": "VGPR",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": -1,
+    "integral": true,
+    "casts": {},
+    "notModeled": "All of it. GlobalISel support at the pin is ambiguous: lib/Target/AMDGPU does not use the name AMDGPUAS::VGPR.",
+    "evidence": ["dl3", "as13", "null-vgpr", "null-minus-one"]
+   },
+   {
+    "space": 15,
+    "name": "barrier",
+    "pointerBits": 32,
+    "indexBits": 32,
+    "pointerAlignBits": 32,
+    "null": 0,
+    "integral": true,
+    "casts": {"0": "ambiguous"},
+    "notModeled": "All of it. The addresses are barrier identifiers. The legalizer lowers casts between 0 and 15 with an aperture, but isValidAddrSpaceCast uses the alias table, which gives false for this pair.",
+    "evidence": ["dl3", "as15", "null-default", "flat-to-seg", "barrier-alias", "cast-hook"]
+   }
+  ],
+  "refusedSpaces": [
+   {"spaces": [10, 11, 12, 14], "reason": "The layout string gives 32-bit pointers. The documentation reserves them. Reject them.", "evidence": ["dl2", "dl3"]},
+   {"spaces": [128], "reason": "STREAMOUT_REGISTER. For compiler use only; not for IR pointers. The layout string has no entry for it. Reject it.", "evidence": ["as128", "doc-streamout"]}
+  ],
+  "access": {
+   "maximumBytes": {"1": [64, 16], "4": [64, 16], "3": [16, 16], "5": [16, 16], "0": [16, 16]},
+   "maximumOrder": ["load", "store"],
+   "minimumAlignment": {
+    "1": {"1": 1, "2": 2, "4": 4, "8": 4, "16": 4},
+    "4": {"1": 1, "2": 2, "4": 4, "8": 4, "16": 4},
+    "3": {"1": 1, "2": 2, "4": 4, "8": 4, "16": 8},
+    "5": {"1": 1, "2": 2, "4": 4, "8": 4, "16": 4},
+    "0": {"1": 1, "2": 2, "4": 4, "8": 4, "16": 4}
+   },
+   "note": "The smallest alignment that is legal in one access with unaligned access mode off. With the mode on it is 1. A smaller alignment is still valid MIR. The alignment of a memory operand is a promise of the program: a false one is undefined behavior on each target.",
+   "bytes": "A byte is defined or poison. Memory can also hold undef, for example a new stack object. The contract has the assumption that no byte of the entry state is undef. 28A gives the first bytes of a frame object the meaning of undef, or no verdict.",
+   "evidence": ["max-private", "max-local", "max-global", "max-flat", "ds128", "arch-scratch", "misaligned-global", "unaligned-hsa", "unaligned-mode", "undef-bytes"]
+  },
+  "compilers": {
+   "modelPin": {"revision": "37a1706d0eac1774701a0a44d9fb4fa542f56fde", "use": "The semantics, the legal forms and the CHECK lines. No binary of this revision is on the machine."},
+   "historical": {
+    "version": "24.0.0git",
+    "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+    "sourceRevision": "4991ea572754f3b9411c6ec4afc8ccf506369633",
+    "built": "2026-10-28",
+    "path": "llvm-project/build/bin/llc",
+    "use": "It made the historical captures, and it is the only llc of the machine, thus also the compiler of the present compiler tests.",
+    "note": "The revision is the stamp in the binary. tests/gmir/fixtures/24.0.0git/identity.json names dad0d102, which is the head of the checkout and not the source of the binary."
+   },
+   "difference": "The binary is older than the pin. So a historical capture and the CHECK lines of the pin are two sources. For the nine cases they agree: tests/test_memory_registry.py compares them. A run of a newer llc is a new capture with its own identity, and it does not replace the old one."
+  },
+  "forms": [
+   {
+    "id": "ptradd-64",
+    "opcodes": ["G_PTR_ADD"],
+    "form": "scalar pointer, s64 offset, no flags",
+    "addressSpaces": [0, 1, 4],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal. The offset width is equal to the index width.",
+    "evidence": ["ptradd-legal", "ptradd-index", "dl1", "gep-outside"],
+    "owner": "28A",
+    "expected": {"proved": "(p+4)+8 is p+12", "refuted": "p+11 for p+12"}
+   },
+   {
+    "id": "ptradd-32",
+    "opcodes": ["G_PTR_ADD"],
+    "form": "scalar pointer, s32 offset, no flags",
+    "addressSpaces": [3, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal. The offset width is equal to the index width.",
+    "evidence": ["ptradd-legal", "ptradd-index", "dl1", "gep-outside"],
+    "owner": "28A",
+    "expected": {"proved": "(p+4)+8 is p+12, modulo 2^32", "refuted": "p+11 for p+12"}
+   },
+   {
+    "id": "ptradd-wrap-flags",
+    "opcodes": ["G_PTR_ADD"],
+    "form": "nuw or nusw",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "The IR translator copies the flags of getelementptr. The result is poison if a rule of the flag is violated.",
+    "evidence": ["ptradd-doc", "ptradd-flags-copy", "gep-poison", "gep-nusw", "gep-nuw", "repo-ptr-flags"],
+    "owner": "28A",
+    "expected": {"proved": "The new side drops the flag", "refuted": "The new side adds the flag, and the addition can wrap"}
+   },
+   {
+    "id": "pointer-const32",
+    "opcodes": ["G_PTR_ADD", "G_PTRMASK", "G_PTRTOINT", "G_INTTOPTR"],
+    "form": "scalar pointer, s32 offset, mask or integer",
+    "addressSpaces": [6],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["value", "pointer"],
+    "origin": "pointer",
+    "classification": "deferred",
+    "reason": "The arithmetic is legal. A use of the pointer needs high bits from function information.",
+    "evidence": ["ptradd-legal", "ptrmask-legal", "ptrtoint-32", "inttoptr-32", "addr32-list", "c32-high"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "pointer-region",
+    "opcodes": ["G_PTR_ADD", "G_PTRMASK", "G_PTRTOINT", "G_INTTOPTR"],
+    "form": "scalar pointer, s32 offset, mask or integer",
+    "addressSpaces": [2],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["value", "pointer"],
+    "origin": "pointer",
+    "classification": "deferred",
+    "reason": "The arithmetic is legal. The rules have no GDS condition, so the missing GDS on gfx1250 does not make these forms illegal. This run leaves them out because an access through the pointer has no memory on gfx1250. See access-region.",
+    "evidence": ["ptradd-legal", "ptrmask-legal", "ptrtoint-32", "inttoptr-32", "region-ptr", "addr32-list"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "ptradd-buffer",
+    "opcodes": ["G_PTR_ADD"],
+    "form": "all",
+    "addressSpaces": [7, 8, 9],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "version-inapplicable",
+    "reason": "The legalizer marks the form unsupported. These are the only spaces with an index width that differs from the pointer width.",
+    "evidence": ["buf-ptradd", "dl2"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "ptrmask-64",
+    "opcodes": ["G_PTRMASK"],
+    "form": "scalar pointer, s64 mask",
+    "addressSpaces": [0, 1, 4],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal. The mask width is equal to the pointer width.",
+    "evidence": ["ptrmask-legal", "ptrmask-doc"],
+    "owner": "28A",
+    "expected": {"proved": "Two masks are one mask", "refuted": "The new side clears one more bit"}
+   },
+   {
+    "id": "ptrmask-32",
+    "opcodes": ["G_PTRMASK"],
+    "form": "scalar pointer, s32 mask",
+    "addressSpaces": [3, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal. The mask width is equal to the pointer width.",
+    "evidence": ["ptrmask-legal", "ptrmask-doc"],
+    "owner": "28A",
+    "expected": {"proved": "Two masks are one mask", "refuted": "The new side clears one more bit"}
+   },
+   {
+    "id": "ptrmask-buffer",
+    "opcodes": ["G_PTRMASK"],
+    "form": "mask with the index width",
+    "addressSpaces": [7, 8, 9],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "deferred",
+    "reason": "LangRef uses a mask with the index width. The legalizer accepts only a mask of the pointer width, and the verifier does not check the width. The pointers are non-integral, so 28A06 refuses them in each case.",
+    "evidence": ["ptrmask-legal", "ptrmask-langref", "ptrmask-verify"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "ptrtoint-same",
+    "opcodes": ["G_PTRTOINT"],
+    "form": "integer width equal to pointer width",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["value"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal and bit-preserving for integral pointers.",
+    "evidence": ["ptrtoint-64", "ptrtoint-32", "ni"],
+    "owner": "28A",
+    "expected": {"proved": "The round trip integer, pointer, integer is the integer", "refuted": "The new side returns another integer"}
+   },
+   {
+    "id": "inttoptr-same",
+    "opcodes": ["G_INTTOPTR"],
+    "form": "integer width equal to pointer width",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Legal and bit-preserving. The result is an address. It gives no right to access an object.",
+    "evidence": ["inttoptr-64", "inttoptr-32", "ni"],
+    "owner": "28A",
+    "expected": {"proved": "The round trip pointer, integer, pointer has the same address", "refuted": "The new side returns another address"}
+   },
+   {
+    "id": "ptrint-resize",
+    "opcodes": ["G_PTRTOINT", "G_INTTOPTR"],
+    "form": "integer width different from pointer width",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["value", "pointer"],
+    "origin": "pointer",
+    "classification": "mandatory",
+    "reason": "Valid before the legalizer, which changes the integer width. LangRef and the lowering agree: a wider integer is a zero extension, and a narrower one is a truncation. A truncation loses the high bits, so the round trip is not the identity.",
+    "evidence": [
+     "ptrtoint-langref",
+     "inttoptr-langref",
+     "ptrtoint-resize",
+     "inttoptr-resize",
+     "resize-narrow-int",
+     "resize-narrow-ptr",
+     "resize-widen-int",
+     "resize-widen-ptr",
+     "resize-test-zext",
+     "resize-test-trunc",
+     "ptrtoint-doc"
+    ],
+    "owner": "28A",
+    "expected": {"proved": "A zero extension and a truncation give the low bits", "refuted": "A truncation and a zero extension for the pointer"}
+   },
+   {
+    "id": "ptrint-buffer",
+    "opcodes": ["G_PTRTOINT", "G_INTTOPTR"],
+    "form": "non-integral pointer",
+    "addressSpaces": [7, 8, 9],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["value", "pointer"],
+    "origin": "pointer",
+    "classification": "deferred",
+    "reason": "Non-integral pointers. The specification requires an explicit rejection (28A06). An equal width is not sufficient.",
+    "evidence": ["ni", "ptrtoint-anysize"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "cast-same-bits",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "0-1, 0-4 and 1-4, both directions",
+    "addressSpaces": [0, 1, 4],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "mandatory",
+    "reason": "The target says that these casts do not change bits. Null is 0 on both sides.",
+    "evidence": ["noop-cast", "null-default", "doc-global"],
+    "owner": "28A",
+    "expected": {"proved": "The round trip has the same address", "refuted": "The new side returns another address"}
+   },
+   {
+    "id": "cast-local",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "0-3, both directions, no nonnull flag",
+    "addressSpaces": [0, 3],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "mandatory",
+    "reason": "Supported, with a change of null value (0 and -1). The aperture base is a runtime input. Flat to local loses the high 32 bits, so it is not reversible in general.",
+    "evidence": ["flat-to-seg", "seg-to-flat", "cast-null-seg", "cast-null-flat", "null-local", "cast-reversible-langref"],
+    "owner": "28A",
+    "expected": {"proved": "Null in space 3 gives null in space 0", "refuted": "Flat to local to flat for the flat pointer"}
+   },
+   {
+    "id": "cast-private",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "0-5, both directions",
+    "addressSpaces": [0, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "deferred",
+    "reason": "Supported by the target, but on gfx1250 the flat address contains the lane number and the scratch base. This is external state. Reject until there is a contract for it.",
+    "evidence": ["scratch-gfx1250", "priv-to-flat", "flat-to-priv", "null-private"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "cast-const32",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "6 with 0, 1 or 4, both directions",
+    "addressSpaces": [0, 1, 4, 6],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "deferred",
+    "reason": "The high 32 bits come from function information. There is no null check.",
+    "evidence": ["c32-high", "c32-trunc"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "cast-disjoint",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "1-3, 1-5, 3-4, 3-5 and 4-5",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "version-inapplicable",
+    "reason": "Not a valid cast on this target. The legalizer writes an undefined value.",
+    "evidence": ["cast-valid", "alias-global", "alias-local", "alias-private", "cast-invalid", "cast-poison-langref"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "cast-buffer",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "8 to 7 and 8 to 9",
+    "addressSpaces": [7, 8, 9],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "deferred",
+    "reason": "Valid in IR. The GlobalISel legalizer has no rule for it. Non-integral pointers.",
+    "evidence": ["doc-rsrc-cast", "cast-invalid", "ni"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "cast-nonnull",
+    "opcodes": ["G_ADDRSPACE_CAST"],
+    "form": "nonnull flag, on the pairs of cast-same-bits and cast-local",
+    "addressSpaces": [0, 1, 3, 4],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "cast",
+    "classification": "mandatory",
+    "reason": "LangRef: the result is poison if the operand is the null value of its space. The legalizer uses this and removes the null check.",
+    "evidence": ["cast-nonnull-langref", "cast-nonnull-flag"],
+    "owner": "28A",
+    "expected": {"proved": "The new side drops the flag", "refuted": "The new side adds the flag, and the operand can be null"}
+   },
+   {
+    "id": "frame-private",
+    "opcodes": ["G_FRAME_INDEX"],
+    "form": "fixed-size stack object",
+    "addressSpaces": [5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "mandatory",
+    "reason": "The only legal result type is p5. The frame object identifies the memory, not the register name.",
+    "evidence": ["frame-legal", "ni"],
+    "owner": "28A",
+    "expected": {"proved": "Two offsets in one object are one sum", "refuted": "Another offset in the same object"}
+   },
+   {
+    "id": "frame-other",
+    "opcodes": ["G_FRAME_INDEX"],
+    "form": "result in a different space",
+    "addressSpaces": [0, 1, 2, 3, 4, 6],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "version-inapplicable",
+    "reason": "The legalizer has a rule only for p5.",
+    "evidence": ["frame-legal"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "global-64",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "global or constant variable",
+    "addressSpaces": [1, 4],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "mandatory",
+    "reason": "Custom rule: PC-relative address or a load from the GOT. The address is a runtime input. Different names do not prove different objects (aliases, weak symbols, merged constants).",
+    "evidence": ["global-rule", "global-pcrel", "global-got"],
+    "owner": "28A",
+    "expected": {"proved": "Two offsets in one object are one sum", "refuted": "Another offset in the same object"}
+   },
+   {
+    "id": "global-lds",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "LDS variable with a fixed size, in an entry function",
+    "addressSpaces": [3],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "mandatory",
+    "reason": "Custom rule. The compiler gives the variable an offset.",
+    "evidence": ["global-rule", "global-lds-alloc"],
+    "owner": "28A",
+    "expected": {"proved": "Two offsets in one object are one sum", "refuted": "Another offset in the same object"}
+   },
+   {
+    "id": "global-lds-dynamic",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "external LDS variable of size 0",
+    "addressSpaces": [3],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "deferred",
+    "reason": "All such variables have the same offset. Different names have equal addresses. The size is a runtime input. Never infer that they are different objects.",
+    "evidence": ["global-lds-dyn"],
+    "handling": "No verdict. Never two objects because of two names.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "global-lds-callee",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "LDS variable in a function that is not an entry function",
+    "addressSpaces": [3],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "deferred",
+    "reason": "Except for llvm.amdgcn.module.lds, the legalizer writes a trap and an undefined value.",
+    "evidence": ["global-lds-callee"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "global-flat",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "function or variable in the flat space",
+    "addressSpaces": [0],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "deferred",
+    "reason": "The rule accepts each space except private. Flat is not one of the selected spaces, and no gfx1250 input with this form was found.",
+    "evidence": ["global-rule"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "global-private",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "all",
+    "addressSpaces": [5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "version-inapplicable",
+    "reason": "The only rule excludes private pointers.",
+    "evidence": ["global-rule"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "global-other",
+    "opcodes": ["G_GLOBAL_VALUE"],
+    "form": "region, constant 32-bit or barrier",
+    "addressSpaces": [2, 6, 15],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "deferred",
+    "reason": "Special address forms outside the selected spaces. The custom lowering has a path for region variables without a GDS condition.",
+    "evidence": ["global-rule", "global-region", "c32-high"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "constant-pool",
+    "opcodes": ["G_CONSTANT_POOL"],
+    "form": "all",
+    "addressSpaces": [],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "object",
+    "classification": "version-inapplicable",
+    "reason": "The opcode exists in LLVM, but the AMDGPU backend does not mention it, so the legalizer has no rule for it.",
+    "evidence": ["pool-def", "pool-absent"],
+    "handling": "No verdict. The identity tests of constants use G_GLOBAL_VALUE."
+   },
+   {
+    "id": "load-scalar",
+    "opcodes": ["G_LOAD"],
+    "form": "integer result with the memory width",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1, 2, 4, 8],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "4 and 8 bytes are legal. The legalizer widens an s8 or s16 result to s32. An s16 result is legal only if SRAM ECC is off, and on gfx1250 ECC is always on. The widened load has undefined high bits and the same memory width.",
+    "evidence": [
+     "ls-s32-global",
+     "ls-s64-global",
+     "ls-s32-local",
+     "ls-s64-local",
+     "ls-s32-private",
+     "ls-s32-const",
+     "ls-d16",
+     "ls-d16-size",
+     "d16-ecc",
+     "ecc-support",
+     "ecc-fixed-gfx12",
+     "ecc-fixed-common",
+     "ecc-fixed-gfx1250",
+     "ecc-fixed-doc",
+     "ls-widen",
+     "one-mmo",
+     "unaligned-hsa"
+    ],
+    "owner": "28B",
+    "expected": {"proved": "Two loads of one address are one load", "refuted": "The new side loads the next address"}
+   },
+   {
+    "id": "load-anyext",
+    "opcodes": ["G_LOAD"],
+    "form": "s32 result, narrower memory",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1, 2],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal. The high bits of the result are undefined. Do not set them to 0.",
+    "evidence": ["load-high-bits", "ls-s8-global", "ls-ext-only", "unaligned-hsa"],
+    "owner": "28B",
+    "expected": {"proved": "The new side is a zero extension", "refuted": "The new side returns another low byte"}
+   },
+   {
+    "id": "load-anyext-s16",
+    "opcodes": ["G_LOAD"],
+    "form": "s16 result, 1-byte memory",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1],
+    "alignment": ["natural"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Valid before the legalizer. Use it as a legalizer input, not as legal output on gfx1250. The rule for spaces 1, 3 and 5 needs real True16 registers and SRAM ECC off, and on gfx1250 ECC is always on. Space 4 has no such rule. The legalizer widens the result to s32. The high 8 bits of the s16 result are undefined.",
+    "evidence": [
+     "load-high-bits",
+     "ls-d16",
+     "ls-s16-pred",
+     "ls-s16-s8-global",
+     "ls-s16-s8-local",
+     "ls-s16-s8-private",
+     "ls-ext-only",
+     "ls-d16-size",
+     "d16-ecc",
+     "ecc-support",
+     "ecc-fixed-gfx12",
+     "ecc-fixed-common",
+     "ecc-fixed-gfx1250",
+     "ecc-fixed-doc",
+     "ls-widen"
+    ],
+    "owner": "28B",
+    "expected": {"proved": "The new side is a zero extension", "refuted": "The new side returns another low byte"}
+   },
+   {
+    "id": "load-vector-16",
+    "opcodes": ["G_LOAD"],
+    "form": "<4 x s32> or <2 x s64>",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal in one access. The maximum is 64 bytes for global and constant loads, and 16 bytes for local and private on gfx1250.",
+    "evidence": ["ls-v4s32-global", "ls-v2s64-global", "ls-v4s32-const", "max-private", "max-local", "max-global", "ds128", "arch-scratch", "unaligned-hsa"],
+    "owner": "28B",
+    "expected": {"proved": "One lane is one scalar load after the vector load", "refuted": "Two lanes change places"}
+   },
+   {
+    "id": "load-flat",
+    "opcodes": ["G_LOAD", "G_ZEXTLOAD", "G_SEXTLOAD", "G_STORE"],
+    "form": "all fixed-size forms of the mandatory rows",
+    "addressSpaces": [0],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["value", "validity", "bytes", "frame"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "Legal on gfx1250. The access can reach global, local or private memory, and the aperture selects which one. The specification needs two spaces with different widths, and 1, 3 and 5 are these spaces.",
+    "evidence": ["max-flat", "flat-multidword", "doc-flat", "alias-flat"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "access-const32",
+    "opcodes": ["G_LOAD", "G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "all",
+    "addressSpaces": [6],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "The legalizer first casts the pointer to space 4. See cast-const32.",
+    "evidence": ["ls-const32", "ext-const32", "c32-high"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "access-region",
+    "opcodes": ["G_LOAD", "G_ZEXTLOAD", "G_SEXTLOAD", "G_STORE"],
+    "form": "all",
+    "addressSpaces": [2],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["value", "validity", "bytes"],
+    "origin": "access",
+    "classification": "version-inapplicable",
+    "reason": "gfx1250 has no GDS, so there is no memory to access. The legalizer rules for loads and stores do not test for GDS. Do not use legalizer acceptance as evidence of support.",
+    "evidence": ["gfx12-no-gds", "gfx1250-common-no-gds", "gfx1250-no-gds"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "access-buffer",
+    "opcodes": ["G_LOAD", "G_STORE"],
+    "form": "all",
+    "addressSpaces": [7, 8, 9],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["value", "validity", "bytes"],
+    "origin": "access",
+    "classification": "version-inapplicable",
+    "reason": "Buffer access uses intrinsics, and the pointers are non-integral. The legalizer has an unsupported rule for them, but the general legality test runs before it and can accept some naturally aligned accesses. So acceptance by the legalizer is no evidence of backend support. The exclusion is conservative.",
+    "evidence": ["buf-access", "ls-legal-first", "ls-legal-query", "buf-lowered", "ni"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "access-weak-no-hsa",
+    "opcodes": ["G_LOAD", "G_ZEXTLOAD", "G_SEXTLOAD", "G_STORE"],
+    "form": "weak-hsa alignment with unaligned access mode off",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [2, 4, 8, 16],
+    "alignment": ["weak-hsa"],
+    "observability": ["value", "validity", "bytes"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "Valid MIR, but not legal in one access. The selected triple is amdhsa, which has the mode on, so this row is about another operating system.",
+    "evidence": ["unaligned-hsa", "unaligned-mode", "misaligned-global", "ext-unaligned"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "access-ordered",
+    "opcodes": ["G_LOAD", "G_ZEXTLOAD", "G_SEXTLOAD", "G_STORE"],
+    "form": "volatile or atomic",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["value", "validity", "bytes"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "Outside the scope of the specification. The same opcodes carry atomic accesses, so a reader must examine the memory operand.",
+    "evidence": ["atomic-same-opcode", "mmo-volatile", "mmo-ordering"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "multi-wave verification"
+   },
+   {
+    "id": "access-odd-size",
+    "opcodes": ["G_LOAD", "G_STORE"],
+    "form": "size that is not 1, 2, 4, 8 or 16 bytes, or not a whole number of bytes",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["natural"],
+    "observability": ["value", "validity", "bytes"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "Outside the mandatory sizes. The legalizer can widen an odd-size load up to its alignment, which changes the accessed bytes.",
+    "evidence": ["widen-load"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "extload-s32",
+    "opcodes": ["G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "s32 result",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1, 2],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal. This is the form of the nine historical cases.",
+    "evidence": ["ext-s8-global", "ext-s16-global", "ext-s8-local", "ext-s8-private", "ext-s8-const", "extload-narrow", "unaligned-hsa"],
+    "owner": "28B",
+    "expected": {"proved": "AND 255 of a zero extension from s8 is the extension", "refuted": "AND 127 is removed; a sign extension for a zero extension"}
+   },
+   {
+    "id": "extload-s16",
+    "opcodes": ["G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "s16 result",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1],
+    "alignment": ["natural"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal if real True16 registers are on, which is the default for gfx1250. Unlike G_LOAD, the rule has no SRAM ECC condition. If the feature is off, the legalizer widens the result to s32.",
+    "evidence": ["ext-s16-pred", "ext-s16-s8-global", "ext-s16-s8-local", "ext-s16-s8-private", "ext-s16-s8-const", "true16", "real-true16", "ext-clamp", "extload-narrow"],
+    "owner": "28B",
+    "expected": {"proved": "AND 255 of a zero extension from s8 is the extension", "refuted": "A sign extension for a zero extension"}
+   },
+   {
+    "id": "extload-s64",
+    "opcodes": ["G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "s64 result",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1, 2, 4],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Valid before the legalizer. The legalizer reduces it to a load of at most 4 bytes and an extension. Use it as a legalizer input, not as legal output.",
+    "evidence": ["ext-clamp", "extload-narrow", "load-high-bits"],
+    "owner": "28B",
+    "expected": {"proved": "An extending load to s32 and an extension", "refuted": "A sign extension for a zero extension"}
+   },
+   {
+    "id": "extload-other",
+    "opcodes": ["G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "8-byte memory or a result wider than s64",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [8],
+    "alignment": ["natural"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "deferred",
+    "reason": "The result is wider than each mandatory integer width.",
+    "evidence": ["ext-narrow-large"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "extload-vector",
+    "opcodes": ["G_ZEXTLOAD", "G_SEXTLOAD"],
+    "form": "vector result",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["natural"],
+    "observability": ["value"],
+    "origin": "access",
+    "classification": "version-inapplicable",
+    "reason": "The documentation permits a vector result only for G_LOAD.",
+    "evidence": ["load-vector-only"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "store-scalar",
+    "opcodes": ["G_STORE"],
+    "form": "integer value with the memory width",
+    "addressSpaces": [1, 3, 5],
+    "widths": [1, 2, 4, 8],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "4 and 8 bytes are legal. s16 is legal if real True16 registers are on, which is the default for gfx1250. A store has no SRAM ECC condition. s8 is widened to a truncating store with the same memory width.",
+    "evidence": ["ls-s32-global", "ls-s64-global", "ls-s32-local", "ls-s64-local", "ls-s32-private", "ls-d16", "ls-s16-pred", "true16", "real-true16", "ls-widen", "one-mmo", "unaligned-hsa"],
+    "owner": "28C",
+    "expected": {"proved": "A second equal store is removed", "refuted": "Another value, another address, or no store"}
+   },
+   {
+    "id": "store-trunc",
+    "opcodes": ["G_STORE"],
+    "form": "s32 value, narrower memory",
+    "addressSpaces": [1, 3, 5],
+    "widths": [1, 2],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal. The high bits of the value are not stored.",
+    "evidence": ["store-high-bits", "ls-s8-global", "ls-ext-only", "unaligned-hsa"],
+    "owner": "28C",
+    "expected": {"proved": "The value is truncated or masked before the store", "refuted": "A store of the complete register"}
+   },
+   {
+    "id": "store-trunc-s16",
+    "opcodes": ["G_STORE"],
+    "form": "s16 value, 1-byte memory",
+    "addressSpaces": [1, 3, 5],
+    "widths": [1],
+    "alignment": ["natural"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal if real True16 registers are on, which is the default for gfx1250. A store has no SRAM ECC condition. The high 8 bits of the value are not stored. If the feature is off, the legalizer widens the value to s32.",
+    "evidence": ["store-high-bits", "ls-d16", "ls-s16-pred", "ls-s16-s8-global", "ls-s16-s8-local", "ls-s16-s8-private", "true16", "real-true16", "ls-widen"],
+    "owner": "28C",
+    "expected": {"proved": "The value is masked before the store", "refuted": "A store of the complete register"}
+   },
+   {
+    "id": "store-trunc-s64",
+    "opcodes": ["G_STORE"],
+    "form": "s64 value, narrower memory",
+    "addressSpaces": [1, 3, 5],
+    "widths": [1, 2, 4],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Valid before the legalizer, which reduces the value width. Use it as a legalizer input.",
+    "evidence": ["store-high-bits", "ls-trunc-narrow"],
+    "owner": "28C",
+    "expected": {"proved": "The value is truncated before the store", "refuted": "A store of the complete register"}
+   },
+   {
+    "id": "store-vector-16",
+    "opcodes": ["G_STORE"],
+    "form": "<4 x s32> or <2 x s64>",
+    "addressSpaces": [1, 3, 5],
+    "widths": [16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Legal in one access. 16 bytes is the maximum for a store.",
+    "evidence": ["ls-v4s32-global", "ls-v2s64-global", "max-private", "max-local", "max-global", "ds128", "arch-scratch", "unaligned-hsa"],
+    "owner": "28C",
+    "expected": {"proved": "A load after the store gives the lanes", "refuted": "Two lanes change places"}
+   },
+   {
+    "id": "store-constant",
+    "opcodes": ["G_STORE"],
+    "form": "all",
+    "addressSpaces": [4],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["bytes", "validity"],
+    "origin": "access",
+    "classification": "ambiguous",
+    "reason": "The legalizer rules for loads and stores are shared and accept the type. AMDGPUUsage says that the data does not change during a kernel. No source that was read says what a store does.",
+    "evidence": ["ls-shared", "ls-s32-const", "doc-constant"],
+    "handling": "No verdict. MemoryEffect.supported is false for a store to space 4."
+   },
+   {
+    "id": "indexed",
+    "opcodes": ["G_INDEXED_LOAD", "G_INDEXED_ZEXTLOAD", "G_INDEXED_SEXTLOAD", "G_INDEXED_STORE"],
+    "form": "pre-index and post-index",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [1, 2, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["value", "pointer", "validity", "bytes"],
+    "origin": "access",
+    "classification": "version-inapplicable",
+    "reason": "The AMDGPU legalizer marks all four opcodes unsupported. The combiner needs isIndexingLegal, and AMDGPU does not override it. The tests 28B09 and 28C03 need a different target or an abstract model.",
+    "evidence": ["indexed-unsupported", "indexed-unsupported-2", "indexing-hook", "indexing-absent"],
+    "handling": "No AMDGPU result. 28B09 and 28C03 use the cross-check target aarch64 or an abstract model, and the report says so."
+   },
+   {
+    "id": "bulk-copy",
+    "opcodes": ["G_MEMCPY", "G_MEMCPY_INLINE"],
+    "form": "constant length, not volatile",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [0, 1, 4, 8, 16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "bulk",
+    "classification": "mandatory",
+    "reason": "The legalizer lowers both opcodes in the same way. Read the length from the length operand. The IR translator gives each memory operand a size of 1 byte for every length, so that size is not the access width. Space 4 is only for the source. For G_MEMCPY the two ranges must be equal or must not overlap. For equal ranges with G_MEMCPY_INLINE, see bulk-copy-inline-equal. Length 0 removes the instruction.",
+    "evidence": ["bulk-lower", "bulk-length", "bulk-const-len", "bulk-mmo-dst", "bulk-mmo-src", "bulk-two-mmo", "bulk-zero", "memcpy-overlap", "memcpy-inline-doc"],
+    "owner": "28D",
+    "expected": {"proved": "Loads and stores of the same length", "refuted": "Another first byte, last byte or length"}
+   },
+   {
+    "id": "bulk-copy-inline-equal",
+    "opcodes": ["G_MEMCPY_INLINE"],
+    "form": "constant length that is not 0, source range equal to destination range",
+    "addressSpaces": [1, 3, 5],
+    "widths": [1, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["bytes", "frame", "validity"],
+    "origin": "bulk",
+    "classification": "ambiguous",
+    "reason": "LangRef conflicts with itself. It says that the ranges of llvm.memcpy.inline are not allowed to overlap, and also that the behavior is equivalent to llvm.memcpy, which permits equal ranges.",
+    "evidence": ["memcpy-inline-overlap", "memcpy-inline-equivalent", "memcpy-overlap"],
+    "handling": "No verdict if the answer depends on equal ranges that are not empty. The ranges that do not overlap are in bulk-copy."
+   },
+   {
+    "id": "bulk-move",
+    "opcodes": ["G_MEMMOVE"],
+    "form": "constant length, not volatile",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [0, 1, 4, 8, 16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "bulk",
+    "classification": "mandatory",
+    "reason": "Lowered. Read the length from the length operand, not from the memory operands. Space 4 is only for the source. The ranges can overlap.",
+    "evidence": ["bulk-lower", "bulk-length", "bulk-const-len", "bulk-mmo-dst", "bulk-mmo-src", "bulk-two-mmo", "bulk-zero", "memmove-doc"],
+    "owner": "28D",
+    "expected": {"proved": "All loads before all stores", "refuted": "Byte by byte in the wrong direction"}
+   },
+   {
+    "id": "bulk-set",
+    "opcodes": ["G_MEMSET", "G_MEMSET_INLINE"],
+    "form": "constant length, not volatile",
+    "addressSpaces": [1, 3, 5],
+    "widths": [0, 1, 4, 8, 16],
+    "alignment": ["natural", "weak-legal", "weak-hsa"],
+    "observability": ["bytes", "frame", "validity", "local-bytes"],
+    "origin": "bulk",
+    "classification": "mandatory",
+    "reason": "Lowered. Read the length from the length operand, not from the memory operand. One store memory operand.",
+    "evidence": ["bulk-lower", "bulk-length", "bulk-const-len", "bulk-mmo-dst", "bulk-one-mmo", "bulk-zero"],
+    "owner": "28D",
+    "expected": {"proved": "A store of the repeated byte", "refuted": "Another byte, or one more byte"}
+   },
+   {
+    "id": "bulk-bzero",
+    "opcodes": ["G_BZERO"],
+    "form": "all",
+    "addressSpaces": [],
+    "widths": [],
+    "alignment": ["natural"],
+    "observability": ["bytes"],
+    "origin": "bulk",
+    "classification": "version-inapplicable",
+    "reason": "The AMDGPU backend does not mention the opcode, so the legalizer has no rule for it. The generic bulk lowering does not accept it.",
+    "evidence": ["bzero-def", "bzero-absent", "bulk-lower-ops"],
+    "handling": "No verdict: UNSUPPORTED, with the reason."
+   },
+   {
+    "id": "bulk-variable",
+    "opcodes": ["G_MEMCPY", "G_MEMMOVE", "G_MEMSET"],
+    "form": "length that is not a constant",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["natural"],
+    "observability": ["bytes"],
+    "origin": "bulk",
+    "classification": "deferred",
+    "reason": "Outside the scope of the specification. The generic lowering also needs a constant length.",
+    "evidence": ["bulk-const-len"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "bulk-flat-volatile",
+    "opcodes": ["G_MEMCPY", "G_MEMCPY_INLINE", "G_MEMMOVE", "G_MEMSET", "G_MEMSET_INLINE"],
+    "form": "a flat pointer, or a volatile memory operand",
+    "addressSpaces": [0],
+    "widths": [0, 1, 4, 8, 16],
+    "alignment": ["natural"],
+    "observability": ["bytes"],
+    "origin": "bulk",
+    "classification": "deferred",
+    "reason": "Flat: see load-flat. Volatile in each address space: outside the scope of the specification.",
+    "evidence": ["doc-flat", "mmo-volatile"],
+    "handling": "No verdict: UNSUPPORTED, with the reason.",
+    "phase": "a later phase (flat), multi-wave verification (volatile)"
+   },
+   {
+    "id": "ptradd-inbounds",
+    "opcodes": ["G_PTR_ADD"],
+    "form": "inbounds",
+    "addressSpaces": [0, 1, 3, 4, 5],
+    "widths": [],
+    "alignment": ["n/a"],
+    "observability": ["pointer"],
+    "origin": "pointer",
+    "classification": "deferred",
+    "reason": "The rule needs the extent of the allocated object of the base pointer, thus provenance. The specification defers the complete provenance calculus.",
+    "evidence": ["gep-inbounds", "gep-poison", "ptradd-flags-copy", "repo-ptr-flags"],
+    "handling": "A flag of the old side that the new side drops needs no bounds. In each other case no verdict without a proof of the bounds.",
+    "phase": "a later phase"
+   },
+   {
+    "id": "load-anyext-s64",
+    "opcodes": ["G_LOAD"],
+    "form": "s64 result, narrower memory",
+    "addressSpaces": [1, 3, 4, 5],
+    "widths": [1, 2, 4],
+    "alignment": ["natural", "weak-hsa"],
+    "observability": ["value", "validity"],
+    "origin": "access",
+    "classification": "mandatory",
+    "reason": "Valid before the legalizer, which makes a load to s32 and G_ANYEXT. Use it as a legalizer input. The high bits of the result are undefined.",
+    "evidence": ["load-high-bits", "load-anyext-s64-1", "load-anyext-s64-2", "load-anyext-s64-4"],
+    "owner": "28B",
+    "expected": {"proved": "The new side is a load to s32 and G_ANYEXT", "refuted": "The new side returns another low byte"}
+   }
+  ],
+  "historicalCases": [
+   {
+    "function": "remove_and_255_zextload",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "lines": [7, 23],
+    "removed": "G_AND of a G_ZEXTLOAD from s8 with 255",
+    "replacement": "the load",
+    "loadValues": "0 to 255",
+    "localCounterexample": "ffffffff",
+    "acceptance": "28B11",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the mask 127"}
+   },
+   {
+    "function": "remove_and_255_smin_zextload",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "lines": [28, 50],
+    "removed": "G_AND of the G_SMIN of two G_ZEXTLOAD from s8 with 255",
+    "replacement": "G_SMIN",
+    "loadValues": "0 to 255 for each load, thus for the result",
+    "localCounterexample": "ffffffff",
+    "acceptance": "28B11",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the mask 127"}
+   },
+   {
+    "function": "remove_and_255_smax_zextload",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "lines": [55, 77],
+    "removed": "G_AND of the G_SMAX of two G_ZEXTLOAD from s8 with 255",
+    "replacement": "G_SMAX",
+    "loadValues": "0 to 255 for each load, thus for the result",
+    "localCounterexample": "ffffffff",
+    "acceptance": "28B11",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the mask 127"}
+   },
+   {
+    "function": "remove_and_255_umin_zextload",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "lines": [82, 104],
+    "removed": "G_AND of the G_UMIN of two G_ZEXTLOAD from s8 with 255",
+    "replacement": "G_UMIN",
+    "loadValues": "0 to 255 for each load, thus for the result",
+    "localCounterexample": "ffffffff",
+    "acceptance": "28B11",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the mask 127"}
+   },
+   {
+    "function": "remove_and_255_umax_zextload",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "lines": [109, 131],
+    "removed": "G_AND of the G_UMAX of two G_ZEXTLOAD from s8 with 255",
+    "replacement": "G_UMAX",
+    "loadValues": "0 to 255 for each load, thus for the result",
+    "localCounterexample": "ffffffff",
+    "acceptance": "28B11",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the mask 127"}
+   },
+   {
+    "function": "sext_inreg_s32_8_sextload_from_1",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+    "lines": [26, 41],
+    "removed": "G_SEXT_INREG 8 of a G_SEXTLOAD from s8",
+    "replacement": "the load",
+    "loadValues": "-128 to 127",
+    "localCounterexample": "80000000",
+    "acceptance": "28B12",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the width 7"}
+   },
+   {
+    "function": "sext_inreg_s32_9_sextload_from_1",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+    "lines": [46, 61],
+    "removed": "G_SEXT_INREG 9 of a G_SEXTLOAD from s8",
+    "replacement": "the load",
+    "loadValues": "-128 to 127",
+    "localCounterexample": "80000000",
+    "acceptance": "28B12",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the width 7"}
+   },
+   {
+    "function": "sext_inreg_s32_9_zextload_from_1",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+    "lines": [239, 254],
+    "removed": "G_SEXT_INREG 9 of a G_ZEXTLOAD from s8",
+    "replacement": "the load",
+    "loadValues": "0 to 255",
+    "localCounterexample": "80000000",
+    "acceptance": "28B12",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the width 7"}
+   },
+   {
+    "function": "sext_inreg_s32_select_sextload_from_1",
+    "file": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+    "lines": [259, 286],
+    "removed": "G_SEXT_INREG 8 of the G_SELECT of two G_SEXTLOAD from s8",
+    "replacement": "G_SELECT",
+    "loadValues": "-128 to 127 for each load, thus for the result",
+    "localCounterexample": "80000000",
+    "acceptance": "28B12",
+    "baseline": {
+     "status": "REGIONS_REFUTED",
+     "regions": ["REGION_REFUTED"],
+     "gaps": ["memory-effect", "register-alias", "unmodeled-type"],
+     "meaning": "Not a refutation of the function. The local value is no possible result of the load."
+    },
+    "expected": {"status": "PROVED", "owner": "28B"},
+    "mutant": {"expected": "REFUTED", "change": "The old side has the width 7"}
+   }
+  ],
+  "workloads": [
+   {
+    "name": "postlegalizercombiner-and",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-and.mir",
+    "use": "The five cases of 28B11",
+    "owner": "28B",
+    "expected": "The five cases PROVED. No other changed function becomes PROVED or REFUTED without evidence.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner %s -o -",
+     "compiler": "historical",
+     "before": "8cb45457654969eeb3ef2b635b807f9c273219ab10b7b9ee15ec8ed467b8f09d",
+     "after": "6eed622681dc8f20047b9e123ef93b8a7acf47aa5d35524995291b685929f376"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 5, "REGIONS_REFUTED": 5, "UNSUPPORTED": 3}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "combine-sext-inreg",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-sext-inreg.mir",
+    "use": "The four cases of 28B12",
+    "owner": "28B",
+    "expected": "The four cases PROVED.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=amdgpu-prelegalizer-combiner %s -o -",
+     "compiler": "historical",
+     "before": "7bf98eaca55d55bbd66e0cc80f1158f588a0c616863ad7e76f08159b251aba2f",
+     "after": "0275ac984f10d2d008030e5b0369bd8782ffc4614b93e311389e3f82d7d44594"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 7, "REGIONS_REFUTED": 4, "UNSUPPORTED": 6}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "postlegalizer-combiner-zextload-from-and",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizer-combiner-zextload-from-and.mir",
+    "use": "Load and extension",
+    "owner": "28B",
+    "expected": "The changed functions with one plain load PROVED. A volatile or atomic load: no verdict.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner -o - %s",
+     "compiler": "historical",
+     "before": "9db26b54b9437681bfc4d6c1bfec0ea1d82f1313e203c9c5ec67045fd734f0bd",
+     "after": "71c243ae69e9fb4e8d9e203374081f8cf2e05603dfea1cc51211dcba2b0c1b1d"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 2, "UNSUPPORTED": 7}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "postlegalizer-combiner-sextload-from-sextinreg",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizer-combiner-sextload-from-sextinreg.mir",
+    "use": "Load and extension",
+    "owner": "28B",
+    "expected": "The changed functions with one plain load PROVED. A volatile or atomic load: no verdict.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner -o - %s",
+     "compiler": "historical",
+     "before": "f1c6112856835f7509638c6d6ddd7f819f7ebe04350322b1a61e4c3049b214be",
+     "after": "0e6e751e9c5bab28b01e489ae1fefd8d80b3be7cc1bbee7bf28e15a853fff1e0"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 3, "UNSUPPORTED": 6}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "postlegalizercombiner-load-and-mask",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/postlegalizercombiner-load-and-mask.mir",
+    "use": "Load and mask",
+    "owner": "28B",
+    "expected": "The changed functions with one plain load PROVED.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=amdgpu-postlegalizer-combiner -o - %s",
+     "compiler": "historical",
+     "before": "b48482f13ccd78868541e32535c3df5430dda4e0e637c15e88f2bd0cd74d49c6",
+     "after": "b48482f13ccd78868541e32535c3df5430dda4e0e637c15e88f2bd0cd74d49c6"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 1}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "combine-extract-vector-load",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-extract-vector-load.mir",
+    "use": "One lane of a vector load",
+    "owner": "28C",
+    "expected": "PROVED only if the narrower load is valid where the vector load is.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu6.00 -run-pass=amdgpu-prelegalizer-combiner %s -o -",
+     "compiler": "historical",
+     "before": "82e69d3180f0cac0e3ed04d799625f7030fe602e7290f99676edca91c04e0680",
+     "after": "e6a3bec5cb8a5e45789f3e17b82a5325755a462fee35a573adfd9526715f8177"
+    },
+    "baseline": {"functions": {"UNSUPPORTED": 3}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "combine-add-to-ptradd",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-add-to-ptradd.mir",
+    "use": "Pointer addition",
+    "owner": "28A",
+    "expected": "PROVED for a supported space. A form with inbounds on the new side: no verdict.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu6.00-mesa-mesa3d -run-pass=amdgpu-prelegalizer-combiner %s -o -",
+     "compiler": "historical",
+     "before": "b50f7ec13f78ae31e8c3bbf6e1c409ad8c529988e1be2505d1c74c9b60dfc249",
+     "after": "dde80dfcddfefdbb00de697f02a2e44735b4fc277956142170b2382c49ec42bd"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 2, "UNSUPPORTED": 6}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "combine-add-nullptr",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/combine-add-nullptr.mir",
+    "use": "Pointer addition to null",
+    "owner": "28A",
+    "expected": "No GMIR change or no verdict. No REFUTED.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu7.00-amd-amdhsa -run-pass=amdgpu-prelegalizer-combiner %s -o -",
+     "compiler": "historical",
+     "before": "4e31a22803e24d38a7f6911c9dbb5682d0606a3114c1bff2d48883fb4a5425b8",
+     "after": "0f0b1779fe52c38734a1e3317aa14f34dbf42b96c76b7ba37c911b92325e4fbe"
+    },
+    "baseline": {"functions": {"NO_GMIR_CHANGE": 1, "UNSUPPORTED": 5}, "replay": "ACCEPTED"}
+   },
+   {
+    "name": "regbankcombiner-d16-load",
+    "kind": "combiner",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/regbankcombiner-d16-load.mir",
+    "use": "Target loads of 16 bits",
+    "owner": "28D",
+    "expected": "No verdict: a target opcode with a memory effect.",
+    "capture": {
+     "command": "llc -mtriple=amdgpu12.00-amd-amdhsa -mattr=+real-true16 -run-pass=amdgpu-regbank-combiner %s -o -",
+     "compiler": "historical",
+     "before": "f3bc19f33f00dd20a606a11cc489a087817127bcb9099f8c73188ffc0e23911f",
+     "after": "614b0366bcff0e4af15ebbab8ee685bc1b406bef6d4cf30a4fac267a031f6802"
+    },
+    "baseline": {"functions": {"UNSUPPORTED": 41}, "replay": "NO EVIDENCE"}
+   },
+   {
+    "name": "legalize-load-global",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-global.mir",
+    "use": "Load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-load-local",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-local.mir",
+    "use": "Load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-load-private",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-private.mir",
+    "use": "Load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-load-constant",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-constant.mir",
+    "use": "Load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-zextload-global",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-zextload-global.mir",
+    "use": "Extending load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-sextload-global",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-sextload-global.mir",
+    "use": "Extending load",
+    "owner": "28B",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-store-global",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store-global.mir",
+    "use": "Store",
+    "owner": "28C",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-store",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-store.mir",
+    "use": "Store",
+    "owner": "28C",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-addrspacecast",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-addrspacecast.mir",
+    "use": "Pointer",
+    "owner": "28A",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-ptr-add",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-ptr-add.mir",
+    "use": "Pointer",
+    "owner": "28A",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-ptrmask",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-ptrmask.mir",
+    "use": "Pointer",
+    "owner": "28A",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-inttoptr",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-inttoptr.mir",
+    "use": "Pointer",
+    "owner": "28A",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-ptrtoint",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-ptrtoint.mir",
+    "use": "Pointer",
+    "owner": "28A",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-memcpy",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-memcpy.mir",
+    "use": "Bulk",
+    "owner": "28D",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-memcpyinline",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-memcpyinline.mir",
+    "use": "Bulk",
+    "owner": "28D",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-memmove",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-memmove.mir",
+    "use": "Bulk",
+    "owner": "28D",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   },
+   {
+    "name": "legalize-memset",
+    "kind": "legalizer",
+    "source": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-memset.mir",
+    "use": "Bulk",
+    "owner": "28D",
+    "expected": "PROVED for each changed function whose forms are all mandatory rows. No REFUTED. No verdict in each other case.",
+    "capture": {
+     "command": null,
+     "compiler": null,
+     "status": "NOT RUN",
+     "reason": "No capture of this file is in the historical corpus. The owner captures it with -mcpu=gfx1250 and records the compiler."
+    }
+   }
+  ],
+  "ownership": [
+   {
+    "component": "Effect record of an instruction in the graph",
+    "files": ["integration/region_graph.py"],
+    "names": ["effects"],
+    "owner": "28A",
+    "baseline": "One event memory-effect with the volatile flag. Each effect is a gap of the function."
+   },
+   {
+    "component": "Memory effect, memory state, sequential semantics of one effect",
+    "files": ["GMIR/MemoryEffect.lean"],
+    "names": ["MemoryEffect", "MemoryState", "MemoryEffect.run"],
+    "owner": "28A",
+    "baseline": "Definitions and theorems of stage G. Not in production."
+   },
+   {
+    "component": "Execution model and observation policy",
+    "files": ["GMIR/MemoryModel.lean"],
+    "names": ["MemorySemantics", "sequential", "ObservationPolicy"],
+    "owner": "28A",
+    "baseline": "Definitions of stage G. Not in production."
+   },
+   {
+    "component": "Memory part of the contract, address spaces, may-alias table of spaces",
+    "files": ["integration/region_memory.py"],
+    "names": ["contract", "SPACES", "MAY_ALIAS"],
+    "owner": "28A",
+    "baseline": "In production: each pair with a memory effect has it, and strict replay calculates it again."
+   },
+   {
+    "component": "Contract, digest and claim rules",
+    "files": ["region-core/python/region_core/contract.py", "region-core/schema/ComparisonContract.v1.json"],
+    "names": ["build", "memory_gaps"],
+    "owner": "28A",
+    "baseline": "Revision 5. memory_gaps blocks each function claim until 28A has the theorem."
+   },
+   {"component": "Memory operands of the index", "files": ["integration/analysis.py"], "names": ["sizeBytes"], "owner": "28B", "baseline": "For queries only. No proof reads it."},
+   {"component": "Facts", "files": ["integration/region_program.py"], "names": ["FLAGGED"], "owner": "27-A", "baseline": "No fact interface at the stage base. See interfaces."},
+   {
+    "component": "Alias of two accesses",
+    "files": ["integration/region_memory.py"],
+    "names": ["MAY_ALIAS"],
+    "owner": "28C",
+    "baseline": "None at the stage base. The table of the spaces is no statement about two addresses."
+   },
+   {
+    "component": "Pointer addresses in local statements of p0",
+    "files": ["integration/mir.py", "integration/fixed.py"],
+    "names": ["G_PTR_ADD"],
+    "owner": "28A",
+    "baseline": "The rewrite path only. The function path has no pointer type."
+   },
+   {
+    "component": "Pointer rules of the e-graph search",
+    "files": ["integration/EGraphEffects.lean"],
+    "names": ["ptrAddAssoc", "ptrMaskAssoc", "ptrToIntRoundTrip"],
+    "owner": "28A",
+    "baseline": "Reuse the statements. Search only."
+   },
+   {"component": "Mask of a buffer descriptor", "files": ["GMIR/PtrMask.lean"], "names": ["paddedMask"], "owner": "28A", "baseline": "Bits of p8 only."},
+   {
+    "component": "Control flow, branches, PHI, undefined behavior, divergence",
+    "files": ["GMIR/Program.lean", "region-core/lean/RegionCore/Behavior.lean"],
+    "names": ["NMachine", "BehaviorRefines", "TargetSim"],
+    "owner": "2.6",
+    "baseline": "Reuse without change. Memory adds a state, not a second program semantics."
+   },
+   {
+    "component": "Choice of a value",
+    "files": ["GMIR/Choice.lean"],
+    "names": ["ChoiceProgram.Refines"],
+    "owner": "2.6",
+    "baseline": "Reuse. One choice can reach a register and a byte (28A12)."
+   },
+   {"component": "Order of poison and defined values", "files": ["GMIR/Mono.lean"], "names": ["Refines.trans"], "owner": "2.6", "baseline": "Reuse for bytes."},
+   {
+    "component": "Operations",
+    "files": ["integration/families/__init__.py"],
+    "names": ["FAMILY"],
+    "owner": "2.7 Modular",
+    "baseline": "New operations are families: pointers (28A), loads (28B), stores (28C), bulk (28D)."
+   },
+   {
+    "component": "Comparison of accesses in slices",
+    "files": ["integration/slices.py"],
+    "names": ["expand_accesses", "byte_accesses", "memory_change"],
+    "owner": "2.5",
+    "baseline": "It compares equal access lists. It gives no function claim, and nobody renames its result."
+   },
+   {
+    "component": "Abstract writable slots",
+    "files": ["tests/RegionMutableSlots.lean"],
+    "names": ["slot"],
+    "owner": "2.6",
+    "baseline": "Tests of RegionCore. No bytes, sizes or addresses: not a memory model."
+   }
+  ],
+  "interfaces": [
+   {
+    "id": "facts",
+    "status": "WAITS FOR 27-A",
+    "neededBy": ["28A08", "28B05", "28B06", "28B11", "28B12", "28C08"],
+    "interface": "A fact is a Lean proposition about one register of the old program at one program point. It names the register, the point where it starts, and its source. A local statement can take it as a premise, and the function theorem discharges the premise. A load result is such a source: the equation says that the high bits are zero or copies of the sign bit. The fact holds only for an execution in which the access is defined, and it does not say that the value is not poison.",
+    "withoutIt": "No PROVED for a rewrite that needs the fact. REGION_REFUTED stays a local result."
+   },
+   {
+    "id": "path-facts",
+    "status": "WAITS FOR 27-A",
+    "neededBy": ["28B10", "28C07", "28C08", "28C09"],
+    "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact.",
+    "withoutIt": "No PROVED for an access or an alias statement that needs the condition of a path."
+   },
+   {
+    "id": "vector-lanes",
+    "status": "WAITS FOR 27-C",
+    "neededBy": ["28A13", "28A14", "28C04"],
+    "interface": "A fixed vector is the list of its lanes, lane 0 first, and each lane is an integer with its own poison. A vector access gives lane k the bytes from k * element bytes on. Lanes are elements of an LLVM vector and not lanes of a wave.",
+    "withoutIt": "No verdict for load-vector-16 and store-vector-16."
+   },
+   {
+    "id": "function-memory",
+    "status": "WAITS FOR 28A",
+    "neededBy": ["28B", "28C", "28D"],
+    "interface": "A theorem about two functions whose state has the registers and a MemoryState, with `sequential` as the only meaning of an effect, and with ObservationPolicy in the claim. Its conclusion uses RegionCore.BehaviorRefines. Then contract.memory_gaps gives the gap only for an effect without a meaning.",
+    "withoutIt": "contract.memory_gaps blocks each function claim of a pair with a memory effect."
+   }
+  ],
+  "acceptance": {
+   "28G01": {
+    "kind": "G",
+    "title": "Dependencies and owners",
+    "subcases": [
+     {
+      "id": "28G01.1",
+      "text": "Accepted dependencies of the stage base, and the parts that wait",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Registry.test_the_interfaces_have_an_owner_and_a_user"]
+     },
+     {
+      "id": "28G01.2",
+      "text": "One owner for each component",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Registry.test_each_component_has_one_owner"]
+     }
+    ]
+   },
+   "28G02": {
+    "kind": "G",
+    "title": "Target layout",
+    "subcases": [
+     {
+      "id": "28G02.1",
+      "text": "Table of the address spaces against the pin",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Pinned.test_the_layout_is_that_of_the_pin"]
+     },
+     {
+      "id": "28G02.2",
+      "text": "The table and the code of the contract agree",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Registry.test_the_contract_code_has_the_frozen_spaces"]
+     }
+    ]
+   },
+   "28G03": {
+    "kind": "G",
+    "title": "Forms",
+    "subcases": [
+     {
+      "id": "28G03.1",
+      "text": "Each opcode of the specification has a class",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Registry.test_each_opcode_of_the_specification_has_a_form"]
+     },
+     {
+      "id": "28G03.2",
+      "text": "Each citation is a text of the pin",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Pinned.test_each_citation_is_a_text_of_the_pin"]
+     }
+    ]
+   },
+   "28G04": {
+    "kind": "G",
+    "title": "Inputs",
+    "subcases": [
+     {
+      "id": "28G04.1",
+      "text": "Nine historical cases: input, older result and expected result",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Historical"]
+     },
+     {
+      "id": "28G04.2",
+      "text": "The old captures and the CHECK lines of the pin",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Pinned.test_the_captures_agree_with_the_check_lines"]
+     },
+     {
+      "id": "28G04.3",
+      "text": "Combiner and Legalizer files with their expected results",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_registry.py:Registry.test_the_workloads"]
+     }
+    ]
+   },
+   "28G05": {
+    "kind": "G",
+    "title": "Memory semantic architecture",
+    "subcases": [
+     {
+      "id": "28G05.1",
+      "text": "Four concepts with one definition each",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["docs/phase28/architecture.md", "tests/MemoryModel.lean"]
+     },
+     {
+      "id": "28G05.2",
+      "text": "Another execution model can use the same effects and states",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/MemoryModel.lean: Disturbed, no_other_agent, not_concurrent"]
+     }
+    ]
+   },
+   "28G06": {
+    "kind": "G",
+    "title": "Execution scope",
+    "subcases": [
+     {
+      "id": "28G06.1",
+      "text": "The contract names the model, the scope and the interference assumption",
+      "expected": "PASS",
+      "owner": "28G",
+      "status": "PASS",
+      "evidence": ["tests/test_memory_contract.py:Contract"]
+     },
+     {"id": "28G06.2", "text": "Strict replay refuses another memory part", "expected": "PASS", "owner": "28G", "status": "PASS", "evidence": ["tests/test_memory_contract.py:Replay"]}
+    ]
+   },
+   "28A01": {
+    "kind": "T/P/R",
+    "subcases": [
+     {"id": "28A01.1", "text": "(p+4)+8 for p+12 in one object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A01.2", "text": "p+11 for p+12, with different adjacent bytes", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A02": {
+    "kind": "T/P/G",
+    "subcases": [
+     {"id": "28A02.1", "text": "Zero and negative offsets", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A02.2", "text": "The largest offset in the object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A02.3", "text": "An address outside the object without an access is no undefined behavior", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A02.4", "text": "An access outside the object", "expected": "undefined behavior", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A03": {
+    "kind": "T",
+    "subcases": [
+     {
+      "id": "28A03.1",
+      "text": "Pointer width and index width are different: a full-width addition is wrong",
+      "expected": "Lean theorem. The target has no production support",
+      "owner": "28A",
+      "status": "NOT RUN"
+     }
+    ]
+   },
+   "28A04": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28A04.1", "text": "Two offsets in one frame object", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A04.2", "text": "Two live frame objects", "expected": "different objects", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A04.3", "text": "One name in two captures", "expected": "one object only with evidence", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A04.4", "text": "Weak symbols, aliases and constants that can merge", "expected": "no conclusion from the names", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A05": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28A05.1", "text": "The round trip with an equal width", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A05.2", "text": "A truncation loses the high bits", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A05.3", "text": "An equal address gives no permission", "expected": "Lean theorem", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A06": {
+    "kind": "G",
+    "subcases": [
+     {"id": "28A06.1", "text": "Non-integral pointers", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A06.2", "text": "A conversion with external state", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A06.3", "text": "The p8 profile keeps its contract", "expected": "unchanged", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A07": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28A07.1", "text": "0 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.2", "text": "1 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.3", "text": "0 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.4", "text": "4 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.5", "text": "1 to 4, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.6", "text": "4 to 1, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.7", "text": "0 to 3, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.8", "text": "3 to 0, an ordinary address and null", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.9", "text": "Flat to local to flat", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.10", "text": "nonnull", "expected": "poison for null", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A07.11", "text": "Each other pair", "expected": "UNSUPPORTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A08": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28A08.1", "text": "A mask of the low four bits of an address with alignment 16", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A08.2", "text": "The same mask of p+4", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A08.3", "text": "G_ASSERT_ALIGN: its source, and its end at another block", "expected": "PROVED on the path, no verdict elsewhere", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A09": {
+    "kind": "R",
+    "subcases": [
+     {"id": "28A09.1", "text": "A store of 1 and a store of 2, with equal results", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A09.2", "text": "The visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A10": {
+    "kind": "P/G",
+    "subcases": [
+     {"id": "28A10.1", "text": "Two stores to a private object that does not escape", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A10.2", "text": "The address escapes", "expected": "no verdict from the old privacy", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A11": {
+    "kind": "T/R",
+    "subcases": [
+     {"id": "28A11.1", "text": "Bytes outside the range keep their value", "expected": "Lean theorem", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A11.2", "text": "One adjacent byte changes", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A12": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28A12.1", "text": "One choice goes to memory and to the result", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A12.2", "text": "Two choices", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A13": {
+    "kind": "T/P",
+    "subcases": [
+     {"id": "28A13.1", "text": "Meaning of the effect: Ordinary load and store", "expected": "Lean theorem and PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A13.2", "text": "Meaning of the effect: Extending load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.3", "text": "Meaning of the effect: Truncating store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28A14": {
+    "kind": "T/G",
+    "subcases": [
+     {"id": "28A14.1", "text": "Complete effect: Ordinary load and store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A14.2", "text": "Complete effect: Extending load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.3", "text": "Complete effect: Truncating store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A14.4", "text": "Complete effect: Indexed load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.5", "text": "Complete effect: Indexed store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A14.6", "text": "Complete effect: Vector load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.7", "text": "Complete effect: Vector store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
+     {
+      "id": "28A14.8",
+      "text": "Complete effect: Bulk operations of a fixed length",
+      "expected": "a removed, changed or smaller effect gives no accepted evidence",
+      "owner": "28D",
+      "status": "NOT RUN"
+     },
+     {
+      "id": "28A14.9",
+      "text": "Complete effect: Access under a condition",
+      "expected": "a removed, changed or smaller effect gives no accepted evidence",
+      "owner": "28B",
+      "status": "NOT RUN"
+     },
+     {
+      "id": "28A14.10",
+      "text": "Complete effect: Repeated accesses in a loop",
+      "expected": "a removed, changed or smaller effect gives no accepted evidence",
+      "owner": "28D",
+      "status": "NOT RUN"
+     }
+    ]
+   },
+   "28A15": {
+    "kind": "T/P/R",
+    "subcases": [
+     {"id": "28A15.1", "text": "Store to load forwarding", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A15.2", "text": "A redundant load is removed", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A15.3", "text": "A dead store is removed", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A15.4", "text": "The last visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A15.5", "text": "Equal results, and a new access that is not valid", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28A16": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28A16.1", "text": "Equal stores without a register result", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.2", "text": "Another value", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.3", "text": "Another address", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.4", "text": "The only visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.5", "text": "A wider store", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.6", "text": "The observation is not known", "expected": "no verdict", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A16.7", "text": "The new side makes the observation smaller", "expected": "rejected", "owner": "28A", "status": "NOT RUN"}
+    ]
+   },
+   "28B01": {
+    "kind": "P/G",
+    "subcases": [
+     {"id": "28B01.1", "text": "Bytes 01 23 45 67, little-endian", "expected": "0x67452301", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B01.2", "text": "Big-endian", "expected": "0x01234567, or no verdict", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B02": {
+    "kind": "R",
+    "subcases": [{"id": "28B02.1", "text": "An object of one byte: a load of 4 bytes and AND 255 for a zero extension", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}]
+   },
+   "28B03": {
+    "kind": "R/G",
+    "subcases": [
+     {"id": "28B03.1", "text": "An unaligned access", "expected": "by the contract of the target", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B03.2", "text": "Alignment 1 becomes 4 without a reason", "expected": "not PROVED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B04": {
+    "kind": "G",
+    "subcases": [
+     {"id": "28B04.1", "text": "No memory operand", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B04.2", "text": "A memory operand that contradicts the instruction", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B04.3", "text": "An unknown flag", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B04.4", "text": "Another address space", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B04.5", "text": "Several memory operands", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B05": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28B05.1", "text": "Bytes 80 ff 00 7f: load and extension are an extending load", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B05.2", "text": "The two extensions change places", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B06": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28B06.1", "text": "AND 255 after ZEXTLOAD from s8", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B06.2", "text": "AND 127", "expected": "REFUTED at 0x80", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B06.3", "text": "SEXTLOAD and SEXT_INREG of each width", "expected": "PROVED or REFUTED by the width", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B07": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28B07.1", "text": "Only the low bits are visible, both directions", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B07.2", "text": "The complete value is visible: undefined to zero", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B07.3", "text": "The complete value is visible: zero to undefined", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B08": {
+    "kind": "P/G",
+    "subcases": [
+     {"id": "28B08.1", "text": "A second load of one address without an access between", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B08.2", "text": "An unknown byte or a changed state", "expected": "not PROVED by equality of the address", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B09": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28B09.1", "text": "Pre-index and post-index with different values at p and p+4", "expected": "PROVED and REFUTED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B09.2", "text": "Another returned pointer", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B10": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28B10.1", "text": "A load under a condition that makes it valid", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B10.2", "text": "The load moves out of the branch", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B11": {
+    "kind": "P",
+    "subcases": [
+     {"id": "28B11.1", "text": "remove_and_255_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B11.2", "text": "remove_and_255_smin_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B11.3", "text": "remove_and_255_smax_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B11.4", "text": "remove_and_255_umin_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B11.5", "text": "remove_and_255_umax_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28B12": {
+    "kind": "P",
+    "subcases": [
+     {"id": "28B12.1", "text": "sext_inreg_s32_8_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B12.2", "text": "sext_inreg_s32_9_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B12.3", "text": "sext_inreg_s32_9_zextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28B12.4", "text": "sext_inreg_s32_select_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"}
+    ]
+   },
+   "28C01": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C01.1", "text": "Store 0x11223344, store i8 0xaa at p+1, load", "expected": "0x1122aa44", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C01.2", "text": "p+2 for p+1", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C02": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C02.1", "text": "A narrow store of 0x123456ab", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C02.2", "text": "A store of 4 bytes", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C03": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C03.1", "text": "An indexed store: address, new pointer, memory", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C03.2", "text": "The new pointer is dead: the store stays", "expected": "REFUTED if it is removed", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C04": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28C04.1", "text": "Store and load of a vector", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C04.2", "text": "Two lanes change places", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C04.3", "text": "An adjacent byte", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C04.4", "text": "A poison lane", "expected": "by the model, or a stated limit", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C04.5", "text": "A larger alignment", "expected": "not PROVED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C05": {
+    "kind": "T/P/G",
+    "subcases": [
+     {"id": "28C05.1", "text": "p and p+4 with 4 bytes", "expected": "no overlap", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C05.2", "text": "p and p+3", "expected": "one common byte", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C05.3", "text": "i8 and i32 at p", "expected": "no forwarding of the complete value", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C06": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C06.1", "text": "Ranges without overlap: forward x", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C06.2", "text": "p can be q", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C07": {"kind": "R", "subcases": [{"id": "28C07.1", "text": "p is not q, and q is p+1", "expected": "REFUTED or no verdict", "owner": "28C", "status": "NOT RUN"}]},
+   "28C08": {
+    "kind": "P/G",
+    "subcases": [
+     {"id": "28C08.1", "text": "A range separates two offsets", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C08.2", "text": "No upper limit, or an addition that can wrap", "expected": "the statement is void", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C09": {
+    "kind": "P/R/G",
+    "subcases": [
+     {"id": "28C09.1", "text": "A store on one path", "expected": "no old memory fact", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C09.2", "text": "A store on a back edge", "expected": "no old memory fact", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C09.3", "text": "A value that is already in a register", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C10": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C10.1", "text": "Load after store of an equal width", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C10.2", "text": "The store is removed", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C11": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C11.1", "text": "Store 0x11223344, load16 at p+1", "expected": "0x2233", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C11.2", "text": "The other order of the bytes", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C12": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C12.1", "text": "The second store covers the first", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C12.2", "text": "It covers a part", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C12.3", "text": "A load between is returned", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C12.4", "text": "One path has no second store", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C13": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28C13.1", "text": "Two adjacent accesses are one", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C13.2", "text": "Another object, padding, or a byte outside", "expected": "REFUTED or no verdict", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C14": {
+    "kind": "T/P/G",
+    "subcases": [
+     {"id": "28C14.1", "text": "No access is missing", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C14.2", "text": "Frame condition", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C14.3", "text": "Condition of an access", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C14.4", "text": "Address from another region", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C14.5", "text": "Equal registers and another memory", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C14.6", "text": "Independence without a proof", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28C15": {
+    "kind": "T/I",
+    "subcases": [
+     {"id": "28C15.1", "text": "Load, then store in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C15.2", "text": "Store, then load in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C15.3", "text": "Access in a branch", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28C15.4", "text": "Accesses in a loop", "expected": "the order and the condition are in the representation", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28C15.5", "text": "Two regions with one object", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"}
+    ]
+   },
+   "28D01": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D01.1", "text": "memcpy without overlap, and the guard bytes", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D01.2", "text": "The first byte, the last byte or the length", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D02": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D02.1", "text": "[1,2,3,4,5]: the first four bytes to +1", "expected": "[1,1,2,3,4]", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D02.2", "text": "The other direction", "expected": "[2,3,4,5,5]", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D02.3", "text": "Byte by byte in the wrong direction", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D03": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D03.1", "text": "memmove becomes memcpy", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D03.2", "text": "memcpy becomes memmove", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D04": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D04.1", "text": "memset and the adjacent bytes", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D04.2", "text": "Length 0", "expected": "no access, no new assumption about the pointer", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D05": {
+    "kind": "T/P/R",
+    "subcases": [
+     {"id": "28D05.1", "text": "Load, calculation and store in three regions", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D05.2", "text": "One wrong byte and an equal result", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D06": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D06.1", "text": "A loop with zero, one and several iterations", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D06.2", "text": "An access outside, or one update less", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D07": {
+    "kind": "G",
+    "subcases": [
+     {"id": "28D07.1", "text": "volatile", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.2", "text": "atomic", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.3", "text": "fence", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.4", "text": "barrier", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.5", "text": "An unknown call", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.6", "text": "An address space without a model", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D07.7", "text": "An implicit clobber", "expected": "no verdict", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D08": {
+    "kind": "G",
+    "subcases": [
+     {"id": "28D08.1", "text": "Object", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.2", "text": "Address space", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.3", "text": "Offset", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.4", "text": "Memory operand", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.5", "text": "Alignment", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.6", "text": "Alias fact", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.7", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.8", "text": "Initial memory", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D08.9", "text": "Byte order", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D09": {
+    "kind": "P/R",
+    "subcases": [
+     {"id": "28D09.1", "text": "Combiner: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D09.2", "text": "Legalizer: an original change and a mutant", "expected": "PROVED and REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D09.3", "text": "The cross-check target aarch64", "expected": "by scope decision 1 of the user: a result, or no verdict", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D10": {
+    "kind": "I",
+    "subcases": [
+     {"id": "28D10.1", "text": "One entry", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.2", "text": "Integer and vector regression", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.3", "text": "Cache between the packages", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.4", "text": "The nine cases before and after", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.5", "text": "Performance", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.6", "text": "Audit of the trusted parts", "expected": "PASS", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D10.7", "text": "D01, D02 and A01", "expected": "PASS", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D11": {
+    "kind": "I/P/R",
+    "subcases": [
+     {"id": "28D11.1", "text": "A real function: load, calculation, store", "expected": "PROVED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D11.2", "text": "Another stored value", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D11.3", "text": "Another address", "expected": "REFUTED", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D11.4", "text": "Strict replay of each", "expected": "ACCEPTED", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D12": {
+    "kind": "T",
+    "subcases": [
+     {"id": "28D12.1", "text": "Model and version", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.2", "text": "Execution scope", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.3", "text": "Observation policy", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.4", "text": "Address spaces", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.5", "text": "Alias assumption", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.6", "text": "Validity of an object", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.7", "text": "Interference", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D12.8", "text": "Target", "expected": "in the contract and in each identity", "owner": "28D", "status": "NOT RUN"}
+    ]
+   },
+   "28D13": {
+    "kind": "G",
+    "subcases": [
+     {"id": "28D13.1", "text": "Memory model", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.2", "text": "Execution scope", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.3", "text": "Observation policy", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.4", "text": "Visible range", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.5", "text": "Interference", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.6", "text": "Effect summary", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"},
+     {"id": "28D13.7", "text": "Address, size, order or guard of an effect", "expected": "strict replay rejects the old evidence", "owner": "28D", "status": "NOT RUN"}
+    ]
+   }
+  },
+  "evidence": {
+   "a64-indexed-ext": {"repo": "llvm", "path": "llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp", "line": 714, "text": "getActionDefinitionsBuilder({G_INDEXED_SEXTLOAD, G_INDEXED_ZEXTLOAD})"},
+   "a64-indexed-load": {"repo": "llvm", "path": "llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp", "line": 709, "text": "getActionDefinitionsBuilder(G_INDEXED_LOAD)"},
+   "a64-indexed-store": {"repo": "llvm", "path": "llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp", "line": 675, "text": "getActionDefinitionsBuilder(G_INDEXED_STORE)"},
+   "a64-indexed-store-s32": {"repo": "llvm", "path": "llvm/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp", "line": 684, "text": "{p0, s32, s32, 8}"},
+   "addr32-list": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 713, "text": "LocalPtr, PrivatePtr, Constant32Ptr, RegionPtr"},
+   "alias-constant": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 683, "text": "/* Constant */            {true,  true,  false, false, false, false,"},
+   "alias-flat": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 679, "text": "/* Flat     */            {true,  true,  false, true,  true,  true,"},
+   "alias-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 680, "text": "/* Global   */            {true,  true,  false, false, true,  false,"},
+   "alias-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 682, "text": "/* Local    */            {true,  false, false, true,  false, false,"},
+   "alias-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 684, "text": "/* Private  */            {true,  false, false, false, false, true,"},
+   "arch-scratch": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2509, "text": "FeatureArchitectedFlatScratch"},
+   "as0": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 31, "text": "FLAT_ADDRESS = 0"},
+   "as1": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 32, "text": "GLOBAL_ADDRESS = 1"},
+   "as128": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 73, "text": "STREAMOUT_REGISTER = 128"},
+   "as13": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 53, "text": "VGPR = 13"},
+   "as15": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 60, "text": "BARRIER = 15"},
+   "as2": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 33, "text": "REGION_ADDRESS = 2"},
+   "as3": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 35, "text": "LOCAL_ADDRESS = 3"},
+   "as4": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 36, "text": "CONSTANT_ADDRESS = 4"},
+   "as5": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 37, "text": "PRIVATE_ADDRESS = 5"},
+   "as6": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 39, "text": "CONSTANT_ADDRESS_32BIT = 6"},
+   "as7": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 41, "text": "BUFFER_FAT_POINTER = 7"},
+   "as8": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 44, "text": "BUFFER_RESOURCE = 8"},
+   "as9": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 46, "text": "BUFFER_STRIDED_POINTER = 9"},
+   "atomic-same-opcode": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 849, "text": "atomic loads are expressed with the same"},
+   "barrier-alias": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPU.h", "line": 697, "text": "/* Barrier  */"},
+   "buf-access": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1691, "text": "typeInSet(1, {BufferFatPtr, BufferStridedPtr, RsrcPtr})"},
+   "buf-lowered": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1688, "text": "Fat pointers should have been lowered to"},
+   "buf-ptradd": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1344, "text": "unsupportedFor({BufferFatPtr, BufferStridedPtr, RsrcPtr})"},
+   "bulk-const-len": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/Utils.cpp", "line": 2334, "text": "See if this is a constant length copy."},
+   "bulk-length": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/Utils.cpp", "line": 2344, "text": "KnownLen = LenVRegAndVal->Value.getZExtValue()"},
+   "bulk-lower": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2326, "text": "{G_MEMCPY, G_MEMCPY_INLINE, G_MEMMOVE, G_MEMSET, G_MEMSET_INLINE}"},
+   "bulk-lower-ops": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 11476, "end": 11480, "absent": "G_BZERO"},
+   "bulk-mmo-dst": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp", "line": 2610, "text": "StoreFlags, 1, DstAlign"},
+   "bulk-mmo-src": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp", "line": 2614, "text": "LoadFlags, 1, SrcAlign"},
+   "bulk-one-mmo": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 2131, "text": "must have 1 memory operand"},
+   "bulk-two-mmo": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 2091, "text": "memcpy/memmove must have 2 memory operands"},
+   "bulk-zero": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 11482, "text": "if (KnownLen == 0)"},
+   "bzero-absent": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU", "treeAbsent": "G_BZERO"},
+   "bzero-def": {"repo": "llvm", "path": "llvm/include/llvm/Target/GenericOpcodes.td", "line": 1885, "text": "def G_BZERO"},
+   "c32-high": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2747, "text": "get32BitAddressHighBits"},
+   "c32-trunc": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2736, "text": "DestAS == AMDGPUAS::CONSTANT_ADDRESS_32BIT"},
+   "cast-hook": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h", "line": 200, "text": "bool isValidAddrSpaceCast"},
+   "cast-invalid": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2761, "text": "Invalid casts are poison."},
+   "cast-nonnull-flag": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2617, "text": "MachineInstr::MIFlag::NonNull"},
+   "cast-nonnull-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 13768, "text": "The optional `nonnull` flag asserts that `ptrval` is not the null value of"},
+   "cast-null-flat": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2730, "text": "BuildPtr, FlatNull"},
+   "cast-null-seg": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2661, "text": "PtrLo32, SegmentNull"},
+   "cast-poison-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 13765, "text": "Which address space casts are supported depends on the target. Unsupported"},
+   "cast-reversible-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 13761, "text": "result pointer is dereferenceable, the cast is assumed to be"},
+   "cast-valid": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPUTargetTransformInfo.h", "line": 206, "text": "addrspacesMayAlias(FromAS, ToAS)"},
+   "d16-ecc": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNSubtarget.h", "line": 401, "text": "!TargetID.isSramEccOnOrAny()"},
+   "dl1": {"repo": "llvm", "path": "llvm/lib/TargetParser/TargetDataLayout.cpp", "line": 249, "text": "e-m:e-p:64:64-p1:64:64-p2:32:32-p3:32:32-p4:64:64-p5:32:32-p6:32:32"},
+   "dl2": {"repo": "llvm", "path": "llvm/lib/TargetParser/TargetDataLayout.cpp", "line": 250, "text": "-p7:160:256:256:32-p8:128:128:128:48-p9:192:256:256:32-p10:32:32"},
+   "dl3": {"repo": "llvm", "path": "llvm/lib/TargetParser/TargetDataLayout.cpp", "line": 251, "text": "-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32"},
+   "doc-constant": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1846, "text": "indicates that the data will not change"},
+   "doc-flat": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1810, "text": "The generic address space uses the hardware flat address support"},
+   "doc-global": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1833, "text": "has the same value when used as a flat address"},
+   "doc-local": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1869, "text": "belonging to the same work-group will access the"},
+   "doc-private": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1879, "text": "The memory accessed by a lane of a wavefront"},
+   "doc-rsrc-cast": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1968, "text": "Casting a buffer resource to a buffer fat pointer is permitted"},
+   "doc-rsrc-gep": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1964, "text": "wrapping 48-bit"},
+   "doc-streamout": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 2077, "text": "This is an internal address space used only by the"},
+   "ds128": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNSubtarget.cpp", "line": 95, "text": "+enable-ds128"},
+   "ecc-fixed-common": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2494, "end": 2586, "absent": "FeatureSRAMECCOnOffModes"},
+   "ecc-fixed-doc": {"repo": "llvm", "path": "llvm/docs/AMDGPUUsage.md", "line": 1583, "text": "Targets that support SRAMECC without on/off modes always have SRAMECC enabled."},
+   "ecc-fixed-gfx12": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 1881, "end": 1909, "absent": "FeatureSRAMECCOnOffModes"},
+   "ecc-fixed-gfx1250": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2624, "end": 2661, "absent": "FeatureSRAMECCOnOffModes"},
+   "ecc-support": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2551, "text": "FeatureSupportsSRAMECC"},
+   "ext-clamp": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1865, "text": "ExtLoads.clampScalar(0, S32, S32)"},
+   "ext-const32": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1856, "text": "ExtLoads.customIf(typeIs(1, Constant32Ptr))"},
+   "ext-narrow-large": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1863, "text": "For large MemSize, narrowscalar to MemSize"},
+   "ext-s16-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1827, "text": "{S32, GlobalPtr, S16, 2 * 8}"},
+   "ext-s16-pred": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1834, "text": "legalForTypesWithMemDesc(ST.useRealTrue16Insts()"},
+   "ext-s16-s8-const": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1838, "text": "{S16, ConstantPtr, S8, GlobalAlign8}"},
+   "ext-s16-s8-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1835, "text": "{S16, GlobalPtr, S8, GlobalAlign8}"},
+   "ext-s16-s8-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1836, "text": "{S16, LocalPtr, S8, GlobalAlign8}"},
+   "ext-s16-s8-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1837, "text": "{S16, PrivatePtr, S8, GlobalAlign8}"},
+   "ext-s8-const": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1832, "text": "{S32, ConstantPtr, S8, 8}"},
+   "ext-s8-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1826, "text": "{S32, GlobalPtr, S8, 8}"},
+   "ext-s8-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1828, "text": "{S32, LocalPtr, S8, 8}"},
+   "ext-s8-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1830, "text": "{S32, PrivatePtr, S8, 8}"},
+   "ext-unaligned": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1823, "text": "FIXME: Unaligned accesses not lowered."},
+   "extload-narrow": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 1279, "text": "Generic extload must have a narrower memory type"},
+   "flat-multidword": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNSubtarget.h", "line": 393, "text": "getGeneration() >= GFX9"},
+   "flat-to-priv": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2630, "text": "flat -> private with globally addressable scratch"},
+   "flat-to-seg": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2625, "text": "DestAS == AMDGPUAS::LOCAL_ADDRESS || DestAS == AMDGPUAS::BARRIER"},
+   "frame-legal": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 943, "text": "getActionDefinitionsBuilder(G_FRAME_INDEX).legalFor({PrivatePtr})"},
+   "gep-inbounds": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12996, "text": "For `inbounds` all rules of the `nusw` attribute apply. Additionally,"},
+   "gep-nusw": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12969, "text": "For `nusw` (no unsigned signed wrap):"},
+   "gep-nuw": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12982, "text": "For `nuw` (no unsigned wrap):"},
+   "gep-outside": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12958, "text": "The result value of the `getelementptr` may be outside the object pointed"},
+   "gep-poison": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12965, "text": "additional rules. If any of the rules are violated, the result value is a"},
+   "gfx12-no-gds": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 1881, "end": 1909, "absent": "FeatureGDS"},
+   "gfx1250-common-no-gds": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2494, "end": 2586, "absent": "FeatureGDS"},
+   "gfx1250-no-gds": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2624, "end": 2661, "absent": "FeatureGDS"},
+   "global-got": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3491, "text": "MO_GOTPCREL32"},
+   "global-lds-alloc": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3456, "text": "allocateLDSGlobal"},
+   "global-lds-callee": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3415, "text": "local memory global used by non-kernel function"},
+   "global-lds-dyn": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3444, "text": "They all share the same offset"},
+   "global-pcrel": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3476, "text": "SIInstrInfo::MO_REL32"},
+   "global-region": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 3410, "text": "AS == AMDGPUAS::REGION_ADDRESS"},
+   "global-rule": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 962, "text": "customIf(typeIsNot(0, PrivatePtr))"},
+   "indexed-unsupported": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2332, "text": "G_INDEXED_LOAD, G_INDEXED_SEXTLOAD"},
+   "indexed-unsupported-2": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2333, "text": "G_INDEXED_ZEXTLOAD, G_INDEXED_STORE"},
+   "indexing-absent": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU", "treeAbsent": "isIndexingLegal"},
+   "indexing-hook": {"repo": "llvm", "path": "llvm/include/llvm/CodeGen/TargetLowering.h", "line": 4310, "text": "virtual bool isIndexingLegal"},
+   "inttoptr-32": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1561, "text": "legalForCartesianProduct(AddrSpaces32, {S32})"},
+   "inttoptr-64": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1560, "text": "legalForCartesianProduct(AddrSpaces64, {S64})"},
+   "inttoptr-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 13614, "text": "applying either a zero extension or a truncation depending on the size"},
+   "inttoptr-resize": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1565, "text": "widenScalarIf(smallerThan(1, 0)"},
+   "load-anyext-s64-1": {"repo": "llvm", "path": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-global.mir", "line": 22620, "text": "%1:_(i64) = G_LOAD %0 :: (load (s8), align 4, addrspace 1)"},
+   "load-anyext-s64-2": {"repo": "llvm", "path": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-global.mir", "line": 22742, "text": "%1:_(i64) = G_LOAD %0 :: (load (s16), align 4, addrspace 1)"},
+   "load-anyext-s64-4": {"repo": "llvm", "path": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-load-global.mir", "line": 22832, "text": "%1:_(i64) = G_LOAD %0 :: (load (s32), align 4, addrspace 1)"},
+   "load-high-bits": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 843, "text": "high bits are undefined, sign-extended, or zero-extended respectively"},
+   "load-vector-only": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 845, "text": "Only G_LOAD is valid if the result is a vector type"},
+   "ls-const32": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1705, "text": "customIf(typeIs(1, Constant32Ptr))"},
+   "ls-d16": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1672, "text": "if (IsStore || ST.d16PreservesUnusedBits())"},
+   "ls-d16-size": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 467, "text": "RegSize == 16 && !ST.d16PreservesUnusedBits()"},
+   "ls-ext-only": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 463, "text": "Only 1-byte and 2-byte to 32-bit extloads are valid."},
+   "ls-legal-first": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1682, "text": "Actions.legalIf("},
+   "ls-legal-query": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1684, "text": "return isLoadStoreLegal(ST, Query);"},
+   "ls-s16-pred": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1673, "text": "legalForTypesWithMemDesc(ST.useRealTrue16Insts()"},
+   "ls-s16-s8-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1674, "text": "{S16, GlobalPtr, S8, GlobalAlign8}"},
+   "ls-s16-s8-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1676, "text": "{S16, LocalPtr, S8, 8}"},
+   "ls-s16-s8-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1678, "text": "{S16, PrivatePtr, S8, 8}"},
+   "ls-s32-const": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1667, "text": "{S32, ConstantPtr, S32, GlobalAlign32}"},
+   "ls-s32-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1646, "text": "{S32, GlobalPtr, S32, GlobalAlign32}"},
+   "ls-s32-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1655, "text": "{S32, LocalPtr, S32, 32}"},
+   "ls-s32-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1662, "text": "{S32, PrivatePtr, S32, 32}"},
+   "ls-s64-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1649, "text": "{S64, GlobalPtr, S64, GlobalAlign32}"},
+   "ls-s64-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1656, "text": "{S64, LocalPtr, S64, LocalAlign64}"},
+   "ls-s8-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1652, "text": "{S32, GlobalPtr, S8, GlobalAlign8}"},
+   "ls-shared": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1639, "text": "for (unsigned Op : {G_LOAD, G_STORE})"},
+   "ls-trunc-narrow": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1816, "text": "narrowScalarIf(isTruncStoreToSizePowerOf2(0)"},
+   "ls-v2s64-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1650, "text": "{V2S64, GlobalPtr, V2S64, GlobalAlign32}"},
+   "ls-v4s32-const": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1669, "text": "{V4S32, ConstantPtr, V4S32, GlobalAlign32}"},
+   "ls-v4s32-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1648, "text": "{V4S32, GlobalPtr, V4S32, GlobalAlign32}"},
+   "ls-widen": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1815, "text": "widenScalarIf(scalarNarrowerThan(0, 32)"},
+   "max-flat": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 431, "text": "hasMultiDwordFlatScratchAddressing() || IsAtomic ? 128 : 32"},
+   "max-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 426, "text": "IsLoad ? 512 : 128"},
+   "max-local": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 415, "text": "useDS128() ? 128 : 64"},
+   "max-private": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 413, "text": "hasFlatScratchEnabled() ? 128 : 32"},
+   "memcpy-inline-doc": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 942, "text": "Like G_MEMCPY, but it is guaranteed that this version"},
+   "memcpy-inline-equivalent": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 16759, "text": "is equivalent to the behavior of"},
+   "memcpy-inline-overlap": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 16755, "text": "which are not allowed to"},
+   "memcpy-overlap": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 16700, "text": "which must either be equal or"},
+   "memmove-doc": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 949, "text": "the source and destination memory"},
+   "misaligned-global": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/SIISelLowering.cpp", "line": 2380, "text": "Alignment >= Align(4)"},
+   "mmo-ordering": {"repo": "llvm", "path": "llvm/include/llvm/CodeGen/MachineMemOperand.h", "line": 297, "text": "getSuccessOrdering()"},
+   "mmo-volatile": {"repo": "llvm", "path": "llvm/include/llvm/CodeGen/MachineMemOperand.h", "line": 316, "text": "isVolatile()"},
+   "ni": {"repo": "llvm", "path": "llvm/lib/TargetParser/TargetDataLayout.cpp", "line": 253, "text": "S32-A5-G1-ni:7:8:9"},
+   "noop-cast": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPUTargetMachine.cpp", "line": 1003, "text": "AMDGPU::isFlatGlobalAddrSpace(SrcAS)"},
+   "null-default": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 207, "text": "return 0;"},
+   "null-local": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 202, "text": "case LOCAL_ADDRESS:"},
+   "null-minus-one": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 205, "text": "return -1;"},
+   "null-private": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 201, "text": "case PRIVATE_ADDRESS:"},
+   "null-region": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 203, "text": "case REGION_ADDRESS:"},
+   "null-vgpr": {"repo": "llvm", "path": "llvm/include/llvm/Support/AMDGPUAddrSpace.h", "line": 204, "text": "case VGPR:"},
+   "one-mmo": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 1272, "text": "must have one mem operand"},
+   "pool-absent": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU", "treeAbsent": "G_CONSTANT_POOL"},
+   "pool-def": {"repo": "llvm", "path": "llvm/include/llvm/Target/GenericOpcodes.td", "line": 143, "text": "def G_CONSTANT_POOL"},
+   "priv-to-flat": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2677, "text": "(TID[4:0] << 52) + FLAT_SCRATCH_BASE + privateAddr"},
+   "ptradd-doc": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 391, "text": "Add a scalar offset in addressible units to a pointer"},
+   "ptradd-flags-copy": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/IRTranslator.cpp", "line": 2411, "text": "PtrAddFlags = MachineInstr::copyFlagsFromInstruction(*I);"},
+   "ptradd-index": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 1419, "text": "gep offset operand must match index size for address space"},
+   "ptradd-legal": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1345, "text": "legalIf(all(isPointer(0), sameSize(0, 1)))"},
+   "ptrmask-doc": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 405, "text": "Zero out an arbitrary mask of bits of a pointer"},
+   "ptrmask-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 27941, "text": "is the index type size of the pointer"},
+   "ptrmask-legal": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1350, "text": "legalIf(all(sameSize(0, 1), typeInSet(1, {S64, S32})))"},
+   "ptrmask-verify": {"repo": "llvm", "path": "llvm/lib/CodeGen/MachineVerifier.cpp", "line": 1427, "text": "case TargetOpcode::G_PTRMASK"},
+   "ptrtoint-32": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1577, "text": "legalForCartesianProduct(AddrSpaces32, {S32})"},
+   "ptrtoint-64": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1576, "text": "legalForCartesianProduct(AddrSpaces64, {S64})"},
+   "ptrtoint-anysize": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1579, "text": "Accept any address space as long as the size matches"},
+   "ptrtoint-doc": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 167, "text": "Convert a pointer to an integer."},
+   "ptrtoint-langref": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 13513, "text": "If `value` is smaller than `ty2` then a zero extension is done. If"},
+   "ptrtoint-resize": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1581, "text": "widenScalarIf(smallerThan(0, 1)"},
+   "real-true16": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2582, "text": "FeatureRealTrue16Insts"},
+   "region-ptr": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 698, "text": "LLT::pointer(AMDGPUAS::REGION_ADDRESS, 32)"},
+   "repo-ptr-flags": {"repo": "this", "path": "integration/fixed.py", "text": "inbounds"},
+   "resize-narrow-int": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 1872, "text": "narrowScalarSrc(MI, NarrowTy, 1);"},
+   "resize-narrow-ptr": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 1880, "text": "narrowScalarDst(MI, NarrowTy, 0, TargetOpcode::G_ZEXT);"},
+   "resize-test-trunc": {"repo": "llvm", "path": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-inttoptr.mir", "line": 134, "text": "G_TRUNC [[COPY]](s128)"},
+   "resize-test-zext": {"repo": "llvm", "path": "llvm/test/CodeGen/AMDGPU/GlobalISel/legalize-inttoptr.mir", "line": 116, "text": "G_ZEXT [[COPY]](s32)"},
+   "resize-widen-int": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 3602, "text": "widenScalarSrc(MI, WideTy, 1, TargetOpcode::G_ZEXT);"},
+   "resize-widen-ptr": {"repo": "llvm", "path": "llvm/lib/CodeGen/GlobalISel/LegalizerHelper.cpp", "line": 3610, "text": "widenScalarDst(MI, WideTy, 0);"},
+   "scratch-gfx1250": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 2560, "text": "FeatureGloballyAddressableScratch"},
+   "seg-to-flat": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 2712, "text": "{SrcAsInt, ApertureReg}"},
+   "store-high-bits": {"repo": "llvm", "path": "llvm/docs/GlobalISel/GenericOpcode.md", "line": 885, "text": "the high bits are implicitly truncated"},
+   "true16": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNFeatures.td", "line": 1899, "text": "FeatureTrue16BitInsts"},
+   "unaligned-hsa": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNSubtarget.cpp", "line": 100, "text": "+unaligned-access-mode"},
+   "unaligned-mode": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/GCNSubtarget.h", "line": 335, "text": "HasUnalignedBufferAccess && HasUnalignedAccessMode"},
+   "undef-bytes": {"repo": "llvm", "path": "llvm/docs/LangRef.md", "line": 12320, "text": "uninitialized, and loading from uninitialized memory produces an undefined"},
+   "widen-load": {"repo": "llvm", "path": "llvm/lib/Target/AMDGPU/AMDGPULegalizerInfo.cpp", "line": 1720, "text": "Widen suitably aligned loads by loading extra bytes"}
+  }
+ },
  "opcodes": [
   {
    "opcode": "G_ADD",

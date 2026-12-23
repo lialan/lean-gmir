@@ -110,7 +110,8 @@ def prepare(directory, adapter):
     demand(contract["conclusion"] in (contracts.REFINES, contracts.TOTAL), "contract.conclusion")
     again = contracts.build(old, new, profiles, adapter.semantic_profile(old, new),
                             conclusion=contract["conclusion"], memory=adapter.memory(old, new, profiles))
-    demand(again.keys() == contract.keys(), "contract.memory")
+    # An optional part that only one of the two contracts has is a difference too.
+    demand(set(again) == set(contract), "contract", "other parts: " + ", ".join(sorted(set(again) ^ set(contract))))
     for k in again:
         demand(again[k] == contract[k], "contract." + k)
     demand(plan["contractHash"] == digest(contract), "alignment.contractHash")
@@ -134,7 +135,7 @@ def prepare(directory, adapter):
            "relations.alignmentHash")
     # Only a function theorem, replayed below, resolves a loop duty or a node of the proof plan.
     # A function with memory has one proof document for the registers and the memory together.
-    proved, memory = files.get("function.json"), "memory" in contract
+    proved, memory = files.get("function.json"), contracts.observes_memory(contract)
     demand(("composition.json" if memory else "memory.json") not in files, "function.json", "another kind of contract")
     composition = files.get("memory.json" if memory else "composition.json")
     duties = obligations(loop_records(old, new, plan, pairs_of(coverage["contextBlocks"], old, new)), plan, old, new,
@@ -218,7 +219,10 @@ def prepare(directory, adapter):
     demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None or refutation is not None),
            "manifest.trust.binding")
     blocked = [g["name"] for g in contracts.target_gaps(contract)]
+    unmodeled = contracts.memory_gaps(contract)
     for name, claim in (("function.json", function), ("refutation.json", refutation)):
+        demand(not (claim and unmodeled), name,
+               "a function claim needs a model of each memory effect: " + ", ".join(unmodeled))
         demand(not (claim and blocked), name, "a function claim needs one machine and one entry state: " + ", ".join(blocked))
         demand(not (claim and contracts.capture_gaps(capture)), name,
                "a function claim needs a trusted capture: "
