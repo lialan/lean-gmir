@@ -177,6 +177,9 @@ halves (`_lo16` and `_hi16`), get no function claim: `register-overlap`
 (`region_vector.py`) stops the pair before the search: `register-view`. Such a pair
 has no contract, so strict replay reports `NO_EVIDENCE` for it.
 
+One function can also read `$vgpr0_vgpr1` and write `$vgpr0`. [loads.md](loads.md)
+gives the condition.
+
 ## Alignment
 
 The alignment of an object comes from its declaration. `G_ASSERT_ALIGN` gives it to

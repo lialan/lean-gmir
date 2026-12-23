@@ -62,6 +62,20 @@
        "list": {
         "list": "int"
        }
+      },
+      "bits": {
+       "list": {
+        "object": {
+         "w": "int",
+         "q": "int",
+         "root": {
+          "nullable": {
+           "list": "int"
+          }
+         },
+         "bits": "str"
+        }
+       }
       }
      }
     }
@@ -121,6 +135,6 @@
    }
   }
  },
- "revision": 1,
+ "revision": 2,
  "schema": "MemoryComposition/v1"
 }

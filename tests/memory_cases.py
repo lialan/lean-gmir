@@ -21,8 +21,8 @@ INPUTS = {"%p": ("p1", "$vgpr0_vgpr1"), "%q": ("p1", "$vgpr2_vgpr3"), "%x": ("i3
           "%z": ("p5", "$vgpr13")}
 FRAME = {"%s": 0, "%t": 1}
 INDEX = {"p0": "i64", "p1": "i64", "p3": "i32", "p4": "i64", "p5": "i32"}
-# No input shares the result register, because the base has no model for two views of one register.
-PLACE = {"i32": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16"}
+# No input shares the result register here. The pairs `shared_*` of load_cases.py do.
+PLACE = {"i32": "$vgpr16", "i16": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16"}
 
 
 def operand(kind, ty, space, more=""):
@@ -240,8 +240,6 @@ def build():
             invariant="%a = load i32 %p, invariant",
             nontemporal="%a = load i32 %p, non-temporal",
             no_operand="%a:_(i32) = G_LOAD %p(p1)",
-            extending="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8), addrspace 1)",
-            any_extending="%a:_(i32) = G_LOAD %p(p1) :: (load (s8), addrspace 1)",
             truncating="G_STORE %x(i32), %p(p1) :: (store (s8), addrspace 1)",
             vector_load="%a:_(<2 x i32>) = G_LOAD %p(p1) :: (load (<2 x s32>), addrspace 1)",
             vector_store="%v:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\nG_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>), addrspace 1)",

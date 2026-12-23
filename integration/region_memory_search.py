@@ -12,6 +12,7 @@ the planner tries the rules in a fixed order and goes back if the rest of the bl
 from itertools import islice
 import random
 
+import region_load_search as loads
 import region_memory
 import region_pointer
 from region_choice import Exhausted, is_site, jump, numbers, run_one
@@ -106,10 +107,11 @@ def covers(one, two):
 
 class Memory:
     """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions."""
-    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs")
+    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits")
 
-    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=()):
-        self.facts, self.held, self.dirty, self.lost, self.done, self.defs = map(tuple, (facts, held, dirty, lost, done, defs))
+    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=()):
+        self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits = map(
+            tuple, (facts, held, dirty, lost, done, defs, bits))
 
     def key(self):
         return tuple(getattr(self, f) for f in self.FIELDS)
@@ -122,7 +124,8 @@ class Memory:
             facts=[f for f in self.facts if x not in ((f[0], f[1]), (f[0], f[2]))],
             held=[h for h in self.held if h[0][1] != x and x != (h[1], h[2])],
             done=[d for d in self.done if x not in address(old(d))],
-            defs=[d for d in self.defs if x != defined(old(d)) and x not in reads(old(d))])
+            defs=[d for d in self.defs if x != defined(old(d)) and x not in reads(old(d))],
+            bits=[r for r in self.bits if x != (r[0], r[1]) and r[2][0] != x])
 
     def free(self, x):
         return all(d[1] != x for d in self.dirty)
@@ -141,7 +144,11 @@ class Memory:
 
     def loaded(self, e, at, old):
         x, span, kept = (e["w"], e["reg"]), self.locate(e), self.forget((e["w"], e["reg"]), old)
-        return kept.but(held=[*([(span, e["w"], e["reg"], False)] if span and span[1] != x else []), *kept.held],
+        # A repeated load has the bits of the value that the memory still holds.
+        again = next((h for h in self.held if span and h[0] == span and h[1] == e["w"]), None)
+        fact = again and loads.row_fact(self.bits, e["w"], again[2])
+        return kept.but(bits=[*([(*x, fact)] if fact and fact[0] != x else []), *kept.bits],
+                        held=[*([(span, e["w"], e["reg"], False)] if span and span[1] != x else []), *kept.held],
                         done=[*([at] if x not in address(("access", e)) else []), *kept.done])
 
     def stored(self, e, at, dirty, lost):
@@ -152,6 +159,7 @@ class Memory:
 
     def after(self, inst, at, old):
         kept = self.forget(defined(inst), old)
+        kept = kept.but(bits=[*loads.row(inst, self.bits, defined(inst)), *kept.bits])
         if is_site(inst):
             return kept
         found = root(self.facts, inst)
@@ -163,7 +171,9 @@ class Memory:
             return dict(store=s[0], root=None if s[1] is None else list(s[1]), off=s[2], size=s[3])
         return dict(facts=[list(f) for f in self.facts], dirty=[span(s) for s in self.dirty], lost=list(self.lost),
                     held=[dict(span=span(s), w=w, v=v, exact=x) for s, w, v, x in self.held],
-                    done=[list(x) for x in self.done], defs=[list(x) for x in self.defs])
+                    done=[list(x) for x in self.done], defs=[list(x) for x in self.defs],
+                    bits=[dict(w=w, q=q, root=r and list(r), bits=" ".join(x if type(x) is str else f"b{x}" for x in b))
+                          for w, q, (r, b) in self.bits])
 
 
 def address(inst):
@@ -232,6 +242,11 @@ class Planner:
         for inst in reversed(news):
             live.append(live[-1] | used(inst))
         live.reverse()
+        needed = [set().union(*(used(i) for c, (insts, _) in enumerate(self.old.blocks) if len(self.old.blocks) > 1
+                                for i in insts), *(terminal(t) for _, t in self.old.blocks))]
+        for inst in reversed(olds):
+            needed.append(needed[-1] | used(inst))
+        needed.reverse()
 
         def old(at):
             return self.old.blocks[at[0]][0][at[1]]
@@ -250,6 +265,10 @@ class Planner:
             more = self.implied(found, mem, live[j])
             if more:
                 yield step("sums", 0, 0, found | {(w, x, y) for w, x, _, y in more}, mem, outs=[list(o) for o in more])
+                return
+            more = loads.implied(sorted(found), mem, live[j], needed[i])
+            if more:
+                yield step("known", 0, 0, found | set(more), mem, outs=[list(o) for o in more])
                 return
             plain = a is not None and not is_site(a)
             if plain and a[1] < LOCATIONS:
@@ -276,10 +295,19 @@ class Planner:
                     return
             if a is not None and c is not None:
                 yield from both(step, found, mem, a, c, i)
+            insts = loads.chunk(news, j, can_trap)
+            for size, outs in loads.known(sorted(found), mem, insts):
+                ys = [defined(x) for x in insts[:size]]
+                yield step("known", 0, size, self.write(found, (), ys, outs), mem, outs=[list(o) for o in outs])
+                if size == 1:
+                    return
+            if a is not None and a[0] == "anyext":
+                yield from choose(step, found, mem, a, insts, live[j])
             if a is not None and a[0] == "access":
                 yield from alone(step, found, mem, a[1], i, j)
             if c is not None and c[0] == "access":
                 yield from again(step, found, mem, c[1])
+                yield from narrow(step, found, mem, c[1], loads.chunk(news, j + 1, can_trap))
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
                 yield step("newOnly", 0, 1, self.write(found, (), [defined(c)]), mem)
 
@@ -313,6 +341,33 @@ class Planner:
                     out = a[0], a[1], c[1]
                     yield step("pair", 1, 1, self.write(found, [defined(a)], [defined(c)], [out]),
                                mem.after(a, (b, i), old), **ins)
+
+        def choose(step, found, mem, a, insts, alive):
+            """An extension without a rule on the old side."""
+            x = defined(a)
+            if not mem.free(x):
+                return
+            for size, b, row, outs in loads.choose(sorted(found), mem, a, insts, alive):
+                kept = mem.forget(x, old)
+                yield step("choose", 1, size, self.write(found, [x], [defined(y) for y in insts[:size]], [(*x, b), *outs]),
+                           kept.but(bits=[*row, *kept.bits]), value=b, outs=[list(o) for o in outs])
+            kept = mem.forget(x, old)
+            yield step("forgetSite", 1, 0, self.write(found, [x]), kept.but(bits=[*loads.row(a, mem.bits, x), *kept.bits]))
+
+        def narrow(step, found, mem, f, insts):
+            """A new load that reads fewer bytes than an old load at its address."""
+            for at in mem.done if f["kind"] == "load" else ():
+                g = old(at)[1]
+                span = mem.locate(g)
+                if g["size"] <= f["size"] or not span or not self.twin(found, g, dict(f, size=g["size"], w=g["w"])) or \
+                        not mem.clean(store_of(g["place"]), span):
+                    continue
+                for s, w, v, _ in mem.held:
+                    if s == span and w == g["w"]:
+                        for size, outs in loads.narrow(sorted(found), mem, (w, v), f, insts):
+                            ys = [(f["w"], f["reg"]), *map(defined, insts[:size])]
+                            yield step("narrow", 0, 1 + size, self.write(found, (), ys, outs), mem, of=list(at), value=v,
+                                       outs=[list(o) for o in outs])
 
         def alone(step, found, mem, e, i, j):
             span = mem.locate(e)
@@ -460,6 +515,9 @@ class Planner:
 
     def document(self):
         gamma, lost, plans = self.solve()
+        if not any(row["rule"] in ("known", "narrow", "choose") for steps, *_ in plans for row, _ in steps):
+            # No step needs a fact about bits, and a relation can always say less.
+            plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps], *rest) for steps, *rest in plans]
         relations, memories = {}, {}
 
         def index(table, key):
@@ -497,7 +555,11 @@ class Entry:
         self.regs, self.rows, self.seed, self.memory = regs, rows, seed, memory
 
     def byte(self, store, at):
-        return POISON if store >= 16 else random.Random(f"{self.seed}/{store}/{at}").randrange(256)
+        if store >= 16:
+            return POISON
+        # Some states have one byte everywhere, because a random byte seldom is at the end of a range.
+        edge = {4: 0xff, 5: 0x80, 6: 0x7f, 7: 0}.get(self.seed % 8)
+        return random.Random(f"{self.seed}/{store}/{at}").randrange(256) if edge is None else edge
 
     def level(self, place, at):
         if place[0] == "frame":
@@ -550,8 +612,17 @@ def step(run, inst, number, trace):
     return Run(run.entry, run.regs, {**run.written, **dict(zip(keys, data))}) if good else None
 
 
-def executions(program, entry, limit):
-    """Yield (coins, end, bytes written, trace) for each execution. `end` is as in `region_choice.jump`."""
+def few(inst, regs):
+    """Some choice numbers, for an instruction with many: no high bit, one high bit, and each bit."""
+    every = numbers(inst, regs)
+    return every if len(every) <= 256 else [every[k] for k in (0, 1, -1)]
+
+
+def executions(program, entry, limit, choices=numbers):
+    """Yield (coins, end, bytes written, trace) for each execution. `end` is as in `region_choice.jump`.
+
+    With `few` as `choices`, some executions can be missing. This is enough to find an execution of the new side.
+    """
     spent, stack = 0, [(0, 0, Run(entry, dict(entry.regs)), [], [], [])]
     while stack:
         at, k, run, coins, taken, trace = stack.pop()
@@ -567,7 +638,10 @@ def executions(program, entry, limit):
                 yield coins, end, run.written, trace
             continue
         inst, after = insts[k], []
-        for n in range(1) if inst[0] == "access" else numbers(inst, run.regs):
+        every = range(1) if inst[0] == "access" else choices(inst, run.regs)
+        if len(every) > limit:
+            raise Exhausted(f"more than {limit} choices")
+        for n in every:
             here = list(trace)
             done = step(run, inst, n, here)
             if done is None:
@@ -633,7 +707,7 @@ def grant(program, regs, memory, limit):
         entry = Entry(regs, merge(rows), 0, memory)
         # Some of the executions are sufficient for a proposal.
         yield_rows = [(store_of(e["place"]), at, e["size"], 1 if e["kind"] == "load" else 2)
-                      for _, _, _, trace in islice(executions(program, entry, limit), 64)
+                      for _, _, _, trace in islice(executions(program, entry, limit, few), 64)
                       for e, at, _ in trace
                       if e["place"][0] == "space"]
         if merge([*rows, *yield_rows]) == merge(rows):
@@ -669,7 +743,7 @@ def separate(sides, entry, limit):
             return None
         olds.append((end, written))
         fuel = max(fuel, len(coins))
-    for coins, end, written, trace in executions(sides["new"], entry, limit):
+    for coins, end, written, trace in executions(sides["new"], entry, limit, few):
         if any(poison for *_, poison in trace):
             continue
         gaps = [difference(entry, o, (end, written)) for o in olds]

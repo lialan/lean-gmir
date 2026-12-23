@@ -111,6 +111,7 @@ and `MemoryProgram.refines_of_blocks` gives the theorem for all paths and loops.
 | `sums` | Address arithmetic: equal root and equal constant |
 | `congr`, `again` | The same operation on related operands |
 | `site` | One choice on both sides |
+| `known`, `narrow`, `choose`, `forgetSite` | Known bits of loaded values, see [loads.md](loads.md) |
 
 `region_memory_search.refutation` proposes an entry state and one execution of the
 new side. The kernel runs the old side with each choice, and compares registers and
@@ -130,13 +131,13 @@ never pure and never removed.
 | --- | --- | --- |
 | `volatile-effect`, `atomic-effect` | Volatile and atomic access | Outside Phases 2.6 to 2.9 |
 | `unmodeled-memory-opcode` | Fence, atomic operation | Outside Phases 2.6 to 2.9 |
-| `unmodeled-memory-opcode` | `G_SEXTLOAD`, `G_ZEXTLOAD`, indexed load | B |
+| `unmodeled-memory-opcode` | Indexed load | B |
 | `unmodeled-memory-opcode` | Indexed store | C |
 | `unmodeled-memory-opcode` | `G_MEMCPY` and other bulk operations | D |
-| `unmodeled-memory-width` | Extending `G_LOAD` | B |
 | `unmodeled-memory-width` | Truncating `G_STORE` | C |
 | `unmodeled-memory-operand` | Vector load, vector store | B, C |
 | `unmodeled-memory-attribute` | `dereferenceable`, `invariant`, `non-temporal`, metadata | B, with the facts of MMOs |
+| `multiple-memory-operands` | More than one memory operand | B |
 
 ## Ledger of 28A09 to 28A16
 
@@ -150,13 +151,15 @@ P is proved, R is refuted, G is no verdict, T is a theorem. The names are pairs 
 | 28A11 | `MemoryState.store_other`, `MemoryEffect.run_frame` T, `adjacent_byte` R | closed |
 | 28A12 | `choice_one` P, `choice_split` R | closed |
 | 28A13 plain load and store | `run_load`, `run_store`, `run_poison`, `run_denied`, `load_store` T, `space_*` P | closed |
-| 28A13 extending and indexed load, vector load | none yet | owner B |
+| 28A13 extending load | `MemoryEffect.expand_runs` T, `fuse_*` of `load_cases.py` P | closed |
+| 28A13 indexed load, vector load | none yet | owner B |
 | 28A13 truncating and indexed store, vector store | none yet | owner C |
 | 28A13 bulk operations | none yet | owner D |
 | 28A14 plain load and store | `run_frame`, `run_reads` T, `Kernel` tests, `test_a_removed_effect_is_rejected` | closed |
 | 28A14 conditional access | `branch`, `branch_used` P, `branch_speculated`, `branch_deleted` R | closed |
 | 28A14 repeated access in a loop | `loop` P, `loop_value` R. The general loop cases stay with D. | owner D |
-| 28A14 extending and indexed load, vector load | `effect_extending`, `effect_any_extending`, `effect_indexed_load`, `effect_vector_load` G | owner B |
+| 28A14 extending load | `extending_*`, `any_extending_*` of `load_cases.py` P and R, `test_a_changed_extension_is_rejected`, `test_the_register_width_is_not_the_size` | closed |
+| 28A14 indexed load, vector load | `effect_indexed_load`, `effect_vector_load` G | owner B |
 | 28A14 truncating and indexed store, vector store | `effect_truncating`, `effect_indexed_store`, `effect_vector_store` G | owner C |
 | 28A14 bulk operations | `effect_copied` G | owner D |
 | 28A15.1 forwarding | `forward`, `forward_apart` P, `forward_alias` R | closed |
@@ -164,7 +167,8 @@ P is proved, R is refuted, G is no verdict, T is a theorem. The names are pairs 
 | 28A15.3 dead store | `dead_store` P, `dead_store_read`, `dead_store_partial` R | closed |
 | 28A15.4 deleted store | `store_deleted` R | closed |
 | 28A15.5 new access | `new_load`, `new_store_same`, `new_alignment` R | closed |
-| 28A15 with the operations of B, C and D | none yet | owner B, C, D |
+| 28A15.2, 28A15.5 with extending loads | `repeat_*`, `extending_*` of `load_cases.py` | closed |
+| 28A15 with the other operations of B, C and D | none yet | owner B, C, D |
 | 28A16.1 | `only_memory` P | closed |
 | 28A16.2 to 28A16.5 | `only_memory_value`, `_address`, `_deleted`, `_wide` R | closed |
 | 28A16.6 | `only_memory_volatile`, `nothing` G | closed |

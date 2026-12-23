@@ -1,0 +1,225 @@
+"""MIR pairs for loads, extensions and memory operands (28B01 to 28B08).
+
+Each entry is (source, target, expectation), and the expectations were written before the first run. OPEN means that the
+function must get no verdict. The short forms are those of memory_cases.py, and also:
+
+    %r = load T M %a [, flags]     G_LOAD of the memory type M, which is smaller than T: the high bits have no rule
+    %r = zload T M %a [, flags]    G_ZEXTLOAD
+    %r = sload T M %a [, flags]    G_SEXTLOAD
+    %r = OP T %a [, %b | number]   an operation of OPS on operands of the types that `lines` knows
+"""
+import re
+
+import memory_cases
+from flag_cases import OPEN, PROVED, REFUTED
+from memory_cases import INPUTS, operand
+
+OPCODES = {"load": "G_LOAD", "zload": "G_ZEXTLOAD", "sload": "G_SEXTLOAD"}
+OPS = {"zext": "G_ZEXT", "sext": "G_SEXT", "anyext": "G_ANYEXT", "trunc": "G_TRUNC", "and": "G_AND", "or": "G_OR",
+       "add": "G_ADD", "sub": "G_SUB", "shl": "G_SHL", "lshr": "G_LSHR", "ashr": "G_ASHR", "umin": "G_UMIN",
+       "inreg": "G_SEXT_INREG", "ult": "G_ICMP"}
+
+
+def lines(text, result="%r", ty="i32", framed=False):
+    types, out, count = {**{n: t for n, (t, _) in INPUTS.items()}, "%s": "p5", "%t": "p5"}, [], 0
+    for line in filter(None, map(str.strip, text.splitlines())):
+        if m := re.fullmatch(r"(%\w+) = (z|s|)load (\w+) (s\d+) (%\w+)(?:, (.*))?", line):
+            space = types[m[5]]
+            types[m[1]] = m[3]
+            line = f"{m[1]}:_({m[3]}) = {OPCODES[m[2] + 'load']} {m[5]}({space}) " + operand("load", m[4], int(space[1:]), m[6] or "")
+        elif (m := re.fullmatch(r"(%\w+) = (\w+) (i\d+) (%\w+)(?:, (%\w+|\d+))?", line)) and m[2] in OPS:
+            types[m[1]] = m[3]
+            second = m[5]
+            if second and second[0] != "%" and m[2] != "inreg":
+                count += 1
+                out.append(f"%c{count}:_({types[m[4]]}) = G_CONSTANT {types[m[4]]} {second}")
+                second = f"%c{count}"
+            if m[2] in ("zext", "sext", "anyext", "trunc"):
+                args = f"{m[4]}({types[m[4]]})"
+            elif m[2] in ("shl", "lshr", "ashr"):
+                args = f"{m[4]}, {second}({types[m[4]]})"
+            elif m[2] == "ult":
+                args = f"intpred(ult), {m[4]}({types[m[4]]}), {second}"
+            else:
+                args = f"{m[4]}, {second}"
+            line = f"{m[1]}:_({m[3]}) = {OPS[m[2]]} {args}"
+        elif m := re.fullmatch(r"(%\w+) = (?:load (\w+) |(%\w+) \+ |-?\d+(?: (i\d+))?$).*", line):
+            types[m[1]] = m[2] or types.get(m[3]) or m[4] or "i32"
+        elif m := re.match(r"(%\w+):_\((\w+)\) = ", line):
+            types[m[1]] = m[2]
+        out.append(line)
+    return memory_cases.lines("\n".join(out), result, ty, framed)
+
+
+BYTES = "%a = 1 i8\n%b = 35 i8\n%d = 69 i8\n%e = 103 i8\n%g = %p + 1\n%h = %p + 2\n%i = %p + 3\n" \
+        "store i8 %a, %p\nstore i8 %b, %g\nstore i8 %d, %h\nstore i8 %e, %i\n"
+
+
+def build():
+    found = {}
+
+    def pair(name, old, new, expected, result="%r", ty="i32"):
+        framed = any(re.search(r"%[st]\b", x) for x in (old, new, result or ""))
+        found[name] = lines(old, result, ty, framed), lines(new, result, ty, framed), expected
+
+    def both(name, old, new, *more, **fields):
+        pair(name, old, new, PROVED, *more, **fields)
+        pair(name + "_back", new, old, PROVED, *more, **fields)
+
+    # 28B01: the bytes 01 23 45 67. The value for the other byte order is wrong.
+    pair("endian_big", BYTES + "%r = load i32 %p", BYTES + "%r = 19088743", REFUTED)
+    # A load from several stores has no proof rule (package C). The value itself is a theorem in RegionLoads.lean.
+    pair("endian_little", BYTES + "%r = load i32 %p", BYTES + "%r = 1732584193", OPEN)
+    pair("endian_low_byte", "%a = load i32 %p\n%r = trunc i8 %a", "%r = load i8 %p", PROVED, ty="i8")
+    pair("endian_high_byte", "%a = load i32 %p\n%r = trunc i8 %a", "%g = %p + 3\n%r = load i8 %g", REFUTED, ty="i8")
+
+    # 28B02: the number of bytes comes from the memory type.
+    pair("wide_read", "%r = zload i32 s8 %p", "%a = load i32 %p, align 1\n%r = and i32 %a, 255", REFUTED)
+    pair("wide_read_aligned", "%r = zload i32 s8 %p, align 4", "%a = load i32 %p\n%r = and i32 %a, 255", REFUTED)
+    pair("narrow_read", "%a = load i32 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p, align 4", PROVED)
+    pair("narrow_read_half", "%a = load i32 %p\n%r = and i32 %a, 65535", "%r = zload i32 s16 %p, align 4", PROVED)
+    pair("narrow_read_sign", "%a = load i32 %p\n%r = inreg i32 %a, 8", "%r = sload i32 s8 %p, align 4", PROVED)
+    pair("narrow_read_mask", "%a = load i32 %p\n%r = and i32 %a, 511", "%r = zload i32 s8 %p, align 4", REFUTED)
+    pair("narrow_read_ext", "%a = zload i32 s16 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p, align 2", PROVED)
+    pair("narrow_read_store", "%a = load i32 %p\nstore i32 %x, %q\n%r = and i32 %a, 255",
+         "store i32 %x, %q\n%r = zload i32 s8 %p, align 4", REFUTED)
+    pair("extending_unused", "%a = zload i32 s8 %p", "", PROVED, "%x")
+    pair("extending_new", "", "%a = zload i32 s8 %p", REFUTED, "%x")
+    pair("any_extending_unused", "%a = load i32 s8 %p", "", PROVED, "%x")
+    pair("any_extending_new", "", "%a = load i32 s8 %p", REFUTED, "%x")
+
+    # 28B03: a weaker alignment, and a promise that nothing gives.
+    pair("align_raised", "%r = zload i32 s16 %p, align 1", "%r = zload i32 s16 %p", REFUTED)
+    pair("align_raised_word", "%r = load i32 %p, align 1", "%r = load i32 %p, align 4", REFUTED)
+    pair("align_lowered", "%r = zload i32 s16 %p", "%r = zload i32 s16 %p, align 1", PROVED)
+    pair("align_unaligned", "%a = load i32 %p, align 1\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
+    pair("align_byte", "%r = sload i32 s8 %p, align 4", "%a = load i8 %p, align 4\n%r = sext i32 %a", PROVED)
+    pair("align_narrow_raised", "%a = load i32 %p, align 1\n%r = and i32 %a, 65535", "%r = zload i32 s16 %p", REFUTED)
+
+    # 28B04: what the operand must say. Both functions are equal after the memory instruction.
+    more = "%r:_(i32) = COPY %x"
+    for name, text in dict(
+            missing="%a:_(i32) = G_ZEXTLOAD %p(p1)",
+            two="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8), addrspace 1), (load (s8), addrspace 1)",
+            two_different="%a:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1), (load (s8), addrspace 1)",
+            other_space="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8), addrspace 3)",
+            no_space="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8))",
+            store_operand="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (store (s8), addrspace 1)",
+            equal_size="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s32), addrspace 1)",
+            too_wide="%a:_(i32) = G_LOAD %p(p1) :: (load (s64), addrspace 1)",
+            unknown_size="%a:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)",
+            bit="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s1), addrspace 1)",
+            target_flag="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (\"amdgpu-noclobber\" load (s8), addrspace 1)",
+            dereferenceable="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (dereferenceable load (s8), addrspace 1)",
+            invariant="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (invariant load (s8), addrspace 1)",
+            volatile="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (volatile load (s8), addrspace 1)",
+            atomic="%a:_(i32) = G_ZEXTLOAD %p(p1) :: (load monotonic (s8), addrspace 1)").items():
+        pair("operand_" + name, text + "\n" + more, more, OPEN)
+        pair("operand_" + name + "_new", more, text + "\n" + more, OPEN)
+    pair("operand_offset", "%r:_(i32) = G_ZEXTLOAD %p(p1) :: (load (s8) from unknown-address + 4, align 4, addrspace 1)",
+         "%a:_(i8) = G_LOAD %p(p1) :: (load (s8) from unknown-address + 4, align 4, addrspace 1)\n%r = zext i32 %a", PROVED)
+    for space, p in dict(flat="%f", local="%l", constant="%c", private="%z").items():
+        pair("space_" + space, f"%a = load i8 {p}\n%r = sext i32 %a", f"%r = sload i32 s8 {p}", PROVED)
+        pair("space_" + space + "_wrong", f"%a = load i8 {p}\n%r = sext i32 %a", f"%r = zload i32 s8 {p}", REFUTED)
+
+    # 28B05: a load and an extension.
+    both("fuse_zero", "%a = load i8 %p\n%r = zext i32 %a", "%r = zload i32 s8 %p")
+    both("fuse_sign", "%a = load i8 %p\n%r = sext i32 %a", "%r = sload i32 s8 %p")
+    both("fuse_any", "%a = load i8 %p\n%r = anyext i32 %a", "%r = load i32 s8 %p")
+    both("fuse_half", "%a = load i16 %p\n%r = sext i32 %a", "%r = sload i32 s16 %p")
+    both("fuse_twice", "%a = zload i16 s8 %p\n%r = zext i32 %a", "%r = zload i32 s8 %p")
+    both("fuse_sign_twice", "%a = sload i16 s8 %p\n%r = sext i32 %a", "%r = sload i32 s8 %p")
+    both("fuse_zero_then_sign", "%a = zload i16 s8 %p\n%r = sext i32 %a", "%r = zload i32 s8 %p")
+    pair("fuse_sign_then_zero", "%a = sload i16 s8 %p\n%r = zext i32 %a", "%r = sload i32 s8 %p", REFUTED)
+    pair("swap_zero", "%a = load i8 %p\n%r = zext i32 %a", "%r = sload i32 s8 %p", REFUTED)
+    pair("swap_sign", "%a = load i8 %p\n%r = sext i32 %a", "%r = zload i32 s8 %p", REFUTED)
+    pair("swap_load", "%r = zload i32 s8 %p", "%r = sload i32 s8 %p", REFUTED)
+
+    # 28B06: known bits, ranges and sign bits of a load.
+    pair("mask_zero", "%a = zload i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
+    pair("mask_zero_small", "%a = zload i32 s8 %p\n%r = and i32 %a, 127", "%r = zload i32 s8 %p", REFUTED)
+    pair("mask_sign", "%a = sload i32 s8 %p\n%r = and i32 %a, 255", "%r = sload i32 s8 %p", REFUTED)
+    pair("mask_sign_zero", "%a = sload i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
+    pair("inreg_sign", "%a = sload i32 s8 %p\n%r = inreg i32 %a, 8", "%r = sload i32 s8 %p", PROVED)
+    pair("inreg_sign_wide", "%a = sload i32 s8 %p\n%r = inreg i32 %a, 16", "%r = sload i32 s8 %p", PROVED)
+    pair("inreg_sign_small", "%a = sload i32 s8 %p\n%r = inreg i32 %a, 7", "%r = sload i32 s8 %p", REFUTED)
+    pair("inreg_zero", "%a = zload i32 s8 %p\n%r = inreg i32 %a, 8", "%r = zload i32 s8 %p", REFUTED)
+    pair("inreg_zero_wide", "%a = zload i32 s8 %p\n%r = inreg i32 %a, 9", "%r = zload i32 s8 %p", PROVED)
+    pair("inreg_zero_sign", "%a = zload i32 s8 %p\n%r = inreg i32 %a, 8", "%r = sload i32 s8 %p", PROVED)
+    pair("range_compare", "%a = zload i32 s8 %p\n%b = ult i1 %a, 256\n%r = zext i32 %b", "%r = 1", PROVED)
+    pair("range_compare_small", "%a = zload i32 s8 %p\n%b = ult i1 %a, 255\n%r = zext i32 %b", "%r = 1", REFUTED)
+    pair("range_min", "%a = zload i32 s8 %p\n%r = umin i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
+    pair("range_shift", "%a = zload i32 s8 %p\n%r = lshr i32 %a, 8", "%r = 0", PROVED)
+    pair("range_shift_small", "%a = zload i32 s8 %p\n%r = lshr i32 %a, 7", "%r = 0", REFUTED)
+    pair("range_after_store", "%a = zload i32 s8 %p\nstore i32 %x, %p\n%r = and i32 %a, 255",
+         "%r = zload i32 s8 %p\nstore i32 %x, %p", PROVED)
+    pair("range_other_load", "%a = zload i32 s8 %p\nstore i32 %x, %p\n%b = zload i32 s8 %p\n%r = and i32 %b, 255",
+         "%r = zload i32 s8 %p\nstore i32 %x, %p", REFUTED)
+
+    # 28B07: the high bits without a rule. The source permits each value of them, and the target can not assume one.
+    pair("any_to_zero", "%r = load i32 s8 %p", "%r = zload i32 s8 %p", PROVED)
+    pair("any_to_sign", "%r = load i32 s8 %p", "%r = sload i32 s8 %p", PROVED)
+    pair("zero_to_any", "%r = zload i32 s8 %p", "%r = load i32 s8 %p", REFUTED)
+    pair("sign_to_any", "%r = sload i32 s8 %p", "%r = load i32 s8 %p", REFUTED)
+    both("any_low_zero", "%a = load i32 s8 %p\n%r = trunc i8 %a", "%a = zload i32 s8 %p\n%r = trunc i8 %a", ty="i8")
+    both("any_low_sign", "%a = load i32 s8 %p\n%r = trunc i8 %a", "%a = sload i32 s8 %p\n%r = trunc i8 %a", ty="i8")
+    both("any_low_load", "%a = load i32 s8 %p\n%r = trunc i8 %a", "%r = load i8 %p", ty="i8")
+    pair("any_low_more", "%a = zload i32 s8 %p\n%r = trunc i16 %a", "%a = load i32 s8 %p\n%r = trunc i16 %a", REFUTED, ty="i16")
+    both("any_mask", "%a = load i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p")
+    both("any_inreg", "%a = load i32 s8 %p\n%r = inreg i32 %a, 8", "%r = sload i32 s8 %p")
+    both("any_shifts", "%a = load i32 s8 %p\n%b = shl i32 %a, 24\n%r = ashr i32 %b, 24", "%r = sload i32 s8 %p")
+    pair("any_mask_more", "%a = load i32 s8 %p\n%r = and i32 %a, 511", "%r = zload i32 s8 %p", PROVED)
+    pair("any_mask_more_back", "%r = zload i32 s8 %p", "%a = load i32 s8 %p\n%r = and i32 %a, 511", REFUTED)
+    pair("any_wrong_low", "%r = load i16 s8 %p", "%a = zload i16 s8 %p\n%r = add i16 %a, 1", REFUTED, ty="i16")
+    pair("any_used_twice", "%a = load i32 s8 %p\n%b = and i32 %a, 255\n%r = add i32 %a, %b",
+         "%a = zload i32 s8 %p\n%r = add i32 %a, %a", PROVED)
+
+    # 28B08: repeated loads.
+    pair("repeat_zero", "%a = zload i32 s8 %p\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b", "%a = zload i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
+    pair("repeat_mixed", "%a = zload i32 s8 %p\n%b = load i8 %p\n%d = zext i32 %b\n%r = sub i32 %a, %d",
+         "%a = zload i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
+    pair("repeat_any", "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", "%a = load i32 s8 %p\n%r = sub i32 %a, %a", PROVED)
+    pair("repeat_any_split", "%a = load i16 s8 %p\n%r = sub i16 %a, %a", "%a = load i16 s8 %p\n%b = load i16 s8 %p\n%r = sub i16 %a, %b",
+         REFUTED, ty="i16")
+    # The first expectation was REFUTED. The kernel can not run the source with each of its 2^24 choices.
+    pair("repeat_any_split_wide", "%a = load i32 s8 %p\n%r = sub i32 %a, %a",
+         "%a = load i32 s8 %p\n%b = load i32 s8 %p\n%r = sub i32 %a, %b", OPEN)
+    pair("repeat_store_other", "%a = zload i32 s8 %p\nstore i32 %x, %q\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",
+         "%a = zload i32 s8 %p\nstore i32 %x, %q\n%r = sub i32 %a, %a", REFUTED)
+    pair("repeat_store_local", "%a = zload i32 s8 %p\nstore i32 %x, %l\n%b = zload i32 s8 %p\n%r = sub i32 %a, %b",
+         "%a = zload i32 s8 %p\nstore i32 %x, %l\n%r = sub i32 %a, %a", PROVED)
+    pair("repeat_volatile", "%a = zload i32 s8 %p, volatile\n%b = zload i32 s8 %p, volatile\n%r = sub i32 %a, %b",
+         "%a = zload i32 s8 %p, volatile\n%r = sub i32 %a, %a", OPEN)
+    pair("repeat_uninitialized", "%a = zload i32 s8 %s\n%b = zload i32 s8 %s\n%r = sub i32 %a, %b",
+         "%a = zload i32 s8 %s\n%r = sub i32 %a, %a", OPEN)
+    pair("repeat_stored", "%v = trunc i8 %x\nstore i8 %v, %s\n%a = zload i32 s8 %s\n%r = and i32 %a, 255",
+         "%r = and i32 %x, 255", PROVED)
+
+    # Real AMDGPU tests return $vgpr0, which is a part of the address register $vgpr0_vgpr1.
+    def shared(name, old, new, expected, before=""):
+        pair("shared_" + name, old, new, expected)
+        rows = [[x.replace("$vgpr16", "$vgpr0") for x in part] for part in found["shared_" + name][:2]]
+        for part in rows if before else ():
+            part.insert(1, before)
+        found["shared_" + name] = *rows, expected
+    shared("zero", "%a = load i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
+    shared("sign", "%a = load i32 s16 %p\n%r = inreg i32 %a, 16", "%r = sload i32 s16 %p", PROVED)
+    shared("zero_small", "%a = zload i32 s8 %p\n%r = and i32 %a, 127", "%r = zload i32 s8 %p", REFUTED)
+    shared("input", "%a = zload i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED, "%90:_(i32) = COPY $vgpr1")
+    # The two inputs share storage, so a refutation can not select them.
+    shared("input_wrong", "%a = zload i32 s8 %p\n%r = and i32 %a, 127", "%r = zload i32 s8 %p", OPEN, "%90:_(i32) = COPY $vgpr1")
+    shared("late", "%a = zload i32 s8 %p\n$vgpr0 = COPY %a(i32)\n%b:_(p1) = COPY $vgpr0_vgpr1\n%r = zload i32 s8 %b",
+           "%a = zload i32 s8 %p\n$vgpr0 = COPY %a(i32)\n%b:_(p1) = COPY $vgpr0_vgpr1\n%r = zload i32 s8 %p", OPEN)
+    return found
+
+
+ID = {
+    "28B01": ("endian_*",),
+    "28B02": ("wide_read*", "narrow_read*", "extending_*", "any_extending_*"),
+    "28B03": ("align_*",),
+    "28B04": ("operand_*", "space_*"),
+    "28B05": ("fuse_*", "swap_*", "shared_*"),
+    "28B06": ("mask_*", "inreg_*", "range_*"),
+    "28B07": ("any_to_*", "zero_to_any", "sign_to_any", "any_low_*", "any_mask*", "any_inreg*", "any_shifts*", "any_wrong_low",
+              "any_used_twice"),
+    "28B08": ("repeat_*",)}

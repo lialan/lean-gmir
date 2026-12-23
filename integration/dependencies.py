@@ -25,7 +25,7 @@ CHECKER = (
 SEARCH = (
     *(f"integration/{n}" for n in (
         "cfg.py", "cli.py", "compilers.py", "gisel.py", "live_ir.py", "live_pr.py", "live_slices.py", "offline.py",
-        "region_compose.py", "region_cycle.py", "region_facts.py", "region_invariants.py", "region_memory_search.py", "region_plan.py", "region_rank.py", "regions.py", "slices.py", "verify.py")),
+        "region_compose.py", "region_cycle.py", "region_facts.py", "region_invariants.py", "region_load_search.py", "region_memory_search.py", "region_plan.py", "region_rank.py", "regions.py", "slices.py", "verify.py")),
     *(f"{CORE}/{n}/*.py" for n in ("alignment", "closure", "discovery", "exec", "keys", "planner", "store")))
 OTHER = (
     "region-core/tests/**/*", "region-core/conformance/**/*", "region-core/scripts/*", "region-core/README.md",

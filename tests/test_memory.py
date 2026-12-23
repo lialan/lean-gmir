@@ -339,8 +339,8 @@ class Effects(MemoryPairs, unittest.TestCase):
     REASON = dict(
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
-        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand", extending="unmodeled-memory-opcode",
-        any_extending="unmodeled-memory-width", truncating="unmodeled-memory-width", copied="unmodeled-memory-opcode")
+        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand",
+        truncating="unmodeled-memory-width", copied="unmodeled-memory-opcode")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
         for name, reason in self.REASON.items():
@@ -401,7 +401,7 @@ class Reader(unittest.TestCase):
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32) from %stack.0.s0, addrspace 1)", "contradictory-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load unknown-size, addrspace 1)", "unmodeled-memory-operand"),
                 ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), !tbaa !1, addrspace 1)", "unmodeled-memory-attribute"),
-                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1), (load (s32), addrspace 1)", "unmodeled-memory-operand")):
+                ("%r:_(i32) = G_LOAD %p(p1) :: (load (s32), addrspace 1), (load (s32), addrspace 1)", "multiple-memory-operands")):
             with self.subTest(line), self.assertRaises(region_program.Unsupported) as found:
                 self.effect(line)
             self.assertIn(reason, str(found.exception))

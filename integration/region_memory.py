@@ -20,6 +20,11 @@ Sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 * MachineOperand.cpp:1241-1403, MachineMemOperand::print: the printed form. Without `align` the alignment is the
   size of the access. `addrspace` is printed if it is not 0.
 * MachineVerifier.cpp:1258-1321: one memory operand, and a pointer as the address.
+* GenericOpcode.md:843, G_LOAD, G_SEXTLOAD, G_ZEXTLOAD: if the result is larger than the memory type, the high bits
+  are undefined, sign-extended or zero-extended. LegalizerHelper.cpp:1738 replaces such a G_LOAD with a load of the
+  memory type and a G_ANYEXT. So the high bits have the rule of G_ANYEXT in region_choice.py: one arbitrary value
+  for each execution of the load.
+* MachineVerifier.cpp:1277-1287: an extending load reads fewer bits than its result, and a G_LOAD not more.
 * LangRef, load and store: an access with a wrong alignment is undefined. The bytes of an integer are in
   the order of the data layout, which is little-endian for AMDGPU.
 * LangRef, alloca: the memory is not initialized, and it is released when the function returns.
@@ -41,12 +46,13 @@ from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, echo_i
                             lean_list, lean_term, location, run_lean, triples, width)
 
 ACCESS = re.compile(
-    r"(G_LOAD|G_STORE) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
-    r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?)"
+    r"(G_LOAD|G_ZEXTLOAD|G_SEXTLOAD|G_STORE) :: \((load|store) \(([spi])([1-9][0-9]*)\)"
+    r"(?: (from|into) (?:%ir\.(?:[-\w$.]+|\"[^\"]*\")|@(?:[-\w$.]+|\"[^\"]*\")|%stack\.(?P<stack>[0-9]+)(?:\.[-\w$.]+)?|unknown-address)"
     r"(?: [+-] [0-9]+)?)?(?:, align (?P<align>[1-9][0-9]*))?(?:, addrspace (?P<space>[1-9][0-9]*))?\)"
     r" \[(?P<defs>[^\[\]]*) <- (?P<reads>[^\[\]]*)\]")
 ATTRIBUTE = re.compile(r"\((?:[^()]*\b(?:non-temporal|dereferenceable|invariant)\b|\"[^\"]*\" )|, (?:basealign|![a-z])")
 ATOMIC = re.compile(r"\b(?:syncscope|unordered|monotonic|acquire|release|acq_rel|seq_cst)\b")
+LOADS = {"G_LOAD": "any", "G_ZEXTLOAD": "zero", "G_SEXTLOAD": "sign"}
 # These pointers can name the same bytes as a flat pointer, but at another number.
 WINDOWS = frozenset((3, 5))
 MODEL = dict(model="sequential", scope="one-execution-context", interference="no-other-agent",
@@ -169,11 +175,13 @@ def access(ins, frames, choices):
     m = ACCESS.fullmatch(key)
     if not m:
         op = key.partition(" ")[0]
-        gap("unmodeled-memory-opcode" if op not in ("G_LOAD", "G_STORE") else
+        gap("unmodeled-memory-opcode" if op not in LOADS and op != "G_STORE" else
             "missing-memory-operand" if " :: " not in key else
+            # No order of the operands has a meaning, so the first one is not better than the others.
+            "multiple-memory-operands" if re.search(r"\), \((?:[^()]* )?(?:load|store) ", key) else
             "atomic-effect" if ATOMIC.search(key) else
             "unmodeled-memory-attribute" if ATTRIBUTE.search(key) else "unmodeled-memory-operand")
-    load = m[1] == "G_LOAD"
+    load = m[1] in LOADS
     if (m[2] == "load") != load or m[5] and (m[5] == "from") != load:
         gap("contradictory-memory-operand")
     if ins["flags"] or ins["writes"] or ins["effects"]["unknowns"] or \
@@ -190,10 +198,16 @@ def access(ins, frames, choices):
         gap("unmodeled-type")
     w = width(value["type"])
     stored = region_pointer.SPACES.get(int(m[4]), (0,))[0] if m[3] == "p" else int(m[4])
-    if stored != w or w % 8:
-        # An extending load and a truncating store (packages B and C).
+    if load and (stored > w or stored == w and m[1] != "G_LOAD"):
+        gap("contradictory-memory-operand")
+    if stored % 8 or stored != w and (not load or m[3] == "p"):
+        # A truncating store belongs to package C. No memory type here has a part of a byte.
         gap("unmodeled-memory-width")
-    align = int(m["align"] or w // 8)
+    extend = LOADS[m[1]] if stored != w else "none"
+    if extend != "none":
+        # The effect reads the memory type into a register of its own. `MemoryProgram` adds the extension.
+        value = dict({"def": ins["id"] + "!bytes"}, type=f"i{stored}")
+    align = int(m["align"] or stored // 8)
     if align & (align - 1):
         gap("contradictory-memory-operand")
     place = frames.get(address.get("def"))
@@ -207,7 +221,7 @@ def access(ins, frames, choices):
     if "def" not in address or not load and "def" not in value:
         gap("unmodeled-memory-operand")
     return dict(kind="load" if load else "store", place=("frame", *place) if place else ("space", space),
-                address=address, value=value, size=w // 8, align=align)
+                address=address, value=value, size=stored // 8, align=align, extend=extend)
 
 
 def effects(graph):
@@ -318,12 +332,18 @@ class MemoryProgram(ChoiceProgram):
     def instructions(self, ins):
         if not is_access(ins):
             return super().instructions(ins)
-        e = self.found[ins["id"]]
+        e, more = self.found[ins["id"]], []
+        if e["extend"] != "none":
+            # `MemoryEffect.expand` in GMIR/MemoryLoad.lean: a load of the bytes, then their extension.
+            v, w, dst = width(e["value"]["type"]), width(ins["defs"][0]), self.names[ins["id"] + "#0"]
+            t = self.fresh(e["value"]["def"], v)
+            more = [("anyext", v, w, dst, t) if e["extend"] == "any" else
+                    (w, dst, ("op", "G_SEXT" if e["extend"] == "sign" else "G_ZEXT", w, [("in", t, v)]))]
         (aw, addr), (w, reg), place = self.register(e["address"]), self.register(e["value"]), e["place"]
         if place[0] == "frame":
             place = "frame", self.objects.index(place[1]), self.names[place[2]]
         return [("access", dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
-                                w=w, reg=reg, origin=self.index[ins["id"]]))]
+                                w=w, reg=reg, origin=self.index[ins["id"]])), *more]
 
     def echo(self):
         """The value that `MemoryProgram.json` prints."""
@@ -373,7 +393,9 @@ def programs(graphs, request):
 RULES = {
     # rule: (number of old instructions, number of new instructions or None for each number)
     "oldOnly": (1, 0), "newOnly": (0, 1), "again": (0, 1), "sums": (0, None), "pair": (1, 1), "site": (1, 1),
-    "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1)}
+    "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1),
+    # GMIR/MemoryLoad.lean
+    "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0)}
 DECIDE = "(by decide +kernel)"
 
 
@@ -388,9 +410,20 @@ def lean_span(row):
     return f"⟨{names(row['store'], 'span')}, {root}, {names(row['off'], 'span')}, {names(row['size'], 'span')}⟩"
 
 
-def lean_memory(row, instruction):
-    """A `MemRel`. `instruction` gives the name of an instruction of the old side."""
-    require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs"}, "memory relation")
+def lean_fact(row):
+    """A `Fact` of a row: the root register, and one word for each bit."""
+    words = row["bits"].split(" ")
+    require(all(re.fullmatch(r"[01?]|b(?:0|[1-9][0-9]*)", x) for x in words), "memory bits")
+    root = "none" if row["root"] is None else "some ({}, {})".format(*(names(x, "bits root") for x in row["root"]))
+    fixed = {"0": ".zero", "1": ".one", "?": ".any"}
+    return f"⟨{root}, {lean_list(fixed.get(x) or '.src ' + x[1:] for x in words)}⟩"
+
+
+def lean_memory(row, instruction, fact):
+    """A `MemRel`. `instruction` gives the name of an instruction of the old side, and `fact` the name of a `Fact`."""
+    require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs", "bits"},
+            "memory relation")
+    bits = [f"⟨{names(r['w'], 'bits')}, {names(r['q'], 'bits')}, {fact(lean_fact(r))}⟩" for r in row["bits"]]
     facts = ["⟨{}, {}, {}, {}⟩".format(names(w, "fact"), names(q, "fact"), "none" if p is None else
                                       f"some {names(p, 'fact')}", names(k, "fact")) for w, q, p, k in row["facts"]]
     held = []
@@ -401,7 +434,7 @@ def lean_memory(row, instruction):
     return ("{ " + f"facts := {lean_list(facts)}, held := {lean_list(held)}, "
             f"dirty := {lean_list(map(lean_span, row['dirty']))}, lost := {lean_list(str(names(x, 'lost')) for x in row['lost'])}, "
             f"done := {lean_list(instruction(x, 'access') for x in row['done'])}, "
-            f"defs := {lean_list(instruction(x, 'pure') for x in row['defs'])}" + " }")
+            f"defs := {lean_list(instruction(x, 'pure') for x in row['defs'])}, bits := {lean_list(bits)}" + " }")
 
 
 def template(inst):
@@ -446,6 +479,18 @@ def lean_step(rule, step, old, new, at):
         return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
     if rule == "oldLoad":
         return f"MemorySim.oldLoad (D := {before}) (D' := {target}) {known}{sides} {triples(step['same'], 2, 'same')} {DECIDE}"
+    if rule in ("known", "narrow", "choose", "forgetSite"):
+        relations = f"(D := {before}) (D' := {target}) {known}"
+        if rule == "forgetSite":
+            return f"MemorySim.forgetSite {relations} {step['site']} {DECIDE}"
+        outs = triples(step["outs"], 3, "outs")
+        if rule == "known":
+            return f"MemorySim.known {relations} (B := {step['insts']}) {outs} {DECIDE}"
+        if rule == "choose":
+            return (f"MemorySim.choose {relations} {step['site']} (B := {step['insts']}) {names(step['value'], 'value')} {outs} "
+                    f"{DECIDE}")
+        return (f"MemorySim.narrow {relations} (en := {new[0]}) (g := {step['of']}) (v := {names(step['value'], 'value')}) "
+                f"(B := {step['insts']}) {outs} {DECIDE}")
     if rule in ("newLoad", "newStore"):
         relations = f"(D := {before})" + (f" (D' := {target})" if rule == "newLoad" else "")
         return f"MemorySim.{rule} {relations} {known}{sides} (g := {step['of']}) (v := {names(step['value'], 'value')}) {DECIDE}"
@@ -522,8 +567,10 @@ def render(doc, graphs, request):
            f"def K : Nat := {hex((1 << highest) - 1)}"]
     for k, pairs in enumerate(doc["relations"]):
         out.append(f"def R{k} : Rel := ⟨K, {triples(pairs, 3, 'pairs')}, [], [], []⟩")
-    for k, row in enumerate(doc["memories"]):
-        out.append(f"def J{k} : MemRel := {lean_memory(row, instruction)}")
+    facts = {}
+    relations = [lean_memory(row, instruction, lambda x: facts.setdefault(x, f"F{len(facts)}")) for row in doc["memories"]]
+    out += [f"def {name} : Fact := {x}" for x, name in facts.items()]
+    out += [f"def J{k} : MemRel := {x}" for k, x in enumerate(relations)]
 
     def named(letter, table, k):
         require(type(k) is int and 0 <= k < len(table), "memory composition relation index")
@@ -554,6 +601,15 @@ def render(doc, graphs, request):
                 b0, k0 = (b, at["old"] - 1) if rule == "pair" else step["of"]
                 instruction((b0, k0), "pure")
                 row["template"] = "(" + lean_inst(template(sides["old"].blocks[b0][0][k0])) + ")"
+            if rule in ("choose", "forgetSite"):
+                site = sides["old"].blocks[b][0][at["old"] - 1]
+                require(site[0] == "anyext", "memory step site")
+                row["site"] = "(v := {}) (w := {}) (d := {}) (a := {})".format(*site[1:])
+            if rule in ("known", "narrow", "choose"):
+                first = rule == "narrow"
+                require(len(lists["new"]) >= first and all((kind == "access") == (first and i == 0)
+                                                           for i, (_, kind) in enumerate(lists["new"])), "memory step kind")
+                row["insts"] = lean_list(n if kind == "site" else f".det {n}" for n, kind in lists["new"][first:])
             if "of" in step:
                 row["of"] = instruction(step["of"], "pure" if rule == "again" else "access")
             to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])

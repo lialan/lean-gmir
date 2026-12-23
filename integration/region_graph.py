@@ -254,7 +254,7 @@ class Builder:
         instrs[at:at] = self.lacking.values()
         table[0]["instrs"][at:at] = [i["id"] for i in self.lacking.values()]
         bad = overlapping(self.locations, self.arch)
-        if bad and self.written:
+        if bad and self.written and not self.separate(instrs, edges, exits):
             self.unknown("register-alias", None, bad)
         for x in exits:
             for o in x["observes"]:
@@ -263,6 +263,29 @@ class Builder:
         return dict(schema="FlowGraph/v1", revision=schema.load("FlowGraph/v1")[0], side=self.side,
                     rawDigest=self.raw, profileRef=self.profile, entry="bb.0", blocks=table, instrs=instrs,
                     edges=edges, exits=exits, unknowns=self.unknowns)
+
+    def separate(self, instrs, edges, exits):
+        """True if no value of a location depends on a write to another view of the same storage.
+
+        The function reads $vgpr0_vgpr1 at its start and returns $vgpr0, for example. Each read of a shared view sees
+        the entry state, because it is in the entry block before the first write, and the entry block runs once. The
+        written names are disjoint, and the block of an exit writes each of them that the exit observes. Two views that
+        are both inputs stay independent inputs: a proof then covers more states, and a refutation rejects them.
+        """
+        if overlapping(self.written, self.arch):
+            return False
+        shared = {r for r in self.locations if r not in self.written and overlapping({r, *self.written}, self.arch)}
+        dirty = any(e["to"] == "bb.0" for e in edges)
+        wrote = {}
+        for i in instrs:
+            block = i["id"].partition("/")[0]
+            if any(r.get("loc") in shared for r in i["reads"]) and (dirty or block != "bb.0"):
+                return False
+            for w in i["writes"]:
+                dirty = True
+                wrote.setdefault(block, set()).add(w["location"])
+        seen = [(x["block"], o["read"]["loc"]) for x in exits for o in x["observes"] if "loc" in o["read"]]
+        return all(loc not in shared and (loc not in self.written or loc in wrote.get(block, ())) for block, loc in seen)
 
     def location(self, reg, ty, at):
         if self.locations.setdefault(reg, ty) != ty:
