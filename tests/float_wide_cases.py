@@ -222,7 +222,7 @@ def functions(c):
     for op, args in (("G_FMA", "%0, %1, %1"), ("G_FMAD", "%0, %1, %1"), ("G_FMINNUM", "%0, %1"), ("G_FMAXIMUMNUM", "%0, %1")):
         plain = pair(f"%4:_(f32) = {op} {args}")
         c["flag_" + short(op)] = (), pair(f"%4:_(f32) = nsz {op} {args}"), plain, "fp-flags"
-        c["undef_" + short(op)] = (), pair(f"%4:_(f32) = {op} {args[:-2]}undef %7:_(f32)"), plain, "fp-undef-operand"
+        c["undef_" + short(op)] = (), pair(f"%4:_(f32) = {op} {args[:-2]}undef %7:vgpr_32(f32)"), plain, "fp-undef-operand"
         same = ", ".join(["%1"] * args.count("%"))
         c["untyped_" + short(op)] = (), narrow("s16", f"%2:_(s16) = {op} {same}", result="%2"), narrow("s16", result="%1"), "fp-format-unknown"
 
@@ -234,18 +234,19 @@ def build():
     return {name: (ids, *live(old, new), want) for name, (ids, old, new, want) in c.items()}
 
 
-# The expected verdict None: the pin does not decide it for each target and each reading.
+# The expected verdict None: the pin does not decide it for each target and each reading. The value names the field of
+# `float_model.Target` that changes the answer.
 OPEN = {
     # The open point `bf16-fused`.
-    "bf16_once", "bf16_twice",
+    "bf16_once": "doubled", "bf16_twice": "doubled",
     # The set of extra payloads can depend on the opcode and on the order of the operands.
-    "fma_one_to_add", "fma_exchanged", "minimum_exchanged",
+    "fma_one_to_add": "ordered", "fma_exchanged": "ordered", "minimum_exchanged": "ordered",
     # The open points `minnum-snan` and `minnum-zero`.
-    *(f"{op}_{x}" for op in ("fminnum", "fmaxnum") for x in (
-        "signaling_left_quieted", "signaling_right_quieted", "signaling_left_unchanged", "signaling_right_unchanged",
-        "zeros_minus_plus_wrong", "zeros_plus_minus_wrong", f"to_{op}_ieee")),
-    "fminimumnum_to_fminnum", "fmaximumnum_to_fmaxnum",
+    **{f"{op}_{x}": point for op in ("fminnum", "fmaxnum") for x, point in (
+        *((f"signaling_{side}_{value}", "signaling") for side in ("left", "right") for value in ("quieted", "unchanged")),
+        ("zeros_minus_plus_wrong", "zeros"), ("zeros_plus_minus_wrong", "zeros"), (f"to_{op}_ieee", "signaling"))},
+    "fminimumnum_to_fminnum": "zeros", "fmaximumnum_to_fmaxnum": "zeros",
 }
 
-# The form of the function -> it needs the default environment. Each operation of this file does.
-NEEDS_ENVIRONMENT = dict.fromkeys(("fmad_split", "fma_keep_f32", "fminnum_self", "fminimumnum_equal_two", "refinement_f64"), True)
+# Functions with an operation that needs an environment with a meaning.
+NEEDS_ENVIRONMENT = "fmad_split", "fma_keep_f32", "fminnum_self", "fminimumnum_equal_two", "refinement_f64"

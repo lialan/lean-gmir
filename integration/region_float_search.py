@@ -15,6 +15,7 @@ import random
 import float_arith
 import float_wide
 from float_format import CHOICES, FORMATS, cast_value, fixed, values as readings
+from float_wide import is_wide
 from region_choice import Exhausted, entry_states, evaluate, is_site
 from region_compose import fail, literal, reads
 from region_core.exec import POISON
@@ -153,7 +154,7 @@ class FloatComposer(PlannedComposer):
         for insts, _ in prog.blocks:
             for inst in insts:
                 key, value = target(inst), literal(inst)
-                if is_fp(inst) and inst[0] in ("arith", "wide") and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
+                if is_fp(inst) and inst[0] in ("arith", "wide", "wideIn") and all(x in known for x in reads(inst)) and key[1] < LOCATIONS:
                     value = number_of(inst, [known[x] for x in reads(inst)])
                     if value is not None:
                         found[key] = reads(inst), value
@@ -305,7 +306,7 @@ class FloatComposer(PlannedComposer):
             choice = next((k for k in choice_numbers(inst, values) if permitted(inst, values, k) == goal), None)
             if choice is not None:
                 rule, names = dict(arith=("fold", ("left", "right")), wide=("foldWide", ("left", "right", "third"))).get(
-                    inst[0], ("constant", ("value",)))
+                    "wide" if is_wide(inst) else inst[0], ("constant", ("value",)))
                 return dict(unit, rule=rule, ca=list(dict.fromkeys((w, x, c) for (w, x), c in zip(operands, values))),
                             cb=[(w, y, goal) for y in mates], lo=[(w, dst, goal)],
                             fields=dict(zip(names, values), choice=choice, result=goal, mates=mates))
@@ -344,18 +345,22 @@ def used(term):
 
 def general(inst):
     """`shape`, with one name for two operations if the new side can replace the first one by the second one."""
-    return ("wide", float_wide.RELAXED.get(inst[1], inst[1]), *inst[2:4]) if inst[0] == "wide" else shape(inst)
+    if not is_wide(inst):
+        return shape(inst)
+    op, f, modes = float_wide.parts(inst)
+    return "wide", float_wide.RELAXED.get(op, op), f.name, modes
 
 
 def returned(inst, values):
     """The rule by which a site `wide` gives one of its operands back, and the position of the operand."""
-    return float_wide.returned(*float_wide.format_of(inst), inst[-3:], values)
+    return float_wide.returned(*float_wide.parts(inst)[:2], inst[-3:], values)
 
 
 def number_of(inst, values):
     """The result of a site for the constant operands if it is not a NaN and no environment can change it, else None."""
-    if inst[0] == "wide":
-        return float_wide.exact(*float_wide.format_of(inst), values)
+    if is_wide(inst):
+        op, f, modes = float_wide.parts(inst)
+        return float_wide.exact(op, f, values, modes)
     if inst[0] in MODED:
         modes, a, b = parts(inst)
         return None if a.is_nan(values[0]) else fixed(a, b, values[0], 0, modes)
@@ -367,15 +372,17 @@ def permitted(inst, values, k):
     if is_conversion(inst):
         modes, a, b = parts(inst)
         return fixed(a, b, values[0], k, modes)
-    if inst[0] == "wide":
-        return float_wide.permitted(*float_wide.format_of(inst), values, k)
+    if is_wide(inst):
+        op, f, modes = float_wide.parts(inst)
+        return float_wide.permitted(op, f, values, k, modes)
     return float_arith.permitted(inst, formats(inst), values, k)
 
 
 def choice_numbers(inst, values):
     """Choice numbers that give each result of `permitted`."""
-    if inst[0] == "wide":
-        return float_wide.choices(*float_wide.format_of(inst), values)
+    if is_wide(inst):
+        op, f, modes = float_wide.parts(inst)
+        return float_wide.choices(op, f, values, modes)
     return range(6) if is_conversion(inst) else float_arith.choices(inst, formats(inst), values)
 
 
@@ -496,11 +503,11 @@ def results(inst, values, fresh, coin):
         inst = (inst[0].removesuffix("In"), *inst[1 + len(modes):])
     if inst[0] == "int" and type(values[0]) is not int:
         return [pattern(fresh, f.width, lambda i: None)]
-    if inst[0] == "wide" and all(type(v) is int for v in values):
+    if is_wide(inst) and all(type(v) is int for v in values):
         # `outcomeAlts`: the results of each outcome.
-        op, _ = float_wide.format_of(inst)
+        op, _, modes = float_wide.parts(inst)
         found = []
-        for value in float_wide.selected(op, f, values, coin):
+        for value in float_wide.selected(op, f, values, coin, modes):
             if value is not None:
                 found.append(value)
             elif coin is not None:
@@ -525,6 +532,8 @@ def results(inst, values, fresh, coin):
     def silent(v):
         """`quietOperand`: no signaling NaN. A symbolic operand is a quiet NaN."""
         return (not a.is_nan(v) or a.quiet(v) == 1) if type(v) is int else all(x == 1 for x in v[a.frac - 1:a.width - 1])
+    if inst[0] == "wideIn":
+        return [pattern(fresh, f.width, lambda i: None)]
     if inst[0] == "wide" and inst[1] != "fma" and all(map(silent, values)):
         # `FPWide.silentAlts`: a symbolic operand is a quiet NaN, so at most one operand is a number.
         numbers = [v for v in values[:2] if type(v) is int and not a.is_nan(v)]
@@ -722,9 +731,18 @@ def fusion_entries(sites, inputs):
 
 def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
     """Search `inputs` and `ends` for `region_program.render_refutation`, or return None. The result is a candidate."""
+    def numbers(inst):
+        """The sign and the case of a NaN result, for the NaN of each operand."""
+        if inst[0] in ("int", "canon", "canonIn"):
+            return range(1 if inst[0] == "int" else 2)
+        # A minimum or maximum operation has its second operand two times.
+        count = {"arith": 2}.get(inst[0], (3 if float_wide.parts(inst)[0] == "fma" else 2) if is_wide(inst) else 1)
+        return [*range(6), *(8 * k + 2 * case + s for k in range(1, count) for case in (1, 2) for s in (0, 1))]
     rng, inputs = random.Random(1), sorted(inputs)
     widths = dict(inputs)
     sites = [i for p in (source, target_program) for insts, _ in p.blocks for i in insts if is_fp(i)]
+    # The unchanged NaN of the second and of the third operand.
+    late = [n for n in (12, 20) if any(n in numbers(i) for i in sites)]
     lists = [special(w, sites, rng) or [0] for _, w in inputs]
     fusions = fusion_entries(sites, inputs)
     same = [dict(zip(widths, row)) for row in itertools.islice(itertools.zip_longest(*lists, fillvalue=0), 128)] if inputs else [{}]
@@ -732,12 +750,14 @@ def find_refutation(source, target_program, inputs, *, count=64, limit=2000):
 
     def corner(inst):
         if is_fp(inst):
-            # The highest bit of a choice of the minimum or the maximum selects a NaN or a number.
-            high = rng.getrandbits(1) << formats(inst)[0].coins if inst[0] == "wide" and inst[1] != "fma" else 0
-            return high | rng.randrange(dict(int=1, canon=2, canonIn=2).get(inst[0], 6))
+            # The bits above those of a NaN: a NaN or a number of the minimum or the maximum, and the flush of its result.
+            bits = 0 if not is_wide(inst) or float_wide.parts(inst)[0] == "fma" else 1 + (inst[0] == "wideIn")
+            high = rng.getrandbits(bits) << formats(inst)[0].coins if bits else 0
+            some = numbers(inst)
+            return high | some[rng.randrange(len(some))]
         w = target(inst)[0]
         return rng.choice((0, 1, (1 << w) - 1, 1 << w - 1, rng.getrandbits(w)))
-    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4, 3)]
+    fixed_choices = [lambda inst, k=k: k if is_fp(inst) and inst[0] != "int" else 0 for k in (0, 1, 2, 4, 3, *late)]
     for given in itertools.chain(fusions, same, mixed, entry_states(inputs, count, rng)):
         entry = {(widths[name], location(name)): value for name, value in given.items()}
         for choose in [*fixed_choices, *[corner] * 12]:

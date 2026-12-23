@@ -1,9 +1,12 @@
-"""The production and tampering helpers of the floating-point tests (Phase 2.9): test_region_float.py, test_region_arith.py and
-test_region_convert.py.
+"""The production and tampering helpers of the floating-point tests (Phase 2.9).
+
+`run_legal` is the way of these tests to `gmir diff`. It checks the live-ins of each function, and the MachineVerifier of llc must accept
+the text.
 
 A class has `cases`, a table with the form of `float_cases.CASES`. These classes have no test of their own.
 """
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -14,14 +17,19 @@ import region_float
 import region_fixtures as fx
 import region_program
 import region_replay
+from float_cases import declared
 from region_core.canon import RegionError
 from slots import each, slot
-from test_choice_production import run_pairs
+from test_choice_production import run_texts
 from test_flags import AXIOMS
+from test_float_inventory import compiler, need
 from test_region_replay import edit, reseal
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 TOP = "GMIR.{0}.Refines Composition.old Composition.new"
+# LLVM accepts no generic operation that reads an undefined register. The product refuses these pairs too. The test
+# test_region_convert.Compiler.test_each_pair shows that the MachineVerifier rejects these two functions and no other one.
+REJECTED = "undef_operand", "undef_add"
 
 
 def graph_of(name, body):
@@ -45,9 +53,58 @@ def run_lean(test, *paths, text=None):
     return run.stdout
 
 
+def modules(cases):
+    """The two texts of some pairs. The AMDGPU legalizer replaces some operations, for example the `bf16` conversions, so the
+    snapshots come from before it, as in the historical pair."""
+    return [declared(fx.module({n: c[side] for n, c in cases.items()}, legalized=False)) for side in (1, 2)]
+
+
+def rejected(text):
+    """The error of the MachineVerifier of the model pin, or None. llc stops at the first function that it rejects and names it."""
+    argv = [str(need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")), "-mtriple=amdgcn-amd-amdhsa",
+            "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir", "-o", os.devnull, "-"]
+    run = subprocess.run(argv, input=text, capture_output=True, text=True)
+    return (run.stderr or f"exit code {run.returncode}")[:600] if run.returncode else None
+
+
+def undeclared(text):
+    """The functions that read a physical register without a live-in of the function and of its entry block, with the registers."""
+    found = {}
+    for part in text.split("---\nname:")[1:]:
+        function, body = part.split("\nbody:")
+        reads = set(re.findall(r"= COPY (\$\w+)", body))
+        entry = set(", ".join(re.findall(r"^ +liveins: (.*)$", body, re.M)[:1]).split(", "))
+        lost = reads - entry | reads - set(re.findall(r"^  - { reg: '(\$\w+)', virtual-reg: '' }$", function, re.M))
+        if lost:
+            found[function.split()[0]] = sorted(lost)
+    return found
+
+
+def illegal(text):
+    """Why a text is no test input, or None. Without the compiler of the pin only the live-ins are checked. A gate requires it."""
+    lost = undeclared(text)
+    if lost:
+        return f"no live-in: {lost}"
+    head, *parts = text.split("---\nname:")
+    known = [p for p in parts if p.split()[0] not in REJECTED]
+    if known and (compiler() or os.environ.get("GMIR_TEST_FLOAT_REQUIRED")):
+        return rejected("---\nname:".join([head, *known]))
+    return None
+
+
+def run_legal(here, texts):
+    """`run_texts` for two texts that LLVM accepts."""
+    for side, text in zip(("before", "after"), texts, strict=True):
+        reason = illegal(text)
+        if reason:
+            raise AssertionError(f"{here.name}/{side}.mir is no legal MIR: {reason}")
+    return run_texts(here, texts)
+
+
 class Verdicts:
     """`gmir diff` and strict replay of all cases, in `shards` runs at the same time."""
     shards = 2
+    texts = staticmethod(modules)
 
     @classmethod
     def setUpClass(cls):
@@ -56,9 +113,8 @@ class Verdicts:
         cls.root = Path(cls.tmp.name)
 
         def job(k):
-            # Each replay checks the library, so few groups are faster than many. The AMDGPU legalizer replaces the `bf16`
-            # conversions, so the snapshots come from before it, as in the historical pair.
-            return run_pairs(cls.root / str(k), {n: cls.cases[n][1:3] for n in list(cls.cases)[k::cls.shards]}, legalized=False)
+            # Each replay checks the library, so few groups are faster than many.
+            return run_legal(cls.root / str(k), cls.texts({n: cls.cases[n] for n in list(cls.cases)[k::cls.shards]}))
         found = each(job, range(cls.shards))
         cls.enterClassContext(slot())
         cls.rows = {n: row for rows, _ in found for n, row in rows.items()}
@@ -103,11 +159,13 @@ class Verdicts:
 
 
 class Forged:
+    texts = staticmethod(modules)
+
     def forged(self, name, file, *changes, lean=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
-        run_pairs(root / "0", {name: self.cases[name][1:3]})
+        run_legal(root / "0", self.texts({name: self.cases[name]}))
         out = root / "0/out"
         source, = out.glob(f"evidence/*-{name}")
 

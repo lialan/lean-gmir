@@ -7,7 +7,7 @@ G_FMA, G_FMAD and the minimum and maximum operations (Phase 2.9, 29B10 to 29B13)
 pin, and the refutation test.
 
 The production cases are in tests/float_wide_cases.py. Each theorem without a named environment holds for each `FPEnv`.
-tests/test_region_fused.py runs this file and compares the number of theorems.
+The end of this file checks the number of theorems and their axioms.
 -/
 
 namespace RegionFusedTest
@@ -53,6 +53,30 @@ example : (FPWide.extreme .minnum .single).fixed 0x80000000 0 0 0 = some 0x80000
     (FPWide.extreme .minnum .single).fixed 0x80000000 0 0 1 = none ∧
     (FPWide.extreme .minnum .single).fixed 0x7f800001 0x3f800000 0x3f800000 (2 ^ FPFormat.single.coins) = none := by decide +kernel
 
+/-! ## `flush-minmax`: an operation in a denormal mode -/
+
+def least : List (Nat × Nat × Nat) := [(32, 0, 1), (32, 1, 0x3f800000)]
+def moded (op : FPExtreme) (i o : Flush) : FPProgram := one [.wide (.extremeIn i o op .single) 5 0 1 1] [(32, 5)]
+
+/-- The least subnormal value and 1: the minimum is that value or a zero, and no other value in any reading. -/
+theorem mode_wrong : (moded .minimum .preserveSign .preserveSign).Refuted (constant 2) :=
+  FPProgram.refuted_of_refutes (z := least) (fuel := 1) (coins := [[]]) (by decide +kernel)
+example : (moded .minimum .preserveSign .preserveSign).refutes (constant 0) least 1 [[]] = false := by decide +kernel
+example : (moded .minimum .preserveSign .preserveSign).refutes (constant 1) least 1 [[]] = false := by decide +kernel
+example : (moded .minimum .ieee .preserveSign).refutes (constant 0) least 1 [[]] = false := by decide +kernel
+/-- With the input mode `ieee` each reading can keep the value. The choice that flushes the result is no proof of a zero. -/
+example : (FPWide.extremeIn .ieee .preserveSign .minimum .single).fixed 1 0x3f800000 0x3f800000 0 = some 1 ∧
+    (FPWide.extremeIn .ieee .preserveSign .minimum .single).fixed 1 0x3f800000 0x3f800000 (2 ^ FPExtreme.coins .single) = none ∧
+    (FPWide.extremeIn .preserveSign .preserveSign .minimum .single).fixed 1 0x3f800000 0x3f800000 0 = none ∧
+    (FPWide.extremeIn .preserveSign .preserveSign .minimum .single).exact 0x40000000 0x40000000 0x40000000 = some 0x40000000 := by
+  decide +kernel
+
+/-- The `bf16` operation goes through `f32` in the pin, so no program has it in a denormal mode. -/
+theorem no_bfloat (p : FPProgram) {b : FPBlock} (mem : b ∈ p.blocks) (i o : Flush) (op : FPExtreme) (d x y z : Nat) :
+    .wide (.extremeIn i o op .bfloat) d x y z ∉ b.insts := fun h => by
+  have all := List.all_eq_true.1 (List.all_eq_true.1 p.direct b mem) _ h
+  exact absurd all (by simp [FPInst.direct, FPWide.direct])
+
 /-! ## 29B12.pairs: the replacements that depend on an open point
 
 Each pair has a reading with a distinguishing input, and a reading in which the replacement is correct for all operands. So the
@@ -88,6 +112,20 @@ theorem num_differs : ∀ p ∈ [(FPExtreme.minimumnum, FPExtreme.minnum), (.max
   have r : p.1.rule = .num → (FPFormat.single.isZero 0x80000000 && FPFormat.single.isZero 0) = false := by revert p; decide
   rw [extremeRun_numbers (reading true false) p.1 .single (by decide +kernel) (by decide +kernel) r k]
   clear r
+  revert p
+  decide +kernel
+
+/-- With `signaling = true` and ordered zeros, the text of LangRef.md, `minnum` can return a NaN for a signaling NaN and 1, and
+    `minimumnum` returns 1. -/
+theorem num_differs_ordered : ∀ p ∈ [(FPExtreme.minimumnum, FPExtreme.minnum), (.maximumnum, .maxnum)],
+    Differs (reading false true) p.1 p.2 .single 0x7f800001 0x3f800000 := by
+  intro p m
+  refine ⟨2 ^ FPFormat.single.coins, fun k => ?_⟩
+  have r : p.1.rule = .number := by revert p; decide
+  have a := ((extremeRun_one (env := reading false true) (op := p.1) (f := .single) (m := 0x7f800001) (v := 0x3f800000)
+    (by decide +kernel) (by decide +kernel) k).1 r).1
+  rw [a]
+  clear a r
   revert p
   decide +kernel
 
@@ -145,7 +183,9 @@ theorem ieee_replaces (z : Bool) {f : FPFormat} (h : f ∈ FPFormat.all) :
   · refine ⟨_, high, ?_⟩
     simp only [extremeRun, nx, ny, rules, empty, low, ite_true, ite_false, e, reduceCtorEq]
 
-/-- With ordered zeros and a number for a signaling NaN, `minnum` is `minimumnum`, for all operands. -/
+/-- With ordered zeros and a number for a signaling NaN, `minnum` is `minimumnum`, for all operands. No source of the pin has the two
+    rules together: GenericOpcodes.td has the number and either zero (`num_differs`), and LangRef.md has ordered zeros and a NaN or
+    the number (`num_differs_ordered`). The two parameters are independent, so this is one of the readings, and there is no verdict. -/
 theorem num_replaces (f : FPFormat) :
     ∀ p ∈ [(FPExtreme.minimumnum, FPExtreme.minnum), (.maximumnum, .maxnum)], Replaces (reading false false) p.1 p.2 f := by
   intro p m x y n
@@ -172,11 +212,14 @@ def library : List (String × Lean.Name) := [
   ("29B12.equal", ``extremeRun_numbers), ("29B12.one_nan", ``extremeRun_one), ("29B12.snan", ``extremeRun_ieee_quiet),
   ("29B12.snan", ``extremeRun_nan_iff), ("29B12.two_nans", ``extremeRun_both_iff), ("29B12.two_nans", ``extremeRun_isNaN),
   ("29B12.refinement", ``relax_results), ("29B12.equal", ``extremeRun_self),
+  -- `flush-minmax`: the two readings, and the refinement in a denormal mode.
+  ("flush-minmax", ``extremeIn_readings), ("flush-minmax", ``extremeIn_ieee), ("flush-minmax", ``extremeIn_other),
+  ("flush-minmax", ``extremeIn_mod), ("flush-minmax", ``relaxIn_results),
   -- Each result of each environment is in the list that a proof and a refutation use.
   ("29B10", ``FPWide.run_outcome), ("29B10", ``FPWide.outcomes_every),
   -- The rules of a composition.
   ("rule", ``FPSim.site₃), ("rule", ``FPSim.twin₃), ("rule", ``FPSim.constant₃), ("rule", ``FPSim.newConstant₂),
-  ("rule", ``FPSim.newConstant₃), ("rule", ``FPSim.relax₃), ("rule", ``FPSim.same₃), ("rule", ``FPSim.keep₃),
+  ("rule", ``FPSim.newConstant₃), ("rule", ``FPSim.relax₃), ("rule", ``FPSim.relaxIn₃), ("rule", ``FPSim.same₃), ("rule", ``FPSim.keep₃),
   ("rule", ``FPSim.old₃), ("rule", ``FPSim.new₃)]
 
 end RegionFusedTest
@@ -190,4 +233,7 @@ run_cmd do
     let some (.thmInfo _) := env.find? name | throwError "{name} is no theorem"
     for ax in ← collectAxioms name do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do throwError "{name}: unexpected axiom {ax}"
+  -- A lost theorem is an error.
+  unless (names.length, RegionFusedTest.library.length) = (11, 38) do
+    throwError "{names.length} theorems here and {RegionFusedTest.library.length} in the library"
   IO.println s!"{names.length} theorems here, {RegionFusedTest.library.length} in the library"

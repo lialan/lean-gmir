@@ -11,6 +11,7 @@ the open points of the pin.
 |---|---|
 | `site₃` | the same operation on both sides with related operands |
 | `relax₃` | `G_FMINNUM` becomes `G_FMINIMUMNUM`, and the same for the maximum |
+| `relaxIn₃` | the same if both operations have one denormal mode |
 | `old₃`, `new₃` | an operation whose result the other side does not have |
 | `twin₃` | two equal operations of the old side become one |
 | `constant₃` | an old operation on constants |
@@ -107,7 +108,7 @@ theorem siteValue₃_refines {v w : Nat} {run : Nat → Nat → Nat → Nat → 
 /-- The result for the choice `k` that each environment has: all outcomes are one, and the NaN is no extra one. -/
 def FPWide.fixed (o : FPWide) (x y z k : Nat) : Option Nat :=
   if o.format ∈ FPFormat.all then
-    match o.outcomes (k % 2 == 1) (k / 2 ^ o.format.coins % 2 == 1) x y z with
+    match o.outcomes (k % 2 == 1) (k / 2 ^ o.format.coins % 2 == 1) (k / 2 ^ FPExtreme.coins o.format % 2 == 1) x y z with
     | [] => none
     | v :: vs => if vs.all (· == v) then nanFixed o.format v (o.ins x y z) (k % 2 ^ o.format.coins) else none
   else none
@@ -245,14 +246,14 @@ theorem FPSim.constant₃ {D D' : Rel} {F : List OldFact} (o : FPWide) {d a b c 
 
 /-- The one number that the operation gives for each choice and for each reading. -/
 def FPWide.exact (o : FPWide) (x y z : Nat) : Option Nat :=
-  match o.outcomes true true x y z with
+  match o.outcomes true true true x y z with
   | some v :: vs => if vs.all (· == some v) then some v else none
   | _ => none
 
 theorem FPWide.exact_run {o : FPWide} (mem : o.format ∈ FPFormat.all) {x y z c : Nat} (h : o.exact x y z = some c)
     (env : FPEnv) (n : Nat) : o.run env x y z (n % 2 ^ o.coins) = c := by
   obtain ⟨v, m, e⟩ := o.run_outcome env mem x y z n
-  have m := o.outcomes_every _ _ _ _ _ m
+  have m := o.outcomes_every _ _ _ _ _ _ m
   rw [e]
   unfold FPWide.exact at h
   split at h
@@ -348,40 +349,88 @@ private theorem set_refines {w p q : Nat} {s t : Regs} {x y : Value w} (r : GMIR
     GMIR.Refines ((s.set w p x) w p) ((t.set w q y) w q) := by
   rw [Regs.set_same, Regs.set_same]; exact r
 
+/-- The same in a denormal mode. The two operations have one reading of `flush-minmax`. -/
+theorem relaxIn_results {op op' : FPExtreme} (pair : op.relaxes op' = true) {f : FPFormat} (h : f ∈ FPFormat.all) (env : FPEnv)
+    (i o : Flush) (x y n : Nat) :
+    ∃ k, k < 2 ^ FPExtreme.coinsIn f ∧ extremeIn env i o op f x y k = extremeIn env i o op' f x y n := by
+  have pos : 0 < 2 ^ FPExtreme.coins f := Nat.two_pow_pos _
+  have size : 2 ^ FPExtreme.coinsIn f = 2 ^ FPExtreme.coins f * 2 := by rw [FPExtreme.coinsIn, Nat.pow_succ]
+  cases e : env.flushed with
+  | false =>
+    obtain ⟨k, lt, r⟩ := relax_results pair h env x y n
+    exact ⟨k, by omega, by simp only [extremeIn, e, Bool.false_eq_true, ite_false, r]⟩
+  | true =>
+    obtain ⟨k, lt, r⟩ := relax_results pair h env (i.input f x) (i.input f y) n
+    -- The low bits select the result, and the high bit is the flush of the new side.
+    have b := Nat.mod_lt (n / 2 ^ FPExtreme.coins f) (by decide : 0 < 2)
+    generalize c : n / 2 ^ FPExtreme.coins f % 2 = bit at b
+    have low : (2 ^ FPExtreme.coins f * bit + k) % 2 ^ FPExtreme.coins f = k := by rw [Nat.mul_add_mod, Nat.mod_eq_of_lt lt]
+    have high : (2 ^ FPExtreme.coins f * bit + k) / 2 ^ FPExtreme.coins f = bit := by
+      rw [Nat.mul_add_div pos, Nat.div_eq_of_lt lt, Nat.add_zero]
+    refine ⟨2 ^ FPExtreme.coins f * bit + k, ?_, ?_⟩
+    · rcases (by omega : bit = 0 ∨ bit = 1) with rfl | rfl <;> omega
+    · simp only [extremeIn, e, ite_true, high]
+      rw [← extremeRun_mod, low, r, o.output_mod f _ (n / _), c]
+
+/-- An operation with two operands on each side, whose old results contain the new ones. -/
+private theorem relaxed_sim {D D' : Rel} {F : List OldFact} {f : FPFormat} {p q : FPWide} {d d' a a' b b' m : Nat}
+    (hp : p.format = f) (hq : q.format = f) (cp : p.coins = m)
+    (results : ∀ env x y n, ∃ k, k < 2 ^ m ∧ p.run env x y y k = q.run env x y y n)
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.wide p d a b b] [.wide q d' a' b' b'] D' (keepFacts [.wide p d a b b] F) := by
+  subst hp
+  intro env so sn hd hf rn run
+  obtain ⟨n, e⟩ := run.single
+  have value : ∃ k, ∀ s : Value p.format.width, s = siteValue₃ p.format.width (q.run env) (n % 2 ^ q.coins) (sn p.format.width a')
+      (sn p.format.width b') (sn p.format.width b') → GMIR.Refines (wideValue env p a b b so k) s := by
+    have ha := hd.related ra
+    have hb := hd.related rb
+    unfold wideValue
+    cases va : so p.format.width a with
+    | poison => exact ⟨0, fun _ _ => True.intro⟩
+    | val x =>
+      cases vb : so p.format.width b with
+      | poison => exact ⟨0, fun _ _ => True.intro⟩
+      | val y =>
+        rw [va] at ha; rw [vb] at hb
+        rw [← (refines_iff.1 ha).resolve_left (by simp), ← (refines_iff.1 hb).resolve_left (by simp)]
+        obtain ⟨k, lt, r⟩ := results env x.toNat y.toNat (n % 2 ^ q.coins)
+        refine ⟨k, fun s h => ?_⟩
+        rw [h]
+        simp only [siteValue₃, cp, Nat.mod_eq_of_lt lt, r]
+        exact .refl _
+  obtain ⟨k, rel⟩ := value
+  have r := wide_step env p d a b b k so
+  -- The two operations have one width.
+  have write : rn = some (sn.set p.format.width d' (siteValue₃ p.format.width (q.run env) (n % 2 ^ q.coins) (sn p.format.width a')
+      (sn p.format.width b') (sn p.format.width b'))) := by
+    rw [← hq]
+    exact e.symm.trans (wide_writes env q d' a' b' b' sn n)
+  refine .inr ⟨_, _, r, write, ?_, hf.keep r⟩
+  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
+  intro w x y mem
+  simp only [List.mem_singleton, Prod.mk.injEq] at mem
+  obtain ⟨rfl, rfl, rfl⟩ := mem
+  exact set_refines (rel _ rfl)
+
 /-- `G_FMINNUM` on the old side, `G_FMINIMUMNUM` on the new side. -/
 theorem FPSim.relax₃ {D D' : Rel} {F : List OldFact} (op op' : FPExtreme) {f : FPFormat} {d d' a a' b b' : Nat}
     (format : decide (f ∈ FPFormat.all) = true) (pair : op.relaxes op' = true)
     (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
     (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
     FPSim D F [.wide (.extreme op f) d a b b] [.wide (.extreme op' f) d' a' b' b'] D'
-      (keepFacts [.wide (.extreme op f) d a b b] F) := by
-  intro env so sn hd hf rn run
-  obtain ⟨n, e⟩ := run.single
-  have rel : ∃ k, GMIR.Refines (wideValue env (.extreme op f) a b b so k) (wideValue env (.extreme op' f) a' b' b' sn n) := by
-    have ha := hd.related ra
-    have hb := hd.related rb
-    show ∃ k, GMIR.Refines (siteValue₃ f.width _ (k % 2 ^ FPExtreme.coins f) (so f.width a) (so f.width b) (so f.width b))
-      (siteValue₃ f.width _ (n % 2 ^ FPExtreme.coins f) (sn f.width a') (sn f.width b') (sn f.width b'))
-    cases va : so f.width a with
-    | poison => exact ⟨0, True.intro⟩
-    | val x =>
-      cases vb : so f.width b with
-      | poison => exact ⟨0, True.intro⟩
-      | val y =>
-        rw [va] at ha; rw [vb] at hb
-        rw [← (refines_iff.1 ha).resolve_left (by simp), ← (refines_iff.1 hb).resolve_left (by simp)]
-        obtain ⟨k, lt, e⟩ := relax_results pair (of_decide_eq_true format) env x.toNat y.toNat (n % 2 ^ FPExtreme.coins f)
-        refine ⟨k, ?_⟩
-        simp only [siteValue₃, Nat.mod_eq_of_lt lt, FPWide.run, e]
-        exact .refl _
-  obtain ⟨k, rel⟩ := rel
-  have r := wide_step env (.extreme op f) d a b b k so
-  refine .inr ⟨_, _, r, e.symm.trans (wide_writes env (.extreme op' f) d' a' b' b' sn n), ?_, hf.keep r⟩
-  refine hd.frame ok (Regs.keep_one so _ d _) (Regs.keep_one sn _ d' _) ?_ (by simp) (by simp)
-  intro w p q mem
-  simp only [List.mem_singleton, Prod.mk.injEq] at mem
-  obtain ⟨rfl, rfl, rfl⟩ := mem
-  exact set_refines (w := f.width) rel
+      (keepFacts [.wide (.extreme op f) d a b b] F) :=
+  relaxed_sim rfl rfl rfl (fun env x y n => relax_results pair (of_decide_eq_true format) env x y n) ra rb ok
+
+/-- `relax₃` for two operations in one denormal mode. -/
+theorem FPSim.relaxIn₃ {D D' : Rel} {F : List OldFact} (i o : Flush) (op op' : FPExtreme) {f : FPFormat} {d d' a a' b b' : Nat}
+    (format : decide (f ∈ FPFormat.all) = true) (pair : op.relaxes op' = true)
+    (ra : D.related f.width a a' = true) (rb : D.related f.width b b' = true)
+    (ok : frameOK D [(f.width, d)] [(f.width, d')] [(f.width, d, d')] [] [] D' = true) :
+    FPSim D F [.wide (.extremeIn i o op f) d a b b] [.wide (.extremeIn i o op' f) d' a' b' b'] D'
+      (keepFacts [.wide (.extremeIn i o op f) d a b b] F) :=
+  relaxed_sim rfl rfl rfl (fun env x y n => relaxIn_results pair (of_decide_eq_true format) env i o x y n) ra rb ok
 
 /-- "Unchanged NaN propagation" for the operand `x`. -/
 theorem unchanged_nan {f : FPFormat} (h : f ∈ FPFormat.all) {extra : Nat → Bool} {xs : List Nat} {x : Nat}

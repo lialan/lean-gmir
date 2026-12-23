@@ -8,7 +8,6 @@ convert_cases.py. A method `test_29cNN` has the acceptance ID 29CNN. `Forgery` c
 The expected results are in convert_cases.py. float_reference.py and float_model.py share no code with the product.
 """
 import json
-import os
 from pathlib import Path
 import random
 import re
@@ -36,9 +35,9 @@ from region_choice import behaviors, refines
 from region_core import contract
 from region_program import location
 from slots import each, slot
-from test_choice_production import run_texts
 from test_flags import AXIOMS
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, run_lean
+from float_cases import declared
+from float_verdicts import PROVED, REFUTED, Forged, Verdicts, rejected, run_lean, run_legal
 from test_float_inventory import compiler, need
 import test_region_float as floats
 
@@ -66,7 +65,7 @@ def reference(op, ty, w, x):
 def in_environment(name, lines, function="f"):
     """A module with one function in the environment `name`."""
     attribute, off, _ = ENVIRONMENTS[name]
-    text = fx.module({function: lines}, legalized=False).replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ")
+    text = declared(fx.module({function: lines}, legalized=False)).replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ")
     if off:
         mode = "machineFunctionInfo:\n  mode:\n" + "".join(f"    {k}: false\n" for k in off)
         text = text.replace("body:             |", mode + "body:             |")
@@ -462,23 +461,17 @@ class Execution(unittest.TestCase):
 class Compiler(unittest.TestCase):
     """LLVM accepts each function of the pairs before the legalizer. A pair that LLVM rejects is no evidence."""
 
-    def rejected(self, text):
-        argv = [str(self.llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir",
-                "-o", os.devnull, "-"]
-        run = subprocess.run(argv, input=text, capture_output=True, text=True)
-        return (run.stderr or f"exit code {run.returncode}")[:600] if run.returncode else None
-
     @classmethod
     def setUpClass(cls):
-        cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
+        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
 
     def refused(self, texts):
-        return {k: v for k, v in each(lambda k: (k, self.rejected(texts[k])), texts) if v}
+        return {k: v for k, v in each(lambda k: (k, rejected(texts[k])), texts) if v}
 
     def test_each_pair(self):
         """Also the pairs of 29A and 29B, which use the same fixtures, and the pairs of stage 29-C."""
         tables = dict(convert=CASES, float=floats.CASES, arith=float_arith_cases.build(), guarded={n: ((), *c) for n, c in convert_cases.GUARDED.items()})
-        found = self.refused({(title, n, side): fx.module({n: c[side]}, legalized=False) for title, cases in tables.items()
+        found = self.refused({(title, n, side): declared(fx.module({n: c[side]}, legalized=False)) for title, cases in tables.items()
                               for n, c in cases.items() for side in (1, 2)})
         # A generic operation cannot read an undefined register. The product refuses these pairs too.
         self.assertEqual(set(found), {("float", "undef_operand", 1), ("arith", "undef_add", 1)}, found)
@@ -489,7 +482,7 @@ class Compiler(unittest.TestCase):
     def test_a_read_without_a_live_in_is_rejected(self):
         """The check sees the defect that it is for."""
         lines = [s for s in CASES["trip_f16_f32"][1] if not s.startswith("liveins")]
-        self.assertIn("Using an undefined physical register", self.rejected(fx.module({"f": lines}, legalized=False)))
+        self.assertIn("Using an undefined physical register", rejected(fx.module({"f": lines}, legalized=False)))
 
 
 class Search(unittest.TestCase):
@@ -680,8 +673,8 @@ class Contexts(unittest.TestCase):
         for name in ENVIRONMENTS:
             jobs[name] = [in_environment(name, x, name) for x in CASES["fact_mask_ui"][1:3]]
         jobs["flush_refuted"] = [in_environment("f32_flush", x, "flush_refuted") for x in CASES["si_or_ui_i32_f32"][1:3]]
-        jobs["guarded"] = [fx.module({n: c[k] for n, c in convert_cases.GUARDED.items()}, legalized=False) for k in (0, 1)]
-        found = each(lambda name: run_texts(root / name, jobs[name]), jobs)
+        jobs["guarded"] = [declared(fx.module({n: c[k] for n, c in convert_cases.GUARDED.items()}, legalized=False)) for k in (0, 1)]
+        found = each(lambda name: run_legal(root / name, jobs[name]), jobs)
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in found for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, more in found for x in more}

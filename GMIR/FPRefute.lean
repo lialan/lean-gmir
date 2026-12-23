@@ -1190,12 +1190,13 @@ def FPWide.silentAlts (next : Nat) (coin : Option Nat) (a b : SVal) : FPWide →
     | none, none => quietAlts f next coin
     | some x, none | none, some x => if op.rule = .propagate then quietAlts f next coin else [.known x]
     | some _, some _ => [.bits (pattern next f.width fun _ => none)]
+  | .extremeIn _ _ _ f => [.bits (pattern next f.width fun _ => none)]
 
 /-- The outcomes for the choice `coin`, or for each choice. -/
 def FPWide.selected (o : FPWide) (coin : Option Nat) (x y z : Nat) : List (Option Nat) :=
   match coin with
-  | some n => o.outcomes (n % 2 == 1) (n / 2 ^ o.format.coins % 2 == 1) x y z
-  | none => o.outcomes true true x y z
+  | some n => o.outcomes (n % 2 == 1) (n / 2 ^ o.format.coins % 2 == 1) (n / 2 ^ FPExtreme.coins o.format % 2 == 1) x y z
+  | none => o.outcomes true true true x y z
 
 /-- The results of an operation of GMIR/FPWide.lean. An operation with two operands reads the first two. -/
 def wideAlts (o : FPWide) (next : Nat) (coin : Option Nat) (a b c : SVal) : List SVal :=
@@ -1225,7 +1226,7 @@ theorem wide_known {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z : 
   rw [e]
   refine (resultAlts_ok size z h v (o.extra env a b c) (o.ins a b c) n hc).mono fun r m => List.mem_flatMap.2 ⟨v, ?_, m⟩
   rcases hc with rfl | rfl
-  · exact o.outcomes_every _ _ _ _ _ mem
+  · exact o.outcomes_every _ _ _ _ _ _ mem
   · exact mem
 
 private theorem number_none {ρ : List Bool} {f : FPFormat} {v : SVal} {b : BitVec f.width} (g : v.Holds ρ (.val b))
@@ -1290,6 +1291,7 @@ private theorem wide_mixed {ρ : List Bool} {next : Nat} (size : ρ.length = nex
     rw [← ht] at qc nc
     clear hx hy ht hu hv hw qu qv qw
     cases o with
+    | extremeIn => exact .free size _
     | fma f =>
       have nan : (f.isNaN x || f.isNaN y || f.isNaN t) = true := by
         rcases sym with s | s | s
@@ -1332,7 +1334,7 @@ private theorem wide_mixed {ρ : List Bool} {next : Nat} (size : ρ.length = nex
         cases s : op.rule <;> simp only [s, qm, ite_true] at mem <;> cases List.mem_singleton.1 mem <;>
           simp only [ite_true, ite_false, reduceCtorEq] <;>
           first | exact full | exact .plain size (List.mem_singleton.2 rfl) rfl
-      simp only [FPWide.outcomes] at mem
+      simp only [FPWide.outcomes, FPExtreme.outcomes] at mem
       simp only [FPWide.silentAlts]
       cases ea : numberOperand f u with
       | none =>

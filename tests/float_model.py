@@ -1,5 +1,5 @@
-"""An independent executor for the MIR pairs of float_cases.py, mode_cases.py, float_arith_cases.py, float_wide_cases.py and
-convert_cases.py (Phase 2.9, batches A and B, and 29C01 to 29C07).
+"""An independent executor for the MIR pairs of float_cases.py, mode_cases.py, float_arith_cases.py, float_wide_cases.py,
+float_minmax_cases.py and convert_cases.py (Phase 2.9, batches A and B, and 29C01 to 29C07).
 
 It reads MIR text and uses no reader, graph, format table or semantics of the product. The numeric results come from
 float_reference.py, which rounds exact fractions. The NaN results are the text of LangRef.md at the model pin, "Behavior of
@@ -7,7 +7,8 @@ Floating-Point NaN values": the sign is free, and the rest is the preferred NaN,
 or an extra payload of the target.
 
 A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, except G_SELECT for
-the operand that it does not select. A poison result of the old side permits each result of the new side.
+the operand that it does not select. A poison result of the old side permits each result of the new side. Each instruction that reads a register of IMPLICIT_DEF gives it a
+value of its own, from a list that is the same for the two sides.
 
 `Target` has the things that LangRef leaves to a target, the denormal modes, and one reading of each open point of
 docs/phase29/forms.json. A verdict must be correct for each target and each reading.
@@ -22,7 +23,7 @@ import float_reference as ref
 
 FORMATS = dict(f16=(16, 10), bf16=(16, 7), f32=(32, 23), f64=(64, 52))
 WORDS = dict(half="f16", bfloat="bf16", float="f32", double="f64")
-POISON = "poison"
+POISON, LACK = "poison", "no value"
 
 
 class Target(NamedTuple):
@@ -39,6 +40,7 @@ class Target(NamedTuple):
     zeros: bool = False         # G_FMINNUM and G_FMAXNUM can return each of two zeros with different signs.
     signaling: bool = False     # They can return a NaN for a signaling NaN and a number.
     doubled: bool = False       # G_FMA of bf16 is the one of f32 and G_FPTRUNC.
+    obeyed: bool = False        # A minimum or maximum operation obeys the denormal modes.
 
     def modes(self, fmt):
         return self.single if fmt == "f32" else self.base
@@ -60,6 +62,9 @@ def targets(attribute, wide=False):
     parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in attribute.split(", "))
     pairs = {k: tuple((p.split("|") * 2)[:2]) for k, p in parts.items()}
     base = pairs.get("base", ("ieee", "ieee"))
+    if wide:
+        # No function of float_minmax_cases.py has a conversion or G_FCANONICALIZE.
+        return [t._replace(base=base, single=pairs.get("float", base), obeyed=x) for t in WIDE_TARGETS for x in (False, True)]
     return [t._replace(base=base, single=pairs.get("float", base), widened=w, mandated=m, same_sign=s, stepped=e)
             for t in TARGETS for w, e in ((False, False), (True, False), (True, True)) for m in (False, True) for s in (False, True)]
 
@@ -161,6 +166,11 @@ def wide(op, fmt, xs, target):
         else:
             found = ref.fma(fmt, *xs)
         return [found] if found != ref.NAN else nans(fmt, xs, target._replace(extra=target.extra + target.fused))
+    if target.obeyed:
+        # LangRef.md, "denormal_fpenv": a subnormal operand is a zero, and a subnormal result can become a zero.
+        out, given = target.modes(fmt)
+        found = wide(op, fmt, [flush(given, fmt, x) for x in xs], target._replace(obeyed=False))
+        return list(dict.fromkeys([*found, *(flush(out, fmt, y) for y in found)]))
     minimum, kind = op.startswith("G_FMIN"), op.replace("MAX", "MIN").removeprefix("G_FMIN")
     bad, good = [x for x in xs if nan(fmt, x)], [x for x in xs if not nan(fmt, x)]
     if not bad:
@@ -260,7 +270,9 @@ def outcomes(lines, entry, target):
     names = observed(blocks)
     todo = [("bb.0", 0, dict(entry), {}, None)]
     while todo:
-        here, k, regs, types, came = todo.pop()
+        here, k, regs, types, came, *own = todo.pop()
+        after = regs        # The registers for the next instruction. Only this instruction reads the values `own`.
+        regs = {**regs, **own[0]} if own else regs
         if k == len(blocks[here]) or blocks[here][k].startswith("S_ENDPGM"):
             found.add(tuple(regs[n] for n in names))
             continue
@@ -273,12 +285,19 @@ def outcomes(lines, entry, target):
             todo.append((s.split("%")[1], 0, regs, types, here))
             continue
         left, code = s.split(" = ", 1)
-        m = re.match(r"(%\w+):_\((\w+)\)", left)
+        m = re.match(r"(%\w+):\w+\((\w+)\)", left)
         name, ty = (m[1], m[2]) if m else (left, None)
         nneg, code = code.startswith("nneg "), code.removeprefix("nneg ")
         op, *_ = code.split()
         args = re.findall(r"[%$]\w[\w.]*", code)
-        if op == "G_PHI":
+        if lacking := [a for a in dict.fromkeys(args) if regs.get(a) == LACK]:
+            # Zero, 1, -1, 2 and a quiet NaN of f32.
+            some = itertools.product((0, 0x3f800000, 0xbf800000, 0x40000000, 0x7fc00001), repeat=len(lacking))
+            todo += [(here, k, after, types, came, dict(zip(lacking, row))) for row in some]
+            continue
+        if op == "IMPLICIT_DEF":
+            values = [LACK]
+        elif op == "G_PHI":
             values = [regs[args[args.index("%" + came) - 1]]]
         elif op == "G_CONSTANT":
             text = code.split()[-1]
@@ -330,7 +349,7 @@ def outcomes(lines, entry, target):
                 values = convert(src, ty, x, target)
             else:
                 raise ValueError(s)
-        todo += [(here, k + 1, {**regs, name: v}, {**types, name: ty}, came) for v in values]
+        todo += [(here, k + 1, {**after, name: v}, {**types, name: ty}, came) for v in values]
     return found
 
 
@@ -383,11 +402,19 @@ def permits(old, new):
         any(all(a in (POISON, b) for a, b in zip(x, y, strict=True)) for x in old) for y in new)
 
 
-def verdict(old, new, attribute=None):
-    """PROVED if each result of the new side is a result of the old side on the tested states, for each target. REFUTED if a
-    state of each target has another result. None if the targets differ."""
-    answers = set()
+def answers(old, new, attribute=None):
+    """For each target: each result of the new side is a result of the old side on the tested states."""
     text = "\n".join(s if isinstance(s, str) else "\n".join(s) for s in (old, new))
-    for target in targets(attribute, bool(WIDE.search(text))):
-        answers.add(all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old)))
-    return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(answers))
+    return {target: all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old))
+            for target in targets(attribute, bool(WIDE.search(text)))}
+
+
+def verdict(old, new, attribute=None):
+    """PROVED if `answers` is true for each target. REFUTED if a state of each target has another result. None if the targets differ."""
+    return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(set(answers(old, new, attribute).values())))
+
+
+def depends(old, new, field, attribute=None):
+    """Two targets that differ only in `field` give different answers."""
+    found = answers(old, new, attribute)
+    return any(x != y for s, x in found.items() for t, y in found.items() if s != t and s._replace(**{field: getattr(t, field)}) == t)

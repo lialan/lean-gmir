@@ -12,11 +12,14 @@ integration/float_ops.py has the three operations with an expression of their ow
   `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee`. region_float.py gives them a site.
 * G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT also have a site, with a key such as `G_FADD:f32`. They never trap: a division
   by zero has a result. They have a meaning in the default denormal modes only.
-* G_FMA and the eight minimum and maximum operations also have a site (float_wide.py), in the default modes only: the pin does not
-  say if an operation such as G_FMINNUM obeys a denormal mode (the open point `flush-minmax` of docs/phase29/forms.json). WAITS FOR
-  29-Dcore: other modes for these operations and for the arithmetic.
+* G_FMA and the eight minimum and maximum operations also have a site (float_wide.py). The key of a minimum or maximum operation
+  names its modes, as in `G_FMINNUM:f32:preservesign:preservesign`. The pin does not say if the operation obeys them (the open point
+  `flush-minmax` of docs/phase29/forms.json), so a claim holds for both readings. In `bf16` the legalizer makes three steps with
+  three flushes, so another mode is refused there (WAITS FOR 29-D). WAITS FOR 29-Dcore: other modes for G_FMA, G_FMAD and the
+  arithmetic.
 * G_FMAD is G_FMUL and then G_FADD, with one rounding each (GenericOpcodes.td, `LegalizerHelper::lowerFMad`). So it becomes these
-  two instructions (`fmad_steps` in GMIR/FPWideRules.lean).
+  two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `FPProgram.sequence` in
+  region_float.py gives the sum the value that the product selected.
 * G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN are functions of the bits of their operands (float_ops.py). An operand of `bf16` in
   the first two becomes the upper half of an `i32` value with the same number (`class_bfloat` and `units_bfloat` in
   GMIR/FPCompare.lean). An `i32` result of G_FCMP is the zero extension of the `i1` result (AMDGPU only).
@@ -182,20 +185,20 @@ def wide_operands(x):
 def wide_run(x, read, number):
     """One result for a target without extra payloads, in the first reading of the open points. Only tests execute a site."""
     values = [read(w, r) for w, r in wide_operands(x)]
-    return POISON if POISON in values else float_wide.run(x.op, FORMATS[x.a], values, number)
+    return POISON if POISON in values else float_wide.run(x.op, FORMATS[x.a], values, number, modes(x))
 
 
 def wide_numbers(x, read):
     values = [read(w, r) for w, r in wide_operands(x)]
     if POISON in values:
         return range(1)
-    return tuple({wide_run(x, read, n): n for n in reversed(float_wide.choices(x.op, FORMATS[x.a], values))}.values())
+    return tuple({wide_run(x, read, n): n for n in reversed(float_wide.choices(x.op, FORMATS[x.a], values, modes(x)))}.values())
 
 
 def wide_lean(x):
-    f = FORMATS[x.a]
-    op = f"(FPWide.{'fma' if x.op == 'fma' else 'extreme .' + x.op} {f.lean})"
-    return f"fun s n => siteValue₃ {x.w} ({op}.run env) (n % 2 ^ {f.coins + (x.op != 'fma')}) {' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}"
+    f, given = FORMATS[x.a], [MODES[m] for m in modes(x)]
+    op = f"(FPWide.{' '.join(['extremeIn', *given]) if given else 'extreme' if x.op != 'fma' else ''}{' .' * (x.op != 'fma')}{x.op} {f.lean})"
+    return f"fun s n => siteValue₃ {x.w} ({op}.run env) (n % 2 ^ {f.coins + (x.op != 'fma') + bool(given)}) {' '.join(f'(s {w} {r})' for w, r in wide_operands(x))}"
 
 
 FAMILY = Family(
@@ -219,6 +222,8 @@ FAMILY = Family(
         Site("root", ("a", "w", "dst", "src"), operands, arith_lean, 2, arith_run, arith_numbers),
         # G_FMA, or a minimum or maximum operation (`FPInst.wide`). The last one has its second operand two times.
         Site("wide", ("op", "a", "w", "dst", "x", "y", "z"), wide_operands, wide_lean, 4, wide_run, wide_numbers),
+        # A minimum or maximum operation in a denormal mode that is not the default one (`FPWide.extremeIn`).
+        Site("wideIn", ("given", "out", "op", "a", "w", "dst", "x", "y", "z"), wide_operands, wide_lean, 4, wide_run, wide_numbers),
         # G_SITOFP or G_UITOFP from `v` bits to the format `a` (`FPInst.int`).
         Site("int", ("op", "v", "a", "w", "dst", "src"), lambda x: [(x.v, x.src)], integer_value, 2, integer_run,
              lambda x, read: range(1)),
@@ -229,15 +234,15 @@ FAMILY = Family(
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
-           "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "test_arith_sites",
+           "test_float_minmax", "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "test_arith_sites",
            "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
            "tests/RegionFloatMemory.lean", "tests/RegionFused.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPMode.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean",
             "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
-            "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean", "GMIR/FPWideRules.lean",
-            "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
+            "GMIR/FPArithRules.lean", "GMIR/FPExtreme.lean", "GMIR/FPExtremeMode.lean", "GMIR/FPFused.lean", "GMIR/FPWide.lean",
+            "GMIR/FPWideRules.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
     lower=lower,
     project=project,
 )

@@ -1,21 +1,20 @@
 """G_FMA, G_FMAD, the minimum and maximum operations and products with two uses in the function pipeline (Phase 2.9, 29B10 to 29B13).
 
-`Semantics`, `Import` and `Search` use Python only. `Lean` runs tests/RegionFused.lean and compares the Python results with the Lean
-definitions. `Snapshots` runs the MachineVerifier of llc on both sides of each pair. `Production` runs `gmir diff` and strict replay
-on each pair of float_wide_cases.py. `HostFused`, `Extrema` and `Execution` test the executor of region_float.py, and `Ledger` tests
-float_ledger.py. A method `test_29bNN` has the acceptance ID 29BNN. `Environments` has functions with another
-mode. `Forgery` changes evidence and expects a rejection.
+`Semantics`, `Import` and `Search` use Python only. `Lean` compares the Python results with the Lean definitions. The theorems and
+their axioms are in tests/RegionFused.lean, which is a test of its own. `Snapshots` runs the MachineVerifier of llc on both sides of
+each pair. `Production` runs `gmir diff` and strict replay on each pair of float_wide_cases.py. `HostFused`, `Extrema` and `Execution`
+test the executor of region_float.py, and `Ledger` tests float_ledger.py. A method `test_29bNN` has the acceptance ID 29BNN.
+`Environments` has functions without a known environment. test_float_minmax.py has the denormal modes. `Forgery` changes evidence and
+expects a rejection.
 """
 import ctypes
 import importlib
 import itertools
 import json
 import math
-import os
 from pathlib import Path
 import random
 import re
-import subprocess
 import tempfile
 import unittest
 
@@ -24,22 +23,22 @@ import dependencies
 import float_model
 import float_reference as ref
 import float_wide
+import float_minmax_cases
 import float_wide_cases
 import region_float
 import region_float as rf
 import region_float_search as search
-import region_graph
 import region_program
+import region_replay
 from float_cases import boundary
 from float_format import FORMATS
 from float_ledger import AXIOM_LISTS, LEDGER
-from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, run_lean
+from float_verdicts import PROVED, REFUTED, Forged, Verdicts, graph_of, modules, rejected, run_lean, run_legal, undeclared
 from float_wide_cases import EXTREMA, FUSED, FUSION, NEEDS_ENVIRONMENT, OPEN
 from region_choice import behaviors, paths, refines
 from region_program import location
 from slots import each, slot
 from test_arith_sites import host_bits, patterns
-from test_choice_production import run_texts
 from test_float_inventory import compiler, need
 from test_float_sites import host
 
@@ -111,6 +110,9 @@ class Semantics(unittest.TestCase):
             if want in (PROVED, REFUTED) or name in OPEN:
                 with self.subTest(name):
                     self.assertEqual(float_model.verdict(old, new), want)
+                    if want is None:
+                        # The open point that the case names changes the answer, and nothing else is necessary for that.
+                        self.assertTrue(float_model.depends(old, new, OPEN[name]), OPEN[name])
 
 
 # The second reference: the C library and the host processor, and a table that was written from the texts of the pin. `Execution` runs
@@ -469,10 +471,6 @@ class Search(unittest.TestCase):
 
 
 class Lean(unittest.TestCase):
-    def test_theorems(self):
-        """29B10 to 29B13: the theorems, and their axioms."""
-        self.assertRegex(run_lean(self, "tests/RegionFused.lean").strip(), r"^8 theorems here, 32 in the library$")
-
     def test_the_python_results_are_the_lean_results(self):
         """`Semantics` compares the same Python functions with the reference."""
         rows = []
@@ -529,33 +527,62 @@ class Lean(unittest.TestCase):
 
 
 class Snapshots(unittest.TestCase):
-    """The MachineVerifier of the model pin accepts each function before the legalizer. A pair that LLVM rejects is no evidence."""
+    """The MachineVerifier of the model pin accepts each function before the legalizer. A pair that LLVM rejects is no evidence.
+    The class of test_float_minmax.py has other cases."""
+    cases = CASES
 
     @classmethod
     def setUpClass(cls):
-        cls.llc = need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
-
-    def rejected(self, text):
-        argv = [str(self.llc), "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx1250", "-run-pass=none", "-verify-machineinstrs", "-x", "mir",
-                "-o", os.devnull, "-"]
-        run = subprocess.run(argv, input=text, capture_output=True, text=True)
-        return (run.stderr or f"exit code {run.returncode}")[:600] if run.returncode else None
+        need(compiler(), "the compiler of docs/phase29/captures.json (GMIR_TEST_FLOAT_LLC)")
 
     def test_the_snapshots_are_valid_mir(self):
-        texts = {(n, side): fx.module({n: CASES[n][side]}, legalized=False) for n in CASES for side in (1, 2)}
-        found = {k: v for k, v in each(lambda k: (k, self.rejected(texts[k])), texts) if v}
-        # A generic operation cannot read an undefined register. The product refuses these pairs too.
-        self.assertEqual(set(found), {(n, 1) for n in CASES if n.startswith("undef_")}, found)
+        names = list(self.cases)
+        parts = [{n: self.cases[n] for n in names[k:k + 32]} for k in range(0, len(names), 32)]
+        texts = {(k, side): text for k, part in enumerate(parts) for side, text in enumerate(float_minmax_cases.texts(part))}
+        # llc stops at the first function that it rejects. The error names the function.
+        self.assertEqual({k: v for k, v in each(lambda k: (k, rejected(texts[k])), texts) if v}, {})
+
+    def test_a_wrong_function_in_a_module_is_rejected(self):
+        """The form of the reviewed `undef_` cases: a generic register without a class. The other functions of the module are correct."""
+        part = {n: self.cases[n] for n in list(self.cases)[:3]}
+        wrong = ["%1:_(f32) = G_FCONSTANT float f0x3F800000", "%4:_(f32) = G_FMINNUM %1, undef %7:_(f32)", "$vgpr0 = COPY %4(f32)"]
+        text, _ = float_minmax_cases.texts({**part, "wrong": ((), wrong, wrong, None)})
+        self.assertIn("Generic virtual register use cannot be undef", rejected(text))
+
+    def test_each_read_register_is_a_live_in(self):
+        """The function and its entry block declare each physical register that the function reads."""
+        declared = 0
+        for name, c in self.cases.items():
+            for text in float_minmax_cases.texts({name: c}):
+                self.assertEqual(undeclared(text), {})
+                declared += "= COPY $" in text
+        self.assertGreater(declared, 40)
 
     def test_a_read_without_a_live_in_is_rejected(self):
-        """The check sees the defect that it is for."""
+        """The checks see the defects that they are for, and no such text comes to `gmir diff`."""
         lines = [s for s in CASES["fuse"][1] if not s.startswith("liveins")]
-        self.assertIn("Using an undefined physical register", self.rejected(fx.module({"f": lines}, legalized=False)))
+        without = fx.module({"f": lines}, legalized=False)
+        self.assertIn("Using an undefined physical register", rejected(without))
+        # The MachineVerifier accepts a function that has the live-ins in its entry block only.
+        entry = fx.module({"f": CASES["fuse"][1]}, legalized=False)
+        self.assertIsNone(rejected(entry))
+        good = modules({"f": CASES["fuse"]})[0]
+        rows = "".join(f"  - {{ reg: '$vgpr{k}', virtual-reg: '' }}\n" for k in range(3))
+        self.assertIn(rows, good)
+        for bad in (without, entry, good.replace(rows, rows.split("\n", 1)[1]), good.replace("liveins: $vgpr0, ", "liveins: ")):
+            self.assertEqual(list(undeclared(bad)), ["f"])
+            for texts in ((bad, good), (good, bad)):
+                with self.assertRaisesRegex(AssertionError, "is no legal MIR: no live-in"):
+                    run_legal(Path("unused"), texts)
+        code = ["%1:_(f32) = G_FCONSTANT float 1.0", "%2:_(f32) = G_FNEG undef %7:_(f32)", "$vgpr0 = COPY %1(f32)"]
+        with self.assertRaisesRegex(AssertionError, "(?s)is no legal MIR: .*use cannot be undef"):
+            run_legal(Path("unused"), modules({"f": ((), code, code)}))
 
 
 @fx.real_library_check
 class Production(Verdicts, unittest.TestCase):
     cases, shards = CASES, 8
+    texts = staticmethod(float_minmax_cases.texts)
 
     def test_no_wrong_verdict(self):
         """Each pair has its expected verdict, and each other pair has none."""
@@ -563,7 +590,7 @@ class Production(Verdicts, unittest.TestCase):
         for want in (PROVED, REFUTED):
             self.decided(want, *(n for n, c in CASES.items() if c[3] == want))
         self.refused(*(n for n, c in CASES.items() if c[3] not in (PROVED, REFUTED)))
-        self.assertEqual({n for n, c in CASES.items() if c[3] is None}, OPEN)
+        self.assertEqual({n for n, c in CASES.items() if c[3] is None}, set(OPEN))
 
     def item(self, item, proved, refuted, undecided=0):
         """All pairs of a ledger item. The numbers are written here, so a lost pair is an error."""
@@ -603,18 +630,18 @@ class Production(Verdicts, unittest.TestCase):
 
 @fx.real_library_check
 class Environments(unittest.TestCase):
-    def test_no_verdict_with_another_mode(self):
-        """These operations have a meaning in the default modes only (`flush-minmax` of docs/phase29/forms.json). Strict replay agrees."""
+    def test_no_verdict_without_a_known_environment(self):
+        """The attribute and the machine mode of the second text do not agree. Strict replay gives the same answer."""
         for attribute in ("strictfp", "denormal_fpenv(preservesign)"):
             for name in NEEDS_ENVIRONMENT:
-                text = fx.module({name: CASES[name][1]}).replace(DEFAULT, DEFAULT + attribute + " ")
-                doc = region_graph.graph_of(text, name, "old").doc
+                text = modules({name: CASES[name]})[0].replace(DEFAULT, DEFAULT + attribute + " ")
+                doc = region_replay.project(text, name, "old")[2].doc
                 found = [u for i in doc["instrs"] for u in (i["effects"] or {}).get("unknowns", ())]
                 self.assertTrue(any(u.startswith("fp-") for u in found), (name, attribute, found))
-        texts = [fx.module({n: CASES[n][side] for n in NEEDS_ENVIRONMENT}).replace(
-            DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for side in (1, 2)]
+        texts = [text.replace(DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for text in modules(
+            {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
         with tempfile.TemporaryDirectory() as tmp, slot():
-            rows, manifests = run_texts(Path(tmp) / "0", texts)
+            rows, manifests = run_legal(Path(tmp) / "0", texts)
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
         for name in NEEDS_ENVIRONMENT:
             with self.subTest(name):
@@ -625,6 +652,7 @@ class Environments(unittest.TestCase):
 class Forgery(Forged, unittest.TestCase):
     """Strict replay rejects the evidence after each change, also with new digests. Lean itself rejects the changes in `lean`."""
     cases = CASES
+    texts = staticmethod(float_minmax_cases.texts)
 
     def test_forged_folds(self):
         def other_result(doc):
@@ -722,7 +750,7 @@ class Ledger(unittest.TestCase):
         # A production row has a verdict, and the other pairs of this file are the ones of OPEN.
         for key in IDS:
             self.assertTrue(all(CASES[n][3] in (PROVED, REFUTED) for n in LEDGER[key]["production"]))
-            self.assertLessEqual(set(LEDGER[key]["undecided"]), OPEN)
+            self.assertLessEqual(set(LEDGER[key]["undecided"]), set(OPEN))
 
     def test_each_theorem_and_test_exists(self):
         source = "\n".join(p.read_text() for p in sorted((fx.ROOT / "GMIR").glob("FP*.lean")))

@@ -9,6 +9,7 @@
     ("arith", op, f, w, dst, a, b)        G_FADD, G_FSUB, G_FMUL or G_FDIV
     ("root", f, w, dst, src)              G_FSQRT
     ("wide", op, f, w, dst, a, b, c)      G_FMA, or a minimum or maximum operation, which has its second operand two times
+    ("wideIn", given, out, op, f, w, dst, a, b, c)     a minimum or maximum operation in a denormal mode that is not the default one
     ("flip", f, w, dst, src)              the choice of `nsz`: a zero can have the other sign
     ("int", op, v, f, w, dst, src)        G_SITOFP or G_UITOFP from v bits to format f. It has one result
 
@@ -24,9 +25,9 @@ Rules of this module:
   `G_FPEXT:f16:f32`. An operation without such a key has no site and thus no meaning.
 * A conversion, G_FCANONICALIZE, an arithmetic operation, G_FSQRT and G_FCMP need a function whose snapshot shows
   the environment. A dynamic mode, `strictfp` or a missing IR function is a gap. For a conversion between two
-  formats and for G_FCANONICALIZE, the denormal modes become a part of the key and of the program, so a proof about
-  one mode is not a proof about another one. The others (`DEFAULT_ONLY`) have a meaning in the default modes only, and another
-  denormal mode is a gap. G_FCMP is in this rule because a mode that flushes inputs compares a subnormal value as
+  formats, for G_FCANONICALIZE and for a minimum or maximum operation (`WITH_MODES`), the denormal modes become a part of
+  the key and of the program, so a proof about one mode is not a proof about another one. The others (`DEFAULT_ONLY`)
+  have a meaning in the default modes only, and another denormal mode is a gap. G_FCMP is in this rule because a mode that flushes inputs compares a subnormal value as
   zero. G_IS_FPCLASS, G_FCOPYSIGN and the other bit operations need no environment (LangRef.md,
   `llvm.is.fpclass` and "Behavior of Floating-Point NaN values").
 * An instruction that reads or changes the environment is a gap, also if nothing uses its result.
@@ -69,8 +70,8 @@ from families.floats import CONVERSIONS, MODES
 from family import atom_width
 from float_arith import BINARY, arithmetic, square_root
 from float_format import (BFLOAT, CHOICES, DOUBLE, FORMATS, HALF, SINGLE, Format, Gap, carried, cast_value, constant as constant_bits,
-                          format_of, nan_result, rounded, value_at)
-from float_wide import EXTREMA, FUSED, RELAXED, WIDE
+                          flushed, format_of, nan_result, rounded, value_at)
+from float_wide import EXTREMA, FUSED, RELAXED, WIDE, is_wide
 from mir import Invalid
 # region_graph puts region_core on the path, so it comes before region_choice.
 from region_graph import architecture, check_operands, effects as effects_of, flags_of, integer, opcode_table, read_functions
@@ -91,8 +92,10 @@ ARITHMETIC = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA, float_flags.FL
 # The operations with a choice for which GMIR/FPArithRules.lean and GMIR/FPWideRules.lean have the rules of a composition.
 DECIDED = (*CONVERSIONS, *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
 COMPARISONS = ("G_FCMP", "G_IS_FPCLASS")
+# The operations whose key and site have the denormal modes of the function.
+WITH_MODES = (*CONVERSIONS, *EXTREMA)
 # These operations read or write subnormal values, and GMIR has their meaning in the default denormal modes only.
-DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, *EXTREMA, "G_FCMP", float_flags.FLIP)
+DEFAULT_ONLY = (*BINARY, "G_FSQRT", *FUSED, "G_FCMP", float_flags.FLIP)
 OPERATIONS = (*ARITHMETIC, *COMPARISONS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_BITCAST",
               *region_convert.KEYS)
 # These operations move or resize bits. They have the same meaning for a register with an FP type.
@@ -100,10 +103,10 @@ TRANSPARENT = ("COPY", "G_TRUNC", "G_ZEXT", "G_ANYEXT", "G_IMPLICIT_DEF", "IMPLI
 # If the production path cannot read a function, the effect of each of these operations names its own gap.
 NAMED = (*DECIDED, *COMPARISONS, *region_convert.KEYS, "G_FCOPYSIGN", "G_FNEG", "G_FABS", "G_FCONSTANT", "G_SELECT")
 # The operations of the production path that need the default environment.
-NEEDS_DEFAULT = ("G_FCMP", *BINARY, "G_FSQRT", *FUSED, *EXTREMA)
+NEEDS_DEFAULT = ("G_FCMP", *BINARY, "G_FSQRT", *FUSED)
 NO_EFFECTS = effects_of()
 # The kinds of sites, with the number of operands.
-OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, wide=3, flip=1, int=1)
+OPERANDS = dict(cast=1, canon=1, castIn=1, canonIn=1, arith=2, root=1, wide=3, wideIn=3, flip=1, int=1)
 # The Lean text of a mode or of a format.
 LEAN = {**MODES, **{name: f.lean for name, f in FORMATS.items()}}
 TEST = "(by decide +kernel)"
@@ -337,12 +340,12 @@ def no_modes():
 
 
 def modes_of(op, formats, read):
-    """The denormal modes of an operation of CONVERSIONS (`float_env.site_modes`). The default modes give ().
+    """The denormal modes of an operation of WITH_MODES (`float_env.site_modes`). The default modes give ().
 
     `read` gives the modes of the function, or it raises `Gap`.
     """
     try:
-        return float_env.site_modes(read(), *(f.name for f in formats))
+        return float_env.site_modes(read(), *(f.name for f in formats), key=op)
     except Gap as exc:
         raise Unsupported(str(exc)) from exc
 
@@ -387,7 +390,7 @@ def with_choice(ins, key):
 def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment, amdgpu=False, modes=no_modes):
     """The graph of the production path.
 
-    An operation of `DECIDED` gets a key with its formats and the effect of a choice. The key of a conversion also has its
+    An operation of `DECIDED` gets a key with its formats and the effect of a choice. The key of an operation of `WITH_MODES` also has its
     denormal modes: `modes()` gives the modes of the function (`float_env.read`), or it raises `Gap`.
     Another operation of ARITHMETIC keeps the effect `unmodeled-opcode`. Its key names the formats, because the
     types do not. An integer conversion names the reason `conversion_gap()` (`environment` without `default`). If there is
@@ -412,7 +415,7 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment, 
             raise Unsupported("fp-flags")
         if not kinds.isdisjoint(NEEDS_DEFAULT) and (reason := gap()):
             raise Unsupported(reason)
-        chosen = {name: modes_of(op, formats, modes) for name, (op, formats, _) in found.items() if op in CONVERSIONS}
+        chosen = {name: modes_of(op, formats, modes) for name, (op, formats, _) in found.items() if op in WITH_MODES}
     except (Unsupported, Invalid):
         return refused(doc, gap, conversion_gap, amdgpu, modes)
     blocked = not kinds.isdisjoint(region_convert.KEYS) and conversion_gap()
@@ -468,7 +471,7 @@ def refused(doc, gap, conversion_gap, amdgpu=False, modes=no_modes):
         if key in NAMED and (key != "G_SELECT" or ins["effects"] is None):
             try:
                 _, found = imported(dict(instrs=[typed], blocks=[], unknowns=[]), amdgpu)
-                if key in CONVERSIONS:
+                if key in WITH_MODES:
                     modes_of(*found[ins["id"]][:2], modes)      # It raises the reason.
                 reason = gap() if key in NEEDS_DEFAULT else conversion_gap() if key in region_convert.KEYS else None
                 if key in region_convert.KEYS and not reason and not (lanes and wide_integer(*found[ins["id"]])):
@@ -637,19 +640,21 @@ def conversion(ins):
     count = 2 if op in ("G_FPEXT", "G_FPTRUNC") else 1
     operands = 3 if op in FUSED else 2 if op in BINARY or op in EXTREMA else 1
     names, modes = words[:count], words[count:]
-    if modes and (op not in CONVERSIONS or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
+    if modes and (op not in WITH_MODES or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
         raise Unsupported("unmodeled-opcode")
     # `expanded` replaces each G_FMAD, so one that is left has no site.
     if op == "G_FMAD" or ins["flags"] or ins["writes"] or len(ins["defs"]) != 1 or not set(names) <= FORMATS.keys() \
             or (len(names), len(ins["reads"])) != (count, operands):
         raise Unsupported("unmodeled-opcode")
     a, b = FORMATS[names[0]], FORMATS[names[-1]]
-    if modes and op == "G_FCANONICALIZE" and a is BFLOAT:
+    if modes and (op == "G_FCANONICALIZE" or op in EXTREMA) and a is BFLOAT:
         # `FPInst.direct`: this operation has an `f32` value, and float_env.site_modes refuses it.
         raise Unsupported("unmodeled-opcode")
     if any(width(r["type"]) != a.width for r in ins["reads"]) or width(ins["defs"][0]) != b.width or \
             op == "G_FPEXT" and a.width >= b.width or op == "G_FPTRUNC" and a.width <= b.width:
         raise Unsupported("operand-type")
+    if modes and op in EXTREMA:
+        return ("wideIn", *modes, WIDE[op], *names, b.width), a.width
     kind = (("arith", BINARY[op]) if op in BINARY else ("wide", WIDE[op]) if op in WIDE else ("root",) if op == "G_FSQRT" else
             ("flip",) if op == float_flags.FLIP else
             (("canon" if op == "G_FCANONICALIZE" else "cast") + "In" * bool(modes),))
@@ -695,7 +700,7 @@ class FPProgram(ChoiceProgram):
         if any(a[0] != "in" or atom_width(a) != operand for a in atoms):
             raise Unsupported("unmodeled-opcode")
         registers = [a[1] for a in atoms]
-        if head[0] == "wide" and len(registers) == 2:
+        if is_wide(head) and len(registers) == 2:
             registers.append(registers[1])      # `FPWide.extreme` has its second operand two times.
         return [*sites, (*head, dst, *registers)]
 
@@ -773,7 +778,10 @@ def lean_name(name):
 def lean_op(inst):
     """The operation of a site: a `GMIR.FPOp`, a `GMIR.FPArithOp` and a format, or a `GMIR.FPWide`."""
     kind, names, _ = fields(inst)
-    require(kind in ("cast", "canon", "castIn", "canonIn", "root", "arith", "int", "wide"), "composition float step operation")
+    require(kind in ("cast", "canon", "castIn", "canonIn", "root", "arith", "int", "wide", "wideIn"), "composition float step operation")
+    if kind == "wideIn":
+        given, out, op, f = names
+        return f"(.extremeIn {MODES[given]} {MODES[out]} .{op} {FORMATS[f].lean})"
     if kind == "wide":
         return f"({'.fma' if names[0] == 'fma' else '.extreme .' + names[0]} {FORMATS[names[1]].lean})"
     text = " ".join(map(lean_name, names))
@@ -782,15 +790,15 @@ def lean_op(inst):
 
 def rule_of(name, inst):
     """The name of a rule that exists for one, two and three operands."""
-    return name + {"arith": "₂", "wide": "₃"}.get(inst[0], "")
+    return name + ("₂" if inst[0] == "arith" else "₃" if is_wide(inst) else "")
 
 
 def lean_fp(inst):
     if not is_fp(inst):
         return f".base ({lean_site(inst)})"
     kind, names, registers = fields(inst)
-    head = lean_op(inst) if kind == "wide" else " ".join(map(lean_name, names))
-    return " ".join([f".{kind}", head, *map(str, registers)])
+    head = lean_op(inst) if is_wide(inst) else " ".join(map(lean_name, names))
+    return " ".join([f".{'wide' if is_wide(inst) else kind}", head, *map(str, registers)])
 
 
 # Steps of a composition
@@ -857,7 +865,7 @@ def fold(step, inst, facts):
 
 
 def fold_wide(step, inst, facts):
-    require(inst[0] == "wide", "composition float step operation")
+    require(is_wide(inst), "composition float step operation")
     return folded(step, inst, facts, dict(x="left", y="right", z="third"))
 
 
@@ -867,7 +875,7 @@ def folded(step, inst, facts, operands):
     mates = step["mates"]
     require(type(mates) is list and all(type(y) is int and y >= 0 for y in mates), "composition float step mates")
     tests = " ".join([TEST] * (3 + len(operands)))
-    result = "r" if inst[0] == "wide" else "c"
+    result = "r" if is_wide(inst) else "c"
     return (f"{rule_of('.constant', inst)}{given} (k := {k}) ({result} := {c}) (ys := {lean_list(map(str, mates))}) {lean_op(inst)} "
             f"{tests}"), kept(inst, facts)
 
@@ -901,17 +909,22 @@ def relax(olds, news, facts):
     """G_FMINNUM on the old side and G_FMINIMUMNUM on the new side, or the same for the maximum."""
     (a,), (b,) = olds, news
     require(relaxes(a, b), "composition float step operation")
-    return f".relax₃ .{a[1]} .{b[1]} (f := {FORMATS[a[2]].lean}) {TEST} {TEST} {TEST} {TEST} {TEST}", kept(a, facts)
+    (op, f, modes), (other, *_) = float_wide.parts(a), float_wide.parts(b)
+    rule = " ".join([".relaxIn₃", *(MODES[m] for m in modes)] if modes else [".relax₃"])
+    return f"{rule} .{op} .{other} (f := {f.lean}) {TEST} {TEST} {TEST} {TEST} {TEST}", kept(a, facts)
 
 
 def relaxes(a, b):
     """The operation of the new side has a subset of the results of the one of the old side (`relax_results`)."""
-    return a[0] == b[0] == "wide" and RELAXED.get(a[1]) == b[1] and a[2:4] == b[2:4]
+    if not (is_wide(a) and is_wide(b)):
+        return False
+    (op, *form), (other, *same) = float_wide.parts(a), float_wide.parts(b)
+    return RELAXED.get(op) == other and form == same
 
 
 def new_fold(step, inst, facts):
     """An operation of the new side on constants. Its result is one number, so each execution has it."""
-    values, count = step["values"], {"arith": 2, "wide": 3}.get(inst[0])
+    values, count = step["values"], {"arith": 2, "wide": 3, "wideIn": 3}.get(inst[0])
     require(type(values) is list and len(values) == count and all(type(v) is int and v >= 0 for v in values),
             "composition float step values")
     given = " ".join(f"({name} := {v})" for name, v in zip("xyz", values))
@@ -1041,7 +1054,7 @@ def with_sites(graph, modes, conversion_gap, amdgpu=False):
     def site(ins, op, formats, value):
         if op in region_convert.KEYS:
             return with_choice(ins, integer_key(op, formats, value))
-        return with_choice(ins, site_key(op, formats, modes_of(op, formats, lambda: modes) if op in CONVERSIONS else ()))
+        return with_choice(ins, site_key(op, formats, modes_of(op, formats, lambda: modes) if op in WITH_MODES else ()))
     graph = written(graph, found, site)
     return graph, both_parts(graph, licence)
 
@@ -1070,8 +1083,8 @@ def program_of(text, name, side="old"):
 class Env(NamedTuple):
     """`GMIR.FPEnv` with finite tables: (operation key, operand) to its extra payloads, and the name of a
     format to the (sign, payload) of its only canonical NaN. `zeros` and `signaling` are the open points of
-    G_FMINNUM and G_FMAXNUM, and `doubled` is the one of G_FMA in bf16. The other four are the open points of the denormal
-    modes (`float_format.READINGS`)."""
+    G_FMINNUM and G_FMAXNUM, and `doubled` is the one of G_FMA in bf16. With `flushed` a minimum or maximum operation obeys
+    the denormal modes. The other four are the open points of the denormal modes (`float_format.READINGS`)."""
     extra: dict = {}
     canonical: dict = {}
     zeros: bool = False
@@ -1081,6 +1094,7 @@ class Env(NamedTuple):
     same_sign: bool = False
     stepped: bool = False
     doubled: bool = False
+    flushed: bool = False
 
     @property
     def reading(self):
@@ -1228,6 +1242,25 @@ class Extreme(Choice):
         return tuple({self(x, y, z, n): n for n in reversed(every)}.values())
 
 
+class ExtremeIn(NamedTuple):
+    """`GMIR.extremeIn`: `run` in the input mode and the output mode `modes`. The top bit of a choice flushes a subnormal result."""
+    run: Extreme
+    modes: tuple
+
+    def read(self, x):
+        return flushed(self.modes[0], self.run.f, x) if self.run.env.flushed else x
+
+    def __call__(self, x, y, z, n):
+        f, top = self.run.f, self.run.f.coins + 1
+        value = self.run(self.read(x), self.read(y), z, n % (1 << top))
+        return flushed(self.modes[1], f, value) if self.run.env.flushed and n >> top & 1 else value
+
+    def numbers(self, x, y, z):
+        some = self.run.numbers(self.read(x), self.read(y), z)
+        every = [*some, *(n | 1 << self.run.f.coins + 1 for n in some)]
+        return tuple({self(x, y, z, n): n for n in reversed(every)}.values())
+
+
 class Flip(NamedTuple):
     """`GMIR.flipRun`: an odd choice changes the sign of a zero."""
     f: Format
@@ -1262,6 +1295,9 @@ def compiled(inst, env):
     if kind == "wide":
         # `FPWide.coins`
         coins, run = (coins, Fma(env, f)) if names[0] == "fma" else (coins + 1, Extreme(env, names[0], f))
+    elif kind == "wideIn":
+        given, out, op, _ = names
+        coins, run = coins + 2, ExtremeIn(Extreme(env, op, f), (given, out))
     elif kind == "arith":
         run = Arith(env, names[0], f)
     elif kind == "flip":

@@ -13,7 +13,7 @@ import re
 import convert_cases
 import float_model
 import region_fixtures as fx
-from float_cases import KEYWORD, WIDTH, canonical, keep, live, number, observed, trip
+from float_cases import KEYWORD, WIDTH, canonical, declared, keep, live, number, observed, trip
 
 PROVED, REFUTED = "PROVED", "REFUTED"
 PAIRS = [(a, b) for a in WIDTH for b in WIDTH if WIDTH[a] != WIDTH[b]]
@@ -322,4 +322,4 @@ def moded(functions):
         extra = f"denormal_fpenv({attribute}) " if attribute else ""
         groups += f"  attributes #{k} = {{ {extra}{group[1]} }}\n"
         parts[k - 1] = parts[k - 1].replace("body:", machine_mode(attribute) + "body:", 1)
-    return "---\nname:".join([head.replace(group[0], groups), *parts])
+    return declared("---\nname:".join([head.replace(group[0], groups), *parts]))

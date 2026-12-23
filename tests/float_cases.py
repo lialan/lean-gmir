@@ -36,6 +36,17 @@ def live(*sides):
     return tuple(t if isinstance(s, str) else t.split("\n") for s, t in zip(sides, texts, strict=True))
 
 
+def declared(text):
+    """A module text in which each function also declares the live-ins of its entry block, as MIRPrinter does."""
+    head, *parts = text.split("---\nname:")
+    for k, part in enumerate(parts):
+        registers = [r for line in re.findall(r"^ +liveins: (.*)$", part, re.M)[:1] for r in line.split(", ")]
+        if registers:
+            rows = "liveins:\n" + "".join(f"  - {{ reg: '{r}', virtual-reg: '' }}\n" for r in registers)
+            parts[k] = part.replace("body:", rows + "body:", 1)
+    return "---\nname:".join([head, *parts])
+
+
 def constants(ty, values, spelling):
     """Each value of `values` in its own register. `spelling` writes one instruction list for a value and a register."""
     w, lines, copies = WIDTH[ty], [], []

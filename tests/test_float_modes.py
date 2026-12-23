@@ -30,12 +30,12 @@ import region_graph
 import region_program
 import region_replay
 from float_env import Mode, Modes
+from float_verdicts import run_legal
 from float_format import FORMATS, READINGS, Gap, fixed, permitted, value_at
 from mode_cases import LIMITS, limited, machine_mode, moded
 from region_core.canon import RegionError, loads
 from slots import each, slot
 import traps
-from test_choice_production import run_texts
 from test_flags import AXIOMS, environment, gmir, replay
 from test_float_inventory import compiler, need
 from test_region_replay import edit, reseal
@@ -459,7 +459,7 @@ class Lean(unittest.TestCase):
                     rows.append(f"(FPOp.fixed (.{kind} {given} {formats}) {x} {n} == {f'some {value}' if value is not None else 'none'})")
                     if not f.is_nan(x):
                         for reading in READINGS:
-                            env = "⟨fun _ _ _ => false, fun _ => .none, " + ", ".join(str(r).lower() for r in reading) + ", false, false, false⟩"
+                            env = "⟨fun _ _ _ => false, fun _ => .none, " + ", ".join(str(r).lower() for r in reading) + ", false, false, false, false⟩"
                             rows.append(f"({kind} {env} {given} {formats} {x} {n} == {value_at(f, g, x, n, modes, reading)})")
         parts = [rows[k:k + 150] for k in range(0, len(rows), 150)]
         self.lean(text="import GMIR.FPProgram\nopen GMIR\nset_option maxRecDepth 100000\n" + "".join(
@@ -473,7 +473,7 @@ class Production(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        parts = each(lambda k: run_texts(cls.root / str(k), texts(list(CASES)[k::SHARDS])), range(SHARDS))
+        parts = each(lambda k: run_legal(cls.root / str(k), texts(list(CASES)[k::SHARDS])), range(SHARDS))
         cls.enterClassContext(slot())
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
@@ -576,7 +576,7 @@ class RealCanonicalize(unittest.TestCase):
         self.assertEqual(len(re.findall(r"_\(bf16\) = G_FCANONICALIZE", texts[0])), len(self.PAIRS))
         with tempfile.TemporaryDirectory() as tmp:
             with slot():
-                rows, manifests = run_texts(Path(tmp) / "0", texts)
+                rows, manifests = run_legal(Path(tmp) / "0", texts)
             replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
         self.assertEqual((set(rows), set(replays)), (set(self.PAIRS),) * 2)
         for name, (_, _, want) in self.PAIRS.items():
@@ -593,7 +593,7 @@ class RealCanonicalize(unittest.TestCase):
 @fx.real_library_check
 class Limits(unittest.TestCase):
     """Pairs without a function verdict: 29A11 with two environments, 29A12, and the statements of `gmir verify`."""
-    NEGATED = ["%0:_(i32) = COPY $vgpr0", "%1:_(f32) = G_BITCAST %0(i32)"]
+    NEGATED = ["bb.0:", "liveins: $vgpr0", "%0:_(i32) = COPY $vgpr0", "%1:_(f32) = G_BITCAST %0(i32)"]
     ADDED = [*NEGATED, "%2:_(f32) = G_FADD %1, %1", "$vgpr0 = COPY %2(f32)"]
     # This opcode has no meaning in each environment, so the two graphs are the same.
     SINE = [*NEGATED, "%2:_(f32) = G_FSIN %1", "$vgpr0 = COPY %2(f32)"]
@@ -605,7 +605,7 @@ class Limits(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.root = Path(cls.tmp.name)
-        fold = [float_cases.trip("f16"), float_cases.keep("f16")]
+        fold = float_cases.live(float_cases.trip("f16"), float_cases.keep("f16"))
         # Name: (old body, old attribute), (new body, new attribute), the reason.
         cls.pairs = {
             "two_modes": ((fold[0], None), (fold[1], "preservesign"), "target-mismatch"),
@@ -622,7 +622,7 @@ class Limits(unittest.TestCase):
                                       "fp-environment: a denormal mode that is not the default one")
         cls.pairs["same_mode"] = ((cls.ADDED, "preservesign"), (cls.ADDED, "preservesign"), None)
         with slot():
-            cls.rows, manifests = run_texts(cls.root / "0", [moded({n: p[k] for n, p in cls.pairs.items()}) for k in (0, 1)])
+            cls.rows, manifests = run_legal(cls.root / "0", [moded({n: p[k] for n, p in cls.pairs.items()}) for k in (0, 1)])
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
 
     def refused(self, *names):
@@ -824,7 +824,7 @@ class Forgery(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         cls.names = ["trip_f16_default", "trip_f16_flush32", "trip_f16_flush", "canonicalize_bfloat", "canonicalize_bfloat_wrong"]
         with slot():
-            run_texts(cls.root / "0", texts(cls.names))
+            run_legal(cls.root / "0", texts(cls.names))
         cls.out = cls.root / "0/out"
 
     def copied(self, name):

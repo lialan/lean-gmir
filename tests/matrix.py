@@ -79,6 +79,7 @@ MODULES = dict(
     test_region_float=(12, 3),
     test_region_arith=(12, 3),
     test_region_fused=(12, 3),
+    test_float_minmax=(12, 3),
     test_region_convert=(12, 3),
     test_float_modes=(12, 3),
     test_coverage=(12, 1),

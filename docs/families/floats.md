@@ -91,7 +91,7 @@ after `float:` is for `f32` only. A function without the attribute has `ieee|iee
 `castIn_via_iff` prove that the executable results are exactly the permitted ones. With `ieee` modes, `castIn_ieee` and `canonIn_ieee` give the
 operations of the default environment.
 
-The modes are a part of a conversion and of `G_FCANONICALIZE`: `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee` has the input mode, the input mode and
+The modes are a part of a conversion, of `G_FCANONICALIZE` and of a minimum or maximum operation: `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee` has the input mode, the input mode and
 the `f32` output mode in the reading `flush-widened`, and the output mode. Thus they are in the program that Lean checks, in the claim and in the
 evidence. Two modes give two programs, and a proof of one says nothing about the other. An operation with default modes has the
 short key.
@@ -112,6 +112,8 @@ and a refutation hold in each reading. These pairs get no verdict:
 - `G_FCANONICALIZE` with an output flush and the input mode `ieee`: one text permits the flush, and one text demands it
   (`flush-canonicalize`).
 - `G_FCANONICALIZE` in the mode `positivezero`: the sign of the zero for a negative subnormal value.
+- A minimum or maximum operation that reads or returns a subnormal value, if the answer depends on the flush (`flush-minmax`,
+  [fused.md](../phase29/fused.md)).
 - `G_FCANONICALIZE` of `bf16`, if a mode of `bf16` or `f32` is not `ieee`: the reason is `fp-environment-open`. See the text
   below the next table.
 
@@ -264,8 +266,9 @@ These forms give no verdict, with a reason:
 - A fast-math flag on a conversion or on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`), an undef operand (`fp-undef-operand`), a vector (`unmodeled-type`).
 - An operation of `FPProgram` without a production rule, and each other floating-point operation (`unmodeled-opcode`).
 - For a conversion or `G_FCANONICALIZE`, an environment of the table above. Sign operations and constants have no environment.
-- For `G_FCANONICALIZE` of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee` (`fp-environment-open`).
-- For a comparison and for arithmetic, each environment that is not the default one (`fp-environment`), also a denormal mode that
+- For `G_FCANONICALIZE` and a minimum or maximum operation of `bf16`, each denormal mode of `bf16` or `f32` that is not `ieee`
+  (`fp-environment-open`).
+- For a comparison and for other arithmetic, each environment that is not the default one (`fp-environment`), also a denormal mode that
   a conversion accepts. The default one has `ieee|ieee` denormal modes, no `strictfp`, and the IEEE bit.
 - The new side adds a conversion that no old conversion covers, also if the operand is a constant number. `gmir diff` finds
   a counterexample if there is one.

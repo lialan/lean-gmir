@@ -213,6 +213,8 @@ structure FPEnv where
   signaling : Bool
   /-- `G_FMA` of `bf16` has two roundings: the one of `f32`, then the one of `bf16` (GMIR/FPFused.lean). -/
   doubled : Bool
+  /-- A minimum or maximum operation obeys the denormal modes (GMIR/FPExtremeMode.lean has the texts). -/
+  flushed : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

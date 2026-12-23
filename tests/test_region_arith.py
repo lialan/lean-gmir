@@ -26,9 +26,8 @@ import region_program
 import region_replay
 from float_arith_cases import CLASSES, NEEDS_ENVIRONMENT, PREDICATES, WIDTH, inverse, swapped
 from float_format import FORMATS
-from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, graph_of, run_lean
+from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, graph_of, modules, run_lean, run_legal
 from slots import slot
-from test_choice_production import run_texts
 from test_flags import AXIOMS
 
 CASES = float_arith_cases.build()
@@ -336,10 +335,10 @@ class Production(Verdicts, unittest.TestCase):
 class Environments(unittest.TestCase):
     def test_no_verdict_with_another_mode(self):
         """A flushed subnormal number compares as zero, so a comparison and arithmetic get no verdict. Strict replay agrees."""
-        texts = [fx.module({n: CASES[n][side] for n in NEEDS_ENVIRONMENT}).replace(
-            DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for side in (1, 2)]
+        texts = [text.replace(DEFAULT, DEFAULT + "denormal_fpenv(preservesign) ") for text in modules(
+            {n: CASES[n] for n in NEEDS_ENVIRONMENT})]
         with tempfile.TemporaryDirectory() as tmp, slot():
-            rows, manifests = run_texts(Path(tmp) / "0", texts)
+            rows, manifests = run_legal(Path(tmp) / "0", texts)
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
         for name, needed in NEEDS_ENVIRONMENT.items():
             with self.subTest(name):
@@ -355,7 +354,7 @@ class Memory(unittest.TestCase):
 
     @staticmethod
     def body(*code, value):
-        return ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(f32) = COPY $vgpr4", "%2:_(f32) = COPY $vgpr5", *code,
+        return ["bb.0:", "liveins: $vgpr0_vgpr1, $vgpr4, $vgpr5", "%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(f32) = COPY $vgpr4", "%2:_(f32) = COPY $vgpr5", *code,
                 f"G_STORE {value}, %0(p1) :: (store (s32), addrspace 1)", "S_ENDPGM 0"]
 
     def test_verdicts_and_strict_replay(self):
@@ -368,9 +367,9 @@ class Memory(unittest.TestCase):
             exchanged=(compare("ogt", "%1", "%2"), compare("olt", "%2", "%1"), PROVED),
             other_relation=(compare("ogt", "%1", "%2"), compare("olt", "%1", "%2"), REFUTED),
             addition=(add("%1", "%2"), add("%2", "%1"), "UNSUPPORTED"))
-        texts = [memory_cases.module({n: p[side] for n, p in pairs.items()}) for side in (0, 1)]
+        texts = [float_cases.declared(memory_cases.module({n: p[side] for n, p in pairs.items()})) for side in (0, 1)]
         with tempfile.TemporaryDirectory() as tmp, slot():
-            rows, manifests = run_texts(Path(tmp) / "0", texts)
+            rows, manifests = run_legal(Path(tmp) / "0", texts)
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
         for name, (_, _, want) in pairs.items():
             with self.subTest(name):

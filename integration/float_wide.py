@@ -1,14 +1,15 @@
 """Executable copy of GMIR/FPWide.lean: G_FMA and the eight minimum and maximum operations (Phase 2.9, B3).
 
 The search and the tests use it, and a proof never does. An outcome is a number, or None for a NaN of the operands. `outcomes`
-lists them for ALL readings of the open points `bf16-fused`, `minnum-zero` and `minnum-snan` of docs/phase29/forms.json, so a
-result that depends on a reading has more than one outcome. tests/test_region_fused.py compares this file with an independent
-reference and with Lean.
+lists them for ALL readings of the open points `bf16-fused`, `minnum-zero`, `minnum-snan` and `flush-minmax` of
+docs/phase29/forms.json, so a result that depends on a reading has more than one outcome. `modes` is the input mode and the output
+mode of a minimum or maximum operation, or () for the default ones (`FPWide.extremeIn`). tests/test_region_fused.py and
+tests/test_float_minmax.py compare this file with an independent reference and with Lean.
 
 G_FMAD has no site: region_float.py writes it as G_FMUL and then G_FADD (`fmad_steps` in GMIR/FPWideRules.lean).
 """
 import float_arith
-from float_format import BFLOAT, FORMATS, SINGLE, cast_value, nan_result, rounded
+from float_format import BFLOAT, FORMATS, SINGLE, cast_value, flushed, nan_result, rounded
 
 # The opcode -> the constructor of `GMIR.FPExtreme`.
 EXTREMA = {"G_FMINNUM": "minnum", "G_FMAXNUM": "maxnum", "G_FMINNUM_IEEE": "minnum_ieee", "G_FMAXNUM_IEEE": "maxnum_ieee",
@@ -61,8 +62,12 @@ def nan_operands(op, f, xs):
     return [f.nan(f.sign(x), 1, f.payload(x)) if RULES.get(op) == "ieee" and f.is_nan(x) else x for x in xs]
 
 
-def outcomes(op, f, xs, low=True, high=True):
-    """`FPWide.outcomes`. `low` and `high` are the bits of a choice number that select a number."""
+def outcomes(op, f, xs, low=True, high=True, last=True, modes=()):
+    """`FPWide.outcomes`. `low` and `high` are the bits of a choice number that select a number, and `last` flushes a result."""
+    if modes:
+        given, out = modes
+        read = outcomes(op, f, [flushed(given, f, x) for x in xs], low, high)
+        return [*outcomes(op, f, xs, low, high), *read, *(v if v is None else flushed(out, f, v) for v in read if last)]
     x, y, z = xs
     if op == "fma":
         return [None] if any(map(f.is_nan, xs)) else [fused(f, x, y, z), fused_twice(x, y, z) if f == BFLOAT else fused(f, x, y, z)]
@@ -79,9 +84,10 @@ def outcomes(op, f, xs, low=True, high=True):
     return [pick(f, maximum, x, y)]
 
 
-def selected(op, f, xs, coin):
+def selected(op, f, xs, coin, modes=()):
     """`FPWide.selected`: the outcomes for the choice number `coin`, or for each one."""
-    return outcomes(op, f, xs) if coin is None else outcomes(op, f, xs, coin % 2 == 1, coin >> f.coins & 1 == 1)
+    bits = () if coin is None else (coin % 2 == 1, coin >> f.coins & 1 == 1, coin >> f.coins + 1 & 1 == 1)
+    return outcomes(op, f, xs, *bits, modes=modes)
 
 
 def nan_fixed(op, f, xs, n):
@@ -90,32 +96,35 @@ def nan_fixed(op, f, xs, n):
     return None if n >> 1 & 3 == 3 else nan_result(f, (), float_arith.nans(f, nan_operands(op, f, xs)), n)
 
 
-def exact(op, f, xs):
+def exact(op, f, xs, modes=()):
     """The result if it is one number for each choice and each reading, else None."""
-    found = set(outcomes(op, f, xs))
+    found = set(outcomes(op, f, xs, modes=modes))
     return found.pop() if len(found) == 1 else None
 
 
-def permitted(op, f, xs, n):
+def permitted(op, f, xs, n, modes=()):
     """`FPWide.fixed`: the result for the choice `n` that each environment has, or None."""
-    first, *rest = selected(op, f, xs, n)
+    first, *rest = selected(op, f, xs, n, modes)
     if any(v != first for v in rest):
         return None
     return nan_fixed(op, f, xs, n) if first is None else first
 
 
-def choices(op, f, xs):
-    """Choice numbers that give each result of `permitted`."""
-    some = outcomes(op, f, xs)
+def choices(op, f, xs, modes=()):
+    """Choice numbers that give each result of `permitted`, and each result of `run` in each reading."""
+    some = outcomes(op, f, xs, modes=modes)
     if len(set(some)) == 1 and some[0] is not None:
         return range(1)
     count = len(float_arith.nans(f, nan_operands(op, f, xs)))
     small = [0, 1, *(8 * k + 2 * case + s for k in range(count) for case in (1, 2) for s in (0, 1))]
-    return [n | bit << f.coins for bit in ((0,) if op == "fma" else (0, 1)) for n in small]
+    return [n | bit << f.coins for bit in range(1 if op == "fma" else 4 if modes else 2) for n in small]
 
 
-def run(op, f, xs, n, zeros=False, signaling=False, doubled=False):
-    """`FPWide.run` for a target without extra payloads, in one reading of the open points."""
+def run(op, f, xs, n, modes=(), zeros=False, signaling=False, doubled=False, obeyed=False):
+    """`FPWide.run` for a target without extra payloads, in one reading of the open points. `obeyed` is `FPEnv.flushed`."""
+    if modes and obeyed:
+        value = run(op, f, [flushed(modes[0], f, x) for x in xs], n, (), zeros, signaling)
+        return flushed(modes[1], f, value) if n >> f.coins + 1 & 1 else value
     if op == "fma":
         found = outcomes(op, f, xs)
         value = found[-1] if doubled else found[0]
@@ -142,6 +151,10 @@ def returned(op, f, regs, values):
     return None
 
 
-def format_of(inst):
-    """The operation and the format of a site `("wide", op, a, w, dst, x, y, z)`."""
-    return inst[1], FORMATS[inst[2]]
+def is_wide(inst):
+    return inst[0] in ("wide", "wideIn")
+
+
+def parts(inst):
+    """The operation, the format and the modes of `("wide", op, a, w, dst, x, y, z)` or `("wideIn", given, out, op, a, w, ...)`."""
+    return (inst[3], FORMATS[inst[4]], inst[1:3]) if inst[0] == "wideIn" else (inst[1], FORMATS[inst[2]], ())

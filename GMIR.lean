@@ -92,6 +92,7 @@ import GMIR.FPFold
 import GMIR.FPArith
 import GMIR.FPArithRules
 import GMIR.FPExtreme
+import GMIR.FPExtremeMode
 import GMIR.FPFused
 import GMIR.FPWide
 import GMIR.FPWideRules

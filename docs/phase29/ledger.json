@@ -39,7 +39,7 @@
   {
    "case": "29B12.pairs",
    "stage": "29-B",
-   "reason": "No expectation changed. 50 of the 56 pairs are refuted, and 2 are the refinements. The other 4 pairs (G_FMINNUM to G_FMINNUM_IEEE, G_FMINIMUMNUM to G_FMINNUM, and the same for the maximum) depend on minnum-snan or minnum-zero. They have a distinguishing input in one reading and are correct in another one (ieee_differs, ieee_replaces, num_differs and num_replaces in tests/RegionFused.lean), so the decision of the open point gives no verdict."
+   "reason": "No expectation changed. 50 of the 56 pairs are refuted, and 2 are the refinements. The other 4 pairs (G_FMINNUM to G_FMINNUM_IEEE, G_FMINIMUMNUM to G_FMINNUM, and the same for the maximum) depend on minnum-snan or minnum-zero. They have a distinguishing input in one reading and are correct in another one (ieee_differs, ieee_replaces, num_differs, num_differs_ordered and num_replaces in tests/RegionFused.lean), so the decision of the open point gives no verdict."
   }
  ],
  "items": {
@@ -1055,7 +1055,9 @@
      "evidence": [
       "test_region_fused.Production.test_29b11",
       "test_region_fused.Semantics.test_the_expected_verdicts",
-      "tests/RegionFused.lean"
+      "tests/RegionFused.lean",
+      "test_float_minmax.Import.test_the_two_steps_share_a_value",
+      "test_float_minmax.Production.test_no_wrong_verdict"
      ]
     },
     "equal": {
@@ -1101,7 +1103,8 @@
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Semantics.test_the_expected_verdicts",
-      "tests/RegionFused.lean"
+      "tests/RegionFused.lean",
+      "test_float_minmax.Production.test_no_wrong_verdict"
      ]
     },
     "one_nan": {
@@ -1111,7 +1114,8 @@
      "evidence": [
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Semantics.test_the_expected_verdicts",
-      "tests/RegionFused.lean"
+      "tests/RegionFused.lean",
+      "test_float_minmax.Production.test_no_wrong_verdict"
      ]
     },
     "two_nans": {
@@ -1165,7 +1169,9 @@
       "test_region_fused.Production.test_29b12",
       "test_region_fused.Forgery.test_forged_relaxation",
       "test_region_fused.Semantics.test_the_expected_verdicts",
-      "tests/RegionFused.lean"
+      "tests/RegionFused.lean",
+      "test_float_minmax.Production.test_no_wrong_verdict",
+      "test_float_minmax.Forgery.test_forged_relaxation"
      ]
     }
    }
@@ -3738,11 +3744,23 @@
   },
   {
    "marker": "WAITS FOR 29-Dcore",
-   "form": "G_FMA, G_FMAD and the eight minimum and maximum operations in a denormal mode that is not the default one, with the open point flush-minmax",
+   "form": "G_FMA and G_FMAD in a denormal mode that is not the default one",
    "answer": "No verdict, reason fp-environment",
-   "reason": "These operations have the default environment only, as the arithmetic of stage 29-Bcore. A mode of G_FMAD is a mode of its G_FMUL and G_FADD, and forms without 16-bit instructions go through f32 with the modes of the conversions. So flush-minmax needs the same interface as the first entry",
+   "reason": "These operations have the default environment only, as the arithmetic of stage 29-Bcore. A mode of G_FMAD is a mode of its G_FMUL and G_FADD, so it needs the same interface as the first entry",
    "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), FPWide.outcomes (GMIR/FPWide.lean), Context.modes (integration/families/floats.py)",
    "closes": "29-Dcore",
+   "places": [
+    "docs/phase29/fused.md",
+    "integration/families/floats.py"
+   ]
+  },
+  {
+   "marker": "WAITS FOR 29-D",
+   "form": "The eight minimum and maximum operations of bf16, if an input mode or an output mode of bf16 or f32 is not ieee",
+   "answer": "No verdict, reason fp-environment-open",
+   "reason": "The path depends on the operation and on the target (forms.json). minnum, maxnum, minimumnum and maximumnum are a packed bf16 operation with hasBF16PackedInsts. Without it they are G_FPEXT to f32, the operation in f32 and G_FPTRUNC, and each step has its own flush. minimum and maximum have a lowering of their own with hasVOP3PInsts and without hasIEEEMinimumMaximumInsts, and no complete path on the other targets. The two IEEE operations have no complete path. extremeIn is one operation and does not have each result of the f32 path. 29-D must examine each path. The other formats have the two readings of flush-minmax",
+   "interface": "site_modes (integration/float_env.py), FPWide.direct (GMIR/FPWide.lean), FPInst.direct (GMIR/FPProgram.lean)",
+   "closes": "29-D",
    "places": [
     "docs/phase29/fused.md",
     "integration/families/floats.py"

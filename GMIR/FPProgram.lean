@@ -96,9 +96,11 @@ def compileAll (env : FPEnv) (A : List FPInst) : List ChoiceInst := A.map (FPIns
 
 /-- The instruction has a meaning. `canonAt` is one operation. The pin calculates `G_FCANONICALIZE` of `bf16` as `G_FPEXT` to
     `f32`, `G_FCANONICALIZE` of `f32` and `G_FPTRUNC`, and each of the three can flush its result. `canonAt` does not have each
-    result of that path, so the form is refused in a denormal mode. Stage 29-D owns it. -/
+    result of that path, so the form is refused in a denormal mode. Stage 29-D owns it. The same is true for a minimum or maximum
+    operation of `bf16` (`FPWide.direct`). -/
 def FPInst.direct : FPInst → Bool
   | .canonIn _ _ f _ _ => decide (f ≠ .bfloat)
+  | .wide o _ _ _ _ => o.direct
   | _ => true
 
 theorem FPInst.direct_rename (f : Nat → Nat) (i : FPInst) : (i.rename f).direct = i.direct := by cases i <;> rfl
@@ -152,7 +154,7 @@ def FPProgram.Refines (old new : FPProgram) : Prop := ∀ env, (old.at env).Refi
 def FPProgram.Refuted (old new : FPProgram) : Prop := ∀ env, ¬ (old.at env).Refines (new.at env)
 
 /-- An environment, for tests that do not depend on it. -/
-def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false⟩
+def FPEnv.none : FPEnv := ⟨fun _ _ _ => false, fun _ => .none, false, false, false, false, false, false, false, false⟩
 
 theorem FPProgram.Refuted.not_refines {old new : FPProgram} (h : old.Refuted new) : ¬ old.Refines new :=
   fun r => h .none (r _)
@@ -1146,6 +1148,8 @@ def FPInst.json : FPInst → Json
   | .castIn i w u o a b dst src => toJson [toJson "castIn", toJson i.name, toJson w.name, toJson u.name, toJson o.name,
       toJson a.name, toJson b.name, toJson dst, toJson src]
   | .canonIn i o f dst src => toJson [toJson "canonIn", toJson i.name, toJson o.name, toJson f.name, toJson dst, toJson src]
+  | .wide (.extremeIn i u op f) dst a b c =>
+    toJson [toJson "wideIn", toJson i.name, toJson u.name, toJson op.name, toJson f.name, toJson dst, toJson a, toJson b, toJson c]
   | .wide o dst a b c =>
     toJson [toJson "wide", toJson o.name, toJson o.format.name, toJson dst, toJson a, toJson b, toJson c]
 

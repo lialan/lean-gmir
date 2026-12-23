@@ -87,7 +87,7 @@ The `f32` pair of `denormal_fpenv` applies to `f32` only. `f16`, `f64` and `bf16
 | Input mode of a `bf16` operand that is extended to `f32` | Open. The documents give the base pair, and the lowering uses integer operations that flush nothing. With `preservesign` for the input, `0x0001` gives `0x00000000` or `0x00010000`. The same point covers a conversion from `f64` to `bf16`, because its lowering has an `f32` value ([floats.md](../families/floats.md)) |
 | Output flush of `G_FCANONICALIZE` with the input mode `ieee` | Open. Two texts of the pin differ |
 | `G_FCANONICALIZE` of `bf16` in a denormal mode of `bf16` or `f32` | Refused. The path through `f32` has three flushes of a result ([floats.md](../families/floats.md)). Stage 29-D owns it |
-| Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not. No verdict in such a mode until stage 29-Dcore ([fused.md](fused.md)) |
+| Denormal modes in the minimum and maximum operations | Open. The operand is flushed, or it is not. `FPEnv.flushed` has the two readings. A `bf16` operation is refused, as `G_FCANONICALIZE` ([fused.md](fused.md)) |
 | One rounding for the basic `bf16` operations | Closed. The `f32` path gives the same result for operands in `bf16`. This is not valid for a conversion |
 | Conversion to `bf16` through `f32` | Closed: one rounding. Two ordinary roundings are wrong. The `f64` value `0x3ff0100008000000` gives `0x3f81`, and through `f32` it gives `0x3f80` |
 | `G_FMA` in `f16` through `f32` | Closed: one rounding. The path of `gfx600` rounds two times, so it is a candidate for a refutation |
@@ -186,8 +186,9 @@ file, the line and the text of each marker.
 | 29G, a source for `bf16` fused operations | Closed here with the first open point | 29-G (2) |
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
 
-`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. A comparison or an arithmetic
-operation in another denormal mode than the default one has no verdict, and stage 29-Dcore closes it.
+`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. A comparison, an arithmetic
+operation, `G_FMA` or `G_FMAD` in another denormal mode than the default one has no verdict, and stage 29-Dcore closes it. Stage
+29-D closes `G_FCANONICALIZE` and the minimum and maximum operations of `bf16` in such a mode.
 
 ## Rules for the later stages
 

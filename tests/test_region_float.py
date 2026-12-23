@@ -24,9 +24,8 @@ import region_replay
 from float_format import FORMATS, Gap, cast_value, fixed, permitted
 from region_core import evidence
 from region_core.canon import RegionError
-from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, run_lean
+from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, modules, run_lean, run_legal
 from slots import slot
-from test_choice_production import run_texts
 from test_flags import AXIOMS
 
 CASES = float_cases.build()
@@ -59,8 +58,7 @@ def unknowns(doc):
 def with_attributes(names):
     """One module with the fold of `trip_f16` in each environment of float_cases.ENVIRONMENTS."""
     texts = []
-    for side in (1, 2):
-        text = fx.module({n: CASES["trip_f16"][side] for n in names})
+    for text in modules({n: CASES["trip_f16"] for n in names}):
         groups = re.search(r"  attributes #0 = \{ (.*) \}\n", text)
         lines = []
         for k, name in enumerate(names):
@@ -330,7 +328,7 @@ class Environments(unittest.TestCase):
         """The target has no flush and no NaN rule here. Each of these environments that is not the default one is dynamic, refused
         or stated by the attribute only, so it has no verdict. Strict replay gives the same answers."""
         with tempfile.TemporaryDirectory() as tmp, slot():
-            rows, manifests = run_texts(Path(tmp) / "0", with_attributes(list(float_cases.ENVIRONMENTS)))
+            rows, manifests = run_legal(Path(tmp) / "0", with_attributes(list(float_cases.ENVIRONMENTS)))
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}
         self.assertEqual((set(rows), set(replays)), (set(float_cases.ENVIRONMENTS),) * 2)
         for name, (_, want) in float_cases.ENVIRONMENTS.items():
