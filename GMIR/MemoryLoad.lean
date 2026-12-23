@@ -282,7 +282,7 @@ theorem MemorySim.narrow {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v :
         | .space n, .space m => n == m
         | .frame k b, .frame j c => k == j && D.related g.aw b c
         | _, _ => false) &&
-      J.clean g.place.store (g.locate J.facts) &&
+      J.clean g &&
       (J.held.any fun h => some h.span == g.locate J.facts && h.big == false && h.w == g.w && h.v == v) &&
       totalList B && outs.all (knownOut J (narrowLook D J g en v) B) &&
       frameOK D [] ((en.w, en.reg) :: B.map ChoiceInst.def) outs [] [] D' && J.implies J') = true) :
@@ -452,7 +452,7 @@ theorem MemorySim.choose {D D' : Rel} {J J' : MemRel} {v w d a : Nat} {B : List 
     have keep : ∀ w' r, (w', r) ≠ (w, d) → (so.set w d (GMIR.anyext (so v a) (BitVec.ofNat w n))) w' r = so w' r :=
       fun w' r no => ChoiceInst.run_keep step no
     have base := hj.forget keep free
-    refine ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, fun r m => ?_⟩
+    refine ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, fun r m => ?_, base.parts, base.aparts⟩
     rcases List.mem_append.1 m with m | m
     · split at m
       · rename_i g eg

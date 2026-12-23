@@ -19,7 +19,7 @@ the old memory. Each rule has a side condition that the kernel decides.
 | `MemorySim.newLoad` | nothing | load | the load that the old side has already done |
 | `MemorySim.again`, `sums` | nothing | an operation | a value that an old register still has |
 
-A byte that differs at a return must be in a store that the contract does not observe.
+`MemoryFlow.lean` joins blocks. A byte that differs at a return must be in a store that the contract does not observe.
 -/
 
 namespace GMIR
@@ -241,6 +241,24 @@ structure Held where
   exact : Bool
   deriving DecidableEq, Repr
 
+/-- The bytes `keep` of the range are still these bytes of the old register `v`. Later stores can have written the others. -/
+structure Part where
+  span : Span
+  big : Bool
+  w : Nat
+  v : Nat
+  keep : List Nat
+  deriving DecidableEq, Repr
+
+/-- Two ranges have no common byte, if accesses with the alignments `la` and `da` can run there. `MemoryAlias.lean` has the
+    evidence for such a fact. -/
+structure Apart where
+  l : Span
+  la : Nat
+  d : Span
+  da : Nat
+  deriving DecidableEq, Repr
+
 deriving instance DecidableEq for Overflow, Count, Carry, Pred, SaturatingTrunc
 instance : DecidableEq Op := fun a b => by
   cases a <;> cases b <;> first | exact isTrue rfl | exact isFalse (fun h => by cases h)
@@ -252,7 +270,9 @@ deriving instance DecidableEq for Inst
     * `held`: values that the old memory has.
     * `dirty`, `lost`: ranges and complete stores where the new memory can differ from the old one.
     * `done`: old accesses that ran and would run again.
-    * `bits`: known bits of old registers (`LoadFacts.lean`). `MemoryLoad.lean` has the rules that use them. -/
+    * `bits`: known bits of old registers (`LoadFacts.lean`). `MemoryLoad.lean` has the rules that use them.
+    * `parts`: bytes of stored values that later stores did not write (`MemoryAlias.lean`).
+    * `aparts`: ranges without a common byte (`MemoryAlias.lean`). -/
 structure MemRel where
   facts : List RegFact := []
   held : List Held := []
@@ -261,6 +281,8 @@ structure MemRel where
   done : List MemoryEffect := []
   defs : List Inst := []
   bits : List Row := []
+  parts : List Part := []
+  aparts : List Apart := []
 
 /-- The register still has the value that the instruction gives. -/
 def Inst.Stands (i : Inst) (s : Regs) : Prop := s i.w i.dst = i.e.eval s.env
@@ -289,6 +311,19 @@ def Held.Holds (h : Held) (s : Regs) (m : MemoryState) : Prop :=
     (h.exact = true → ∀ i, i < h.span.size →
       m.bytes h.span.store (h.span.at s + i) = byteOf (s h.w h.v) (slot h.big h.span.size i))
 
+def Span.Fits (l : Span) (s : Regs) : Prop := ∀ w r, l.root = some (w, r) → l.at s + l.size ≤ 2 ^ w
+
+def Part.Holds (p : Part) (s : Regs) (m : MemoryState) : Prop :=
+  p.span.Fits s ∧ ∀ i ∈ p.keep, i < p.span.size →
+    m.bytes p.span.store (p.span.at s + i) = byteOf (s p.w p.v) (slot p.big p.span.size i)
+
+/-- What an access to the range with the alignment `a` needs from the address. -/
+def Span.Ready (l : Span) (a : Nat) (s : Regs) : Prop :=
+  l.Fits s ∧ (∀ w r, l.root = some (w, r) → s w r ≠ .poison) ∧ l.at s % a = 0
+
+def Apart.Holds (x : Apart) (s : Regs) : Prop :=
+  x.l.Ready x.la s → x.d.Ready x.da s → ∀ st a, x.l.Has s st a → x.d.Has s st a → False
+
 def MemoryEffect.Runs (e : MemoryEffect) (s : Regs) (m : MemoryState) : Prop :=
   ∃ a, e.cell s = some a ∧ m.allows e.level e.place.view a e.size = true
 
@@ -300,20 +335,39 @@ structure MemRel.Holds (J : MemRel) (so : Regs) (mo mn : MemoryState) : Prop whe
   done : ∀ e ∈ J.done, e.Runs so mo
   defs : ∀ i ∈ J.defs, i.Stands so
   bits : ∀ r ∈ J.bits, r.Holds so
+  parts : ∀ p ∈ J.parts, p.Holds so mo
+  aparts : ∀ x ∈ J.aparts, x.Holds so
+
+/-- `p` says less than `q`. -/
+def Part.within (p q : Part) : Bool :=
+  p.span == q.span && p.big == q.big && p.w == q.w && p.v == q.v && p.keep.all fun i => decide (i ∈ q.keep)
+
+theorem Part.Holds.within {p q : Part} {s : Regs} {m : MemoryState} (h : q.Holds s m) (ok : p.within q = true) :
+    p.Holds s m := by
+  obtain ⟨ps, pb, pw, pv, pk⟩ := p
+  obtain ⟨qs, qb, qw, qv, qk⟩ := q
+  simp only [Part.within, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, k⟩ := ok
+  exact ⟨h.1, fun i m hi => h.2 i (k i m) hi⟩
 
 /-- `J` implies `J'`. -/
 def MemRel.implies (J J' : MemRel) : Bool :=
   J'.facts.all (fun f => decide (f ∈ J.facts)) && J'.held.all (fun h => decide (h ∈ J.held)) &&
   J.dirty.all (fun d => decide (d ∈ J'.dirty) || decide (d.store ∈ J'.lost)) &&
   J.lost.all (fun l => decide (l ∈ J'.lost)) && J'.done.all (fun e => decide (e ∈ J.done)) &&
-  J'.defs.all (fun i => decide (i ∈ J.defs)) && J'.bits.all (fun r => decide (r ∈ J.bits))
+  J'.defs.all (fun i => decide (i ∈ J.defs)) && J'.bits.all (fun r => decide (r ∈ J.bits)) &&
+  J'.parts.all (fun p => J.parts.any p.within) && J'.aparts.all (fun x => decide (x ∈ J.aparts))
 
 theorem MemRel.Holds.weaken {J J' : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn)
     (ok : J.implies J' = true) : J'.Holds so mo mn := by
-  simp only [MemRel.implies, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true] at ok
-  obtain ⟨⟨⟨⟨⟨⟨f, l⟩, d⟩, t⟩, e⟩, i⟩, b⟩ := ok
+  simp only [MemRel.implies, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.or_eq_true, List.any_eq_true] at ok
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨f, l⟩, d⟩, t⟩, e⟩, i⟩, b⟩, p⟩, a⟩ := ok
   refine ⟨h.access, fun x m => h.facts x (f x m), fun x m => h.held x (l x m), fun st a no clean => ?_,
-    fun x m => h.done x (e x m), fun x m => h.defs x (i x m), fun x m => h.bits x (b x m)⟩
+    fun x m => h.done x (e x m), fun x m => h.defs x (i x m), fun x m => h.bits x (b x m), fun x m => ?_,
+    fun x m => h.aparts x (a x m)⟩
+  case refine_2 =>
+    obtain ⟨q, mq, w⟩ := p x m
+    exact (h.parts q mq).within w
   refine h.bytes st a (fun m => no (t st m)) fun x m has => ?_
   rcases d x m with g | g
   · exact clean x g has
@@ -324,6 +378,10 @@ theorem MemRel.Holds.weaken {J J' : MemRel} {so : Regs} {mo mn : MemoryState} (h
 def Span.uses (l : Span) (x : Nat × Nat) : Bool := l.root == some x
 
 def Held.uses (h : Held) (x : Nat × Nat) : Bool := h.span.uses x || x == (h.w, h.v)
+
+def Part.uses (p : Part) (x : Nat × Nat) : Bool := p.span.uses x || x == (p.w, p.v)
+
+def Apart.uses (y : Apart) (x : Nat × Nat) : Bool := y.l.uses x || y.d.uses x
 
 def MemoryEffect.reads (e : MemoryEffect) (x : Nat × Nat) : Bool :=
   x == (e.aw, e.addr) || match e.place with
@@ -338,6 +396,8 @@ def MemRel.forget (J : MemRel) (x : Nat × Nat) : MemRel where
   done := J.done.filter fun e => !e.reads x
   defs := J.defs.filter fun i => i.spares x
   bits := J.bits.filter fun r => !r.uses x
+  parts := J.parts.filter fun p => !p.uses x
+  aparts := J.aparts.filter fun y => !y.uses x
 
 /-- No range of different bytes needs the register. -/
 def MemRel.free (J : MemRel) (x : Nat × Nat) : Bool := J.dirty.all fun d => !d.uses x
@@ -351,6 +411,34 @@ theorem Span.at_keep {l : Span} {s t : Regs} {x : Nat × Nat} (keep : ∀ w r, (
     obtain ⟨w, r⟩ := p
     have : (w, r) ≠ x := fun c => by simp [Span.uses, e, c] at h
     simp only [keep w r this]
+
+theorem Span.fits_keep {l : Span} {s t : Regs} {x : Nat × Nat} (keep : ∀ w r, (w, r) ≠ x → t w r = s w r)
+    (h : l.uses x = false) : l.Fits t ↔ l.Fits s := by
+  unfold Span.Fits
+  rw [Span.at_keep keep h]
+
+theorem Span.ready_keep {l : Span} {s t : Regs} {x : Nat × Nat} (keep : ∀ w r, (w, r) ≠ x → t w r = s w r)
+    (h : l.uses x = false) {a : Nat} : l.Ready a t ↔ l.Ready a s := by
+  unfold Span.Ready
+  rw [Span.fits_keep keep h, Span.at_keep keep h]
+  have e : ∀ w r, l.root = some (w, r) → t w r = s w r := fun w r c => keep w r fun d => by simp [Span.uses, c, d] at h
+  constructor
+  · exact fun g => ⟨g.1, fun w r c => e w r c ▸ g.2.1 w r c, g.2.2⟩
+  · exact fun g => ⟨g.1, fun w r c => (e w r c).symm ▸ g.2.1 w r c, g.2.2⟩
+
+theorem Part.keep_reg {p : Part} {s t : Regs} {m : MemoryState} {x : Nat × Nat} (keep : ∀ w r, (w, r) ≠ x → t w r = s w r)
+    (h : p.uses x = false) (g : p.Holds s m) : p.Holds t m := by
+  simp only [Part.uses, Bool.or_eq_false_iff, beq_eq_false_iff_ne, ne_eq] at h
+  unfold Part.Holds
+  rw [Span.fits_keep keep h.1, Span.at_keep keep h.1, keep _ _ fun c => h.2 c.symm]
+  exact g
+
+theorem Apart.keep_reg {y : Apart} {s t : Regs} {x : Nat × Nat} (keep : ∀ w r, (w, r) ≠ x → t w r = s w r)
+    (h : y.uses x = false) (g : y.Holds s) : y.Holds t := by
+  simp only [Apart.uses, Bool.or_eq_false_iff] at h
+  unfold Apart.Holds Span.Has
+  rw [Span.ready_keep keep h.1, Span.ready_keep keep h.2, Span.at_keep keep h.1, Span.at_keep keep h.2]
+  exact g
 
 theorem RegFact.keep {f : RegFact} {s t : Regs} {x : Nat × Nat} (keep : ∀ w r, (w, r) ≠ x → t w r = s w r)
     (h : f.uses x = false) (g : f.Holds s) : f.Holds t := by
@@ -378,7 +466,7 @@ theorem MemoryEffect.cell_keep {e : MemoryEffect} {s t : Regs} {x : Nat × Nat}
 theorem MemRel.Holds.forget {J : MemRel} {s t : Regs} {mo mn : MemoryState} {x : Nat × Nat} (h : J.Holds s mo mn)
     (keep : ∀ w r, (w, r) ≠ x → t w r = s w r) (free : J.free x = true) : (J.forget x).Holds t mo mn := by
   simp only [MemRel.free, List.all_eq_true, Bool.not_eq_true'] at free
-  refine ⟨h.access, ?_, ?_, ?_, ?_, fun i m => ?_, fun r m => ?_⟩
+  refine ⟨h.access, ?_, ?_, ?_, ?_, fun i m => ?_, fun r m => ?_, fun p m => ?_, fun y m => ?_⟩
   · intro f m
     simp only [MemRel.forget, List.mem_filter, Bool.not_eq_true'] at m
     exact f.keep keep m.2 (h.facts f m.1)
@@ -404,6 +492,10 @@ theorem MemRel.Holds.forget {J : MemRel} {s t : Regs} {mo mn : MemoryState} {x :
     exact (h.defs i m.1).keep keep m.2
   · simp only [MemRel.forget, List.mem_filter, Bool.not_eq_true'] at m
     exact Row.keep keep m.2 (h.bits r m.1)
+  · simp only [MemRel.forget, List.mem_filter, Bool.not_eq_true'] at m
+    exact Part.keep_reg keep m.2 (h.parts p m.1)
+  · simp only [MemRel.forget, List.mem_filter, Bool.not_eq_true'] at m
+    exact Apart.keep_reg keep m.2 (h.aparts y m.1)
 
 /-- The relation after one instruction without an access. -/
 def MemRel.after (J : MemRel) (i : ChoiceInst) : MemRel :=
@@ -458,7 +550,7 @@ theorem MemRel.Holds.after {J : MemRel} {s t : Regs} {mo mn : MemoryState} {i : 
       · cases e
       · cases e; exact Regs.set_same _ _ _ _
     have keep : ∀ w r, (w, r) ≠ i.def → t w r = s w r := fun w r no => ChoiceInst.run_keep e no
-    refine ⟨base.access, fun f m => ?_, base.held, base.bytes, base.done, fun j m => ?_, bits⟩
+    refine ⟨base.access, fun f m => ?_, base.held, base.bytes, base.done, fun j m => ?_, bits, base.parts, base.aparts⟩
     · rcases List.mem_append.1 m with m | m
       · split at m
         · rename_i p k er
@@ -487,7 +579,7 @@ theorem MemRel.Holds.after {J : MemRel} {s t : Regs} {mo mn : MemoryState} {i : 
           rw [v, j.e.eval_keep keep own]
         · cases m
       · exact base.defs j m
-  | pick | freeze | anyext | use => exact ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, bits⟩
+  | pick | freeze | anyext | use => exact ⟨base.access, base.facts, base.held, base.bytes, base.done, base.defs, bits, base.parts, base.aparts⟩
 
 theorem MemRel.Holds.afterAll {A : List ChoiceInst} : ∀ {J : MemRel} {s t : Regs} {mo mn : MemoryState},
     J.Holds s mo mn → GMIR.Runs A s (some t) → J.freeAll A = true → (MemRel.afterAll A J).Holds t mo mn := by
@@ -768,14 +860,81 @@ theorem MemoryEffect.locate_spec {fs : List RegFact} {e : MemoryEffect} {l : Spa
       exact rv.symm
     · cases h
 
+/-- The alignment that is known of the number `locate` gives. The place of a frame object has no number here. -/
+def MemoryEffect.grain (e : MemoryEffect) : Nat :=
+  match e.place with
+  | .space _ => e.align
+  | .frame _ _ => 1
+
+theorem MemoryEffect.locate_ready {fs : List RegFact} {e : MemoryEffect} {l : Span} (h : e.locate fs = some l) {s : Regs}
+    (hf : ∀ f ∈ fs, f.Holds s) {a : Nat} (c : e.cell s = some a) : l.Ready e.grain s := by
+  obtain ⟨_, _, at', fits⟩ := MemoryEffect.locate_spec h hf c
+  obtain ⟨v, ev, al, _, place⟩ := e.cell_some c
+  have rv := resolve_spec hf e.aw e.addr
+  rw [ev] at rv
+  refine ⟨fits, fun w r er => ?_, ?_⟩
+  · unfold MemoryEffect.locate at h
+    cases p : e.place with
+    | space n =>
+      simp only [p, Option.some.injEq] at h
+      subst h
+      cases q : (resolve fs e.aw e.addr).1 with
+      | none => simp [q] at er
+      | some q' =>
+        simp only [q, Option.map_some, Option.some.injEq, Prod.mk.injEq] at er
+        obtain ⟨rfl, rfl⟩ := er
+        intro z
+        simp only [rootValue, q, z, plus] at rv
+        cases rv
+    | frame k b =>
+      simp only [p] at h
+      split at h
+      · cases h; cases er
+      · cases h
+  · rw [at']
+    unfold MemoryEffect.grain
+    cases p : e.place with
+    | space n => rw [p] at place; rw [place]; exact al
+    | frame k b => exact Nat.mod_one _
+
+/-- An old access has run at the range with this alignment. -/
+def MemRel.ready (J : MemRel) (d : Span) (a : Nat) : Bool :=
+  J.done.any fun g => g.locate J.facts == some d && g.grain % a == 0
+
+/-- The access `e` at the range `l` touches no byte of `d`: by the constants of the addresses, or by a known fact. -/
+def MemRel.far (J : MemRel) (e : MemoryEffect) (l d : Span) : Bool :=
+  l.apart d || J.aparts.any fun x =>
+    x.l == l && x.d == d && e.grain % x.la == 0 && J.ready d x.da ||
+    x.d == l && x.l == d && e.grain % x.da == 0 && J.ready d x.la
+
+theorem Span.Ready.coarse {l : Span} {a b : Nat} {s : Regs} (h : l.Ready a s) (k : a % b = 0) : l.Ready b s :=
+  ⟨h.1, h.2.1, Nat.mod_eq_zero_of_dvd (Nat.dvd_trans (Nat.dvd_of_mod_eq_zero k) (Nat.dvd_of_mod_eq_zero h.2.2))⟩
+
+theorem MemRel.Holds.ready {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {d : Span} {a : Nat}
+    (ok : J.ready d a = true) : d.Ready a so := by
+  simp only [MemRel.ready, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at ok
+  obtain ⟨g, m, l, k⟩ := ok
+  obtain ⟨_, c, _⟩ := h.done g m
+  exact (MemoryEffect.locate_ready l h.facts c).coarse k
+
+theorem MemRel.Holds.far {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {e : MemoryEffect}
+    {a : Nat} (c : e.cell so = some a) {l d : Span} (el : e.locate J.facts = some l) (ok : J.far e l d = true)
+    {st b : Nat} (x : l.Has so st b) (y : d.Has so st b) : False := by
+  simp only [MemRel.far, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at ok
+  have r := MemoryEffect.locate_ready el h.facts c
+  rcases ok with ok | ⟨z, m, ⟨⟨⟨rfl, rfl⟩, k⟩, w⟩ | ⟨⟨⟨rfl, rfl⟩, k⟩, w⟩⟩
+  · exact l.apart_sound ok so x y
+  · exact h.aparts z m (r.coarse k) (h.ready w) st b x y
+  · exact h.aparts z m (h.ready w) (r.coarse k) st b y x
+
 /-- The bytes of the access are the same on both sides. -/
-def MemRel.clean (J : MemRel) (st : Nat) (l : Option Span) : Bool :=
-  !decide (st ∈ J.lost) && J.dirty.all fun d => d.store != st || match l with
+def MemRel.clean (J : MemRel) (e : MemoryEffect) : Bool :=
+  !decide (e.place.store ∈ J.lost) && J.dirty.all fun d => d.store != e.place.store || match e.locate J.facts with
     | none => false
-    | some l => l.apart d
+    | some l => J.far e l d
 
 theorem MemRel.Holds.clean {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {e : MemoryEffect}
-    {a : Nat} (c : e.cell so = some a) (ok : J.clean e.place.store (e.locate J.facts) = true) {i : Nat} (hi : i < e.size) :
+    {a : Nat} (c : e.cell so = some a) (ok : J.clean e = true) {i : Nat} (hi : i < e.size) :
     GMIR.Refines (mo.bytes e.place.store (a + i)) (mn.bytes e.place.store (a + i)) := by
   simp only [MemRel.clean, Bool.and_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, List.all_eq_true,
     Bool.or_eq_true, bne_iff_ne, ne_eq] at ok
@@ -787,7 +946,7 @@ theorem MemRel.Holds.clean {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J
     | some l =>
       rw [el] at g
       obtain ⟨s1, s2, s3, _⟩ := MemoryEffect.locate_spec el h.facts c
-      exact l.apart_sound g so ⟨s1.symm, by omega, by omega⟩ has
+      exact h.far c el g ⟨s1.symm, by omega, by omega⟩ has
 
 /-- The new access has the address of the old one. The new alignment is not a stronger demand. -/
 def twin (D : Rel) (eo en : MemoryEffect) : Bool :=
@@ -866,7 +1025,7 @@ theorem MemRel.Holds.loaded {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : 
       (so.set e.w e.reg (mo.load e.place.store a e.size e.big e.w)) w r = so w r :=
     fun w r no => Regs.set_other _ _ _ _ _ _ fun ⟨x, y⟩ => no (by rw [x, y])
   have base := h.forget keep free
-  refine ⟨base.access, base.facts, ?_, base.bytes, ?_, base.defs, ?_⟩
+  refine ⟨base.access, base.facts, ?_, base.bytes, ?_, base.defs, ?_, base.parts, base.aparts⟩
   · intro l m
     rcases List.mem_append.1 m with m | m
     · split at m
@@ -918,7 +1077,7 @@ theorem MemRel.Holds.loaded {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : 
 
 /-- **Both sides load** from one address where the memories agree. -/
 theorem MemorySim.load {D D' : Rel} {J J' : MemRel} {eo en : MemoryEffect}
-    (ok : (eo.kind == .load && en.kind == .load && twin D eo en && J.clean eo.place.store (eo.locate J.facts) &&
+    (ok : (eo.kind == .load && en.kind == .load && twin D eo en && J.clean eo &&
       J.free (eo.w, eo.reg) && frameOK D [(eo.w, eo.reg)] [(en.w, en.reg)] [(eo.w, eo.reg, en.reg)] [] [] D' &&
       (J.loaded eo).implies J') = true) : MemorySim D J [.access eo] [.access en] D' J' := by
   simp only [Bool.and_eq_true, beq_iff_eq] at ok
@@ -992,30 +1151,89 @@ theorem MemorySim.oldLoad {D D' : Rel} {J J' : MemRel} {eo : MemoryEffect} (same
     · rw [xr, xm]
       exact (hj.loaded c (by rw [lo]; exact perm) fr).weaken im
 
+def Span.byte (l : Span) (i : Nat) : Span := ⟨l.store, l.root, l.off + i, 1⟩
+
+theorem Span.byte_has {l : Span} {s : Regs} {i : Nat} (lt : ∀ w r, l.root = some (w, r) → l.at s + i < 2 ^ w) :
+    (l.byte i).Has s l.store (l.at s + i) := by
+  have e : (l.byte i).at s = l.at s + i := by
+    unfold Span.byte Span.at at *
+    cases c : l.root with
+    | none => rfl
+    | some p =>
+      obtain ⟨w, r⟩ := p
+      have h := lt w r c
+      simp only [c] at h ⊢
+      rw [← Nat.add_assoc, Nat.add_mod, Nat.mod_eq_of_lt (a := i) (by omega), Nat.mod_eq_of_lt h]
+  refine ⟨rfl, by omega, ?_⟩
+  show _ < (l.byte i).at s + 1
+  omega
+
+/-- The bytes that stay after the store `e`. -/
+def Part.cut (J : MemRel) (e : MemoryEffect) (p : Part) : Part :=
+  if p.span.store != e.place.store then p else
+    match e.locate J.facts with
+    | none => { p with keep := [] }
+    | some l => if J.far e l p.span then p else { p with keep := p.keep.filter fun i => l.apart (p.span.byte i) }
+
+theorem Part.Holds.cut {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {e : MemoryEffect} {a : Nat}
+    (c : e.cell so = some a) {p : Part} (g : p.Holds so mo) (x : Value e.w) :
+    (p.cut J e).Holds so (mo.store e.place.store a e.size e.big x) := by
+  unfold Part.cut
+  split
+  · rename_i other
+    refine ⟨g.1, fun i m hi => ?_⟩
+    rw [mo.store_other _ _ fun z => (bne_iff_ne.1 other) z.1]
+    exact g.2 i m hi
+  · split
+    · exact ⟨g.1, fun i m _ => nomatch m⟩
+    · rename_i l el
+      obtain ⟨s1, s2, s3, s4⟩ := MemoryEffect.locate_spec el h.facts c
+      split
+      · rename_i far
+        refine ⟨g.1, fun i m hi => ?_⟩
+        rw [mo.store_other]
+        · exact g.2 i m hi
+        · rintro ⟨q, lo, up⟩
+          exact h.far c el far (st := p.span.store) (b := p.span.at so + i) ⟨q.trans s1.symm, by omega, by omega⟩
+            ⟨rfl, by omega, by omega⟩
+      · refine ⟨g.1, fun i m hi => ?_⟩
+        obtain ⟨m, ap⟩ := List.mem_filter.1 m
+        dsimp only at hi ⊢
+        rw [mo.store_other]
+        · exact g.2 i m hi
+        · rintro ⟨q, lo, up⟩
+          refine l.apart_sound ap so (st := p.span.store) (a := p.span.at so + i) ⟨q.trans s1.symm, by omega, by omega⟩ ?_
+          exact Span.byte_has fun w r er => by have := g.1 w r er; omega
+
 /-- What the old memory holds after a store of the old side. -/
 def MemRel.stored (J : MemRel) (e : MemoryEffect) (dirty : List Span) (lost : List Nat) : MemRel where
   facts := J.facts
   held := (match e.locate J.facts with
     | some l => [⟨l, e.big, e.w, e.reg, true⟩]
     | none => []) ++ J.held.filter fun h => h.span.store != e.place.store || match e.locate J.facts with
-      | some l => l.apart h.span
+      | some l => J.far e l h.span
       | none => false
   dirty := dirty
   lost := lost
   done := e :: J.done
   defs := J.defs
   bits := J.bits
+  parts := (match e.locate J.facts with
+    | some l => [⟨l, e.big, e.w, e.reg, List.range l.size⟩]
+    | none => []) ++ J.parts.map (Part.cut J e)
+  aparts := J.aparts
 
 theorem MemRel.Holds.stored_old {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {e : MemoryEffect}
     {a : Nat} (c : e.cell so = some a) (sup : e.supported = true)
     (perm : mo.allows e.level e.place.view a e.size = true) :
     (∀ x ∈ (J.stored e [] []).held, x.Holds so (mo.store e.place.store a e.size e.big (so e.w e.reg))) ∧
-      ∀ x ∈ (J.stored e [] []).done, x.Runs so (mo.store e.place.store a e.size e.big (so e.w e.reg)) := by
+      (∀ x ∈ (J.stored e [] []).done, x.Runs so (mo.store e.place.store a e.size e.big (so e.w e.reg))) ∧
+      ∀ x ∈ (J.stored e [] []).parts, x.Holds so (mo.store e.place.store a e.size e.big (so e.w e.reg)) := by
   have size : 0 < e.size ∧ e.w = 8 * e.size := by
     simp only [MemoryEffect.supported, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at sup
     obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, p⟩, w⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := sup
     exact ⟨p, w⟩
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · intro x m
     rcases List.mem_append.1 m with m | m
     · split at m
@@ -1042,7 +1260,7 @@ theorem MemRel.Holds.stored_old {J : MemRel} {so : Regs} {mo mn : MemoryState} (
         · split at ap
           · rename_i l el
             obtain ⟨s1, s2, s3, _⟩ := MemoryEffect.locate_spec el h.facts c
-            exact l.apart_sound ap so (st := x.span.store) (a := x.span.at so + i)
+            exact h.far c el ap (st := x.span.store) (b := x.span.at so + i)
               ⟨p.trans s1.symm, by omega, by omega⟩ ⟨rfl, by omega, by omega⟩
           · cases ap
       have g := h.held x m
@@ -1053,6 +1271,21 @@ theorem MemRel.Holds.stored_old {J : MemRel} {so : Regs} {mo mn : MemoryState} (
     rcases List.mem_cons.1 m with rfl | m
     · exact ⟨a, c, perm⟩
     · exact h.done x m
+  · intro x m
+    rcases List.mem_append.1 m with m | m
+    · split at m
+      · rename_i l el
+        simp only [List.mem_singleton] at m
+        subst m
+        obtain ⟨s1, s2, s3, s4⟩ := MemoryEffect.locate_spec el h.facts c
+        refine ⟨s4, fun i _ hi => ?_⟩
+        dsimp only at hi ⊢
+        rw [s2] at hi
+        rw [s1, s2, s3]
+        exact mo.store_byte _ _ hi
+      · cases m
+    · obtain ⟨p, mp, rfl⟩ := List.mem_map.1 m
+      exact Part.Holds.cut h c (h.parts p mp) _
 
 /-- **Both sides store** related values to one address. The bytes agree after it. -/
 theorem MemorySim.store {D : Rel} {J J' : MemRel} {eo en : MemoryEffect}
@@ -1079,9 +1312,9 @@ theorem MemorySim.store {D : Rel} {J J' : MemRel} {eo en : MemoryEffect}
       rw [← e]; simp only [MemoryEffect.run, c', perm', kn, ite_true]
     refine .inr ⟨x, _, MemoryRuns.one (n := 0) eo', rn, by rw [xr]; exact hd, ?_⟩
     rw [xr, xm]
-    obtain ⟨hh, dn⟩ := hj.stored_old c sup (by rw [lo]; exact perm)
+    obtain ⟨hh, dn, pt⟩ := hj.stored_old c sup (by rw [lo]; exact perm)
     refine MemRel.Holds.weaken ?_ im
-    refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits⟩
+    refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits, pt, hj.aparts⟩
     intro st' b no clean
     dsimp only at no clean ⊢
     have val : ∀ i, GMIR.Refines (byteOf (so eo.w eo.reg) i) (byteOf (sn en.w en.reg) i) := by
@@ -1125,18 +1358,18 @@ theorem MemorySim.oldStore {D : Rel} {J J' : MemRel} {eo : MemoryEffect}
     have lo : eo.level = 2 := by simp [MemoryEffect.level, ko]
     refine .inr ⟨x, _, MemoryRuns.one (n := 0) eo', rfl, by rw [xr]; exact hd, ?_⟩
     rw [xr, xm]
-    obtain ⟨hh, dn⟩ := hj.stored_old c sup (by rw [lo]; exact perm)
+    obtain ⟨hh, dn, pt⟩ := hj.stored_old c sup (by rw [lo]; exact perm)
     refine MemRel.Holds.weaken ?_ im
     split
     · rename_i l el
-      refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits⟩
+      refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits, pt, hj.aparts⟩
       intro st' b no clean
       obtain ⟨s1, s2, s3, _⟩ := MemoryEffect.locate_spec el hj.facts c
       rw [mo.store_other]
       · exact hj.bytes st' b no fun d m => clean d (.tail _ m)
       · rintro ⟨p, q, r⟩
         exact clean l (.head _) ⟨p.trans s1.symm, by omega, by omega⟩
-    · refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits⟩
+    · refine ⟨hj.access, hj.facts, hh, ?_, dn, hj.defs, hj.bits, pt, hj.aparts⟩
       intro st' b no clean
       rw [mo.store_other]
       · exact hj.bytes st' b (fun m => no (.tail _ m)) clean
@@ -1172,7 +1405,7 @@ theorem MemorySim.newStore {D : Rel} {J J' : MemRel} {g en : MemoryEffect} {v : 
     have rn : r = some ⟨sn, mn.store en.place.store a en.size en.big (sn en.w en.reg)⟩ := by
       rw [← e]; simp only [MemoryEffect.run, c', perm', kn, ite_true]
     refine .inr ⟨⟨so, mo⟩, _, .nil _, rn, hd, MemRel.Holds.weaken ?_ im⟩
-    refine ⟨hj.access, hj.facts, hj.held, ?_, hj.done, hj.defs, hj.bits⟩
+    refine ⟨hj.access, hj.facts, hj.held, ?_, hj.done, hj.defs, hj.bits, hj.parts, hj.aparts⟩
     obtain ⟨s1, s2, s3, s4⟩ := MemoryEffect.locate_spec el hj.facts c
     intro st' b no clean
     dsimp only at no clean ⊢
@@ -1199,7 +1432,7 @@ theorem MemorySim.newStore {D : Rel} {J J' : MemRel} {g en : MemoryEffect} {v : 
 /-- **Only the new side loads**, after the old side has done the same load `g`. The old memory still gives the
     register `v` there, so the new register can stand for `v`. -/
 theorem MemorySim.newLoad {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v : Nat}
-    (ok : (en.kind == .load && decide (g ∈ J.done) && twin D g en && J.clean g.place.store (g.locate J.facts) &&
+    (ok : (en.kind == .load && decide (g ∈ J.done) && twin D g en && J.clean g &&
       frameOK D [] [(en.w, en.reg)] [(en.w, v, en.reg)] [] [] D' && J.implies J' &&
       J.held.any fun h => some h.span == g.locate J.facts && h.big == g.big && h.w == g.w && h.v == v) = true) :
     MemorySim D J [] [.access en] D' J' := by
@@ -1313,7 +1546,7 @@ theorem MemorySim.sums {D D' : Rel} {J J' : MemRel} {B : List Inst} (outs : List
   obtain ⟨m, rb, rfl⟩ := memoryRuns_pure.1 run
   have start : ({} : MemRel).Holds sn mn mn :=
     ⟨rfl, fun _ m => (nomatch m), fun _ m => (nomatch m), fun _ _ _ _ => .refl _, fun _ m => (nomatch m),
-      fun _ m => (nomatch m), fun _ m => (nomatch m)⟩
+      fun _ m => (nomatch m), fun _ m => (nomatch m), fun _ m => (nomatch m), fun _ m => (nomatch m)⟩
   have ex : m = some (pureExec B sn) := by
     have h := runs_det_iff.1 rb
     have g := execInsts_of_noTrap (A := B) sn (List.all_eq_true.2 fun b mb => by rw [safe b mb]; rfl)
@@ -1406,193 +1639,5 @@ theorem ChoicesSim.same {D D' : Rel} {i j : ChoiceInst} (ok : siteOK D i j D' = 
     obtain ⟨⟨⟨rfl, rel⟩, flag⟩, ok⟩ := ok
     exact .site (f := fun s n => useValue (s 1 f) (s w a) (BitVec.ofNat w n)) (g := fun s n => useValue (s 1 g) (s w b) (BitVec.ofNat w n))
       (fun _ _ => rfl) (fun _ _ => rfl) (fun _ _ hd n => ⟨n, useValue_refines (hd.related flag) (hd.related rel) _⟩) ok
-
-/-! ## Edges, returns and blocks -/
-
-/-- The PHIs of one edge whose operands are related, by their two registers. -/
-def crossPhis (D : Rel) (po pn : List Inst) : List (Nat × Nat × Nat) :=
-  po.flatMap fun a => (pn.filter fun b => a.w == b.w && phiValue D a b).map fun b => (a.w, a.dst, b.dst)
-
-def crossEdgeOK (D : Rel) (po pn : List Inst) (D' : Rel) : Bool :=
-  decide (po.map Inst.def).Nodup && decide (pn.map Inst.def).Nodup &&
-  frameOK D (po.map Inst.def) (pn.map Inst.def) (crossPhis D po pn) [] [] D'
-
-theorem crossEdge_sound {D D' : Rel} {po pn : List Inst} {so sn : Regs} (h : D.Holds so sn)
-    (ok : crossEdgeOK D po pn D' = true) : D'.Holds (transfer po so) (transfer pn sn) := by
-  simp only [crossEdgeOK, Bool.and_eq_true, decide_eq_true_eq] at ok
-  refine h.frame ok.2 (transfer_keep po so) (transfer_keep pn sn) ?_ (by simp) (by simp)
-  intro w a b m
-  simp only [crossPhis, List.mem_flatMap, List.mem_map, List.mem_filter, Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq] at m
-  obtain ⟨⟨iw, id, ie⟩, mi, ⟨jw, jd, je⟩, ⟨mj, ew, v⟩, rfl, rfl, rfl⟩ := m
-  dsimp only at ew
-  subst ew
-  have x := transfer_get so ok.1.1 mi
-  have y := transfer_get sn ok.1.2 mj
-  dsimp only at x y ⊢
-  rw [x, y]
-  exact phiValue_spec h v
-
-/-- The bytes that can differ, as complete stores, are allowed to differ at the next block. -/
-def MemRel.leaves (J : MemRel) (lost : List Nat) : Bool :=
-  J.lost.all (fun l => decide (l ∈ lost)) && J.dirty.all fun d => decide (d.store ∈ lost)
-
-/-- At a return, no observed byte can differ. -/
-def MemRel.closed (J : MemRel) (C : MemoryContract) : Bool :=
-  J.lost.all (fun l => !C.observes l) && J.dirty.all fun d => !C.observes d.store
-
-/-- `Γ` and `Λ` give the relation at the entry of each block. -/
-def memoryTermOK (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → List Nat) (D : Rel) (J : MemRel) : Jump → Jump → Bool
-  | .br t po, .br t' pn => t == t' && crossEdgeOK D po pn (Γ t) && J.leaves (Λ t)
-  | .brcond c t tp f fp, .brcond c' t' tp' f' fp' =>
-    D.related 1 c c' && t == t' && f == f' && crossEdgeOK D tp tp' (Γ t) && crossEdgeOK D fp fp' (Γ f) &&
-      J.leaves (Λ t) && J.leaves (Λ f)
-  | .ret tag obs, .ret tag' obs' => tag == tag' && seenOK D obs obs' && J.closed C
-  | _, _ => false
-
-def atEntry (lost : List Nat) : MemRel := { lost := lost }
-
-theorem MemRel.Holds.leaves {J : MemRel} {so to : Regs} {mo mn : MemoryState} {lost : List Nat} (h : J.Holds so mo mn)
-    (ok : J.leaves lost = true) : (atEntry lost).Holds to mo mn := by
-  simp only [MemRel.leaves, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ok
-  refine ⟨h.access, fun _ m => (nomatch m), fun _ m => (nomatch m), fun st a no _ => ?_, fun _ m => (nomatch m),
-    fun _ m => (nomatch m), fun _ m => (nomatch m)⟩
-  exact h.bytes st a (fun m => no (ok.1 st m)) fun d m has => no (has.1 ▸ ok.2 d m)
-
-def StepRelated (Γ : Nat → Rel) (Λ : Nat → List Nat) (c c' : MemoryConfig) : Prop :=
-  c'.pc = c.pc ∧ (Γ c.pc).Holds c.world.regs c'.world.regs ∧
-    (atEntry (Λ c.pc)).Holds c.world.regs c.world.mem c'.world.mem
-
-def MemoryAnswer (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → List Nat) :
-    Step MemoryConfig MemoryObs → Step MemoryConfig MemoryObs → Prop
-  | .undef, _ => True
-  | .done o, r => ∃ o', r = .done o' ∧ MemoryObsRefines C o o'
-  | .next c, r => ∃ c', r = .next c' ∧ StepRelated Γ Λ c c'
-
-theorem memoryTerm_sound {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → List Nat} {D : Rel} {J : MemRel} {xo xn : Jump}
-    {x y : World} (h : D.Holds x.regs y.regs) (j : J.Holds x.regs x.mem y.mem)
-    (ok : memoryTermOK C Γ Λ D J xo xn = true) : MemoryAnswer C Γ Λ (xo.close (some x)) (xn.close (some y)) := by
-  cases xo <;> cases xn <;> simp only [memoryTermOK, Bool.false_eq_true] at ok
-  · simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨rfl, e⟩, l⟩ := ok
-    exact ⟨_, rfl, rfl, crossEdge_sound h e, j.leaves l⟩
-  · rename_i c t tp f fp c' t' tp' f' fp'
-    simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨⟨⟨⟨⟨rc, rfl⟩, rfl⟩, et⟩, ef⟩, lt⟩, lf⟩ := ok
-    have r := h.related rc
-    simp only [Jump.close, Jump.exec]
-    cases v : x.regs 1 c with
-    | poison => trivial
-    | val b =>
-      rw [v] at r
-      rw [r.eq_of_val]
-      dsimp only
-      by_cases one : b = 1
-      · simp only [one, ite_true]
-        exact ⟨_, rfl, rfl, crossEdge_sound h et, j.leaves lt⟩
-      · simp only [one, ite_false]
-        exact ⟨_, rfl, rfl, crossEdge_sound h ef, j.leaves lf⟩
-  · simp only [Bool.and_eq_true, beq_iff_eq] at ok
-    obtain ⟨⟨rfl, s⟩, cl⟩ := ok
-    simp only [MemRel.closed, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at cl
-    refine ⟨_, rfl, ⟨rfl, seenAll_of h _ _ s⟩, fun st o i => ?_⟩
-    refine j.bytes st i (fun m => ?_) fun d m has => ?_
-    · rw [cl.1 st m] at o; cases o
-    · have := cl.2 d m
-      rw [← has.1, o] at this
-      cases this
-
-def MemoryBlockSim (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → List Nat) (D : Rel) (lost : List Nat)
-    (bo bn : MemoryBlock) : Prop :=
-  ∀ so sn mo mn, D.Holds so sn → (atEntry lost).Holds so mo mn → ∀ m, MemoryRuns bn.insts ⟨sn, mn⟩ m →
-    MemoryRuns bo.insts ⟨so, mo⟩ none ∨ ∃ x y, MemoryRuns bo.insts ⟨so, mo⟩ (some x) ∧ m = some y ∧
-      MemoryAnswer C Γ Λ (bo.term.close (some x)) (bn.term.close (some y))
-
-theorem MemoryBlockSim.mk {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → List Nat} {D D' : Rel} {lost : List Nat}
-    {J : MemRel} {io inw : List MemoryInst} {xo xn : Jump} (insts : MemorySim D (atEntry lost) io inw D' J)
-    (term : memoryTermOK C Γ Λ D' J xo xn = true) : MemoryBlockSim C Γ Λ D lost ⟨io, xo⟩ ⟨inw, xn⟩ := by
-  intro so sn mo mn h j m run
-  rcases insts so sn mo mn h j m run with u | ⟨x, y, a, e, ht, jt⟩
-  · exact .inl u
-  · exact .inr ⟨x, y, a, e, memoryTerm_sound ht jt term⟩
-
-inductive MemoryBlocksSim (C : MemoryContract) (Γ : Nat → Rel) (Λ : Nat → List Nat) :
-    Nat → List MemoryBlock → List MemoryBlock → Prop where
-  | nil (i : Nat) : MemoryBlocksSim C Γ Λ i [] []
-  | cons {i : Nat} {bo bn : MemoryBlock} {os ns : List MemoryBlock} :
-    MemoryBlockSim C Γ Λ (Γ i) (Λ i) bo bn → MemoryBlocksSim C Γ Λ (i+1) os ns →
-      MemoryBlocksSim C Γ Λ i (bo :: os) (bn :: ns)
-
-theorem MemoryBlocksSim.get {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → List Nat} {i : Nat} {os ns : List MemoryBlock}
-    (h : MemoryBlocksSim C Γ Λ i os ns) :
-    ∀ k bo, os[k]? = some bo → ∃ bn, ns[k]? = some bn ∧ MemoryBlockSim C Γ Λ (Γ (i+k)) (Λ (i+k)) bo bn := by
-  induction h with
-  | nil => intro k bo e; simp at e
-  | @cons j _ _ _ _ b _ ih =>
-    intro k bo e
-    cases k with
-    | zero =>
-      simp only [List.getElem?_cons_zero, Option.some.injEq] at e
-      subst e
-      exact ⟨_, rfl, b⟩
-    | succ k =>
-      simp only [List.getElem?_cons_succ] at e
-      obtain ⟨bn, g, s⟩ := ih k bo e
-      refine ⟨bn, by simpa using g, ?_⟩
-      rw [show j + 1 + k = j + (k + 1) by omega] at s
-      exact s
-
-/-- **The composition theorem.** The registers and the memory of one execution are related at each block, so the
-    observation at the return is joint. A loop needs no more: each execution of a block runs its accesses again. -/
-theorem MemoryProgram.refines_of_blocks {C : MemoryContract} {old new : MemoryProgram} (Γ : Nat → Rel)
-    (Λ : Nat → List Nat) (entry : (Γ 0).entryOK = true) (blocks : MemoryBlocksSim C Γ Λ 0 old.blocks new.blocks) :
-    old.Refines C new := by
-  refine TargetSim.behaviorRefines (Ms := old.machine) (Mt := new.machine) (R := MemoryObsRefines C)
-    (is := init) (it := init) (A := fun z => C.Entry z.2)
-    { V := StepRelated Γ Λ, rank := fun _ _ => 0, log := fun _ => rfl, answer := ?_ } fun z _ =>
-      ⟨rfl, Rel.holds_entry entry z.1, rfl, fun _ m => (nomatch m), fun _ m => (nomatch m), fun _ _ _ _ => .refl _,
-        fun _ m => (nomatch m), fun _ m => (nomatch m), fun _ m => (nomatch m)⟩
-  intro c c' v
-  obtain ⟨pc, hr, hm⟩ := v
-  by_cases u : old.StepTo c .undef
-  · exact .inl ⟨c, ⟨0, .refl _⟩, u, rfl⟩
-  have key : ∀ r', new.StepTo c' r' → ∃ r, old.StepTo c r ∧ MemoryAnswer C Γ Λ r r' := by
-    intro r' st
-    cases eo : old.blocks[c.pc]? with
-    | none => exact absurd (show old.StepTo c .undef from Or.inl ⟨eo, rfl⟩) u
-    | some bo =>
-      obtain ⟨bn, en, sim⟩ := blocks.get c.pc bo eo
-      rw [Nat.zero_add] at sim
-      rw [← pc] at en
-      rcases st with ⟨g, _⟩ | ⟨b', m, g, run, z⟩
-      · rw [en] at g; cases g
-      · have same : bn = b' := Option.some.inj (en.symm.trans g)
-        rw [← same] at run z
-        rcases sim c.world.regs c'.world.regs c.world.mem c'.world.mem hr hm m run with u' | ⟨x, y, ro, e, a⟩
-        · exact absurd (show old.StepTo c .undef from Or.inr ⟨bo, none, eo, u', rfl⟩) u
-        · refine ⟨bo.term.close (some x), Or.inr ⟨bo, some x, eo, ro, rfl⟩, ?_⟩
-          rw [z, e]
-          exact a
-  refine .inr ⟨fun st => ?_, fun o' st => ?_, fun t' st => ?_⟩
-  · obtain ⟨r, hr, a⟩ := key .undef st
-    cases r with
-    | undef => exact u hr
-    | done o => obtain ⟨_, e, _⟩ := a; cases e
-    | next d => obtain ⟨_, e, _⟩ := a; cases e
-  · obtain ⟨r, hr, a⟩ := key (.done o') st
-    cases r with
-    | undef => exact absurd hr u
-    | done o =>
-      obtain ⟨o1, e, rel⟩ := a
-      cases e
-      exact ⟨o, ⟨c, ⟨0, .refl _⟩, hr, rfl⟩, rel⟩
-    | next d => obtain ⟨_, e, _⟩ := a; cases e
-  · obtain ⟨r, hr, a⟩ := key (.next t') st
-    cases r with
-    | undef => exact absurd hr u
-    | done o => obtain ⟨_, e, _⟩ := a; cases e
-    | next d =>
-      obtain ⟨d1, e, rel⟩ := a
-      cases e
-      exact ⟨1, d, .cons hr (.refl _), rel, .inl Nat.zero_lt_one⟩
 
 end GMIR

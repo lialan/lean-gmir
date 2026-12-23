@@ -199,10 +199,13 @@ def discharge(kind, x, composition, old):
     header = index[x["header"]["old"]]
     inner = sorted(index[b] for b in x["blocks"]["old"])
     relations, gamma, blocks = composition["relations"], composition["gamma"], composition["blocks"]
-    invariant = relations[gamma[header]]
-    if "lost" in composition:
-        # A memory composition: the stores that can differ at the header are part of the invariant.
-        invariant = [invariant, composition["lost"][header]]
+
+    def related(k):
+        """The relation at the entry of a block. A memory composition also has a relation of the memories there."""
+        registers = relations[gamma[k]]
+        return [registers, composition["memories"][composition["entry"][k]]] if "entry" in composition else registers
+
+    invariant = related(header)
 
     def proof(source, where, *parts):
         return dict(source=source, blocks=where, digest=digest(list(parts)))
@@ -216,9 +219,9 @@ def discharge(kind, x, composition, old):
         return proof("composition.blocks", inner, invariant, [blocks[k] for k in inner])
     if kind == "exit":
         after = sorted({index[e["to"]["old"]] for e in x["exitMap"]})
-        return proof("composition.gamma", after, invariant, [relations[gamma[k]] for k in after])
-    if kind == "frame" and "lost" in composition:
-        return proof("composition.lost", inner, invariant, [composition["lost"][k] for k in inner])
+        return proof("composition.gamma", after, invariant, [related(k) for k in after])
+    if kind == "frame" and "entry" in composition:
+        return proof("composition.entry", inner, invariant, [related(k) for k in inner])
     if kind == "frame":
         return proof("composition.kill", inner, invariant, composition["kill"])
     if composition["conclusion"] == "total_on_admissible_inputs":

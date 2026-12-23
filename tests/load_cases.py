@@ -68,8 +68,8 @@ def build():
 
     # 28B01: the bytes 01 23 45 67. The value for the other byte order is wrong.
     pair("endian_big", BYTES + "%r = load i32 %p", BYTES + "%r = 19088743", REFUTED)
-    # A load from several stores has no proof rule (package C). The value itself is a theorem in RegionLoads.lean.
-    pair("endian_little", BYTES + "%r = load i32 %p", BYTES + "%r = 1732584193", OPEN)
+    # A load from several stores: `MemRel.gathered` in GMIR/MemoryAlias.lean.
+    pair("endian_little", BYTES + "%r = load i32 %p", BYTES + "%r = 1732584193", PROVED)
     pair("endian_low_byte", "%a = load i32 %p\n%r = trunc i8 %a", "%r = load i8 %p", PROVED, ty="i8")
     pair("endian_high_byte", "%a = load i32 %p\n%r = trunc i8 %a", "%g = %p + 3\n%r = load i8 %g", REFUTED, ty="i8")
 

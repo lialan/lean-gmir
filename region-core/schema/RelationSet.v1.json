@@ -64,7 +64,7 @@
          "composition.gamma",
          "composition.blocks",
          "composition.kill",
-         "composition.lost",
+         "composition.entry",
          "composition.termination",
          "composition.synchronous-steps"
         ]
@@ -181,6 +181,6 @@
    }
   }
  },
- "revision": 7,
+ "revision": 8,
  "schema": "RelationSet/v1"
 }

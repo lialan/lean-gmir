@@ -22,10 +22,8 @@
    "gamma": {
     "list": "int"
    },
-   "lost": {
-    "list": {
-     "list": "int"
-    }
+   "entry": {
+    "list": "int"
    },
    "memories": {
     "list": {
@@ -74,6 +72,28 @@
           }
          },
          "bits": "str"
+        }
+       }
+      },
+      "parts": {
+       "list": {
+        "object": {
+         "span": "span",
+         "w": "int",
+         "v": "int",
+         "keep": {
+          "list": "int"
+         }
+        }
+       }
+      },
+      "aparts": {
+       "list": {
+        "object": {
+         "l": "span",
+         "la": "int",
+         "d": "span",
+         "da": "int"
         }
        }
       }
@@ -135,6 +155,6 @@
    }
   }
  },
- "revision": 2,
+ "revision": 3,
  "schema": "MemoryComposition/v1"
 }

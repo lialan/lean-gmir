@@ -1,0 +1,144 @@
+# Stores: ranges, alias answers and facts of several blocks
+
+This document gives the meaning of stores and of alias facts in the theorem about a
+whole function (Phase 2.8, C1 and C2). [memory.md](memory.md) defines the effect, the
+state and the claim, and [loads.md](loads.md) the loads. The tests are
+[test_stores.py](../../tests/test_stores.py), [store_cases.py](../../tests/store_cases.py)
+and [RegionStores.lean](../../tests/RegionStores.lean).
+
+## What a store writes
+
+`MemoryEffect.run` is the only definition that writes memory. The importer makes a list
+of instructions with one plain `MemoryEffect` from each store. A theorem in
+[MemoryStore.lean](../../GMIR/MemoryStore.lean) gives the meaning of the complete list.
+
+| Instruction | List | Theorem |
+| --- | --- | --- |
+| `G_STORE`, equal widths | The store | `MemoryEffect.run_store` |
+| `G_STORE`, wider register | The low bits into a new register, then the store of this register | `MemoryEffect.truncate_runs` |
+| `G_INDEXED_STORE` | The new address, then the store at the base (mode 0) or at the new address (mode 1) | `MemoryEffect.indexed_runs` |
+
+The memory operand gives the number of bytes. Each other byte stays
+(`MemoryState.store_other`). A stored poison value makes the bytes poison, and it is
+not undefined behavior.
+
+An indexed store has two results: the new address and the bytes. If nothing uses the
+new address, the store is still there.
+
+No verdict:
+
+| Form | Answer |
+| --- | --- |
+| Vector store | `unmodeled-memory-operand`. WAITS FOR 27 C. |
+| A memory type with a part of a byte, or wider than the register | `unmodeled-memory-width` |
+| An indexed store whose address is a frame object | `escaped-object` |
+| A store of a value that has more than one possible value | `ambiguous-undefined-value` |
+| Volatile, atomic | `volatile-effect`, `atomic-effect` |
+
+`MemoryState.storeLanes` gives the layout of a vector of fixed length, and
+`storeLanes_get` and `storeLanes_other` are the round trip and the bytes outside. This
+is the meaning that the case for `lanes` in `MemoryEffect.run` must have. No verdict
+uses it now. A poison lane makes only its own bytes poison.
+
+## Alias answers
+
+A range (`Span`) has a store, a root register, an offset and a size. `Span.alias` in
+[MemoryAlias.lean](../../GMIR/MemoryAlias.lean) compares two ranges, and
+`Span.alias_sound` says what each answer means.
+
+| Answer | Meaning | Use |
+| --- | --- | --- |
+| `same` | Equal start and equal size | A stored value goes to a load |
+| `start` | Equal start, different size | No value goes from one access to the other as it is |
+| `overlap` | Different starts and a common byte | The bytes that stay are known one by one |
+| `apart` | No common byte | A rule can ignore the store |
+| `unknown` | No information | The facts about the range are lost |
+
+`unknown` is no proof of an overlap and no refutation. A refutation needs an entry state
+that the kernel runs. The offsets go around the address space. Two frame objects, or two
+address spaces that cannot name the same bytes, have different stores and are `apart`.
+
+## Evidence for ranges with different roots
+
+The kernel computes `MemRel.evidence` from facts that hold at this point of the path. The
+rule `learn` adds the result to the relation. The search proposes and is not trusted.
+
+- **Bounds.** The address is a base plus a register. Known bits or a comparison on the
+  path bound the register. The access is then inside a larger range with a constant
+  offset from the base. An operation that can wrap gives no bound.
+- **Different pointers.** The path has compared two addresses, and they are different.
+  This does not separate two accesses: with `q = p + 1` they have common bytes. The
+  evidence also needs that both addresses are multiples of the size. An alignment comes
+  only from an access that ran on this path.
+
+No rule uses `noalias`, the name of an IR value or an address space as evidence that
+memory is private.
+
+## Bytes of several stores
+
+`MemRel.parts` says which bytes of memory are still bytes of a stored register. A later
+store removes the bytes that it can write. A load whose bytes come from several stores
+gets its known bits from them.
+
+## Facts of another block
+
+`MemRel.passes` in [MemoryFlow.lean](../../GMIR/MemoryFlow.lean) checks each edge. The
+facts at the entry of a block must follow from the facts at the end of each block before
+it, the back edge of a loop too. A branch adds the value of its condition. A PHI removes
+each fact that names the register that it writes. Nothing is known at the entry of the
+function.
+
+A store removes facts about memory. It does not change a register that an earlier load
+wrote.
+
+The search first tries each block without facts from other blocks, and after that with
+them. The document `memory.json` has the relation at the entry of each block (`entry`),
+and the obligations of a loop point to it (`composition.entry`).
+
+## Limits
+
+- No rule moves a load of the new side before the first load of the old side
+  (`loop_hoist_apart`, no verdict).
+- A bound needs at most three steps back through the definitions.
+- An alias fact needs a comparison with `ne` or `eq`, or a bound from a constant.
+- The claim needs that no other agent changes the memory
+  (`interference: no-other-agent`).
+
+## Ledger of 28C01 to 28C09
+
+P is proved, R is refuted, G is no verdict, T is a theorem in `RegionStores.lean`. The
+names are pairs of `store_cases.py`. The expected results were written before the first run.
+One changed after it: `loop_hoist_apart` is a correct pair, and it has no verdict.
+
+| Item | Evidence |
+| --- | --- |
+| 28C01 | Both values T. `overlay` P, `overlay_moved` R by the register, `overlay_moved_memory` R by memory only, `overlay_any` P for each stored word, `overlay_stale`, `overlay_order`, `overlay_any_wrong` R |
+| 28C02 | The bytes T. `narrow`, `narrow_any*`, `narrow_half*`, `narrow_mask` P, `narrow_wide*`, `narrow_size`, `narrow_high_byte`, `narrow_mask_small`, `narrow_deleted`, `narrow_new`, `narrow_merge` R |
+| 28C03 | Both modes T. `index_pre*`, `index_post*`, `index_dead`, `index_dead_pre`, `index_forward` P. `index_mode*`, `index_update_wrong`, `index_dead_deleted*`, `index_live_deleted`, `index_value`, `index_new` R |
+| 28C04 | Layout, swapped lanes, next byte, poison lane and round trip T. `vector_*` G: WAITS FOR 27 C. A poison lane in memory has a meaning only in the theorem about `storeLanes`. |
+| 28C05 | The answers T. `next_word`, `last_byte_below`, `last_byte_itself`, `start_wide` P, `last_byte`, `last_byte_old`, `start_narrow`, `start_dead` R |
+| 28C06 | What `apart` permits T. `order_apart*`, `order_last` P, `order_free`, `order_moved` R |
+| 28C07 | `distinct_aligned` P, `distinct_weak`, `distinct_half` R with addresses 1 to 3 bytes apart, `distinct_other_path`, `distinct_unknown` R. The false claim for `q = p + 1` T. |
+| 28C08 | `range_bound*`, `range_mask` P, `range_none`, `range_large`, `range_mask_large`, `range_wrap`, `range_product` R |
+| 28C09 | `path_store_apart`, `path_load`, `path_register`, `path_dead`, `register_kept`, `loop_apart`, `loop_last`, `loop_back_apart` P. `path_store`, `path_store_part`, `path_store_any`, `path_load_stale`, `path_dead_skipped`, `path_dead_read`, `register_stale`, `loop_store`, `loop_back`, `loop_hoist` R |
+
+An interpreter of the MIR text that shares no code with the pipeline checks each P and R.
+Each test of `Kernel` in `test_stores.py` replaces a rule of the search with a wrong one,
+and Lean rejects the proposals.
+
+## Owners of open items
+
+| Item | Owner |
+| --- | --- |
+| Vector stores (28C04 as a verdict about a function) | C, after Phase 2.7 C |
+| Forwarding, dead stores and joined accesses as a complete family (28C10 to 28C13) | Batch C |
+| Effect summary of a region (28C14, 28C15) | C4 |
+| Bulk operations | D |
+
+## Commands
+
+```sh
+lake build
+lake env lean tests/RegionStores.lean
+python3 tests/test_stores.py
+```

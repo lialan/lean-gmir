@@ -479,7 +479,8 @@ This text reader is separate from the theorem about a whole function.
 [Pointers](phase28/pointers.md) defines the AMDGPU address spaces, objects, casts
 and alignment in that theorem. [Memory](phase28/memory.md) defines loads, stores and
 the memory that a function claim observes. [Loads](phase28/loads.md) defines memory
-operands, extensions and the known bits of loaded values.
+operands, extensions and the known bits of loaded values. [Stores](phase28/stores.md) defines
+partial stores, alias facts and facts of several blocks.
 
 ### AMDGPU buffer descriptors
 

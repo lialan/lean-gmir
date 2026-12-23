@@ -8,13 +8,19 @@ The planner follows both sides of a block from the top. The state is the relatio
 `old ⊑ new`) and the relation of the memories, computed as `MemRel` in GMIR/MemorySim.lean computes it. The old side
 runs its pure instructions first. The new side then finds each of its values among the old registers. At an access
 the planner tries the rules in a fixed order and goes back if the rest of the block has no proof.
+
+The first search starts each block without facts about memory. If it finds no proof, a second search gives each block
+the facts that all its incoming edges give (`MemRel.passes` in GMIR/MemoryFlow.lean). An edge from a block that changes a
+fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts.
 """
 from itertools import islice
 import random
 
+import region_alias_search as alias
 import region_load_search as loads
 import region_memory
 import region_pointer
+from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site, jump, numbers, run_one
 from region_core.canon import digest
 from region_core.contract import REFINES
@@ -23,6 +29,8 @@ from region_core.schema import stamp
 from region_program import LOCATIONS, can_trap, location, width
 
 STEPS = 4000
+# The first entry state with pointers a few bytes apart.
+CLOSE = 96
 
 
 class Failure(Exception):
@@ -58,14 +66,6 @@ def defined(inst):
 # The relation of the memories. Each function is the function of the same name in GMIR/MemorySim.lean.
 
 
-def store_of(place):
-    return 16 + place[1] if place[0] == "frame" else 0 if place[1] in (0, 1, 4) else place[1]
-
-
-def resolve(facts, w, q):
-    return next(((p, k) for fw, fq, p, k in facts if (fw, fq) == (w, q)), (q, 0))
-
-
 def root(facts, inst):
     w, _, e = inst
     if e[0] == "lit":
@@ -81,37 +81,13 @@ def root(facts, inst):
     return None
 
 
-def gap_of(one, two, w):
-    return (two[2] + (2 ** w - one[2] % 2 ** w)) % 2 ** w
-
-
-def apart(one, two):
-    """Spans are (store, root, offset, size)."""
-    if one[0] != two[0]:
-        return True
-    if one[1] != two[1]:
-        return False
-    if one[1] is None:
-        return one[2] + one[3] <= two[2] or two[2] + two[3] <= one[2]
-    d = gap_of(one, two, one[1][0])
-    return one[3] <= d and d + two[3] <= 2 ** one[1][0]
-
-
-def covers(one, two):
-    if one[:2] != two[:2]:
-        return False
-    if one[1] is None:
-        return one[2] <= two[2] and two[2] + two[3] <= one[2] + one[3]
-    return gap_of(one, two, one[1][0]) + two[3] <= one[3]
-
-
 class Memory:
     """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions."""
-    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits")
+    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts")
 
-    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=()):
-        self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits = map(
-            tuple, (facts, held, dirty, lost, done, defs, bits))
+    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=()):
+        self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits, self.parts, self.aparts = map(
+            tuple, (facts, held, dirty, lost, done, defs, bits, parts, aparts))
 
     def key(self):
         return tuple(getattr(self, f) for f in self.FIELDS)
@@ -125,7 +101,9 @@ class Memory:
             held=[h for h in self.held if h[0][1] != x and x != (h[1], h[2])],
             done=[d for d in self.done if x not in address(old(d))],
             defs=[d for d in self.defs if x != defined(old(d)) and x not in reads(old(d))],
-            bits=[r for r in self.bits if x != (r[0], r[1]) and r[2][0] != x])
+            bits=[r for r in self.bits if x != (r[0], r[1]) and r[2][0] != x],
+            parts=[p for p in self.parts if p[0][1] != x and x != (p[1], p[2])],
+            aparts=[a for a in self.aparts if x not in (a[0][1], a[2][1])])
 
     def free(self, x):
         return all(d[1] != x for d in self.dirty)
@@ -139,8 +117,10 @@ class Memory:
             return None
         return store_of(e["place"]), None, (k + (2 ** e["aw"] - j % 2 ** e["aw"])) % 2 ** e["aw"], e["size"]
 
-    def clean(self, store, span):
-        return store not in self.lost and all(d[0] != store or span is not None and apart(span, d) for d in self.dirty)
+    def clean(self, e, old):
+        store, span = store_of(e["place"]), self.locate(e)
+        return store not in self.lost and all(
+            d[0] != store or span is not None and alias.far(self, old, e, span, d) for d in self.dirty)
 
     def loaded(self, e, at, old):
         x, span, kept = (e["w"], e["reg"]), self.locate(e), self.forget((e["w"], e["reg"]), old)
@@ -151,11 +131,13 @@ class Memory:
                         held=[*([(span, e["w"], e["reg"], False)] if span and span[1] != x else []), *kept.held],
                         done=[*([at] if x not in address(("access", e)) else []), *kept.done])
 
-    def stored(self, e, at, dirty, lost):
+    def stored(self, e, at, dirty, lost, old):
         span, store = self.locate(e), store_of(e["place"])
         return self.but(held=[*([(span, e["w"], e["reg"], True)] if span else []),
-                              *(h for h in self.held if h[0][0] != store or span and apart(span, h[0]))],
-                        dirty=dirty, lost=lost, done=[at, *self.done])
+                              *(h for h in self.held if h[0][0] != store or span and alias.far(self, old, e, span, h[0]))],
+                        dirty=dirty, lost=lost, done=[at, *self.done],
+                        parts=[*([(span, e["w"], e["reg"], tuple(range(span[3])))] if span else []),
+                               *(p for p in (alias.cut(self, old, e, p) for p in self.parts) if p[3])])
 
     def after(self, inst, at, old):
         kept = self.forget(defined(inst), old)
@@ -166,6 +148,32 @@ class Memory:
         return kept.but(facts=[*([(inst[0], inst[1], *found)] if found and found[0] != inst[1] else []), *kept.facts],
                         defs=[*([at] if (inst[0], inst[1]) not in reads(inst) else []), *kept.defs])
 
+    # The edges of GMIR/MemoryFlow.lean
+
+    def taken(self, c, answer):
+        return self.but(bits=[(1, c, (None, ("1" if answer else "0",))), *self.bits])
+
+    def coarse(self, gone):
+        """Complete stores in place of the ranges for which `gone` is true."""
+        lost = {*self.lost, *(d[0] for d in self.dirty if gone(d))}
+        return self.but(dirty=[d for d in self.dirty if d[0] not in lost], lost=sorted(lost))
+
+    def leave(self, xs, old):
+        out = self.coarse(lambda d: d[1] in xs)
+        for x in sorted(xs):
+            out = out.forget(x, old)
+        return out
+
+    def meet(self, other):
+        """What both relations say."""
+        lost = {*self.lost, *other.lost}
+        keep = {p[:3]: p[3] for p in reversed(other.parts)}
+        parts = [(*p[:3], tuple(i for i in p[3] if i in keep.get(p[:3], ()))) for p in self.parts]
+        return Memory(dirty=[d for d in dict.fromkeys((*self.dirty, *other.dirty)) if d[0] not in lost], lost=sorted(lost),
+                      parts=[p for p in parts if p[3]],
+                      **{f: [x for x in getattr(self, f) if x in getattr(other, f)]
+                         for f in ("facts", "held", "done", "defs", "bits", "aparts")})
+
     def document(self):
         def span(s):
             return dict(store=s[0], root=None if s[1] is None else list(s[1]), off=s[2], size=s[3])
@@ -173,7 +181,9 @@ class Memory:
                     held=[dict(span=span(s), w=w, v=v, exact=x) for s, w, v, x in self.held],
                     done=[list(x) for x in self.done], defs=[list(x) for x in self.defs],
                     bits=[dict(w=w, q=q, root=r and list(r), bits=" ".join(x if type(x) is str else f"b{x}" for x in b))
-                          for w, q, (r, b) in self.bits])
+                          for w, q, (r, b) in self.bits],
+                    parts=[dict(span=span(s), w=w, v=v, keep=list(k)) for s, w, v, k in self.parts],
+                    aparts=[dict(l=span(l), la=la, d=span(d), da=da) for l, la, d, da in self.aparts])
 
 
 def address(inst):
@@ -231,7 +241,7 @@ class Planner:
 
     # One block
 
-    def block(self, b, pairs, lost):
+    def block(self, b, pairs, entry):
         """The steps of one block and the relations at its end."""
         olds, news = self.old.blocks[b][0], self.new.blocks[b][0]
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
@@ -262,6 +272,10 @@ class Planner:
                 # The rules of the stores keep the relation of the registers.
                 after = after if after is found else prune(after, j + dj)
                 return dict(rule=rule, old=di, new=dj, **fields), (i + di, j + dj, after, memory)
+            more = alias.learn(mem, old, a[1] if a is not None and a[0] == "access" else None)
+            if more:
+                yield step("learn", 0, 0, found, more)
+                return
             more = self.implied(found, mem, live[j])
             if more:
                 yield step("sums", 0, 0, found | {(w, x, y) for w, x, _, y in more}, mem, outs=[list(o) for o in more])
@@ -319,12 +333,12 @@ class Planner:
                 span = mem.locate(e)
                 if e["kind"] == "load":
                     x, y = (e["w"], e["reg"]), (f["w"], f["reg"])
-                    if mem.clean(store_of(e["place"]), span) and mem.free(x):
+                    if mem.clean(e, old) and mem.free(x):
                         yield step("load", 1, 1, self.write(found, [x], [y], [(e["w"], e["reg"], f["reg"])]),
                                    mem.loaded(e, (b, i), old))
                 elif self.related(found, e["w"], e["reg"], f["reg"]):
                     dirty = [d for d in mem.dirty if not (span and covers(span, d))]
-                    yield step("store", 1, 1, found, mem.stored(e, (b, i), dirty, mem.lost))
+                    yield step("store", 1, 1, found, mem.stored(e, (b, i), dirty, mem.lost, old))
             elif is_site(a) and is_site(c) and "access" not in (a[0], c[0]):
                 x, y = defined(a), defined(c)
                 good = a[0] == c[0] and x[0] == y[0] and mem.free(x)
@@ -360,7 +374,7 @@ class Planner:
                 g = old(at)[1]
                 span = mem.locate(g)
                 if g["size"] <= f["size"] or not span or not self.twin(found, g, dict(f, size=g["size"], w=g["w"])) or \
-                        not mem.clean(store_of(g["place"]), span):
+                        not mem.clean(g, old):
                     continue
                 for s, w, v, _ in mem.held:
                     if s == span and w == g["w"]:
@@ -373,7 +387,7 @@ class Planner:
             span = mem.locate(e)
             if e["kind"] == "store":
                 dirty, gone = (([span, *mem.dirty], mem.lost) if span else (mem.dirty, [store_of(e["place"]), *mem.lost]))
-                yield step("oldStore", 1, 0, found, mem.stored(e, (b, i), dirty, gone))
+                yield step("oldStore", 1, 0, found, mem.stored(e, (b, i), dirty, gone, old))
                 return
             x = e["w"], e["reg"]
             if not mem.free(x):
@@ -392,7 +406,7 @@ class Planner:
                 for s, w, v, exact in mem.held:
                     if s != span or w != g["w"]:
                         continue
-                    if f["kind"] == "load" and mem.clean(store_of(g["place"]), span):
+                    if f["kind"] == "load" and mem.clean(g, old):
                         out = f["w"], v, f["reg"]
                         yield step("newLoad", 0, 1, self.write(found, (), [(f["w"], f["reg"])], [out]), mem, of=list(at), value=v)
                         return
@@ -412,7 +426,7 @@ class Planner:
                     for (v, r), (w, s) in zip(told[2], tnew[2])) and {*mem.lost, *(d[0] for d in mem.dirty)} <= hidden
             return told[0] == "br" and told[1] == tnew[1] or told[0] == "brcond" and self.related(
                 found, 1, told[1], tnew[1]) and (told[2], told[4]) == (tnew[2], tnew[4])
-        start = 0, 0, prune(pairs, 0), Memory(lost=lost)
+        start = 0, 0, prune(pairs, 0), entry
         path, tried = [(None, start, options(*start))], set()
         while path:
             _, state, rest = path[-1]
@@ -475,11 +489,21 @@ class Planner:
     # The complete function
 
     def edges(self, b):
-        """(target, PHIs of the old side, PHIs of the new side)."""
+        """(target, PHIs of the old side, PHIs of the new side, (condition, its value) or None)."""
         told, tnew = self.old.blocks[b][1], self.new.blocks[b][1]
         if told[0] == "br":
-            return [(told[1], told[2], tnew[2])]
-        return [(told[2], told[3], tnew[3]), (told[4], told[5], tnew[5])] if told[0] == "brcond" else []
+            return [(told[1], told[2], tnew[2], None)]
+        return [(told[2], told[3], tnew[3], (told[1], True)),
+                (told[4], told[5], tnew[5], (told[1], False))] if told[0] == "brcond" else []
+
+    def written_after(self, b):
+        """The old registers that an instruction can write after the entry of the block `b`."""
+        seen, work = set(), [b]
+        while work:
+            if (at := work.pop()) not in seen:
+                seen.add(at)
+                work += [t for t, *_ in self.edges(at)]
+        return {x for at in seen for x in (*map(defined, self.old.blocks[at][0]), *(p[:2] for e in self.edges(at) for p in e[1]))}
 
     def cross(self, pairs, xs, ys):
         outs = {(x[0], x[1], y[1]) for x in xs for y in ys if x[0] == y[0] and (
@@ -487,42 +511,55 @@ class Planner:
             or x[2][0] == y[2][0] == "lit" and x[2] == y[2])}
         return self.write(pairs, {x[:2] for x in xs}, {y[:2] for y in ys}, outs)
 
-    def solve(self):
+    def solve(self, carry):
+        """The relations at each block and the steps. With `carry`, facts about memory go to the next blocks."""
         size = len(self.old.blocks)
-        gamma, lost, plans = [None] * size, [()] * size, [None] * size
-        gamma[0], work = frozenset(), [0]
+        gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
+        again = [self.written_after(b) for b in range(size)] if carry else None
+        gamma[0], entry[0], work = frozenset(), Memory(), [0]
+
+        def old(at):
+            return self.old.blocks[at[0]][0][at[1]]
         while work:
             b = work.pop(0)
-            plans[b] = self.block(b, gamma[b], lost[b])
+            rounds[b] += 1
+            plans[b] = self.block(b, gamma[b], entry[b])
             _, pairs, mem = plans[b]
-            gone = {*mem.lost, *(d[0] for d in mem.dirty)}
-            for target, xs, ys in self.edges(b):
+            for target, xs, ys, condition in self.edges(b):
                 after = self.cross(pairs, xs, ys)
+                if target == 0 or not carry:
+                    # Nothing is known at the entry of the function.
+                    facts = Memory(lost=mem.coarse(lambda d: True).lost)
+                else:
+                    facts = (mem.taken(*condition) if condition else mem).leave({x[:2] for x in xs}, old)
+                    # A range needs its root. After some rounds, take the complete stores: then the rounds have an end.
+                    facts = facts.coarse(lambda d: d[1] in again[target] or rounds[target] > 3)
                 if target == 0:
                     after = frozenset()
                 merged = after if gamma[target] is None else gamma[target] & after
-                all_lost = tuple(sorted({*lost[target], *gone}))
-                if merged != gamma[target] or all_lost != lost[target]:
-                    gamma[target], lost[target] = merged, all_lost
+                known = facts if entry[target] is None else entry[target].meet(facts)
+                if merged != gamma[target] or entry[target] is None or known.key() != entry[target].key():
+                    gamma[target], entry[target] = merged, known
                     if target not in work:
                         work.append(target)
         for b in range(size):
             if plans[b] is None:
                 # No path leads to this block, but the theorem has a proof for each block.
-                gamma[b] = frozenset()
-                plans[b] = self.block(b, gamma[b], lost[b])
-        return gamma, lost, plans
+                gamma[b], entry[b] = frozenset(), Memory()
+                plans[b] = self.block(b, gamma[b], entry[b])
+        return gamma, entry, plans
 
-    def document(self):
-        gamma, lost, plans = self.solve()
-        if not any(row["rule"] in ("known", "narrow", "choose") for steps, *_ in plans for row, _ in steps):
+    def document(self, carry=False):
+        gamma, entry, plans = self.solve(carry)
+        if not any(row["rule"] in ("known", "narrow", "choose", "learn") for steps, *_ in plans for row, _ in steps):
             # No step needs a fact about bits, and a relation can always say less.
             plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps], *rest) for steps, *rest in plans]
+            entry = [m.but(bits=()) for m in entry]
         relations, memories = {}, {}
 
         def index(table, key):
             return table.setdefault(key, len(table))
-        starts = [index(relations, g) for g in gamma]
+        starts, facts = [index(relations, g) for g in gamma], [index(memories, m.key()) for m in entry]
         blocks = []
         for steps, *_ in plans:
             blocks.append(dict(steps=[dict(step, to=index(relations, s[2]), memory=index(memories, s[3].key()))
@@ -530,7 +567,7 @@ class Planner:
         return stamp("MemoryComposition/v1", conclusion=REFINES, graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
                      relations=[[list(p) for p in sorted(r)] for r in relations],
                      memories=[Memory(*k).document() for k in memories],
-                     gamma=starts, lost=[list(x) for x in lost], blocks=blocks)
+                     gamma=starts, entry=facts, blocks=blocks)
 
 
 def terminal(term):
@@ -542,7 +579,13 @@ def terminal(term):
 
 def compose(graphs, request):
     """Return a proof proposal. Raises Failure or region_program.Unsupported."""
-    return Planner(graphs, request).document()
+    try:
+        return Planner(graphs, request).document()
+    except Failure:
+        planner = Planner(graphs, request)
+        if len(planner.old.blocks) == 1:
+            raise
+        return planner.document(carry=True)
 
 
 # Counterexamples
@@ -688,6 +731,7 @@ def entries(request, seeds):
     names = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
     for k in seeds:
         rng, regs = random.Random(k), {}
+        gap = random.Random(f"gap/{k}").choice((0, 0, 1, 1, 2, 4))
         for n, (name, w) in enumerate(names):
             if region_pointer.described(name):
                 regs[name] = 0x1000
@@ -695,6 +739,10 @@ def entries(request, seeds):
                 place = (0x10000 if w == 64 else 0x1000) * (n + 1)
                 near = (0x10000 if w == 64 else 0x1000) + 4 * rng.randrange(4)
                 regs[name] = place if k < 2 else rng.choice([place, place, near, 0, rng.randrange(1 << 8), rng.randrange(1 << w)])
+                if k >= CLOSE:
+                    # Pointers that are equal or differ in a few bytes, and small numbers around zero.
+                    page, few = 0x10000 if w == 64 else 0x1000, rng.randrange(8)
+                    regs[name] = rng.choice([page, page, page + gap, page + gap, few, (1 << w) - 1 - few])
             else:
                 regs[name] = rng.choice([0, 1, (1 << w) - 1, rng.randrange(1 << w)]) if k else 0
         yield k, regs
@@ -716,7 +764,7 @@ def grant(program, regs, memory, limit):
     return rows
 
 
-def refutation(graphs, request, samples=96, limit=20000):
+def refutation(graphs, request, samples=CLOSE + 64, limit=20000):
     """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
     sides, memory = region_memory.programs(graphs, request)
     for seed, inputs in entries(request, range(samples)):

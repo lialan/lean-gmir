@@ -22,7 +22,7 @@ INPUTS = {"%p": ("p1", "$vgpr0_vgpr1"), "%q": ("p1", "$vgpr2_vgpr3"), "%x": ("i3
 FRAME = {"%s": 0, "%t": 1}
 INDEX = {"p0": "i64", "p1": "i64", "p3": "i32", "p4": "i64", "p5": "i32"}
 # No input shares the result register here. The pairs `shared_*` of load_cases.py do.
-PLACE = {"i32": "$vgpr16", "i16": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16"}
+PLACE = {"i32": "$vgpr16", "i16": "$vgpr16", "i8": "$vgpr16", "p5": "$vgpr16", "p1": "$vgpr16_vgpr17"}
 
 
 def operand(kind, ty, space, more=""):
@@ -240,13 +240,12 @@ def build():
             invariant="%a = load i32 %p, invariant",
             nontemporal="%a = load i32 %p, non-temporal",
             no_operand="%a:_(i32) = G_LOAD %p(p1)",
-            truncating="G_STORE %x(i32), %p(p1) :: (store (s8), addrspace 1)",
             vector_load="%a:_(<2 x i32>) = G_LOAD %p(p1) :: (load (<2 x s32>), addrspace 1)",
             vector_store="%v:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\nG_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>), addrspace 1)",
             indexed_load="%k:_(i64) = G_CONSTANT i64 4\n%a:_(i32), %g:_(p1) = G_INDEXED_LOAD %p, %k(i64), 1 :: (load (s32), addrspace 1)",
-            indexed_store="%k:_(i64) = G_CONSTANT i64 4\n%g:_(p1) = G_INDEXED_STORE %x(i32), %p, %k(i64), 1 :: (store (s32), addrspace 1)",
             copied="%k:_(i64) = G_CONSTANT i64 4\nG_MEMCPY %p(p1), %q(p1), %k(i64), 0 :: (store (s8), addrspace 1), (load (s8), addrspace 1)",
             ).items():
+        # Truncating and indexed stores have a model: `narrow_*` and `index_*` of store_cases.py.
         # With a register result, a dropped effect would give PROVED here: the results are equal.
         pair("effect_" + name, text + "\n" + more, more, OPEN)
         pair("effect_" + name + "_new", more, text + "\n" + more, OPEN)

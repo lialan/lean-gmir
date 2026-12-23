@@ -101,7 +101,7 @@ names are pairs of `load_cases.py`.
 
 | Item | Evidence |
 | --- | --- |
-| 28B01 | Both byte orders T. `endian_big` R, `endian_low_byte` P, `endian_high_byte` R. `endian_little` G: a load of several stores has no rule yet (C). AMDGPU is little-endian, so no big-endian function gets a verdict. |
+| 28B01 | Both byte orders T. `endian_big` R, `endian_low_byte` P, `endian_high_byte` R. `endian_little` P: a load of several stores, see [stores.md](stores.md). AMDGPU is little-endian, so no big-endian function gets a verdict. |
 | 28B02 | `wide_read`, `wide_read_aligned` R because of the access, `narrow_read*` P, `narrow_read_mask`, `narrow_read_store` R |
 | 28B03 | `align_raised`, `align_raised_word`, `align_narrow_raised` R, `align_lowered`, `align_unaligned`, `align_byte` P |
 | 28B04 | `operand_*` G with the reasons above, `operand_offset` P, `space_*` P and `space_*_wrong` R |
@@ -133,7 +133,6 @@ with `G_ZEXTLOAD (s8)`. The pair `shared_zero` has the same form.
 | --- | --- |
 | Indexed loads, facts on several paths, a comparison or a minimum of two loads (28B09 to 28B12) | Batch B |
 | Vector loads | Batch B, after Phase 2.7 C |
-| A load of several stores, truncating stores | C |
 | Metadata and flags as facts | Batch B |
 
 ## Commands

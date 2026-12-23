@@ -340,7 +340,7 @@ class Effects(MemoryPairs, unittest.TestCase):
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
         nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand",
-        truncating="unmodeled-memory-width", copied="unmodeled-memory-opcode")
+        vector_store="unmodeled-memory-operand", copied="unmodeled-memory-opcode")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
         for name, reason in self.REASON.items():
