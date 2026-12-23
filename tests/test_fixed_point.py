@@ -2,7 +2,8 @@
 
 `Meaning` compares the executor with the oracle of test_bcore_semantics.py. `Choices` compares all behaviors of the
 choice programs with the oracle. `Lean` checks the refutations of the choice programs in the kernel. `Production` and
-`Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay.
+`Rounding` run the pairs of `fixed_cases.build` and rounding_cases.py through `gmir diff` and strict replay. `Standalone`
+checks the range that a rewrite without a function needs.
 """
 import itertools
 import json
@@ -18,6 +19,9 @@ import region_fixtures as fx
 import fixed_cases
 import fixed_point
 import flag_cases
+import mir
+import models
+import proof
 import region_choice
 import region_compose
 import region_partial
@@ -36,6 +40,7 @@ from mir import Invalid
 from region_choice import ChoiceProgram, behaviors, refines
 from region_core.exec import POISON
 from region_semantics import Semantics
+from test_regions import gmir
 from test_region_choice import AXIOMS, entries, entry_text, graph, plain, registers, shared_entries
 
 WORKERS = min(8, os.cpu_count() or 1)
@@ -398,16 +403,106 @@ class Production(Readings, unittest.TestCase):
                 p.write_bytes(data)
 
 
+class Standalone(unittest.TestCase):
+    """A standalone rewrite of a quotient without saturation. No function shows that the quotient fits, so its form must."""
+
+    @staticmethod
+    def fits(signed, w, scale, x, y):
+        x, y = ((v - (1 << w) if signed and v >> (w - 1) else v) for v in (x, y))
+        low, high = (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed else (0, (1 << w) - 1)
+        return y == 0 or low <= (x << scale) // y <= high
+
+    def accepted(self, *args):
+        try:
+            return models.quotient_fits(*args)
+        except mir.Unsupported as exc:
+            self.assertIn("unspecified-result: no proof that each quotient of", str(exc))
+
+    def test_a_form_is_accepted_exactly_if_each_quotient_fits(self):
+        """All operands of each form of `fixed_division` at four and five bits. A zero divisor is undefined behavior."""
+        seen = set()
+        for w, signed in itertools.product((4, 5), (False, True)):
+            op, full = f"G_{'SU'[not signed]}DIVFIX", range(1 << w)
+            for scale in range(w + 1 - signed):
+                forms = [(0, 1, full, full)]
+                forms += [(("G_AND", w, 0, models.lit(w, m)), 1, {x & m for x in full}, full) for m in full]
+                if signed:
+                    forms += [((f"G_SEXT_INREG:{n}", w, 0), 1,
+                               {(v - (1 << n) if v >> (n - 1) else v) % (1 << w) for v in range(1 << n)}, full)
+                              for n in range(2, w - scale + 1)]
+                    # `signedConstant` needs a scale, and a divisor that is a multiple of it.
+                    forms += [(0, models.lit(w, b), full, (b,)) for b in full if scale and b and b % (1 << scale) == 0]
+                for lhs, rhs, xs, ys in forms:
+                    want = all(self.fits(signed, w, scale, x, y) for x in xs for y in ys)
+                    term = self.accepted(op, w, scale, lhs, rhs)
+                    with self.subTest(op=op, w=w, scale=scale, lhs=lhs, rhs=rhs):
+                        self.assertEqual(term is not None, want)
+                    seen.add((signed, term and term.split()[0].partition(".")[2]))
+        self.assertEqual(seen, {(False, None), (True, None), (False, "unsignedZeroFits"), (False, "maskedFits"), (True, "maskedFits"),
+                                (True, "signedExtendFits"), (True, "signedConstantFits")})
+
+    @staticmethod
+    def files():
+        """name: a text that a complete lowering theorem covers, but some quotient does not fit."""
+        def example(name):
+            return (fx.ROOT / "examples" / (name + ".mir")).read_text()
+        out = {"scale_15": example("sdivfix16").replace("DIVFIXSAT", "DIVFIX").replace("G_TRUNC_SSAT_S", "G_TRUNC")}
+        for name in ("sdivfix", "sdivfix-zero"):
+            text = example(name)
+            out[name] = "".join(s for s in text.splitlines(True) if "G_AND %x" not in s).replace("%v", "%x")
+        # One bit more than the largest mask, one bit more in the dividend, and the reduced divisor -1.
+        out["mask"] = example("sdivfix").replace("8388607", "16777215")
+        out["sext"] = example("sdivfix-sext").replace("%x, 16", "%x, 24")
+        out["constant"] = example("sdivfix-constant").replace("i32 768", "i32 -256").replace("i32 3", "i32 -1")
+        return out
+
+    def test_a_form_without_a_range_gives_no_verdict(self):
+        for name, text in self.files().items():
+            with self.subTest(name):
+                with self.assertRaisesRegex(mir.Unsupported, "unspecified-result: no proof that each quotient of G_SDIVFIX fits"):
+                    mir.read_rewrite(text)
+
+    @real_library_check
+    def test_an_old_certificate_without_a_range_is_rejected(self):
+        """The commands refuse the text, and replay refuses a certificate with the theorem that has the range as its premise."""
+        text = self.files()["scale_15"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path, cert = Path(tmp) / "a.mir", Path(tmp) / "a.gmir"
+            path.write_text(text)
+            for command in ("prove", "verify", "export-lean"):
+                run = gmir(command, path)
+                self.assertEqual(run.returncode, 3, run.stdout + run.stderr)
+                self.assertIn("unspecified-result", run.stdout)
+            good = gmir("prove", fx.ROOT / "examples/sdivfix16.mir", "--certificate", cert)
+            self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+            self.assertEqual(gmir("replay", cert).returncode, 0)
+            package = json.loads(cert.read_bytes())
+            package["body"]["rewrite"] = text
+            package["sha256"] = proof.digest(package["body"])
+            cert.write_bytes(proof.canonical(package) + b"\n")
+            run = gmir("replay", cert, "--rewrite", path)
+            self.assertNotEqual(run.returncode, 0, run.stdout)
+            self.assertNotIn("ACCEPTED", run.stdout)
+
+    def test_the_theorem_has_the_range(self):
+        for name, theorem in dict([("sdivfix", "maskedFits"), ("sdivfix-zero", "maskedFits"), ("udivfix-zero", "unsignedZeroFits"),
+                                   ("sdivfix-sext", "signedExtendFits"), ("sdivfix-constant", "signedConstantFits")]).items():
+            _, dag, layout = mir.read_rewrite((fx.ROOT / "examples" / (name + ".mir")).read_text())
+            self.assertIn(f"claim (And.intro (FixedDivision.{theorem} ", proof.statement(dag, layout), name)
+
+
 class RoundingMeaning(unittest.TestCase):
     """The expected verdicts of rounding_cases.py and fixed_cases.py against the oracle, without the pipeline."""
 
     def test_the_expected_verdicts(self):
         values = (None, 0, 1, 2, 3, 5, 63, 127, 255, 1 << 30, (1 << 31) - 1, 1 << 31, (1 << 32) - 3, (1 << 32) - 1)
-        for name, (source, target, expected) in (rounding_cases.build() | fixed_cases.build()).items():
+        # The two tables have two names in common, with different scales.
+        for table, name, (source, target, expected) in ((m.__name__, *item) for m in (rounding_cases, fixed_cases)
+                                                        for item in m.build().items()):
             if name.startswith("illegal_scale"):
                 continue
             bad, decisive, outside = verdict(source, target, itertools.product(values, values))
-            with self.subTest(name):
+            with self.subTest(table=table, name=name):
                 self.assertEqual(decisive, expected == flag_cases.REFUTED)
                 if expected in (flag_cases.PROVED, flag_cases.VALID):
                     self.assertEqual((bad, outside), (False, False))

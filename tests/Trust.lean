@@ -43,6 +43,8 @@ run_cmd do
                  ``FixedDivision.maskSelect, ``FixedDivision.promote,
                  ``FixedDivision.signedExtend, ``FixedDivision.signedConstant,
                  ``FixedDivision.widen, ``FixedDivision.lowerWide, ``FixedDivision.splitScale, ``FixedDivision.truncationWrong,
+                 ``FixedDivision.unsignedZeroFits, ``FixedDivision.maskedFits, ``FixedDivision.signedExtendFits,
+                 ``FixedDivision.signedConstantFits, ``FixedDivision.signedExtendTooWide, ``FixedDivision.halfwordOverflow,
                  ``FixedDivision.lower, ``FixedDivision.xorSign, ``Legalizer.insertMask, ``Legalizer.slideZero,
                  ``Legalizer.slideRV32, ``Legalizer.insertSelf, ``Freeze.matchChoices, ``Freeze.wrongInput, ``Freeze.splitChoice,
                  ``widenRotate, ``truncateRotate, ``Transfer.minMax3, ``Transfer.orcKnown,

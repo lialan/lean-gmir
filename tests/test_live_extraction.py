@@ -37,7 +37,7 @@ class Extraction(unittest.TestCase):
 %yes:_(i32) = G_AND %dec, %m
 %no:_(i32) = G_AND %q, %inv
 %floor:_(i32) = G_OR %yes, %no
-%r:_(i16) = G_TRUNC %floor
+%r:_(i16) = G_TRUNC_SSAT_S %floor
 ret %r
 """
         vector = """inputs %a:_(<2 x i8>), %b:_(<2 x i8>)
@@ -54,7 +54,7 @@ ret %r
         promoted = """inputs %a:_(i32), %b:_(i32)
 %x:_(i3) = G_TRUNC %a
 %y:_(i3) = G_TRUNC %b
-%z:_(i3) = G_UDIVFIX %x, %y, 1
+%z:_(i3) = G_UDIVFIXSAT %x, %y, 1
 %r:_(i32) = G_ANYEXT %z
 ret %r
 =>
@@ -62,7 +62,10 @@ ret %r
 %y:_(i32) = G_AND %b, i32 7
 %n:_(i32) = G_SHL %x, i64 1
 %q:_(i32) = G_UDIV %n, %y
-ret %q
+%k:_(i32) = COPY i32 7
+%c:_(i32) = G_ICMP intpred(ult), %q, %k
+%r:_(i32) = G_SELECT %c, %q, %k
+ret %r
 """
         clamp = """inputs %a:_(i8), %b:_(i8)
 %r:_(i8) = G_UDIVFIXSAT %a, %b, 3

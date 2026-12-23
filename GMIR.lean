@@ -15,6 +15,7 @@ import GMIR.ScalableInsert
 import GMIR.Freeze
 import GMIR.HalfPack
 import GMIR.FixedWide
+import GMIR.FixedRange
 import GMIR.WidenRotate
 import GMIR.Transfer
 import GMIR.Orc

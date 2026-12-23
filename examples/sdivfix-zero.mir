@@ -1,9 +1,11 @@
 inputs %x:_(i32), %y:_(i32)
-%r:_(i32) = G_SDIVFIX %x, %y, 0
+%v:_(i32) = G_AND %x, i32 2147483647
+%r:_(i32) = G_SDIVFIX %v, %y, 0
 ret %r
 =>
-%q:_(i32) = G_SDIV %x, %y
-%rem:_(i32) = G_SREM %x, %y
+%v:_(i32) = G_AND %x, i32 2147483647
+%q:_(i32) = G_SDIV %v, %y
+%rem:_(i32) = G_SREM %v, %y
 %inexact:_(i1) = G_ICMP intpred(ne), %rem, i32 0
 %xor:_(i32) = G_XOR %rem, %y
 %negative:_(i1) = G_ICMP intpred(slt), %xor, i32 0

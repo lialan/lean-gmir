@@ -1,5 +1,5 @@
 inputs %x:_(i16), %y:_(i16)
-%r:_(i16) = G_SDIVFIX %x, %y, 15
+%r:_(i16) = G_SDIVFIXSAT %x, %y, 15
 ret %r
 =>
 %a:_(i32) = G_SEXT %x
@@ -13,5 +13,5 @@ ret %r
 %adjust:_(i1) = G_AND %inexact, %negative
 %dec:_(i32) = G_SUB %q, i32 1
 %floor:_(i32) = G_SELECT %adjust, %dec, %q
-%r:_(i16) = G_TRUNC %floor
+%r:_(i16) = G_TRUNC_SSAT_S %floor
 ret %r

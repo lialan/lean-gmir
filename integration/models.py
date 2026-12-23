@@ -3,7 +3,7 @@ import re
 import policies
 import selection
 
-from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, TYPE, literal
+from mir import AARCH64, DIVFIX, INTRINSIC, REGISTER, TYPE, Unsupported, literal
 
 
 def graph(obj, side, output):
@@ -165,8 +165,45 @@ def promoted_division(widths, src, dst):
             k = ("COPY", wide, lit(wide, (1 << w) - 1))
             v = ("G_SELECT", wide, cmp("ult", v, k), v, k)
     if dst == v:
+        if not sat:
+            # The operands can have all values of `w` bits, and the scale is not 0, so some quotient does not fit.
+            raise no_range(node[0])
         flags = f"{signed} {sat}".lower()
         return "promotedDivision", f"FixedDivision.promote {w} {wide} {scale} {flags} (by decide +kernel)"
+
+
+def no_range(op):
+    return Unsupported(f"unspecified-result: no proof that each quotient of {op} fits")
+
+
+def quotient_fits(op, w, scale, lhs, rhs):
+    """The theorem of GMIR/FixedRange.lean for a quotient without saturation.
+
+    A form without a theorem has operands whose quotient does not fit, and LLVM gives no result for them. A standalone
+    rewrite has no function that excludes these operands, so it is unsupported.
+    """
+    signed = op.startswith("G_S")
+
+    def value(n):
+        return n - (1 << w) if signed and n >> (w - 1) else n
+
+    if isinstance(lhs, tuple) and lhs[0] == "G_AND":
+        mask = int(lhs[3][2], 16)
+        if 0 <= value(mask) << scale < 1 << (w - signed):
+            return f"FixedDivision.maskedFits {w} {scale} {str(signed).lower()} {mask} (by decide)"
+    if not signed and not scale:
+        return f"FixedDivision.unsignedZeroFits {w}"
+    if signed and isinstance(lhs, tuple) and lhs[0].startswith("G_SEXT_INREG:"):
+        n = int(lhs[0].partition(":")[2])
+        if n + scale < w:
+            return f"FixedDivision.signedExtendFits {w} {n} {scale} (by decide)"
+    if signed and isinstance(rhs, tuple):
+        # `fixed_division` checks that the divisor is a multiple of the scale.
+        b = int(rhs[2], 16)
+        d = value(b) >> scale
+        if d != -1:
+            return f"FixedDivision.signedConstantFits {w} {scale} {b} {d % (1 << w)} (by decide)"
+    raise no_range(op)
 
 
 def fixed_division(widths, src, dst):
@@ -185,6 +222,8 @@ def fixed_division(widths, src, dst):
         # A bitwise select also needs the low-bit mask identity.
         if isinstance(dst, tuple) and dst[0] == "G_OR":
             term = f"And.intro ({term}) FixedDivision.maskSelect"
+        if not sat:
+            term = f"And.intro ({quotient_fits(src[0], w, scale, lhs, rhs)}) ({term})"
         return kind, term
 
     # The sign extension or exact reduction of a literal denominator
@@ -213,7 +252,7 @@ def fixed_division(widths, src, dst):
         return
     same = scale == 0 and (not signed or (not sat and w > 1))
     if same and not signed and dst == ("G_UDIV", w, lhs, rhs):
-        return "unsignedZero", f"FixedDivision.unsignedZero {w} (by decide) {str(sat).lower()}"
+        return result("unsignedZero", f"FixedDivision.unsignedZero {w} (by decide) {str(sat).lower()}")
     trunc = ("G_TRUNC_SSAT_S" if signed else "G_TRUNC_USAT_U") if sat else "G_TRUNC"
     if sat and isinstance(dst, tuple) and dst[:2] == ("G_TRUNC", w) and len(dst) == 3:
         value = dst[2]

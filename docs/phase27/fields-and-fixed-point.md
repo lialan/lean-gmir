@@ -132,6 +132,24 @@ A local statement with such an operation starts with the line `partial results`.
 statement holds only for operands in the range. Only a function claim can show the range. So `gmir verify`, `prove`,
 `export-lean` and `replay CERTIFICATE` give UNSUPPORTED for a text with this line, also if its certificate is correct.
 
+### Standalone rewrites of a division
+
+`integration/models.py` matches the lowering of a fixed-point division in a rewrite without a function. The lowering theorem
+has the result of the source as its premise. So for `G_SDIVFIX` and `G_UDIVFIX` the statement also has a theorem of
+`GMIR/FixedRange.lean`: for each operand and each divisor that is not zero, the quotient fits. `quotient_fits` selects it:
+
+| Source | Condition | Theorem |
+|---|---|---|
+| `G_UDIVFIX` with the scale 0 | None | `unsignedZeroFits` |
+| The dividend is `G_AND` with a constant mask that is not negative | The mask times 2^scale fits | `maskedFits` |
+| `G_SDIVFIX`, the dividend is `G_SEXT_INREG` with `n` bits | `n + scale < width` | `signedExtendFits` |
+| `G_SDIVFIX` with a constant divisor `d * 2^scale` | `d` is not -1 | `signedConstantFits` |
+
+All other forms without saturation are UNSUPPORTED with the reason `unspecified-result`. Replay does not accept an older certificate
+of such a form. A vector needs the theorem in each lane. The promoted form of 2 to 4 bits has no bound, so it needs saturation. The
+saturating forms have no such condition. `Standalone` in `test_fixed_point.py` compares the conditions with all operands at
+four and five bits: a form is accepted exactly if each quotient fits.
+
 ## Tests
 
     python3 tests/test_bcore_semantics.py

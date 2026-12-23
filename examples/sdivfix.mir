@@ -1,8 +1,10 @@
 inputs %x:_(i32), %y:_(i32)
-%r:_(i32) = G_SDIVFIX %x, %y, 8
+%v:_(i32) = G_AND %x, i32 8388607
+%r:_(i32) = G_SDIVFIX %v, %y, 8
 ret %r
 =>
-%a:_(i64) = G_SEXT %x
+%v:_(i32) = G_AND %x, i32 8388607
+%a:_(i64) = G_SEXT %v
 %b:_(i64) = G_SEXT %y
 %n:_(i64) = G_SHL %a, i64 8
 %q:_(i64) = G_SDIV %n, %b

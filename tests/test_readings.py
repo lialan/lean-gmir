@@ -45,6 +45,7 @@ class Lean(test_flags.Comparison, unittest.TestCase):
                 self.assertLessEqual({x.strip() for x in (found[2] or "").split(",") if x.strip()}, set(AXIOMS), name)
 
 
+@fx.real_library_check
 class Production(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

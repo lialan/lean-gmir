@@ -1616,15 +1616,22 @@ ret i16 0
     def test_fixed_widths(self):
         text = (EX/"sdivfix16.mir").read_text()
         # Signed saturated division at scale zero omits the shift.
-        zero = text.replace("G_SDIVFIX %x, %y, 15", "G_SDIVFIXSAT %x, %y, 0")
+        zero = text.replace("%x, %y, 15", "%x, %y, 0")
         zero = zero.replace("%n:_(i32) = G_SHL %a, i32 15\n", "").replace("%n,", "%a,")
-        zero = zero.replace("G_TRUNC ", "G_TRUNC_SSAT_S ").replace(
+        zero = zero.replace(
             "%rem:_(i32) = G_SREM %a, %b",
             "%prod:_(i32) = G_MUL %q, %b\n%rem:_(i32) = G_SUB %a, %prod")
         self.check_replay(zero, "PROVED")
         unsigned = (EX/"udivfixsat.mir").read_text().replace("i32", "i8").replace("i64", "i16")
-        self.check_replay(unsigned.replace("G_UDIVFIXSAT", "G_UDIVFIX").replace(
-            "G_TRUNC_USAT_U", "G_TRUNC"), "PROVED")
+        # Without saturation LLVM gives a result only if the quotient fits. At the scale 8 it does not fit for all operands.
+        self.check_replay(unsigned, "PROVED")
+        plain = unsigned.replace("G_UDIVFIXSAT", "G_UDIVFIX").replace("G_TRUNC_USAT_U", "G_TRUNC")
+        self.path.write_text(plain)
+        self.assertIn("unspecified-result", self.cli("prove", self.path, code=3)["reason"])
+        # Five bits in the dividend and three fraction bits fit.
+        small = plain.replace("8\n", "3\n").replace("%x", "%v").replace("inputs %v", "inputs %x")
+        mask = "%v:_(i8) = G_AND %x, i8 31\n"
+        self.check_replay(small.replace("\n", "\n" + mask, 1).replace("=>\n", "=>\n" + mask), "PROVED")
         for bad in (zero.replace("G_MUL %q, %b", "G_MUL %q, %a"),
                     text.replace("i32", "i31"), text.replace(" 15", " 16"),
                     text.replace("G_SEXT", "G_ZEXT"), unsigned.replace("i16", "i15")):
