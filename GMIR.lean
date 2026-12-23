@@ -99,6 +99,7 @@ import GMIR.FPFlags
 import GMIR.FPLicence
 import GMIR.MemoryEffect
 import GMIR.MemoryProgram
+import GMIR.MemoryProjection
 import GMIR.MemorySim
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge

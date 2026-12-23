@@ -476,22 +476,26 @@ FORGERIES = [
 
 @fx.real_library_check
 class Real(unittest.TestCase):
-    """The 17 changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners."""
+    """Changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners.
+
+    The first 13 are those of stage A. The eight pairs with an extending load came with stage Bcore."""
     FILES = fx.ROOT / "tests/gmir/fixtures/memory"
     SEARCH = "memory: block 0 has no proof with these rules"
     # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
     WANT = {
         "combine-add-nullptr": dict(store_via_constant_null="PROVED"),
         "combine-shifts": dict(combine_ashr="unmodeled-effect", combine_ashr2="PROVED", combine_lshr="unmodeled-effect", combine_shl="PROVED"),
-        "postlegalizer-combiner-zextload-from-and": dict.fromkeys((
-            "zextload_from_inreg", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s32", "zext_inreg_8_zextload_s8",
-            "zext_inreg_16_zextload_s16"), "PROVED"),
+        "postlegalizer-combiner-sextload-from-sextinreg": dict.fromkeys(
+            ("sext_inreg_8_sextload_s8", "sext_inreg_8_sextload_s32", "sext_inreg_16_sextload_s16", "sext_inreg_16_sextload_s32"), "PROVED"),
+        "postlegalizer-combiner-zextload-from-and": dict.fromkeys(
+            ("zextload_from_inreg", "zext_inreg_8_zextload_s8", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s16",
+             "zext_inreg_16_zextload_s32"), "PROVED"),
         "prelegalizer-combiner-divrem": dict.fromkeys(("test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem",
                                                        "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv"), SEARCH),
         "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="unmodeled-opcode")}
 
     def test_verdicts_and_strict_replay(self):
-        self.assertEqual(sum(map(len, self.WANT.values())), 17)
+        self.assertEqual(sum(map(len, self.WANT.values())), 21)
         with tempfile.TemporaryDirectory() as d:
             def one(name):
                 out = Path(d) / name

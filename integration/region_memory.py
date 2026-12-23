@@ -76,6 +76,7 @@ ACCESS = re.compile(
     r" \[(?P<defs>[^\[\]]*) <- (?P<reads>[^\[\]]*)\]")
 ATTRIBUTE = re.compile(r"\((?:[^()]*\b(?:non-temporal|dereferenceable|invariant)\b|\"[^\"]*\" )|, (?:basealign|![a-z])")
 ATOMIC = re.compile(r"\b(?:syncscope|unordered|monotonic|acquire|release|acq_rel|seq_cst)\b")
+# The rule for the high bits of a register that is wider than the memory type.
 LOADS = {"G_LOAD": "any", "G_ZEXTLOAD": "zero", "G_SEXTLOAD": "sign"}
 STORES = ("G_STORE", "G_INDEXED_STORE")
 # These pointers can name the same bytes as a flat pointer, but at another number.
@@ -470,7 +471,7 @@ class MemoryProgram(ChoiceProgram):
     """One side as `GMIR.MemoryProgram`. An access is the instruction ("access", effect)."""
 
     def __init__(self, graph, memory):
-        self.found = effects(graph)
+        self.graph, self.found = graph, effects(graph)
         self.objects = [f["object"] for f in memory["frames"]]
         super().__init__(graph)
         self.require_supported()
@@ -505,6 +506,30 @@ class MemoryProgram(ChoiceProgram):
         return [*first, ("access", dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
                                 w=w, reg=reg, origin=self.index[ins["id"]])), *more]
 
+    def stated(self):
+        """The accesses of each block as MIR states them: (effect, register of the loaded bytes or None).
+
+        This comes from the memory instructions and not from `blocks`. Lean compares it with the program
+        (`MemoryProgram.states` in GMIR/MemoryLoad.lean), so an extending load in the program is `MemoryEffect.expand`.
+        """
+        out = []
+        for block in self.graph["blocks"]:
+            rows = []
+            for name in block["instrs"]:
+                if name not in self.found:
+                    continue
+                e, bytes_ = self.found[name], None
+                (aw, addr), place = self.register(e["address"]), e["place"]
+                w, reg = self.register(e["value"])
+                if e["extend"] != "none":
+                    bytes_, w, reg = reg, self.types[name + "#0"], self.names[name + "#0"]
+                if place[0] == "frame":
+                    place = "frame", self.objects.index(place[1]), self.names[place[2]]
+                rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
+                                  reg=reg, extend=e["extend"], origin=self.index[name]), bytes_))
+            out.append(rows)
+        return out
+
     def echo(self):
         """The value that `MemoryProgram.json` prints."""
         def row(i):
@@ -515,14 +540,15 @@ class MemoryProgram(ChoiceProgram):
 
 def echo_effect(e):
     return dict(kind=e["kind"], place=list(e["place"]), address=[e["aw"], e["addr"]], size=e["size"], align=e["align"],
-                value=[e["w"], e["reg"]], bigEndian=False, lanes=1, extend="none", order="plain", guard=None, update=None,
+                value=[e["w"], e["reg"]], bigEndian=False, lanes=1, extend=e.get("extend", "none"), order="plain", guard=None, update=None,
                 source=None, origin=e["origin"])
 
 
 def lean_effect(e):
     place = " ".join(map(str, e["place"]))
     return (f"{{ kind := .{e['kind']}, place := .{place}, aw := {e['aw']}, addr := {e['addr']}, size := {e['size']}, "
-            f"align := {e['align']}, w := {e['w']}, reg := {e['reg']}, origin := {e['origin']} }}")
+            f"align := {e['align']}, w := {e['w']}, reg := {e['reg']}, "
+            + (f"extend := .{e['extend']}, " if e.get("extend", "none") != "none" else "") + f"origin := {e['origin']} }}")
 
 
 def lean_contract(memory):
@@ -719,7 +745,8 @@ HEAD = ["import GMIR", "open GMIR", "set_option maxRecDepth 100000", "set_option
 TRAILER = '''
 theorem composed : {statement} := Memory.top
 open Lean in
-#eval IO.println (Json.mkObj [("old", Memory.old.json), ("new", Memory.new.json), ("contract", Memory.contract.json)]).compress
+#eval IO.println (Json.mkObj [("old", Memory.old.json), ("new", Memory.new.json), ("contract", Memory.contract.json),
+  ("stated", Json.mkObj [("old", statedJson Memory.oldStated), ("new", statedJson Memory.newStated)])]).compress
 open Lean in
 run_cmd do
   let axs ← collectAxioms ``composed
@@ -783,6 +810,9 @@ def lean_programs(sides, memory):
             blocks.append((rows, term))
         texts = [f"⟨{lean_list(rows)}, {lean_term(term)}⟩" for rows, term in blocks]
         out.append(f"def {s} : MemoryProgram := ⟨{lean_list(texts)}, by decide +kernel, by decide +kernel⟩")
+        rows = [lean_list(f"({lean_effect(e)}, {t or 0})" for e, t in block) for block in sides[s].stated()]
+        out += [f"def {s}Stated : List (List (MemoryEffect × Nat)) := {lean_list(rows)}",
+                f"theorem {s}_states : {s}.states {s}Stated = true := {DECIDE}"]
     return out
 
 
@@ -1036,13 +1066,15 @@ def checked(rendered, message, timeout):
     if run.returncode:
         raise Rejected(message + brief(run.stdout))
     lines = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
-    echo = [x for x in lines if x.keys() == {"old", "new", "contract"}]
+    echo = [x for x in lines if x.keys() == {"old", "new", "contract", "stated"}]
     audit = [x for x in lines if x.keys() == {"composed"}]
     if len(echo) != 1 or len(audit) != 1:
         raise Rejected("missing kernel report")
     for s in ("old", "new"):
         if canonical(echo[0][s]) != canonical(sides[s].echo()):
             raise Rejected(f"Lean read a different {s} program")
+        if canonical(echo[0]["stated"][s]) != canonical([[echo_effect(e) for e, _ in rows] for rows in sides[s].stated()]):
+            raise Rejected(f"Lean read different accesses of the {s} program")
     if canonical(echo[0]["contract"]) != canonical(echo_contract(memory)):
         raise Rejected("Lean read a different memory contract")
     if not set(audit[0]["composed"]) <= set(AXIOMS):

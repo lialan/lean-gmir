@@ -68,9 +68,10 @@ another effect is refused.
 | Form | Meaning |
 | --- | --- |
 | `G_LOAD`, `G_STORE` of an integer or a pointer of the spaces 0, 1, 3, 4 and 5, with the width of the register | `MemoryEffect.run` |
+| `G_LOAD`, `G_ZEXTLOAD` and `G_SEXTLOAD` of fewer bytes than the register has | `MemoryEffect.expand` ([loads.md](loads.md)) |
 | The address is poison, not a multiple of the alignment, or wraps; or a byte has no permission | Undefined behavior |
 | A store in space 4 | `store-to-constant-memory` |
-| Extending load, indexed load, vector load | [loads.md](loads.md), [forms.md](forms.md) |
+| Indexed load, vector load | [forms.md](forms.md) |
 | Truncating store, indexed store, vector store | [stores.md](stores.md), [resize.md](resize.md) |
 | Copy, move and fill of a fixed length | [bulk.md](bulk.md). Another form has the gap `unmodeled-bulk-operation` |
 | Another opcode, for example `G_ATOMICRMW_ADD`, `G_FENCE` | `unmodeled-memory-opcode` |
@@ -142,15 +143,17 @@ These wrong pairs can stay `UNKNOWN` or `UNSUPPORTED`. No wrong verdict follows 
 
 ## Results on real AMDGPU pairs
 
-The local corpus has 17 changed pairs in which each memory access has a model. They come from the LLVM tests of the
+The local corpus has 21 changed pairs in which each memory access has a model. They come from the LLVM tests of the
 AMDGPU combiners, and are in [fixtures/memory](../../tests/gmir/fixtures/memory). `test_memory.Real` runs them with
-strict replay. Eight are `PROVED`:
+strict replay. Stage A had 13 of them, and four of the 13 were `PROVED`. The other eight have an extending load
+([loads.md](loads.md)). Now 12 of the 21 are `PROVED`:
 
 | Pair | Change |
 | --- | --- |
 | `combine-add-nullptr`, `store_via_constant_null` | The address is null plus a constant |
 | `combine-shifts`, `combine_ashr2` and `combine_shl` | A stored constant |
 | `postlegalizer-combiner-zextload-from-and`, `zextload_from_inreg` | A mask after a load, with a region certificate |
+| `postlegalizer-combiner-sextload-from-sextinreg`, `sext_inreg_8_sextload_s8`, `sext_inreg_8_sextload_s32`, `sext_inreg_16_sextload_s16`, `sext_inreg_16_sextload_s32` | A load and a sign extension in the register become an extending load ([loads.md](loads.md)) |
 | `postlegalizer-combiner-zextload-from-and`, `zext_inreg_8_zextload_s32`, `zext_inreg_16_zextload_s32`, `zext_inreg_8_zextload_s8`, `zext_inreg_16_zextload_s16` | A load and a mask become an extending load ([loads.md](loads.md)) |
 
 The other nine have no verdict, and for no pair is a memory rule missing:
@@ -201,7 +204,7 @@ The drafts of the later stages have this evidence. P is proved, R is refuted, G 
 | 28A13 bulk operations | `move_runs`, `CopyTest.program_runs`, `fill_runs` T, `bulk_cases.py` P and R | closed |
 | 28A14 conditional access | `branch`, `branch_used` P, `branch_speculated`, `branch_deleted` R | closed |
 | 28A14 repeated access in a loop | `loop` P, `loop_value` R, `loop_*` of `composition_cases.py` P and R | closed |
-| 28A14 extending load | `extending_*`, `any_extending_*` of `load_cases.py` P and R, `test_a_changed_extension_is_rejected`, `test_the_register_width_is_not_the_size` | closed |
+| 28A14 extending load | `extending_*`, `any_extending_*` of `load_cases.py` P and R, `zero_extension` in `test_loads.Forged`, `test_the_register_width_is_not_the_size` | closed |
 | 28A14 indexed load, vector load | `index_unused`, `vector_unused` P, `index_new`, `vector_new_range`, `vector_unused_new` R, `vector_gap_*` G of `form_cases.py`, `test_a_changed_form_is_rejected`, `test_a_smaller_effect_is_rejected` | closed |
 | 28A14 truncating and indexed store | `narrow_deleted`, `narrow_new`, `index_dead_deleted`, `index_new` of `store_cases.py` R | closed |
 | 28A14 vector store | `new_store`, `new_range` R, `gap_*` G of `vector_store_cases.py`, `test_a_smaller_effect_is_rejected` | closed |

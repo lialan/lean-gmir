@@ -275,8 +275,9 @@ class Builder:
 
         The function reads $vgpr0_vgpr1 at its start and returns $vgpr0, for example. Each read of a shared view sees
         the entry state, because it is in the entry block before the first write, and the entry block runs once. The
-        written names are disjoint, and the block of an exit writes each of them that the exit observes. Two views that
-        are both inputs stay independent inputs: a proof then covers more states, and a refutation rejects them.
+        written names are disjoint, and the block of an exit writes each of them that the exit observes. Only a COPY and
+        an exit read a location. Two entry registers that share storage are not independent: `contract.register_overlap`
+        refuses each claim about such a pair, for a proof and for a refutation.
         """
         if overlapping(self.written, self.arch):
             return False

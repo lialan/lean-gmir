@@ -14,7 +14,7 @@ the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.
 fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts, and
 region_flow_search.py the facts that go through a PHI and the facts of a value from two sources.
 """
-from itertools import islice, product
+from itertools import chain, islice, product
 import random
 from types import SimpleNamespace
 
@@ -890,16 +890,22 @@ def step(run, inst, number, trace):
     return Run(run.entry, run.regs, {**run.written, **dict(zip(keys, data))}) if good else None
 
 
-def few(inst, regs):
-    """Some choice numbers, for an instruction with many: no high bit, one high bit, and each bit."""
+def ends(inst, regs):
+    """Some choice numbers, for an instruction with many: no high bit, the lowest one, and all of them."""
     every = numbers(inst, regs)
     return every if len(every) <= 256 else [every[k] for k in (0, 1, -1)]
+
+
+def few(inst, regs):
+    """Some choice numbers, for an instruction with many: no high bit, all of them, and each one alone."""
+    every = numbers(inst, regs)
+    return every if len(every) <= 256 else [every[k] for k in (0, -1, *(1 << i for i in range((len(every) - 1).bit_length())))]
 
 
 def executions(program, entry, limit, choices=numbers):
     """Yield (coins, end, bytes written, trace) for each execution. `end` is as in `region_choice.jump`.
 
-    With `few` as `choices`, some executions can be missing. This is enough to find an execution of the new side.
+    With `ends` or `few` as `choices`, some executions can be missing. This is enough to find an execution of the new side.
     """
     spent, stack = 0, [(0, 0, Run(entry, dict(entry.regs)), [], [], [])]
     while stack:
@@ -990,7 +996,7 @@ def grant(program, regs, memory, limit):
         entry = Entry(regs, merge(rows), 0, memory)
         # Some of the executions are sufficient for a proposal.
         yield_rows = [(store_of(e["place"]), at, e["size"], 1 if e["kind"] == "load" else 2)
-                      for _, _, _, trace in islice(executions(program, entry, limit, few), 64)
+                      for _, _, _, trace in islice(executions(program, entry, limit, ends), 64)
                       for e, at, _ in trace
                       if e["place"][0] == "space"]
         if merge([*rows, *yield_rows]) == merge(rows):
@@ -1022,13 +1028,15 @@ def refutation(graphs, request, samples=CLOSE + 64, limit=20000):
 
 
 def separate(sides, entry, limit):
+    """(witness, end of the new side) if an execution of the new side is no result of the old side, or None."""
     olds, fuel = [], 0
     for coins, end, written, _ in executions(sides["old"], entry, limit):
         if end[0] != "returns":
             return None
         olds.append((end, written))
         fuel = max(fuel, len(coins))
-    for coins, end, written, trace in executions(sides["new"], entry, limit, few):
+    # `few` has many executions if there are several sites, so the short list comes first.
+    for coins, end, written, trace in chain(executions(sides["new"], entry, limit, ends), executions(sides["new"], entry, limit, few)):
         if any(poison for *_, poison in trace):
             continue
         gaps = [difference(entry, o, (end, written)) for o in olds]

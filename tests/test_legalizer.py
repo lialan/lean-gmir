@@ -67,8 +67,7 @@ LEGAL = {"add_i64", "sub_i64", "and_i64", "xor_i64", "shl_i16", "zext_i64", "sex
 # Correct changes without a function verdict. The legalizer extends i8 with G_ANYEXT, so the high bits are free. The
 # mask removes them, but the search has no proof when arithmetic is between the free bits and the mask.
 CHOICE = "UNSUPPORTED", "nondeterministic-value"
-OPEN = {**{f"{op}_i8": CHOICE for op in ("add", "sub", "mul", "add_nuw", "shl", "lshr", "ashr", "freeze")},
-        "extract_i16": ("UNSUPPORTED", "register-alias")}     # $vgpr0 is a part of the live-in register.
+OPEN = {f"{op}_i8": CHOICE for op in ("add", "sub", "mul", "add_nuw", "shl", "lshr", "ashr", "freeze")}
 PROVED = FUNCTIONS.keys() - LEGAL - OPEN.keys()
 
 

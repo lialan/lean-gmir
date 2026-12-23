@@ -21,7 +21,7 @@ instruction writes the registers, and a store to the same address does not chang
 -/
 
 namespace GMIR
-open RegionCore
+open Lean RegionCore
 
 /-! ## Extending loads -/
 
@@ -133,6 +133,109 @@ theorem MemoryEffect.expand_runs {e : MemoryEffect} {t : Nat} {A : List MemoryIn
       · simp only [p, ite_true, Regs.set_same]
       · simp only [p, ite_false, Bool.false_eq_true]
   · cases h
+
+/-! ## The accesses of a program
+
+A program has the load of the memory bytes and the extension as two instructions. The evidence also lists each access as MIR
+states it, with the register and the extension of the instruction. `MemoryProgram.states` compares the two: each access of the
+program is a listed effect, or it is the load of `expand` and the next instruction is its extension. No access of the program is
+outside the list, and no listed effect is outside the program. -/
+
+/-- `n` and `i` are the two instructions of `e.expand t`. -/
+def MemoryEffect.isExpand (e : MemoryEffect) (t : Nat) (n : MemoryEffect) (i : MemoryInst) : Bool :=
+  match e.expand t, i with
+  | some [.access n', .pure (.anyext v w d a)], .pure (.anyext v' w' d' a') => n' == n && (v, w, d, a) == (v', w', d', a')
+  | some [.access n', .pure (.det j)], .pure (.det j') => n' == n && j == j'
+  | _, _ => false
+
+theorem MemoryEffect.isExpand_sound {e n : MemoryEffect} {t : Nat} {i : MemoryInst} (h : e.isExpand t n i = true) :
+    e.expand t = some [.access n, i] := by
+  unfold MemoryEffect.isExpand at h
+  split at h
+  · rename_i eq
+    simp only [Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
+    exact eq
+  · rename_i eq
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact eq
+  · cases h
+
+/-- `l` has the accesses of the instructions `A` in their order, each with the register that its load of the bytes writes. -/
+def statesList : List MemoryInst → List (MemoryEffect × Nat) → Bool
+  | [], l => l.isEmpty
+  | .pure _ :: A, l => statesList A l
+  | .access _ :: _, [] => false
+  | .access n :: A, x :: l =>
+    (if x.1.extend = .none then x.1 == n else
+      match A with
+      | [] => false
+      | i :: _ => x.1.isExpand x.2 n i) && statesList A l
+
+/-- **Each access of the program is listed.** -/
+theorem statesList_access : ∀ {A : List MemoryInst} {l : List (MemoryEffect × Nat)}, statesList A l = true →
+    ∀ n, .access n ∈ A → ∃ x ∈ l, x.1 = n ∧ n.extend = .none ∨ ∃ i, x.1.expand x.2 = some [.access n, i]
+  | [], _, _, n, m => by cases m
+  | .pure i :: A, l, h, n, m => by
+    rcases List.mem_cons.1 m with e | m
+    · cases e
+    · exact statesList_access (A := A) h n m
+  | .access _ :: _, [], h, _, _ => by cases h
+  | .access k :: A, x :: l, h, n, m => by
+    simp only [statesList, Bool.and_eq_true] at h
+    rcases List.mem_cons.1 m with e | m
+    · cases e
+      refine ⟨x, .head _, ?_⟩
+      have h := h.1
+      split at h
+      · rename_i plain
+        have e := beq_iff_eq.1 h
+        exact .inl ⟨e, e ▸ plain⟩
+      · split at h
+        · cases h
+        · exact .inr ⟨_, MemoryEffect.isExpand_sound h⟩
+    · obtain ⟨y, my, r⟩ := statesList_access h.2 n m
+      exact ⟨y, .tail _ my, r⟩
+
+/-- **Each listed effect is in the program**: as one instruction, or as the complete expansion. -/
+theorem statesList_effect : ∀ {A : List MemoryInst} {l : List (MemoryEffect × Nat)}, statesList A l = true →
+    ∀ x ∈ l, ∃ X B Y, A = X ++ B ++ Y ∧ (x.1.extend = .none ∧ B = [.access x.1] ∨ x.1.expand x.2 = some B)
+  | [], l, h, x, m => by
+    cases l with
+    | nil => cases m
+    | cons => cases h
+  | .pure i :: A, l, h, x, m => by
+    obtain ⟨X, B, Y, e, r⟩ := statesList_effect (A := A) h x m
+    exact ⟨.pure i :: X, B, Y, by rw [e]; rfl, r⟩
+  | .access _ :: _, [], h, _, _ => by cases h
+  | .access k :: A, y :: l, h, x, m => by
+    simp only [statesList, Bool.and_eq_true] at h
+    rcases List.mem_cons.1 m with e | m
+    · subst e
+      have h := h.1
+      split at h
+      · rename_i plain
+        cases beq_iff_eq.1 h
+        exact ⟨[], [.access x.1], A, rfl, .inl ⟨plain, rfl⟩⟩
+      · split at h
+        · cases h
+        · rename_i i rest _
+          exact ⟨[], [.access k, i], rest, rfl, .inr (MemoryEffect.isExpand_sound h)⟩
+    · obtain ⟨X, B, Y, e, r⟩ := statesList_effect h.2 x m
+      exact ⟨.access k :: X, B, Y, by rw [e]; rfl, r⟩
+
+def statesBlocks : List MemoryBlock → List (List (MemoryEffect × Nat)) → Bool
+  | [], [] => true
+  | b :: bs, l :: ls => statesList b.insts l && statesBlocks bs ls
+  | _, _ => false
+
+/-- The accesses of each block are the listed ones. -/
+def MemoryProgram.states (p : MemoryProgram) (l : List (List (MemoryEffect × Nat))) : Bool := statesBlocks p.blocks l
+
+/-- The listed effects for the report, without the added registers. -/
+def statedJson (l : List (List (MemoryEffect × Nat))) : Json :=
+  toJson (l.map fun b => b.map fun x => x.1.json)
 
 /-! ## Facts of the new side -/
 

@@ -1883,7 +1883,7 @@
     "id": "facts",
     "status": "AVAILABLE",
     "neededBy": ["28A08", "28B05", "28B06", "28B11", "28B12", "28C08"],
-    "interface": "A fact is a Lean proposition about one register of the old program at one program point. It names the register, the point where it starts, and its source. A local statement can take it as a premise, and the function theorem discharges the premise. A load result is such a source: the equation says that the high bits are zero or copies of the sign bit. The fact holds only for an execution in which the access is defined, and it does not say that the value is not poison.",
+    "interface": "A fact is a Lean proposition about one register of the old program at one program point. It names the register, the point where it starts, and its source. A local statement can take it as a premise, and the function theorem discharges the premise. A load result is such a source: the equation says that the high bits are zero or copies of the sign bit. The fact holds only for an execution in which the access is defined, and it does not say that the value is not poison. GMIR/LoadFacts.lean has it for the bits of one register inside one block.",
     "withoutIt": "No PROVED for a rewrite that needs the fact. REGION_REFUTED stays a local result."
    },
    {
@@ -1906,6 +1906,27 @@
     "neededBy": ["28B", "28C", "28D"],
     "interface": "A theorem about two functions whose state has the registers and a MemoryState, with `sequential` as the only meaning of an effect, and with ObservationPolicy in the claim. Its conclusion uses RegionCore.BehaviorRefines. Then contract.memory_gaps gives the gap only for an effect without a meaning.",
     "withoutIt": "contract.memory_gaps blocks each function claim of a pair with a memory effect."
+   },
+   {
+    "id": "facts-of-two-loads",
+    "status": "AVAILABLE",
+    "neededBy": ["28B11", "28B12"],
+    "interface": "A fact of a value that comes from two registers, for example a minimum or a select of two loads. The fact of GMIR/LoadFacts.lean has one root, because a value is poison exactly if its root is poison.",
+    "withoutIt": "Five of the nine historical cases have no verdict: SMIN, SMAX, UMIN, UMAX and G_SELECT of two loads."
+   },
+   {
+    "id": "load-of-several-stores",
+    "status": "AVAILABLE",
+    "neededBy": ["28B01"],
+    "interface": "A load whose bytes come from several stores has the value that the bytes give together.",
+    "withoutIt": "No PROVED for the pair endian_little: four byte stores and a load of the word 0x67452301. The value is a theorem in tests/RegionLoads.lean, and the pair endian_big is REFUTED."
+   },
+   {
+    "id": "choices-of-the-old-side",
+    "status": "WAITS FOR 28B",
+    "neededBy": ["28B08"],
+    "interface": "A refutation that does not run each choice of the old side, for a value with many bits without a rule.",
+    "withoutIt": "No REFUTED for the wrong pair repeat_any_split_wide, whose old side has 2^24 results. The pair repeat_any_split with 2^8 results is REFUTED."
    }
   ],
   "acceptance": {
@@ -2214,59 +2235,59 @@
    "28B01": {
     "kind": "P/G",
     "subcases": [
-     {"id": "28B01.1", "text": "Bytes 01 23 45 67, little-endian", "expected": "0x67452301", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B01.2", "text": "Big-endian", "expected": "0x01234567, or no verdict", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B01.1", "text": "Bytes 01 23 45 67, little-endian", "expected": "0x67452301", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "GMIR/MemoryLoad.lean:MemoryEffect.expand_runs", "tests/test_loads.py:Bytes"]},
+     {"id": "28B01.2", "text": "Big-endian", "expected": "0x01234567, or no verdict", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_memory_contract.py:Contract.test_the_part_follows_the_target"]}
     ]
    },
    "28B02": {
     "kind": "R",
-    "subcases": [{"id": "28B02.1", "text": "An object of one byte: a load of 4 bytes and AND 255 for a zero extension", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}]
+    "subcases": [{"id": "28B02.1", "text": "An object of one byte: a load of 4 bytes and AND 255 for a zero extension", "expected": "REFUTED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_loads.py:Bytes.test_the_reason_of_a_refutation_is_the_access", "tests/test_loads.py:Bytes.test_the_effect_reads_the_memory_type"]}]
    },
    "28B03": {
     "kind": "R/G",
     "subcases": [
-     {"id": "28B03.1", "text": "An unaligned access", "expected": "by the contract of the target", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B03.2", "text": "Alignment 1 becomes 4 without a reason", "expected": "not PROVED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B03.1", "text": "An unaligned access", "expected": "by the contract of the target", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_loads.py:Bytes"]},
+     {"id": "28B03.2", "text": "Alignment 1 becomes 4 without a reason", "expected": "not PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Bytes.test_the_reason_of_a_refutation_is_the_access"]}
     ]
    },
    "28B04": {
     "kind": "G",
     "subcases": [
-     {"id": "28B04.1", "text": "No memory operand", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B04.2", "text": "A memory operand that contradicts the instruction", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B04.3", "text": "An unknown flag", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B04.4", "text": "Another address space", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B04.5", "text": "Several memory operands", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B04.1", "text": "No memory operand", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Operands.test_each_gap_has_a_name"]},
+     {"id": "28B04.2", "text": "A memory operand that contradicts the instruction", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Operands.test_each_gap_has_a_name"]},
+     {"id": "28B04.3", "text": "An unknown flag", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Operands.test_each_gap_has_a_name"]},
+     {"id": "28B04.4", "text": "Another address space", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Operands.test_each_gap_has_a_name"]},
+     {"id": "28B04.5", "text": "Several memory operands", "expected": "no verdict, or a path with a proof", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Operands.test_each_gap_has_a_name"]}
     ]
    },
    "28B05": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28B05.1", "text": "Bytes 80 ff 00 7f: load and extension are an extending load", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B05.2", "text": "The two extensions change places", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B05.1", "text": "Bytes 80 ff 00 7f: load and extension are an extending load", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "GMIR/MemoryLoad.lean:MemoryEffect.expand_runs", "GMIR/MemoryLoad.lean:statesList_access", "GMIR/MemoryLoad.lean:statesList_effect", "tests/test_loads.py:Extensions", "tests/test_loads.py:Shared", "tests/test_memory.py:Real.test_verdicts_and_strict_replay"]},
+     {"id": "28B05.2", "text": "The two extensions change places", "expected": "REFUTED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_loads.py:Extensions"]}
     ]
    },
    "28B06": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28B06.1", "text": "AND 255 after ZEXTLOAD from s8", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B06.2", "text": "AND 127", "expected": "REFUTED at 0x80", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B06.3", "text": "SEXTLOAD and SEXT_INREG of each width", "expected": "PROVED or REFUTED by the width", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B06.1", "text": "AND 255 after ZEXTLOAD from s8", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/LoadFacts.lean:Expr.fact_sound", "GMIR/MemoryLoad.lean:MemorySim.known", "tests/test_loads.py:Ranges", "tests/test_loads.py:Forged", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B06.2", "text": "AND 127", "expected": "REFUTED at 0x80", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Ranges.test_the_counterexample_of_a_small_mask"]},
+     {"id": "28B06.3", "text": "SEXTLOAD and SEXT_INREG of each width", "expected": "PROVED or REFUTED by the width", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Ranges", "tests/test_memory_registry.py:Historical.test_the_results"]}
     ]
    },
    "28B07": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28B07.1", "text": "Only the low bits are visible, both directions", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B07.2", "text": "The complete value is visible: undefined to zero", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B07.3", "text": "The complete value is visible: zero to undefined", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B07.1", "text": "Only the low bits are visible, both directions", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryLoad.lean:MemorySim.choose", "tests/test_loads.py:HighBits"]},
+     {"id": "28B07.2", "text": "The complete value is visible: undefined to zero", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "GMIR/MemoryLoad.lean:MemorySim.choose", "tests/test_loads.py:HighBits", "tests/test_loads.py:Forged"]},
+     {"id": "28B07.3", "text": "The complete value is visible: zero to undefined", "expected": "REFUTED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_loads.py:HighBits"]}
     ]
    },
    "28B08": {
     "kind": "P/G",
     "subcases": [
-     {"id": "28B08.1", "text": "A second load of one address without an access between", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B08.2", "text": "An unknown byte or a changed state", "expected": "not PROVED by equality of the address", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B08.1", "text": "A second load of one address without an access between", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/RegionLoads.lean", "tests/test_loads.py:Repeated"]},
+     {"id": "28B08.2", "text": "An unknown byte or a changed state", "expected": "not PROVED by equality of the address", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Repeated.test_the_reasons"]}
     ]
    },
    "28B09": {

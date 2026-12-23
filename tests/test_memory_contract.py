@@ -87,7 +87,8 @@ PAIRS = {
 PAIRS["volatile_load"] = tuple([x.replace("(load", "(volatile load") for x in side] for side in PAIRS["volatile_load"])
 PAIRS["atomic_load"] = tuple([x.replace("(load (s32)", "(load acquire (s32)") for x in side] for side in PAIRS["atomic_load"])
 PURE = {"add_zero": "PROVED", "add_one": "REFUTED", "pointer_only": "PROVED"}
-# Each effect has a model. The proof of the first pair needs the certificate of its region.
+# Each effect has a model. The proof of `after_a_load` needs the certificate of its region. The proof of `zero_extension` needs
+# only the known bits of the load.
 MODELED = {"after_a_load": "PROVED", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
 # The gaps of the memory events by the first words of the name. Every other pair with an effect has `memory-effect`.
 EVENTS = {"volatile": "volatile-effect", "atomic": "atomic-effect", "fence": "fence-effect"}
@@ -251,16 +252,18 @@ class Model(unittest.TestCase):
         self.assertEqual(memory["accesses"], "unmodeled")
         self.assertEqual(contracts.memory_gaps(dict(made, memory=memory)), ["memory-semantics"])
 
-    def test_the_search_proposes_the_expected_verdict(self):
-        """Without the records of the regions there is no certificate, so the search has no proof of the first pair."""
+    def test_the_search_proposes_no_wrong_verdict(self):
+        """Without the records of the regions there is no certificate, so the search has no proof of `after_a_load`."""
         for name, status in MODELED.items():
             with self.subTest(name):
                 graphs, _, made = documents(name)
-                if status == "PROVED" and name != "after_a_load":
-                    self.assertTrue(region_memory_search.compose(graphs, made)["blocks"])
-                    continue
-                with self.assertRaises(region_memory_search.Failure):
-                    region_memory_search.compose(graphs, made)
+                if name == "zero_extension":
+                    doc = region_memory_search.compose(graphs, made)
+                    self.assertEqual(doc["schema"], "MemoryComposition/v1")
+                    self.assertTrue(doc["blocks"])
+                else:
+                    with self.assertRaises(region_memory_search.Failure):
+                        region_memory_search.compose(graphs, made)
                 self.assertEqual(bool(region_memory_search.refutation(graphs, made)), status == "REFUTED")
 
     def test_no_claim_for_another_byte_order(self):

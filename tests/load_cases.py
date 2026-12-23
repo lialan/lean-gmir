@@ -15,7 +15,7 @@ from flag_cases import OPEN, PROVED, REFUTED
 from memory_cases import INPUTS, operand
 
 OPCODES = {"load": "G_LOAD", "zload": "G_ZEXTLOAD", "sload": "G_SEXTLOAD"}
-OPS = {"zext": "G_ZEXT", "sext": "G_SEXT", "anyext": "G_ANYEXT", "trunc": "G_TRUNC", "and": "G_AND", "or": "G_OR",
+OPS = {"zext": "G_ZEXT", "sext": "G_SEXT", "anyext": "G_ANYEXT", "trunc": "G_TRUNC", "and": "G_AND", "or": "G_OR", "xor": "G_XOR",
        "add": "G_ADD", "sub": "G_SUB", "shl": "G_SHL", "lshr": "G_LSHR", "ashr": "G_ASHR", "umin": "G_UMIN",
        "inreg": "G_SEXT_INREG", "ult": "G_ICMP"}
 
@@ -53,6 +53,64 @@ def lines(text, result="%r", ty="i32", framed=False):
 
 BYTES = "%a = 1 i8\n%b = 35 i8\n%d = 69 i8\n%e = 103 i8\n%g = %p + 1\n%h = %p + 2\n%i = %p + 3\n" \
         "store i8 %a, %p\nstore i8 %b, %g\nstore i8 %d, %h\nstore i8 %e, %i\n"
+
+
+# The register $vgpr0_vgpr1 of %p is the first operand of each function, and `ret` writes $vgpr0.
+BRANCH = """bb.0:
+%o = 0
+%i:_(i1) = G_ICMP intpred(ne), %n(i32), %o
+G_BRCOND %i(i1), %bb.1
+G_BR %bb.2
+bb.1:
+{inside}
+G_BR %bb.3
+bb.2:
+%v:_(i32) = COPY %x
+G_BR %bb.3
+bb.3:
+%r:_(i32) = G_PHI %u(i32), %bb.1, %v(i32), %bb.2
+ret"""
+EXITS = """bb.0:
+%o = 0
+%i:_(i1) = G_ICMP intpred(ne), %n(i32), %o
+G_BRCOND %i(i1), %bb.1
+G_BR %bb.2
+bb.1:
+{inside}
+$vgpr0 = COPY %u(i32)
+S_ENDPGM 0, implicit $vgpr0
+bb.2:
+%r:_(i32) = COPY %x
+ret"""
+LOOP = """bb.0:
+%o = 0
+%one = 1
+%three = 3
+G_BR %bb.1
+bb.1:
+%i:_(i32) = G_PHI %o(i32), %bb.0, %j(i32), %bb.1
+%s1:_(i32) = G_PHI %o(i32), %bb.0, %r(i32), %bb.1
+{inside}
+%r:_(i32) = G_ADD %s1, %u
+%j:_(i32) = G_ADD %i, %one
+%e:_(i1) = G_ICMP intpred(ult), %j(i32), %three
+G_BRCOND %e(i1), %bb.1
+G_BR %bb.2
+bb.2:
+ret"""
+# One path does not write $vgpr0, so the function returns a half of its pointer there. `stop` ends the text.
+STALE = """bb.0:
+%o = 0
+%i:_(i1) = G_ICMP intpred(ne), %n(i32), %o
+{inside}
+G_BRCOND %i(i1), %bb.1
+G_BR %bb.2
+bb.1:
+$vgpr0 = COPY %u(i32)
+G_BR %bb.2
+bb.2:
+S_ENDPGM 0, implicit $vgpr0
+stop"""
 
 
 def build():
@@ -170,6 +228,9 @@ def build():
     both("any_shifts", "%a = load i32 s8 %p\n%b = shl i32 %a, 24\n%r = ashr i32 %b, 24", "%r = sload i32 s8 %p")
     pair("any_mask_more", "%a = load i32 s8 %p\n%r = and i32 %a, 511", "%r = zload i32 s8 %p", PROVED)
     pair("any_mask_more_back", "%r = zload i32 s8 %p", "%a = load i32 s8 %p\n%r = and i32 %a, 511", REFUTED)
+    # Only a value with exactly one of the bits 10 and 11 shows the difference, so the search must try each high bit alone.
+    pair("any_one_bit", "%a = zload i32 s8 %p\n%r = 0", "%a = load i32 s8 %p\n%b = lshr i32 %a, 10\n%d = lshr i32 %a, 11\n"
+         "%e = xor i32 %b, %d\n%r = and i32 %e, 1", REFUTED)
     pair("any_wrong_low", "%r = load i16 s8 %p", "%a = zload i16 s8 %p\n%r = add i16 %a, 1", REFUTED, ty="i16")
     pair("any_used_twice", "%a = load i32 s8 %p\n%b = and i32 %a, 255\n%r = add i32 %a, %b",
          "%a = zload i32 s8 %p\n%r = add i32 %a, %a", PROVED)
@@ -198,18 +259,33 @@ def build():
     # Real AMDGPU tests return $vgpr0, which is a part of the address register $vgpr0_vgpr1.
     def shared(name, old, new, expected, before=""):
         pair("shared_" + name, old, new, expected)
-        rows = [[x.replace("$vgpr16", "$vgpr0") for x in part] for part in found["shared_" + name][:2]]
+        rows = [[x.replace("$vgpr16", "$vgpr0") for x in part[:part.index("stop") if "stop" in part else None]]
+                for part in found["shared_" + name][:2]]
         for part in rows if before else ():
             part.insert(1, before)
         found["shared_" + name] = *rows, expected
     shared("zero", "%a = load i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED)
     shared("sign", "%a = load i32 s16 %p\n%r = inreg i32 %a, 16", "%r = sload i32 s16 %p", PROVED)
     shared("zero_small", "%a = zload i32 s8 %p\n%r = and i32 %a, 127", "%r = zload i32 s8 %p", REFUTED)
-    shared("input", "%a = zload i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", PROVED, "%90:_(i32) = COPY $vgpr1")
-    # The two inputs share storage, so a refutation can not select them.
+    # The first expectation of `shared_input` was PROVED. The contract refuses two entry registers that share storage
+    # (region_core.contract.register_overlap), for a proof and for a refutation.
+    shared("input", "%a = zload i32 s8 %p\n%r = and i32 %a, 255", "%r = zload i32 s8 %p", OPEN, "%90:_(i32) = COPY $vgpr1")
     shared("input_wrong", "%a = zload i32 s8 %p\n%r = and i32 %a, 127", "%r = zload i32 s8 %p", OPEN, "%90:_(i32) = COPY $vgpr1")
     shared("late", "%a = zload i32 s8 %p\n$vgpr0 = COPY %a(i32)\n%b:_(p1) = COPY $vgpr0_vgpr1\n%r = zload i32 s8 %b",
            "%a = zload i32 s8 %p\n$vgpr0 = COPY %a(i32)\n%b:_(p1) = COPY $vgpr0_vgpr1\n%r = zload i32 s8 %p", OPEN)
+    # The same views on several paths and in a loop. The entry block has the only read of the pair.
+    mask, small, plain = ("%a = zload i32 s8 %p\n%u = and i32 %a, 255", "%a = zload i32 s8 %p\n%u = and i32 %a, 127",
+                          "%u = zload i32 s8 %p")
+    for name, text in dict(branch=BRANCH, exits=EXITS, loop=LOOP).items():
+        shared(name, text.format(inside=mask), text.format(inside=plain), PROVED)
+        shared(name + "_wrong", text.format(inside=small), text.format(inside=plain), REFUTED)
+    # In the machine these two functions are different. With two independent names the second read is the pointer again.
+    again = "%w:_(p1) = COPY $vgpr0_vgpr1\n%u = zload i32 s8 %w\n$vgpr0 = COPY %u(i32)"
+    shared("loop_late", LOOP.format(inside=again), LOOP.format(inside=plain + "\n$vgpr0 = COPY %u(i32)"), OPEN)
+    # Two correct pairs without a verdict: one path does not write the result, and a read in a later block.
+    shared("stale", STALE.format(inside=mask), STALE.format(inside=plain), OPEN)
+    shared("read_later", EXITS.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%a = zload i32 s8 %w\n%u = and i32 %a, 255"),
+           EXITS.format(inside="%w:_(p1) = COPY $vgpr0_vgpr1\n%u = zload i32 s8 %w"), OPEN)
     return found
 
 
@@ -218,8 +294,10 @@ ID = {
     "28B02": ("wide_read*", "narrow_read*", "extending_*", "any_extending_*"),
     "28B03": ("align_*",),
     "28B04": ("operand_*", "space_*"),
-    "28B05": ("fuse_*", "swap_*", "shared_*"),
+    "28B05": ("fuse_*", "swap_*"),
     "28B06": ("mask_*", "inreg_*", "range_*"),
     "28B07": ("any_to_*", "zero_to_any", "sign_to_any", "any_low_*", "any_mask*", "any_inreg*", "any_shifts*", "any_wrong_low",
-              "any_used_twice"),
-    "28B08": ("repeat_*",)}
+              "any_used_twice", "any_one_bit"),
+    "28B08": ("repeat_*",),
+    # Two names of one register (region_graph.Builder.separate). The real tests of 28B05 have this form.
+    "views": ("shared_*",)}

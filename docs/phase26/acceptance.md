@@ -380,7 +380,9 @@ grows by 2.5 and by 2.8, so neither version is linear in the number of blocks. I
 - **Free bits below arithmetic.** An operation on `i8` that the legalizer widens has
   no proof if arithmetic is between the extension and the mask.
 - **Overlapping registers.** A function that reads or returns two views of one
-  register has no verdict (`register-alias`, `register-overlap`).
+  register has no verdict (`register-alias`, `register-overlap`). Since Phase 2.8, a function
+  that reads one view before the first write and returns another view is an exception
+  ([loads.md](../phase28/loads.md#two-names-of-one-register)).
 - **Control flow.** The two sides need the same number of blocks, except for blocks
   without instructions that the alignment removes.
 - **Wide free choices.** A refutation enumerates the open choice bits of the source.

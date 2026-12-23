@@ -255,10 +255,11 @@ class Pinned(unittest.TestCase):
 class Historical(unittest.TestCase):
     """The nine cases in production. The registry keeps the result of the stage base. Stage B made them PROVED.
 
-    Stage A gave the pointers of these cases a type, so the gap `unmodeled-type` of the stage base is gone.
+    The frozen baseline is the result of the stage base. Stage A gave the pointers of these cases a type, and stage Bcore gave the
+    loads and the two names of one register a model. So `memory-effect` is the only gap that stays, and the contract resolves it.
     """
 
-    def test_each_case_has_its_expected_result(self):
+    def test_the_results(self):
         with tempfile.TemporaryDirectory() as d:
             files = sorted({Path(c["file"]).stem for c in CASES})
 
@@ -272,12 +273,11 @@ class Historical(unittest.TestCase):
             for case in CASES:
                 with self.subTest(case["function"]):
                     rows, where = found[Path(case["file"]).stem]
-                    row = rows[case["function"]]
+                    row, want = rows[case["function"]], case["baseline"]
                     self.assertEqual((row["status"], row["scope"]), (case["expected"]["status"], "Function"))
-                    gaps = {g["name"] for g in row["gaps"]}
-                    self.assertIn("memory-effect", gaps)
-                    self.assertIn("unmodeled-type", case["baseline"]["gaps"])
-                    self.assertEqual(gaps, set(case["baseline"]["gaps"]) - {"unmodeled-type"})
+                    self.assertEqual([r["status"] for r in row["regions"]], want["regions"])
+                    self.assertEqual({g["name"] for g in row["gaps"]}, {"memory-effect"})
+                    self.assertEqual(set(want["gaps"]), {"memory-effect", "register-alias", "unmodeled-type"})
                     made = loads((where[case["function"]] / "contract.json").read_bytes())["memory"]
                     self.assertEqual((made["model"], made["interference"], made["layout"]), ("sequential", "no-other-agent", "little-endian"))
                     self.assertEqual([s["space"] for s in made["addressSpaces"]], [0, 1, 3, 4, 5])

@@ -49,16 +49,43 @@ def free(line):
     return 0
 
 
+def units(place):
+    """The 32-bit registers of a name such as $vgpr0_vgpr1, the low one first."""
+    return place[1:].split("_")
+
+
 def run(lines, state, picks):
-    """(result register or None, bytes outside the frame), or "undefined". `picks` gives the high bits without a rule."""
-    regs, picks = {}, iter(picks)
-    for line in lines[1:]:
+    """(result register or None, bytes outside the frame), or "undefined". `picks` gives the high bits without a rule.
+
+    `machine` has one cell for each 32-bit register, so two names of one register share it.
+    """
+    regs, picks, at, block, came = {}, iter(picks), 1, "bb.0", None
+    machine = {u: x >> 32 * k & 0xffffffff for name, x in state.inputs.items() for k, u in enumerate(units(name))}
+    while True:
+        line = lines[at]
+        at += 1
         extra = next(picks) if free(line) else 0
+        if line.endswith(":"):
+            came, block = block, line[:-1]
+            continue
         if line.startswith("S_ENDPGM"):
             kept = {k: v for k, v in state.cells.items() if not (k[0] == 5 and 0x8000 <= k[1] < 0x9000)}
-            return regs[line.split()[-1]], kept
+            return machine[units(line.split()[-1])[0]], kept
         if line.startswith("$"):
-            regs[line.split()[0]] = regs[re.search(r"%\d+", line)[0]]
+            place, value = units(line.split()[0]), regs[re.search(r"%\d+", line)[0]]
+            machine.update({u: None if value is None else value >> 32 * k & 0xffffffff for k, u in enumerate(place)})
+            continue
+        if line.startswith("G_BR"):
+            if line.startswith("G_BRCOND"):
+                taken = regs[re.search(r"%\d+", line)[0]]
+                if taken is None:
+                    return "undefined"
+                if not taken:
+                    continue
+            at = lines.index(line.split("%")[-1] + ":")
+            continue
+        if m := re.fullmatch(r"(%\d+):_\(i\d+\) = G_PHI (.*)", line):
+            regs[m[1]] = regs[{b: r for r, b in re.findall(r"(%\d+)\(\w+\), %(bb\.\d+)", m[2])}[came]]
             continue
         if m := re.fullmatch(r"(?:(%\d+):_\(i(\d+)\) = )?G_(LOAD|ZEXTLOAD|SEXTLOAD|STORE) (?:(%\d+)\(i\d+\), )?(%\d+)\(p(\d)\) :: "
                              r"\((?:load|store) \(s(\d+)\)(?: from unknown-address \+ \d+)?(?:, align (\d+))?(?:, addrspace \d)?\)", line):
@@ -80,7 +107,8 @@ def run(lines, state, picks):
         w, op, args = width(ty), re.search(r"COPY|G_[A-Z_]+", text)[0], re.findall(r"%\d+", text)
         values = [regs[x] for x in args]
         if op == "COPY" and not args:
-            regs[name] = state.inputs[text.split()[1]] % (1 << w)
+            parts = [machine[u] for u in units(text.split()[1])]
+            regs[name] = None if None in parts else sum(x << 32 * k for k, x in enumerate(parts)) % (1 << w)
             continue
         if op == "G_CONSTANT":
             regs[name] = int(text.split()[-1]) % (1 << w)
@@ -100,10 +128,10 @@ def run(lines, state, picks):
         regs[name] = {
             "COPY": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_ANYEXT": lambda: a | extra << narrow,
             "G_SEXT": lambda: signed(a, narrow), "G_SEXT_INREG": lambda: signed(a % (1 << last), last),
-            "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
+            "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_XOR": lambda: a ^ b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
             "G_SUB": lambda: a - b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b, "G_ASHR": lambda: signed(a, w) >> b,
-            "G_UMIN": lambda: min(a, b), "G_ICMP": lambda: int(a < b)}[op]() % (1 << w)
-        assert op != "G_ICMP" or "(ult)" in text
+            "G_UMIN": lambda: min(a, b), "G_ICMP": lambda: int(a != b if "(ne)" in text else a < b)}[op]() % (1 << w)
+        assert op != "G_ICMP" or "(ult)" in text or "(ne)" in text
 
 
 def outcomes(lines, inputs, cells, rights, guesses=None):
@@ -135,7 +163,6 @@ class LoadPairs(test_memory.MemoryPairs):
                     for k in range(240):
                         inputs = {place: rng.choice(places) if ty[0] == "p" else rng.choice((0, 1, 0xff, rng.getrandbits(32)))
                                   for ty, place in memory_cases.INPUTS.values()}
-                        inputs["$vgpr1"] = inputs["$vgpr0_vgpr1"] >> 32
                         cells = {(s, a): EDGES[k % 6] if k < 60 else rng.randrange(256)
                                  for s in (0, 3, 5) for a in (*range(0x0ff0, 0x1030), *range(0x2000, 0x2020))}
                         rights = dict.fromkeys(cells, 2)
@@ -212,30 +239,35 @@ class Operands(LoadPairs, unittest.TestCase):
 
 
 class Extensions(LoadPairs, unittest.TestCase):
-    """28B05: a load and its extension, also with the registers of real AMDGPU tests."""
+    """28B05: a load and its extension."""
     IDS = ("28B05",)
+
+
+class Shared(LoadPairs, unittest.TestCase):
+    """28B05 with the registers of real AMDGPU tests: $vgpr0 is a part of the address $vgpr0_vgpr1.
+
+    The condition `Builder.separate` applies to each function, so there are pairs with several blocks, two exits and a loop."""
+    IDS = ("views",)
+
+    def test_the_reasons(self):
+        for name in ("late", "loop_late", "read_later", "stale"):
+            found = json.loads((self.evidence("shared_" + name) / "coverage.json").read_bytes())
+            self.assertIn("register-alias", json.dumps(found), name)
+        for name in ("input", "input_wrong"):
+            self.assertIn("register-overlap", json.dumps(self.rows["shared_" + name]), name)
+
+    def test_the_gap_hides_a_difference(self):
+        """`shared_loop_late` would be equal if the two names were two registers. They are not, and the machine shows it."""
+        source, target, _ = self.cases["shared_loop_late"]
+        inputs = {**dict.fromkeys((p for _, p in memory_cases.INPUTS.values()), 0), "$vgpr0_vgpr1": 0x1000}
+        cells = {(0, a): 0 for a in range(256)} | {(0, 0x1000): 7}
+        old, new = (outcomes(x, inputs, cells, dict.fromkeys(cells, 2))[0] for x in (source, target))
+        self.assertEqual((old[0], new[0]), (7, 21))
 
 
 class Ranges(LoadPairs, unittest.TestCase):
     """28B06: known bits, ranges and sign bits of the value that one load gave."""
     IDS = ("28B06",)
-
-    def test_changed_facts_are_rejected(self):
-        def flip(d):
-            rows = [r for m in d["memories"] for r in m["bits"]]
-            self.assertTrue(rows)
-            for r in rows:
-                r["bits"] = " ".join("1" if b == "0" else b for b in r["bits"].split(" "))
-        self.rejected("range_after_store", "memory.json", flip, "Lean rejected")
-
-        def word(d):
-            next(r for m in d["memories"] for r in m["bits"])["bits"] = "0 sorry"
-        self.rejected("range_after_store", "memory.json", word, "memory bits")
-
-        def drop(d):
-            for m in d["memories"]:
-                m["bits"] = []
-        self.rejected("range_after_store", "memory.json", drop, "Lean rejected")
 
     def test_the_counterexample_of_a_small_mask(self):
         """28B06: without the mask 127, a byte with the bit 0x80 has another result."""
@@ -248,12 +280,6 @@ class HighBits(LoadPairs, unittest.TestCase):
     """28B07: the high bits without a rule."""
     IDS = ("28B07",)
 
-    def test_a_changed_extension_is_rejected(self):
-        def zero(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["opKey"] = row["opKey"].replace("G_LOAD", "G_ZEXTLOAD")
-        self.rejected("zero_to_any", "graph.new.json", zero, "graph.")
-
 
 class Repeated(LoadPairs, unittest.TestCase):
     """28B08: two loads of one address."""
@@ -262,6 +288,54 @@ class Repeated(LoadPairs, unittest.TestCase):
     def test_the_reasons(self):
         self.assertIn("volatile-effect", self.rows["repeat_volatile"]["function"]["reason"])
         self.assertIn("uninitialized-memory", self.rows["repeat_uninitialized"]["function"]["reason"])
+
+
+def flip_bits(d):
+    for r in (r for m in d["memories"] for r in m["bits"]):
+        r["bits"] = " ".join("1" if b == "0" else b for b in r["bits"].split(" "))
+
+
+def wrong_word(d):
+    next(r for m in d["memories"] for r in m["bits"])["bits"] = "0 sorry"
+
+
+def drop_bits(d):
+    for m in d["memories"]:
+        m["bits"] = []
+
+
+def zero_extension(d):
+    row = next(x for x in d["instrs"] if region_memory.is_access(x))
+    row["opKey"] = row["opKey"].replace("G_LOAD", "G_ZEXTLOAD")
+
+
+def step_of(d, rule):
+    return next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == rule)
+
+
+def another_wide_value(d):
+    step_of(d, "narrow")["value"] += 1
+
+
+def another_choice(d):
+    step_of(d, "choose")["value"] += 1
+
+
+class Forged(test_memory.Forged):
+    """Strict replay refuses changed evidence of the rules for loads, although each digest is correct again."""
+    FORGERIES = [
+        ("range_after_store", "memory.json", flip_bits, "Lean rejected"),
+        ("range_after_store", "memory.json", wrong_word, "memory bits"),
+        ("range_after_store", "memory.json", drop_bits, "Lean rejected"),
+        ("narrow_read", "memory.json", another_wide_value, "Lean rejected"),
+        ("any_to_zero", "memory.json", another_choice, "Lean rejected"),
+        ("zero_to_any", "graph.new.json", zero_extension, "graph."),
+        ("any_mask", "graph.old.json", zero_extension, "graph.")]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.enterClassContext(patch.multiple(test_memory, CASES=CASES, FORGERIES=cls.FORGERIES))
+        super().setUpClass()
 
 
 class Reader(unittest.TestCase):
@@ -282,10 +356,12 @@ class Reader(unittest.TestCase):
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*load_cases.ID)), set(CASES))
-        self.assertEqual(sorted(load_cases.ID), [f"28B0{k}" for k in range(1, 9)])
-        self.assertEqual({i for c in (Bytes, Operands, Extensions, Ranges, HighBits, Repeated) for i in c.IDS}, set(load_cases.ID))
+        self.assertEqual(sorted(load_cases.ID), [*(f"28B0{k}" for k in range(1, 9)), "views"])
+        self.assertEqual({i for c in (Bytes, Operands, Extensions, Shared, Ranges, HighBits, Repeated) for i in c.IDS},
+                         set(load_cases.ID))
 
 
+@fx.real_library_check
 class Views(unittest.TestCase):
     """Two names of one register: when the order of the accesses makes them harmless (region_graph.Builder.separate)."""
     READ = "%0:_(p1) = COPY $vgpr0_vgpr1"
@@ -319,8 +395,6 @@ class Views(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(self.unknown(*lines))
 
-
-    @fx.real_library_check
     def test_a_function_without_memory(self):
         """The condition also holds for a function that only calculates."""
         def body(shift):
@@ -382,6 +456,31 @@ class Kernel(unittest.TestCase):
         _, *rest = region_memory.render(region_memory_search.compose(graphs, made), graphs, made)
         with self.assertRaisesRegex(region_program.Rejected, "different old program"):
             region_memory.checked((text, *rest), "", 300)
+
+    def test_lean_compares_the_program_with_the_accesses_of_mir(self):
+        """Lean refuses a program whose access or extension is not the one of MIR (`old_states`, `new_states`)."""
+        real = region_memory.MemoryProgram.instructions
+
+        def changed(change):
+            return lambda self, ins: change(real(self, ins)) if region_memory.is_access(ins) else real(self, ins)
+        changes = dict(
+            sign=changed(lambda rows: [rows[0], (*rows[1][:2], ("op", "G_SEXT", *rows[1][2][2:]))]),
+            no_extension=changed(lambda rows: rows[:1]),
+            twice=changed(lambda rows: [rows[0], *rows]),
+            missing=changed(lambda rows: []),
+            alignment=changed(lambda rows: [("access", dict(rows[0][1], align=1)), *rows[1:]]))
+        source, target = ([x.replace("(s8)", "(s8), align 4") for x in part] for part in CASES["mask_zero"][:2])
+        graphs, made = test_memory.documents("f", source, target)
+        for name, change in changes.items():
+            with self.subTest(name), patch.object(region_memory.MemoryProgram, "instructions", change):
+                sides, memory = region_memory.programs(graphs, made)
+                text = "\n".join([*region_memory.HEAD, "namespace Memory", *region_memory.lean_programs(sides, memory),
+                                  "end Memory"])
+                done, _ = region_program.run_lean(text, 300)
+                self.assertNotEqual(done.returncode, 0)
+                rows = text.splitlines()
+                failed = {rows[int(n) - 1].split()[1] for n in re.findall(r":(\d+):\d+: error", done.stdout)}
+                self.assertEqual(failed, {"old_states", "new_states"}, done.stdout)
 
     def test_the_program_has_the_expansion_of_the_effect(self):
         """`MemoryEffect.expand` in GMIR/MemoryLoad.lean, about which `expand_runs` is a theorem, is what the importer makes."""
