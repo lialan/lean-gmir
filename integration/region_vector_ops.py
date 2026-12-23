@@ -16,8 +16,9 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
 * GenericOpcodes.td gives the operands that have one type. MachineVerifier.cpp gives the
   rules for the number of lanes: the extensions and truncations, G_ICMP, G_SCMP, G_UCMP,
-  G_SELECT, and "all scalars or all vectors" for a shift and a rotate. G_UBFX, G_SBFX and
-  G_MERGE_VALUES have no vector form.
+  G_SELECT, and "all scalars or all vectors" for a shift and a rotate. G_MERGE_VALUES has no vector form. G_UBFX and
+  G_SBFX have no vector result, and the source has the type of the result. The verifier accepts a vector offset and size
+  of a scalar result, and no source gives them a meaning (AMB.BFX_VECTOR_RANGE of docs/phase27/forms.md).
 * Utils.cpp, canCreateUndefOrPoison: no lane-wise operation here creates poison, except for
   a shift amount that is too large and for a flag. LangRef.md: these apply to each lane.
 * LangRef.md, udiv, sdiv, urem and srem: "For vectors, if any element of the divisor is zero, the operation has
@@ -100,6 +101,9 @@ def emit(ins, known, out):
     Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
     """
     op = ins["opKey"].partition(":")[0]
+    if op in ("G_UBFX", "G_SBFX") and len(ins["defs"]) == 1 and len(ins["reads"]) == 3 and rv.scalar(ins["defs"][0]) and \
+            ins["reads"][0]["type"] == ins["defs"][0]:
+        raise Unsupported("operand-type")
     if op in SCALAR_ONLY:
         raise Invalid(f"{op} has no vector form: {rv.typed(ins)}")
     if op in LANEWISE:

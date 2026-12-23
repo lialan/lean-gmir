@@ -156,8 +156,18 @@ class Import(unittest.TestCase):
                 casts = [x for x in instrs(lines) if x["opKey"] == "G_BITCAST"]
                 self.assertEqual([(x["defs"], x["effects"]) for x in casts], [([f"i{w}"], None)] * 2)
 
+    def test_a_vector_bitcast_joins_its_lanes(self):
+        """Lane 0 has the lowest bits, and it is the first part of the merge (stage Clanes of Phase 2.7)."""
+        rows = instrs(["%x:_(<2 x i16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x i16>)", "$vgpr1 = COPY %r(i32)"])
+        self.assertEqual([x for x in rows if x["opKey"] == "G_BITCAST" or (x["effects"] or {}).get("unknowns")], [])
+        merge, = [x for x in rows if x["opKey"] == "G_MERGE_VALUES"]
+        self.assertEqual((merge["defs"], [r["type"] for r in merge["reads"]]), (["i32"], ["i16", "i16"]))
+        lanes = [x["id"] + "#0" for x in rows if x["defs"] == ["i16"]]
+        self.assertEqual([r["def"] for r in merge["reads"]], lanes)
+        self.assertEqual([lane.partition("~")[2] for lane in lanes], ["0#0", "1#0"])
+
     def test_formats_outside_the_model(self):
-        """An operation that reads the format, a bitcast without a change of type, and vectors."""
+        """An operation that reads the format, a vector bitcast to a format, and a bitcast without a change of type."""
         lines = ["%x:_(i32) = COPY $vgpr0", "%f:_(f32) = G_BITCAST %x(i32)", "%g:_(f32) = G_ADD %f, %f",
                  "%r:_(i32) = G_BITCAST %g(f32)", "$vgpr0 = COPY %r(i32)"]
         add = self.only(lines, "G_ADD")
@@ -171,6 +181,8 @@ class Import(unittest.TestCase):
         merge = self.only(lines, "G_MERGE_VALUES")
         self.assertEqual((merge["id"], merge["defs"], merge["reads"]),
                          ("bb.0/1", ["i32"], [{"def": x["id"] + "#0", "type": "i16"} for x in casts]))
+        lines = ["%x:_(<2 x i16>) = COPY $vgpr0", "%r:_(f32) = G_BITCAST %x(<2 x i16>)", "$vgpr1 = COPY %r(f32)"]
+        self.assertIn("unmodeled-type", self.only(lines, "G_BITCAST")["effects"]["unknowns"])
         with self.assertRaises(Invalid):
             instrs(["%x:_(i32) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(i32)", "$vgpr0 = COPY %r(i32)"])
 

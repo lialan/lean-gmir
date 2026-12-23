@@ -5,7 +5,7 @@ pipeline. `Meaning` compares it with the typed operations of GMIR/VectorLanes.le
 the instructions of the importer with the proved ones. `Import` checks forms without a claim. `Production` runs
 the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
-from functools import reduce
+from functools import partial, reduce
 import json
 import random
 import re
@@ -139,7 +139,7 @@ def operation(op, flags, to, args, types):
         if None in args[0]:
             return [None]
         if name in ("SMIN", "SMAX"):
-            return [(min if name == "SMIN" else max)(signed(x, v) for x in args[0]) % (1 << w)]
+            return [(min if name == "SMIN" else max)(signed(x, v) for x in args[0]) % (1 << v)]
         out = args[0][0]
         for x in args[0][1:]:
             out = FOLDS[name](out, x) % (1 << v)
@@ -423,8 +423,11 @@ class Import(unittest.TestCase):
                 region_program.Program(graph(lines))
 
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
-    def test_the_verifier_of_the_pin(self):
-        """MachineVerifier accepts each pair and each conversion of this stage, and it rejects each illegal form."""
+    def test_the_machine_verifier(self):
+        """The MachineVerifier of `LLC` accepts each pair and conversion of this stage, and it rejects each illegal form.
+
+        `LLC` can be a later build than the model pin. The gate prints its revision.
+        """
         pairs = {**vector_ops_cases.build(), **vector_ops_cases.unmodeled(), **vector_ops_cases.unstable()}
         for side in (0, 1):
             code, found, text = machine_errors({n: c[side] for n, c in pairs.items()})
@@ -448,7 +451,8 @@ class Import(unittest.TestCase):
             (["<3 x i1>", v, v], "G_SELECT %o0, %o1, %o2", v), (["<4 x i1>", "i32", "i32"], "G_SELECT %o0, %o1, %o2", "i32"),
             ([v], "G_ZEXT %o0", "<4 x i16>"), ([v], "G_TRUNC %o0", "<2 x i16>"), ([v], "G_TRUNC %o0", "i16"),
             ([v], "G_ANYEXT %o0", "<4 x i16>"), ([v, "i32"], "G_SHL %o0, %o1", v), ([v], "G_SEXT_INREG %o0, 32", v),
-            ([v, "i32", "i32"], "G_UBFX %o0, %o1, %o2", v), ([v, v], "G_MERGE_VALUES %o0, %o1", "i256"),
+            ([v, "i32", "i32"], "G_UBFX %o0, %o1, %o2", v), ([v, "i32"], "G_SBFX %o0, %o1, %o1", "i32"),
+            ([v, v], "G_MERGE_VALUES %o0, %o1", "i256"),
             ([v], "G_VECREDUCE_ADD %o0", v), ([v], "G_BITCAST %o0", v), ([v], "G_BITCAST %o0", "i64"),
             ([v], "G_BITCAST %o0", "<4 x i16>"))
         casts = ((v, ["i32"] * 3), (v, ["<2 x i64>", "i64"]), (v, ["<4 x i16>"] * 2), ("i128", ["<2 x i32>"] * 2))
@@ -464,6 +468,8 @@ class Import(unittest.TestCase):
                 (["<4 x i64>"], "G_VECREDUCE_ADD %o0", "i32"), (["<4 x f32>"], "G_VECREDUCE_FADD %o0", "f32"),
                 ([v], "G_ANYEXT %o0", "<4 x i64>"), (["<4 x i1>"], "G_BITCAST %o0", "<2 x i2>"), (["<2 x i12>"], "G_BITCAST %o0", "<3 x i8>"),
                 ([v], "G_BITCAST %o0", "<2 x p1>"), ([v, "i32"], "G_FSHL %o0, %o0, %o1", v),
+                # AMB.BFX_VECTOR_RANGE: the verifier accepts a vector range of a scalar field.
+                (["i32", v], "G_UBFX %o0, %o1, %o1", "i32"), (["i32", v], "G_SBFX %o0, %o1, %o1", "i32"),
                 # The reader gives an f32 register an integer type, but these operations have no rule for it.
                 (["<2 x i16>"], "G_BITCAST %o0", "f32"), (["f32"], "G_BITCAST %o0", "<2 x i16>"),
                 ([v], "G_VECREDUCE_ADD %o0", "f32"),
@@ -525,6 +531,28 @@ class Import(unittest.TestCase):
         self.assertEqual(known - stable - {"G_ANYEXT"}, unstable)
         self.assertEqual(known - found[flag_cases.PROVED], unstable)
         self.assertEqual(known - found[flag_cases.REFUTED], set())
+
+    def test_each_shape_of_a_reduction_and_an_unmerge_has_both_verdicts(self):
+        """The F0 forms `V.REDUCE.same`, `V.REDUCE.wide`, `V.UNMERGE` and `V.UNMERGE.regroup`, and not only the opcodes."""
+        found = {}
+        for source, target, expected in vector_ops_cases.build().values():
+            for line in source + target:
+                if m := re.match(r".*?_\(([^)]*)\).* = (G_VECREDUCE_\w+|G_UNMERGE_VALUES) %\d+\(([^)]*)\)", line):
+                    (n, w), (_, v) = lanes_of(m[1]), lanes_of(m[3])
+                    kind = ("same" if w == v else "wide") if m[2] != "G_UNMERGE_VALUES" else "vectors" if n else "lanes" if w == v else "regroup"
+                    found.setdefault((m[2], kind), set()).add(expected)
+        want = {(op, kind) for op in region_vector_ops.REDUCTIONS for kind in ("same", "wide")}
+        want |= {("G_UNMERGE_VALUES", kind) for kind in ("lanes", "vectors", "regroup")}
+        self.assertEqual({k for k, v in found.items() if {flag_cases.PROVED, flag_cases.REFUTED} <= v}, want)
+
+    def test_the_reference_of_a_wide_reduction(self):
+        """The low bits are the reduction in the element type, and each value of the high bits is possible."""
+        code = lambda name: fx.number(["%o:_(<2 x i8>) = COPY $vgpr0", f"%r:_(i16) = G_VECREDUCE_{name} %o(<2 x i8>)",
+                                       "S_ENDPGM 0, implicit %r(i16)"])
+        for name, low in (("SMIN", 255), ("SMAX", 1), ("UMIN", 1), ("ADD", 0)):
+            for high in (0, -1):
+                with self.subTest(name, high=high):
+                    self.assertEqual([*run(code(name), {"$vgpr0": [255, 1]}, high).values()], [low | (high & 0xff00)])
 
     def test_the_reference_agrees_with_the_executor(self):
         """The interpreter of this file and region_semantics.py on the scalar rule of each opcode that only the interpreter has."""
@@ -630,6 +658,8 @@ class Import(unittest.TestCase):
 @fx.real_library_check
 class Production(test_vector.Production):
     CASES = vector_ops_cases
+    # The legalizer of AMDGPU changes several of these operations, for example an addition of `<2 x i8>`.
+    MODULE = staticmethod(partial(fx.module, legalized=False))
     SHARDS = 8
 
     def points(self, types):
@@ -679,7 +709,7 @@ class Production(test_vector.Production):
         """27C16: the conversion fails with its reason. A pair without one does not depend on the byte order."""
         names = ("c16_little_endian", "c16_big_endian", "c10_add")
         for which in ("before", "after"):
-            text = fx.module({n: self.cases[n][which == "after"] for n in names})
+            text = self.MODULE({n: self.cases[n][which == "after"] for n in names})
             self.assertEqual(text.count('datalayout = "e-'), 1)
             (self.root / f"big-{which}.mir").write_text(text.replace('datalayout = "e-', 'datalayout = "E-'))
         done = test_flags.gmir("diff", self.root / "big-before.mir", self.root / "big-after.mir", "--forward",

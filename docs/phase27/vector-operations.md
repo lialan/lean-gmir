@@ -56,6 +56,8 @@ chain of the scalar operation, first lane first (`Reduction.lower_sound`).
   element of `LegalizerHelper.cpp` changes nothing (`Lanes.reduce_neutral`).
 - If the result is wider than the element, its high bits are unspecified. The importer
   writes a `G_ANYEXT`, which is a choice of the high bits ([choices.md](../phase26/choices.md)).
+  If the source function has the wide result, a wrong target can stay `UNKNOWN`: a refutation
+  must examine each choice of the source.
 - A result that is narrower than the element has no rule and stays opaque.
 
 ## Bit conversions
@@ -88,11 +90,14 @@ with the rules of [choices.md](../phase26/choices.md) (`unspecified` in the case
 | `G_BITCAST` between two vectors, or `G_UNMERGE_VALUES` of a vector to parts of another width, if an element or a part is not a whole number of bytes | The sources at the pin do not say how far a poison lane spreads |
 | `G_BITCAST` with more than 8 pieces in a lane, if the number of pieces has a prime factor above 8 | `G_MERGE_VALUES` has at most 8 operands in the program model |
 | A shift amount or a bit count with another number of lanes, for the operations where the verifier has no rule | No meaning at the pin |
+| `G_UBFX` or `G_SBFX` with a scalar result and a vector offset and size | `AMB.BFX_VECTOR_RANGE` in [forms.md](forms.md): the verifier accepts it and no source gives it a meaning |
 | Floating-point and pointer elements, scalable vectors, more than 64 lanes, elements wider than 256 bits | Outside the model |
 
 These operations stay opaque, so a function with one gets no verdict. A form that
 `MachineVerifier.cpp` rejects at the pin gives `INVALID_INPUT`.
-`test_the_verifier_of_the_pin` compares the legal and the illegal forms with `llc`.
+`test_the_machine_verifier` compares the legal and the illegal forms with the `llc` that
+`LLC` names. This compiler can be a later build than the model pin. The stage gate prints
+its revision (`4991ea572754f3b9411c6ec4afc8ccf506369633` when this document was written).
 
 ## Items that wait for another stage
 
@@ -113,7 +118,7 @@ nothing of the pipeline.
 | 27C11 | `c11_*`, `division_other_lane` |
 | 27C12 | `c12_*`, `test_illegal_forms_are_rejected` |
 | 27C13 | `c13_*` |
-| 27C14 | `c14_*` |
+| 27C14 | `c14_*`, `wide_*` |
 | 27C15 | `c15_*`, `Lanes.round_trip`, `Lanes.round_trip_poison` |
 | 27C16 | `c16_*`, `test_the_layout`, `test_a_big_endian_module_has_no_claim` |
 

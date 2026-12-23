@@ -180,7 +180,7 @@ def machine_errors(functions):
     """The exit code of `llc`, the errors of MachineVerifier and the end of the text."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.mir"
-        path.write_text(form_probes.tracked(fx.module(functions)))
+        path.write_text(form_probes.tracked(fx.module(functions, legalized=False)))
         done = subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", os.devnull],
                               capture_output=True, text=True)
     return done.returncode, re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M), done.stderr[-600:]
@@ -720,7 +720,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         """The output directory and the report rows of one more run."""
         here = Path(tempfile.mkdtemp(prefix=folder + "-", dir=self.root))
         for side, which in enumerate(("before", "after")):
-            (here / (which + ".mir")).write_text(fx.module({n: c[side] for n, c in cases.items()}))
+            (here / (which + ".mir")).write_text(self.MODULE({n: c[side] for n, c in cases.items()}))
         done = test_flags.gmir("diff", here / "before.mir", here / "after.mir", "--forward", "--output", here / "out",
                                env=test_flags.environment({}))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

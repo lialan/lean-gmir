@@ -12,7 +12,8 @@ SAME = "NO_GMIR_CHANGE"
 INPUTS = {"a": ("<4 x i32>", "$vgpr0_vgpr1_vgpr2_vgpr3"), "b": ("<4 x i32>", "$vgpr4_vgpr5_vgpr6_vgpr7"),
           "c": ("<4 x i8>", "$vgpr8"), "d": ("<4 x i8>", "$vgpr9"), "e": ("<2 x i16>", "$vgpr10"), "f": ("<2 x i16>", "$vgpr11"),
           "x": ("i32", "$vgpr12"), "y": ("i32", "$vgpr13"), "p": ("<2 x i32>", "$vgpr14_vgpr15"),
-          "q": ("<2 x i32>", "$vgpr16_vgpr17"), "s": ("<3 x i32>", "$vgpr18_vgpr19_vgpr20"), "l": ("i64", "$vgpr22_vgpr23")}
+          "q": ("<2 x i32>", "$vgpr16_vgpr17"), "s": ("<3 x i32>", "$vgpr18_vgpr19_vgpr20"), "l": ("i64", "$vgpr22_vgpr23"),
+          "four": ("<4 x i16>", "$vgpr42_vgpr43")}
 # A result register for each type. No other register overlaps it.
 RESULTS = {"i32": "$vgpr24", "<4 x i32>": "$vgpr28_vgpr29_vgpr30_vgpr31", "<2 x i32>": "$vgpr32_vgpr33", "<2 x i16>": "$vgpr34",
            "<4 x i8>": "$vgpr35", "<3 x i32>": "$vgpr36_vgpr37_vgpr38", "i64": "$vgpr40_vgpr41"}
@@ -254,6 +255,19 @@ def casts(add, both):
         parts = "%g:_(i32), %h:_(i32) = G_{}\n" + pick_part(k)
         both(f"c16_unmerge_{k}", parts.format("UNMERGE_VALUES %p(<2 x i32>)"), op("t", f"G_EXTRACT_VECTOR_ELT %p(<2 x i32>), #{k}") +
              op("r", "G_XOR %t, %x"), PROVED, PROVED)
+    # Parts that join lanes (`V.UNMERGE.regroup` of docs/phase27/forms.md), and parts that are vectors.
+    parts = "%g:_(i32), %h:_(i32) = G_UNMERGE_VALUES %four(<4 x i16>)\n"
+    for k in (0, 1):
+        lane = "".join(op(f"m{j}", f"G_EXTRACT_VECTOR_ELT %four(<4 x i16>), #{2 * k + j}", "i16") + op(f"n{j}", f"G_ZEXT %m{j}(i16)")
+                       for j in (0, 1))
+        both(f"c16_unmerge_regroup_{k}", parts + pick_part(k), lane + op("t", "G_SHL %n1, #16") + op("u", "G_OR %n0, %t") +
+             op("r", "G_XOR %u, %x"), PROVED, PROVED)
+    add("c16_unmerge_regroup_exchanged", parts + join("g", "h"), parts + join("h", "g"), REFUTED, W2)
+    halves = "%g:_(<2 x i16>), %h:_(<2 x i16>) = G_UNMERGE_VALUES %four(<4 x i16>)\n" + op("r", "G_XOR %h, %e", H2)
+    slices = [op("v", f"G_SHUFFLE_VECTOR %four(<4 x i16>), %four, shufflemask({mask})", H2) + op("r", "G_XOR %v, %e", H2)
+              for mask in ("2, 3", "0, 1")]
+    both("c16_unmerge_vectors", halves, slices[0], PROVED, PROVED, H2)
+    add("c16_unmerge_vectors_wrong_half", halves, slices[1], REFUTED, H2)
     bits = op("i", "G_BITCAST %p(<2 x i32>)", "i64")
     add("c16_high_half", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 0, W2), REFUTED)
     both("c16_high_half_is_lane_1", bits + op("m", "G_LSHR %i, #32", "i64") + op("r", "G_TRUNC %m(i64)"), pick("p", 1, W2), PROVED, OPEN)
@@ -341,13 +355,18 @@ def pick_part(k):
 def unspecified():
     """Pairs with bits that have any value. `build` contains them too."""
     rows = {
-        # The high bits of the result have any value.
-        "wide_reduction": (op("k", "G_VECREDUCE_ADD %e(<2 x i16>)") + op("r", "G_AND %k, #65535"),
-                           op("m", "G_VECREDUCE_ADD %e(<2 x i16>)", "i16") + op("r", "G_ZEXT %m(i16)"), "i32", PROVED),
         "anyext": (op("v", "G_ANYEXT %e(<2 x i16>)", W2) + op("r", "G_TRUNC %v(<2 x i32>)", H2), op("r", "COPY %e(<2 x i16>)", H2), H2, PROVED),
         "anyext_is_zext": (op("r", "G_ANYEXT %e(<2 x i16>)", W2), op("r", "G_ZEXT %e(<2 x i16>)", W2), W2, PROVED),
         "zext_is_not_anyext": (op("r", "G_ZEXT %e(<2 x i16>)", W2), op("r", "G_ANYEXT %e(<2 x i16>)", W2), W2, REFUTED),
     }
+    for name in REDUCTIONS:
+        # The high bits of a wide result have any value (`V.REDUCE.wide` of docs/phase27/forms.md). The mask removes them.
+        key, reduce = f"wide_{name.lower()}", f"G_VECREDUCE_{name} %e(<2 x i16>)"
+        masked, narrow = op("k", reduce) + op("r", "G_AND %k, #65535"), op("m", reduce, "i16") + op("r", "G_ZEXT %m(i16)")
+        rows[key] = masked, narrow, "i32", PROVED
+        # The wide result is in the target: a source with 2^16 choices is too large for a refutation (docs/phase26/choices.md).
+        rows[key + "_other_lane"] = op("m", "G_EXTRACT_VECTOR_ELT %e(<2 x i16>), #0", "i16") + op("r", "G_ZEXT %m(i16)"), masked, "i32", REFUTED
+        rows[key + "_high_bits"] = narrow, op("r", reduce), "i32", REFUTED
     return pairs(rows)
 
 
