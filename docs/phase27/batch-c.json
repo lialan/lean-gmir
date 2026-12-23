@@ -3123,6 +3123,134 @@
    "status": "PROVED",
    "theorem": "GMIR.Program.Refines Composition.old Composition.new"
   },
+  "c13_ashr_one_bad_all_lanes": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_ashr_one_bad_all_lanes_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 0,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_ashr_one_bad_all_lanes_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_ashr_one_bad_lane_1": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_ashr_one_bad_lane_1_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_ashr_one_bad_lane_1_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 255
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_ashr_one_bad_lane_3": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_ashr_one_bad_lane_3_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_ashr_one_bad_lane_3_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 255
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
   "c13_known_bits_all": {
    "conclusion": "behavioral_refinement",
    "contexts": 0,
@@ -3268,6 +3396,134 @@
    "scope": "Function",
    "status": "PROVED",
    "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_all_lanes": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_all_lanes_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 0,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_lshr_one_bad_all_lanes_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_lshr_one_bad_lane_1": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_lane_1_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_lane_1_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 255
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_lshr_one_bad_lane_3": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_lane_3_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_lshr_one_bad_lane_3_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 255,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 255
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "c13_mask_lane_0": {
    "conclusion": "behavioral_refinement",
@@ -3432,6 +3688,134 @@
    "scope": "Function",
    "status": "PROVED",
    "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_all_lanes": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_all_lanes_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 0,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 0
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_shl_one_bad_all_lanes_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_shl_one_bad_lane_1": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_lane_1_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_lane_1_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
+  },
+  "c13_shl_one_bad_lane_3": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_lane_3_back": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "PROVED",
+   "inputs": null,
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "PROVED",
+   "theorem": "GMIR.Program.Refines Composition.old Composition.new"
+  },
+  "c13_shl_one_bad_lane_3_wrong": {
+   "conclusion": "behavioral_refinement",
+   "contexts": 0,
+   "direction": "new_refines_old",
+   "expected": "REFUTED",
+   "inputs": {
+    "$vgpr8[0:4xi8]": 1,
+    "$vgpr8[1:4xi8]": 0,
+    "$vgpr8[2:4xi8]": 0,
+    "$vgpr8[3:4xi8]": 1
+   },
+   "joins": 0,
+   "reason": null,
+   "scope": "Function",
+   "status": "REFUTED",
+   "theorem": "\u00ac GMIR.Program.Refines Refutation.old Refutation.new"
   },
   "c13_trunc_sext": {
    "conclusion": "behavioral_refinement",
@@ -7789,18 +8173,18 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0[0:2xi16]": 65535,
+    "$vgpr0[0:2xi16]": 1,
     "$vgpr0[1:2xi16]": 0
    },
    "joins": 0,
    "lanes": {
     "new": [
-     65535,
-     0
+     1,
+     1
     ],
     "old": [
-     65535,
-     255
+     1,
+     0
     ],
     "wrong": [
      1
@@ -7817,18 +8201,18 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0[0:2xi16]": 65535,
+    "$vgpr0[0:2xi16]": 1,
     "$vgpr0[1:2xi16]": 0
    },
    "joins": 0,
    "lanes": {
     "new": [
-     65535,
-     0
+     1,
+     1
     ],
     "old": [
-     65535,
-     255
+     1,
+     0
     ],
     "wrong": [
      1
@@ -7845,18 +8229,18 @@
    "direction": "new_refines_old",
    "expected": "REFUTED",
    "inputs": {
-    "$vgpr0[0:2xi16]": 65535,
+    "$vgpr0[0:2xi16]": 1,
     "$vgpr0[1:2xi16]": 0
    },
    "joins": 0,
    "lanes": {
     "new": [
-     65535,
-     0
+     1,
+     1
     ],
     "old": [
-     65535,
-     255
+     1,
+     0
     ],
     "wrong": [
      1
@@ -8081,7 +8465,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_ADD operand types i16, i32, i32 at bb.0/2",
+   "reason": "G_ADD operand types i16, i32, i32 at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8117,7 +8501,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_ADD operands need the same number of lanes: [<4 x i32>, <2 x i32> -> <4 x i32>] at bb.0/2",
+   "reason": "G_ADD operands need the same number of lanes: [<4 x i32>, <2 x i32> -> <4 x i32>] at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8153,7 +8537,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_ICMP operands need the same number of lanes: [<4 x i32>, <4 x i32> -> <2 x i1>] at bb.0/2",
+   "reason": "G_ICMP operands need the same number of lanes: [<4 x i32>, <4 x i32> -> <2 x i1>] at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8189,7 +8573,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_ADD operands need the same number of lanes: [<4 x i32>, <4 x i32> -> i128] at bb.0/2",
+   "reason": "G_ADD operands need the same number of lanes: [<4 x i32>, <4 x i32> -> i128] at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8201,7 +8585,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_SHUFFLE_VECTOR mask index: [<4 x i32>, <4 x i32> -> <4 x i32>] at bb.0/2",
+   "reason": "G_SHUFFLE_VECTOR mask index: [<4 x i32>, <4 x i32> -> <4 x i32>] at bb.0/3",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8225,7 +8609,7 @@
    "expected": "OPEN",
    "inputs": null,
    "joins": 0,
-   "reason": "G_EXTRACT_SUBVECTOR index 1: [<4 x i32> -> <2 x i32>] at bb.0/1",
+   "reason": "G_EXTRACT_SUBVECTOR index 1: [<4 x i32> -> <2 x i32>] at bb.0/2",
    "scope": null,
    "status": "INVALID_INPUT",
    "theorem": null
@@ -8332,7 +8716,7 @@
   },
   "real_masked_in_arm": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 2,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
@@ -8344,11 +8728,11 @@
   },
   "real_masked_join": {
    "conclusion": "behavioral_refinement",
-   "contexts": 0,
+   "contexts": 2,
    "direction": "new_refines_old",
    "expected": "PROVED",
    "inputs": null,
-   "joins": 0,
+   "joins": 4,
    "reason": null,
    "scope": "Function",
    "status": "PROVED",
@@ -10643,6 +11027,15 @@
     "c13_ashr_lane_0_back",
     "c13_ashr_lane_1",
     "c13_ashr_lane_1_back",
+    "c13_ashr_one_bad_all_lanes",
+    "c13_ashr_one_bad_all_lanes_back",
+    "c13_ashr_one_bad_all_lanes_wrong",
+    "c13_ashr_one_bad_lane_1",
+    "c13_ashr_one_bad_lane_1_back",
+    "c13_ashr_one_bad_lane_1_wrong",
+    "c13_ashr_one_bad_lane_3",
+    "c13_ashr_one_bad_lane_3_back",
+    "c13_ashr_one_bad_lane_3_wrong",
     "c13_known_bits_all",
     "c13_known_bits_lane_0",
     "c13_known_bits_lane_0_back",
@@ -10654,6 +11047,15 @@
     "c13_lshr_lane_0_back",
     "c13_lshr_lane_1",
     "c13_lshr_lane_1_back",
+    "c13_lshr_one_bad_all_lanes",
+    "c13_lshr_one_bad_all_lanes_back",
+    "c13_lshr_one_bad_all_lanes_wrong",
+    "c13_lshr_one_bad_lane_1",
+    "c13_lshr_one_bad_lane_1_back",
+    "c13_lshr_one_bad_lane_1_wrong",
+    "c13_lshr_one_bad_lane_3",
+    "c13_lshr_one_bad_lane_3_back",
+    "c13_lshr_one_bad_lane_3_wrong",
     "c13_mask_lane_0",
     "c13_mask_lane_0_back",
     "c13_mask_lane_1",
@@ -10667,6 +11069,15 @@
     "c13_shl_lane_0_back",
     "c13_shl_lane_1",
     "c13_shl_lane_1_back",
+    "c13_shl_one_bad_all_lanes",
+    "c13_shl_one_bad_all_lanes_back",
+    "c13_shl_one_bad_all_lanes_wrong",
+    "c13_shl_one_bad_lane_1",
+    "c13_shl_one_bad_lane_1_back",
+    "c13_shl_one_bad_lane_1_wrong",
+    "c13_shl_one_bad_lane_3",
+    "c13_shl_one_bad_lane_3_back",
+    "c13_shl_one_bad_lane_3_wrong",
     "c13_trunc_sext",
     "c13_trunc_sext_back",
     "c13_trunc_zext",

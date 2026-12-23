@@ -78,9 +78,16 @@ is an untouched LLVM test of the post-legalizer combiner at the model pin. Batch
 seven functions: three proofs, two functions without a change, and two correct changes of an
 undefined lane without a verdict.
 
-For each proved function, [vector_passes.py](../../tests/vector_passes.py) also makes a separate wrong variant with one changed lane. The
-result is `REFUTED`. The test gives the witness to an independent interpreter, compares
-all observed lanes, and requires that exactly the changed lane is wrong and defined.
+[vector_passes.py](../../tests/vector_passes.py) makes a separate wrong variant with one
+changed lane for nine of the proved functions. The result is `REFUTED`. The test gives the
+witness to an independent interpreter, compares all observed lanes, and requires that
+exactly the changed lane is wrong and defined.
+
+The variants of the LLVM test change only the result of the pass: lane 1 gets the value of
+lane 0. The old side is the capture of the untouched test. `differences` compares both sides
+of each variant with the snapshots of the product. One variant (`masked_in_arm`) has the same
+change on both sides, so that the fact of the combiner is wrong for lane 1. The other five
+change only the new side.
 
 ## Index of the acceptance cases
 
@@ -90,7 +97,14 @@ The pairs are in [vector_cases.py](../../tests/vector_cases.py) (C1 to C3),
 production function: `gmir diff`, the function theorem or its refutation, and strict
 replay. [batch_c.py](../../tests/batch_c.py) runs all of them together, and
 [batch-c.md](batch-c.md) has the results with the observed lanes of 27C18.
-MachineVerifier of LLVM accepts each pair. `test_vector_flow.Index` checks that each name exists with this expectation.
+`test_vector_flow.Index` checks that each name exists with this expectation.
+
+The product and MachineVerifier get the same text (`legal_mir.declared`): each function and its
+entry block declare the registers that the function reads. MachineVerifier accepts each
+pair. The forms of 27C19 have two classes. The legal ones, for example a volatile load, an
+ordinary load and a scalable vector, must pass MachineVerifier. For the illegal ones, it must
+give the error of the form. The same function with a form of the model has a proof, so the
+form is the reason of the refusal.
 
 | Case | `PROVED` | `REFUTED` | Test |
 | --- | --- | --- | --- |

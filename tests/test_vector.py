@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 import flag_cases
-import form_probes
+import legal_mir
 import region_choice
 import region_compose
 import region_fixtures as fx
@@ -177,10 +177,10 @@ def graph(lines, side="old"):
 
 
 def machine_errors(functions):
-    """The exit code of `llc`, the errors of MachineVerifier and the end of the text."""
+    """The exit code of `llc`, the errors of MachineVerifier and the end of the text. The input is that of `Production`."""
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "pairs.mir"
-        path.write_text(form_probes.tracked(fx.module(functions, legalized=False)))
+        path.write_text(legal_mir.declared(functions))
         done = subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", os.devnull],
                               capture_output=True, text=True)
     return done.returncode, re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M), done.stderr[-600:]
@@ -600,6 +600,8 @@ INDEXES = (0, 1, 2, 3, 4, 5, 7, 8, 1 << 20, (1 << 32) - 1, (1 << 32) - 2, 65536,
 @fx.real_library_check
 class Production(test_flags.Pairs, unittest.TestCase):
     CASES = vector_cases
+    # The text that MachineVerifier accepts (`machine_errors`). AMDGPU has no legal operation on several of these types.
+    MODULE = staticmethod(legal_mir.declared)
     # Each shard checks the library twice, so more shards cost more than they save.
     SHARDS = 8
 

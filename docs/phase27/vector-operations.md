@@ -117,7 +117,7 @@ nothing of the pipeline.
 | 27C10 | `c10_*`, `each_*`, `two_*` |
 | 27C11 | `c11_*`, `division_other_lane` |
 | 27C12 | `c12_*`, `test_illegal_forms_are_rejected` |
-| 27C13 | `c13_*` |
+| 27C13 | `c13_*`. In `c13_*_one_bad_*` only lane 2 has a shift amount that is too large |
 | 27C14 | `c14_*`, `wide_*` |
 | 27C15 | `c15_*`, `Lanes.round_trip`, `Lanes.round_trip_poison` |
 | 27C16 | `c16_*`, `test_the_layout`, `test_a_big_endian_module_has_no_claim` |

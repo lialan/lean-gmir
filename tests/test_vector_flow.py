@@ -24,6 +24,7 @@ from unittest import mock
 
 import region_fixtures as fx
 import families
+import legal_mir
 import region_graph
 import region_semantics
 import region_vector_ops
@@ -32,7 +33,8 @@ import test_vector_ops
 import vector_cases
 import vector_flow_cases
 import vector_ops_cases
-from vector_passes import CHANGED, COMBINER, INPUT, LEGALIZER, PIN, RUNS, UPSTREAM, UPSTREAM_PATH, functions_of, lanes, variant, wrong
+from vector_passes import (CHANGED_UPSTREAM, COMBINER, INPUT, LEGALIZER, PIN, POSTLEGALIZER, RUNS, UPSTREAM, UPSTREAM_CASES, UPSTREAM_PATH, VARIANTS,
+                           differences, functions_of, lanes, variant, wrong)
 from flag_cases import PROVED, REFUTED
 from slots import each
 from test_flags import AXIOMS
@@ -150,6 +152,25 @@ class Expectations(unittest.TestCase):
         # The check has an effect: a COPY of 2 bits from a register of 32 bits is illegal.
         self.assertTrue(machine_errors({"f": ["bb.0:", "liveins: $vgpr0", "%0:_(i2) = COPY $vgpr0", "S_ENDPGM 0, implicit %0(i2)"]})[1])
 
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_forms_without_a_meaning(self):
+        """27C19: MachineVerifier accepts each legal form, and it rejects each illegal one because of the form."""
+        for name, (*sides, error) in vector_flow_cases.outside().items():
+            for lines in sides:
+                with self.subTest(name):
+                    code, found, text = machine_errors({"f": lines})
+                    self.assertEqual((bool(code), set(found)), (error is not None, {error} - {None}), text)
+
+    def test_the_product_and_the_verifier_get_one_text(self):
+        """Each function declares the registers that it reads, for itself and in its entry block."""
+        for test in (test_vector.Production, test_vector_ops.Production, Production):
+            self.assertIs(test.MODULE, legal_mir.declared)
+        text = legal_mir.declared({"f": ["bb.0:", "successors: %bb.1", "%0:_(<2 x i32>) = COPY $vgpr2_vgpr3", "$vgpr0 = COPY $vgpr5", "bb.1:",
+                                         "S_ENDPGM 0, implicit $vgpr0"], "g": ["S_ENDPGM 0"]})
+        self.assertIn("liveins:\n  - { reg: '$vgpr2' }\n  - { reg: '$vgpr3' }\n  - { reg: '$vgpr5' }\nbody:", text)
+        self.assertIn("    successors: %bb.1\n    liveins: $vgpr2, $vgpr3, $vgpr5\n", text)
+        self.assertEqual(text.count("liveins:         []\n"), 1)
+
     def test_a_split_choice_is_right_for_each_lane_alone(self):
         """27C17: the mutant breaks only the correlation of the lanes. The input is poison, so the choice is free."""
         source, target, _ = vector_flow_cases.build()["choice_split"]
@@ -251,37 +272,9 @@ class Index(unittest.TestCase):
                             self.assertTrue([n for n, x in cases.items() if fnmatch.fnmatchcase(n, name) and x == expected])
 
 
-def outside():
-    """27C19: two equal functions for each form without a meaning here. A claim would need a silent change of the type."""
-    v, half, scalable = "<4 x i32>", "<2 x i32>", "<vscale x 4 x i32>"
-    rows = dict(
-        short_mask=([v, v], "G_SHUFFLE_VECTOR %o0, %o1, shufflemask(0, 1, 9, 3)", v),
-        lane_count=([v, half], "G_ADD %o0, %o1", v), element_width=([v, v], "G_ADD %o0, %o1", "<4 x i16>"),
-        scalar_result=([v, v], "G_ADD %o0, %o1", "i128"), predicate_shape=([v, v], "G_ICMP intpred(eq), %o0, %o1", "<2 x i1>"),
-        subvector_index=([v], "G_EXTRACT_SUBVECTOR %o0, 1", half), scalable=([scalable] * 2, "G_ADD %o0, %o1", scalable),
-        scalable_splat=(["i32"], "G_SPLAT_VECTOR %o0", scalable), wrong_flag=([v, v], "exact G_ADD %o0, %o1", v),
-        flag_of_logic=([v, v], "nuw G_AND %o0, %o1", v), float_lanes=([v, v], "G_FADD %o0, %o1", v),
-        step=([v], "G_STEP_VECTOR i32 1", v), compress=([v, "<4 x i1>"], "G_VECTOR_COMPRESS %o0, %o1, %o0", v),
-        volatile=(["p1"], "G_LOAD %o0(p1) :: (volatile load (<4 x s32>), addrspace 1)", v),
-        load=(["p1"], "G_LOAD %o0(p1) :: (load (<4 x s32>), addrspace 1)", v), pointers=(["<2 x p1>"], "G_PTRTOINT %o0", "<2 x i64>"))
-    out = {}
-    for name, (types, code, to) in rows.items():
-        lines = function_of(types, code, to)
-        # One scalar change that is right, so that a function without the vector operation would be proved.
-        extra = "%900:_(i32) = COPY $vgpr200", "%901:_(i32) = G_CONSTANT i32 {}", "%902:_(i32) = {} %900, %901{}", "$vgpr201 = COPY %902(i32)"
-        old, new = ([*lines[:-1], *(s.format(*x) if "{" in s and "901:" in s else s for s in extra), lines[-1] + ", implicit $vgpr201"]
-                    for x in ((2,), (1,)))
-        old, new = ([s.replace("{} %900, %901{}", text) for s in side]
-                    for side, text in ((old, "G_MUL %900, %901"), (new, "G_SHL %900, %901(i32)")))
-        out[name] = old, new
-    return out
-
-
 @real_library_check
 class Production(test_vector.Production):
     CASES = vector_flow_cases
-    # AMDGPU has no legal operation on 2 bits.
-    MODULE = staticmethod(partial(fx.module, legalized=False))
     SHARDS = 4
 
     def test_the_verdicts_agree_with_langref(self):
@@ -323,8 +316,17 @@ class Production(test_vector.Production):
         self.assertEqual(self.rows["both_fact_and_choice"]["function"]["status"], PROVED)
 
     def test_forms_outside_the_model(self):
-        rows = self.unclaimed(outside())
-        self.assertEqual(set(rows), set(outside()))
+        """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal."""
+        cases = vector_flow_cases.outside()
+        _, control = self.diff("supported", {"supported": cases.pop("supported")})
+        self.assertEqual((control["supported"]["status"], control["supported"]["scope"]), (PROVED, "Function"))
+        rows = self.unclaimed(cases)
+        for name, (*_, error) in cases.items():
+            with self.subTest(name):
+                illegal = error is not None and name != "step"      # The product knows no G_STEP_VECTOR at all.
+                self.assertEqual(rows[name]["status"], "INVALID_INPUT" if illegal else "UNSUPPORTED", rows[name]["reason"])
+        self.assertEqual({n: rows[n]["reason"] for n in ("load", "volatile", "scalable")},
+                         dict(load="memory-effect", volatile="volatile-effect", scalable="unmodeled-type"))
 
     # These need compositions and pairs of vector_cases.py.
     test_an_order_is_checked = None
@@ -342,18 +344,26 @@ class Passes(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name)
-        raw = cls.root / "raw"
-        cls.command(raw, "pass", INPUT, "--llc", LLC, "--diff-only")
+        for name, source in (("raw", INPUT), ("raw-upstream", UPSTREAM)):
+            cls.command(cls.root / name, "pass", source, "--llc", LLC, "--diff-only")
 
         def changed(k):
-            """The snapshots of llc with the changes of CHANGED in the functions of one run."""
+            """The snapshots of llc with the changes of VARIANTS in the functions of one run."""
             sides = [cls.root / f"changed-{k}-{side}.mir" for side in ("base", "head")]
-            for path, text in zip(sides, variant(k, *((raw / f"{k}-{side}.mir").read_text() for side in ("base", "head")))):
+            for path, text in zip(sides, variant(k, *cls.captured(k))):
                 path.write_text(text)
             return cls.finish(cls.root / f"wrong-{k}", "diff", *sides, "--forward")["functions"]
-        cls.runs, *found = each(lambda job: job(), (
-            lambda: cls.finish(cls.root / "out", "pass", INPUT, "--llc", LLC)["runs"], partial(changed, LEGALIZER), partial(changed, COMBINER)))
+        cls.runs, (cls.upstream,), *found = each(lambda job: job(), (
+            lambda: cls.finish(cls.root / "out", "pass", INPUT, "--llc", LLC)["runs"],
+            lambda: cls.finish(cls.root / "out-upstream", "pass", UPSTREAM, "--llc", LLC)["runs"],
+            *(partial(changed, k) for k in (LEGALIZER, COMBINER, POSTLEGALIZER))))
         cls.wrong = {n: r for x in found for n, r in x.items()}
+
+    @classmethod
+    def captured(cls, k):
+        """The two snapshots of one run of llc."""
+        folder, number = ("raw-upstream", 0) if k == POSTLEGALIZER else ("raw", k)
+        return [(cls.root / folder / f"{number}-{side}.mir").read_text() for side in ("base", "head")]
 
     @staticmethod
     def command(out, *args):
@@ -386,8 +396,21 @@ class Passes(unittest.TestCase):
                 with self.subTest(run=k, name=name):
                     if row["status"] != "NO_GMIR_CHANGE":
                         self.assertEqual((row["status"], row["scope"]), (PROVED, "Function"), row)
-        for name, (k, *_) in CHANGED.items():
-            self.assertEqual(self.runs[k]["functions"][name]["status"], PROVED, name)
+        for name, (k, *_) in VARIANTS.items():
+            run = self.upstream if k == POSTLEGALIZER else self.runs[k]
+            self.assertEqual(run["functions"][name]["status"], PROVED, name)
+        self.assertEqual(self.upstream["functions"].keys(), UPSTREAM_CASES.keys())
+
+    def test_only_the_result_of_the_upstream_case_is_changed(self):
+        """27C18: the old side is the capture of the untouched LLVM test. MachineVerifier accepts both sides of each variant."""
+        self.assertEqual({where for _, where, *_ in CHANGED_UPSTREAM.values()}, {"head"})
+        for name, (k, *_) in VARIANTS.items():
+            sides = [(self.root / f"changed-{k}-{side}.mir").read_text() for side in ("base", "head")]
+            with self.subTest(name):
+                self.assertEqual([*differences(name, self.captured(k), sides)], [])
+                self.assertTrue([*differences(name, self.captured(k), sides[::-1])])
+        for path in self.root.glob("changed-*.mir"):
+            self.assertIsNone(legal_mir.errors(LLC, path.read_text()), path.name)
 
     def test_the_combiner_uses_facts_of_lanes(self):
         """The combiner removes a mask of a vector because of another block. Free inputs refute the region of the PHI."""
@@ -396,8 +419,8 @@ class Passes(unittest.TestCase):
 
     def test_one_wrong_lane_is_refuted(self):
         """The witness of each mutant, with all observed lanes in the interpreter. Exactly the changed lane is wrong."""
-        self.assertEqual(set(self.wrong), set(CHANGED))
-        for name, (k, *_, changed) in CHANGED.items():
+        self.assertEqual(set(self.wrong), set(VARIANTS))
+        for name, (k, *_, changed) in VARIANTS.items():
             with self.subTest(name):
                 row = self.wrong[name]
                 self.assertEqual((row["status"], row["scope"]), (REFUTED, "Function"), row)

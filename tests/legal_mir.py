@@ -8,7 +8,8 @@ come from a 32-bit register. LLVM accepts neither. `valid` changes only the way 
 - a table entry without an end returns its output registers.
 
 `module` writes a snapshot before the legalizer, because AMDGPU has no legal operation on 2 or 8 bits there, and it turns
-the liveness of the physical registers on. `errors` runs MachineVerifier, and `unnoticed` shows that this check has an effect.
+the liveness of the physical registers on. `declared` does the same for bodies that have full copies already, and each function
+declares the registers that it reads: the product and MachineVerifier get the same text. `errors` runs MachineVerifier, and `unnoticed` shows that this check has an effect.
 """
 import os
 from pathlib import Path
@@ -61,6 +62,42 @@ def readable(lines):
 def module(functions):
     text = fx.module({n: valid(lines) for n, lines in functions.items()}, legalized=False)
     return text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
+
+
+def read_first(lines):
+    """The 32-bit registers that a function reads before it writes them, in the order of the text."""
+    written, found = set(), {}
+    for s in (x.strip() for x in lines):
+        if s.startswith(("liveins:", "successors:")):
+            continue
+        left, equal, code = s.partition(" = ")
+        for name in re.findall(r"\$(vgpr\d+(?:_vgpr\d+)*)", code if equal else s):
+            found.update(dict.fromkeys(f"${part}" for part in name.split("_") if part not in written))
+        if equal and left.startswith("$"):
+            written.update(left[1:].split("_"))
+    return list(found)
+
+
+def declared(functions):
+    """A snapshot before the legalizer. The function and its entry block declare the same live-in registers, as after instruction selection
+    of the arguments. A list of the entry block in the table is replaced. A later block has its own list in the table."""
+    bodies, inputs = {}, []
+    for name, lines in functions.items():
+        lines = [s.strip() for s in lines]
+        if not lines[0].startswith("bb."):
+            lines.insert(0, "bb.0:")
+        end = next((k for k, s in enumerate(lines) if k and s.startswith("bb.")), len(lines))
+        entry = [s for s in lines[1:end] if not s.startswith("liveins:")]
+        used = read_first(lines)
+        if used:
+            entry.insert(int(entry[0].startswith("successors:")), "liveins: " + ", ".join(used))
+        bodies[name] = [lines[0], *entry, *lines[end:]]
+        inputs.append("liveins:\n" + "".join(f"  - {{ reg: '{r}' }}\n" for r in used) if used else "liveins:         []\n")
+    rows = iter(inputs)
+    mark = "isSSA:           true\n"
+    text = re.sub(f"(?m)^{mark}", lambda m: f"{mark}tracksRegLiveness: true\n{next(rows)}", fx.module(bodies, legalized=False))
+    assert next(rows, None) is None, "a function without its live-in registers"
+    return text
 
 
 def errors(llc, text):

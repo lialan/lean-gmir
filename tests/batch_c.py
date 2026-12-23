@@ -8,12 +8,14 @@
 
 `inputs` writes the pairs of the case tables in MODULES, the forms that have no claim (27C19), the input of the two real
 passes and the variants of their snapshots (vector_passes.py). llc makes these snapshots. LEDGER has the expected result of
-each case before the run. `inputs` fails if MachineVerifier of LLC rejects a file. It must reject the files of illegal forms.
+each case before the run. `inputs` fails if MachineVerifier of LLC rejects a file. The forms of `illegal` have files of their own,
+and it must reject each of these functions because of its form.
 `check` and `record` start no command of the product and write nothing into OUT. The reader is that of batch A
 (`batch_a.read_cases`), and these are faults too:
 
 - the input of a refutation is no counterexample in the interpreters of the tests, which read only the MIR text;
-- a variant of a real pass is refuted for another lane than the changed one, or this lane has no defined value.
+- a variant of a real pass is refuted for another lane than the changed one, or this lane has no defined value;
+- a variant differs from the capture of the product in more than its one change (`vector_passes.differences`).
 
 READ/cases.json has each claim with the digests of its input and of its manifest. For a variant of a real pass it also has
 all observed lanes of both sides (27C18).
@@ -33,7 +35,6 @@ import flag_cases
 from flag_cases import OPEN, PROVED, REFUTED
 import legal_mir
 import region_fixtures as fx
-import form_probes
 import register_view_cases
 import vector_cases
 import vector_flow_cases
@@ -81,10 +82,16 @@ LEDGER = {
 
 def refused():
     """27C19: name -> the two sides. No function has a claim. The first table has forms that LLVM rejects or the model does not have."""
-    from test_vector_flow import outside
-    return {**{f"outside_{n}": c[:2] for n, c in outside().items()}, **{f"names_{n}": c[:2] for n, c in vector_cases.rejected().items()},
+    return {**{f"outside_{n}": c[:2] for n, c in vector_flow_cases.outside().items() if n != "supported"},
+            **{f"names_{n}": c[:2] for n, c in vector_cases.rejected().items()},
             **{f"alias_{n}": c[:2] for n, c in register_view_cases.aliased().items()},
             **{f"unmodeled_{n}": c[:2] for n, c in vector_ops_cases.unmodeled().items()}}
+
+
+def illegal():
+    """The cases of `refused` with a form that LLVM rejects: name -> what MachineVerifier says about each side, or None."""
+    out = {f"outside_{n}": (c[2], c[2]) for n, c in vector_flow_cases.outside().items() if c[2]}
+    return out | {"names_wide_index_lanes": ("Index type must match VectorIdxTy", None)}
 
 
 def expectations():
@@ -117,7 +124,7 @@ def unknown_names():
 
 def make_inputs(out, llc):
     out.mkdir(parents=True)
-    jobs, places, illegal = {}, {}, []
+    jobs, places = {}, {}
 
     def pair(job, before, after, names):
         (out / job).mkdir()
@@ -127,16 +134,16 @@ def make_inputs(out, llc):
         places.update({case: [job, name] for case, name in names.items()})
 
     def text(functions, kind):
-        # The scalar table has the short form of the inputs. The other tables declare their live-in registers.
-        return legal_mir.module(functions) if kind == "scalars" else form_probes.tracked(fx.module(functions, legalized=False))
-    tables = {k: m.build() for k, m in MODULES.items()} | dict(refused=refused())
+        # The scalar table has the short form of the inputs.
+        return legal_mir.declared({n: legal_mir.valid(x) for n, x in functions.items()} if kind == "scalars" else functions)
+    bad, forms = illegal(), refused()
+    tables = {k: m.build() for k, m in MODULES.items()} | dict(
+        refused={n: c for n, c in forms.items() if n not in bad}, illegal={n: forms[n] for n in bad})
     for kind, cases in tables.items():
         names = list(cases)
         for k in range(0, len(names), GROUP):
             part = {n: cases[n] for n in names[k:k + GROUP]}
             pair(f"{kind}-{k // GROUP}", *(text({n: c[s] for n, c in part.items()}, kind) for s in (0, 1)), {n: n for n in part})
-            if kind == "refused":
-                illegal += [f"{kind}-{k // GROUP}/{s}.mir" for s in ("before", "after")]
     # The real passes. A run without proofs gives the snapshots for the variants. llc writes the path of its input into them, so
     # they get another text there: equal inputs have equal files.
     places.update({f"real_{n}": ["real", f"{x[0]}:functions:{n}"] for n, x in vector_passes.CHANGED.items()})
@@ -156,17 +163,23 @@ def make_inputs(out, llc):
                 pair(f"mutant-{k}", *vector_passes.variant(k, *sides), {f"mutant_{n}": n for n, x in vector_passes.VARIANTS.items() if x[0] == k})
     if missed := legal_mir.unnoticed(llc):
         raise SystemExit(f"MachineVerifier gives a wrong answer for {missed}")
-    files = {str(p.relative_to(out)): p.read_text() for p in sorted(out.rglob("*.mir"))}
-    legal = {n: x for n, x in files.items() if n not in illegal}
+    for name, reasons in bad.items():
+        for lines, reason in zip(forms[name], reasons, strict=True):
+            said = legal_mir.errors(llc, text({name: lines}, "illegal"))
+            found = {None} if said is None else set(re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", said, re.M))
+            if found != {reason}:
+                raise SystemExit(f"{name}: expected the error {reason!r} of MachineVerifier, got {found}")
+    legal = {str(p.relative_to(out)): p.read_text() for p in sorted(out.rglob("*.mir")) if not p.parent.name.startswith("illegal-")}
     with ThreadPoolExecutor(8) as pool:
         found = {n: x for n, x in zip(legal, pool.map(lambda x: legal_mir.errors(llc, x), legal.values()), strict=True) if x}
     for n, x in found.items():
         print(f"FAIL MachineVerifier rejects {n}:\n{x[:3000]}", file=sys.stderr)
-    if found or not legal or not illegal:
+    if found or not legal:
         raise SystemExit("an input is no MIR that LLVM accepts")
     (out / "jobs.json").write_text(json.dumps(jobs, indent=1) + "\n")
     (out / "cases.json").write_text(json.dumps(places, indent=1) + "\n")
-    print(len(places), "cases,", len(jobs), "commands. MachineVerifier accepts the", len(legal), "MIR files with legal forms")
+    print(len(places), "cases,", len(jobs), "commands. MachineVerifier accepts the", len(legal), "MIR files with legal forms and rejects the",
+          len(bad), "cases with an illegal one")
 
 
 def interpreted(kind, rows):
@@ -195,6 +208,10 @@ def measure(args):
         with ProcessPoolExecutor(len(MODULES)) as pool:
             wrong += filter(None, pool.map(interpreted, MODULES, [{n: rows[n]["inputs"] for n in m.build()} for m in MODULES.values()]))
     for name, (k, *_, changed) in vector_passes.VARIANTS.items():
+        job, number = ("upstream", 0) if k == vector_passes.POSTLEGALIZER else ("real", k)
+        captured, given = ([(folder / f"{side}.mir").read_text() for side in sides] for folder, sides in (
+            (args.outputs / job / "out", (f"{number}-base", f"{number}-head")), (args.inputs / f"mutant-{k}", ("before", "after"))))
+        wrong += vector_passes.differences(name, captured, given)
         row = rows.get(f"mutant_{name}")
         if row is None or row["status"] != REFUTED:
             continue
@@ -203,8 +220,9 @@ def measure(args):
         row["lanes"] = dict(old=old, new=new, wrong=vector_passes.wrong(old, new))
         if row["lanes"]["wrong"] != changed:
             wrong.append(f"mutant_{name}: the wrong lanes are {row['lanes']}, and the change is in {changed}")
-    if [x["cut"] for x in answers["real"]["answer"].get("runs", ())] not in ([], vector_passes.RUNS):
-        wrong.append("the real capture is from other passes")
+    for job, cuts in (("real", vector_passes.RUNS), ("upstream", vector_passes.UPSTREAM_RUNS)):
+        if batch_a.passes(args.outputs, job) != cuts:
+            wrong.append(f"{job}: the capture is from other passes")
     named = {number: cases_of(number, expected) for number in LEDGER}
     wrong += [f"{number}: no case" for number, x in named.items() if not x]
     if lost := expected.keys() - {n for x in named.values() for n in x}:
@@ -232,7 +250,8 @@ def table(doc):
            "all cases. This table has their numbers.", "",
            "P is a function proof, R is a refutation, G is a refusal, T is a general theorem and I is the captured run.",
            "`batch_c.py check` decides P, R and I. T needs [RegionVectors.lean](../../tests/RegionVectors.lean), and G needs the",
-           "named tests. 27C19 has only functions that must have no claim.", "",
+           "named tests. 27C19 has only functions that must have no claim. MachineVerifier of LLVM accepts each input, but for the",
+           f"{len(illegal())} cases of 27C19 with an illegal form. `batch_c.py inputs` requires the error of the form for these.", "",
            "| ID | State | Outcomes | Proved | Refuted | No verdict | Theorems | Refusals |", "|" + " --- |" * 8]
     for number, x in doc["ledger"].items():
         states = Counter(doc["cases"][n]["status"] for n in x["cases"])
@@ -242,12 +261,15 @@ def table(doc):
     out += ["", "## The real passes (27C18)", "",
             "The captures are from [vectors.mir](../../tests/codegen/vectors.mir) and from an untouched test of LLVM at the model pin,",
             f"[{vector_passes.UPSTREAM.name}](../../tests/codegen/{vector_passes.UPSTREAM.name}).",
-            "Each variant has one changed lane. The lanes are those of the interpreter of the tests for the input of the refutation.", "",
-            "| Variant | Input | Lanes of the old side | Lanes of the new side | Wrong lane |", "|" + " --- |" * 5]
+            "Each variant has one changed lane. A change of the new side leaves the captured source as it is. Each variant of the",
+            "LLVM test is such a change. The lanes are those of the interpreter of the tests for the input of the refutation.", "",
+            "| Variant | Changed side | Input | Lanes of the old side | Lanes of the new side | Wrong lane |", "|" + " --- |" * 6]
+    sides = dict(head="new", base="old", both="both")
     for n, x in doc["cases"].items():
         if "lanes" in x:
             given = ", ".join(f"`{k}` = {v}" for k, v in x["inputs"].items())
-            out.append(f"| `{n}` | {given} | {x['lanes']['old']} | {x['lanes']['new']} | {x['lanes']['wrong']} |")
+            where = sides[vector_passes.VARIANTS[n.removeprefix("mutant_")][1]]
+            out.append(f"| `{n}` | {where} | {given} | {x['lanes']['old']} | {x['lanes']['new']} | {x['lanes']['wrong']} |")
     count = Counter(x["status"] for x in doc["cases"].values())
     facts = sum(x["contexts"] > 0 for x in doc["cases"].values())
     out += ["", f"{len(doc['cases'])} cases: " + ", ".join(f"{n} {s}" for s, n in sorted(count.items())) +

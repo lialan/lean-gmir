@@ -6,6 +6,8 @@ needs the fact of one lane for another lane.
 
 The choices have 2 bits, so that a refutation can examine every choice of the source.
 """
+import re
+
 import region_fixtures as fx
 from flag_cases import OPEN, PROVED, REFUTED, VALID
 
@@ -143,6 +145,49 @@ def together(out):
     pair("both_other_lane", shared, (255, 255), REFUTED)
 
 
+def outside():
+    """27C19: {name: (source, target, error)}. Each function has one form without a meaning here, equal on both sides.
+
+    `error` is what MachineVerifier says about the form, or None if the form is legal. A claim would need a silent change of the
+    type, or it would lose the effect of an access. The sides differ in a right change of a scalar, so a function with a form
+    of the model has a proof: `supported` is such a function.
+    """
+    scalable, half, p1 = "<vscale x 4 x i32>", V2, "p1"
+    # LLVM permits a COPY from a register to a scalable vector with this minimum size.
+    given = {"a": (V4, "$vgpr0_vgpr1_vgpr2_vgpr3"), "b": (V4, "$vgpr4_vgpr5_vgpr6_vgpr7"), "h": (half, "$vgpr8_vgpr9"), "x": ("i32", "$vgpr10"),
+             "s": (scalable, "$vgpr0_vgpr1_vgpr2_vgpr3"), "g": (p1, "$vgpr12_vgpr13"),
+             "w": ("<2 x p1>", "$vgpr14_vgpr15_vgpr16_vgpr17"), "u": ("i32", "$vgpr20")}
+    rows = dict(
+        # Forms that LLVM rejects.
+        short_mask=("G_SHUFFLE_VECTOR %a(<4 x i32>), %b, shufflemask(0, 1, 9, 3)", V4, "Out of bounds shuffle index"),
+        lane_count=("G_ADD %a, %h", V4, "Type mismatch in generic instruction"),
+        element_width=("G_ADD %a, %b", "<4 x i16>", "Type mismatch in generic instruction"),
+        scalar_result=("G_ADD %a, %b", "i128", "Type mismatch in generic instruction"),
+        predicate_shape=("G_ICMP intpred(eq), %a(<4 x i32>), %b", "<2 x i1>", "Generic vector icmp/fcmp must preserve number of lanes"),
+        subvector_index=("G_EXTRACT_SUBVECTOR %a(<4 x i32>), 1", half,
+                         "Index must be a multiple of the destination vector's minimum vector length"),
+        step=("G_STEP_VECTOR i32 1", V4, "Destination type must be a scalable vector"),
+        # Legal forms.
+        scalable=("G_ADD %s, %s", scalable, None), scalable_splat=("G_SPLAT_VECTOR %x(i32)", scalable, None),
+        wrong_flag=("exact G_ADD %a, %b", V4, None), flag_of_logic=("nuw G_AND %a, %b", V4, None), float_lanes=("G_FADD %a, %b", V4, None),
+        compress=("G_VECTOR_COMPRESS %a, %m(<4 x i1>), %b", V4, None), pointers=("G_PTRTOINT %w(<2 x p1>)", "<2 x i64>", None),
+        volatile=("G_LOAD %g(p1) :: (volatile load (<4 x s32>), addrspace 1)", V4, None),
+        load=("G_LOAD %g(p1) :: (load (<4 x s32>), addrspace 1)", V4, None))
+    made = {"m": op("m", "G_TRUNC %b(<4 x i32>)", "<4 x i1>")}
+    out = {}
+
+    def both(code, to):
+        before = "".join(text for n, text in made.items() if f"%{n}" in re.findall(r"%\w+", code))
+        used = [n for n in given if n == "u" or f"%{n}" in re.findall(r"%\w+", before + code)]
+        head = [f"%{n}:_({given[n][0]}) = COPY {given[n][1]}" for n in used] + before.splitlines() + [f"%r:_({to}) = {code}"]
+        return [fx.number([*head, *change, "$vgpr21 = COPY %t(i32)", f"S_ENDPGM 0, implicit %r({to}), implicit $vgpr21"])
+                for change in (["%t = G_MUL %u, #2"], ["%k = G_CONSTANT i32 1", "%t = G_SHL %u, %k(i32)"])]
+    for name, (code, to, error) in rows.items():
+        out[name] = *both(code, to), error
+    out["supported"] = *both("G_ADD %a, %b", V4), None
+    return out
+
+
 def build():
     out = {}
     facts(out)
@@ -152,4 +197,4 @@ def build():
     return out
 
 
-__all__ = ["OPEN", "PROVED", "REFUTED", "VALID", "build"]
+__all__ = ["OPEN", "PROVED", "REFUTED", "VALID", "build", "outside"]

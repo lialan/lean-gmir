@@ -195,11 +195,21 @@ def table_of(row):
     return answer["functions"] if "functions" in answer else dict(enumerate(answer.get("results", ())))
 
 
-def evidence_of(out, job, function):
-    """The evidence directory of one function of a command and its entry in the index of the output, or None."""
+def passes(out, job):
+    """The passes of a capture, in the order of its runs. The report of another command has none."""
+    return [x["cut"] for x in json.loads((out / job / "out/report.json").read_text()).get("runs", ())]
+
+
+def evidence_of(out, job, at):
+    """The evidence directory of one answer and its entry in the index of the output, or None.
+
+    A capture with several passes has a manifest of one function for each pass. `at` is then `RUN:functions:NAME`.
+    """
+    run, _, function = at.rpartition(":functions:")
+    cut = passes(out, job)[int(run)].removeprefix("-run-pass=") if run else None
     path = out / job / "out/run.json"
     index = json.loads(path.read_text())["manifests"] if path.is_file() else []
-    found = [x for x in index if x["function"] == function]
+    found = [x for x in index if x["function"] == function and (cut is None or x["pass"] == cut)]
     return (out / job / "out" / found[0]["path"], found[0]) if len(found) == 1 else None
 
 
@@ -232,7 +242,9 @@ def read_cases(args, expected):
             expected=expected[case], status=row["status"], scope=row.get("scope"), reason=row.get("reason") or function.get("reason"),
             direction=row.get("direction"), conclusion=row.get("conclusion"), theorem=function.get("theorem"), inputs=function.get("inputs"),
             contexts=0, joins=0, command=job, sources=[verdicts.sha(x) for x in verdicts.sources(jobs[job], args.inputs)])
-        place = evidence_of(args.outputs, job, at.rpartition(":")[2]) if isinstance(at, str) else None
+        place = evidence_of(args.outputs, job, at) if isinstance(at, str) else None
+        if isinstance(at, str) and not place and row["status"] in (PROVED, REFUTED):
+            wrong.append(f"{case}: the claim has not one manifest of its own")
         if place:
             found.update(evidence=str(place[0].relative_to(args.outputs)), manifest=place[1]["sha256"])
             if (place[0] / "composition.json").is_file():

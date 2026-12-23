@@ -155,6 +155,7 @@ def shifts(add, both):
         full = shifted + op("r", "COPY %v(<4 x i8>)", B4)
         zero = split + seven + op("w", f"G_{name} %g1, %k(i8)", "i8") + op("z", "G_CONSTANT i8 0", "i8")
         both(f"c13_{name.lower()}_all_lanes", full, zero + join("g0", "w", "z", "z", ty="i8"), PROVED, REFUTED, B4)
+    one_too_large(add, both)
     three = vector("m", (3, 3))
     logical, signed = (three + op("r", f"G_{name} %p, %m(<2 x i32>)", W2) for name in ("LSHR", "ASHR"))
     add("c13_logical_arithmetic", logical, signed, REFUTED, W2)
@@ -178,6 +179,25 @@ def shifts(add, both):
     narrow = op("v", "G_TRUNC %p(<2 x i32>)", H2)
     both("c13_trunc_sext", narrow + op("r", "G_SEXT %v(<2 x i16>)", W2), op("r", "G_SEXT_INREG %p, 16", W2), PROVED, PROVED, W2)
     add("c13_trunc_zext", narrow + op("r", "G_SEXT %v(<2 x i16>)", W2), narrow + op("r", "G_ZEXT %v(<2 x i16>)", W2), REFUTED, W2)
+
+
+def one_too_large(add, both):
+    """27C13: the amounts 0, 7, 8 and 1 for an i8 lane. Only lane 2 is poison. The other lanes keep their value, alone and in the vector."""
+    amounts = vector("m", (0, 7, 8, 1), 8)
+    split = lanes("g", "c", 4, "i8")
+    count = "".join(op(f"k{x}", f"G_CONSTANT i8 {x}", "i8") for x in (0, 1, 7))
+    for name in ("SHL", "LSHR", "ASHR"):
+        key = f"c13_{name.lower()}_one_bad"
+        shifted = amounts + op("v", f"G_{name} %c, %m(<4 x i8>)", B4)
+        scalars = split + count + op("w1", f"G_{name} %g1, %k7(i8)", "i8") + op("w3", f"G_{name} %g3, %k1(i8)", "i8")
+        for k, other in ((1, 3), (3, 1)):
+            lane = shifted + op("n", f"G_EXTRACT_VECTOR_ELT %v(<4 x i8>), #{k}", "i8")
+            both(f"{key}_lane_{k}", wide(lane), wide(scalars + op("n", f"COPY %w{k}(i8)", "i8")), PROVED, PROVED)
+            add(f"{key}_lane_{k}_wrong", wide(lane), wide(scalars + op("n", f"COPY %w{other}(i8)", "i8")), REFUTED)
+        full = shifted + op("r", "COPY %v(<4 x i8>)", B4)
+        both(f"{key}_all_lanes", full, scalars + join("g0", "w1", "k0", "w3", ty="i8"), PROVED, REFUTED, B4)
+        # The poison of lane 2 does not hide the wrong amount of lane 3.
+        add(f"{key}_all_lanes_wrong", full, scalars + join("g0", "w1", "k0", "g3", ty="i8"), REFUTED, B4)
 
 
 def divisions(add, both):

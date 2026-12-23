@@ -5,7 +5,7 @@ pipeline. `Meaning` compares it with the typed operations of GMIR/VectorLanes.le
 the instructions of the importer with the proved ones. `Import` checks forms without a claim. `Production` runs
 the pairs of vector_ops_cases.py through `gmir diff` and strict replay.
 """
-from functools import partial, reduce
+from functools import reduce
 import json
 import random
 import re
@@ -658,8 +658,6 @@ class Import(unittest.TestCase):
 @fx.real_library_check
 class Production(test_vector.Production):
     CASES = vector_ops_cases
-    # The legalizer of AMDGPU changes several of these operations, for example an addition of `<2 x i8>`.
-    MODULE = staticmethod(partial(fx.module, legalized=False))
     SHARDS = 8
 
     def points(self, types):
@@ -700,6 +698,14 @@ class Production(test_vector.Production):
         """27C11: the wrong lane is lane 2, next to the poison lane 0."""
         given = self.rows["c11_wrong_defined_lane"]["function"]["inputs"]
         self.assertNotEqual(given["$vgpr12"], given["$vgpr13"])
+        # 27C13: lane 2 has no value because of its amount, and the wrong lane is lane 3.
+        for name in ("shl", "lshr", "ashr"):
+            with self.subTest(name):
+                case = f"c13_{name}_one_bad_all_lanes_wrong"
+                sides = self.cases[case][:2]
+                (old,), (new,) = (run(x, self.given(case, entry_types(*sides))).values() for x in sides)
+                self.assertEqual([k for k, x in enumerate(old) if x is None], [2])
+                self.assertEqual([k for k, (x, y) in enumerate(zip(old, new, strict=True)) if x not in (None, y)], [3])
 
     def test_pairs_without_a_claim(self):
         found = self.unclaimed(vector_ops_cases.unmodeled())

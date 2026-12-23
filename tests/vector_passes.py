@@ -19,7 +19,7 @@ PIN = "37a1706d0eac1774701a0a44d9fb4fa542f56fde"
 UPSTREAM = fx.ROOT / "tests/codegen/postlegalizer-combiner-buildvector-identities.mir"
 UPSTREAM_PATH = "llvm/test/CodeGen/AMDGPU/GlobalISel/" + UPSTREAM.name
 LEGALIZER, COMBINER, POSTLEGALIZER = 0, 1, "upstream"
-RUNS = ["-run-pass=legalizer", "-run-pass=amdgpu-prelegalizer-combiner"]
+RUNS, UPSTREAM_RUNS = ["-run-pass=legalizer", "-run-pass=amdgpu-prelegalizer-combiner"], ["-run-pass=amdgpu-postlegalizer-combiner"]
 # The run, the function, the sides with the change, one change of the text, and the lane that it makes wrong.
 CHANGED = dict(
     add_lanes=(LEGALIZER, "head", "G_ADD %4, %6", "G_ADD %4, %5", [1]),
@@ -36,8 +36,11 @@ SAME = "NO_GMIR_CHANGE"
 UPSTREAM_CASES = dict(v2s16_trunc_same_bitcast_lshr16=PROVED, v2s16_trunc_different_bitcast_lshr16=PROVED, v2s16_same_bitcast_lshr16=PROVED,
                       v2s16_trunc_same_bitcast_lshr8_nocombine=SAME, v2s16_same_bitcast_lshr8_nocombine=SAME,
                       v2s16_undefhi=VALID, v2s32_undefhi=VALID)
-# A shift by 8 on the old side: the combiner must not remove it, as `..._lshr8_nocombine` shows. Lane 1 is then wrong.
-CHANGED_UPSTREAM = {n: (POSTLEGALIZER, "base", "G_CONSTANT i32 16", "G_CONSTANT i32 8", [1]) for n, x in UPSTREAM_CASES.items() if x == PROVED}
+# The combiner returns the source vector. Here its result has lane 0 in both lanes, as if the shift had no effect. The old side is
+# the capture of the untouched LLVM test, and only the result of the pass is wrong.
+CHANGED_UPSTREAM = {n: (POSTLEGALIZER, "head", "    $vgpr0 = COPY %src(<2 x s16>)\n",
+                        "    %low:_(s32) = G_BITCAST %src(<2 x s16>)\n    %wrong:_(<2 x s16>) = G_BUILD_VECTOR_TRUNC %low(s32), %low(s32)\n"
+                        "    $vgpr0 = COPY %wrong(<2 x s16>)\n", [1]) for n, x in UPSTREAM_CASES.items() if x == PROVED}
 VARIANTS = CHANGED | CHANGED_UPSTREAM
 
 
@@ -58,6 +61,22 @@ def variant(k, before, after):
                 kept.append(part)
         out.append("".join(kept))
     return out
+
+
+def parts_of(text):
+    """The complete text of each function of a snapshot."""
+    return {re.match(r"---\nname: +(\S+)", x)[1]: x.rstrip("\n") for x in re.split(r"(?m)^(?=---\nname: )", text)[1:]}
+
+
+def differences(name, captured, changed):
+    """What is wrong with the two sides of a variant. `captured` has the snapshots of the pass. Only the change of VARIANTS is allowed."""
+    _, where, old, new, _ = VARIANTS[name]
+    for side, before, after in zip(("base", "head"), captured, changed, strict=True):
+        want = parts_of(before)[name]
+        if where in (side, "both"):
+            want = want.replace(old, new)
+        if parts_of(after)[name] != want:
+            yield f"{name}: the {side} side is not the capture" + (" with the one change" if where in (side, "both") else "")
 
 
 def functions_of(text):

@@ -4,7 +4,6 @@
 registers of an exit are examined separately, so an argument and a result can overlap. It also runs functions in which a
 value depends on a write to another view: no region of them has a verdict.
 """
-from functools import partial
 import re
 import unittest
 
@@ -118,7 +117,6 @@ class Rules(unittest.TestCase):
 @fx.real_library_check
 class Production(test_vector.Production):
     CASES = register_view_cases
-    MODULE = staticmethod(partial(fx.module, legalized=False))
     SHARDS = 3
 
     def test_the_verdicts_agree_with_langref(self):
