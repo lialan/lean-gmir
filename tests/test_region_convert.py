@@ -393,7 +393,7 @@ class Import(unittest.TestCase):
                  "%3:_(i32) = G_FPTOSI %2(f16)", "$vgpr4 = COPY %1(i32)", "$vgpr5 = COPY %3(i32)"]
         found = {i["opKey"]: (i["effects"] or {}).get("unknowns", []) for i in floats.graph("f", text=in_environment(
             "f32_flush", lines))["instrs"] if i["opKey"].startswith("G_FPT")}
-        self.assertEqual(found, {"G_FPTOSI": [], "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee": ["nondeterministic-value"]})
+        self.assertEqual(found, {"G_FPTOSI": [], "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee": ["nondeterministic-value"]})
         # Without the precision conversion, the function has a meaning too.
         alone = floats.graph("f", text=in_environment("f32_flush", [lines[0], lines[1], lines[4]]))
         self.assertEqual(floats.unknowns(alone), [])

@@ -9,7 +9,7 @@ integration/float_ops.py has the three operations with an expression of their ow
   `sign_masks` in GMIR/FPProgram.lean). They keep each NaN bit except the sign.
 * G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. Their key names the
   formats, as in `G_FPEXT:f16:f32`. In a denormal mode that is not the default one it also names the modes, as in
-  `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee`. region_float.py gives them a site.
+  `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee`. region_float.py gives them a site.
 * G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT also have a site, with a key such as `G_FADD:f32`. They never trap: a division
   by zero has a result. They have a meaning in the default denormal modes only.
 * G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN are functions of the bits of their operands (float_ops.py). An operand of `bf16` in
@@ -94,7 +94,7 @@ def formats(x):
 
 
 def modes(x):
-    return (x.given, x.wide, x.out) if hasattr(x, "wide") else (x.given, x.out) if hasattr(x, "given") else ()
+    return (x.given, x.wide, x.mid, x.out) if hasattr(x, "wide") else (x.given, x.out) if hasattr(x, "given") else ()
 
 
 def run(x, read, number):
@@ -192,8 +192,8 @@ FAMILY = Family(
         Site("int", ("op", "v", "a", "w", "dst", "src"), lambda x: [(x.v, x.src)], integer_value, 2, integer_run,
              lambda x, read: range(1)),
         # The same operations in a denormal mode that is not the default one (`FPInst.castIn`, `FPInst.canonIn`).
-        Site("castIn", ("given", "wide", "out", "a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)], lean_value,
-             2, run, numbers),
+        Site("castIn", ("given", "wide", "mid", "out", "a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)],
+             lean_value, 2, run, numbers),
         Site("canonIn", ("given", "out", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], lean_value, 2, run, numbers),
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),

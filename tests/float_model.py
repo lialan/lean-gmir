@@ -31,7 +31,7 @@ class Target(NamedTuple):
     canonical: int | None = None    # The fraction of the only canonical NaN, or None if the payload stays.
     base: tuple = ("ieee", "ieee")      # The output mode and the input mode of each format except f32.
     single: tuple = ("ieee", "ieee")    # The same for f32.
-    widened: bool = False       # A conversion with bf16 reads its operand as LegalizerHelper.cpp does (`read_mode`).
+    widened: bool = False       # The conversions are the steps of LegalizerHelper.cpp (`read_mode`, `through_single`).
     mandated: bool = False      # G_FCANONICALIZE must flush its result.
     same_sign: bool = False     # G_FCANONICALIZE flushes to a zero of the same sign.
 
@@ -78,13 +78,34 @@ def both_signs(fmt, fraction):
 
 def read_mode(src, dst, target):
     """The mode for a subnormal operand. In the reading `widened`, LegalizerHelper.cpp gives it. lowerFPEXT_BF16 shifts the bits
-    of the bf16 value, and only a result in f64 needs a conversion, from f32. lowerFPTRUNC_F32_TO_BF16 adds and shifts the bits."""
-    if target.widened and (src, dst) in (("bf16", "f32"), ("f32", "bf16")):
+    of the bf16 value, and only a result in f64 needs a conversion, from f32. lowerFPTRUNC_F32_TO_BF16 adds and shifts the bits.
+    lowerFPTRUNC_F64_TO_F16 also has integer operations only."""
+    if target.widened and (src, dst) in (("bf16", "f32"), ("f32", "bf16"), ("f64", "f16")):
         return "ieee"
     return target.modes("f32" if target.widened and src == "bf16" else src)[1]
 
 
+def through_single(x, target, flushes):
+    """lowerFPTRUNC_F64_TO_BF16, with each instruction of lowerRoundInexactToOdd and lowerFPTRUNC_F32_TO_BF16. An instruction of
+    f64 has the base modes. `flushes`: this execution flushes each subnormal result."""
+    def given(fmt, y):
+        return flush(target.modes(fmt)[1], fmt, y)
+
+    def made(fmt, y):
+        return flush(target.modes(fmt)[0], fmt, y) if flushes else y
+    magnitude = (1 << 63) - 1
+    narrow = made("f32", ref.convert("f64", "f32", given("f64", x)))
+    again = made("f64", ref.convert("f32", "f64", given("f32", narrow)))
+    keep = ref.compare("f64", "ueq", given("f64", x), given("f64", again)) or narrow & 1
+    down = ref.compare("f64", "ogt", given("f64", x & magnitude), given("f64", again & magnitude))
+    odd = narrow if keep else (narrow + (1 if down else -1)) % (1 << 32)
+    return (odd + (odd >> 16 & 1) + 0x7fff) % (1 << 32) >> 16
+
+
 def convert(src, dst, x, target):
+    if not nan(src, x) and target.widened and (src, dst) == ("f64", "bf16"):
+        # The result has the permission of LangRef.md for a bf16 result, as each other conversion.
+        return list(dict.fromkeys([through_single(x, target, False), flush(target.modes(dst)[0], dst, through_single(x, target, True))]))
     if not nan(src, x):
         y = ref.convert(src, dst, flush(read_mode(src, dst, target), src, x))
         return list(dict.fromkeys([y, flush(target.modes(dst)[0], dst, y)]))

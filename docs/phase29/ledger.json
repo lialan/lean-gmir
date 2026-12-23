@@ -561,6 +561,7 @@
       "test_float_modes.Semantics.test_each_mode_of_each_conversion",
       "test_float_modes.Lean.test_the_python_results_are_the_lean_results",
       "test_float_modes.Semantics.test_the_cases_are_complete",
+      "test_float_modes.Compiler.test_the_lowering",
       "test_float_modes.Environment.test_the_modes_of_an_operation",
       "test_float_modes.Lean.test_theorems"
      ]

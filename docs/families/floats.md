@@ -5,6 +5,9 @@ Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B09 and 29C01 to 29C03. The e
 The sources and the limits of the other items are in [Formats](../phase29/formats.md), [Environment](../phase29/environment.md),
 [Arithmetic](../phase29/arithmetic.md), [Fused operations](../phase29/fused.md) and [Fast-math flags](../phase29/fast-math.md).
 The conversions from and to an integer are in the family [conversions](conversions.md). This family reads their formats.
+Scope: Phase 2.9, items 29A01 to 29A12, 29B01 to 29B09 and 29C01 to 29C03. The expected results are in
+[ledger.json](../phase29/ledger.json). The conversions from and to an integer are in the family [conversions](conversions.md).
+This family reads their formats.
 
 | Opcodes | Meaning | Lean |
 | --- | --- | --- |
@@ -83,12 +86,12 @@ after `float:` is for `f32` only. A function without the attribute has `ieee|iee
 | Input | A subnormal operand must be read as zero. The mode of the operand format applies | `Flush.input`, no choice |
 | Output | A subnormal result may be zero, and this is not mandatory. The mode of the result format applies | `Flush.output`, one choice for each execution |
 
-`preservesign` keeps the sign of the zero, and `positivezero` gives +0. A NaN is not a subnormal value. `castIn_value_iff`
-proves that the executable results are exactly the permitted ones. With `ieee` modes, `castIn_ieee` and `canonIn_ieee` give the
+`preservesign` keeps the sign of the zero, and `positivezero` gives +0. A NaN is not a subnormal value. `castIn_value_iff` and
+`castIn_via_iff` prove that the executable results are exactly the permitted ones. With `ieee` modes, `castIn_ieee` and `canonIn_ieee` give the
 operations of the default environment.
 
-The modes are a part of a conversion and of `G_FCANONICALIZE`: `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee` has the input mode, the input mode in
-the reading `flush-widened`, and the output mode. Thus they are in the program that Lean checks, in the claim and in the
+The modes are a part of a conversion and of `G_FCANONICALIZE`: `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee` has the input mode, the input mode and
+the `f32` output mode in the reading `flush-widened`, and the output mode. Thus they are in the program that Lean checks, in the claim and in the
 evidence. Two modes give two programs, and a proof of one says nothing about the other. An operation with default modes has the
 short key.
 
@@ -101,13 +104,36 @@ and a refutation hold in each reading. These pairs get no verdict:
   truncation without `nnan` also has an `FCMP_UNO`, which only finds a NaN. A value that is wrong in both readings is refuted.
 - An extension of a subnormal `bf16` value to `f64`, if `bf16` and `f32` have different input modes. The lowering converts the
   shifted value from `f32`, in the input mode of `f32`.
+- A truncation from `f64` to `bf16` that has a subnormal `f32` value between the two formats, if a mode of `f32` flushes and the
+  answer depends on it. See the next section.
+- A truncation of a negative subnormal `f64` value to `f16` in the input mode `positivezero`: the integer operations of the
+  lowering keep the sign.
 - `G_FCANONICALIZE` with an output flush and the input mode `ieee`: one text permits the flush, and one text demands it
   (`flush-canonicalize`).
 - `G_FCANONICALIZE` in the mode `positivezero`: the sign of the zero for a negative subnormal value.
 - `G_FCANONICALIZE` of `bf16`, if `bf16` and `f32` have different modes: the reason is `fp-environment-open`.
 
-One difference of the pin is no open point of [forms.json](../phase29/forms.json), and the claim follows LangRef.md: the lowering of
-`f64` to `bf16` goes through `f32`, and that step can flush in the output mode of `f32`. LangRef.md gives the output mode of `bf16`.
+### `f64` to `bf16`
+
+LangRef.md gives one rounding, the input mode of `f64` and the output mode of `bf16`. The lowering of the pin
+(`lowerFPTRUNC_F64_TO_BF16`, for each subtarget) has these steps:
+
+1. `G_FPTRUNC` to `f32`. The output mode of `f32` applies.
+2. `G_FPEXT` back to `f64`, and a comparison with the operand. The input mode of `f32` applies.
+3. If the two values differ, the last bit of the `f32` result becomes odd. Then integer operations round it to `bf16`.
+
+If no mode changes the `f32` value, this is one rounding. If a mode changes it, the comparison reads a zero, so step 3 also
+changes an exact result. `viaSingle` in [FPMode.lean](../../GMIR/FPMode.lean) is the result of these steps. It is the reading
+`flush-widened` of this conversion, so a proof and a refutation hold for it and for LangRef.md. The operand
+`0x37b4000000000000` is the middle between the `bf16` values 2 and 3 (`viaSingle_tie`):
+
+| Environment | LangRef.md | Lowering | A new side that returns the constant |
+| --- | --- | --- | --- |
+| `float: ieee\|preservesign` | `0x0002` | `0x0003` | 2 and 3: no verdict. 4: `REFUTED` |
+| `float: preservesign\|ieee` | `0x0002` | `0x0002` or `0x0000` | 2: `PROVED`. 0: no verdict. 3: `REFUTED` |
+
+`Compiler.test_the_lowering` compares the floating-point instructions of each conversion with the output of the legalizer.
+[float_model.py](../../tests/float_model.py) calculates each step, without code of the product.
 
 ## The environment
 

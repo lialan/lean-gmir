@@ -201,7 +201,8 @@ structure FPEnv where
   signaling : Bool
   /-- GMIR/FPMode.lean uses the other fields. The sources of the pin do not agree on them.
       A conversion with `bf16` reads its operand as the lowering of the pin does: a direct conversion from or to `f32`
-      reads the bits, and an extension to `f64` reads the widened value in the mode of `f32`. -/
+      reads the bits, and an extension to `f64` reads the widened value in the mode of `f32`. A conversion from `f64` has an
+      `f32` value between the two formats, in the modes of `f32` (`viaSingle`). -/
   widened : Bool
   /-- `G_FCANONICALIZE` must flush a subnormal result. The general rule of the output mode is a permission. -/
   mandated : Bool

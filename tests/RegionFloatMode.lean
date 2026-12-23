@@ -19,7 +19,7 @@ def one (A : List FPInst) (obs : List (Nat × Nat)) : FPProgram := ⟨[⟨A, .re
     `f32`. -/
 def value : FPProgram := one [] [(16, 0)]
 def trip (a : FPFormat) (i j p o : Flush) : FPProgram :=
-  one [.castIn i i p a .single 1 0, .castIn j j o .single a 2 1] [(a.width, 2)]
+  one [.castIn i i .ieee p a .single 1 0, .castIn j j .ieee o .single a 2 1] [(a.width, 2)]
 
 /-! ## 29A11: one pair, and different answers -/
 
@@ -40,14 +40,14 @@ example : (trip .bfloat .ieee .ieee .preserveSign .preserveSign).refutes value [
 /-- The program that the importer writes for `bf16`. The lowering of the pin reads the bits of the `f32` operand, so the least
     value is no counterexample. -/
 def lowered : FPProgram :=
-  one [.castIn .ieee .ieee .preserveSign .bfloat .single 1 0, .castIn .preserveSign .ieee .ieee .single .bfloat 2 1] [(16, 2)]
+  one [.castIn .ieee .ieee .ieee .preserveSign .bfloat .single 1 0, .castIn .preserveSign .ieee .ieee .ieee .single .bfloat 2 1] [(16, 2)]
 example : lowered.refutes value [(16, 0, 1)] 1 [[]] = false := by decide +kernel
 
 /-! ## 29A10: the flush of a result is one choice for each execution -/
 
 def least (more : List FPInst) (y : Nat) : FPProgram :=
-  one ([.base (.det ⟨16, 0, .lit 1⟩), .castIn .ieee .ieee .preserveSign .bfloat .single 1 0] ++ more) [(32, 1), (32, y)]
-def again : FPInst := .castIn .ieee .ieee .preserveSign .bfloat .single 2 0
+  one ([.base (.det ⟨16, 0, .lit 1⟩), .castIn .ieee .ieee .ieee .preserveSign .bfloat .single 1 0] ++ more) [(32, 1), (32, y)]
+def again : FPInst := .castIn .ieee .ieee .ieee .preserveSign .bfloat .single 2 0
 
 theorem split : (least [] 1).Refuted (least [again] 2) :=
   FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0, 0, 1]]) (by decide +kernel)
@@ -56,24 +56,39 @@ example : (least [again] 2).refutes (least [] 1) [] 1 [[0, 1]] = false := by dec
 /-! ## The open points: no answer that depends on a reading -/
 
 /-- `flush-widened`: the `bf16` operand is a zero in one reading, and the least value in the other one. -/
-theorem widened (env : FPEnv) (n : Nat) : castIn env .preserveSign .ieee .ieee .bfloat .single 1 n =
+theorem widened (env : FPEnv) (n : Nat) : castIn env .preserveSign .ieee .ieee .ieee .bfloat .single 1 n =
     if env.widened then 0x00010000 else 0 := by
   have nan : FPFormat.bfloat.isNaN 1 = false := by decide +kernel
-  cases h : env.widened <;> simp only [castIn, castAt, nan, h, Bool.false_eq_true, ite_false, ite_true, Flush.output_ieee] <;>
+  have direct : ∀ w, ¬ ViaSingle w .bfloat .single := fun _ h => absurd h.2.1 (by decide)
+  cases h : env.widened <;> simp only [castIn, castAt, nan, h, direct, Bool.false_eq_true, ite_false, ite_true, Flush.output_ieee] <;>
     decide +kernel
 
 /-- Each number in the reading of the lowering: the shift, and the output mode of `f32`. -/
-theorem shifted (env : FPEnv) (h : env.widened = true) (i o : Flush) {x : Nat} (nan : FPFormat.bfloat.isNaN x = false) (n : Nat) :
-    castIn env i .ieee o .bfloat .single x n = o.output .single (x * 65536) n := by
+theorem shifted (env : FPEnv) (h : env.widened = true) (i u o : Flush) {x : Nat} (nan : FPFormat.bfloat.isNaN x = false) (n : Nat) :
+    castIn env i .ieee u o .bfloat .single x n = o.output .single (x * 65536) n := by
   simp only [castIn, nan, h, Bool.false_eq_true, ite_false, castAt_shift]
 
 def constant (x : Nat) : FPProgram := one [.base (.det ⟨32, 1, .lit x⟩)] [(32, 1)]
 def extended : FPProgram :=
-  one [.base (.det ⟨16, 0, .lit 1⟩), .castIn .preserveSign .ieee .ieee .bfloat .single 1 0] [(32, 1)]
+  one [.base (.det ⟨16, 0, .lit 1⟩), .castIn .preserveSign .ieee .ieee .ieee .bfloat .single 1 0] [(32, 1)]
 example : extended.refutes (constant 0) [] 1 [[0]] = false := by decide +kernel
 example : extended.refutes (constant 0x00010000) [] 1 [[0]] = false := by decide +kernel
 /-- A value that is wrong in each reading. -/
 theorem no_reading : extended.Refuted (constant 0x00020000) :=
+  FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
+
+/-- `flush-widened`: `f64` to `bf16` at the middle between the values 2 and 3, with an input flush of `f32`. One reading gives 2,
+    and the lowering gives 3. So neither value is a counterexample, and each other value is one. -/
+def middle (w u : Flush) : FPProgram :=
+  one [.base (.det ⟨64, 0, .lit 0x37b4000000000000⟩), .castIn .ieee w u .ieee .double .bfloat 1 0] [(16, 1)]
+def short (x : Nat) : FPProgram := one [.base (.det ⟨16, 1, .lit x⟩)] [(16, 1)]
+example : (middle .preserveSign .ieee).refutes (short 2) [] 1 [[0]] = false := by decide +kernel
+example : (middle .preserveSign .ieee).refutes (short 3) [] 1 [[0]] = false := by decide +kernel
+theorem no_middle : (middle .preserveSign .ieee).Refuted (short 4) :=
+  FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
+/-- With an output flush of `f32` the lowering can give a zero, and no reading gives 3. -/
+example : (middle .ieee .preserveSign).refutes (short 0) [] 1 [[0]] = false := by decide +kernel
+theorem no_odd : (middle .ieee .preserveSign).Refuted (short 3) :=
   FPProgram.refuted_of_refutes (z := []) (fuel := 1) (coins := [[0]]) (by decide +kernel)
 
 /-- `flush-canonicalize`: with an output flush only, the least value stays or becomes a zero. -/
@@ -86,7 +101,7 @@ def library : List (String × Lean.Name) := [
   ("29A09", ``castValue_round), ("29A09", ``FPFormat.round_nearest), ("29A09", ``FPFormat.round_even),
   ("29A09", ``half_ties), ("29A09", ``bfloat_ties), ("29A09", ``single_ties), ("29A09", ``GMIR.two_roundings),
   -- The results of a conversion in each mode are exactly the permitted ones.
-  ("29A10", ``castIn_value_iff), ("29A10", ``castIn_nan), ("29A10", ``canonIn_nan), ("29A10", ``castAt_shift),
+  ("29A10", ``castIn_value_iff), ("29A10", ``castIn_via_iff), ("29A10.format_pairs", ``viaSingle_tie), ("29A10", ``castIn_nan), ("29A10", ``canonIn_nan), ("29A10", ``castAt_shift),
   ("29A10.input", ``input_boundary), ("29A10.output", ``output_boundary), ("29A10.format_pairs", ``bfloat_widened),
   -- With `ieee` modes the operations are the operations of the default environment.
   ("29A11", ``castIn_ieee), ("29A11", ``canonIn_ieee),

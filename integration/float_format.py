@@ -212,6 +212,16 @@ def flushed(mode, f, x):
     return x & f.signbit if mode == "preservesign" else 0
 
 
+def via_single(wide, mid, x, n):
+    """`GMIR.viaSingle`: `f64` to `bf16` through `f32`, in the input mode `wide` and the output mode `mid` of `f32`."""
+    single, narrow = FORMATS["f32"], FORMATS["bf16"]
+    exact = cast_value(FORMATS["f64"], single, x)
+    value = flushed(mid, single, exact) if n & 1 else exact
+    if flushed(wide, single, value) == exact:
+        return cast_value(FORMATS["f64"], narrow, x)
+    return cast_value(single, narrow, value | 1)
+
+
 def value_at(a, b, x, n, modes, reading):
     """`GMIR.castAt` or `GMIR.canonAt`: the result for a pattern that is not a NaN, in one reading. Without `modes` each one is
     `ieee`."""
@@ -222,8 +232,11 @@ def value_at(a, b, x, n, modes, reading):
             given, out = ("preservesign" if m == "positivezero" else m for m in (given, out))
         value = flushed(given, a, x)
         return flushed(out, a, value) if mandated or n & 1 else value
-    given, wide, out = modes or ("ieee",) * 3
-    value = cast_value(a, b, flushed(wide if widened else given, a, x))
+    given, wide, mid, out = modes or ("ieee",) * 4
+    if widened and (a.name, b.name) == ("f64", "bf16"):
+        value = via_single(wide, mid, flushed(given, a, x), n)
+    else:
+        value = cast_value(a, b, flushed(wide if widened else given, a, x))
     return flushed(out, b, value) if n & 1 else value
 
 

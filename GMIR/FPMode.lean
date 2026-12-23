@@ -51,28 +51,53 @@ def Flush.signed (m : Flush) : Flush := if m = .positiveZero then .preserveSign 
 
 /-! ## Operations -/
 
+/-- `f64` to `bf16` in the lowering of the pin, `lowerFPTRUNC_F64_TO_BF16` of LegalizerHelper.cpp. `w` and `u` are the
+    input mode and the output mode of `f32`, and `x` is the operand after the input mode of `f64`.
+
+    `lowerRoundInexactToOdd` rounds to `f32`, extends that result to `f64` again, and compares it with the operand. If the
+    two values differ, it makes the last bit of the `f32` result odd. Then integer operations round that result
+    to `bf16`, so no mode applies there. If no mode changes the `f32` value, the two steps are one rounding (the
+    lowering cites Boldo and Melquiond, "When double rounding is odd"). tests/float_model.py calculates each step.
+
+    A mode can change the `f32` value only if it is subnormal. Then the comparison reads a zero, but the operand is not
+    zero. So the lowering adds one to an even result, also if that result was exact or was rounded up. -/
+def viaSingle (w u : Flush) (x n : Nat) : Nat :=
+  let r := castValue .double .single x
+  let narrow := u.output .single r n
+  if w.input .single narrow = r then castValue .double .bfloat x else castValue .single .bfloat (narrow ||| 1)
+
+/-- The reading `widened` has its own steps for this conversion. -/
+def ViaSingle (widened : Bool) (a b : FPFormat) : Prop := widened = true ∧ a = .double ∧ b = .bfloat
+
+instance (widened : Bool) (a b : FPFormat) : Decidable (ViaSingle widened a b) := by unfold ViaSingle; infer_instance
+
 /-- A conversion of a value that is not a NaN. `i` is the input mode of format `a`, and `o` is the
-    output mode of format `b`. `w` is the input mode that applies in the reading `widened`, the lowering of
-    the pin. It is `ieee` for a direct conversion between `bf16` and `f32`: the lowering calculates the
-    result from the bits of the operand (`castAt_widened`). Its one comparison, `FCMP_UNO`, only finds a NaN. It is the mode of `f32` for `bf16` to `f64`. -/
-def castAt (widened : Bool) (i w o : Flush) (a b : FPFormat) (x n : Nat) : Nat :=
-  o.output b (castValue a b ((if widened then w else i).input a x)) n
+    output mode of format `b`. `w` and `u` apply only in the reading `widened`, the lowering of the pin.
+
+    `w` is the input mode there. It is `ieee` for a conversion that the lowering calculates from the bits of the operand
+    (`castAt_widened`): between `bf16` and `f32`, and from `f64` to `f16`. A comparison `FCMP_UNO` in such a lowering only finds
+    a NaN. It is the mode of `f32` for `bf16` to `f64`. For `f64` to `bf16`, `w` and `u` are the modes of the `f32` value
+    between the two formats (`viaSingle`). One choice of an execution flushes each subnormal result of the steps, or none.
+    `u` is `ieee` for each other conversion. -/
+def castAt (widened : Bool) (i w u o : Flush) (a b : FPFormat) (x n : Nat) : Nat :=
+  o.output b (if ViaSingle widened a b then viaSingle w u (i.input a x) n
+    else castValue a b ((if widened then w else i).input a x)) n
 
 /-- The reading `widened` with the mode `ieee`: the operation reads the bits, and only the output mode applies. -/
-theorem castAt_widened (i o : Flush) (a b : FPFormat) (x n : Nat) :
-    castAt true i .ieee o a b x n = o.output b (castValue a b x) n := by simp [castAt, Flush.input]
+theorem castAt_widened (i u o : Flush) {a b : FPFormat} (h : ¬ ViaSingle true a b) (x n : Nat) :
+    castAt true i .ieee u o a b x n = o.output b (castValue a b x) n := by simp [castAt, h, Flush.input]
 
 /-- The extension from `bf16` to `f32` in that reading is the shift of `lowerFPEXT_BF16`. -/
-theorem castAt_shift (i o : Flush) (x n : Nat) :
-    castAt true i .ieee o .bfloat .single x n = o.output .single (x * 65536) n := castAt_widened i o _ _ x n
+theorem castAt_shift (i u o : Flush) (x n : Nat) :
+    castAt true i .ieee u o .bfloat .single x n = o.output .single (x * 65536) n := castAt_widened i u o (by decide) x n
 
 /-- G_FCANONICALIZE of a value that is not a NaN: "equivalent to the conversion of a value to the same format". -/
 def canonAt (mandated sameSign : Bool) (i o : Flush) (f : FPFormat) (x n : Nat) : Nat :=
   (if sameSign then o.signed else o).output f ((if sameSign then i.signed else i).input f x) (if mandated then 1 else n)
 
 /-- G_FPEXT and G_FPTRUNC. A NaN is not a subnormal value, so the modes do not change its results. -/
-def castIn (env : FPEnv) (i w o : Flush) (a b : FPFormat) (x n : Nat) : Nat :=
-  if a.isNaN x then castRun env a b x n else castAt env.widened i w o a b x n
+def castIn (env : FPEnv) (i w u o : Flush) (a b : FPFormat) (x n : Nat) : Nat :=
+  if a.isNaN x then castRun env a b x n else castAt env.widened i w u o a b x n
 
 def canonIn (env : FPEnv) (i o : Flush) (f : FPFormat) (x n : Nat) : Nat :=
   if f.isNaN x then canonRun env f x n else canonAt env.mandated env.sameSign i o f x n
@@ -82,9 +107,30 @@ def canonIn (env : FPEnv) (i o : Flush) (f : FPFormat) (x n : Nat) : Nat :=
 theorem Flush.input_ieee (f : FPFormat) (x : Nat) : Flush.ieee.input f x = x := by simp [Flush.input]
 theorem Flush.output_ieee (f : FPFormat) (y n : Nat) : Flush.ieee.output f y n = y := by simp [Flush.output]
 
-theorem castIn_ieee (env : FPEnv) (a b : FPFormat) : castIn env .ieee .ieee .ieee a b = castRun env a b := by
+/-- Without a flush of the `f32` value, the lowering of `f64` to `bf16` has the result of one rounding. -/
+theorem viaSingle_kept {w u : Flush} {x n : Nat}
+    (out : u.output .single (castValue .double .single x) n = castValue .double .single x)
+    (read : w.input .single (castValue .double .single x) = castValue .double .single x) :
+    viaSingle w u x n = castValue .double .bfloat x := by simp [viaSingle, out, read]
+
+/-- A choice that keeps each subnormal result, and no input mode: one rounding of the bits, in each reading. -/
+theorem castAt_even (widened : Bool) (u o : Flush) (a b : FPFormat) (x : Nat) {n : Nat} (even : n % 2 = 0) :
+    castAt widened .ieee .ieee u o a b x n = castValue a b x := by
+  have keep : ∀ (m : Flush) (f : FPFormat) (y : Nat), m.output f y n = y := fun m f y => by simp [Flush.output, even]
+  simp only [castAt, keep, ite_self, Flush.input_ieee]
+  split
+  · next h => rw [viaSingle_kept (keep _ _ _) (Flush.input_ieee _ _), h.2.1, h.2.2]
+  · rfl
+
+theorem castIn_ieee (env : FPEnv) (a b : FPFormat) : castIn env .ieee .ieee .ieee .ieee a b = castRun env a b := by
   funext x n
-  cases h : a.isNaN x <;> simp [castIn, castAt, castRun, h, Flush.input_ieee, Flush.output_ieee]
+  cases h : a.isNaN x with
+  | true => simp [castIn, h]
+  | false =>
+    simp only [castIn, castRun, h, Bool.false_eq_true, ite_false, castAt, Flush.output_ieee, ite_self, Flush.input_ieee]
+    split
+    · next v => rw [viaSingle_kept (Flush.output_ieee _ _ _) (Flush.input_ieee _ _), v.2.1, v.2.2]
+    · rfl
 
 theorem canonIn_ieee (env : FPEnv) (f : FPFormat) : canonIn env .ieee .ieee f = canonRun env f := by
   funext x n
@@ -107,6 +153,13 @@ theorem Flush.output_even (m : Flush) (f : FPFormat) (y : Nat) {n : Nat} (h : n 
 theorem Flush.output_mod (m : Flush) (f : FPFormat) (y n : Nat) : m.output f y n = m.output f y (n % 2) := by
   simp [Flush.output]
 
+theorem viaSingle_mod (w u : Flush) (x n : Nat) : viaSingle w u x n = viaSingle w u x (n % 2) := by
+  simp only [viaSingle, u.output_mod _ _ n]
+
+theorem castAt_mod (widened : Bool) (i w u o : Flush) (a b : FPFormat) (x n : Nat) :
+    castAt widened i w u o a b x n = castAt widened i w u o a b x (n % 2) := by
+  simp only [castAt, o.output_mod _ _ n, viaSingle_mod _ _ _ n]
+
 /-- 29A10: an operation has no choice about a subnormal operand. -/
 theorem Flush.input_subnormal {m : Flush} {f : FPFormat} {x : Nat} (on : m ≠ .ieee)
     (h : f.subnormal x = true) : m.input f x = m.zero f x := by simp [Flush.input, h, on]
@@ -114,15 +167,16 @@ theorem Flush.input_subnormal {m : Flush} {f : FPFormat} {x : Nat} (on : m ≠ .
 /-- 29A10: the results for an operand that is not a NaN, in one reading. The rounded value is always
     permitted. The zero is a second result, only if the output mode flushes and the
     rounded value is subnormal. -/
-theorem castIn_value_iff {env : FPEnv} {i w o : Flush} {a b : FPFormat} {x y : Nat} (n : a.isNaN x = false) :
+theorem castIn_value_iff {env : FPEnv} {i w u o : Flush} {a b : FPFormat} {x y : Nat} (n : a.isNaN x = false)
+    (direct : ¬ ViaSingle env.widened a b) :
     let v := castValue a b ((if env.widened then w else i).input a x)
-    (∃ k, k < 2 ^ b.coins ∧ castIn env i w o a b x k = y) ↔
+    (∃ k, k < 2 ^ b.coins ∧ castIn env i w u o a b x k = y) ↔
       y = v ∨ (o ≠ .ieee ∧ b.subnormal v = true ∧ y = o.zero b v) := by
   have two : 2 ≤ 2 ^ b.coins := by
     have p : 0 < 2 ^ (b.frac + 1) := Nat.two_pow_pos _
     show 2 ≤ 2 ^ (b.frac + 1 + 1)
     rw [Nat.pow_succ]; omega
-  simp only [castIn, castAt, n, Bool.false_eq_true, ite_false]
+  simp only [castIn, castAt, n, direct, Bool.false_eq_true, ite_false]
   generalize castValue a b _ = v
   constructor
   · rintro ⟨k, _, rfl⟩
@@ -133,9 +187,24 @@ theorem castIn_value_iff {env : FPEnv} {i w o : Flush} {a b : FPFormat} {x y : N
     · exact ⟨0, by omega, by simp [Flush.output]⟩
     · exact ⟨1, by omega, by simp [Flush.output, on, sub]⟩
 
+/-- 29A10: the results of `f64` to `bf16` in the reading of the lowering. `k` is 1 if the execution flushes subnormal
+    results. -/
+theorem castIn_via_iff {env : FPEnv} (lowered : env.widened = true) {i w u o : Flush} {x y : Nat}
+    (n : FPFormat.double.isNaN x = false) :
+    (∃ k, k < 2 ^ FPFormat.bfloat.coins ∧ castIn env i w u o .double .bfloat x k = y) ↔
+      ∃ k, k < 2 ∧ y = o.output .bfloat (viaSingle w u (i.input .double x) k) k := by
+  have same : ∀ k, castIn env i w u o .double .bfloat x k = o.output .bfloat (viaSingle w u (i.input .double x) k) k := by
+    intro k
+    simp [castIn, castAt, n, ViaSingle, lowered]
+  constructor
+  · rintro ⟨k, _, rfl⟩
+    exact ⟨k % 2, Nat.mod_lt _ (by decide), by rw [same, o.output_mod _ _ k, viaSingle_mod _ _ _ k]⟩
+  · rintro ⟨k, lt, rfl⟩
+    exact ⟨k, Nat.lt_of_lt_of_le lt (by decide), same k⟩
+
 /-- The NaN results are the set of LangRef.md in each mode. -/
-theorem castIn_nan {env : FPEnv} {i w o : Flush} {a b : FPFormat} {x : Nat} (n : a.isNaN x = true) (k : Nat) :
-    castIn env i w o a b x k = castRun env a b x k := by simp [castIn, n]
+theorem castIn_nan {env : FPEnv} {i w u o : Flush} {a b : FPFormat} {x : Nat} (n : a.isNaN x = true) (k : Nat) :
+    castIn env i w u o a b x k = castRun env a b x k := by simp [castIn, n]
 
 theorem canonIn_nan {env : FPEnv} {i o : Flush} {f : FPFormat} {x : Nat} (n : f.isNaN x = true) (k : Nat) :
     canonIn env i o f x k = canonRun env f x k := by simp [canonIn, n]
@@ -164,5 +233,16 @@ theorem output_boundary : ∀ f ∈ FPFormat.all,
 /-- 29A10: the least `bf16` value is subnormal in `f32`, so the output mode of `f32` applies to its extension. -/
 theorem bfloat_widened : castValue .bfloat .single 0x0001 = 0x00010000 ∧ FPFormat.single.subnormal 0x00010000 = true ∧
     FPFormat.single.subnormal (castValue .half .single 0x0001) = false := by decide +kernel
+
+/-- 29A10: `f64` to `bf16` at the middle between the values 2 and 3, for both signs. One rounding gives the even value.
+    With an input flush of `f32` the lowering gives the odd one, also without an output flush. With an output flush of `f32`
+    it gives the even value or a zero. -/
+theorem viaSingle_tie :
+    let x := 0x37b4000000000000
+    let minus := 0xb7b4000000000000
+    castValue .double .single x = 0x00028000 ∧ [x, minus].map (castValue .double .bfloat) = [0x0002, 0x8002] ∧
+      [x, minus].map (viaSingle .preserveSign .ieee · 0) = [0x0003, 0x8003] ∧
+      [x, minus].map (viaSingle .ieee .preserveSign · 0) = [0x0002, 0x8002] ∧
+      [x, minus].map (viaSingle .ieee .preserveSign · 1) = [0x0000, 0x8000] := by decide +kernel
 
 end GMIR

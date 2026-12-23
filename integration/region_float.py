@@ -4,7 +4,7 @@
 
     ("cast", a, b, w, dst, src)           G_FPEXT or G_FPTRUNC from format a to format b
     ("canon", f, w, dst, src)             G_FCANONICALIZE
-    ("castIn", given, wide, out, a, b, w, dst, src)     `cast` in a denormal mode that is not the default one
+    ("castIn", given, wide, mid, out, a, b, w, dst, src)    `cast` in a denormal mode that is not the default one
     ("canonIn", given, out, f, w, dst, src)             `canon` in such a mode
     ("arith", op, f, w, dst, a, b)        G_FADD, G_FSUB, G_FMUL or G_FDIV
     ("root", f, w, dst, src)              G_FSQRT
@@ -616,7 +616,7 @@ def conversion(ins):
     count = 2 if op in ("G_FPEXT", "G_FPTRUNC") else 1
     operands = 3 if op in FUSED else 2 if op in BINARY or op in EXTREMA else 1
     names, modes = words[:count], words[count:]
-    if modes and (op not in CONVERSIONS or len(modes) != count + 1 or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
+    if modes and (op not in CONVERSIONS or len(modes) != 2 * count or not set(modes) <= MODES.keys() or set(modes) == {"ieee"}):
         raise Unsupported("unmodeled-opcode")
     if ins["flags"] or ins["writes"] or len(ins["defs"]) != 1 or not set(names) <= FORMATS.keys() \
             or (len(names), len(ins["reads"])) != (count, operands):
@@ -785,9 +785,10 @@ def trip(inst):
         # A flushed operand loses its value.
         require(modes[:2] == ("ieee", "ieee"), "composition float step mode")
         return "In", found
-    # The input mode of the wide format must keep the extended value. `Keeps.half` is for f16 in f32.
+    # The input mode of the wide format must keep the extended value. `Keeps.half` is for f16 in f32. From f64 to bf16 the second
+    # mode is the input mode of f32, and Lean checks that both are `ieee` there. The output modes are permissions.
     require(modes[0] == modes[1] and (modes[0] == "ieee" or (a.name, b.name) == ("f32", "f16")), "composition float step mode")
-    return "In", f"{found} {'(Keeps.ieee _ _)' if modes[0] == 'ieee' else '(Keeps.half _)'}"
+    return "In", f"{found} {'(Keeps.ieee _ _)' if modes[0] == 'ieee' else '(Keeps.half _)'} {TEST}"
 
 
 def extend(step, inst, facts):

@@ -84,10 +84,10 @@ theorem not_keeps_bfloat : ¬ Keeps .preserveSign .bfloat .single := fun h => by
 /-- `FPSim.extend` for each output mode of the wide format. -/
 theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {o : Flush} {e x : Nat}
     (ok : frameOK D [(b.width, e)] [] [] [] [] D' = true) :
-    FPSim D F [.castIn .ieee .ieee o a b e x] [] D' (.via a b x e :: keepFacts [.castIn .ieee .ieee o a b e x] F) := by
+    FPSim D F [.castIn .ieee .ieee .ieee o a b e x] [] D' (.via a b x e :: keepFacts [.castIn .ieee .ieee .ieee o a b e x] F) := by
   intro env so sn hd hf rn run
   cases run
-  have ⟨n, hn⟩ : ∃ n, siteValue b.width (castIn env .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x) =
+  have ⟨n, hn⟩ : ∃ n, siteValue b.width (castIn env .ieee .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x) =
       siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) := by
     cases v : so a.width x with
     | poison => exact ⟨0, rfl⟩
@@ -100,11 +100,11 @@ theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Tri
         exact ⟨n, by simp only [siteValue, Nat.mod_eq_of_lt lt, castIn_nan nan, eq]⟩
       | false =>
         refine ⟨0, ?_⟩
-        simp only [siteValue, castIn, castAt, nan, ite_self, Flush.input_ieee, Nat.zero_mod, tripVia, Bool.false_eq_true,
-          ite_false, Flush.output_even o b _ (n := 0) rfl]
-  have r : Runs (compileAll env [.castIn .ieee .ieee o a b e x]) so (some (so.set b.width e
-      (siteValue b.width (castIn env .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x)))) :=
-    (FPOp.castIn .ieee .ieee o a b).step env e x n so
+        simp only [siteValue, castIn, nan, Nat.zero_mod, tripVia, Bool.false_eq_true, ite_false,
+          castAt_even env.widened .ieee o a b _ (n := 0) rfl]
+  have r : Runs (compileAll env [.castIn .ieee .ieee .ieee o a b e x]) so (some (so.set b.width e
+      (siteValue b.width (castIn env .ieee .ieee .ieee o a b) (n % 2 ^ b.coins) (so a.width x)))) :=
+    (FPOp.castIn .ieee .ieee .ieee o a b).step env e x n so
   refine .inr ⟨_, sn, r, rfl,
     hd.frame ok (Regs.keep_one so _ e _) (fun _ _ _ => rfl) (by simp) (by simp) (by simp), ?_⟩
   intro f m
@@ -115,17 +115,18 @@ theorem FPSim.extendIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Tri
     exact hn
   · exact hf.keep r f m
 
-/-- `FPSim.truncate` for each output mode of the narrow format. -/
-theorem FPSim.truncateIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {i o : Flush}
-    (keeps : Keeps i a b) {r e x y : Nat}
+/-- `FPSim.truncate` for each output mode of the narrow format. The lowering of `f64` to `bf16` has an `f32` value, so that pair
+    also needs the input mode `ieee` (`mid`). An output mode `u` of `f32` is a permission, as `o` is. -/
+theorem FPSim.truncateIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : Trip a b) {i u o : Flush}
+    (keeps : Keeps i a b) (mid : decide (b = .double ∧ a = .bfloat → i = .ieee) = true) {r e x y : Nat}
     (mem : decide (OldFact.via a b x e ∈ F) = true) (rel : D.related a.width x y = true)
     (ok : frameOK D [(a.width, r)] [] [(a.width, r, y)] [] [] D' = true) :
-    FPSim D F [.castIn i i o b a r e] [] D' (keepFacts [.castIn i i o b a r e] F) := by
+    FPSim D F [.castIn i i u o b a r e] [] D' (keepFacts [.castIn i i u o b a r e] F) := by
   intro env so sn hd hf rn run
   cases run
   have h : so b.width e = siteValue b.width (fun y _ => tripVia a b y) 0 (so a.width x) :=
     hf _ (of_decide_eq_true mem)
-  have ⟨n, hn⟩ : ∃ n, siteValue a.width (castIn env i i o b a) (n % 2 ^ a.coins) (so b.width e) = so a.width x := by
+  have ⟨n, hn⟩ : ∃ n, siteValue a.width (castIn env i i u o b a) (n % 2 ^ a.coins) (so b.width e) = so a.width x := by
     rw [h]
     cases v : so a.width x with
     | poison => exact ⟨0, rfl⟩
@@ -146,11 +147,16 @@ theorem FPSim.truncateIn {D D' : Rel} {F : List OldFact} {a b : FPFormat} (t : T
         have eq := eq env
         simp only [castRun, nan, Bool.false_eq_true, ite_false] at eq
         refine ⟨0, ?_⟩
-        simp only [Nat.mod_eq_of_lt lt', castIn, castAt, nan, ite_self, Bool.false_eq_true,
-          ite_false, away, Nat.zero_mod, Flush.output_even o a _ (n := 0) rfl, eq, BitVec.ofNat_toNat, BitVec.setWidth_eq]
-  have run : Runs (compileAll env [.castIn i i o b a r e]) so (some (so.set a.width r
-      (siteValue a.width (castIn env i i o b a) (n % 2 ^ a.coins) (so b.width e)))) :=
-    (FPOp.castIn i i o b a).step env r e n so
+        have value : castAt env.widened i i u o b a z 0 = castValue b a z := by
+          by_cases h : ViaSingle env.widened b a
+          · rw [of_decide_eq_true mid h.2]
+            exact castAt_even _ _ _ _ _ _ rfl
+          · simp only [castAt, h, ite_false, ite_self, away, Flush.output_even o a _ (n := 0) rfl]
+        simp only [Nat.mod_eq_of_lt lt', castIn, nan, Bool.false_eq_true, ite_false, Nat.zero_mod, value, eq,
+          BitVec.ofNat_toNat, BitVec.setWidth_eq]
+  have run : Runs (compileAll env [.castIn i i u o b a r e]) so (some (so.set a.width r
+      (siteValue a.width (castIn env i i u o b a) (n % 2 ^ a.coins) (so b.width e)))) :=
+    (FPOp.castIn i i u o b a).step env r e n so
   refine .inr ⟨_, sn, run, rfl, ?_, hf.keep run⟩
   refine hd.frame ok (Regs.keep_one so _ r _) (fun _ _ _ => rfl) ?_ (by simp) (by simp)
   intro w p q m

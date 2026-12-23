@@ -7,6 +7,7 @@ answer depends on an open point of docs/phase29/forms.json. float_model.py gives
 The rules of LangRef.md, "denormal_fpenv": the first entry is the output mode and the second one is the input mode. A flushed
 input "must" be zero. A flushed output "may" be zero. The entry `float:` is for f32 only.
 """
+import random
 import re
 
 import convert_cases
@@ -60,6 +61,8 @@ WIDE_ZERO = [0, 1 << 31, 0, 1 << 31, 0x38800000, 0xB8800000]
 WIDE_PLUS = [0, 0, 0, 0, 0x38800000, 0xB8800000]
 BFLOAT_EDGE = [0x0001, 0x8001, 0x007F, 0x807F, 0x0080, 0x8080]
 BFLOAT_ZERO = [0x0000, 0x8000, 0x0000, 0x8000, 0x0080, 0x8080]
+# The f64 value in the middle between the subnormal bf16 values 2 and 3.
+MIDDLE, MINUS = 0x37B4000000000000, 1 << 63
 
 IN, IN_PLUS = "ieee|preservesign, float: ieee", "ieee|positivezero, float: ieee"
 OUT, OUT_PLUS = "preservesign|ieee, float: ieee", "positivezero|ieee, float: ieee"
@@ -78,6 +81,21 @@ def edges(a, b):
                 if f == a or WIDTH[a] > WIDTH[b] and float_model.ref.convert(a, b, y) == s | x:
                     found.append(y)
     return list(dict.fromkeys(found))
+
+
+def between(a, b, count):
+    """Values of f64 near the subnormal range of f32, for the conversion to bf16 through f32: each side of a middle of two bf16
+    values, of the least values and of the least normal value, and random ones. No value for another pair of formats."""
+    if (a, b) != ("f64", "bf16"):
+        return []
+    rng = random.Random(29)
+    some = [MIDDLE, 0x3790000000000000, 0x37A8000000000000, 0x3690000000000000, 0x36A0000000000000, 0x380FC00000000000,
+            0x380FE00000000000, 0x3810000000000000, 0x380FFFFFF0000000]
+    found = [x + d for x in some for d in (-1, 0, 1, -(1 << 29), 1 << 29)]
+    # A value with few bits is exact in f32, and it is often a middle of two values of bf16.
+    for k in range(count):
+        found.append(rng.randrange(0x368, 0x383) << 52 | (rng.getrandbits(9) << 43 if k % 2 else rng.getrandbits(52)))
+    return [x | s for x in found for s in (0, MINUS)]
 
 
 def format_pairs():
@@ -185,6 +203,26 @@ def build():
                ("wrong", "bf16", "f32", 0x0001, 0x00020000, REFUTED), ("normal", "bf16", "f32", 0x0080, 0x00800000, PROVED),
                ("narrow_kept", "f32", "bf16", 0x00010000, 0x0001, None), ("narrow_zero", "f32", "bf16", 0x00010000, 0, zero),
                ("narrow_wrong", "f32", "bf16", 0x00010000, 0x0002, REFUTED))},
+        # `flush-widened`: the lowering of f64 to bf16 has an f32 value, and it is subnormal here. The first operand is the middle
+        # between the bf16 values 2 and 3. An input flush of f32 makes the comparison of the lowering wrong, so it returns the odd
+        # value. An output flush of f32 gives a zero.
+        **{f"via_{key}_{name}": (("29A10.format_pairs",), attribute, converted("f64", "bf16", [x]), words([y]), want)
+           for key, attribute, rows in (
+               ("input", "float: ieee|preservesign", (
+                   ("even", MIDDLE, 0x0002, None), ("odd", MIDDLE, 0x0003, None), ("wrong", MIDDLE, 0x0004, REFUTED),
+                   ("zero", MIDDLE, 0x0000, REFUTED), ("minus_even", MIDDLE | MINUS, 0x8002, None),
+                   ("minus_odd", MIDDLE | MINUS, 0x8003, None), ("minus_wrong", MIDDLE | MINUS, 0x0003, REFUTED),
+                   # The f32 result of a value directly below the middle is the middle itself.
+                   ("below", MIDDLE - 1, 0x0002, None), ("above", MIDDLE + 1, 0x0003, PROVED), ("above_wrong", MIDDLE + 1, 0x0002, REFUTED),
+                   ("exact", 0x37B0000000000000, 0x0002, PROVED), ("normal", 0x3FF0100000000000, 0x3F80, PROVED))),
+               ("output", "float: preservesign|ieee", (
+                   ("even", MIDDLE, 0x0002, PROVED), ("odd", MIDDLE, 0x0003, REFUTED), ("zero", MIDDLE, 0x0000, None),
+                   ("normal", 0x3FF0100000000000, 0x3F80, PROVED))),
+               ("both", "float: preservesign", (
+                   ("even", MIDDLE, 0x0002, None), ("odd", MIDDLE, 0x0003, None), ("wrong", MIDDLE, 0x0004, REFUTED))),
+               ("base", "preservesign, float: ieee", (
+                   ("even", MIDDLE, 0x0002, PROVED), ("zero", MIDDLE, 0x0000, PROVED), ("odd", MIDDLE, 0x0003, REFUTED))))
+           for name, x, y, want in rows},
         # 29A11: one pair of functions, and another answer in another environment.
         trip_f16_default=(("29A11.changed",), None, trip("f16"), keep("f16"), PROVED),
         trip_f16_flush32=(("29A11.changed",), "float: preservesign", trip("f16"), keep("f16"), PROVED),

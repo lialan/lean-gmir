@@ -70,13 +70,18 @@ class Modes(NamedTuple):
 def site_modes(modes, a, b=None):
     """The modes of a conversion from format `a` to `b`, or of G_FCANONICALIZE of `a`. The default modes give ().
 
-    `GMIR.castIn` has the input mode of `a`, the input mode in the reading `widened`, and the output mode of `b`.
+    `GMIR.castIn` has the input mode of `a`, two modes of the reading `widened`, and the output mode of `b`.
     `GMIR.canonIn` has the input mode and the output mode.
 
-    The reading `widened` is the lowering in LegalizerHelper.cpp. A direct conversion between `bf16` and `f32` calculates its
-    result with integer operations there (`lowerFPEXT_BF16`, `lowerFPTRUNC_F32_TO_BF16`), so it reads the bits of its operand in
-    each mode. The truncation without `nnan` also has an `FCMP_UNO`. It only finds a NaN, and a flush makes no NaN.
-    An extension from `bf16` to `f64` is the same shift, and then a conversion from `f32` in the input mode of `f32`.
+    The reading `widened` is the lowering in LegalizerHelper.cpp. AMDGPULegalizerInfo.cpp selects it for each subtarget.
+
+    * Between `bf16` and `f32`, and from `f64` to `f16`: integer operations calculate the result (`lowerFPEXT_BF16`,
+      `lowerFPTRUNC_F32_TO_BF16`, `lowerFPTRUNC_F64_TO_F16`), so they read the bits of the operand in each mode. The first
+      truncation without `nnan` also has an `FCMP_UNO`. It only finds a NaN, and a flush makes no NaN.
+    * From `bf16` to `f64`: the same shift, and then a conversion from `f32` in the input mode of `f32`.
+    * From `f64` to `bf16`: a conversion to `f32`, a conversion back to `f64` for a comparison, and integer operations
+      (`lowerFPTRUNC_F64_TO_BF16`). So the output mode and the input mode of `f32` apply to the value between them.
+    * From `f16` to `f64` through `f32`: no value of `f16` is subnormal in `f32`, so the modes of `f32` change nothing.
     """
     if b is None:
         if a == "bf16" and modes.base != modes.single:
@@ -85,8 +90,9 @@ def site_modes(modes, a, b=None):
         found = modes.of(a).input, modes.of(a).output
     else:
         given = modes.of(a).input
-        wide = "ieee" if {a, b} == {"bf16", "f32"} else modes.single.input if a == "bf16" else given
-        found = given, wide, modes.of(b).output
+        integral = {a, b} == {"bf16", "f32"} or (a, b) == ("f64", "f16")
+        wide = "ieee" if integral else modes.single.input if "bf16" in (a, b) else given
+        found = given, wide, modes.single.output if (a, b) == ("f64", "bf16") else "ieee", modes.of(b).output
     if "dynamic" in found:
         raise Gap("fp-environment: a dynamic denormal mode")
     return found if set(found) != {"ieee"} else ()

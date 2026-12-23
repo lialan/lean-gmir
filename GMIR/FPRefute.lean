@@ -594,7 +594,7 @@ theorem signal_ok {ρ : List Bool} (z : ρ[0]? = some false) {f : FPFormat} (h :
 
 /-- `FPOp.alts` has a rule for the operation. A square root has `rootAlts`. -/
 def FPOp.modeled : FPOp → Bool
-  | .cast a b | .castIn _ _ _ a b => decide (a ∈ FPFormat.all) && decide (b ∈ FPFormat.all)
+  | .cast a b | .castIn _ _ _ _ a b => decide (a ∈ FPFormat.all) && decide (b ∈ FPFormat.all)
   | .canon f | .canonIn _ _ f => decide (f ∈ FPFormat.all)
   | .root _ => false
   | .int _ _ f => decide (f ∈ FPFormat.all)
@@ -1127,9 +1127,9 @@ theorem FPOp.alts_ok {ρ : List Bool} {next : Nat} (size : ρ.length = next) (z 
     subst e
     cases o with
     | cast | canon | root | int => exact absurd rfl pl
-    | castIn i w u a c =>
+    | castIn i w v o a c =>
       have nan : a.isNaN b.toNat = true := nan
-      show Described ρ next (.val (BitVec.ofNat c.width (GMIR.castIn env i w u a c b.toNat (n % 2 ^ c.coins)))) _
+      show Described ρ next (.val (BitVec.ofNat c.width (GMIR.castIn env i w v o a c b.toNat (n % 2 ^ c.coins)))) _
       rw [castIn_nan nan]
       exact FPOp.plainAlts_ok (o := .cast a c) size z rfl m env (x := .val b) h n hc
     | canonIn i u f =>
@@ -1308,7 +1308,7 @@ def FPInst.alts (σ : SRegs) (next : Nat) (coin : Option Nat) (i : FPInst) : Lis
   | .int g v f _ s => (FPOp.int g v f).alts next coin (σ v s)
   | .arith op f _ a b => arithAlts op f next coin (σ f.width a) (σ f.width b)
   | .root f _ s => rootAlts f next coin (σ f.width s)
-  | .castIn i w o a b _ s => (FPOp.castIn i w o a b).alts next coin (σ a.width s)
+  | .castIn i w u o a b _ s => (FPOp.castIn i w u o a b).alts next coin (σ a.width s)
   | .canonIn i o f _ s => (FPOp.canonIn i o f).alts next coin (σ f.width s)
   | _ => [.unknown]
 
@@ -1316,7 +1316,7 @@ def FPInst.modeled : FPInst → Bool
   | .cast a b _ _ => (FPOp.cast a b).modeled
   | .canon f _ _ => (FPOp.canon f).modeled
   | .int g v f _ _ => (FPOp.int g v f).modeled
-  | .castIn i w o a b _ _ => (FPOp.castIn i w o a b).modeled
+  | .castIn i w u o a b _ _ => (FPOp.castIn i w u o a b).modeled
   | .canonIn i o f _ _ => (FPOp.canonIn i o f).modeled
   | .arith _ f _ _ _ | .root f _ _ => decide (f ∈ FPFormat.all)
   | _ => true
@@ -1392,9 +1392,9 @@ theorem symInsts_ok {env : FPEnv} {u : Bool} {k : SRegs → Nat → Bool} : ∀ 
     | int g v f d x =>
       simp only [symInsts, Bool.and_eq_true] at e
       exact site rfl (FPOp.alts_ok (o := .int g v f) h.size h.zero e.1 env (h.holds v x) _ heads) e.2
-    | castIn i w o a b d x =>
+    | castIn i w u o a b d x =>
       simp only [symInsts, Bool.and_eq_true] at e
-      exact site rfl (FPOp.alts_ok (o := .castIn i w o a b) h.size h.zero e.1 env (h.holds a.width x) _ heads) e.2
+      exact site rfl (FPOp.alts_ok (o := .castIn i w u o a b) h.size h.zero e.1 env (h.holds a.width x) _ heads) e.2
     | canonIn i o f d x =>
       simp only [symInsts, Bool.and_eq_true] at e
       exact site rfl (FPOp.alts_ok (o := .canonIn i o f) h.size h.zero e.1 env (h.holds f.width x) _ heads) e.2

@@ -17,6 +17,7 @@ import unittest
 import region_fixtures as fx
 import dependencies
 import float_env
+import float_model
 import mode_cases
 import region_float as rf
 import region_replay
@@ -171,11 +172,15 @@ class Execution(unittest.TestCase):
         rng, pairs = random.Random(10), [(a, b) for a in FORMATS.values() for b in FORMATS.values() if a.width != b.width]
         self.assertEqual(len(pairs), 10)
         for a, b in pairs:
-            for i, w, o in itertools.product(KINDS, KINDS, KINDS):
+            for i, w, u, o in itertools.product(KINDS, KINDS, KINDS, KINDS):
                 for x in patterns(rng, a, b, 20):
                     for env, given in ((Env(), i), (Env(widened=True), w)):
-                        self.assertEqual(rf.permitted(a, b, x, env, (i, w, o)), Reference.results(a.name, b.name, o, given, x),
-                                         (a.name, b.name, i, w, o, hex(x)))
+                        want = Reference.results(a.name, b.name, o, given, x)
+                        if env.widened and (a, b) == (DOUBLE, BFLOAT):
+                            # The lowering has an f32 value, in the modes `w` and `u`. float_model.py calculates each step.
+                            steps = float_model.Target(widened=True, base=(o, i), single=(u, w))
+                            want = set(float_model.convert(a.name, b.name, x, steps))
+                        self.assertEqual(rf.permitted(a, b, x, env, (i, w, u, o)), want, (a.name, b.name, i, w, u, o, hex(x)))
 
     def test_one_rounding(self):
         """29A09: `f64` to `bf16` and the other narrow conversions have the nearest value, ties to even."""
@@ -193,7 +198,7 @@ class Execution(unittest.TestCase):
     def test_a_nan_does_not_depend_on_the_mode(self):
         for a, b in ((HALF, SINGLE), (SINGLE, HALF), (BFLOAT, SINGLE), (DOUBLE, BFLOAT)):
             x = a.nan(1, 0, 1 << (a.frac - 2))
-            for modes in itertools.product(KINDS, KINDS, KINDS):
+            for modes in itertools.product(KINDS, KINDS, KINDS, KINDS):
                 self.assertEqual(rf.permitted(a, b, x, Env(), modes), rf.permitted(a, b, x))
 
     def test_cases(self):
@@ -215,8 +220,8 @@ class Execution(unittest.TestCase):
         self.assertEqual(len(seen), 6)
         self.assertEqual(program(lines).echo(), program(lines, "ieee|ieee, float: ieee|ieee").echo())
         self.assertEqual(program(lines, "float: preservesign").echo()["blocks"][0]["insts"][2:4],
-                         [["castIn", "ieee", "ieee", "preservesign", "f16", "f32", 2, 1],
-                          ["castIn", "preservesign", "preservesign", "ieee", "f32", "f16", 3, 2]])
+                         [["castIn", "ieee", "ieee", "ieee", "preservesign", "f16", "f32", 2, 1],
+                          ["castIn", "preservesign", "preservesign", "ieee", "ieee", "f32", "f16", 3, 2]])
         # The bit operations have one program in all modes.
         bits = CASES["double_neg"][0]
         self.assertEqual(program(bits).echo(), program(bits, "preservesign").echo())
@@ -245,7 +250,7 @@ class Lean(unittest.TestCase):
             for b in FORMATS.values():
                 if a.width != b.width:
                     for x in patterns(rng, a, b, 24):
-                        add("castIn", rf.Cast, (a, b), tuple(rng.choice(KINDS) for _ in range(3)), x, rng.getrandbits(3))
+                        add("castIn", rf.Cast, (a, b), tuple(rng.choice(KINDS) for _ in range(4)), x, rng.getrandbits(3))
             for x in (1, a.signbit | 1, (1 << a.frac) - 1, 1 << a.frac, a.signbit | 1 << a.frac, a.nan(0, 0, 1)):
                 for modes in itertools.product(KINDS, KINDS):
                     for n in (0, 1):

@@ -4,9 +4,11 @@
 tests/RegionFloatMode.lean and compares the Python results with the Lean definitions. `Production` runs `gmir diff` and strict
 replay on each pair of mode_cases.py. A method `test_29aNN` has the acceptance ID 29ANN. `Forgery` moves evidence to another mode.
 """
+import itertools
 import json
 from pathlib import Path
 import random
+import re
 import shutil
 import subprocess
 import tempfile
@@ -72,23 +74,29 @@ class Semantics(unittest.TestCase):
 
     def samples(self, a, b, count=40):
         rng, f = random.Random(a + b), FORMATS[a]
-        return dict.fromkeys([*float_cases.boundary(a), *mode_cases.edges(a, b), *(rng.getrandbits(f.width) for _ in range(count))])
+        return dict.fromkeys([*float_cases.boundary(a), *mode_cases.edges(a, b), *mode_cases.between(a, b, 200), *(rng.getrandbits(f.width) for _ in range(count))])
 
     def test_each_mode_of_each_conversion(self):
-        """29A10: each pair of formats, each input mode, each output mode and each reading of `flush-widened`."""
+        """29A10: each pair of formats, each input mode, each output mode and each reading of `flush-widened`. For f64 to bf16 this is
+        also the test that the steps of the lowering are one rounding if no mode changes the f32 value."""
         self.assertEqual(len(mode_cases.PAIRS), 10)
         for a, b in mode_cases.PAIRS:
             for x in self.samples(a, b):
                 for given in KINDS:
-                    # The lowering has integer operations only between bf16 and f32, so it has no mode there.
-                    for wide in ("ieee",) if {a, b} == {"bf16", "f32"} else KINDS if a == "bf16" else (given,):
+                    # The lowering has integer operations only between bf16 and f32 and from f64 to f16, so it has no mode there. The
+                    # f32 value between f64 and bf16 has both modes.
+                    via = (a, b) == ("f64", "bf16")
+                    integral = {a, b} == {"bf16", "f32"} or (a, b) == ("f64", "f16")
+                    for wide, mid in itertools.product(("ieee",) if integral else KINDS if {a, b} == {"bf16", "f64"} else (given,),
+                                                       KINDS if via else ("ieee",)):
                         for out in KINDS:
                             for widened in (False, True):
                                 target = float_model.Target(widened=widened)
                                 # `float: ` gives the input mode of f32. The format of the result has the output mode.
-                                target = target._replace(base=(out, given), single=(out, wide if a == "bf16" else given))
-                                self.assertEqual(permitted(FORMATS[a], FORMATS[b], x, (), (given, wide, out), (widened, False, False)),
-                                                 set(float_model.convert(a, b, x, target)), (a, b, given, wide, out, hex(x)))
+                                target = target._replace(base=(out, given), single=(mid if via else out, wide if {a, b} == {
+                                    "bf16", "f64"} else given))
+                                self.assertEqual(permitted(FORMATS[a], FORMATS[b], x, (), (given, wide, mid, out), (widened, False, False)),
+                                                 set(float_model.convert(a, b, x, target)), (a, b, given, wide, mid, out, hex(x)))
 
     def test_each_mode_of_canonicalize(self):
         for a in FORMATS:
@@ -127,10 +135,12 @@ class Semantics(unittest.TestCase):
         for a, b in mode_cases.PAIRS:
             for key in mode_cases.SPLITS:
                 self.assertLessEqual({(f"pair_{a}_{b}_{key}", PROVED), (f"pair_{a}_{b}_{key}_wrong", REFUTED)}, found)
-        # The answer depends on `flush-widened` only for these conversions. Between bf16 and f32 the mode of the operand decides, and
-        # from bf16 to f64 the difference between the modes of bf16 and f32.
+        # The answer depends on `flush-widened` only for these conversions. Between bf16 and f32 the mode of the operand decides, from
+        # bf16 to f64 the difference between the modes of bf16 and f32, and from f64 to bf16 an output flush of f32 without one of
+        # bf16. The cases `via_*` have an input flush of f32. From f64 to f16 only the sign of a zero is open.
         self.assertEqual({n for n, want in found if want is None}, {f"pair_{pair}_{key}_open" for pair, keys in (
-            ("bf16_f32", ("all", "base", "plus")), ("f32_bf16", ("all", "single", "plus")), ("bf16_f64", ("base", "single")))
+            ("bf16_f32", ("all", "base", "plus")), ("f32_bf16", ("all", "single", "plus")), ("bf16_f64", ("base", "single")),
+            ("f64_bf16", ("single",)), ("f64_f16", ("plus",)))
             for key in keys})
         rows = json.loads((fx.ROOT / "docs/phase29/ledger.json").read_text())["items"]
         want = {f"{i}.{k}" for i in ("29A09", "29A10") for k in rows[i]["cases"]} | {"29A11.changed", "29A12.dynamic"}
@@ -206,11 +216,20 @@ class Environment(unittest.TestCase):
     def test_the_modes_of_an_operation(self):
         """29A10.format_pairs: the input mode of the source format and the output mode of the result format."""
         modes = Modes(Mode("preservesign", "positivezero"), Mode("ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "f16", "f32"), ("positivezero", "positivezero", "ieee"))
-        self.assertEqual(float_env.site_modes(modes, "f32", "f16"), ("preservesign", "preservesign", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "bf16", "f32"), ("positivezero", "ieee", "ieee"))
-        self.assertEqual(float_env.site_modes(modes, "f32", "bf16"), ("preservesign", "ieee", "preservesign"))
-        self.assertEqual(float_env.site_modes(modes, "bf16", "f64"), ("positivezero", "preservesign", "preservesign"))
+        self.assertEqual(float_env.site_modes(modes, "f16", "f32"), ("positivezero", "positivezero", "ieee", "ieee"))
+        self.assertEqual(float_env.site_modes(modes, "f32", "f16"), ("preservesign", "preservesign", "ieee", "preservesign"))
+        self.assertEqual(float_env.site_modes(modes, "bf16", "f32"), ("positivezero", "ieee", "ieee", "ieee"))
+        self.assertEqual(float_env.site_modes(modes, "f32", "bf16"), ("preservesign", "ieee", "ieee", "preservesign"))
+        self.assertEqual(float_env.site_modes(modes, "bf16", "f64"), ("positivezero", "preservesign", "ieee", "preservesign"))
+        # The lowering of f64 to bf16 has an f32 value, so both modes of f32 are a part of it.
+        self.assertEqual(float_env.site_modes(modes, "f64", "bf16"), ("positivezero", "preservesign", "ieee", "preservesign"))
+        self.assertEqual(float_env.site_modes(modes, "f64", "f16"), ("positivezero", "ieee", "ieee", "preservesign"))
+        for single, want in ((Mode("ieee", "preservesign"), ("ieee", "preservesign", "ieee", "ieee")),
+                             (Mode("preservesign", "ieee"), ("ieee", "ieee", "preservesign", "ieee")), (Mode(), ())):
+            self.assertEqual(float_env.site_modes(Modes(Mode(), single), "f64", "bf16"), want)
+        for single in (Mode("dynamic", "ieee"), Mode("ieee", "dynamic")):
+            with self.assertRaisesRegex(Gap, "dynamic"):
+                float_env.site_modes(Modes(Mode(), single), "f64", "bf16")
         self.assertEqual(float_env.site_modes(modes, "f32"), ("preservesign", "ieee"))
         self.assertEqual(float_env.site_modes(Modes(), "f32", "f16"), ())
         with self.assertRaisesRegex(Gap, "fp-environment-open"):
@@ -256,6 +275,39 @@ define i32 @rounding(i32 %x) {
                 self.assertIn(reason, unknowns(region_replay.project(run.stdout, name, "old")[2].doc))
 
 
+    def test_the_lowering(self):
+        """The reading `widened` (`float_env.site_modes`): the floating-point instructions of each conversion after the legalizer."""
+        llc = need(compiler(), "the compiler of docs/phase29/captures.json")
+        words = {v: k for k, v in float_model.WORDS.items()}
+        # From f64 to bf16 the f32 value goes back to f64. G_FCMP and G_FABS are the two comparisons with the operand.
+        want = {("bf16", "f32"): [], ("bf16", "f64"): ["G_FPEXT f32 f64"], ("f32", "bf16"): ["G_FCMP"], ("f64", "f16"): [],
+                ("f64", "bf16"): ["G_FPTRUNC f64 f32", "G_FPEXT f32 f64", "G_FCMP", "G_FABS", "G_FABS", "G_FCMP", "G_FCMP"],
+                ("f16", "f64"): ["G_FPEXT f16 f32", "G_FPEXT f32 f64"], ("f16", "f32"): ["G_FPEXT f16 f32"],
+                ("f32", "f16"): ["G_FPTRUNC f32 f16"], ("f32", "f64"): ["G_FPEXT f32 f64"], ("f64", "f32"): ["G_FPTRUNC f64 f32"]}
+        self.assertEqual(set(want), set(mode_cases.PAIRS))
+        ir = 'target triple = "amdgcn-amd-amdhsa"\n'
+        for a, b in want:
+            op = "fpext" if float_cases.WIDTH[a] < float_cases.WIDTH[b] else "fptrunc"
+            ir += (f"define amdgpu_gfx void @{a}_{b}({words[a]} %x, ptr addrspace(1) %p) denormal_fpenv(float: ieee|preservesign) {{\n"
+                   f"  %e = {op} {words[a]} %x to {words[b]}\n  store {words[b]} %e, ptr addrspace(1) %p\n  ret void\n}}\n")
+
+        def lowered(cpu):
+            with slot():
+                run = subprocess.run([llc, "-global-isel", "-mcpu=" + cpu, "-stop-after=legalizer", "-o", "-", "-"], input=ir,
+                                     capture_output=True, text=True, timeout=fx.COMMAND_LIMIT)
+            self.assertEqual(run.returncode, 0, run.stderr[-2000:])
+            found = {}
+            for part in run.stdout.split("---\nname:")[1:]:
+                rows = found[tuple(part.split()[0].split("_"))] = []
+                for to, op, source in re.findall(r"_\((\w+)\) = (?:\w+ )*?(G_F(?!CONSTANT)\w+) (.*)", part):
+                    src = re.search(r"\((\w+)\)", source)
+                    rows.append(f"{op} {src[1]} {to}" if op in ("G_FPEXT", "G_FPTRUNC") else op)
+            return found
+        for cpu, found in zip(cpus := ("gfx900", "gfx950", "gfx1100", "gfx1250"), each(lowered, cpus), strict=True):
+            with self.subTest(cpu):
+                self.assertEqual(found, want)
+
+
 class Import(unittest.TestCase):
     def test_the_mode_is_a_part_of_the_program(self):
         """29A11: one body has another program in each mode that changes one of its operations."""
@@ -266,7 +318,7 @@ class Import(unittest.TestCase):
             seen[json.dumps(region_program.programs({"old": doc, "new": doc})["old"].echo())] = attribute
         self.assertEqual(len(seen), 6)
         keys = [i["opKey"] for i in graph(lines, "float: preservesign")["instrs"] if i["opKey"].startswith("G_FP")]
-        self.assertEqual(keys, ["G_FPEXT:f16:f32:ieee:ieee:preservesign", "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee"])
+        self.assertEqual(keys, ["G_FPEXT:f16:f32:ieee:ieee:ieee:preservesign", "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee:ieee"])
         self.assertEqual(graph(lines)["instrs"], graph(lines, "ieee|ieee, float: ieee|ieee")["instrs"])
         # The bit operations have one program in all modes.
         bits = float_cases.build()["double_neg_f16"][1]
@@ -299,8 +351,8 @@ class Import(unittest.TestCase):
     def test_a_key_with_a_wrong_mode_is_refused(self):
         doc = graph(float_cases.trip("f16"), "float: preservesign")
         ins = next(i for i in doc["instrs"] if i["opKey"].startswith("G_FPEXT"))
-        self.assertEqual(region_float.conversion(ins), (("castIn", "ieee", "ieee", "preservesign", "f16", "f32", 32), 16))
-        for modes in ("ieee:ieee:ieee", "ieee:preservesign", "dynamic:ieee:ieee", "ieee:ieee:preservesign:ieee"):
+        self.assertEqual(region_float.conversion(ins), (("castIn", "ieee", "ieee", "ieee", "preservesign", "f16", "f32", 32), 16))
+        for modes in ("ieee:ieee:ieee:ieee", "ieee:ieee:preservesign", "dynamic:ieee:ieee:ieee", "ieee:ieee:preservesign:ieee:ieee"):
             with self.subTest(modes), self.assertRaises(region_program.Unsupported):
                 region_float.conversion(dict(ins, opKey="G_FPEXT:f16:f32:" + modes))
         # Arithmetic has no modes.
@@ -318,7 +370,7 @@ class Search(unittest.TestCase):
         for a, b in [*mode_cases.PAIRS, *((f, None) for f in FORMATS)]:
             f, g = FORMATS[a], FORMATS[b] if b else None
             for x in mode_cases.edges(a, b or a):
-                modes = tuple(rng.choice(KINDS) for _ in range(3 if b else 2))
+                modes = tuple(rng.choice(KINDS) for _ in range(4 if b else 2))
                 if set(modes) == {"ieee"}:
                     continue
                 inst = ("castIn", *modes, a, b, g.width, 1, 0) if b else ("canonIn", *modes, a, f.width, 1, 0)
@@ -352,7 +404,7 @@ class Lean(unittest.TestCase):
 
     def test_theorems(self):
         """29A09, 29A10 and 29A11: the theorems, and their axioms."""
-        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "6 theorems here, 20 in the library")
+        self.assertEqual(self.lean("tests/RegionFloatMode.lean").strip(), "8 theorems here, 22 in the library")
 
     def test_the_python_results_are_the_lean_results(self):
         """`fixed` and the results of each choice, for each reading, in random modes."""
@@ -360,8 +412,8 @@ class Lean(unittest.TestCase):
         names = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}
         for a, b in [*mode_cases.PAIRS, *((f, None) for f in FORMATS)]:
             f, g = FORMATS[a], FORMATS[b] if b else None
-            for x in [*mode_cases.edges(a, b or a), f.nan(0, 0, 1), f.nan(1, 1, 2)]:
-                modes = tuple(rng.choice(KINDS) for _ in range(3 if b else 2))
+            for x in [*mode_cases.edges(a, b or a), *mode_cases.between(a, b, 20), f.nan(0, 0, 1), f.nan(1, 1, 2)]:
+                modes = tuple(rng.choice(KINDS) for _ in range(4 if b else 2))
                 given, formats = " ".join(names[m] for m in modes), " ".join(y.lean for y in (f, g) if y)
                 kind = "castIn" if b else "canonIn"
                 for n in (0, 1):
@@ -515,7 +567,8 @@ class Limits(unittest.TestCase):
         row, = [x for x in doc["manifests"] if x["function"] == "equal_sine"]
         row.update(status="NO_GMIR_CHANGE", reason=None)
         (copy / "run.json").write_text(json.dumps(doc, sort_keys=True, separators=(",", ":")) + "\n")
-        code, _, err = replay(copy)
+        with slot():
+            code, _, err = replay(copy)
         self.assertNotEqual(code, 0)
         self.assertIn(".status", err)
 
@@ -656,7 +709,8 @@ class Statements(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(rows[name]["status"], want, rows[name])
                 self.assertTrue((rows[name].get("reason") or "").startswith(reason), rows[name])
-        code, _, err = replay(out)
+        with slot():
+            code, _, err = replay(out)
         self.assertEqual(code, 0, err)
         # Both directions of each pair. A pair with a premise that has a choice has no answer in either direction.
         pairs = Path(tmp.name) / "pairs"
@@ -666,7 +720,8 @@ class Statements(unittest.TestCase):
         rows = {Path(r["file"]).stem: r for r in json.loads((pairs / "report.json").read_text())["results"]}
         self.assertEqual({n: (r["forward"]["status"], r["reverse"]["status"]) for n, r in rows.items()},
                          {n: (want, back) for n, (_, want, back) in self.CHOICES.items()})
-        code, _, err = replay(pairs)
+        with slot():
+            code, _, err = replay(pairs)
         self.assertEqual(code, 0, err)
 
 
