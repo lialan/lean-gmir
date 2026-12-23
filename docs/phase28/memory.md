@@ -45,7 +45,8 @@ digest, thus of the semantic key. Each pair with a memory effect has the part.
 
 | Field | Value |
 | --- | --- |
-| `model`, `scope`, `interference` | `sequential`, `one-execution-context`, `no-other-agent` |
+| `model`, `modelVersion`, `scope`, `interference` | `sequential`, 2, `one-execution-context`, `no-other-agent` |
+| `addressing`, `aliases`, `objects`, `copies` | The other assumptions of the model, see [composition.md](composition.md) |
 | `layout` | From the data layout that the target must state. A claim needs `little-endian` |
 | `observed` | Each byte of each address space at a return |
 | `spaces`, `pointers` | The address spaces that the two functions access, and the width of their pointers |
@@ -116,6 +117,7 @@ the entry of a block.
 | `congr`, `again` | The same operation on related operands |
 | `site` | One choice on both sides |
 | `known`, `narrow`, `choose`, `forgetSite` | Known bits of loaded values, see [loads.md](loads.md) |
+| `passed`, `safe`, `cases`, `distant`, `rewrite`, `between`, `oldSite`, `newSite` | Copies, moves and unused choices, see [bulk.md](bulk.md) |
 | `merge` | Known bits of a value from two values, see [forms.md](forms.md) |
 | `learn` | Ranges without a common byte, and values that come from several stores, see [stores.md](stores.md) |
 
