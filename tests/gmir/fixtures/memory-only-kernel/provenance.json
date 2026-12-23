@@ -1,0 +1,32 @@
+{
+ "test": "llvm/test/CodeGen/AMDGPU/GlobalISel/prelegalizer-combiner-shuffle.mir",
+ "testCommit": "4991ea572754f3b9411c6ec4afc8ccf506369633",
+ "run": "llc -mtriple=amdgpu9.00-amd-amdhsa -run-pass=amdgpu-prelegalizer-combiner -o - %s | FileCheck %s",
+ "passName": "amdgpu-prelegalizer-combiner",
+ "compiler": {
+  "version": "24.0.0git",
+  "sourceCommit": null,
+  "behavior": "4991ea572754f3b9411c6ec4afc8ccf506369633",
+  "basis": "The capture does not name its compiler. The load of 2 bytes has no offset and no larger alignment in its memory operand. The LLVM test at `behavior` expects this output. The test at dad0d102e174a2df80d81c311c09a45d080bfe66 expects `from unknown-address + 8, align 8`, so the compiler does not have the source of that commit."
+ },
+ "captured": "corpus5, 2026-12-19",
+ "edit": "The path of the LLVM checkout before llvm/test is removed. `captured` is the digest of the file before this edit.",
+ "files": {
+  "before.mir": {
+   "sha256": "482bbdea095f61cd7112a0ab5d824b757e4b14a5ac5dd560e73a3bc706218a90",
+   "captured": "f0dcb3fc2d9dce47403b7abcb8f6d8e74d4f77dfb0f5ce2f8ae0a57d3296c4ce"
+  },
+  "after.mir": {
+   "sha256": "d1da277373395dbf41e7e073929be7bdd55de0d146f189634b128bc75195163b",
+   "captured": "ef12798b9febf3469c8b847901fea914ad3fb3c3e358b271304d47d266ea7bd3"
+  },
+  "pass.log": {
+   "sha256": "a14fd471f6f8543917ade5287c3ec631b615f601d20ff0a0b3f8d3ce73846a56",
+   "captured": "a14fd471f6f8543917ade5287c3ec631b615f601d20ff0a0b3f8d3ce73846a56"
+  },
+  "input.mir": {
+   "sha256": "5d19af55ba9e52bd70ab28970f9f016fb7ad381012b3931e4f67975d3ff51af2"
+  }
+ },
+ "input": "The test at `testCommit`. The captured run had no `-verify-machineinstrs`. The functions are the same."
+}

@@ -901,11 +901,12 @@ theorem MemoryEffect.locate_ready {fs : List RegFact} {e : MemoryEffect} {l : Sp
 def MemRel.ready (J : MemRel) (d : Span) (a : Nat) : Bool :=
   J.done.any fun g => g.locate J.facts == some d && g.grain % a == 0
 
-/-- The access `e` at the range `l` touches no byte of `d`: by the constants of the addresses, or by a known fact. -/
+/-- The access `e` at the range `l` touches no byte of `d`: by the constants of the addresses, or by a known fact about a
+    range that contains `d`. -/
 def MemRel.far (J : MemRel) (e : MemoryEffect) (l d : Span) : Bool :=
   l.apart d || J.aparts.any fun x =>
-    x.l == l && x.d == d && e.grain % x.la == 0 && J.ready d x.da ||
-    x.d == l && x.l == d && e.grain % x.da == 0 && J.ready d x.la
+    x.l == l && x.d.covers d && e.grain % x.la == 0 && J.ready x.d x.da ||
+    x.d == l && x.l.covers d && e.grain % x.da == 0 && J.ready x.l x.la
 
 theorem Span.Ready.coarse {l : Span} {a b : Nat} {s : Regs} (h : l.Ready a s) (k : a % b = 0) : l.Ready b s :=
   ⟨h.1, h.2.1, Nat.mod_eq_zero_of_dvd (Nat.dvd_trans (Nat.dvd_of_mod_eq_zero k) (Nat.dvd_of_mod_eq_zero h.2.2))⟩
@@ -922,10 +923,10 @@ theorem MemRel.Holds.far {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.H
     {st b : Nat} (x : l.Has so st b) (y : d.Has so st b) : False := by
   simp only [MemRel.far, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at ok
   have r := MemoryEffect.locate_ready el h.facts c
-  rcases ok with ok | ⟨z, m, ⟨⟨⟨rfl, rfl⟩, k⟩, w⟩ | ⟨⟨⟨rfl, rfl⟩, k⟩, w⟩⟩
+  rcases ok with ok | ⟨z, m, ⟨⟨⟨rfl, v⟩, k⟩, w⟩ | ⟨⟨⟨rfl, v⟩, k⟩, w⟩⟩
   · exact l.apart_sound ok so x y
-  · exact h.aparts z m (r.coarse k) (h.ready w) st b x y
-  · exact h.aparts z m (h.ready w) (r.coarse k) st b y x
+  · exact h.aparts z m (r.coarse k) (h.ready w) st b x (Span.covers_sound v so (h.ready w).1 y)
+  · exact h.aparts z m (h.ready w) (r.coarse k) st b (Span.covers_sound v so (h.ready w).1 y) x
 
 /-- The bytes of the access are the same on both sides. -/
 def MemRel.clean (J : MemRel) (e : MemoryEffect) : Bool :=

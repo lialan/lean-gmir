@@ -23,8 +23,10 @@ from test_region_replay import edit, rebuild, reseal
 from test_region_report import replay
 from test_regions import gmir
 
-PART = dict(model="sequential", modelVersion=1, scope="one-execution-context", interference="no-other-agent",
+PART = dict(model="sequential", modelVersion=2, scope="one-execution-context", interference="no-other-agent",
             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access", bytes="defined-or-poison",
+            addressing=region_memory.MODEL["addressing"], aliases=region_memory.MODEL["aliases"],
+            objects=region_memory.MODEL["objects"], copies=region_memory.MODEL["copies"],
             accesses="unmodeled",
             layout="little-endian", addressSpaces=[
                 dict(space=0, pointer=64, index=64, null="0", mayAlias=[0, 1, 3, 4, 5]),
@@ -33,7 +35,7 @@ PART = dict(model="sequential", modelVersion=1, scope="one-execution-context", i
                 dict(space=4, pointer=64, index=64, null="0", mayAlias=[0, 1, 4]),
                 dict(space=5, pointer=32, index=32, null="-1", mayAlias=[0, 5])])
 # What a pair has in addition if each effect has a model.
-OBSERVED = dict(observed="each byte of each address space at a return", spaces=[1], premises=[], frames=[])
+OBSERVED = dict(observed="each byte of each address space at a return", spaces=[1], pointers=[64], premises=[], frames=[])
 LOAD = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = {}(load ({}), align 4, addrspace 1)", "%2:_(i32) = G_CONSTANT i32 {}",
         "%3:_(i32) = G_{} %1, %2", "$vgpr0 = COPY %3(i32)"]
 STORE = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2", "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_ADD %1, %2",
@@ -339,10 +341,10 @@ class Replay(unittest.TestCase):
         # The rule for claims reads `accesses`, so "none" would permit a verdict.
         changes = dict(accesses=lambda m: m.update(accesses="none"), unmodeled=lambda m: m.update(accesses="unmodeled"),
                        layout=lambda m: m.update(layout="big-endian"), unknown=lambda m: m.update(layout="unknown"),
-                       version=lambda m: m.update(modelVersion=2), null=lambda m: m["addressSpaces"][2].update(null="0"),
+                       null=lambda m: m["addressSpaces"][2].update(null="0"),
                        width=lambda m: m["addressSpaces"][2].update(pointer=64), alias=lambda m: m["addressSpaces"][1].update(mayAlias=[1]),
                        fewer=lambda m: m["addressSpaces"].pop(),
-                       observed=lambda m: m.pop("observed"), accessed=lambda m: m["spaces"].pop())
+                       observed=lambda m: m.pop("observed"), accessed=lambda m: m["spaces"].pop(), pointers=lambda m: m["pointers"].pop())
         cases = []
         for case, change in changes.items():
             out, where = self.forge("after_a_load", "value-" + case)
@@ -354,9 +356,10 @@ class Replay(unittest.TestCase):
             edit(where, "contract.json", lambda d, value=value: d["memory"].update(accesses=value))
             rebuild(where)
             cases.append((out, "contract.memory"))
-        for key in ("model", "scope", "interference", "observation", "alias", "validity", "bytes"):
+        for key in region_memory.MODEL:
             out, where = self.forge("after_a_load", "word-" + key)
-            edit(where, "contract.json", lambda d, key=key: d["memory"].update({key: "concurrent"}))
+            value = 1 if key == "modelVersion" else "concurrent"
+            edit(where, "contract.json", lambda d, key=key, value=value: d["memory"].update({key: value}))
             rebuild(where)
             cases.append((out, "memory." + key))
         self.refused(*cases)

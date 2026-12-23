@@ -131,7 +131,7 @@ and Lean rejects the proposals.
 
 | Item | Owner |
 | --- | --- |
-| Bulk operations | D |
+| Bulk operations | None, see [bulk.md](bulk.md) |
 
 ## Commands
 

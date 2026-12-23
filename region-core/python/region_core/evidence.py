@@ -43,6 +43,7 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
     """
     def hashed(name):
         return digest(files[name]) if name in files else None
+    memory = files.get("contract.json", {}).get("memory")
     return schema.stamp(
         "EvidenceManifest/v1", identity=identity,
         profileHashes={s: hashed(f"profile.{s}.json") for s in ("old", "new")},
@@ -50,6 +51,8 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
         regionHashes=[region_hash(r) for r in regions], regionsHash=hashed("regions.json"),
         proofRoot=proof_root(files["proof-plan.json"], certificates) if "proof-plan.json" in files else None,
         protocols={k: f"{v['schema']}#{v['revision']}" for k, v in sorted(files.items())},
+        # The memory model of the claim. Null says that the pair has no memory contract, and not that it has no memory effect.
+        memoryModel=digest(memory) if memory else None,
         searchDeps=search_deps, checkerDeps=checker_deps, budget=used_budget, trust=trust,
         **{k: hashed(name) for k, name in FILES.items()})
 

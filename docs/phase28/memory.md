@@ -48,7 +48,7 @@ digest, thus of the semantic key. Each pair with a memory effect has the part.
 | `model`, `scope`, `interference` | `sequential`, `one-execution-context`, `no-other-agent` |
 | `layout` | From the data layout that the target must state. A claim needs `little-endian` |
 | `observed` | Each byte of each address space at a return |
-| `spaces` | The address spaces that the two functions access |
+| `spaces`, `pointers` | The address spaces that the two functions access, and the width of their pointers |
 | `frames` | The accessed frame objects, with size and `observed: false` |
 | `premises` | Promises of the caller in the IR header that the model does not have, for example `noalias` |
 
@@ -119,6 +119,9 @@ the entry of a block.
 | `merge` | Known bits of a value from two values, see [forms.md](forms.md) |
 | `learn` | Ranges without a common byte, and values that come from several stores, see [stores.md](stores.md) |
 
+If a choice of the source has no reader, `MemoryProgram.not_refines_without` removes it before the
+enumeration ([composition.md](composition.md)).
+
 `region_memory_search.refutation` proposes an entry state and one execution of the
 new side. The kernel runs the old side with each choice, and compares registers and
 bytes together (`MemoryProgram.refutes`). Limits of a refutation:
@@ -137,7 +140,7 @@ never pure and never removed.
 | --- | --- | --- |
 | `volatile-effect`, `atomic-effect` | Volatile and atomic access | Outside Phases 2.6 to 2.9 |
 | `unmodeled-memory-opcode` | Fence, atomic operation | Outside Phases 2.6 to 2.9 |
-| `unmodeled-memory-opcode` | `G_MEMCPY` and other bulk operations | D |
+| `unmodeled-bulk-operation` | A copy or a fill with a form outside [bulk.md](bulk.md) | None |
 | `unmodeled-memory-width` | A memory type with a part of a byte | None |
 | `unmodeled-memory-operand` | A vector access with a type outside [forms.md](forms.md) and [resize.md](resize.md) | None |
 | `unmodeled-memory-operand` | Vector load with a form that [forms.md](forms.md) excludes | None |
@@ -160,15 +163,15 @@ P is proved, R is refuted, G is no verdict, T is a theorem. The names are pairs 
 | 28A13 indexed load, vector load | `IndexedLoad.expand_runs`, `VectorLoad.expand_runs` T, `index_*`, `vector_*` of `form_cases.py` P and R | closed |
 | 28A13 truncating and indexed store | `truncate_runs`, `indexed_runs` T, `narrow_*`, `index_*` of `store_cases.py` P and R | closed |
 | 28A13 vector store | `VectorLoad.store_runs`, `storeLanes_get`, `storeLanes_other` T, `vector_store_cases.py` P and R | closed |
-| 28A13 bulk operations | none yet | owner D |
+| 28A13 bulk operations | `move_runs`, `CopyTest.program_runs`, `fill_runs` T, `bulk_cases.py` P and R | closed |
 | 28A14 plain load and store | `run_frame`, `run_reads` T, `Kernel` tests, `test_a_removed_effect_is_rejected` | closed |
 | 28A14 conditional access | `branch`, `branch_used` P, `branch_speculated`, `branch_deleted` R | closed |
-| 28A14 repeated access in a loop | `loop` P, `loop_value` R. The general loop cases stay with D. | owner D |
+| 28A14 repeated access in a loop | `loop` P, `loop_value` R, `loop_*` of `composition_cases.py` P and R | closed |
 | 28A14 extending load | `extending_*`, `any_extending_*` of `load_cases.py` P and R, `test_a_changed_extension_is_rejected`, `test_the_register_width_is_not_the_size` | closed |
 | 28A14 indexed load, vector load | `index_unused`, `vector_unused` P, `index_new`, `vector_new_range`, `vector_unused_new` R, `vector_gap_*` G of `form_cases.py`, `test_a_changed_form_is_rejected`, `test_a_smaller_effect_is_rejected` | closed |
 | 28A14 truncating and indexed store | `narrow_deleted`, `narrow_new`, `index_dead_deleted`, `index_new` of `store_cases.py` R | closed |
 | 28A14 vector store | `new_store`, `new_range` R, `gap_*` G of `vector_store_cases.py`, `test_a_smaller_effect_is_rejected` | closed |
-| 28A14 bulk operations | `effect_copied` G | owner D |
+| 28A14 bulk operations | `copy_deleted`, `nothing_read`, `nothing_one` R, `unknown_*` G of `bulk_cases.py` | closed |
 | 28A15.1 forwarding | `forward`, `forward_apart` P, `forward_alias` R | closed |
 | 28A15.2 redundant load | `load_twice` P, `load_twice_store` R | closed |
 | 28A15.3 dead store | `dead_store` P, `dead_store_read`, `dead_store_partial` R | closed |
@@ -178,7 +181,7 @@ P is proved, R is refuted, G is no verdict, T is a theorem. The names are pairs 
 | 28A15 with truncating and indexed stores | `narrow_*`, `index_*` of `store_cases.py` | closed |
 | 28A15 with indexed and vector loads and over edges | `index_chain`, `vector_twice`, `vector_after_store`, `flow_*` of `form_cases.py` | closed |
 | 28A15 with the memory optimizations of C | `forward*`, `dead_*`, `merge_*` of `resize_cases.py` | closed |
-| 28A15 with bulk operations | none yet | owner D |
+| 28A15 with bulk operations | `copy_loaded`, `copy_frame`, `fill_loaded`, `copy_itself` of `bulk_cases.py`, `copy_then_*`, `fill_then_*` of `composition_cases.py` | closed |
 | 28A16.1 | `only_memory` P | closed |
 | 28A16.2 to 28A16.5 | `only_memory_value`, `_address`, `_deleted`, `_wide` R | closed |
 | 28A16.6 | `only_memory_volatile`, `nothing` G | closed |

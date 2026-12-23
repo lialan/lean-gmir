@@ -288,6 +288,68 @@ theorem same_refines {f g : Weave} {s : Regs} {w : Nat} {x y : Value w} (e : f.s
     rw [this]
     exact .refl _
 
+/-- The number with the byte 1 in each of `m` bytes. -/
+def ones : Nat → Nat
+  | 0 => 0
+  | m + 1 => 2 ^ 8 * ones m + 1
+
+/-- A number of one byte times `ones` has this byte in each byte. -/
+theorem testBit_ones {a : Nat} (small : a < 2 ^ 8) : ∀ m i, (a * ones m).testBit i = (decide (i < 8 * m) && a.testBit (i % 8))
+  | 0, i => by simp [ones]
+  | m + 1, i => by
+    rw [show a * ones (m + 1) = 2 ^ 8 * (a * ones m) + a by simp only [ones]; rw [Nat.mul_add, Nat.mul_left_comm, Nat.mul_one]]
+    rw [Nat.testBit_two_pow_mul_add _ small, testBit_ones small m]
+    by_cases c : i < 8
+    · rw [ite_eq_left c, Nat.mod_eq_of_lt c, show decide (i < 8 * (m + 1)) = true from decide_eq_true (by omega), Bool.true_and]
+    · rw [ite_eq_right c, show (i - 8) % 8 = i % 8 by omega]
+      congr 1
+      exact decide_eq_decide.2 (by omega)
+
+/-- `f` is a value of one byte, and `g` has the byte 1 in each byte. LLVM repeats the byte of a fill with this product
+    (LegalizerHelper.cpp:11139, getMemsetValue). -/
+def splats (f g : Weave) (w : Nat) : Bool :=
+  w % 8 == 0 && (List.range w).all fun i => (i < 8 || f.bit i == .zero) && g.bit i == if i % 8 = 0 then .one else .zero
+
+theorem splats_mul {f g : Weave} {s : Regs} {w : Nat} (e : f.splats g w = true) {a b : BitVec w} (ha : f.Bits s a) (hb : g.Bits s b)
+    (i : Nat) (hi : i < w) : (f.bit (i % 8)).Is ((a * b).getLsbD i) s := by
+  simp only [splats, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range, Bool.or_eq_true, decide_eq_true_eq] at e
+  obtain ⟨whole, bits⟩ := e
+  have small : a.toNat < 2 ^ 8 := by
+    refine Nat.lt_pow_two_of_testBit _ fun j hj => ?_
+    by_cases c : j < w
+    · rcases (bits j c).1 with k | k
+      · omega
+      · have := ha j c
+        rw [k] at this
+        exact this
+    · exact BitVec.getLsbD_of_ge a j (by omega)
+  have value : b.toNat = ones (w / 8) := by
+    apply Nat.eq_of_testBit_eq
+    intro j
+    have o := testBit_ones (a := 1) (by decide) (w / 8) j
+    rw [Nat.one_mul] at o
+    rw [o]
+    by_cases c : j < w
+    · have := hb j c
+      rw [(bits j c).2] at this
+      rw [show decide (j < 8 * (w / 8)) = true from decide_eq_true (by omega), Bool.true_and]
+      show b.getLsbD j = _
+      split at this
+      · rename_i z; rw [z]; exact this
+      · rename_i z
+        have no : ∀ k, k < 8 → k ≠ 0 → Nat.testBit 1 k = false := by decide
+        rw [show b.getLsbD j = false from this, no _ (by omega) z]
+    · rw [show decide (j < 8 * (w / 8)) = false from decide_eq_false (by omega), Bool.false_and]
+      exact BitVec.getLsbD_of_ge b j (by omega)
+  have low := ha (i % 8) (by omega)
+  have eq : (a * b).getLsbD i = a.getLsbD (i % 8) := by
+    show (a * b).toNat.testBit i = _
+    rw [BitVec.toNat_mul, Nat.testBit_mod_two_pow, value, testBit_ones small]
+    simp only [hi, show i < 8 * (w / 8) by omega, decide_true, Bool.true_and]
+    rfl
+  rw [eq]
+  exact low
+
 end Weave
 
 /-- The weave of an operation. `none` has no rule. -/
@@ -299,8 +361,9 @@ def Expr.weave (look : Nat → Nat → Option Weave) : {w : Nat} → Expr w → 
       some (.make f.roots w fun i => if i < v then f.bit i else if signed then f.bit (v - 1) else .zero)
   | w, .sextInReg k a => (a.weave look).bind fun f =>
     if 0 < k ∧ k ≤ w then some (.make f.roots w fun i => if i < k then f.bit i else f.bit (k - 1)) else none
-  | w, .bin op a b => (a.weave look).bind fun f => (b.weave look).bind fun g => op.strand.map fun k =>
-    .make (f.roots ++ g.roots) w fun i => k (f.bit i) (g.bit i)
+  | w, .bin op a b => (a.weave look).bind fun f => (b.weave look).bind fun g => match op.strand with
+    | some k => some (.make (f.roots ++ g.roots) w fun i => k (f.bit i) (g.bit i))
+    | none => if op = .mul ∧ f.splats g w = true then some (.make (f.roots ++ g.roots) w fun i => f.bit (i % 8)) else none
   | w, .shl (m := v) a b => (a.weave look).bind fun f => (b.weave look).bind fun g => (g.number v).bind fun k =>
     if k < w then some (.make f.roots w fun i => if i < k then .zero else f.bit (i - k)) else none
   | w, .lshr (m := v) a b => (a.weave look).bind fun f => (b.weave look).bind fun g => (g.number v).bind fun k =>
@@ -377,13 +440,26 @@ theorem Expr.weave_sound {up : Bool} {look : Nat → Nat → Option Weave} {s t 
       | val b => rw [x] at r; exact r
     · cases h
   | w, .bin op a b, f, h => by
-    simp only [Expr.weave, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
-    obtain ⟨fa, ea, fb, eb, k, ek, rfl⟩ := h
-    obtain ⟨g, eq, bits⟩ := Op.strand_sound ek (a.eval t.env) (b.eval t.env)
-    simp only [Expr.eval]
-    rw [eq]
-    exact (Expr.weave_sound ok a fa ea).zip (Expr.weave_sound ok b fb eb) fun x y hx hy i hi =>
-      bits x y i _ _ s (hx i hi) (hy i hi)
+    simp only [Expr.weave, Option.bind_eq_some_iff] at h
+    obtain ⟨fa, ea, fb, eb, h⟩ := h
+    split at h
+    · rename_i k ek
+      cases h
+      obtain ⟨g, eq, bits⟩ := Op.strand_sound ek (a.eval t.env) (b.eval t.env)
+      simp only [Expr.eval]
+      rw [eq]
+      exact (Expr.weave_sound ok a fa ea).zip (Expr.weave_sound ok b fb eb) fun x y hx hy i hi =>
+        bits x y i _ _ s (hx i hi) (hy i hi)
+    · split at h
+      · rename_i c
+        obtain ⟨rfl, c⟩ := c
+        cases h
+        simp only [Expr.eval]
+        rw [show Op.mul.eval (a.eval t.env) (b.eval t.env) = strict2 (· * ·) (a.eval t.env) (b.eval t.env) by
+          cases a.eval t.env <;> cases b.eval t.env <;> rfl]
+        exact (Expr.weave_sound ok a fa ea).zip (Expr.weave_sound ok b fb eb) fun x y hx hy i hi =>
+          Weave.splats_mul c hx hy i hi
+      · cases h
   | w, .shl (m := v) a b, f, h => by
     simp only [Expr.weave, Option.bind_eq_some_iff] at h
     obtain ⟨g, eg, fb, eb, k, ek, h⟩ := h

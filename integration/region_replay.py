@@ -67,12 +67,14 @@ def project(text, name, side, compiler=None, other=None):
 
 
 def semantic_profile(old, new):
+    """The name of the semantics of a pair. With a memory effect it also names the memory model."""
     for family in families.FAMILIES:
         if family.pair:
             family.pair(old, new)
+    more = region_memory.PROFILE if region_memory.present([old.doc, new.doc]) else ""
     if old.loops or new.loops or old.irreducible or new.irreducible:
-        return "gmir-loop-u32-v1"
-    return "gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1"
+        return "gmir-loop-u32-v1" + more
+    return ("gmir-acyclic-cfg-v1" if len(old.blocks) > 1 or len(new.blocks) > 1 else "gmir-pure-int-v1") + more
 
 
 def statement_failure(dag, text, capture, budget):

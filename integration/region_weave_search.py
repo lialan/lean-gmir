@@ -51,6 +51,9 @@ def expression(inst, look):
         return None
     if key in loads.BITS:
         return roots + args[1][0], tuple(map(loads.BITS[key], bits, args[1][1]))
+    if key == "G_MUL" and w % 8 == 0 and set(bits[8:]) <= {"0"} and args[1][1] == (("1",) + ("0",) * 7) * (w // 8):
+        # `Weave.splats`: one byte in each byte.
+        return roots + args[1][0], bits[:8] * (w // 8)
     if key in ("G_SHL", "G_LSHR", "G_ASHR"):
         k = number(args[1])
         if k is None or k >= w:
@@ -188,6 +191,15 @@ class Origins:
         """`MemRel.whole`."""
         return span[1] is None or self.steady(dict(aw=span[1][0], size=span[3], align=1), (span[1][1], span[2]))
 
+    def trim(self, span):
+        """`MemRel.trim`."""
+        out = []
+        for d in self.mem.dirty:
+            if not covers(span, d):
+                out += [x for x in (alias.byte(d, i) for i in range(d[3])) if not covers(span, x)] \
+                    if covers(d, span) and self.whole(d) else [d]
+        return out
+
     def grants(self, e, span, clean, i):
         """`MemRel.grants`."""
         one = alias.byte(span, i)
@@ -242,8 +254,8 @@ class Chunk:
         f = self.bits(e["w"], e["reg"])
         if f and now.repeats(span, f):
             self.split = [d for d in self.now.dirty if not covers(span, d) and d[:2] == span[:2] and 1 < d[3] <= SPLIT
-                          and not apart(span, d) and now.whole(d)]
-            self.now = self.now.but(dirty=[d for d in self.now.dirty if not covers(span, d)])
+                          and not covers(d, span) and not apart(span, d) and now.whole(d)]
+            self.now = self.now.but(dirty=now.trim(span))
         else:
             self.now = self.now.but(dirty=[span, *self.now.dirty])
         return True
@@ -282,6 +294,18 @@ def steps(pairs, mem, old, news, j, live, traps):
             rows.append((sum(x in live[j + size] and x not in named for x in made), size, outs, chunk.now))
     for _, size, outs, after in sorted(rows, key=lambda r: r[:2]):
         yield "weave", size, outs, after
+
+
+def implied(pairs, mem, old, live, needed):
+    """[(width, old register, new register)]: more pairs with equal bits, for a step without an instruction. One of them is
+    for an old register in `needed`. `live` has the new registers that something reads later."""
+    if not mem.done:
+        return []
+    chunk, rows = Chunk(pairs, mem, old), {}
+    for w, a in sorted(needed):
+        rows.setdefault(w, []).append((a, chunk.first.weave(w, a)))
+    return [(w, a, b) for w, b in sorted({(w, b) for w, _, b in pairs if (w, b) in live}) for a, f in rows.get(w, ())
+            if (w, a, b) not in pairs and same(f, chunk.bits(w, b))]
 
 
 def outputs(pairs, chunk, made):

@@ -111,6 +111,10 @@ import GMIR.MemoryLanes
 import GMIR.MemoryWeave
 import GMIR.MemoryOrigin
 import GMIR.MemoryResize
+import GMIR.MemorySites
+import GMIR.MemoryUnread
+import GMIR.MemoryBulk
+import GMIR.MemoryBulkSpec
 import GMIR.MemorySummary
 import GMIR.Above
 def GMIR.checkedRules := GMIR.catalog ++ GMIR.integers ++ GMIR.tuples ++

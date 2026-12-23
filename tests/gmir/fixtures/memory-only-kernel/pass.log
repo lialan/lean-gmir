@@ -1,0 +1,183 @@
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %4:_(<4 x s16>) = G_SHUFFLE_VECTOR %3:_(<8 x s16>), %2:_, shufflemask(4, 5, 6, 7)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %5:_(s16), %6:_(s16), %7:_(s16), %8:_(s16), %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16) = G_UNMERGE_VALUES %3:_(<8 x s16>)
+  %4:_(<4 x s16>) = G_BUILD_VECTOR %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %4:_(<2 x s16>) = G_SHUFFLE_VECTOR %3:_(<8 x s16>), %2:_, shufflemask(3, 4)
+  G_STORE %4:_(<2 x s16>), %1:_(p3) :: (store (<2 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract2.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract2: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %5:_(s16), %6:_(s16), %7:_(s16), %8:_(s16), %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16) = G_UNMERGE_VALUES %3:_(<8 x s16>)
+  %4:_(<2 x s16>) = G_BUILD_VECTOR %8:_(s16), %9:_(s16)
+  G_STORE %4:_(<2 x s16>), %1:_(p3) :: (store (<2 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract2.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_odd_elements: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %4:_(<3 x s16>) = G_SHUFFLE_VECTOR %3:_(<8 x s16>), %2:_, shufflemask(0, 1, 2)
+  G_STORE %4:_(<3 x s16>), %1:_(p3) :: (store (<3 x s16>), align 8, addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_odd_elements.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_odd_elements: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %5:_(s16), %6:_(s16), %7:_(s16), %8:_(s16), %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16) = G_UNMERGE_VALUES %3:_(<8 x s16>)
+  %4:_(<3 x s16>) = G_BUILD_VECTOR %5:_(s16), %6:_(s16), %7:_(s16)
+  G_STORE %4:_(<3 x s16>), %1:_(p3) :: (store (<3 x s16>), align 8, addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_odd_elements.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_minus_1_no_conversion: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %4:_(<4 x s16>) = G_SHUFFLE_VECTOR %3:_(<8 x s16>), %2:_, shufflemask(4, 5, undef, 7)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_minus_1_no_conversion.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_minus_1_no_conversion: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %5:_(s16), %6:_(s16), %7:_(s16), %8:_(s16), %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16) = G_UNMERGE_VALUES %3:_(<8 x s16>)
+  %21:_(s16) = G_IMPLICIT_DEF
+  %4:_(<4 x s16>) = G_BUILD_VECTOR %9:_(s16), %10:_(s16), %21:_(s16), %12:_(s16)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_minus_1_no_conversion.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_across_vectors_no_conversion: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %4:_(<4 x s16>) = G_SHUFFLE_VECTOR %3:_(<8 x s16>), %2:_, shufflemask(6, 7, 8, 9)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_across_vectors_no_conversion.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_extract_across_vectors_no_conversion: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %5:_(s16), %6:_(s16), %7:_(s16), %8:_(s16), %9:_(s16), %10:_(s16), %11:_(s16), %12:_(s16) = G_UNMERGE_VALUES %3:_(<8 x s16>)
+  %21:_(s16) = G_IMPLICIT_DEF
+  %4:_(<4 x s16>) = G_BUILD_VECTOR %11:_(s16), %12:_(s16), %21:_(s16), %21:_(s16)
+  G_STORE %4:_(<4 x s16>), %1:_(p3) :: (store (<4 x s16>), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_extract_across_vectors_no_conversion.
+
+# *** IR Dump Before AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_copy: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %2:_(<8 x s16>) = G_IMPLICIT_DEF
+  %3:_(<8 x s16>) = G_LOAD %0:_(p3) :: (load (<8 x s16>), align 8, addrspace 3)
+  %idx:_(s32) = G_CONSTANT i32 4
+  %5:_(s16) = G_EXTRACT_VECTOR_ELT %3:_(<8 x s16>), %idx:_(s32)
+  G_STORE %5:_(s16), %1:_(p3) :: (store (s16), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_copy.
+
+# *** IR Dump After AMDGPUPreLegalizerCombiner (amdgpu-prelegalizer-combiner) ***:
+# Machine code for function shuffle_vector_to_copy: IsSSA, NoPHIs, TracksLiveness
+
+bb.0:
+  liveins: $vgpr0, $vgpr1
+  %0:_(p3) = COPY $vgpr0
+  %1:_(p3) = COPY $vgpr1
+  %7:_(s32) = G_CONSTANT i32 8
+  %8:_(p3) = G_PTR_ADD %0:_, %7:_(s32)
+  %5:_(s16) = G_LOAD %8:_(p3) :: (load (s16), addrspace 3)
+  G_STORE %5:_(s16), %1:_(p3) :: (store (s16), addrspace 3)
+  SI_RETURN
+
+# End machine code for function shuffle_vector_to_copy.
+

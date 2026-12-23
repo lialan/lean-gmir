@@ -101,45 +101,9 @@
     }
    },
    "blocks": {
-    "list": {
-     "object": {
-      "steps": {
-       "list": {
-        "object": {
-         "rule": "str",
-         "old": "int",
-         "new": "int",
-         "to": "int",
-         "memory": "int"
-        },
-        "optional": {
-         "outs": {
-          "list": {
-           "list": "int"
-          }
-         },
-         "same": {
-          "list": {
-           "list": "int"
-          }
-         },
-         "of": {
-          "list": "int"
-         },
-         "value": "int",
-         "span": "span",
-         "left": {
-          "list": "int"
-         },
-         "right": {
-          "list": "int"
-         }
-        }
-       }
-      }
-     }
-    }
-   }
+    "list": "chain"
+   },
+   "model": "str"
   },
   "optional": {
    "summary": {
@@ -238,8 +202,78 @@
     },
     "off": "int"
    }
+  },
+  "test": {
+   "object": {
+    "w": "int",
+    "n": "int",
+    "d": "int",
+    "s": "int",
+    "t": "int",
+    "u": "int",
+    "a": "int",
+    "e": "int",
+    "k": "int",
+    "c": "int",
+    "m": "int"
+   }
+  },
+  "chain": {
+   "object": {
+    "steps": {
+     "list": {
+      "object": {
+       "rule": "str",
+       "old": "int",
+       "new": "int",
+       "to": "int",
+       "memory": "int"
+      },
+      "optional": {
+       "outs": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "same": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "of": {
+        "list": "int"
+       },
+       "value": "int",
+       "span": "span",
+       "left": {
+        "list": "int"
+       },
+       "right": {
+        "list": "int"
+       },
+       "first": "int",
+       "test": "test"
+      }
+     }
+    }
+   },
+   "optional": {
+    "cases": {
+     "object": {
+      "test": "test",
+      "same": "case",
+      "apart": "case"
+     }
+    }
+   }
+  },
+  "case": {
+   "object": {
+    "memory": "int",
+    "chain": "chain"
+   }
   }
  },
- "revision": 5,
+ "revision": 6,
  "schema": "MemoryComposition/v1"
 }

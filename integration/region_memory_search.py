@@ -14,15 +14,18 @@ the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.
 fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts, and
 region_flow_search.py the facts that go through a PHI and the facts of a value from two sources.
 """
-from itertools import islice
+from itertools import islice, product
 import random
+from types import SimpleNamespace
 
 import region_alias_search as alias
+import region_bulk_search as bulk
 import region_flow_search as flow
 import region_load_search as loads
 import region_memory
 import region_pointer
 import region_summary as summaries
+import region_unread
 import region_weave_search as weaves
 from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site, jump, numbers, run_one
@@ -41,6 +44,21 @@ CLOSE = 96
 
 class Failure(Exception):
     """No proof was found. This says nothing about the pair."""
+
+
+class Chain:
+    """The steps of a block or of its rest, and the relations after them. With a test of a copy, `parts` has one chain for
+    equal ranges and one for ranges without a common byte. Each of them goes to the end of the block."""
+
+    def __init__(self, steps, pairs, mem, test=None, parts=()):
+        self.steps, self.pairs, self.mem, self.test, self.parts = steps, pairs, mem, test, parts
+
+    def ends(self):
+        """The relations at the end of the block, one for each case."""
+        return [e for p in self.parts for e in p.ends()] if self.test else [(self.pairs, self.mem)]
+
+    def every(self):
+        return [*self.steps, *(s for p in self.parts for s in p.every())]
 
 
 def reads(inst):
@@ -201,6 +219,7 @@ class Planner:
         # With `regions`, a complete region can be one step. `offered` says that the search had such a step.
         self.graphs, self.regions, self.offered = graphs, regions, False
         sides, self.memory = region_memory.programs(graphs, request)
+        self.model = digest(request["memory"])
         self.old, self.new = sides["old"], sides["new"]
         if len(self.old.blocks) != len(self.new.blocks):
             raise Failure("the block counts differ")
@@ -294,6 +313,10 @@ class Planner:
             if more:
                 yield step("learn", 0, 0, found, more)
                 return
+            more = bulk.distant(mem, old, a[1] if a is not None and a[0] == "access" else None)
+            if more:
+                yield step("distant", 0, 0, found, more[1], test=more[0])
+                return
             more = self.implied(found, mem, live[j])
             if more:
                 yield step("sums", 0, 0, found | {(w, x, y) for w, x, _, y in more}, mem, outs=[list(o) for o in more])
@@ -310,9 +333,18 @@ class Planner:
             plain = a is not None and not is_site(a)
             if plain and a[1] < LOCATIONS:
                 x = defined(a)
+                if mem.free(x) and (test := bulk.tested(a)) and test[2] != x[1]:
+                    after = mem.after(a, (b, i), old)
+                    yield step("passed", 1, 0, self.write(found, [x]), after.but(bits=[(1, test[2], (None, ("1",))), *after.bits]))
+                    return
                 if mem.free(x):
                     yield step("oldOnly", 1, 0, self.write(found, [x]), mem.after(a, (b, i), old))
                 return
+            if c is not None and not is_site(c) and c[1] < LOCATIONS and (test := bulk.tested(c)):
+                for x in self.partner(found, 1, test[2]):
+                    if alias.truth(mem, x) is True:
+                        yield step("safe", 0, 1, self.write(found, (), [defined(c)]), mem, value=x)
+                        return
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
                 y = defined(c)
                 for at in mem.defs:
@@ -345,11 +377,23 @@ class Planner:
                     return
             if a is not None and a[0] == "anyext":
                 yield from choose(step, found, mem, a, insts, live[j])
+            elif a is not None and a[0] != "access" and is_site(a) and mem.free(defined(a)):
+                yield step("oldSite", 1, 0, self.write(found, [defined(a)]), mem.after(a, (b, i), old))
             if a is not None and a[0] == "access":
+                if a[1]["kind"] == "store":
+                    if bulk.rewrites(mem, a[1]):
+                        yield step("rewrite", 1, 0, found, mem.stored(a[1], (b, i), mem.dirty, mem.lost, old))
+                    for size, first, outs, after in bulk.between(found, mem, old, (b, i), a[1], news, j, live, can_trap):
+                        ys = [x for x in map(defined, news[j:j + size]) if x]
+                        yield step("between", 1, size, self.write(found, (), ys, outs), after, value=weaves.DEPTH, first=first,
+                                   outs=[list(o) for o in outs])
                 yield from alone(step, found, mem, a[1], i, j)
             if c is not None and c[0] == "access":
                 yield from again(step, found, mem, c[1])
                 yield from narrow(step, found, mem, c[1], loads.chunk(news, j + 1, can_trap))
+            more = weaves.implied(found, mem, old, live[j], needed[i])
+            if more:
+                yield step("weave", 0, 0, found | set(more), mem, value=weaves.DEPTH, outs=[list(o) for o in more])
             for kind, *rest in weaves.steps(found, mem, old, news, j, live, can_trap) if c is not None else ():
                 if kind == "split":
                     parts = [*(alias.byte(rest[0], k) for k in range(rest[0][3])), *(d for d in mem.dirty if d != rest[0])]
@@ -361,6 +405,8 @@ class Planner:
                            outs=[list(o) for o in outs])
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
                 yield step("newOnly", 0, 1, self.write(found, (), [defined(c)]), mem)
+            elif c is not None and c[0] != "access" and is_site(c):
+                yield step("newSite", 0, 1, self.write(found, (), [defined(c)]), mem)
 
         def both(step, found, mem, a, c, i):
             if a[0] == c[0] == "access":
@@ -463,16 +509,23 @@ class Planner:
                     for (v, r), (w, s) in zip(told[2], tnew[2])) and {*mem.lost, *(d[0] for d in mem.dirty)} <= hidden
             return told[0] == "br" and told[1] == tnew[1] or told[0] == "brcond" and self.related(
                 found, 1, told[1], tnew[1]) and (told[2], told[4]) == (tnew[2], tnew[4])
-        start = 0, 0, prune(pairs, 0), entry
+        return self.chain(b, (0, 0, prune(pairs, 0), entry), options, closed, {*entry.lost, *entry.dirty}, old)
+
+    def chain(self, b, start, options, closed, before, old):
+        """The steps from the state `start` to the end of the block `b`: a `Chain`."""
+        olds, news, told = self.old.blocks[b][0], self.new.blocks[b][0], self.old.blocks[b][1]
         path, tried, spare, limit = [(None, start, options(*start))], set(), None, STEPS
-        before = {*entry.lost, *entry.dirty}
         while path:
-            _, state, rest = path[-1]
+            last, state, rest = path[-1]
+            if last and last["rule"] == "passed" and (x := bulk.copy_test(state[3], old, bulk.tested(olds[state[0] - 1])[2])):
+                # The ranges of the copy are equal or have no common byte. The rest of the block has a proof for each case.
+                parts = [self.chain(b, (*state[:3], mem), options, closed, before, old) for mem in bulk.cases(x, state[3])]
+                return Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3], x, parts)
             if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
                 # The next blocks can need an old register that has no partner yet. The steps here take no instruction.
                 more = None if told[0] == "ret" else next(rest, None)
                 if more is None or (*more[1][:3], more[1][3].key()) in tried:
-                    found = [(row, s) for row, s, _ in path[1:]], state[2], state[3]
+                    found = Chain([(row, s) for row, s, _ in path[1:]], state[2], state[3])
                     if told[0] == "ret" or {*state[3].lost, *state[3].dirty} <= before:
                         return found
                     if spare is None:
@@ -577,8 +630,7 @@ class Planner:
             b = work.pop(0)
             rounds[b] += 1
             plans[b] = self.block(b, gamma[b], entry[b])
-            _, pairs, mem = plans[b]
-            for target, xs, ys, condition in self.edges(b):
+            for (pairs, mem), (target, xs, ys, condition) in product(plans[b].ends(), self.edges(b)):
                 # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
                 live = self.reads[1][target].union(*(self.reads[1][c] for c in self.after[target]))
                 after = frozenset(p for p in self.cross(pairs, xs, ys) if (p[0], p[2]) in live)
@@ -606,21 +658,26 @@ class Planner:
 
     def document(self, carry=False):
         gamma, entry, plans = self.solve(carry)
-        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave") for steps, *_ in plans for row, _ in steps):
+        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed") for p in plans for row, _ in p.every()):
             # No step needs a fact about bits, and a relation can always say less.
-            plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps if row["rule"] != "merge"], *rest)
-                     for steps, *rest in plans]
+            plans = [Chain([(row, (*s[:3], s[3].but(bits=()))) for row, s in p.steps if row["rule"] != "merge"], p.pairs, p.mem)
+                     for p in plans]
             entry = [m.but(bits=()) for m in entry]
         relations, memories = {}, {}
 
         def index(table, key):
             return table.setdefault(key, len(table))
         starts, facts = [index(relations, g) for g in gamma], [index(memories, m.key()) for m in entry]
-        blocks = []
-        for steps, *_ in plans:
-            blocks.append(dict(steps=[dict(step, to=index(relations, s[2]), memory=index(memories, s[3].key()))
-                                      for step, s in steps]))
-        return stamp("MemoryComposition/v1", conclusion=REFINES, graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
+
+        def chain(p):
+            out = dict(steps=[dict(step, to=index(relations, s[2]), memory=index(memories, s[3].key())) for step, s in p.steps])
+            if p.test:
+                starts = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
+                out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain(x)) for m, x in zip(starts, p.parts))),
+                                    test=p.test)
+            return out
+        blocks = [chain(p) for p in plans]
+        return stamp("MemoryComposition/v1", conclusion=REFINES, model=self.model, graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
                      relations=[[list(p) for p in sorted(r)] for r in relations],
                      memories=[Memory(*k).document() for k in memories],
                      gamma=starts, entry=facts, blocks=blocks)
@@ -834,6 +891,8 @@ def grant(program, regs, memory, limit):
 def refutation(graphs, request, samples=CLOSE + 64, limit=20000):
     """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
     sides, memory = region_memory.programs(graphs, request)
+    # Lean removes the same choices (`region_memory.render_refutation`).
+    sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(sides["old"].blocks)))
     for seed, inputs in entries(request, range(samples)):
         types = {x["location"]: width(x["type"]) for x in request["entry"]["inputs"]}
         regs = {(types[n], location(n)): v for n, v in inputs.items()}

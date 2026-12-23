@@ -419,6 +419,29 @@ theorem MemRel.repeats_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h :
       rw [eq]
       exact .refl _
 
+/-- The dirty ranges after a store made the range `l` equal again. A range that contains `l` becomes its other bytes. So one
+    step can fill a range with several stores, and a value between them needs no name on the old side. -/
+def MemRel.trim (J : MemRel) (l : Span) : List Span := J.dirty.flatMap fun d =>
+  if l.covers d then [] else
+    if d.covers l && J.whole d then ((List.range d.size).map d.byte).filter fun x => !l.covers x else [d]
+
+theorem MemRel.trim_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.Holds so mo mn) {l d : Span} (fits : l.Fits so)
+    (m : d ∈ J.dirty) {st b : Nat} (has : d.Has so st b) (out : ¬ l.Has so st b) : ∃ x ∈ J.trim l, x.Has so st b := by
+  by_cases c : l.covers d = true
+  · exact absurd (l.covers_sound c so fits has) out
+  · by_cases k : (d.covers l && J.whole d) = true
+    · have fd := J.whole_sound h (Bool.and_eq_true _ _ ▸ k).2
+      obtain ⟨p, q, r⟩ := has
+      have own := d.byte_has (s := so) (i := b - d.at so) fun w r' er => by have := fd w r' er; omega
+      rw [show d.at so + (b - d.at so) = b by omega, ← p] at own
+      refine ⟨d.byte (b - d.at so), List.mem_flatMap.2 ⟨d, m, ?_⟩, own⟩
+      rw [if_neg c, if_pos k]
+      refine List.mem_filter.2 ⟨List.mem_map.2 ⟨b - d.at so, List.mem_range.2 (by omega), rfl⟩, ?_⟩
+      cases y : l.covers (d.byte (b - d.at so)) with
+      | false => rfl
+      | true => exact absurd (l.covers_sound y so fits own) out
+    · exact ⟨d, List.mem_flatMap.2 ⟨d, m, by rw [if_neg c, if_neg k]; exact List.mem_singleton.2 rfl⟩, has⟩
+
 /-! ## One new instruction -/
 
 /-- What is known after one new instruction. `none` has no rule. Only the dirty ranges of `J` change. -/
@@ -435,7 +458,7 @@ def fuseOne (D : Rel) (n : Nat) (E : List Fresh) (J : MemRel) : MemoryInst → O
         | .load => if (List.range e.size).all (J.grants e l true) then some (⟨e.w, e.reg, none, J.gather n l⟩ :: E, J) else none
         | .store => if (List.range e.size).all (J.grants e l false) then
             match bitsAt D J n E e.w e.reg with
-            | some f => if J.repeats n l f then some (E, { J with dirty := J.dirty.filter fun d => !l.covers d })
+            | some f => if J.repeats n l f then some (E, { J with dirty := J.trim l })
                 else some (E, { J with dirty := l :: J.dirty })
             | none => some (E, { J with dirty := l :: J.dirty })
           else none
@@ -524,10 +547,9 @@ theorem fuseOne_sound {D : Rel} {n : Nat} {E E' : List Fresh} {J J' : MemRel} {i
                   exact p
                 · rw [mn.store_other _ _ inside]
                   refine hj.bytes st' b no fun d m has => ?_
-                  by_cases cov : l.covers d = true
-                  · have q := l.covers_sound cov so fits has
-                    exact inside ⟨q.1.trans st, q.2.1, by have := q.2.2; omega⟩
-                  · exact clean d (List.mem_filter.2 ⟨m, by simpa using cov⟩) has
+                  obtain ⟨x, mx, hx⟩ := MemRel.trim_sound hj fits m has fun q =>
+                    inside ⟨q.1.trans st, q.2.1, by have := q.2.2; omega⟩
+                  exact clean x mx hx
               · cases e
                 exact run _ dirty
             · cases e

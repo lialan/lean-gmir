@@ -6,3 +6,4 @@ GMIR.lean merge=union
 tests/gmir/fixtures/zextload-from-and/* -whitespace
 # Byte-exact compiler output.
 tests/gmir/fixtures/historical-loads/**/*.mir -whitespace
+tests/gmir/fixtures/memory-only-kernel/* -whitespace

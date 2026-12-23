@@ -83,10 +83,13 @@
    },
    "memoryHash": {
     "nullable": "str"
+   },
+   "memoryModel": {
+    "nullable": "str"
    }
   }
  },
  "defs": {},
- "revision": 4,
+ "revision": 5,
  "schema": "EvidenceManifest/v1"
 }

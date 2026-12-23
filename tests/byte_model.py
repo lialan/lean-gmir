@@ -18,7 +18,7 @@ import test_memory
 import test_stores
 from test_memory import FRAME, State, width
 
-ACCESS = re.compile(r"(?:(%\w+):_\((<\d+ x )?i(\d+)>?\) = )?G_(LOAD|STORE) (?:(%\w+)\((?:<\d+ x )?i\d+>?\), )?(%\w+)\(p\d\) :: "
+ACCESS = re.compile(r"(?:(%\w+):_\((<\d+ x )?i(\d+)>?\) = )?G_(?:ZEXT)?(LOAD|STORE) (?:(%\w+)\((?:<\d+ x )?i\d+>?\), )?(%\w+)\(p\d\) :: "
                     r"\((?:load|store) \((?:<(\d+) x )?s(\d+)>?\)(?:, align (\d+))?(?:, addrspace (\d))?\)")
 
 
@@ -38,7 +38,8 @@ def access(m, regs, state):
     if keys is None:
         return False
     if load:
-        assert int(m[3]) == 8 * lane, m[0]
+        # A zero extension keeps the number.
+        assert int(m[3]) == 8 * lane or "G_ZEXTLOAD" in m[0] and int(m[3]) > 8 * lane, m[0]
         parts = [[state.cells.get(x) for x in keys[k * lane:(k + 1) * lane]] for k in range(count)]
         found = [None if None in p else sum(b << 8 * n for n, b in enumerate(p)) for p in parts]
         regs[m[1]] = tuple(found) if m[7] else found[0]
@@ -48,6 +49,32 @@ def access(m, regs, state):
     for k, x in enumerate(values):
         for n in range(lane):
             state.cells[keys[k * lane + n]] = None if x is None else x >> 8 * n & 255
+    return True
+
+
+BULK = re.compile(r"G_(MEMCPY|MEMCPY_INLINE|MEMMOVE|MEMSET|BZERO) (.*?) :: \((.*)\)")
+OPERAND = re.compile(r"(?:store|load) \(s8\)(?:, align (\d+))?(?:, addrspace (\d))?")
+
+
+def bulk(m, regs, state):
+    """One copy or fill, byte by byte as LangRef states it. Return False for undefined behavior."""
+    op, args = m[1], [regs[x] for x in re.findall(r"%\w+", m[2])]
+    places = [(int(x[2] or 0), int(x[1] or 1)) for x in map(OPERAND.fullmatch, m[3].split("), ("))]
+    size, copied = args[-1], op.startswith("MEM") and op != "MEMSET"
+    assert len(places) == (2 if copied else 1) and size is not None, m[0]
+    if size == 0:
+        return True
+    ranges = [state.access(space, args[k], size, align, (2, 1)[k]) for k, (space, align) in enumerate(places)]
+    if None in ranges:
+        return False
+    if copied:
+        # A copy permits the same range twice, or ranges without a common byte. A move permits each overlap.
+        if op != "MEMMOVE" and ranges[0] != ranges[1] and set(ranges[0]) & set(ranges[1]):
+            return False
+        values = [state.cells.get(x) for x in ranges[1]]
+    else:
+        values = [0 if op == "BZERO" else args[1]] * size
+    state.cells.update(zip(ranges[0], values))
     return True
 
 
@@ -82,6 +109,9 @@ def run(lines, state):
         elif m := ACCESS.fullmatch(line):
             if not access(m, regs, state):
                 return "undefined"
+        elif m := BULK.fullmatch(line):
+            if not bulk(m, regs, state):
+                return "undefined"
         else:
             name, count, ty, text = re.fullmatch(r"(%\w+):_\((?:<(\d+) x )?(\w+)>?\) = (.*)", line).groups()
             regs[name] = value(text, bits(ty), count, regs, state)
@@ -113,9 +143,9 @@ def value(text, w, count, regs, state):
     return {
         "COPY": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a, "G_SEXT": lambda: signed(a, int(narrow[1])),
         "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_XOR": lambda: a ^ b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
-        "G_SUB": lambda: a - b, "G_MUL": lambda: a * b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b,
+        "G_SUB": lambda: a - b, "G_UMIN": lambda: min(a, b), "G_MUL": lambda: a * b, "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b,
         "G_ASHR": lambda: signed(a, w) >> b,
-        "G_ICMP": lambda: int({"ne": a != b, "eq": a == b, "ult": a < b}[compare[1]])}[op]() % (1 << w)
+        "G_ICMP": lambda: int({"ne": a != b, "eq": a == b, "ult": a < b, "ule": a <= b}[compare[1]])}[op]() % (1 << w)
 
 
 def select(module, ids):

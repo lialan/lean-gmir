@@ -486,7 +486,9 @@ operands, extensions and the known bits of loaded values. [Stores](phase28/store
 partial stores, alias facts and facts of several blocks. [Forms](phase28/forms.md) defines
 indexed and vector loads, and what is known after a branch or in a loop.
 [Resize](phase28/resize.md) defines vector stores, forwarding, dead stores and joined
-accesses. [Summary](phase28/summary.md) defines the summary of the memory effects of a region.
+accesses. [Bulk](phase28/bulk.md) defines copies, moves and fills of a fixed length.
+[Composition](phase28/composition.md) defines the identity of the memory model in each document.
+[Summary](phase28/summary.md) defines the summary of the memory effects of a region.
 
 ### AMDGPU buffer descriptors
 

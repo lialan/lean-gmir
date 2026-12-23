@@ -313,7 +313,7 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
             request = json.loads((self.evidence(name) / "contract.json").read_bytes())
             self.assertEqual((request["observations"], request["events"]), ([], []))
             self.assertEqual(request["memory"], dict(
-                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], frames=[], premises=[],
+                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64], frames=[], premises=[],
                 addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
             self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
             self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
@@ -341,8 +341,7 @@ class Effects(MemoryPairs, unittest.TestCase):
     REASON = dict(
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
-        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand",
-        copied="unmodeled-memory-opcode")
+        nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
         for name, reason in self.REASON.items():

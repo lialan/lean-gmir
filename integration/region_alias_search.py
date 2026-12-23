@@ -53,8 +53,8 @@ def ready(mem, old, span, align):
 
 def far(mem, old, e, one, two):
     return apart(one, two) or any(
-        (l, d) == (one, two) and grain(e) % la == 0 and ready(mem, old, two, da)
-        or (d, l) == (one, two) and grain(e) % da == 0 and ready(mem, old, two, la) for l, la, d, da in mem.aparts)
+        l == one and covers(d, two) and grain(e) % la == 0 and ready(mem, old, d, da)
+        or d == one and covers(l, two) and grain(e) % da == 0 and ready(mem, old, l, la) for l, la, d, da in mem.aparts)
 
 
 def byte(span, i):
@@ -202,8 +202,10 @@ def joined(mem, span, w):
     return root, tuple(f[1][8 * k + b] for f, k in parts for b in range(8))
 
 
-def learn(mem, old, access):
-    """The relation with more facts, or None. `access` is the effect that runs next on the old side, or None."""
+def learn(mem, old, access, evidence=evidence):
+    """The relation with more facts, or None. `access` is the effect that runs next on the old side, or None.
+
+    `evidence` tells whether two ranges have no common byte."""
     rows = {(r[0], r[1]) for r in mem.bits}
     for span, w, v, _ in mem.held:
         if (w, v) not in rows and (found := joined(mem, span, w)) and found[0] != (w, v) and any(b != "?" for b in found[1]) and \

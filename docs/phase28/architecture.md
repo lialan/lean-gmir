@@ -92,7 +92,7 @@ for this test. It is no model of a wave, and no verdict uses it.
 
 ## The contract
 
-`ComparisonContract/v1`, revision 6, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
+`ComparisonContract/v1`, revision 7, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
 calculates it from the two graphs and the two target descriptions. A pair without a memory
 effect and without a pointer has no such part. A pair with pointers only has it, because the widths and the
 null values are in it. The optional part `placement` names the assumptions about the addresses of objects
@@ -100,19 +100,20 @@ null values are in it. The optional part `placement` names the assumptions about
 
 | Field | Value | Meaning |
 | --- | --- | --- |
-| `model`, `modelVersion` | `sequential`, 1 | The semantics. A change of a meaning needs a new version |
+| `model`, `modelVersion` | `sequential`, 2 | The semantics. A change of a meaning needs a new version |
 | `scope` | `one-execution-context` | At most one wave |
 | `interference` | `no-other-agent` | An **assumption** of the claim: no other agent changes the memory that the function reads, and none sees an intermediate state |
 | `observation` | `returns-and-final-memory` | The returned registers and the final visible bytes, from one execution |
 | `alias` | `unknown-without-proof` | Two addresses can be equal or overlap until a proof says that they do not |
 | `validity` | `checked-at-each-access` | A valid access is no premise. An invalid access of the old side is undefined behavior; one that only the new side has is a difference |
 | `bytes` | `defined-or-poison` | An **assumption** about the entry state: no byte is `undef`. See below |
+| `addressing`, `aliases`, `objects`, `copies` | One sentence each | The meaning of the address spaces, of overlap, of permissions and of a copy. [composition.md](composition.md) has them |
 | `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, it has no model, and no function claim is possible. `modeled`: each such instruction has a model |
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |
 | `addressSpaces` | Space, pointer width, index width, null value, spaces that can name one byte | Only the spaces 0, 1, 3, 4 and 5, and only if the layout states the expected widths |
 
 If each effect of the pair has a model, the part also has the observation: `observed`, `spaces`, `premises` and `frames`.
-[memory.md](memory.md) defines these fields. The model of the accesses is little-endian, so another `layout` gives no
+[memory.md](memory.md) defines these fields, and `pointers`. The model of the accesses is little-endian, so another `layout` gives no
 observation. Without the observation the pair gets no function verdict.
 
 The interference assumption is no fact about the program. The address space gives no reason to believe that global or local memory is private.

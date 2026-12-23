@@ -54,8 +54,10 @@ needs that the new side never reads one (`MemoryProgram.readsDefined`).
 import json
 import re
 
+import region_bulk
 import region_partial
 import region_pointer
+import region_unread
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
@@ -75,10 +77,33 @@ LOADS = {"G_LOAD": "any", "G_ZEXTLOAD": "zero", "G_SEXTLOAD": "sign"}
 STORES = ("G_STORE", "G_INDEXED_STORE")
 # These pointers can name the same bytes as a flat pointer, but at another number.
 WINDOWS = frozenset((3, 5))
-# Raise the version for each change of the meaning of a value below. Old evidence is then stale.
-MODEL = dict(model="sequential", modelVersion=1, scope="one-execution-context", interference="no-other-agent",
-             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access",
-             bytes="defined-or-poison")
+# The identity of the memory model. Each entry changes what a claim about memory means, so each entry is in the comparison
+# contract, and the contract is in every key and in every evidence file. Raise `modelVersion` for each change of the meaning of
+# a value below, with another revision of ComparisonContract.v1.json, which lists the only values that a reader accepts. Old
+# evidence is then stale. A model for more than one execution context must have another `model`, `scope` and `interference`.
+# Then no evidence of this model has its contract.
+MODEL = dict(
+    model="sequential", modelVersion=2,
+    # Execution scope. The complete function runs in one execution context.
+    scope="one-execution-context",
+    # Interference. While the function runs, no other agent changes a byte that it reads or sees an intermediate state. This is a
+    # condition of the claim. It is no fact about global or local memory.
+    interference="no-other-agent",
+    # Observation policy. `OBSERVED` names the bytes.
+    observation="returns-and-final-memory",
+    # Alias assumptions. The premises of the caller, such as `noalias`, are in `premises`, and no proof uses them.
+    alias="unknown-without-proof",
+    aliases="ranges can overlap unless their addresses show the opposite; only a frame object without an escape is separate",
+    # Object validity. A refutation needs an entry state that has these permissions.
+    validity="checked-at-each-access",
+    objects="both sides start with equal permissions; an access without a permission or with a wrong alignment is undefined",
+    bytes="defined-or-poison",
+    # Address-space interpretation (`Place.store` of GMIR/MemoryEffect.lean).
+    addressing="spaces 0, 1 and 4 are one memory with equal addresses; 3 and 5 are each their own; a frame object is its own",
+    # region_bulk.py.
+    copies="a copy with a partly undefined source makes its complete destination undefined")
+# The name of the model in the semantic profile. The profile is in each region pair and in each statement key.
+PROFILE = f"+{MODEL['model']}-memory-v{MODEL['modelVersion']}"
 OBSERVED = "each byte of each address space at a return"
 # The only byte order that `lean_effect` and `echo_effect` give an access.
 LAYOUT = "little-endian"
@@ -205,7 +230,8 @@ def access(ins, frames, choices):
     m = ACCESS.fullmatch(key)
     if not m:
         op = key.partition(" ")[0]
-        gap("unmodeled-memory-opcode" if op not in LOADS and op not in STORES else
+        gap("unmodeled-bulk-operation" if op in region_bulk.OPERATIONS else
+            "unmodeled-memory-opcode" if op not in LOADS and op not in STORES else
             "missing-memory-operand" if " :: " not in key else
             # No order of the operands has a meaning, so the first one is not better than the others.
             "multiple-memory-operands" if re.search(r"\), \((?:[^()]* )?(?:load|store) ", key) else
@@ -388,7 +414,8 @@ def memory_contract(graphs, profiles):
     names = sorted({p[1] for p in places if p[0] == "frame"}, key=lambda x: (int(region_pointer.described(x)[1]), x))
     # An instruction in `EFFECTS` without an event has no model. The pair keeps the observation, and no claim is possible.
     accesses = "unmodeled" if any(untracked(ins) for g in graphs for ins in g["instrs"]) else "modeled"
-    return dict(MODEL, accesses=accesses, observed=OBSERVED, spaces=spaces, premises=premises(profiles), frames=[
+    return dict(MODEL, accesses=accesses, observed=OBSERVED, spaces=spaces,
+                pointers=[region_pointer.SPACES[n][0] for n in spaces], premises=premises(profiles), frames=[
         dict(object=x, size=region_pointer.described(x)[2], observed=False) for x in names])
 
 
@@ -527,7 +554,11 @@ RULES = {
     # GMIR/MemoryResize.lean
     "weave": (0, None), "split": (0, 0),
     # GMIR/MemorySummary.lean
-    "region": (None, 0)}
+    "region": (None, 0),
+    # GMIR/MemorySites.lean
+    "oldSite": (1, 0), "newSite": (0, 1),
+    # GMIR/MemoryBulk.lean
+    "passed": (1, 0), "safe": (0, 1), "distant": (0, 0), "rewrite": (1, 0), "between": (1, None)}
 DECIDE = "(by decide +kernel)"
 
 
@@ -578,6 +609,13 @@ def lean_memory(row, instruction, fact):
             f"parts := {lean_list(parts)}, aparts := {lean_list(aparts)}" + " }")
 
 
+def lean_test(row):
+    """A `CopyTest`."""
+    fields = ("w", "n", "d", "s", "t", "u", "a", "e", "k", "c", "m")
+    require(type(row) is dict and row.keys() == set(fields), "memory copy test")
+    return "⟨" + ", ".join(str(names(row[k], "copy test")) for k in fields) + "⟩"
+
+
 def template(inst):
     """`Inst.fill` gives the instruction back from this one and the registers of its operands."""
     w, dst, e = inst
@@ -615,6 +653,8 @@ def lean_step(rule, step, old, new, at):
         return det(same(old[0], new[0], target), old, new)
     if rule == "site":
         return pure(f"ChoicesSim.same {DECIDE}", old, new)
+    if rule in ("oldSite", "newSite"):
+        return pure(f"ChoicesSim.{rule} {DECIDE}", old, new)
     if rule == "again":
         a, outs = step["of"], triples(step["outs"], 3, "outs")
         return (f"MemorySim.again {known} (D := {before}) (D' := {target}) (a := {a}) (b := {new[0]}) (D₁ := ⟨K, {outs}, [], [], []⟩) "
@@ -630,6 +670,16 @@ def lean_step(rule, step, old, new, at):
                 f"{triples(step['outs'], 3, 'outs')} {DECIDE}")
     if rule == "region":
         return f"MemorySim.region (D := {before}) (D' := {target}) {known} (A := {step['insts']}) {DECIDE}"
+    if rule in ("passed", "safe"):
+        z, o, k = step["division"]
+        more = f" {names(step['value'], 'value')}" if rule == "safe" else ""
+        return f"MemorySim.{rule} (D := {before}) (D' := {target}) {known} {z} {o} {k}{more} {DECIDE}"
+    if rule == "distant":
+        require(before == target, "memory step relation")
+        return f"MemorySim.distant (D := {before}) {known} {lean_test(step['test'])} {DECIDE}"
+    if rule == "between":
+        return (f"MemorySim.between (D := {before}) (D' := {target}) {known} (eo := {old[0]}) (B₁ :={step['insts'][0]}) (B₂ := {step['insts'][1]}) "
+                f"{names(step['value'], 'value')} {triples(step['outs'], 3, 'outs')} {DECIDE}")
     if rule == "split":
         require(before == target, "memory step relation")
         return f"MemorySim.split (D := {before}) {known} {lean_span(step['span'])} {DECIDE}"
@@ -703,11 +753,15 @@ def statement(memory):
 
 def render(doc, graphs, request):
     """Lean source of a function theorem from a `MemoryComposition/v1` document. Lean checks each step of it."""
+    require(doc["model"] == digest(request.get("memory")), "memory composition model")
     require(doc["graphs"] == {s: digest(graphs[s]) for s in ("old", "new")}, "memory composition graphs")
     sides, memory = programs(graphs, request)
     bad = uninitialized(graphs["old"], sides["old"].found)
     if bad:
         raise Unsupported("uninitialized-memory: " + bad)
+    bad = region_bulk.partly_undefined(graphs["old"], sides["old"].found)
+    if bad:
+        raise Unsupported("partly-undefined-copy: " + bad)
     count = len(sides["old"].blocks)
     require(all(len(x) == count for x in (sides["new"].blocks, doc["blocks"], doc["gamma"], doc["entry"])),
             "memory composition block count")
@@ -739,9 +793,9 @@ def render(doc, graphs, request):
     out.append(f"def G : Nat → Rel := fun pc => match pc with {arms} | _ => ⟨K, [], [], [], []⟩")
     arms = " ".join(f"| {b} => {named('J', doc['memories'], k)}" for b, k in enumerate(doc["entry"]))
     out.append(f"def L : Nat → MemRel := fun pc => match pc with {arms} | _ => {{}}")
-    for b, block in enumerate(doc["blocks"]):
-        at, now = dict(old=0, new=0), (named("R", doc["relations"], doc["gamma"][b]), named("J", doc["memories"], doc["entry"][b]))
-        chain, terms = [], dict(old=[], new=[])
+    def chain(b, block, at, now, name):
+        """Write the theorem `name` about the rest of the block `b` from the positions `at`. Return its two lists of instructions."""
+        start, at, done, terms = now, dict(at), [], dict(old=[], new=[])
         for k, step in enumerate(block["steps"]):
             rule = step["rule"]
             require(rule in RULES, "memory step rule")
@@ -774,26 +828,56 @@ def render(doc, graphs, request):
             if rule in ("weave", "region"):
                 row["insts"] = lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
                                          for n, kind in lists["new" if rule == "weave" else "old"])
+            if rule in ("passed", "safe"):
+                side = "old" if rule == "passed" else "new"
+                found = sides[side].blocks[b][0][at[side] - 1]
+                require(kinds[side][b][at[side] - 1] == "pure" and found[0] == 1 and found[2][:2] == ("op", "G_UDIV")
+                        and all(a[0] == "in" for a in found[2][3]), "memory step division")
+                row["division"] = found[1], *(a[1] for a in found[2][3])
             to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])
             written = {s: lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
                                     for n, kind in lists[s]) for s in lists}
+            if rule == "between":
+                rows = [{"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind] for n, kind in lists["new"]]
+                first = names(step["first"], "first")
+                require(first <= len(rows), "memory step first")
+                row["insts"] = lean_list(rows[:first]), lean_list(rows[first:])
             body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))
-            out.append(f"theorem s_{b}_{k} : MemorySim {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
+            out.append(f"theorem s_{name}_{k} : MemorySim {now[0]} {now[1]} {written['old']} {written['new']} {to[0]} {to[1]} :=\n"
                        f"  {body}")
-            chain.append(f"s_{b}_{k}")
+            done.append(f"s_{name}_{k}")
             for s in lists:
                 terms[s].append(written[s])
             now = to
-        for s in ("old", "new"):
-            require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
         proof = "(.nil _ _)"
-        for name in reversed(chain):
-            proof = f"({name}.append {proof})"
+        for step in reversed(done):
+            proof = f"({step}.append {proof})"
         # `List.append` and not `++`: Lean needs much more time for the types of a long chain of `++`.
-        blocks = [f"⟨{''.join(f'(List.append {x} ' for x in terms[s])}[]{')' * len(terms[s])}, {lean_term(sides[s].blocks[b][1])}⟩"
-                  for s in ("old", "new")]
-        out.append(f"theorem blk_{b} : MemoryBlockSim contract G L (G {b}) (L {b}) {blocks[0]} {blocks[1]} :=\n"
-                   f"  .mk (D' := {now[0]}) (J := {now[1]}) {proof} {DECIDE}")
+        lists = {s: f"{''.join(f'(List.append {x} ' for x in terms[s])}[]{')' * len(terms[s])}" for s in ("old", "new")}
+
+        def claim(start, lists):
+            sides_of = " ".join(f"⟨{lists[s]}, {lean_term(sides[s].blocks[b][1])}⟩" for s in ("old", "new"))
+            return f"MemoryBlockSim contract G L {start[0]} {start[1]} {sides_of}"
+        if "cases" not in block:
+            for s in ("old", "new"):
+                require(at[s] == len(kinds[s][b]), "memory steps do not cover the block")
+            out.append(f"theorem {name} : {claim(start, lists)} :=\n  .mk (D' := {now[0]}) (J := {now[1]}) {proof} {DECIDE}")
+            return lists
+        parts, rests = [block["cases"][k] for k in ("same", "apart")], []
+        for tag, part in zip("sa", parts):
+            begin = now[0], named("J", doc["memories"], part["memory"])
+            rests.append((begin, chain(b, part["chain"], at, begin, name + tag)))
+        # Both cases have the same instructions. Their lists can have different parts.
+        rest = rests[0][1]
+        out.append(f"theorem {name}c : {claim(now, rest)} :=\n"
+                   f"  .cases (J₁ := {rests[0][0][1]}) (J₂ := {rests[1][0][1]}) {lean_test(block['cases']['test'])} {DECIDE} {name}s {name}a")
+        lists = {s: f"(List.append {lists[s]} {rest[s]})" for s in lists}
+        out.append(f"theorem {name} : {claim(start, lists)} :=\n  .after (D' := {now[0]}) (J' := {now[1]}) {proof} {name}c")
+        return lists
+    for b, block in enumerate(doc["blocks"]):
+        # The relations at the entry of the block are the values of `G` and `L`.
+        begin = named("R", doc["relations"], doc["gamma"][b]), named("J", doc["memories"], doc["entry"][b])
+        chain(b, block, dict(old=0, new=0), begin, f"blk_{b}")
     spine = "(.nil _)"
     for b in reversed(range(count)):
         spine = f"(.cons blk_{b} {spine})"
@@ -859,11 +943,14 @@ def render_refutation(graphs, inputs, ends, witness, request):
             "refutation permissions")
     traps = str(ends["new"]["kind"] == "undefined").lower()
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
+    # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
+    idle = region_unread.unread(sides["old"].blocks)
+    rule = f"MemoryProgram.not_refines_without (killSet {idle})" if idle else "MemoryProgram.not_refines_of_refutes"
     out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
            f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
            f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "
            f"probes := {rows_of(witness['probes'], 2, 'probes')} }}",
-           "theorem top : ¬ old.Refines contract new := MemoryProgram.not_refines_of_refutes (w := witness) " + DECIDE,
+           f"theorem top : ¬ old.Refines contract new := {rule} (w := witness) " + DECIDE,
            f"theorem ends : MemoryProgram.traps contract new witness = {traps} := " + DECIDE,
            "end Memory", TRAILER.format(statement="¬ _root_." + statement(memory))]
     return "\n".join(out) + "\n", sides, memory, "¬ " + statement(memory)

@@ -159,7 +159,11 @@
        "sequential"
       ]
      },
-     "modelVersion": "int",
+     "modelVersion": {
+      "enum": [
+       2
+      ]
+     },
      "observation": {
       "enum": [
        "returns-and-final-memory"
@@ -187,10 +191,34 @@
       "enum": [
        "checked-at-each-access"
       ]
+     },
+     "addressing": {
+      "enum": [
+       "spaces 0, 1 and 4 are one memory with equal addresses; 3 and 5 are each their own; a frame object is its own"
+      ]
+     },
+     "aliases": {
+      "enum": [
+       "ranges can overlap unless their addresses show the opposite; only a frame object without an escape is separate"
+      ]
+     },
+     "objects": {
+      "enum": [
+       "both sides start with equal permissions; an access without a permission or with a wrong alignment is undefined"
+      ]
+     },
+     "copies": {
+      "enum": [
+       "a copy with a partly undefined source makes its complete destination undefined"
+      ]
      }
     },
     "optional": {
-     "observed": "str",
+     "observed": {
+      "enum": [
+       "each byte of each address space at a return"
+      ]
+     },
      "spaces": {
       "list": "int"
      },
@@ -205,6 +233,9 @@
         "observed": "bool"
        }
       }
+     },
+     "pointers": {
+      "list": "int"
      }
     }
    },
@@ -220,6 +251,6 @@
   }
  },
  "defs": {},
- "revision": 6,
+ "revision": 7,
  "schema": "ComparisonContract/v1"
 }
