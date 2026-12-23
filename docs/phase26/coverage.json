@@ -2171,7 +2171,7 @@
      {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:IndexedLoad.expand_runs", "tests/test_memory_forms.py:Indexed", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_address_of_an_indexed_load"]},
      {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryStore.lean:MemoryEffect.indexed_runs", "tests/RegionStores.lean", "tests/test_stores.py:Indexed"]},
      {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_load_runs", "tests/test_memory_forms.py:Vectors", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_accesses_of_a_vector_load"]},
-     {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_store_runs", "tests/test_stores.py:Vectors", "tests/test_stores.py:Shapes.test_the_program_of_a_vector_access"]},
+     {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryVector.lean:MemoryEffect.vector_store_runs", "GMIR/MemoryVector.lean:MemoryContract.Entry.room", "tests/test_stores.py:Vectors", "tests/test_stores.py:Shapes.test_the_program_of_a_vector_access"]},
      {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"},
      {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryFlow.lean:MemoryProgram.refines_of_blocks", "GMIR/MemoryContext.lean:MemorySim.contextual", "tests/test_memory_forms.py:Flow", "tests/test_memory_context.py:Paths.test_the_condition_is_a_premise"]},
      {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"}
@@ -2218,9 +2218,9 @@
    "28A15": {
     "kind": "T/P/R",
     "subcases": [
-     {"id": "28A15.1", "text": "Store to load forwarding", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A15.1", "text": "Store to load forwarding", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySim.lean:MemorySim.oldLoad", "GMIR/MemoryResize.lean:MemorySim.weave", "tests/test_resize.py:Forward", "tests/test_resize.py:Parts"]},
      {"id": "28A15.2", "text": "A redundant load is removed", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Repeated", "tests/test_memory.py:Projection.test_the_programs_have_different_numbers_of_accesses", "tests/test_memory_forms.py:Flow"]},
-     {"id": "28A15.3", "text": "A dead store is removed", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
+     {"id": "28A15.3", "text": "A dead store is removed", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySim.lean:MemorySim.oldStore", "GMIR/MemoryResize.lean:MemorySim.split", "tests/test_resize.py:Dead"]},
      {"id": "28A15.4", "text": "The last visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]},
      {"id": "28A15.5", "text": "Equal results, and a new access that is not valid", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_a_new_access_is_undefined", "tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]}
     ]
@@ -2393,52 +2393,52 @@
    "28C10": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C10.1", "text": "Load after store of an equal width", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C10.2", "text": "The store is removed", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C10.1", "text": "Load after store of an equal width", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySim.lean:MemorySim.oldLoad", "tests/test_resize.py:Forward"]},
+     {"id": "28C10.2", "text": "The store is removed", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Forward.test_the_deleted_store_is_the_difference", "tests/test_resize.py:Forward"]}
     ]
    },
    "28C11": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C11.1", "text": "Store 0x11223344, load16 at p+1", "expected": "0x2233", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C11.2", "text": "The other order of the bytes", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C11.1", "text": "Store 0x11223344, load16 at p+1", "expected": "0x2233", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryResize.lean:MemorySim.weave", "GMIR/MemoryOrigin.lean:gather_sound", "tests/RegionResize.lean", "tests/test_resize.py:Parts"]},
+     {"id": "28C11.2", "text": "The other order of the bytes", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Parts", "tests/test_resize.py:Parts.test_a_changed_output_is_rejected", "tests/test_resize.py:Kernel.test_no_other_value"]}
     ]
    },
    "28C12": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C12.1", "text": "The second store covers the first", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C12.2", "text": "It covers a part", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C12.3", "text": "A load between is returned", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C12.4", "text": "One path has no second store", "expected": "REFUTED", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C12.1", "text": "The second store covers the first", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryResize.lean:MemRel.trim_sound", "tests/RegionResize.lean", "tests/test_resize.py:Dead", "tests/test_resize.py:Dead.test_the_covered_bytes_are_a_part_of_the_evidence"]},
+     {"id": "28C12.2", "text": "It covers a part", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Dead"]},
+     {"id": "28C12.3", "text": "A load between is returned", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Dead"]},
+     {"id": "28C12.4", "text": "One path has no second store", "expected": "REFUTED", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Dead"]}
     ]
    },
    "28C13": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28C13.1", "text": "Two adjacent accesses are one", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C13.2", "text": "Another object, padding, or a byte outside", "expected": "REFUTED or no verdict", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C13.1", "text": "Two adjacent accesses are one", "expected": "PROVED", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemoryResize.lean:MemRel.steady_sound", "GMIR/MemoryResize.lean:MemRel.grants_sound", "tests/RegionResize.lean", "tests/test_resize.py:Merged"]},
+     {"id": "28C13.2", "text": "Another object, padding, or a byte outside", "expected": "REFUTED or no verdict", "owner": "28C", "status": "PASS", "evidence": ["tests/test_resize.py:Merged.test_the_reasons_of_the_counterexamples", "tests/test_resize.py:Merged.test_an_unknown_end_of_the_range_has_no_verdict", "tests/test_resize.py:Kernel.test_no_byte_without_a_permission", "tests/test_resize.py:Kernel.test_no_range_without_an_end"]}
     ]
    },
    "28C14": {
     "kind": "T/P/G",
     "subcases": [
-     {"id": "28C14.1", "text": "No access is missing", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C14.2", "text": "Frame condition", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C14.3", "text": "Condition of an access", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C14.4", "text": "Address from another region", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C14.5", "text": "Equal registers and another memory", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C14.6", "text": "Independence without a proof", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C14.1", "text": "No access is missing", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:accesses_shown", "tests/RegionResize.lean", "tests/test_summary.py:Regions.test_a_smaller_summary_is_rejected", "tests/test_summary.py:Kernel.test_no_write_of_a_region_can_be_ignored"]},
+     {"id": "28C14.2", "text": "Frame condition", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:region_frame", "GMIR/MemorySummary.lean:MemorySim.region", "tests/test_summary.py:Regions", "tests/test_summary.py:Kernel.test_no_value_stays_known_without_the_frame_condition"]},
+     {"id": "28C14.3", "text": "Condition of an access", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["tests/test_summary.py:Regions", "tests/test_summary.py:Regions.test_a_smaller_summary_is_rejected", "tests/test_summary.py:Order.test_the_condition_of_a_branch"]},
+     {"id": "28C14.4", "text": "Address from another region", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:region_roots", "tests/test_summary.py:Regions.test_an_address_from_another_region_keeps_its_source", "tests/test_summary.py:Regions.test_an_address_from_a_load_has_no_range"]},
+     {"id": "28C14.5", "text": "Equal registers and another memory", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:region_reads", "GMIR/MemorySummary.lean:reads_matter", "tests/test_summary.py:Regions"]},
+     {"id": "28C14.6", "text": "Independence without a proof", "expected": "Lean theorem or no verdict", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:order_sound", "tests/test_summary.py:Regions", "tests/test_summary.py:Kernel.test_no_write_of_a_region_can_be_ignored"]}
     ]
    },
    "28C15": {
     "kind": "T/I",
     "subcases": [
-     {"id": "28C15.1", "text": "Load, then store in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C15.2", "text": "Store, then load in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C15.3", "text": "Access in a branch", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28C15.4", "text": "Accesses in a loop", "expected": "the order and the condition are in the representation", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28C15.5", "text": "Two regions with one object", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "NOT RUN"}
+     {"id": "28C15.1", "text": "Load, then store in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:order_sound", "tests/test_summary.py:Order.test_read_then_write", "tests/test_summary.py:Order.test_a_lost_order_is_rejected"]},
+     {"id": "28C15.2", "text": "Store, then load in one region", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "PASS", "evidence": ["GMIR/MemorySummary.lean:order_sound", "tests/test_summary.py:Order.test_write_then_read", "tests/test_summary.py:Order.test_a_lost_order_is_rejected"]},
+     {"id": "28C15.3", "text": "Access in a branch", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "PASS", "evidence": ["tests/test_summary.py:Order.test_the_condition_of_a_branch"]},
+     {"id": "28C15.4", "text": "Accesses in a loop", "expected": "the order and the condition are in the representation", "owner": "28D", "status": "PASS", "evidence": ["tests/test_summary.py:Order.test_the_accesses_of_a_loop", "tests/test_summary.py:Order.test_a_lost_order_is_rejected"]},
+     {"id": "28C15.5", "text": "Two regions with one object", "expected": "the order and the condition are in the representation", "owner": "28C", "status": "PASS", "evidence": ["tests/test_summary.py:Order.test_two_regions_with_one_object"]}
     ]
    },
    "28D01": {

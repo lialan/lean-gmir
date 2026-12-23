@@ -36,10 +36,10 @@ example : stored (regs 10) 4 = none := by decide +kernel
 
 -- 28C04, 28A13: what the instructions of the importer do, for each vector store.
 example {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat} {A : List MemoryInst} (h : e.vector b l c = some A)
-    (kind : e.kind = .store) (x y : World) (fits : ∀ a, e.cell x.regs = some a → a + e.size ≤ 2 ^ e.aw)
+    (kind : e.kind = .store) (x y : World) (room : ∀ i, e.place.base ≠ none → 2 ^ e.aw ≤ i → x.mem.access e.place.view i = 0)
     (run : MemoryRuns A x (some y)) : ∃ a, e.whole x = some a ∧
       y.mem = x.mem.storeLanes e.place.store a b e.big (l.map fun p => x.regs (8 * b) p.2) := by
-  have g := MemoryEffect.vector_store_runs h kind x fits
+  have g := MemoryEffect.vector_store_runs h kind x room
   split at g
   · cases (g _).1 run
   · rename_i a found

@@ -4,18 +4,19 @@
 lowest address. `ModelPairs` compares each verdict of a case module with it. A proof is compared for random entry states.
 For a refutation, the entry state of the kernel theorem must be a counterexample here too.
 """
-from concurrent.futures import ThreadPoolExecutor
 import json
 import random
 import re
 from unittest.mock import patch
 
 import memory_cases
+import region_fixtures as fx
 import region_memory
 import region_memory_search
 import region_program
 import test_memory
 import test_stores
+from slots import each
 from test_memory import FRAME, State, width
 
 ACCESS = re.compile(r"(?:(%\w+):_\((<\d+ x )?i(\d+)>?\) = )?G_(?:ZEXT)?(LOAD|STORE) (?:(%\w+)\((?:<\d+ x )?i\d+>?\), )?(%\w+)\(p\d\) :: "
@@ -185,7 +186,7 @@ class WrongSearch:
     def verdict(self, pair):
         graphs, made = test_memory.documents("f", *pair[:2])
         try:
-            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=300)
+            region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)
         except region_memory_search.Failure:
             return "no proof"
         except region_program.Rejected as exc:
@@ -194,10 +195,9 @@ class WrongSearch:
 
     def refused(self, pairs, target, **wrong):
         """Without the wrong rules the search has no proof. With them the kernel refuses the proposal."""
-        with ThreadPoolExecutor(test_memory.JOBS) as pool:
-            self.assertEqual(list(pool.map(self.verdict, pairs)), ["no proof"] * len(pairs))
-            with patch.multiple(target, **wrong):
-                self.assertEqual(list(pool.map(self.verdict, pairs)), ["rejected"] * len(pairs), list(wrong))
+        self.assertEqual(each(self.verdict, pairs), ["no proof"] * len(pairs))
+        with patch.multiple(target, **wrong):
+            self.assertEqual(each(self.verdict, pairs), ["rejected"] * len(pairs), list(wrong))
 
 
 def compare(old, new, rng, count=400):

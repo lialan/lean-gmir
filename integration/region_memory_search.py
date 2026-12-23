@@ -12,8 +12,9 @@ the planner tries the rules in a fixed order and goes back if the rest of the bl
 The first search starts each block without facts about memory. If it finds no proof, a second search gives each block
 the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.lean). An edge from a block that changes a
 fact removes it, so a loop needs more than one round. A third search follows if a range with different bytes could lose its
-root register. region_alias_search.py finds the alias facts, and
-region_flow_search.py the facts that go through a PHI and the facts of a value from two sources.
+root register. region_alias_search.py finds the alias facts, region_flow_search.py the facts that go through a PHI and the
+facts of a value from two sources, region_weave_search.py the accesses with other sizes, and region_summary.py the effect of a
+complete region.
 """
 from itertools import chain, islice, product
 import random
@@ -38,7 +39,7 @@ from region_core.exec import POISON
 from region_core.schema import stamp
 from region_program import LOCATIONS, can_trap, location, width
 
-STEPS = 4000
+STEPS = 8000
 # The steps after a first proof of a block that leaves a new difference of the memories, to find one that leaves none.
 TIDY = 200
 # The first entry state with pointers a few bytes apart.
@@ -411,6 +412,11 @@ class Planner:
             more = bulk.distant(mem, old, a[1] if a is not None and a[0] == "access" else None)
             if more:
                 yield step("distant", 0, 0, found, more[1], test=more[0])
+                return
+            gone = next((h for h in mem.held if h[3] and h[0] in mem.dirty and self.poisoned(mem, old, h[1], h[2])), None)
+            if gone:
+                yield step("fade", 0, 0, found, mem.but(dirty=[d for d in mem.dirty if d != gone[0]]), span=weaves.document(gone[0]),
+                           same=[list(gone[1:3])])
                 return
             more = self.implied(found, mem, live[j])
             if more:

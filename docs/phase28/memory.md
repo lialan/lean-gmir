@@ -115,10 +115,11 @@ The document `memory.json` has this relation for the entry of each block (`entry
 | `known`, `narrow`, `choose`, `forgetSite` | [loads.md](loads.md) | Known bits of loaded values |
 | `passed`, `safe`, `cases`, `distant`, `rewrite`, `between`, `newSite` | [bulk.md](bulk.md) | Copies, moves and unused choices |
 | `merge` | [forms.md](forms.md) | Known bits of a value from two values |
-| `weave`, `split` | [resize.md](resize.md) | Values and stores in parts |
-| `region` | [MemorySummary.lean](../../GMIR/MemorySummary.lean) | A complete region of the old side in one step |
 | `learn` | `MemorySim.learn` | Ranges without a common byte, and values that come from several stores ([stores.md](stores.md)) |
 | `poison` | `MemorySim.poison` | A poison register of the old function stands for each value of the new function |
+| `fade` | `MemorySim.fade` | The new function can have any bytes where the old function stored poison |
+| `weave`, `split` | `MemorySim.weave`, `MemorySim.split` | Accesses with other sizes ([resize.md](resize.md)) |
+| `region` | `MemorySim.region` | A complete region of the old function that the new function does not have ([summary.md](summary.md)) |
 | `forgetChoice` | `MemorySim.forgetChoice` | A dead `G_IMPLICIT_DEF` or `G_FREEZE` that only the old function has |
 
 `Inst.fold` calculates an operation with constant operands. A `certified` step reads constants of the new side, so a relation of the
@@ -193,7 +194,7 @@ These subcases need an operation of a later package. The field `owner` in
 | Owner | Subcases |
 | --- | --- |
 | 28B | 28A13.2, .4, .6, .9; 28A14.2, .4, .6, .9; 28A15.2 |
-| 28C | 28A13.3, .5, .7; 28A14.3, .5, .7: closed in [stores.md](stores.md). 28A15.1, 28A15.3 |
+| 28C | 28A13.3, .5, .7; 28A14.3, .5, .7: closed in [stores.md](stores.md). 28A15.1, 28A15.3: closed in [resize.md](resize.md) |
 | 28D | 28A13.8, .10; 28A14.8, .10 |
 
 The pairs `forward*`, `load_twice*`, `dead_store*`, `branch*` and `loop*` already run here. They show that the theorem of this stage covers

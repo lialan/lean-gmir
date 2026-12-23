@@ -129,6 +129,25 @@ example : MemRel.evidence { range 4 with bits := [] } word = false := by decide 
 example (J : MemRel) (s : Regs) (mo mn : MemoryState) (h : J.Holds s mo mn) (x : Apart) (e : J.evidence x = true) : x.Holds s :=
   evidence_sound h.facts h.bits h.defs e
 
+-- 28C04, 28A13: what the instructions of a vector store do, for each address space and each object of the entry state. If they
+-- have a result, the complete range is valid and each lane has its bytes.
+example {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat} {A : List MemoryInst} (h : e.vector b l c = some A)
+    (kind : e.kind = .store) {C : MemoryContract} {s : Regs} {m : MemoryState} (entry : C.Entry m)
+    (object : ∀ k q, e.place = .frame k q → ∃ f, C.frames[k]? = some f ∧ f.size ≤ 2 ^ e.aw) {y : World}
+    (run : MemoryRuns A ⟨s, m⟩ (some y)) : ∃ a, e.whole ⟨s, m⟩ = some a ∧
+      y.mem = m.storeLanes e.place.store a b e.big (l.map fun p => s (8 * b) p.2) := by
+  have g := MemoryEffect.vector_store_runs h kind ⟨s, m⟩ fun i base le => by
+    cases p : e.place with
+    | space n => rw [p] at base; exact absurd rfl base
+    | frame k q => obtain ⟨f, at', small⟩ := object k q p; exact entry.room at' small le
+  cases w : e.whole ⟨s, m⟩ with
+  | none => rw [w] at g; cases (g _).1 run
+  | some a =>
+    rw [w] at g
+    obtain ⟨u, g, _⟩ := g
+    cases (g _).1 run
+    exact ⟨a, rfl, rfl⟩
+
 /-- 28C09: memory has the value of register 2 at p. -/
 def held : MemRel := { held := [⟨at' 0 4, false, 32, 2, true⟩] }
 def store (addr : Nat) : MemoryEffect :=

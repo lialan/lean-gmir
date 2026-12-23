@@ -162,7 +162,11 @@
        },
        "after": {
         "list": "int"
-       }
+       },
+       "size": "int",
+       "align": "int",
+       "observed": "bool",
+       "origin": "int"
       }
      }
     },
@@ -325,6 +329,6 @@
    }
   }
  },
- "revision": 8,
+ "revision": 9,
  "schema": "MemoryComposition/v1"
 }

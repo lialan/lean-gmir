@@ -6,16 +6,19 @@ byte_model.py. In `Kernel` one rule of the search is wrong, and Lean refuses eac
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import ModelPairs, WrongSearch, select
+from byte_model import ModelPairs, WrongSearch, model_check, select
+import region_fixtures as fx
 import region_weave_search
 import resize_cases
 import store_cases
 import test_memory
+import test_stores
 from flag_cases import OPEN, PROVED, REFUTED
 
 CASES = resize_cases.build()
 
 
+@fx.real_library_check
 class Forward(ModelPairs, unittest.TestCase):
     """28C10: a load gets the stored value. The store stays."""
     TABLE, IDS = resize_cases, ("28C10",)
@@ -24,6 +27,7 @@ class Forward(ModelPairs, unittest.TestCase):
         self.assertTrue(self.witness("forward_deleted")[1]["probes"])
 
 
+@fx.real_library_check
 class Parts(ModelPairs, unittest.TestCase):
     """28C11: a load gets a part of a stored value, or parts of several values."""
     TABLE, IDS = resize_cases, ("28C11",)
@@ -47,6 +51,7 @@ class Parts(ModelPairs, unittest.TestCase):
         self.rejected("part_two", "memory.json", parts, "Lean rejected")
 
 
+@fx.real_library_check
 class Dead(ModelPairs, unittest.TestCase):
     """28C12: a later store writes each byte before something reads it."""
     TABLE, IDS = resize_cases, ("28C12",)
@@ -69,6 +74,7 @@ class Dead(ModelPairs, unittest.TestCase):
         self.rejected("dead_over", "memory.json", whole, "Lean rejected")
 
 
+@fx.real_library_check
 class Merged(ModelPairs, unittest.TestCase):
     """28C13: neighbors become one access, and one access becomes neighbors."""
     TABLE, IDS = resize_cases, ("28C13",)
@@ -102,7 +108,17 @@ class Table(unittest.TestCase):
         for i in resize_cases.ID:
             self.assertLessEqual({PROVED, REFUTED}, {x[2] for x in select(resize_cases, (i,)).values()}, i)
 
+    def test_the_model_finds_the_expected_results(self):
+        """Without the product and without Lean."""
+        self.assertEqual({n: {True: REFUTED, False: PROVED}[bad] for n, bad in model_check(resize_cases).items()},
+                         {n: c[2] for n, c in CASES.items() if c[2] in (PROVED, REFUTED)})
 
+
+class Verifier(test_stores.Verifier):
+    TABLE = resize_cases
+
+
+@fx.real_library_check
 class Kernel(WrongSearch, unittest.TestCase):
     def pairs(self, *names):
         return [CASES[n] for n in names]

@@ -86,10 +86,12 @@ COMPARED = """
     test_region_report
     test_region_schedule
     test_regions
+    test_resize
     test_scalar_pairs
     test_shifts
     test_slices
     test_stores
+    test_summary
     test_vector_stores
 """.split()
 # These modules can reach the checker, but they have no request that two checkouts can answer.
@@ -111,7 +113,8 @@ EXCLUDED = dict(
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
 OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
-           historical_cases="test_historical_loads", store_cases="test_stores")
+           historical_cases="test_historical_loads", store_cases="test_stores", resize_cases="test_resize",
+           summary_cases="test_summary")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.
@@ -125,7 +128,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("batch_a batch_c bench_library_cache bench_regions bench_wordsym float_captures float_pairs float_reference form_probes legal_mir library_isolation live_repo matrix production_requests "
+TOOLS = set("batch_a batch_c bench_library_cache bench_regions bench_wordsym byte_model float_captures float_pairs float_reference form_probes legal_mir library_isolation live_repo matrix production_requests "
             "float_verdicts region_fixtures run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}

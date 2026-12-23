@@ -35,7 +35,7 @@ from test_region_report import replay
 from test_regions import gmir
 
 CASES = memory_cases.build()
-JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/byte_model.py uses it.
+JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/test_memory_kernel.py uses it.
 SEGMENT = {0: 0, 1: 0, 4: 0, 3: 3, 5: 5}
 # The frame objects: place in space 5 and size. No input pointer of space 5 is near them.
 FRAME = {0: (0x8000, 16), 1: (0x8010, 8)}

@@ -35,7 +35,7 @@ The contract also has `spaces`, `pointers` (the width of the pointers of each sp
 | Semantic profile | The suffix `+sequential-memory-v2`, for each pair with a memory effect, also if the effect has no model |
 | Semantic key of a claim | The digest of the complete contract |
 | Region pairs and local statements | `contractHash` and `profile` |
-| `MemoryComposition/v1`, revision 7 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
+| `MemoryComposition/v1`, revision 9 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
 | `EvidenceManifest/v1`, revision 5 | `memoryModel`. Null says that the pair has no memory contract. It does not say that the pair has no memory effect. |
 
 Strict replay derives the contract again from the stored MIR and from the model of the checker. Then

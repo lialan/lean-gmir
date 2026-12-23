@@ -117,6 +117,7 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("memory_forms", x) for x in ("Indexed", "Vectors", "Joins", "Flow")),
     *(("memory_context", x) for x in ("Paths", "Values", "Kept")),
     *(("historical_loads", x) for x in ("Historical", "Demonstration", "Mutants")),
+    *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged", "Kernel")), *(("summary", x) for x in ("Regions", "Order", "Kernel")),
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")

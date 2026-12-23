@@ -83,16 +83,19 @@ it, from P to G: the first expectation for `part_load` was wrong.
 | --- | --- |
 | 28C04 | `MemoryEffect.vector_store_runs`, `storeLanes_get`, `storeLanes_other` T. `round_low`, `round_high`, `round_vector`, `merged`, `split`, `poison_other`, `poison_filled`, `align_weaker`, `dead`, `local`, `frame`, `path` P. `round_high_wrong`, `round_deleted`, `swapped`, `merged_swapped`, `split_missing`, `neighbour`, `poison_made`, `poison_whole`, `align_stronger`, `dead_part`, `path_always` R. |
 | 28C10 | `forward`, `forward_back`, `forward_frame`, `forward_local`, `forward_path` P, `forward_deleted`, `forward_wrong` R |
-| 28C11 | The bits of the part T. `part_word`, `part_any`, `part_two`, `part_over`, `part_load_join`, `part_load_split` P, `part_word_swapped`, `part_word_deleted`, `part_any_high`, `part_two_swapped`, `part_over_stale`, `part_over_place`, `part_load_offset`, `part_load_join_swapped`, `part_load_join_stale`, `part_load_split_wrong` R |
+| 28C11 | The bits of the part T. `part_word`, `part_any`, `part_two`, `part_over`, `part_load_join`, `part_load_split` P, `part_word_swapped`, `part_word_deleted`, `part_any_high`, `part_two_swapped`, `part_over_stale`, `part_over_place`, `part_load_offset`, `part_load_join_swapped`, `part_load_join_stale`, `part_load_split_wrong` R, `part_load`, `part_aligned` G |
 | 28C12 | `split` T. `dead_full`, `dead_wide`, `dead_two*`, `dead_read_forward`, `dead_read_apart`, `dead_paths`, `dead_loop`, `dead_over` P, `dead_part`, `dead_over_part`, `dead_first_kept`, `dead_read`, `dead_read_any`, `dead_paths_skipped`, `dead_paths_part`, `dead_loop_part` R |
 | 28C13 | Alignment, permission and end of the range T. `merge_halves`, `merge_halves_order`, `merge_halves_back`, `merge_bytes*`, `merge_constants`, `merge_local`, `merge_between_apart`, `merge_paths` P, `merge_hole`, `merge_two_objects`, `merge_load_beyond`, `merge_load_hole`, `merge_weak_aligned`, `merge_halves_swapped`, `merge_constants_order`, `merge_between`, `merge_paths_skipped` R, `merge_weak`, `merge_weak_local`, `merge_values` G |
 | 28A13 vector store | `MemoryEffect.vector_store_runs` T, the pairs of 28C04 |
 | 28A14 vector store | `new_store`, `new_range` R by the new bytes, `align_stronger` R by the complete range, `gap_*` G, `test_a_smaller_effect_is_rejected` |
 | 28A15 with C | `forward*`, `dead_*`, `merge_*`: the two sides have different numbers of accesses |
-| Only the memory is different | `forward_deleted`, `dead_first_kept`, `split_missing` R |
+| Only the memory is different | `forward_deleted` R by a byte of the memory, `dead_first_kept`, `merge_halves_swapped`, `split_missing` R |
+| Facts across blocks | `forward_path`, `dead_paths`, `dead_loop`, `merge_paths` P, `dead_paths_skipped`, `dead_loop_part`, `merge_paths_skipped` R |
 
 An interpreter of the MIR text ([byte_model.py](../../tests/byte_model.py)) that shares no
-code with the pipeline checks each P and R. It reads a vector access as one access.
+code with the pipeline checks each P and R. It reads a vector access as one access. `Table` also runs it on random entry
+states without the product, and finds each expected result. `Verifier` gives both sides of each pair of `resize_cases.py` to
+the machine verifier of LLVM.
 
 ## Commands
 

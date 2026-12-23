@@ -435,12 +435,12 @@ theorem MemRel.trim_sound {J : MemRel} {so : Regs} {mo mn : MemoryState} (h : J.
       have own := d.byte_has (s := so) (i := b - d.at so) fun w r' er => by have := fd w r' er; omega
       rw [show d.at so + (b - d.at so) = b by omega, ← p] at own
       refine ⟨d.byte (b - d.at so), List.mem_flatMap.2 ⟨d, m, ?_⟩, own⟩
-      rw [if_neg c, if_pos k]
+      rw [ite_eq_right c, ite_eq_left k]
       refine List.mem_filter.2 ⟨List.mem_map.2 ⟨b - d.at so, List.mem_range.2 (by omega), rfl⟩, ?_⟩
       cases y : l.covers (d.byte (b - d.at so)) with
       | false => rfl
       | true => exact absurd (l.covers_sound y so fits own) out
-    · exact ⟨d, List.mem_flatMap.2 ⟨d, m, by rw [if_neg c, if_neg k]; exact List.mem_singleton.2 rfl⟩, has⟩
+    · exact ⟨d, List.mem_flatMap.2 ⟨d, m, by rw [ite_eq_right c, ite_eq_right k]; exact List.mem_singleton.2 rfl⟩, has⟩
 
 /-! ## One new instruction -/
 

@@ -1,8 +1,8 @@
-import GMIR.MemorySites
+import GMIR.MemoryForms
 import GMIR.MemoryStore
 
 /-!
-Loads and stores of a vector of fixed length (Phase 2.8, C1, 28C04).
+Loads and stores of a vector of fixed length (Phase 2.8, C1, 28C04; 28A13 and 28A14 for the vector load).
 
 **One semantics.** `MemoryEffect.run` stays the only definition that reads or writes memory. `MemoryEffect.vector` is a list
 of instructions with plain effects: for each lane the address and one access, and then one load of the complete range into a
@@ -18,10 +18,9 @@ register that nothing uses. `vector_store_runs` and `vector_load_runs` state the
 not. This load has undefined behavior in that case. It is not necessary if the alignment is at least the size of the vector
 (`c = none`): then an aligned address is never near the end.
 
-**Frame objects.** An address of a frame object is an offset from the register of the object, and this offset goes around the
-address space at another place than the address. So the theorems need `fits`: the offsets of the access do not go around.
-`cell_fits` gives it for each address space. For a frame object it is true for each access inside an object that is not larger
-than its address space.
+**Frame objects.** An address in a frame object counts from the start of the object, and the alignment says nothing about this
+distance. So a vector access to a frame object always has the load. No object is larger than the address space (`room` in
+the theorems), so a range that goes around the end has a byte without permission.
 -/
 
 namespace GMIR
@@ -50,7 +49,7 @@ def MemoryEffect.rangeInsts (e : MemoryEffect) : Option Nat → List MemoryInst
 def MemoryEffect.vectorOK (e : MemoryEffect) (b : Nat) (l : List (Nat × Nat)) (c : Option Nat) : Bool :=
   (match e.place with
     | .space _ => true
-    | .frame _ q => l.all fun p => p.1 != q && (e.kind == .store || (8 * b, p.2) != (e.aw, q))) &&
+    | .frame _ q => c.isSome && l.all fun p => p.1 != q && (e.kind == .store || (8 * b, p.2) != (e.aw, q))) &&
   decide (2 ≤ l.length) && decide (0 < b) && e.size == l.length * b && e.lanes == l.length &&
   (e.laneInsts b 0 l).all MemoryInst.ok &&
   l.all (fun p => p.1 != e.addr && l.all fun q => (8 * b, q.2) != (e.aw, p.1)) &&
@@ -123,108 +122,7 @@ theorem allows_split (m : MemoryState) (l v a n k : Nat) :
       rwa [show a + n + (i - n) = a + i by omega] at this
 
 section
-variable {e : MemoryEffect} {b k t r a : Nat} {v : BitVec e.aw} {y : World}
-
-/-- The position of the address `v` in the store. -/
-def MemoryEffect.start (e : MemoryEffect) (s : Regs) (v : BitVec e.aw) : Option Nat :=
-  match e.place with
-  | .space _ => some v.toNat
-  | .frame _ q => match s e.aw q with
-    | .poison => none
-    | .val c => some (v - c).toNat
-
-theorem MemoryEffect.cell_eq (e : MemoryEffect) (s : Regs) : e.cell s = match s e.aw e.addr with
-    | .poison => none
-    | .val v => if v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw then e.start s v else none := by
-  cases h : s e.aw e.addr with
-  | poison => simp only [MemoryEffect.cell, h]
-  | val v =>
-    cases p : e.place with
-    | space n => simp only [MemoryEffect.cell, MemoryEffect.start, h, p]
-    | frame n q => cases c : s e.aw q <;> simp only [MemoryEffect.cell, MemoryEffect.start, h, p, c]
-
-theorem MemoryEffect.cell_poison {e : MemoryEffect} {s : Regs} (h : s e.aw e.addr = .poison) : e.cell s = none := by
-  simp only [MemoryEffect.cell_eq, h]
-
-theorem MemoryEffect.cell_val {e : MemoryEffect} {s : Regs} {v : BitVec e.aw} (h : s e.aw e.addr = .val v) :
-    e.cell s = if v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw then e.start s v else none := by
-  simp only [MemoryEffect.cell_eq, h]
-
-theorem MemoryEffect.start_lane (e : MemoryEffect) (b k t r : Nat) (s : Regs) (v : BitVec e.aw) :
-    (e.lane b k t r).start s v = e.start s v := by
-  obtain ⟨_, p, aw, addr⟩ := e
-  delta MemoryEffect.start
-  delta MemoryEffect.lane
-  cases p with
-  | space n => rfl
-  | frame n q => first | rfl | (cases h : s aw q <;> first | rfl | (simp only [h]; done) | (simp only [h]; rfl))
-
-theorem MemoryEffect.start_range (e : MemoryEffect) (c : Nat) (s : Regs) (v : BitVec e.aw) :
-    (e.range c).start s v = e.start s v := by
-  obtain ⟨_, p, aw, addr⟩ := e
-  delta MemoryEffect.start
-  delta MemoryEffect.range
-  cases p with
-  | space n => rfl
-  | frame n q => first | rfl | (cases h : s aw q <;> first | rfl | (simp only [h]; done) | (simp only [h]; rfl))
-
-/-- The load of the complete range has the address of the access. -/
-theorem MemoryEffect.cell_range (e : MemoryEffect) (c : Nat) (s : Regs) : (e.range c).cell s = e.cell s := by
-  cases h : s e.aw e.addr with
-  | poison => exact (MemoryEffect.cell_poison (e := e.range c) (s := s) h).trans (MemoryEffect.cell_poison h).symm
-  | val v =>
-    refine (MemoryEffect.cell_val (e := e.range c) (s := s) (v := v) h).trans (.trans ?_ (MemoryEffect.cell_val h).symm)
-    show (if v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw then (e.range c).start s v else none) = _
-    rw [MemoryEffect.start_range]
-
-/-- The registers keep the register of the frame object. -/
-def MemoryEffect.sameBase (e : MemoryEffect) (s s' : Regs) : Prop :=
-  match e.place with
-  | .space _ => True
-  | .frame _ q => s' e.aw q = s e.aw q
-
-theorem MemoryEffect.start_congr {s s' : Regs} (h : e.sameBase s s') (v : BitVec e.aw) : e.start s' v = e.start s v := by
-  cases p : e.place with
-  | space n => unfold MemoryEffect.start; simp only [p]
-  | frame n q =>
-    unfold MemoryEffect.sameBase at h
-    simp only [p] at h
-    unfold MemoryEffect.start
-    simp only [p, h]
-
-/-- An address that is `d` bytes later has a position that is `d` bytes later. -/
-theorem MemoryEffect.start_add {s : Regs} {d : Nat} (hs : e.start s v = some a) (fits : v.toNat + d < 2 ^ e.aw)
-    (room : a + d < 2 ^ e.aw) : e.start s (v + BitVec.ofNat e.aw d) = some (a + d) := by
-  have add : ∀ u : BitVec e.aw, u.toNat + d < 2 ^ e.aw → (u + BitVec.ofNat e.aw d).toNat = u.toNat + d := by
-    intro u h
-    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.add_mod_mod, Nat.mod_eq_of_lt h]
-  cases p : e.place with
-  | space n =>
-    have st : ∀ u, e.start s u = some u.toNat := fun u => by unfold MemoryEffect.start; simp only [p]
-    rw [st v] at hs
-    cases hs
-    rw [st]
-    exact congrArg some (add v fits)
-  | frame n q =>
-    cases c : s e.aw q with
-    | poison =>
-      have st : e.start s v = none := by unfold MemoryEffect.start; simp only [p, c]
-      rw [st] at hs
-      cases hs
-    | val c' =>
-      have st : ∀ u, e.start s u = some (u - c').toNat := fun u => by unfold MemoryEffect.start; simp only [p, c]
-      rw [st v] at hs
-      cases hs
-      rw [st]
-      have move : v + BitVec.ofNat e.aw d - c' = v - c' + BitVec.ofNat e.aw d := by
-        rw [BitVec.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.add_comm (BitVec.ofNat _ _), BitVec.add_assoc]
-      exact congrArg some ((congrArg BitVec.toNat move).trans (add (v - c') room))
-
-/-- The registers of a lane are not the register of the frame object. -/
-def MemoryEffect.offBase (e : MemoryEffect) (b : Nat) (p : Nat × Nat) : Prop :=
-  match e.place with
-  | .space _ => True
-  | .frame _ q => p.1 ≠ q ∧ (e.kind = .store ∨ (8 * b, p.2) ≠ (e.aw, q))
+variable {e : MemoryEffect} {b k t r n a : Nat} {y : World}
 
 /-- The register of the address of a lane. -/
 def laneRegs (e : MemoryEffect) (b k t : Nat) (s : Regs) : Regs :=
@@ -241,109 +139,163 @@ theorem runAll_lane (l : List (Nat × Nat)) :
   rw [p]
   rfl
 
-theorem laneRegs_base (off : e.offBase b (t, r)) : e.sameBase y.regs (laneRegs e b k t y.regs) := by
-  unfold MemoryEffect.offBase at off
-  unfold MemoryEffect.sameBase
+/-- The cell depends on these fields only. -/
+theorem MemoryEffect.cell_eq {e f : MemoryEffect} (aw : f.aw = e.aw) (addr : f.addr = e.addr) (size : f.size = e.size) (align : f.align = e.align)
+    (place : f.place = e.place) (s : Regs) : f.cell s = e.cell s := by
+  cases e; cases f
+  dsimp only at aw addr size align place
+  subst aw addr size align place
+  unfold MemoryEffect.cell
+  dsimp only
   split
-  · trivial
-  · rename_i p; rw [p] at off; exact Regs.set_other _ _ _ _ _ _ fun ⟨_, h⟩ => off.1 h.symm
+  · rfl
+  · split
+    · split
+      · rfl
+      · split <;> rfl
+    · rfl
 
-theorem lane_cell (hs : e.start y.regs v = some a) (hv : y.regs e.aw e.addr = .val v) (al : v.toNat % e.align = 0)
-    (fits : v.toNat + k * b + b ≤ 2 ^ e.aw) (room : a + k * b + b ≤ 2 ^ e.aw) (pos : 0 < b) (off : e.offBase b (t, r)) :
-    (e.lane b k t r).cell (laneRegs e b k t y.regs) = some (a + k * b) := by
-  have at' : laneRegs e b k t y.regs e.aw t = .val (v + BitVec.ofNat e.aw (k * b)) := by
-    unfold laneRegs; rw [Regs.set_same, hv]; rfl
-  have num : (v + BitVec.ofNat e.aw (k * b)).toNat = v.toNat + k * b := by
-    rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.add_mod_mod, Nat.mod_eq_of_lt (by omega)]
-  have ok : (v.toNat + k * b) % Nat.gcd e.align (k * b) = 0 :=
-    Nat.mod_eq_zero_of_dvd (Nat.dvd_add (Nat.dvd_trans (Nat.gcd_dvd_left ..) (Nat.dvd_of_mod_eq_zero al)) (Nat.gcd_dvd_right ..))
-  have good : (v + BitVec.ofNat e.aw (k * b)).toNat % Nat.gcd e.align (k * b) = 0 ∧
-      (v + BitVec.ofNat e.aw (k * b)).toNat + b ≤ 2 ^ e.aw := by
-    rw [num]; exact ⟨ok, fits⟩
-  rw [MemoryEffect.cell_val (e := e.lane b k t r) (s := laneRegs e b k t y.regs) (v := v + BitVec.ofNat e.aw (k * b)) at',
-    MemoryEffect.start_lane, MemoryEffect.start_congr (laneRegs_base off)]
-  exact (ite_eq_left good).trans (MemoryEffect.start_add hs (by omega) (by omega))
+/-- The cell of the lane `k`, from the cell of the complete range. -/
+theorem lane_cell (size : e.size = n * b) (c : e.cell y.regs = some a) (fits : a + e.size ≤ 2 ^ e.aw) (pos : 0 < b) (lt : k < n)
+    (base : ∀ q, e.place.base = some q → t ≠ q) : (e.lane b k t r).cell (laneRegs e b k t y.regs) = some (a + k * b) := by
+  have le : (k + 1) * b ≤ n * b := Nat.mul_le_mul_right _ lt
+  rw [Nat.succ_mul] at le
+  rw [size] at fits
+  have at' : laneRegs e b k t y.regs e.aw t = Op.add.eval (y.regs e.aw e.addr) (.val (BitVec.ofNat e.aw (k * b))) := Regs.set_same ..
+  have keep : ∀ q, e.place.base = some q → laneRegs e b k t y.regs e.aw q = y.regs e.aw q :=
+    fun q h => Regs.set_other _ _ _ _ _ _ fun ⟨_, g⟩ => base q h g.symm
+  unfold MemoryEffect.cell at c
+  unfold MemoryEffect.cell MemoryEffect.lane
+  dsimp only at c ⊢
+  rw [at']
+  cases h : y.regs e.aw e.addr with
+  | poison => rw [h] at c; simp at c
+  | val x =>
+    rw [h] at c
+    dsimp only at c
+    split at c
+    · rename_i ok
+      obtain ⟨al, range⟩ := ok
+      rw [size] at range
+      have small : k * b < 2 ^ e.aw := by omega
+      have num : (x + BitVec.ofNat e.aw (k * b)).toNat = x.toNat + k * b := by
+        rw [BitVec.toNat_add, BitVec.toNat_ofNat, Nat.mod_eq_of_lt small, Nat.mod_eq_of_lt (by omega)]
+      have good : (x + BitVec.ofNat e.aw (k * b)).toNat % Nat.gcd e.align (k * b) = 0 ∧
+          (x + BitVec.ofNat e.aw (k * b)).toNat + b ≤ 2 ^ e.aw := by
+        rw [num]
+        refine ⟨Nat.mod_eq_zero_of_dvd (Nat.dvd_add ?_ (Nat.gcd_dvd_right _ _)), by omega⟩
+        exact Nat.dvd_trans (Nat.gcd_dvd_left _ _) (Nat.dvd_of_mod_eq_zero al)
+      rw [show Op.add.eval (.val x) (.val (BitVec.ofNat e.aw (k * b))) = .val (x + BitVec.ofNat e.aw (k * b)) from rfl]
+      dsimp only
+      rw [ite_eq_left good]
+      cases p : e.place with
+      | space n =>
+        rw [p] at c
+        simp only [Option.some.injEq] at c ⊢
+        rw [num, c]
+      | frame n q =>
+        rw [p] at c
+        dsimp only at c ⊢
+        rw [keep q (by rw [p]; rfl)]
+        cases z : y.regs e.aw q with
+        | poison => rw [z] at c; simp at c
+        | val d =>
+          rw [z] at c
+          simp only [Option.some.injEq] at c ⊢
+          rw [show x + BitVec.ofNat e.aw (k * b) - d = (x - d) + BitVec.ofNat e.aw (k * b) by
+            rw [BitVec.sub_eq_add_neg, BitVec.sub_eq_add_neg, BitVec.add_assoc, BitVec.add_comm (BitVec.ofNat _ _), BitVec.add_assoc],
+            BitVec.toNat_add, c, BitVec.toNat_ofNat, Nat.mod_eq_of_lt small, Nat.mod_eq_of_lt (by omega)]
+    · cases c
 
 /-- Without an address, or with a wrong alignment, the lane 0 has undefined behavior. -/
-theorem lane_zero (off : e.offBase b (t, r))
-    (h : ∀ v : BitVec e.aw, y.regs e.aw e.addr = .val v → v.toNat % e.align ≠ 0 ∨ e.start y.regs v = none) :
+theorem lane_zero (h : ∀ v : BitVec e.aw, y.regs e.aw e.addr = .val v → v.toNat % e.align ≠ 0) :
     (e.lane b 0 t r).run ⟨laneRegs e b 0 t y.regs, y.mem⟩ = none := by
   have c : (e.lane b 0 t r).cell (laneRegs e b 0 t y.regs) = none := by
-    have at' : laneRegs e b 0 t y.regs e.aw t = Op.add.eval (y.regs e.aw e.addr) (.val (BitVec.ofNat e.aw (0 * b))) :=
-      Regs.set_same ..
+    unfold MemoryEffect.cell MemoryEffect.lane laneRegs
+    dsimp only
+    rw [Regs.set_same]
     cases hv : y.regs e.aw e.addr with
-    | poison =>
-      have p : laneRegs e b 0 t y.regs e.aw t = .poison := by rw [at', hv]; rfl
-      exact MemoryEffect.cell_poison (e := e.lane b 0 t r) (s := laneRegs e b 0 t y.regs) p
+    | poison => rfl
     | val v =>
       have z : v + BitVec.ofNat e.aw (0 * b) = v := by simp
-      have p : laneRegs e b 0 t y.regs e.aw t = .val v := by rw [at', hv]; exact congrArg Value.val z
-      rw [MemoryEffect.cell_val (e := e.lane b 0 t r) (s := laneRegs e b 0 t y.regs) (v := v) p,
-        MemoryEffect.start_lane, MemoryEffect.start_congr (laneRegs_base off)]
-      rcases h v hv with h | h
-      · refine ite_eq_right fun g => h ?_
-        have g : v.toNat % Nat.gcd e.align (0 * b) = 0 := g.1
-        rwa [Nat.zero_mul, Nat.gcd_zero_right] at g
-      · rw [h]
-        split <;> rfl
+      show (if (v + BitVec.ofNat e.aw (0 * b)).toNat % Nat.gcd e.align (0 * b) = 0 ∧
+        (v + BitVec.ofNat e.aw (0 * b)).toNat + b ≤ 2 ^ e.aw then _ else none) = none
+      refine ite_eq_right fun g => h v hv ?_
+      have g := g.1
+      rwa [z, Nat.zero_mul, Nat.gcd_zero_right] at g
   unfold MemoryEffect.run
   rw [c]
 end
 
-/-- The lanes do not change the register of the address. -/
+/-- The lanes change the registers of their addresses and those of loaded lanes only, and no permission. -/
 theorem lanes_keep {e : MemoryEffect} {b : Nat} : ∀ (l : List (Nat × Nat)) (k : Nat) (y z : World),
-    (∀ p ∈ l, p.1 ≠ e.addr) → (e.kind = .store ∨ ∀ p ∈ l, (8 * b, p.2) ≠ (e.aw, e.addr)) →
-    runAll (e.laneInsts b k l) y = some z → z.regs e.aw e.addr = y.regs e.aw e.addr
-  | [], _, y, z, _, _, h => by cases h; rfl
-  | (t, r) :: l, k, y, z, ht, hr, h => by
+    runAll (e.laneInsts b k l) y = some z →
+    z.mem.access = y.mem.access ∧
+      ∀ w q, (∀ p ∈ l, (w, q) ≠ (e.aw, p.1) ∧ (e.kind = .store ∨ (w, q) ≠ (8 * b, p.2))) → z.regs w q = y.regs w q
+  | [], _, y, z, h => by cases h; exact ⟨rfl, fun _ _ _ => rfl⟩
+  | (t, r) :: l, k, y, z, h => by
     rw [runAll_lane] at h
     cases g : (e.lane b k t r).run ⟨laneRegs e b k t y.regs, y.mem⟩ with
     | none => rw [g] at h; cases h
     | some u =>
       rw [g] at h
-      rw [lanes_keep l (k + 1) u z (fun p m => ht p (.tail _ m)) (hr.imp id fun hr p m => hr p (.tail _ m)) h]
-      have own : laneRegs e b k t y.regs e.aw e.addr = y.regs e.aw e.addr :=
-        Regs.set_other _ _ _ _ _ _ fun ⟨_, q⟩ => ht _ (.head _) q.symm
-      rw [← own]
-      unfold MemoryEffect.run at g
-      split at g
-      · cases g
-      · split at g
-        · split at g
-          · rename_i kd
-            cases g
-            rcases hr with hr | hr
-            · have kd : e.kind = .load := kd
-              rw [hr] at kd; cases kd
-            · exact Regs.set_other _ _ _ _ _ _ fun ⟨p, q⟩ => hr _ (.head _) (by rw [p, q]; rfl)
-          · cases g; rfl
-          · cases g
+      have ⟨acc, off⟩ := lanes_keep l (k + 1) u z h
+      have own : u.mem.access = y.mem.access ∧
+          ∀ w q, (e.kind = .store ∨ (w, q) ≠ (8 * b, r)) → u.regs w q = laneRegs e b k t y.regs w q := by
+        unfold MemoryEffect.run at g
+        split at g
         · cases g
+        · split at g
+          · split at g
+            · rename_i kd
+              have kd : e.kind = .load := kd
+              cases g
+              refine ⟨rfl, fun w q m => Regs.set_other _ _ _ _ _ _ fun ⟨p, g⟩ => ?_⟩
+              rcases m with m | m
+              · rw [kd] at m; cases m
+              · exact m (Prod.ext p g)
+            · cases g; exact ⟨rfl, fun _ _ _ => rfl⟩
+            · cases g
+          · cases g
+      refine ⟨acc.trans own.1, fun w q m => ?_⟩
+      rw [off w q fun p h => m p (.tail _ h), own.2 w q (m _ (.head _)).2]
+      exact Regs.set_other _ _ _ _ _ _ fun ⟨p, g⟩ => (m _ (.head _)).1 (by rw [p, g])
+
+/-- The registers of the lanes are not the registers of the complete address. -/
+abbrev MemoryEffect.offAddress (e : MemoryEffect) (b : Nat) (p : Nat × Nat) : Prop :=
+  (8 * b, p.2) ≠ (e.aw, e.addr) ∧ ∀ q, e.place.base = some q → (8 * b, p.2) ≠ (e.aw, q)
+
+/-- The cell of the complete access is the same after the lanes. -/
+theorem lanes_cell {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {s u : Regs} (ok : ∀ p ∈ l, p.1 ≠ e.addr ∧
+    ∀ q, e.place.base = some q → p.1 ≠ q) (own : e.kind = .store ∨ ∀ p ∈ l, e.offAddress b p)
+    (h : ∀ w q, (∀ p ∈ l, (w, q) ≠ (e.aw, p.1) ∧ (e.kind = .store ∨ (w, q) ≠ (8 * b, p.2))) → u w q = s w q) :
+    e.cell u = e.cell s :=
+  MemoryEffect.cell_at (e := e) (addr := e.addr) rfl rfl
+    (h _ _ fun p m => ⟨fun g => (ok p m).1 (Prod.mk.inj g).2.symm, own.imp id fun o g => (o p m).1 g.symm⟩)
+    fun q base => h _ _ fun p m => ⟨fun g => (ok p m).2 q base (Prod.mk.inj g).2.symm, own.imp id fun o g => (o p m).2 q base g.symm⟩
 
 /-! ## Stores -/
 
-theorem store_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kind = .store)
-    (al : v.toNat % e.align = 0) (pos : 0 < b) : ∀ (l : List (Nat × Nat)) (k : Nat) (y : World), e.start y.regs v = some a →
-    y.regs e.aw e.addr = .val v → v.toNat + (k + l.length) * b ≤ 2 ^ e.aw → a + (k + l.length) * b ≤ 2 ^ e.aw →
-    (∀ p ∈ l, p.1 ≠ e.addr ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)) → (∀ p ∈ l, e.offBase b p) →
+theorem store_lanes {e : MemoryEffect} {b n a : Nat} (hk : e.kind = .store) (size : e.size = n * b)
+    (fits : a + e.size ≤ 2 ^ e.aw) (pos : 0 < b) : ∀ (l : List (Nat × Nat)) (k : Nat) (y : World),
+    e.cell y.regs = some a → k + l.length = n →
+    (∀ p ∈ l, (p.1 ≠ e.addr ∧ ∀ q, e.place.base = some q → p.1 ≠ q) ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)) →
     if y.mem.allows 2 e.place.view (a + k * b) (l.length * b) = true then
       ∃ s, runAll (e.laneInsts b k l) y =
           some ⟨s, y.mem.storeLanes e.place.store (a + k * b) b e.big (l.map fun p => y.regs (8 * b) p.2)⟩ ∧
         ∀ w q, (∀ p ∈ l, (w, q) ≠ (e.aw, p.1)) → s w q = y.regs w q
     else runAll (e.laneInsts b k l) y = none
-  | [], k, y, _, _, _, _, _, _ => by
-    have ha : y.mem.allows 2 e.place.view (a + k * b) (([] : List (Nat × Nat)).length * b) = true := by
+  | [], k, y, _, _, _ => by
+    have h : y.mem.allows 2 e.place.view (a + k * b) (([] : List (Nat × Nat)).length * b) = true := by
       simp [MemoryState.allows]
-    rw [ite_eq_left ha]
+    rw [ite_eq_left h]
     exact ⟨y.regs, rfl, fun _ _ _ => rfl⟩
-  | (t, r) :: l, k, y, hs, hv, fits, room, ok, off => by
-    have len : (k + ((t, r) :: l).length) * b = (k + 1 + l.length) * b := by rw [List.length_cons]; congr 1; omega
-    have first : (k + 1 + l.length) * b = k * b + b + l.length * b := by rw [Nat.add_mul, Nat.succ_mul]
-    have size : ((t, r) :: l).length * b = b + l.length * b := by rw [List.length_cons, Nat.succ_mul]; omega
-    rw [len, first] at fits room
+  | (t, r) :: l, k, y, hc, len, ok => by
+    have more : k + 1 + l.length = n := by rw [List.length_cons] at len; omega
+    have parts : ((t, r) :: l).length * b = b + l.length * b := by rw [List.length_cons, Nat.succ_mul]; omega
     have next : a + k * b + b = a + (k + 1) * b := by rw [Nat.succ_mul]; omega
-    rw [runAll_lane, size, allows_split, next]
-    have cell := lane_cell (e := e) (t := t) (r := r) (y := y) (k := k) hs hv al (by omega) (by omega) pos (off _ (.head _))
+    rw [runAll_lane, parts, allows_split, next]
+    have cell := lane_cell (r := r) size hc fits pos (by omega : k < n) (ok _ (.head _)).1.2
     have value : laneRegs e b k t y.regs (8 * b) r = y.regs (8 * b) r :=
       Regs.set_other _ _ _ _ _ _ fun ⟨p, q⟩ => (ok _ (.head _)).2 _ (.head _) (by rw [p, q])
     have run : (e.lane b k t r).run ⟨laneRegs e b k t y.regs, y.mem⟩ =
@@ -358,17 +310,16 @@ theorem store_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kin
       simp only [reduceCtorEq, ite_false]
       rfl
     rw [run]
-    by_cases ha : y.mem.allows 2 e.place.view (a + k * b) b = true
-    · rw [ite_eq_left ha, ha, Bool.true_and]
+    by_cases h : y.mem.allows 2 e.place.view (a + k * b) b = true
+    · rw [ite_eq_left h, h, Bool.true_and]
       show if _ then ∃ s, runAll (e.laneInsts b (k + 1) l) _ = _ ∧ _ else runAll (e.laneInsts b (k + 1) l) _ = none
       have keep : ∀ w q, (w, q) ≠ (e.aw, t) → laneRegs e b k t y.regs w q = y.regs w q :=
         fun w q h => Regs.set_other _ _ _ _ _ _ fun ⟨p, g⟩ => h (by rw [p, g])
-      have ih := store_lanes hk al pos l (k + 1)
+      have ih := store_lanes hk size fits pos l (k + 1)
         ⟨laneRegs e b k t y.regs, y.mem.store e.place.store (a + k * b) b e.big (y.regs (8 * b) r)⟩
-        ((MemoryEffect.start_congr (laneRegs_base (off _ (.head _))) v).trans hs)
-        (by rw [← hv]; exact keep _ _ fun h => (ok _ (.head _)).1 (Prod.mk.inj h).2.symm) (by rw [first]; exact fits)
-        (by rw [first]; exact room)
-        (fun p m => ⟨(ok p (.tail _ m)).1, fun q g => (ok p (.tail _ m)).2 q (.tail _ g)⟩) fun p m => off p (.tail _ m)
+        ((lanes_cell (b := b) (l := [(t, r)]) (fun p m => by cases List.mem_singleton.1 m; exact (ok _ (.head _)).1) (.inl hk)
+          fun w q m => keep w q (m _ (.head _)).1).trans hc) more
+        fun p m => ⟨(ok p (.tail _ m)).1, fun q g => (ok p (.tail _ m)).2 q (.tail _ g)⟩
       have same : (l.map fun p => laneRegs e b k t y.regs (8 * b) p.2) = l.map fun p => y.regs (8 * b) p.2 :=
         List.map_congr_left fun p m => keep _ _ ((ok _ (.head _)).2 p (.tail _ m))
       dsimp only at ih
@@ -376,8 +327,8 @@ theorem store_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kin
       have acc : (y.mem.store e.place.store (a + k * b) b e.big (y.regs (8 * b) r)).allows 2 e.place.view (a + (k + 1) * b)
           (l.length * b) = y.mem.allows 2 e.place.view (a + (k + 1) * b) (l.length * b) := rfl
       rw [acc] at ih
-      by_cases a' : y.mem.allows 2 e.place.view (a + (k + 1) * b) (l.length * b) = true
-      · rw [ite_eq_left a'] at ih ⊢
+      by_cases h' : y.mem.allows 2 e.place.view (a + (k + 1) * b) (l.length * b) = true
+      · rw [ite_eq_left h'] at ih ⊢
         obtain ⟨s, run, off⟩ := ih
         refine ⟨s, ?_, fun w q h => ?_⟩
         · rw [run]
@@ -385,43 +336,40 @@ theorem store_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kin
           rw [next]
         · rw [off w q fun p m => h p (.tail _ m)]
           exact keep _ _ (h _ (.head _))
-      · rw [ite_eq_right a'] at ih ⊢
+      · rw [ite_eq_right h'] at ih ⊢
         exact ih
-    · rw [ite_eq_right ha, Bool.eq_false_iff.2 ha, Bool.false_and]
+    · rw [ite_eq_right h, Bool.eq_false_iff.2 h, Bool.false_and]
       rfl
 
 /-! ## Loads -/
 
-theorem load_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kind = .load)
-    (al : v.toNat % e.align = 0) (pos : 0 < b) : ∀ (l : List (Nat × Nat)) (k : Nat) (y : World), e.start y.regs v = some a →
-    y.regs e.aw e.addr = .val v → v.toNat + (k + l.length) * b ≤ 2 ^ e.aw → a + (k + l.length) * b ≤ 2 ^ e.aw →
-    (∀ p ∈ l, p.1 ≠ e.addr ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)) → (∀ p ∈ l, e.offBase b p) →
-    (∀ p ∈ l, (8 * b, p.2) ≠ (e.aw, e.addr)) → (l.map Prod.snd).Nodup →
+theorem load_lanes {e : MemoryEffect} {b n a : Nat} (hk : e.kind = .load) (size : e.size = n * b)
+    (fits : a + e.size ≤ 2 ^ e.aw) (pos : 0 < b) : ∀ (l : List (Nat × Nat)) (k : Nat) (y : World),
+    e.cell y.regs = some a → k + l.length = n →
+    (∀ p ∈ l, (p.1 ≠ e.addr ∧ ∀ q, e.place.base = some q → p.1 ≠ q) ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)) →
+    (∀ p ∈ l, e.offAddress b p) → (l.map Prod.snd).Nodup →
     if y.mem.allows 1 e.place.view (a + k * b) (l.length * b) = true then
       ∃ s, runAll (e.laneInsts b k l) y = some ⟨s, y.mem⟩ ∧
         (∀ (j : Nat) (p : Nat × Nat), l[j]? = some p →
           s (8 * b) p.2 = y.mem.loadLane e.place.store a b e.big (8 * b) (k + j)) ∧
         ∀ w q, (∀ p ∈ l, (w, q) ≠ (e.aw, p.1) ∧ (w, q) ≠ (8 * b, p.2)) → s w q = y.regs w q
     else runAll (e.laneInsts b k l) y = none
-  | [], k, y, _, _, _, _, _, _, _, _ => by
-    have ha : y.mem.allows 1 e.place.view (a + k * b) (([] : List (Nat × Nat)).length * b) = true := by
+  | [], k, y, _, _, _, _, _ => by
+    have h : y.mem.allows 1 e.place.view (a + k * b) (([] : List (Nat × Nat)).length * b) = true := by
       simp [MemoryState.allows]
-    rw [ite_eq_left ha]
+    rw [ite_eq_left h]
     exact ⟨y.regs, rfl, fun j p h => by simp at h, fun _ _ _ => rfl⟩
-  | (t, r) :: l, k, y, hs, hv, fits, room, ok, off, own, nodup => by
-    have len : (k + ((t, r) :: l).length) * b = (k + 1 + l.length) * b := by rw [List.length_cons]; congr 1; omega
-    have first : (k + 1 + l.length) * b = k * b + b + l.length * b := by rw [Nat.add_mul, Nat.succ_mul]
-    have size : ((t, r) :: l).length * b = b + l.length * b := by rw [List.length_cons, Nat.succ_mul]; omega
-    rw [len, first] at fits room
+  | (t, r) :: l, k, y, hc, len, ok, own, nodup => by
+    have more : k + 1 + l.length = n := by rw [List.length_cons] at len; omega
+    have parts : ((t, r) :: l).length * b = b + l.length * b := by rw [List.length_cons, Nat.succ_mul]; omega
     have next : a + k * b + b = a + (k + 1) * b := by rw [Nat.succ_mul]; omega
-    rw [runAll_lane, size, allows_split, next]
-    have cell := lane_cell (e := e) (t := t) (r := r) (y := y) (k := k) hs hv al (by omega) (by omega) pos (off _ (.head _))
-    generalize hz : (laneRegs e b k t y.regs).set (8 * b) r
-      (y.mem.loadLane e.place.store a b e.big (8 * b) k) = z
+    rw [runAll_lane, parts, allows_split, next]
+    have cell := lane_cell (r := r) size hc fits pos (by omega : k < n) (ok _ (.head _)).1.2
+    obtain ⟨z, hz⟩ : ∃ z, z = (laneRegs e b k t y.regs).set (8 * b) r (y.mem.loadLane e.place.store a b e.big (8 * b) k) := ⟨_, rfl⟩
     have run : (e.lane b k t r).run ⟨laneRegs e b k t y.regs, y.mem⟩ =
         if y.mem.allows 1 e.place.view (a + k * b) b = true then some ⟨z, y.mem⟩ else none := by
       unfold MemoryEffect.run
-      rw [cell, ← hz]
+      rw [cell, hz]
       show (if y.mem.allows (if e.kind = .load then 1 else 2) e.place.view (a + k * b) b = true then
         (match e.kind with | .load => some (World.mk _ _) | .store => _ | _ => none) else none) = _
       rw [hk]
@@ -430,30 +378,21 @@ theorem load_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kind
     rw [run]
     have keep : ∀ w q, (w, q) ≠ (e.aw, t) → (w, q) ≠ (8 * b, r) → z w q = y.regs w q := by
       intro w q h g
-      rw [← hz, Regs.set_other _ _ _ _ _ _ fun ⟨p, x⟩ => g (by rw [p, x])]
+      rw [hz, Regs.set_other _ _ _ _ _ _ fun ⟨p, x⟩ => g (by rw [p, x])]
       exact Regs.set_other _ _ _ _ _ _ fun ⟨p, x⟩ => h (by rw [p, x])
-    have base : e.sameBase y.regs z := by
-      have o := off _ (.head _)
-      unfold MemoryEffect.offBase at o
-      unfold MemoryEffect.sameBase
-      split
-      · trivial
-      · rename_i p
-        rw [p] at o
-        exact keep _ _ (fun h => o.1 (Prod.mk.inj h).2.symm) fun h => (o.2.resolve_left (by rw [hk]; decide)) h.symm
-    by_cases ha : y.mem.allows 1 e.place.view (a + k * b) b = true
-    · rw [ite_eq_left ha, ha, Bool.true_and]
+    by_cases h : y.mem.allows 1 e.place.view (a + k * b) b = true
+    · rw [ite_eq_left h, h, Bool.true_and]
       show if _ then ∃ s, runAll (e.laneInsts b (k + 1) l) _ = _ ∧ _ else runAll (e.laneInsts b (k + 1) l) _ = none
       have nd := List.nodup_cons.1 (show (r :: l.map Prod.snd).Nodup from nodup)
-      have ih := load_lanes hk al pos l (k + 1) ⟨z, y.mem⟩ ((MemoryEffect.start_congr base v).trans hs)
-        (by rw [← hv]
-            exact keep _ _ (fun h => (ok _ (.head _)).1 (Prod.mk.inj h).2.symm) fun h => own _ (.head _) h.symm)
-        (by rw [first]; exact fits) (by rw [first]; exact room)
-        (fun p m => ⟨(ok p (.tail _ m)).1, fun q g => (ok p (.tail _ m)).2 q (.tail _ g)⟩) (fun p m => off p (.tail _ m))
-        (fun p m => own p (.tail _ m)) nd.2
+      have same : e.cell z = e.cell y.regs :=
+        lanes_cell (b := b) (l := [(t, r)]) (fun p m => by cases List.mem_singleton.1 m; exact (ok _ (.head _)).1)
+          (.inr fun p m => by cases List.mem_singleton.1 m; exact own _ (.head _))
+          fun w q m => keep w q (m _ (.head _)).1 ((m _ (.head _)).2.resolve_left (by rw [hk]; decide))
+      have ih := load_lanes hk size fits pos l (k + 1) ⟨z, y.mem⟩ (same.trans hc) more
+        (fun p m => ⟨(ok p (.tail _ m)).1, fun q g => (ok p (.tail _ m)).2 q (.tail _ g)⟩) (fun p m => own p (.tail _ m)) nd.2
       dsimp only at ih
-      by_cases a' : y.mem.allows 1 e.place.view (a + (k + 1) * b) (l.length * b) = true
-      · rw [ite_eq_left a'] at ih ⊢
+      by_cases h' : y.mem.allows 1 e.place.view (a + (k + 1) * b) (l.length * b) = true
+      · rw [ite_eq_left h'] at ih ⊢
         obtain ⟨s, run, val, off⟩ := ih
         refine ⟨s, run, fun j p h => ?_, fun w q h => ?_⟩
         · cases j with
@@ -462,16 +401,15 @@ theorem load_lanes {e : MemoryEffect} {b a : Nat} {v : BitVec e.aw} (hk : e.kind
             subst h
             show s (8 * b) r = _
             rw [off (8 * b) r fun p m => ⟨(ok p (.tail _ m)).2 _ (.head _), fun h =>
-              nd.1 ((Prod.mk.inj h).2 ▸ List.mem_map_of_mem m)⟩, ← hz, Regs.set_same]
-            rfl
+              nd.1 (List.mem_map.2 ⟨p, m, (Prod.mk.inj h).2.symm⟩)⟩, hz, Regs.set_same] <;> rfl
           | succ j =>
             simp only [List.getElem?_cons_succ] at h
             rw [val j p h, show k + 1 + j = k + (j + 1) by omega]
         · rw [off w q fun p m => h p (.tail _ m)]
           exact keep _ _ (h _ (.head _)).1 (h _ (.head _)).2
-      · rw [ite_eq_right a'] at ih ⊢
+      · rw [ite_eq_right h'] at ih ⊢
         exact ih
-    · rw [ite_eq_right ha, Bool.eq_false_iff.2 ha, Bool.false_and]
+    · rw [ite_eq_right h, Bool.eq_false_iff.2 h, Bool.false_and]
       rfl
 
 /-! ## The complete access -/
@@ -482,65 +420,34 @@ def MemoryEffect.whole (e : MemoryEffect) (x : World) : Option Nat :=
   | none => none
   | some a => if x.mem.allows e.level e.place.view a e.size = true then some a else none
 
-theorem range_run {e : MemoryEffect} {c : Nat} (z : World) :
-    (e.range c).run z = match z.regs e.aw e.addr with
-      | .poison => none
-      | .val v => if v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw then
-          match e.start z.regs v with
-          | none => none
-          | some a => if z.mem.allows 1 e.place.view a e.size = true then
-              some ⟨z.regs.set (8 * e.size) c (z.mem.load e.place.store a e.size e.big (8 * e.size)), z.mem⟩ else none
-        else none := by
+theorem range_run (e : MemoryEffect) (c : Nat) (z : World) :
+    (e.range c).run z = match e.cell z.regs with
+      | none => none
+      | some a => if z.mem.allows 1 e.place.view a e.size = true then
+          some ⟨z.regs.set (8 * e.size) c (z.mem.load e.place.store a e.size e.big (8 * e.size)), z.mem⟩ else none := by
+  have h : (e.range c).cell z.regs = e.cell z.regs := MemoryEffect.cell_eq (e := e) (f := e.range c) rfl rfl rfl rfl rfl _
   unfold MemoryEffect.run
-  rw [MemoryEffect.cell_range, MemoryEffect.cell_eq]
-  cases z.regs e.aw e.addr with
-  | poison => rfl
-  | val v =>
-    dsimp only
-    by_cases f : v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw
-    · rw [ite_eq_left f, ite_eq_left f]; cases e.start z.regs v <;> rfl
-    · simp only [if_neg f] <;> rfl
+  rw [h]
+  cases e.cell z.regs <;> rfl
 
-theorem whole_eq {e : MemoryEffect} (x : World) :
-    e.whole x = match x.regs e.aw e.addr with
-      | .poison => none
-      | .val v => if v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw then
-          match e.start x.regs v with
-          | none => none
-          | some a => if x.mem.allows e.level e.place.view a e.size = true then some a else none
-        else none := by
-  unfold MemoryEffect.whole
-  rw [MemoryEffect.cell_eq]
-  cases x.regs e.aw e.addr with
-  | poison => rfl
-  | val v =>
-    dsimp only
-    by_cases f : v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw
-    · simp only [if_pos f] <;> rfl
-    · simp only [if_neg f] <;> rfl
-
-/-- `fits` of the theorems below for an address space. -/
-theorem MemoryEffect.cell_fits {e : MemoryEffect} {n : Nat} (hp : e.place = .space n) {s : Regs} {a : Nat}
-    (h : e.cell s = some a) : a + e.size ≤ 2 ^ e.aw := by
-  rw [MemoryEffect.cell_eq] at h
+/-- The complete range of an access in an address space does not go around the end. -/
+theorem cell_space {e : MemoryEffect} {n a : Nat} (hp : e.place = .space n) {s : Regs} (h : e.cell s = some a) :
+    a + e.size ≤ 2 ^ e.aw := by
+  unfold MemoryEffect.cell at h
+  rw [hp] at h
   split at h
   · cases h
-  · rename_i v _
-    split at h
-    · rename_i f
-      have st : e.start s v = some v.toNat := by unfold MemoryEffect.start; simp only [hp]
-      rw [st] at h
-      cases h
-      exact f.2
+  · split at h
+    · rename_i ok; cases h; exact ok.2
     · cases h
 
 structure VectorOK (e : MemoryEffect) (b : Nat) (l : List (Nat × Nat)) (c : Option Nat) : Prop where
-  place : ∀ p ∈ l, e.offBase b p
+  space : c = none → ∃ n, e.place = .space n
   many : 2 ≤ l.length
   pos : 0 < b
   size : e.size = l.length * b
-  regs : ∀ p ∈ l, p.1 ≠ e.addr ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)
-  kind : e.kind = .store ∨ (∀ p ∈ l, (8 * b, p.2) ≠ (e.aw, e.addr)) ∧ (l.map Prod.snd).Nodup
+  regs : ∀ p ∈ l, (p.1 ≠ e.addr ∧ ∀ q, e.place.base = some q → p.1 ≠ q) ∧ ∀ q ∈ l, (8 * b, q.2) ≠ (e.aw, p.1)
+  kind : e.kind = .store ∨ (∀ p ∈ l, e.offAddress b p) ∧ (l.map Prod.snd).Nodup
   room : c = none → e.size ≤ e.align ∧ e.align ∣ 2 ^ e.aw
 
 theorem MemoryEffect.vectorOK_sound {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat}
@@ -548,54 +455,81 @@ theorem MemoryEffect.vectorOK_sound {e : MemoryEffect} {b : Nat} {l : List (Nat 
   simp only [MemoryEffect.vectorOK, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.all_eq_true, bne_iff_ne, ne_eq,
     Bool.or_eq_true] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨p, many⟩, pos⟩, size⟩, _⟩, _⟩, regs⟩, kind⟩, room⟩ := h
-  refine ⟨?_, many, pos, size, regs, kind, fun e => ?_⟩
-  · intro r m
-    unfold MemoryEffect.offBase
-    split
-    · trivial
-    · rename_i q
-      simp only [q, List.all_eq_true, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at p
-      exact p r m
+  have object : ∀ q, e.place.base = some q → ∀ t ∈ l, t.1 ≠ q ∧ (e.kind = .store ∨ (8 * b, t.2) ≠ (e.aw, q)) := by
+    intro q base t m
+    split at p
+    · rename_i g; rw [g] at base; cases base
+    · rename_i g
+      rw [g] at base; cases base
+      simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq] at p
+      exact p.2 t m
+  refine ⟨fun e => ?_, many, pos, size, fun t m => ⟨⟨(regs t m).1, fun q b => (object q b t m).1⟩, (regs t m).2⟩, ?_, fun e => ?_⟩
+  · subst e
+    split at p
+    · exact ⟨_, by assumption⟩
+    · simp at p
+  · by_cases store : e.kind = .store
+    · exact .inl store
+    · have kind := kind.resolve_left store
+      exact .inr ⟨fun t m => ⟨kind.1 t m, fun q b => (object q b t m).2.resolve_left store⟩, kind.2⟩
   · subst e
     simpa using room
 
-/-- The complete list has undefined behavior if the complete access has. -/
+/-- The complete list has undefined behavior if the complete access has no address, or an address that goes around the end. -/
 theorem vector_none {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat} (ok : VectorOK e b l c) {x : World}
-    (bad : ∀ v : BitVec e.aw, x.regs e.aw e.addr = .val v →
-      ¬ (v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw) ∨ e.start x.regs v = none) :
+    (room : ∀ i, e.place.base ≠ none → 2 ^ e.aw ≤ i → x.mem.access e.place.view i = 0)
+    (bad : ∀ a, e.cell x.regs = some a → ¬ a + e.size ≤ 2 ^ e.aw) :
     runAll (e.laneInsts b 0 l ++ e.rangeInsts c) x = none := by
+  have many := ok.many
   rw [runAll_append]
-  by_cases al : ∀ v : BitVec e.aw, x.regs e.aw e.addr = .val v → v.toNat % e.align ≠ 0 ∨ e.start x.regs v = none
-  · have many := ok.many
-    cases l with
-    | nil => simp at many
-    | cons p l =>
-      obtain ⟨t, r⟩ := p
-      rw [runAll_lane, lane_zero (ok.place _ (.head _)) al]
-      rfl
-  · have ⟨v, hv, al, st⟩ : ∃ v : BitVec e.aw, x.regs e.aw e.addr = .val v ∧ v.toNat % e.align = 0 ∧ e.start x.regs v ≠ none := by
-      simpa only [Classical.not_forall, not_imp, not_or, ne_eq, Classical.not_not, exists_prop] using al
-    have wrap : ¬ v.toNat + e.size ≤ 2 ^ e.aw := fun f => (bad v hv).elim (fun g => g ⟨al, f⟩) st
-    cases c with
-    | none =>
-      exfalso
-      obtain ⟨le, q, hq⟩ := ok.room rfl
+  cases c with
+  | some c =>
+    cases g : runAll (e.laneInsts b 0 l) x with
+    | none => rfl
+    | some z =>
+      have ⟨acc, off⟩ := lanes_keep l 0 x z g
+      show ((e.range c).run z).bind _ = none
+      rw [range_run, lanes_cell (fun p m => (ok.regs p m).1) (ok.kind.imp id And.left) off]
+      cases h : e.cell x.regs with
+      | none => rfl
+      | some a =>
+        have far := bad a h
+        have base : e.place.base ≠ none := by
+          cases p : e.place with
+          | space n => exact absurd (cell_space p h) far
+          | frame => simp [Place.base]
+        have pos := ok.pos
+        have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) pos
+        have no : ¬ z.mem.allows 1 e.place.view a e.size = true := by
+          intro y
+          simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
+          have y := y (e.size - 1) (by omega)
+          rw [acc, room _ base (by omega)] at y
+          omega
+        dsimp only
+        rw [ite_eq_right no]
+        rfl
+  | none =>
+    obtain ⟨n, hp⟩ := ok.space rfl
+    obtain ⟨le, q, hq⟩ := ok.room rfl
+    have al : ∀ v : BitVec e.aw, x.regs e.aw e.addr = .val v → v.toNat % e.align ≠ 0 := by
+      intro v hv al
       obtain ⟨j, hj⟩ := Nat.dvd_of_mod_eq_zero al
       have lt := v.isLt
       have : j < q := Nat.lt_of_mul_lt_mul_left (a := e.align) (by omega)
       have : e.align * (j + 1) ≤ e.align * q := Nat.mul_le_mul_left _ this
       rw [Nat.mul_succ] at this
-      omega
-    | some c =>
-      cases g : runAll (e.laneInsts b 0 l) x with
-      | none => rfl
-      | some z =>
-        have keep := lanes_keep l 0 x z (fun p m => (ok.regs p m).1) (ok.kind.imp id And.left) g
-        show ((e.range c).run z).bind _ = none
-        rw [range_run, keep, hv]
-        dsimp only
-        rw [ite_eq_right fun f => wrap f.2]
-        rfl
+      have fits : v.toNat + e.size ≤ 2 ^ e.aw := by omega
+      refine bad v.toNat ?_ fits
+      unfold MemoryEffect.cell
+      rw [hv, hp]
+      exact ite_eq_left ⟨al, fits⟩
+    cases l with
+    | nil => simp at many
+    | cons p l =>
+      obtain ⟨t, r⟩ := p
+      rw [runAll_lane, lane_zero al]
+      rfl
 
 theorem vector_fixed (e : MemoryEffect) (b : Nat) (l : List (Nat × Nat)) (c : Option Nat) :
     ∀ i ∈ e.laneInsts b 0 l ++ e.rangeInsts c,
@@ -608,10 +542,12 @@ theorem vector_fixed (e : MemoryEffect) (b : Nat) (l : List (Nat × Nat)) (c : O
     | some c => cases List.mem_singleton.1 m; intro _ _; rfl
 
 /-- **The meaning of a vector store.** It writes the lanes, the lane 0 at the lowest address, and no other byte. It has
-    undefined behavior exactly if the access to the complete range has. Only the added registers change. -/
+    undefined behavior exactly if the access to the complete range has. Only the added registers change. `room` is a condition
+    for a frame object only: no byte behind the end of the address space has a permission. `MemoryContract.Entry.room` has it
+    for the entry state, and no access changes a permission. -/
 theorem MemoryEffect.vector_store_runs {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat}
     {A : List MemoryInst} (h : e.vector b l c = some A) (hk : e.kind = .store) (x : World)
-    (fits : ∀ a, e.cell x.regs = some a → a + e.size ≤ 2 ^ e.aw) :
+    (room : ∀ i, e.place.base ≠ none → 2 ^ e.aw ≤ i → x.mem.access e.place.view i = 0) :
     match e.whole x with
     | none => ∀ r, MemoryRuns A x r ↔ r = none
     | some a => ∃ s, (∀ r, MemoryRuns A x r ↔
@@ -623,95 +559,69 @@ theorem MemoryEffect.vector_store_runs {e : MemoryEffect} {b : Nat} {l : List (N
     cases h
     have ok := vectorOK_sound good
     have runs := runs_det (vector_fixed e b l c) x
-    have bad := vector_none ok (x := x)
-    have eq := whole_eq (e := e) x
-    cases hv : x.regs e.aw e.addr with
-    | poison =>
-      rw [hv] at eq
-      rw [eq]
-      intro r
-      rw [runs, bad fun v h => by rw [hv] at h; cases h]
-    | val v =>
-      rw [hv] at eq
-      dsimp only at eq
-      by_cases f : v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw
-      · rw [ite_eq_left f] at eq
-        cases hs : e.start x.regs v with
-        | none =>
-          rw [hs] at eq
-          rw [eq]
+    have bad := vector_none ok room
+    have lev : e.level = 2 := by simp [MemoryEffect.level, hk]
+    unfold MemoryEffect.whole
+    cases hc : e.cell x.regs with
+    | none => intro r; rw [runs, bad fun a h => by rw [hc] at h; cases h]
+    | some a =>
+      dsimp only
+      rw [lev]
+      by_cases f : a + e.size ≤ 2 ^ e.aw
+      · have main := store_lanes hk ok.size f ok.pos l 0 x hc (Nat.zero_add _) ok.regs
+        simp only [Nat.zero_mul, Nat.add_zero, ← ok.size] at main
+        by_cases p : x.mem.allows 2 e.place.view a e.size = true
+        · rw [ite_eq_left p] at main ⊢
+          obtain ⟨s, run, off⟩ := main
+          cases c with
+          | none =>
+            refine ⟨s, fun r => ?_, fun w q h _ => off w q h⟩
+            rw [runs, runAll_append, run]; rfl
+          | some c =>
+            have acc : ∀ (xs : List (Value (8 * b))) (m : MemoryState) (a : Nat),
+                (m.storeLanes e.place.store a b e.big xs).access = m.access := by
+              intro xs
+              induction xs with
+              | nil => intro _ _; rfl
+              | cons y ys ih => intro m a; exact ih _ _
+            refine ⟨s.set (8 * e.size) c ((x.mem.storeLanes e.place.store a b e.big (l.map fun p => x.regs (8 * b) p.2)).load
+              e.place.store a e.size e.big (8 * e.size)), fun r => ?_, fun w q h g => ?_⟩
+            · rw [runs, runAll_append, run]
+              show r = ((e.range c).run _).bind some ↔ _
+              rw [range_run]
+              dsimp only
+              rw [lanes_cell (b := b) (l := l) (fun t m => (ok.regs t m).1) (.inl hk) fun w q m => off w q fun p h => (m p h).1, hc]
+              dsimp only
+              rw [ite_eq_left (by rw [allows_access (acc _ _ _)]; exact allows_less (by decide) p)]
+              exact Iff.rfl
+            · rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, t⟩ => g c rfl (by rw [p, t])]
+              exact off w q h
+        · rw [ite_eq_right p] at main ⊢
           intro r
-          rw [runs, bad fun v' h => by rw [hv] at h; cases h; exact .inr hs]
-        | some a =>
-          rw [hs] at eq
-          dsimp only at eq
-          have cell : e.cell x.regs = some a := by
-            rw [MemoryEffect.cell_eq, hv]
-            dsimp only
-            rw [ite_eq_left f, hs]
-          have room := fits a cell
-          have main := store_lanes hk f.1 ok.pos l 0 x hs hv (by rw [Nat.zero_add, ← ok.size]; exact f.2)
-            (by rw [Nat.zero_add, ← ok.size]; exact room) ok.regs ok.place
-          simp only [Nat.zero_mul, Nat.add_zero, ← ok.size] at main
-          have lev : e.level = 2 := by simp [MemoryEffect.level, hk]
-          rw [lev] at eq
-          by_cases ha : x.mem.allows 2 e.place.view a e.size = true
-          · rw [ite_eq_left ha] at eq main
-            rw [eq]
-            obtain ⟨s, run, off⟩ := main
-            cases c with
-            | none =>
-              refine ⟨s, fun r => ?_, fun w q h _ => off w q h⟩
-              rw [runs, runAll_append, run]; rfl
-            | some c =>
-              have at' : s e.aw e.addr = .val v := by
-                rw [← hv]; exact off _ _ fun p m h => (ok.regs p m).1 (Prod.mk.inj h).2.symm
-              have base : e.sameBase x.regs s := by
-                unfold MemoryEffect.sameBase
-                split
-                · trivial
-                · rename_i p
-                  refine off _ _ fun q m => ?_
-                  have o := ok.place q m
-                  unfold MemoryEffect.offBase at o
-                  rw [p] at o
-                  exact fun h => o.1 (Prod.mk.inj h).2.symm
-              have st : e.start s v = some a := (MemoryEffect.start_congr base v).trans hs
-              have acc : ∀ (xs : List (Value (8 * b))) (m : MemoryState) (a : Nat),
-                  (m.storeLanes e.place.store a b e.big xs).access = m.access := by
-                intro xs
-                induction xs with
-                | nil => intro _ _; rfl
-                | cons y ys ih => intro m a; exact ih _ _
-              refine ⟨s.set (8 * e.size) c ((x.mem.storeLanes e.place.store a b e.big (l.map fun p => x.regs (8 * b) p.2)).load
-                e.place.store a e.size e.big (8 * e.size)), fun r => ?_, fun w q h g => ?_⟩
-              · rw [runs, runAll_append, run]
-                show r = ((e.range c).run _).bind some ↔ _
-                rw [range_run]
-                dsimp only
-                rw [at']
-                dsimp only
-                rw [ite_eq_left f, st]
-                dsimp only
-                rw [ite_eq_left (by rw [allows_access (acc _ _ _)]; exact allows_less (by decide) ha)]
-                exact Iff.rfl
-              · rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, t⟩ => g c rfl (by rw [p, t])]
-                exact off w q h
-          · rw [ite_eq_right ha] at eq main
-            rw [eq]
-            intro r
-            rw [runs, runAll_append, main]; rfl
-      · rw [ite_eq_right f] at eq
-        rw [eq]
+          rw [runs, runAll_append, main]; rfl
+      · have none' := bad fun a' h => by rw [hc] at h; cases h; exact f
+        have no : ¬ x.mem.allows 2 e.place.view a e.size = true := by
+          intro y
+          have base : e.place.base ≠ none := by
+            cases p : e.place with
+            | space n => exact absurd (cell_space p hc) f
+            | frame => simp [Place.base]
+          have many := ok.many
+          have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) ok.pos
+          simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
+          have y := y (e.size - 1) (by omega)
+          rw [room _ base (by omega)] at y
+          omega
+        rw [ite_eq_right no]
         intro r
-        rw [runs, bad fun v' h => by rw [hv] at h; cases h; exact .inl f]
+        rw [runs, none']
   · cases h
 
 /-- **The meaning of a vector load.** The lane `k` gets the bytes at `k` times the size of a lane. The memory stays. It has
-    undefined behavior exactly if the access to the complete range has. -/
+    undefined behavior exactly if the access to the complete range has. `room` is as in `vector_store_runs`. -/
 theorem MemoryEffect.vector_load_runs {e : MemoryEffect} {b : Nat} {l : List (Nat × Nat)} {c : Option Nat}
     {A : List MemoryInst} (h : e.vector b l c = some A) (hk : e.kind = .load) (x : World)
-    (fits : ∀ a, e.cell x.regs = some a → a + e.size ≤ 2 ^ e.aw) :
+    (room : ∀ i, e.place.base ≠ none → 2 ^ e.aw ≤ i → x.mem.access e.place.view i = 0) :
     match e.whole x with
     | none => ∀ r, MemoryRuns A x r ↔ r = none
     | some a => ∃ s, (∀ r, MemoryRuns A x r ↔ r = some ⟨s, x.mem⟩) ∧
@@ -724,91 +634,72 @@ theorem MemoryEffect.vector_load_runs {e : MemoryEffect} {b : Nat} {l : List (Na
   · rename_i good
     cases h
     have ok := vectorOK_sound good
-    have runs := runs_det (vector_fixed e b l c) x
-    have bad := vector_none ok (x := x)
-    have eq := whole_eq (e := e) x
     have own := ok.kind.resolve_left (by rw [hk]; decide)
-    cases hv : x.regs e.aw e.addr with
-    | poison =>
-      rw [hv] at eq
-      rw [eq]
-      intro r
-      rw [runs, bad fun v h => by rw [hv] at h; cases h]
-    | val v =>
-      rw [hv] at eq
-      dsimp only at eq
-      by_cases f : v.toNat % e.align = 0 ∧ v.toNat + e.size ≤ 2 ^ e.aw
-      · rw [ite_eq_left f] at eq
-        cases hs : e.start x.regs v with
-        | none =>
-          rw [hs] at eq
-          rw [eq]
+    have runs := runs_det (vector_fixed e b l c) x
+    have bad := vector_none ok room
+    have lev : e.level = 1 := by simp [MemoryEffect.level, hk]
+    unfold MemoryEffect.whole
+    cases hc : e.cell x.regs with
+    | none => intro r; rw [runs, bad fun a h => by rw [hc] at h; cases h]
+    | some a =>
+      dsimp only
+      rw [lev]
+      by_cases f : a + e.size ≤ 2 ^ e.aw
+      · have main := load_lanes hk ok.size f ok.pos l 0 x hc (Nat.zero_add _) ok.regs own.1 own.2
+        simp only [Nat.zero_mul, Nat.add_zero, ← ok.size, Nat.zero_add] at main
+        by_cases p : x.mem.allows 1 e.place.view a e.size = true
+        · rw [ite_eq_left p] at main ⊢
+          obtain ⟨s, run, val, off⟩ := main
+          cases c with
+          | none =>
+            refine ⟨s, fun r => ?_, val, fun w q h _ => off w q h⟩
+            rw [runs, runAll_append, run]; rfl
+          | some c =>
+            refine ⟨s.set (8 * e.size) c (x.mem.load e.place.store a e.size e.big (8 * e.size)),
+              fun r => ?_, fun k p h => ?_, fun w q h g => ?_⟩
+            · rw [runs, runAll_append, run]
+              show r = ((e.range c).run _).bind some ↔ _
+              rw [range_run]
+              dsimp only
+              rw [lanes_cell (b := b) (l := l) (fun t m => (ok.regs t m).1) (.inr own.1)
+                fun w q m => off w q fun p h => ⟨(m p h).1, (m p h).2.resolve_left (by rw [hk]; decide)⟩, hc]
+              dsimp only
+              rw [ite_eq_left p]
+              exact Iff.rfl
+            · have wide : 8 * b ≠ 8 * e.size := by
+                have := ok.pos
+                have : 2 * b ≤ l.length * b := Nat.mul_le_mul_right _ ok.many
+                rw [ok.size]; omega
+              rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, _⟩ => wide p]
+              exact val k p h
+            · rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, t⟩ => g c rfl (by rw [p, t])]
+              exact off w q h
+        · rw [ite_eq_right p] at main ⊢
           intro r
-          rw [runs, bad fun v' h => by rw [hv] at h; cases h; exact .inr hs]
-        | some a =>
-          rw [hs] at eq
-          dsimp only at eq
-          have cell : e.cell x.regs = some a := by
-            rw [MemoryEffect.cell_eq, hv]
-            dsimp only
-            rw [ite_eq_left f, hs]
-          have room := fits a cell
-          have main := load_lanes hk f.1 ok.pos l 0 x hs hv (by rw [Nat.zero_add, ← ok.size]; exact f.2)
-            (by rw [Nat.zero_add, ← ok.size]; exact room) ok.regs ok.place own.1 own.2
-          simp only [Nat.zero_mul, Nat.add_zero, ← ok.size, Nat.zero_add] at main
-          have lev : e.level = 1 := by simp [MemoryEffect.level, hk]
-          rw [lev] at eq
-          by_cases ha : x.mem.allows 1 e.place.view a e.size = true
-          · rw [ite_eq_left ha] at eq main
-            rw [eq]
-            obtain ⟨s, run, val, off⟩ := main
-            cases c with
-            | none =>
-              refine ⟨s, fun r => ?_, val, fun w q h _ => off w q h⟩
-              rw [runs, runAll_append, run]; rfl
-            | some c =>
-              have at' : s e.aw e.addr = .val v := by
-                rw [← hv]; exact off _ _ fun p m => ⟨fun h => (ok.regs p m).1 (Prod.mk.inj h).2.symm, fun h => own.1 p m h.symm⟩
-              have base : e.sameBase x.regs s := by
-                unfold MemoryEffect.sameBase
-                split
-                · trivial
-                · rename_i p
-                  refine off _ _ fun q m => ?_
-                  have o := ok.place q m
-                  unfold MemoryEffect.offBase at o
-                  rw [p] at o
-                  exact ⟨fun h => o.1 (Prod.mk.inj h).2.symm, fun h => (o.2.resolve_left (by rw [hk]; decide)) h.symm⟩
-              have st : e.start s v = some a := (MemoryEffect.start_congr base v).trans hs
-              refine ⟨s.set (8 * e.size) c (x.mem.load e.place.store a e.size e.big (8 * e.size)),
-                fun r => ?_, fun k p h => ?_, fun w q h g => ?_⟩
-              · rw [runs, runAll_append, run]
-                show r = ((e.range c).run _).bind some ↔ _
-                rw [range_run]
-                dsimp only
-                rw [at']
-                dsimp only
-                rw [ite_eq_left f, st]
-                dsimp only
-                rw [ite_eq_left ha]
-                exact Iff.rfl
-              · have wide : 8 * b ≠ 8 * e.size := by
-                  have := ok.pos
-                  have : 2 * b ≤ l.length * b := Nat.mul_le_mul_right _ ok.many
-                  rw [ok.size]; omega
-                rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, _⟩ => wide p]
-                exact val k p h
-              · rw [Regs.set_other _ _ _ _ _ _ fun ⟨p, t⟩ => g c rfl (by rw [p, t])]
-                exact off w q h
-          · rw [ite_eq_right ha] at eq main
-            rw [eq]
-            intro r
-            rw [runs, runAll_append, main]; rfl
-      · rw [ite_eq_right f] at eq
-        rw [eq]
+          rw [runs, runAll_append, main]; rfl
+      · have none' := bad fun a' h => by rw [hc] at h; cases h; exact f
+        have no : ¬ x.mem.allows 1 e.place.view a e.size = true := by
+          intro y
+          have base : e.place.base ≠ none := by
+            cases p : e.place with
+            | space n => exact absurd (cell_space p hc) f
+            | frame => simp [Place.base]
+          have many := ok.many
+          have size : 0 < e.size := by rw [ok.size]; exact Nat.mul_pos (by omega) ok.pos
+          simp only [MemoryState.allows, List.all_eq_true, List.mem_range, decide_eq_true_eq] at y
+          have y := y (e.size - 1) (by omega)
+          rw [room _ base (by omega)] at y
+          omega
+        rw [ite_eq_right no]
         intro r
-        rw [runs, bad fun v' h => by rw [hv] at h; cases h; exact .inl f]
+        rw [runs, none']
   · cases h
+
+/-- An object of the entry state gives `room`, if it is not larger than the address space. -/
+theorem MemoryContract.Entry.room {C : MemoryContract} {m : MemoryState} (h : C.Entry m) {k q aw i : Nat} {f : FrameObject}
+    (at' : C.frames[k]? = some f) (small : f.size ≤ 2 ^ aw) (le : 2 ^ aw ≤ i) : m.access (Place.frame k q).view i = 0 := by
+  show m.access (16 + k) i = 0
+  rw [h.live k f at' i, ite_eq_right (by omega)]
 
 /-! ## Poison lanes
 
@@ -851,20 +742,12 @@ def MemRel.poisoned (J : MemRel) (o : Nat × Nat × Nat) : Bool :=
   | (some q, _) => J.defs.any fun i => i.def == (o.1, q) && i.poisons J.facts
   | _ => false
 
-/-- **No instruction runs.** A poison register of the old side stands for each new register. -/
-theorem MemorySim.poison {D D' : Rel} {J J' : MemRel} (outs : List (Nat × Nat × Nat))
-    (ok : (outs.all J.poisoned && frameOK D [] [] outs [] [] D' && J.implies J') = true) : MemorySim D J [] [] D' J' := by
-  simp only [Bool.and_eq_true, List.all_eq_true] at ok
-  obtain ⟨⟨poison, fo⟩, im⟩ := ok
-  intro so sn mo mn hd hj r run
-  cases run
-  refine .inr ⟨⟨so, mo⟩, _, .nil _, rfl, ?_, hj.weaken im⟩
-  refine hd.frame fo (fun _ _ _ => rfl) (fun _ _ _ => rfl) ?_ (by simp) (by simp)
-  rintro w a b mem
-  have p := poison _ mem
+theorem MemRel.poisoned_sound {J : MemRel} {o : Nat × Nat × Nat} {so : Regs} {mo mn : MemoryState} (hj : J.Holds so mo mn)
+    (p : J.poisoned o = true) : so o.1 o.2.1 = .poison := by
+  obtain ⟨w, a, b⟩ := o
   have v := resolve_spec hj.facts w a
   unfold MemRel.poisoned at p
-  dsimp only at p
+  dsimp only at p ⊢
   split at p
   · rename_i q k e
     obtain ⟨i, mi, h⟩ := List.any_eq_true.1 p
@@ -877,14 +760,45 @@ theorem MemorySim.poison {D D' : Rel} {J J' : MemRel} (outs : List (Nat × Nat �
     simp only [Inst.def, Prod.mk.injEq] at d
     obtain ⟨rfl, rfl⟩ := d
     rw [e] at v
-    have : so iw a = .poison := by
-      rw [v]
-      show plus (so iw dst) k = _
-      have st : so iw dst = .poison := st
-      rw [st]; rfl
-    show GMIR.Refines (so iw a) (sn iw b)
-    rw [this]; exact True.intro
+    rw [v]
+    show plus (so iw dst) k = _
+    have st : so iw dst = .poison := st
+    rw [st]; rfl
   · cases p
+
+/-- **No instruction runs.** A poison register of the old side stands for each new register. -/
+theorem MemorySim.poison {D D' : Rel} {J J' : MemRel} (outs : List (Nat × Nat × Nat))
+    (ok : (outs.all J.poisoned && frameOK D [] [] outs [] [] D' && J.implies J') = true) : MemorySim D J [] [] D' J' := by
+  simp only [Bool.and_eq_true, List.all_eq_true] at ok
+  obtain ⟨⟨poison, fo⟩, im⟩ := ok
+  intro so sn mo mn hd hj r run
+  cases run
+  refine .inr ⟨⟨so, mo⟩, _, .nil _, rfl, ?_, hj.weaken im⟩
+  refine hd.frame fo (fun _ _ _ => rfl) (fun _ _ _ => rfl) ?_ (by simp) (by simp)
+  rintro w a b mem
+  show GMIR.Refines (so w a) (sn w b)
+  rw [MemRel.poisoned_sound (o := (w, a, b)) hj (poison _ mem)]; exact True.intro
+
+/-- **No instruction runs.** The old bytes of a dirty range come from a poison register, so each new byte refines them. -/
+theorem MemorySim.fade {D : Rel} {J J' : MemRel} (h : Held)
+    (ok : (decide (h ∈ J.held) && h.exact && J.poisoned (h.w, h.v, 0) &&
+      ({ J with dirty := J.dirty.filter fun x => x != h.span }).implies J') = true) : MemorySim D J [] [] D J' := by
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at ok
+  obtain ⟨⟨⟨mem, ex⟩, p⟩, im⟩ := ok
+  intro so sn mo mn hd hj r run
+  cases run
+  refine .inr ⟨⟨so, mo⟩, _, .nil _, rfl, hd, MemRel.Holds.weaken ?_ im⟩
+  refine ⟨hj.access, hj.facts, hj.held, fun st a no clean => ?_, hj.done, hj.defs, hj.bits, hj.parts, hj.aparts⟩
+  by_cases at' : h.span.Has so st a
+  · obtain ⟨rfl, q, r⟩ := at'
+    have b := (hj.held h mem).2 ex (a - h.span.at so) (by omega)
+    rw [show h.span.at so + (a - h.span.at so) = a by omega, MemRel.poisoned_sound (o := (h.w, h.v, 0)) hj p] at b
+    rw [b]
+    exact True.intro
+  · exact hj.bytes st a no fun d m has => by
+      by_cases e : d = h.span
+      · exact at' (e ▸ has)
+      · exact clean d (List.mem_filter.2 ⟨m, by simpa using e⟩) has
 
 /-- A choice of the old side that no related register needs, for example a dead G_IMPLICIT_DEF. The old side takes any value. -/
 theorem MemorySim.forgetChoice {D D' : Rel} {J J' : MemRel} {i : ChoiceInst}

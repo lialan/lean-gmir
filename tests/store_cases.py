@@ -2,7 +2,7 @@
 
 Each entry is (source, target, expectation), and the expectations were written before the first run. One of them changed
 after it: `loop_hoist_apart` is OPEN, because no rule proves this correct pair. OPEN means that the function must get no
-verdict. The same holds for `vector_copy_early` and `vector_poison_deleted`. The short forms are those of memory_cases.py and load_cases.py, and also:
+verdict. The same holds for `vector_copy_early`. The short forms are those of memory_cases.py and load_cases.py, and also:
 
     tstore T M %v, %a [, flags]            G_STORE of the memory type M, which is smaller than the type T of %v
     %g = istore pre|post T %v, %a, %k      G_INDEXED_STORE. %k is an i64
@@ -241,8 +241,15 @@ def build():
     pair("vector_poison", hole, straight, PROVED, None)
     pair("vector_poison_back", straight, hole, REFUTED, None)
     pair("vector_poison_lane", hole + "\n%r = load i32 %p", hole + "\n%r:_(i32) = COPY %x", PROVED)
-    # Correct, but no rule says that the new side can keep old bytes where the old side has poison.
-    pair("vector_poison_deleted", hole, "store i32 %x, %p, align 8", OPEN, None)
+    # Where the old side has poison, the new side can keep the bytes that were there.
+    kept = "store i32 %x, %p, align 8"
+    pair("vector_poison_deleted", hole, kept, PROVED, None)
+    next_word = "\n%a = %p + 4\n%r = load i32 %a"
+    pair("vector_poison_deleted_read", hole + next_word, kept + next_word, PROVED)
+    pair("vector_poison_deleted_again", hole + "\n%a = %p + 4\nstore i32 %n, %a", kept + "\n%a = %p + 4\nstore i32 %n, %a", PROVED, None)
+    pair("vector_poison_deleted_live", hole, "%a = %p + 4\nstore i32 %y, %a", REFUTED, None)
+    pair("vector_poison_deleted_all", hole, "", REFUTED, None)
+    pair("vector_poison_deleted_none", straight, kept, REFUTED, None)
     # A choice that only the old side has, and that nothing uses. A refutation covers each value of the choice, so it has 8 bits.
     idle = "%u:_(i8) = G_IMPLICIT_DEF\n%w0:_(i32) = G_FREEZE %y\n"
     pair("vector_choice_dead", idle + two + "vstore 2 i32 %v, %p", straight, PROVED, None)
@@ -254,7 +261,19 @@ def build():
          "", OPEN, "%n")
     pair("vector_volatile", straight.replace("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, volatile"), "", OPEN, "%n")
     pair("vector_frame", two + "vstore 2 i32 %v, %s\n%r = load i32 %s", two + "vstore 2 i32 %v, %s\n%r:_(i32) = COPY %x", PROVED)
-    pair("vector_frame_swapped", two + "vstore 2 i32 %v, %s\n%r = load i32 %s", two + "vstore 2 i32 %v, %s\n%r:_(i32) = COPY %y", REFUTED)
+    # The lane 0 is at the start of the object.
+    pair("vector_frame_first_swapped", two + "vstore 2 i32 %v, %s\n%r = load i32 %s", two + "vstore 2 i32 %v, %s\n%r:_(i32) = COPY %y", REFUTED)
+    # A frame object: the address counts from its start, and nobody reads the bytes after the return.
+    framed = two + "vstore 2 i32 %v, %s\n%a = %s + 4\n%r = load i32 %a"
+    pair("vector_frame_dead", framed, "%r:_(i32) = COPY %y", PROVED)
+    pair("vector_frame_swapped", framed, "%r:_(i32) = COPY %x", REFUTED)
+    pair("vector_frame_scalars", framed, "%a = %s + 4\nstore i32 %x, %s, align 8\nstore i32 %y, %a\n%r = load i32 %a", PROVED)
+    pair("vector_frame_round", two + "vstore 2 i32 %v, %s\n%u = vload 2 i32 %s\n" + lane.format(1), "%r:_(i32) = COPY %y", PROVED)
+    pair("vector_frame_round_swapped", two + "vstore 2 i32 %v, %s\n%u = vload 2 i32 %s\n" + lane.format(0), "%r:_(i32) = COPY %y", REFUTED)
+    # The object %t has 8 bytes. The vector is 4 bytes from its start, so its last four bytes are outside. This must be the last
+    # object: the interpreter of the tests does not know from which object an address comes, and %t is directly after %s.
+    pair("vector_frame_outside", "store i32 %x, %s\n%r = load i32 %s",
+         two + "%a = %t + 4\nvstore 2 i32 %v, %a, align 4\nstore i32 %x, %s\n%r = load i32 %s", REFUTED)
 
     # 28C05: ranges of 4 bytes at p, and equal starts with different sizes.
     pair("next_word", "%a = %p + 4\nstore i32 %x, %p\nstore i32 %y, %a\n%r = load i32 %p",

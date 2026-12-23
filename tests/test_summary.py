@@ -8,13 +8,15 @@ import json
 import unittest
 
 # This import gives the path of the product modules.
-from byte_model import ModelPairs, WrongSearch, select
+from byte_model import ModelPairs, WrongSearch, model_check, select
+import region_fixtures as fx
 import region_memory
 import region_memory_search
 import region_summary
 import store_cases
 import summary_cases
 import test_memory
+import test_stores
 from flag_cases import PROVED, REFUTED
 
 CASES = summary_cases.build()
@@ -38,6 +40,7 @@ class SummaryPairs(ModelPairs):
         self.rejected(name, "memory.json", lambda d: change(d["summary"]["old"]), "different summary")
 
 
+@fx.real_library_check
 class Regions(SummaryPairs, unittest.TestCase):
     """28C14: a proof uses the summary in place of the instructions of a region."""
     IDS = ("28C14",)
@@ -96,6 +99,7 @@ class Regions(SummaryPairs, unittest.TestCase):
         self.changed("address_forward", cut)
 
 
+@fx.real_library_check
 class Order(SummaryPairs, unittest.TestCase):
     """28C15: the summary keeps the order, the conditions and the dependencies. This is evidence about the representation. It
     says nothing about another wave or agent."""
@@ -169,15 +173,25 @@ class Table(unittest.TestCase):
         self.assertEqual(set(select(summary_cases, summary_cases.ID)), set(CASES))
         self.assertEqual({*Regions.IDS, *Order.IDS}, set(summary_cases.ID))
 
+    def test_the_model_finds_the_expected_results(self):
+        """Without the product and without Lean."""
+        self.assertEqual({n: {True: REFUTED, False: PROVED}[bad] for n, bad in model_check(summary_cases).items()},
+                         {n: c[2] for n, c in CASES.items() if c[2] in (PROVED, REFUTED)})
 
+
+class Verifier(test_stores.Verifier):
+    TABLE = summary_cases
+
+
+@fx.real_library_check
 class Kernel(WrongSearch, unittest.TestCase):
     def test_the_search_computes_the_summary_of_lean(self):
         """region_summary.py follows the Lean functions."""
         for name in ("order_loop", "order_shared", "address_stale", "region_frame", "region_unknown", "state_new"):
             graphs, made = test_memory.documents(name, CASES[name][0], CASES[name][0])
-            found = region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=300)["summary"]
-            sides = region_memory.programs(graphs, made)[0]
-            self.assertEqual(found, {s: region_summary.document(sides[s].blocks) for s in ("old", "new")}, name)
+            found = region_memory.check(region_memory_search.compose(graphs, made), graphs, made, timeout=fx.COMMAND_LIMIT)["summary"]
+            sides, memory = region_memory.programs(graphs, made)
+            self.assertEqual(found, {s: region_summary.document(sides[s].blocks, memory) for s in ("old", "new")}, name)
 
     def test_no_write_of_a_region_can_be_ignored(self):
         names = ("region_changes", "region_unknown", "region_covered_part", "region_writes")

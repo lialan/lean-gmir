@@ -20,7 +20,8 @@ in the order of the program.
 | Alias dependencies, order | `after`: the earlier accesses that must stay before this one. One of the two writes, and nothing shows that the ranges are apart. |
 | Dependencies between regions | `outputs`: the root of each written register at the entry of the region, or the loads that it needs. `moves` of an edge: the PHIs. |
 | Escaping objects | A function with an escaped frame object has no program and no summary (`escaped-object`) |
-| Observable effects | `contract.json`: the address spaces, and `observed` for each frame object |
+| Observable effects | `observed` of each access: false for a frame object that nobody reads after the return. `contract.json` has the address spaces. |
+| The access itself | `at`: the place in the region. `origin`: the instruction of the MIR text. `size` and `align`: also known if the range is not. |
 | Unknown and unsupported effects | The function has no program, no summary and no verdict. The answer names the effect. |
 
 If an address is not a root plus a constant, for example because it comes from a load in
@@ -82,10 +83,11 @@ expected results were written before the first run.
 | 28C15 read then write | S, `order_read_write` P, `order_read_write_swapped` R |
 | 28C15 write then read | S, `order_write_read`, `order_apart_swapped` P, `order_write_read_swapped` R |
 | 28C15 access in a branch | S, `order_branch` P, `order_branch_moved` R |
-| 28C15 accesses in a loop | S, `order_loop` P, `order_loop_moved` R |
+| 28C15 accesses in a loop | S, `order_loop` P, `order_loop_moved` R. The bulk operations and the general loops are in 28D. |
 | 28C15 two regions with one object | S, `order_shared` P, `order_shared_moved` R |
 
-An interpreter of the MIR text that shares no code with the pipeline checks each P and R.
+An interpreter of the MIR text that shares no code with the pipeline checks each P and R. `Verifier` gives both sides of
+each pair to the machine verifier of LLVM.
 
 ## Commands
 

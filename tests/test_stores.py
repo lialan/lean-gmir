@@ -152,6 +152,9 @@ def run(lines, state):
             if op == "G_CONSTANT":
                 regs[name] = int(text.split()[-1]) % (1 << w)
                 continue
+            if op == "G_FRAME_INDEX":
+                regs[name] = test_memory.FRAME[int(re.search(r"%stack\.(\d+)", text)[1])][0]
+                continue
             if op == "G_IMPLICIT_DEF":
                 regs[name] = 0      # One possible value. In the pairs with a verdict nothing uses it.
                 continue
@@ -336,6 +339,17 @@ class Vectors(StorePairs, unittest.TestCase):
         inputs, memory = self.witness("vector_poison_back")
         base = inputs["$vgpr0_vgpr1"]
         self.assertTrue(memory["probes"] and {a - base for _, a in memory["probes"]} <= {4, 5, 6, 7}, memory)
+
+    def test_only_a_poison_lane_can_stay_away(self):
+        """The rule `fade` names the old register whose bytes are in memory. It is not enough that a store is there."""
+        self.assertIn("fade", self.rules("vector_poison_deleted"))
+
+        def other(d):
+            # As if the lane with a value was the poison lane.
+            step = next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "fade")
+            held = next(h for m in d["memories"] for h in m["held"] if h["exact"] and h["span"] != step["span"])
+            step["span"], step["same"] = held["span"], [[held["w"], held["v"]]]
+        self.rejected("vector_poison_deleted", "memory.json", other, "Lean rejected")
 
     def test_only_an_unused_choice_can_go(self):
         self.assertIn("forgetChoice", self.rules("vector_choice_dead"))
@@ -638,6 +652,10 @@ class Kernel(unittest.TestCase):
     def test_a_smaller_store_does_not_replace_a_store(self):
         self.refused(["start_dead"], region_memory_search, covers=lambda one, two: one[:2] == two[:2])
 
+    def test_no_store_of_a_value_can_stay_away(self):
+        self.refused(["vector_poison_deleted_live", "vector_poison_deleted_all", "vector_poison_deleted_none"],
+                     region_memory_search.Planner, poisoned=staticmethod(lambda *a: True))
+
     def test_no_byte_of_another_store(self):
         """As if the first of two stores gave a common byte."""
         real = region_alias_search.byte_at
@@ -679,25 +697,35 @@ class Shapes(unittest.TestCase):
         """The importer writes the list of `MemoryEffect.vector` in GMIR/MemoryVector.lean. The old side always has the load of
         the complete range, and the new side has it if the alignment is less than the size. test_memory_forms.py has more loads."""
         body = []
-        for line in ("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, align 4", "vstore 2 i32 %v, %l, align 2",
-                     "%w = vload 2 i32 %l, align 2"):
-            lines = store_cases.lines("%v = vec i32 %x, %y\n" + line, "%x")
+        two, four = "%v = vec i32 %x, %y\n", "%v = vec i32 %x, %y, %n, %x\n"
+        half, wide = "%b = trunc i16 %x\n%c1 = trunc i16 %y\n%v = vec i16 ", "%b = zext i64 %x\n%v = vec i64 %b, %b\n"
+        # The last column says if the new side needs the load of the complete range.
+        for start, line, count, w, more in (
+                (two, "vstore 2 i32 %v, %p", 2, 32, False), (two, "vstore 2 i32 %v, %p, align 4", 2, 32, True),
+                (two, "vstore 2 i32 %v, %l, align 2", 2, 32, True), (two, "vstore 2 i32 %v, %s", 2, 32, True),
+                (two, "%w = vload 2 i32 %l, align 2", 2, 32, True),
+                ("%v = vec i32 %x, %y, %n\n", "vstore 3 i32 %v, %p, align 16", 3, 32, False),
+                (four, "vstore 4 i32 %v, %p, align 8", 4, 32, True), (four, "vstore 4 i32 %v, %s, align 4", 4, 32, True),
+                (half + "%b, %c1\n", "vstore 2 i16 %v, %p", 2, 16, False), (half + "%b, %c1, %c1, %b\n", "vstore 4 i16 %v, %l, align 4", 4, 16, True),
+                (wide, "vstore 2 i64 %v, %p", 2, 64, False)):
+            lines = store_cases.lines(start + line, "%x", framed="%s" in line)
             graphs, made = test_memory.documents("f", lines, lines)
             sides = region_memory.programs(graphs, made)[0]
-            for side, whole in ("old", True), ("new", "align" in line):
+            for side, whole in ("old", True), ("new", more):
                 insts, e = sides[side].blocks[0][0], next(iter(sides[side].found.values()))
                 at = [n for n, i in enumerate(insts) if i[0] == "access"]
-                self.assertEqual(len(at), 2 + whole)
+                self.assertEqual(len(at), count + whole, line)
                 rows = [insts[n][1] for n in at]
-                pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in rows[:2])
+                pairs = ", ".join(f"({x['addr']}, {x['reg']})" for x in rows[:count])
                 insts = insts[at[0] - 1:at[-1] + 1]
                 texts = ", ".join(".access " + region_memory.lean_effect(i[1]) if i[0] == "access" else
                                   f".pure (.det {region_program.lean_inst(i)})" for i in insts)
                 (aw, addr), = {(i[0], i[2][3][0][1]) for i in insts if i[0] != "access"}
-                last = f"(some {rows[2]['reg']})" if whole else "none"
-                effect = (f"kind := .{e['kind']}, place := .space {e['place'][1]}, aw := {aw}, addr := {addr}, size := 8, "
-                          f"align := {e['align']}, w := 32, reg := 0, lanes := 2, origin := {rows[0]['origin']}")
-                body.append(f"example : MemoryEffect.vector {{ {effect} }} 4 [{pairs}] {last} = some [{texts}] := rfl")
+                last = f"(some {rows[count]['reg']})" if whole else "none"
+                place = " ".join(map(str, rows[0]["place"]))
+                effect = (f"kind := .{e['kind']}, place := .{place}, aw := {aw}, addr := {addr}, size := {count * w // 8}, "
+                          f"align := {e['align']}, w := {w}, reg := 0, lanes := {count}, origin := {rows[0]['origin']}")
+                body.append(f"example : MemoryEffect.vector {{ {effect} }} {w // 8} [{pairs}] {last} = some [{texts}] := rfl")
         test_memory.Theorems().lean("\n".join(body))
 
 
@@ -706,6 +734,8 @@ class Theorems(test_memory.Theorems):
 
 
 class Verifier(unittest.TestCase):
+    TABLE = store_cases
+
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_snapshots_are_valid_mir(self):
         """The machine verifier accepts both sides of each pair. An older llc needs the explicit property."""
@@ -716,7 +746,7 @@ class Verifier(unittest.TestCase):
                 return subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", "-o", os.devnull, path],
                                       capture_output=True, text=True)
             for side in (0, 1):
-                text = store_cases.module({n: c[side] for n, c in CASES.items()})
+                text = store_cases.module({n: c[side] for n, c in self.TABLE.build().items()})
                 run = verify(text)
                 self.assertEqual(run.returncode, 0, run.stderr[:3000])
             run = verify(re.sub(r"(?m)^    liveins: .*\n", "", text))

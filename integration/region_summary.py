@@ -114,12 +114,13 @@ def moves(phis):
     return [rooted((w, q), root_of((w, q, e), lambda _, p: (p, 0))) for w, q, e in phis]
 
 
-def document(blocks):
+def document(blocks, memory):
     """The summary of a function as Lean prints it (`MemoryProgram.summary`). `blocks` has (instructions, terminator)."""
-    out = []
+    out, hidden = [], {16 + k for k, f in enumerate(memory["frames"]) if not f["observed"]}
     for insts, term in blocks:
         found, roots, needs = scan(insts)
-        rows = [dict(at=a[0], write=writes(a), store=store_of(a[1]["place"]), needs=a[3],
+        rows = [dict(at=a[0], write=writes(a), store=store_of(a[1]["place"]), needs=a[3], size=a[1]["size"],
+                     align=a[1]["align"], origin=a[1]["origin"], observed=store_of(a[1]["place"]) not in hidden,
                      range=None if a[2] is None else dict(store=a[2][0], root=a[2][1] and list(a[2][1]), off=a[2][2], size=a[2][3]),
                      after=[x[0] for x in found[:k] if before(x, a)]) for k, a in enumerate(found)]
         edges = {"br": lambda: [dict(to=term[1], condition=None, value=None, moves=moves(term[2]))],

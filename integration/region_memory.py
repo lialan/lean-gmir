@@ -514,8 +514,8 @@ class MemoryProgram(ChoiceProgram):
     """One side as `GMIR.MemoryProgram`. An access is the instruction ("access", effect).
 
     `whole` adds the load of the complete range to each vector access. It does not change the meaning if the alignment
-    is large enough (`MemoryEffect.vector` in GMIR/MemoryVector.lean). The old side always has it, so that a vector access of
-    the new side with a smaller alignment has a partner.
+    is large enough (`MemoryEffect.vectorOK` in GMIR/MemoryVector.lean). The old side always has it, so that a vector access of
+    the new side with a smaller alignment has a partner. A vector access to a frame object has it on both sides.
     """
 
     def __init__(self, graph, memory, whole=False):
@@ -534,20 +534,23 @@ class MemoryProgram(ChoiceProgram):
             raise Unsupported("unmodeled-memory-operand")
         return atom[2], atom[1]
 
+    def placed(self, e):
+        """The place with the number of the object and the register of its base."""
+        place = e["place"]
+        return ("frame", self.objects.index(place[1]), self.names[place[2]]) if place[0] == "frame" else place
+
     def lanes(self, name):
         """The lanes and the complete range of a vector access: [(effect, offset of the lane or None)]."""
         def own(key, w):
             return self.names[key] if key in self.names else self.fresh(key, w)
         e = self.found[name]
-        (aw, addr), count, origin, place = self.register(e["address"]), len(e["lanes"]), self.index[name], e["place"]
-        if place[0] == "frame":
-            place = "frame", self.objects.index(place[1]), self.names[place[2]]
+        (aw, addr), count, origin, place = self.register(e["address"]), len(e["lanes"]), self.index[name], self.placed(e)
         size, rows = e["size"] // count, []
         for k, value in enumerate(e["lanes"]):
             w, reg = self.register(value)
             rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=own(f"{name}!a{k}", aw), size=size,
                               align=math.gcd(e["align"], k * size), w=w, reg=reg, origin=origin), k * size))
-        if self.whole or e["align"] < e["size"]:
+        if self.whole or place[0] == "frame" or e["align"] < e["size"] or 2 ** aw % e["align"]:
             w = 8 * e["size"]
             rows.append((dict(kind="load", place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
                               reg=own(name + "!vector", w), origin=origin), None))
@@ -580,9 +583,7 @@ class MemoryProgram(ChoiceProgram):
             t = self.fresh(e["value"]["def"], v)
             more = [("anyext", v, w, dst, t) if e["extend"] == "any" else
                     (w, dst, ("op", "G_SEXT" if e["extend"] == "sign" else "G_ZEXT", w, [("in", t, v)]))]
-        (aw, addr), (w, reg), place = self.register(e["address"]), self.register(e["value"]), e["place"]
-        if place[0] == "frame":
-            place = "frame", self.objects.index(place[1]), self.names[place[2]]
+        (aw, addr), (w, reg), place = self.register(e["address"]), self.register(e["value"]), self.placed(e)
         return [*first, ("access", dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"],
                                 w=w, reg=reg, origin=self.index[ins["id"]])), *more]
 
@@ -602,12 +603,10 @@ class MemoryProgram(ChoiceProgram):
                 if "lanes" in e:
                     rows += [(dict(lane, extend="none"), None) for lane, _ in self.lanes(name)[1]]
                     continue
-                (aw, addr), place = self.register(e["address"]), e["place"]
+                (aw, addr), place = self.register(e["address"]), self.placed(e)
                 w, reg = self.register(e["value"])
                 if e["extend"] != "none":
                     bytes_, w, reg = reg, self.types[name + "#0"], self.names[name + "#0"]
-                if place[0] == "frame":
-                    place = "frame", self.objects.index(place[1]), self.names[place[2]]
                 rows.append((dict(kind=e["kind"], place=place, aw=aw, addr=addr, size=e["size"], align=e["align"], w=w,
                                   reg=reg, extend=e["extend"], origin=self.index[name]), bytes_))
             out.append(rows)
@@ -670,7 +669,7 @@ RULES = {
     # GMIR/MemoryAlias.lean
     "learn": (0, 0),
     # GMIR/MemoryVector.lean
-    "poison": (0, 0), "forgetChoice": (1, 0),
+    "poison": (0, 0), "fade": (0, 0), "forgetChoice": (1, 0),
     # GMIR/MemoryLoad.lean
     "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0),
     # GMIR/MemoryMerge.lean
@@ -783,6 +782,12 @@ def lean_step(rule, step, old, new, at):
     if rule == "learn":
         require(before == target, "memory step relation")
         return f"MemorySim.learn (D := {before}) {known} {DECIDE}"
+    if rule == "fade":
+        require(before == target, "memory step relation")
+        require(len(step["same"]) == 1 and len(step["same"][0]) == 2, "memory held")
+        (w, v), = step["same"]
+        return (f"MemorySim.fade (D := {before}) {known} ⟨{lean_span(step['span'])}, false, {names(w, 'held')}, {names(v, 'held')}, "
+                f"true⟩ {DECIDE}")
     if rule == "poison":
         return f"MemorySim.poison (D := {before}) (D' := {target}) {known} {triples(step['outs'], 3, 'outs')} {DECIDE}"
     if rule in ("oldOnly", "newOnly"):
@@ -858,9 +863,11 @@ run_cmd do
 '''
 
 
+# The summary of the memory effects of each region. Lean computes it from the two programs of the theorem.
 SUMMARY = '''
 open Lean in
-#eval IO.println (Json.mkObj [("summary", Json.mkObj [("old", Memory.old.summary), ("new", Memory.new.summary)])]).compress
+#eval IO.println (Json.mkObj [("summary", Json.mkObj [("old", Memory.old.summary Memory.contract),
+  ("new", Memory.new.summary Memory.contract)])]).compress
 '''
 
 

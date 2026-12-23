@@ -55,17 +55,21 @@ The old function always has it. The new function has it if the alignment is less
 size of the vector. With a larger alignment, an aligned address is never near the end. The
 theorems cover both lists.
 
+An address in a frame object counts from the start of the object, and the alignment says
+nothing about this distance. So a vector access to a frame object always has the load. The
+theorems need that no object is larger than the address space (`MemoryContract.Entry.room`).
+
 A vector can have three lanes, for example 12 bytes in `<3 x i32>`. A load of 12 bytes has no
 verdict, because the legalizer can make it wider. No pass makes a store wider.
 
 **Poison.** A poison lane makes only its own bytes poison, and a poison byte makes only its
 own lane poison. The step `poison` relates a poison register of the old function to each
-value of the new function. These cases have no verdict:
+value of the new function. The step `fade` is for the bytes: where the old function has
+stored a poison register, the new function can have any bytes, for example those from before
+the store (`vector_poison_deleted`). These cases have no verdict:
 
 - A lane without a value (`G_IMPLICIT_DEF` before a freeze): `ambiguous-undefined-value`. The
   model of memory has poison and no `undef`.
-- The old function stores a poison lane, and the new function does not write these bytes
-  (`vector_poison_deleted`). This is correct, and no rule proves it.
 - A part of the bits of a lane is poison. A register is poison as a whole.
 - The poison comes from another instruction than a left shift by a constant that is at least
   the width. The importer writes a poison lane as this shift, and `Inst.poisons` knows only
@@ -154,15 +158,15 @@ a loop point to it (`composition.entry`).
 
 P is proved, R is refuted, G is no verdict, T is a theorem in `RegionStores.lean`. The
 names are pairs of `store_cases.py`. The expected results were written before the first run.
-Three changed after it: `loop_hoist_apart`, `vector_copy_early` and `vector_poison_deleted`
-are correct pairs, and they have no verdict.
+Two changed after it: `loop_hoist_apart` and `vector_copy_early` are correct pairs, and they
+have no verdict.
 
 | Item | Evidence |
 | --- | --- |
 | 28C01 | Both values T. `overlay` P, `overlay_moved` R by the register, `overlay_moved_memory` R by memory only, `overlay_any` P for each stored word, `overlay_stale`, `overlay_order`, `overlay_any_wrong` R |
 | 28C02 | The bytes T. `narrow`, `narrow_any*`, `narrow_half*`, `narrow_mask` P, `narrow_wide*`, `narrow_size`, `narrow_high_byte`, `narrow_mask_small`, `narrow_deleted`, `narrow_new`, `narrow_merge` R. Registers of 16 and 64 bits and local memory: `narrow_short`, `narrow_long`, `narrow_local` P, `narrow_*_wide` R |
 | 28C03 | An abstract model, see above. Both modes T. `index_pre*`, `index_post*`, `index_dead`, `index_dead_pre`, `index_forward` P. `index_mode*`, `index_update_wrong`, `index_dead_deleted*`, `index_live_deleted`, `index_value`, `index_new` R |
-| 28C04 | Both accesses and the layout T. `vector_scalars*`, `vector_round`, `vector_round_scalar`, `vector_round_byte`, `vector_copy`, `vector_beside`, `vector_half*`, `vector_three*`, `vector_weak`, `vector_aligned_back`, `vector_load_unused`, `vector_poison`, `vector_poison_lane`, `vector_choice_dead`, `vector_quad*`, `vector_long`, `vector_frame` P. `vector_swapped*`, `vector_round_swapped`, `vector_wide`, `vector_inside`, `vector_deleted`, `vector_new`, `vector_aligned`, `vector_aligned_scalars`, `vector_load_new`, `vector_load_aligned`, `vector_poison_back`, `vector_choice_dead_swapped`, `vector_quad*_swapped`, `vector_long_swapped`, `vector_frame_swapped` R. `vector_undefined`, `vector_pointers`, `vector_volatile` G |
+| 28C04 | Both accesses and the layout T. `vector_scalars*`, `vector_round`, `vector_round_scalar`, `vector_round_byte`, `vector_copy`, `vector_beside`, `vector_half*`, `vector_three*`, `vector_weak`, `vector_aligned_back`, `vector_load_unused`, `vector_poison`, `vector_poison_lane`, `vector_choice_dead`, `vector_quad*`, `vector_long`, `vector_poison_deleted`, `vector_poison_deleted_read`, `vector_poison_deleted_again`, `vector_frame`, `vector_frame_dead`, `vector_frame_scalars`, `vector_frame_round` P. `vector_swapped*`, `vector_round_swapped`, `vector_wide`, `vector_inside`, `vector_deleted`, `vector_new`, `vector_aligned`, `vector_aligned_scalars`, `vector_load_new`, `vector_load_aligned`, `vector_poison_back`, `vector_choice_dead_swapped`, `vector_quad*_swapped`, `vector_long_swapped`, `vector_poison_deleted_live`, `vector_poison_deleted_all`, `vector_poison_deleted_none`, `vector_frame_swapped`, `vector_frame_first_swapped`, `vector_frame_round_swapped`, `vector_frame_outside` R. `vector_undefined`, `vector_pointers`, `vector_volatile` G |
 | 28C05 | The answers T. `next_word`, `last_byte_below`, `last_byte_itself`, `start_wide` P, `last_byte`, `last_byte_old`, `start_narrow`, `start_dead` R |
 | 28C06 | What `apart` permits T. `order_apart*`, `order_last` P, `order_free`, `order_moved` R |
 | 28C07 | `distinct_aligned` P, `distinct_weak`, `distinct_half` R with addresses 1 to 3 bytes apart, `distinct_other_path`, `distinct_unknown` R. The false claim for `q = p + 1` T. |
@@ -198,11 +202,11 @@ combiner changes two divisions to `G_SDIVREM` or `G_UDIVREM`, and no memory rule
 
 ## Owners of open items
 
+[resize.md](resize.md) has forwarding, dead stores and joined accesses (28C10 to 28C13), and [summary.md](summary.md) the
+effect summary of a region (28C14, 28C15).
+
 | Item | Owner |
 | --- | --- |
-| A store of a poison lane that the new function does not have | Batch C |
-| Forwarding, dead stores and joined accesses as a complete family (28C10 to 28C13) | Batch C |
-| Effect summary of a region (28C14, 28C15) | C4 |
 | Bulk operations | None, see [bulk.md](bulk.md) |
 
 ## Commands

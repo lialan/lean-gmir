@@ -63,17 +63,17 @@ def MemoryEffect.names (e : MemoryEffect) (x : Nat × Nat) : Bool :=
     | .frame _ b => (e.aw, b) == x
 
 /-- For each register, the loads of the region that its value needs. -/
-abbrev Needs := List ((Nat × Nat) × List Nat)
+abbrev LoadNeeds := List ((Nat × Nat) × List Nat)
 
-def Needs.of (T : Needs) (names : Nat × Nat → Bool) : List Nat := ((T.filter fun t => names t.1).flatMap Prod.snd).eraseDups
+def LoadNeeds.of (T : LoadNeeds) (names : Nat × Nat → Bool) : List Nat := ((T.filter fun t => names t.1).flatMap Prod.snd).eraseDups
 
-def Needs.set (T : Needs) (x : Nat × Nat) (l : List Nat) : Needs := (x, l) :: T.filter fun t => t.1 != x
+def LoadNeeds.set (T : LoadNeeds) (x : Nat × Nat) (l : List Nat) : LoadNeeds := (x, l) :: T.filter fun t => t.1 != x
 
 def ChoiceInst.entryRoot (E : List Fresh) : ChoiceInst → Option (Option Nat × Nat)
   | .det i => i.e.root (GMIR.entryRoot E)
   | _ => none
 
-def scan : Nat → List Fresh → Needs → List MemoryInst → List Access
+def scan : Nat → List Fresh → LoadNeeds → List MemoryInst → List Access
   | _, _, _, [] => []
   | n, E, T, .pure i :: B => scan (n + 1) (⟨i.def.1, i.def.2, i.entryRoot E, none⟩ :: E) (T.set i.def (T.of fun x => i.names x)) B
   | n, E, T, .access e :: B => ⟨n, e, (e.spot (entryRoot E)).map Prod.snd, T.of e.names⟩ ::
@@ -87,7 +87,7 @@ def MemoryInst.writes : MemoryInst → List (Nat × Nat)
   | .access e => if e.kind = .load then [(e.w, e.reg)] else []
 
 /-- What is known at the end of the region: the root of each written register, and the loads that its value needs. -/
-def scanEnd : Nat → List Fresh → Needs → List MemoryInst → List Fresh × Needs
+def scanEnd : Nat → List Fresh → LoadNeeds → List MemoryInst → List Fresh × LoadNeeds
   | _, E, T, [] => (E, T)
   | n, E, T, .pure i :: B => scanEnd (n + 1) (⟨i.def.1, i.def.2, i.entryRoot E, none⟩ :: E) (T.set i.def (T.of fun x => i.names x)) B
   | n, E, T, .access e :: B => if e.kind = .load then scanEnd (n + 1) (⟨e.w, e.reg, none, none⟩ :: E) (T.set (e.w, e.reg) [n]) B
@@ -256,7 +256,7 @@ theorem MemoryEffect.spot_shows {e : MemoryEffect} {look : Nat → Nat → Optio
 /-! ## Soundness -/
 
 theorem scan_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
-    ∀ {n : Nat} {E : List Fresh} {T : Needs} {s : Regs}, Rooted E s x.regs → Shown s (scan n E T A) t := by
+    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Shown s (scan n E T A) t := by
   induction h with
   | nil x => intro _ _ _ _ _; exact .nil
   | @pure i B x z s' n' t e _ ih =>
@@ -302,7 +302,7 @@ theorem accesses_shown {A : List MemoryInst} {x z : World} {t : List (MemoryEffe
     Shown x.regs (accesses A) t := scan_shown h (.start _)
 
 theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffect × Nat)} (h : Traced A x z t) :
-    ∀ {n : Nat} {E : List Fresh} {T : Needs} {s : Regs}, Rooted E s x.regs → Rooted (scanEnd n E T A).1 s z.regs := by
+    ∀ {n : Nat} {E : List Fresh} {T : LoadNeeds} {s : Regs}, Rooted E s x.regs → Rooted (scanEnd n E T A).1 s z.regs := by
   induction h with
   | nil x => intro _ _ _ _ k; exact k
   | @pure i B x z s' n' t e _ ih =>
@@ -651,16 +651,19 @@ def Span.json (l : Span) : Json := Json.mkObj [("store", toJson l.store), ("root
   | none => Json.null
   | some (w, q) => toJson [w, q]), ("off", toJson l.off), ("size", toJson l.size)]
 
-/-- The accesses with the positions that must stay before each one. -/
-def orderedAccesses : List Access → List Access → List Json
+/-- The accesses with the positions that must stay before each one. `observed` says if the caller can see the store at the
+    return (`MemoryContract.observes`), and `origin` is the number of the MIR instruction. -/
+def orderedAccesses (C : MemoryContract) : List Access → List Access → List Json
   | _, [] => []
   | done, a :: S => Json.mkObj [("at", toJson a.pos), ("write", toJson a.writes), ("store", toJson a.effect.place.store),
+      ("size", toJson a.effect.size), ("align", toJson a.effect.align), ("origin", toJson a.effect.origin),
+      ("observed", toJson (C.observes a.effect.place.store)),
       ("range", match a.span with | none => Json.null | some l => l.json), ("needs", toJson a.deps),
-      ("after", toJson ((done.filter fun d => d.before a).map Access.pos))] :: orderedAccesses (done ++ [a]) S
+      ("after", toJson ((done.filter fun d => d.before a).map Access.pos))] :: orderedAccesses C (done ++ [a]) S
 
-def MemoryProgram.summary (p : MemoryProgram) : Json := toJson (p.blocks.map fun b =>
+def MemoryProgram.summary (p : MemoryProgram) (C : MemoryContract) : Json := toJson (p.blocks.map fun b =>
   let last := scanEnd 0 [] [] b.insts
-  Json.mkObj [("accesses", toJson (orderedAccesses [] (accesses b.insts))),
+  Json.mkObj [("accesses", toJson (orderedAccesses C [] (accesses b.insts))),
     ("outputs", toJson ((outputs b.insts).map fun x =>
       Json.mkObj (("needs", toJson (last.2.of (· == x))) :: rootJson x.1 x.2 (entryRoot last.1 x.1 x.2)))),
     ("edges", toJson (b.term.guards.map fun g => Json.mkObj [("to", toJson g.1),
