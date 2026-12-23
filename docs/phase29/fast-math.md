@@ -146,8 +146,8 @@ is not a semantics. `gmir diff` shows the classes in `floatBoundary`.
 | `strict` | `G_STRICT_*`, `G_INTRINSIC_FPTRUNC_ROUND` | The result depends on a rounding mode or an exception state |
 | `environment` | `G_GET_FPENV`, `G_SET_FPMODE` and others | They read or write the environment. An unused one stays an effect |
 | `exact` | `G_FREM`, `G_FLDEXP`, `G_FFLOOR` and others | The pin defines one value. No stage has a model |
-| `vector` | `G_VECREDUCE_F*` | WAITS FOR 2.9 D1 |
-| `memory` | `G_FPEXTLOAD`, `G_FPTRUNCSTORE` | WAITS FOR 2.9 D2 |
+| `vector` | `G_VECREDUCE_F*` | A reduction has no model. Lane-wise operations: [vectors-memory.md](vectors-memory.md) |
+| `memory` | `G_FPEXTLOAD` or `G_FPTRUNCSTORE` on a vector | No source says that it converts each lane. Scalar accesses: [vectors-memory.md](vectors-memory.md) |
 | `memory` | `G_ATOMICRMW_F*` | No model of concurrent atomics. [Deferred to multi-wave verification](../verification-scope.md#deferred-to-multi-wave-verification) |
 | `target` | `G_AMDGPU_FMED3`, `llvm.amdgcn.div.fixup` and others | AMDGPU rules |
 
@@ -157,7 +157,7 @@ from a device is not a source.
 ## Limits
 
 - Function verdicts for a choice or a rewrite flag: WAITS FOR 2.6 C2.
-- The search for an edge fact: WAITS FOR 2.7 A. Vectors: WAITS FOR 2.9 D1.
+- The search for an edge fact: WAITS FOR 2.7 A. Vectors: [vectors-memory.md](vectors-memory.md).
 - `Licence` has functions with one block and one observed register, and only the
   rewrites of the table.
 - The composition of a function can fail if a changed region has other code between

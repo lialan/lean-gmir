@@ -124,7 +124,7 @@ is thus proved, and it is not evidence for the value 7.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
 - FP flags and `nneg`: [fast-math.md](fast-math.md).
 - An integer of more than 24 bits to `bf16`: WAITS FOR 2.9 A3.
-- Vectors: WAITS FOR 2.9 D1.
+- Vectors: [vectors-memory.md](vectors-memory.md).
 
 ## Commands
 

@@ -130,7 +130,7 @@ are not a reference. `test_nan_results` has the permitted sets from `LangRef.md`
 - Function verdicts and strict replay for arithmetic: WAITS FOR 2.6 C2.
 - A NaN test in a branch as a fact for another block: WAITS FOR 2.7.
 - Other denormal modes for arithmetic and `G_FCMP`: WAITS FOR 2.9 A3. FP flags: [fast-math.md](fast-math.md).
-  Vectors: WAITS FOR 2.9 D1. `G_FMA`, `G_FMAD` and the minimum and maximum operations: [fused.md](fused.md).
+  Vectors: [vectors-memory.md](vectors-memory.md). `G_FMA`, `G_FMAD` and the minimum and maximum operations: [fused.md](fused.md).
 - `x + y` and `y + x` have no verdict. The set of extra NaN payloads can depend on the
   operands in their order, and the pin does not say that it is symmetric.
 - `!fpmath` metadata has no form in MIR. A pass that uses it before the instruction

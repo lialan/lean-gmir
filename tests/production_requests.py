@@ -80,6 +80,7 @@ COMPARED = """
     test_region_repairs
     test_region_replay
     test_region_report
+    test_region_schedule
     test_regions
     test_scalar_pairs
     test_shifts
@@ -115,7 +116,7 @@ AUDIT = "(test_refinement.Refinement.test_each_function_claim_has_a_library_audi
 REACH = re.compile(r"\bBIN\b|bin/gmir\b|\bgmir\(|\bcheck_slice\(|\bfx\.extract\(|live_repo"
                    r"|^\s*(?:import|from) (?:proof|regions|gisel|verify|offline|live_pr|cli|region_replay|region_program|mir)\b", re.M)
 # Python files of the test directories that are neither a test module nor a case table.
-TOOLS = set("bench_library_cache bench_regions bench_wordsym float_captures float_reference form_probes library_isolation live_repo matrix production_requests "
+TOOLS = set("bench_library_cache bench_regions bench_wordsym float_captures float_pairs float_reference form_probes library_isolation live_repo matrix production_requests "
             "region_fixtures run_groups slots support verdicts".split())
 # Commands that give an answer about a program. `replay` needs evidence: `verdicts.py record --replay` runs it.
 COMMANDS = {"analyze", "check", "diff", "eval", "export-lean", "offline", "pass", "prove", "review", "validate", "verify"}

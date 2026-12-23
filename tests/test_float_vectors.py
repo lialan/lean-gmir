@@ -1,0 +1,240 @@
+"""Fixed-length vectors with floating-point lanes (Phase 2.9, D1: 29D01 to 29D04).
+
+`Model` compares each expected result with the independent interpreter of tests/float_text_model.py. `Import` tests the reader and
+the executor of the product. `Production` uses `gmir diff` and strict replay. `Lean` checks tests/RegionFloatVector.lean.
+`Historical` replays the pair of 29A08 as a vector function. `Ledger` tests tests/float_core_ledger.py.
+"""
+import json
+from pathlib import Path
+import random
+import re
+import unittest
+
+import float_cases
+import float_memory_cases
+import float_text_model
+import float_pairs
+import float_vector_cases as cases
+import region_fixtures as fx
+import region_graph
+from float_core_ledger import AXIOM_LISTS, CASES, LEDGER, REFUSED
+from float_pairs import ROOT, lanes
+from mir import Invalid
+from region_choice import behaviors, refines
+from region_float import Env, Unsupported, program_of
+from region_program import location
+from region_vector import place
+if __package__:
+    from .library_isolation import real_library_check
+else:
+    from library_isolation import real_library_check
+
+CORPUS = Path.home() / "gmir/p2-work/corpus5/prelegalizer-combiner-fptrunc_fpext"
+HISTORY = "fptrunc_fpext_v2s16_to_v2s32_to_v2s16"
+
+
+def program(lines, **kw):
+    return program_of(fx.module({"f": lines}, **kw), "f")
+
+
+def shape(lines, register):
+    """(number of lanes, width) of a vector register, or None."""
+    m = re.search(rf"<(\d+) x \w*?(\d+)>\) = COPY {re.escape(register)}\b", "\n".join(lines))
+    return m and (int(m[1]), int(m[2]))
+
+
+def entry(lines, inputs):
+    """The entry state of the executor: one register for each lane."""
+    found = {}
+    for register, value in inputs.items():
+        if s := shape(lines, register):
+            n, w = s
+            values = value if isinstance(value, tuple) else [value >> k * w & (1 << w) - 1 for k in range(n)]
+            found.update([((w, location(place(register, k, n, w))), x) for k, x in enumerate(values)])
+        else:
+            found[(32, location(register))] = value
+    # A register that is not in the state is poison.
+    return dict((k, x) for k, x in found.items() if x is not None)
+
+
+def stated(lines, given):
+    """{register: value} for the inputs of `WITNESS`, which has a list for the lanes of a vector."""
+    return {r: sum(x << k * shape(lines, r)[1] for k, x in enumerate(v)) if isinstance(v, list) else v for r, v in given.items()}
+
+
+def wrong_lanes(old, new, inputs):
+    """[(index, bits of the source, bits of the target)] for a pair with one result on each side."""
+    results = []
+    for lines in (old, new):
+        (registers, _), = float_text_model.outcomes(lines, inputs)
+        (_, value), = registers
+        results.append(float_text_model.flat(value))
+    return [(k, x, y) for k, (x, y) in enumerate(zip(*results, strict=True)) if x != y]
+
+
+def returned(lines, inputs, k=0):
+    """The possible bits of the lane `k` of the only result."""
+    return {float_text_model.flat(registers[0][1])[k] for registers, _ in float_text_model.outcomes(lines, inputs)}
+
+
+class Model(float_pairs.Model, unittest.TestCase):
+    CASES = cases
+
+    def points(self, lines, rng):
+        return ((x,) for x in float_text_model.inputs(lines, rng, self.COUNT))
+
+    def test_the_witnesses(self):
+        """Each wrong pair with a choice has a stated input, and the wrong lane has a stated index."""
+        self.assertEqual({n for n, c in cases.CHOICES.items() if not c[2]}, set(cases.WITNESS))
+        for name, given in cases.WITNESS.items():
+            old, new, _ = cases.CHOICES[name]
+            inputs = stated(old, given)
+            self.assertFalse(float_text_model.refines(old, new, inputs), name)
+            if name in cases.WRONG_LANE:
+                self.assertEqual([k for k, _, _ in wrong_lanes(old, new, inputs)], [cases.WRONG_LANE[name]], name)
+        old, new, _ = cases.CHOICES["add_zero_lane_two"]
+        self.assertEqual(wrong_lanes(old, new, stated(old, cases.WITNESS["add_zero_lane_two"])), [(2, 0, 0x80000000)])
+
+    def test_a_nan_lane_is_not_poison(self):
+        """29D02. The mask with an undefined lane gives poison there, and a NaN lane is one value."""
+        nan = dict([("$vgpr0", 0x7C017C01)])
+        self.assertEqual([returned(cases.shuffled("0, undef"), nan, k) for k in (0, 1)], [set([0x7C01]), set([None])])
+        self.assertEqual([returned(cases.SAME, nan, k) for k in (0, 1)], [set([0x7C01]), set([0x7C01])])
+
+    def test_a_poison_lane_decides_the_register_form(self):
+        """29D02. The two forms are equal for values. With one poison lane the integer of the register loses the other lane."""
+        for old, new in cases.OPEN.values():
+            self.assertTrue(float_text_model.refines(old, new, dict([("$vgpr0", (0x3C00, 0x7C01))])))
+            self.assertFalse(float_text_model.refines(old, new, dict([("$vgpr0", (None, 0x7C01))])))
+
+    def test_a_flag_belongs_to_each_lane(self):
+        """29D02: a NaN in one lane does not make another lane poison."""
+        lines = cases.second("nnan ")
+        for low, high, want in ((0x7FC00000, 0x3F800000, 0xBF800000), (0x3F800000, 0x7FC00000, None)):
+            self.assertEqual(returned(lines, dict([("$vgpr0_vgpr1", high << 32 | low)])), set([want]))
+
+
+class Import(unittest.TestCase):
+    def test_gaps(self):
+        for name, (lines, reason) in cases.GAPS.items():
+            with self.subTest(name=name), self.assertRaisesRegex((Unsupported, Invalid), reason):
+                program(lines)
+
+    def test_pairs(self):
+        """The executor of the product and the independent model agree on each input, not only on the final answer."""
+        for name, (old, new, *_) in {**cases.BITS, **cases.CHOICES, **cases.OPEN}.items():
+            sides, rng = [program(x).at(Env()) for x in (old, new)], random.Random(9)
+            points = [*float_text_model.inputs(max(old, new, key=len), rng, 60 if name not in cases.CHOICES else 12)]
+            if name in cases.WITNESS:
+                points.append(stated(old, cases.WITNESS[name]))
+            for x in points:
+                with self.subTest(name=name, x=x):
+                    found = refines(*(behaviors(p, entry(old, x), limit=2000000) for p in sides))
+                    self.assertEqual(found, float_text_model.refines(old, new, x))
+
+    def test_each_lane_has_a_choice_and_a_copy_has_none(self):
+        """29D03: the number of sites in the imported program."""
+        for lines, count in ((cases.splat(1), 1), (cases.splat(2), 2), (cases.trip(cases.V2H, "<2 x f32>"), 4),
+                             (cases.trip(cases.V2B, "<2 x f32>"), 4), (cases.with_constant(cases.V4F, "G_FADD", *["1.0"] * 4), 4)):
+            sites = [i for b, _ in program(lines).blocks for i in b if i[0] in ("cast", "arith")]
+            self.assertEqual(len(sites), count, lines)
+
+
+class Production(float_pairs.Pairs, unittest.TestCase):
+    CASES = cases
+
+    def located(self, rows):
+        """29D01: the counterexample of the report shows the wrong lane and its bits."""
+        for name in rows.keys() & cases.WRONG_LANE.keys():
+            old, new, _ = cases.BITS[name]
+            inputs = lanes(rows[name]["function"]["inputs"])
+            self.assertEqual([k for k, _, _ in wrong_lanes(old, new, inputs)], [cases.WRONG_LANE[name]], (name, inputs))
+
+    def test_verdicts_0(self):
+        self.located(self.share(0, 2))
+
+    def test_verdicts_1(self):
+        self.located(self.share(1, 2))
+
+    def test_no_verdict_for_a_choice_or_a_gap(self):
+        self.undecided(cases.masked(-1, -1))
+
+
+@real_library_check
+class Replay(float_pairs.Pairs, unittest.TestCase):
+    CASES = cases
+
+    def test_strict_replay(self):
+        self.replayed(("neg_v2f16", "neg_v2f16_one_lane", "abs_by_lanes_v2f32", "less_is_greater", "nan_test_v2f16", "swap_twice",
+                       "undef_lane_added", "nan_is_a_value", "drop_nnan_v2f32", "nnan_is_for_one_lane"))
+
+
+class Lean(float_pairs.Theorems, unittest.TestCase):
+    FILE, SPACE, CASES = "tests/RegionFloatVector.lean", "RegionFloatVectorTest", cases
+
+    @staticmethod
+    def programs(old, new):
+        return program(old), program(new)
+
+
+class Historical(unittest.TestCase):
+    """29D04. The captured function has no format, so it gets no verdict. With a stated format each direction has a theorem."""
+
+    def test_the_captured_text_has_no_verdict(self):
+        old, _ = float_cases.HISTORY
+        with self.assertRaisesRegex(Unsupported, "fp-format-unknown"):
+            program(old)
+
+    def test_the_reason_for_the_old_verdict(self):
+        """An earlier tool gave REFUTED. It read `s16` as f16, and let the source return only the quieted NaN."""
+        x, source, target = cases.OLD_VERDICT
+        inputs = dict([("$vgpr0", x)])
+        # LangRef.md also permits the NaN operand without a change. That is the result of the target.
+        self.assertLessEqual(set([source, target]), returned(cases.trip(cases.V2H, "<2 x f32>"), inputs))
+        # The other direction has no such permission: the source returns only its operand.
+        self.assertEqual(returned(cases.SAME, inputs), set([target]))
+        # In bf16 the same bits are a number, and each conversion has one result.
+        self.assertEqual(returned(cases.trip(cases.V2B, "<2 x f32>"), inputs), set([target]))
+
+    @unittest.skipUnless(CORPUS.is_dir(), "the corpus is not on this machine")
+    def test_the_capture(self):
+        for side, body in zip(("before", "after"), float_cases.HISTORY):
+            rows = region_graph.read_functions((CORPUS / f"{side}.mir").read_text())[HISTORY]["body"]
+            rows = [x["text"].strip() for x in rows]
+            self.assertEqual([x for x in rows if x and not x.startswith(("bb.", "liveins:"))], body)
+        row = json.loads((CORPUS / "out/report.json").read_text())["functions"][HISTORY]
+        self.assertEqual(row["status"], "REFUTED")
+        found, (x, source, target) = row["forward"]["counterexample"], cases.OLD_VERDICT
+        self.assertEqual(found["observed"]["outputs"][0], [format(v, "04x") for v in (source, target)])
+        self.assertEqual(found["witness"]["%in0"][0][0], format(x, "04x"))
+
+
+class Ledger(unittest.TestCase):
+    def test_the_rows(self):
+        self.assertEqual(list(LEDGER), [f"29D{k:02}" for k in range(1, 9)])
+        decided = {**cases.BITS, **float_memory_cases.BITS}
+        for key, row in LEDGER.items():
+            with self.subTest(key=key):
+                self.assertLessEqual(set(row["production"]), decided.keys())
+                self.assertLessEqual(set(row["functions"]), CASES.keys() - decided.keys())
+                # A row with a theorem but no verdict names the stage that is missing.
+                self.assertEqual(bool(row["functions"]), any(x.startswith("2.6 C2") for x in row["open"]))
+                self.assertEqual({CASES[n][2] for n in (*row["production"], *row["functions"])}, {True, False})
+
+    def test_each_case_has_one_row(self):
+        for fields, names in (("production", "functions"), CASES), (("refused",), REFUSED):
+            found = [n for row in LEDGER.values() for f in fields for n in row[f]]
+            self.assertEqual(len(found), len(set(found)))
+            self.assertEqual(set(found), set(names))
+
+    def test_each_theorem_exists(self):
+        source = "\n".join((ROOT / "GMIR" / n).read_text() for n in ("FPLane.lean", "FPMemory.lean"))
+        audited = "\n".join((ROOT / p).read_text() for p in AXIOM_LISTS)
+        for row in LEDGER.values():
+            for name in row["mathematics"]:
+                self.assertRegex(source, rf"theorem {name}\b")
+                self.assertRegex(audited, rf"#print axioms (?:GMIR\.)?{name}\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

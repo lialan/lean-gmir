@@ -157,7 +157,7 @@ the historical pair.
 - Function verdicts for `G_FPEXT`, `G_FPTRUNC` and `G_FCANONICALIZE` in another
   denormal mode: WAITS FOR 29-A.
 - FP flags: [fast-math.md](fast-math.md).
-- Vectors: WAITS FOR 2.9 D1.
+- Vectors: [vectors-memory.md](vectors-memory.md).
 
 ## Commands
 

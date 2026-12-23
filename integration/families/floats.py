@@ -8,9 +8,12 @@ integration/float_ops.py has the three operations with an expression of their ow
   `sign_masks` in GMIR/FPProgram.lean). They keep each NaN bit except the sign.
 * G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. Their key names the
   formats, as in `G_FPEXT:f16:f32`. region_float.py gives them a site.
+* A vector operation is one operation for each lane (region_float_lanes.py). A load or a store of a floating-point value is an
+  access of bits (region_float_access.py). So neither one has a meaning of its own.
 
 A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
-without a format, an undef operand, a vector or an environment that is not the default one (float_env.py).
+without a format, an undef operand, a conversion in a function with floating-point lanes, or an environment that is not the default
+one (float_env.py).
 """
 import float_ops
 import float_proof
@@ -18,6 +21,12 @@ from family import POISON, Choice, Family, Immediate, Operation, Site, Strategy
 from float_format import FORMATS, fixed
 
 CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
+
+
+def lower(graph, source):
+    """An access of a floating-point value becomes an access of bits and a conversion, before the family `loads` reads it."""
+    import region_float_access
+    return region_float_access.lower(graph)
 
 
 def project(graph, source):
@@ -109,9 +118,12 @@ FAMILY = Family(
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 35, float_proof.candidate, float_proof.theorem),),
     tests=("test_region_float", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
-           "test_region_fastmath", "tests/RegionFloat.lean", "tests/RegionFloatMode.lean"),
+           "test_region_fastmath", "test_float_vectors", "test_float_memory", "tests/RegionFloat.lean", "tests/RegionFloatMode.lean",
+           "tests/RegionFloatVector.lean", "tests/RegionFloatMemory.lean"),
     document="docs/families/floats.md",
     lemmas=("GMIR/FPSemantics.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean", "GMIR/FPRefute.lean",
-            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean"),
+            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean",
+            "GMIR/FPMemory.lean"),
+    lower=lower,
     project=project,
 )

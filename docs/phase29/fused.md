@@ -135,7 +135,7 @@ A second test compares the Lean functions with the executor.
 
 - Function verdicts and strict replay for these operations: WAITS FOR 2.6 C2.
 - Other denormal modes: WAITS FOR 2.9 A3. FP flags, also `contract`: [fast-math.md](fast-math.md).
-  Vectors: WAITS FOR 2.9 D1.
+  Vectors: [vectors-memory.md](vectors-memory.md).
 - `G_FMA` and `G_FMAD` in `bf16`: WAITS FOR a source, 29G.
 - `min(x, y)` and `min(y, x)` have no verdict, for the reason that arithmetic.md gives
   for `x + y`.

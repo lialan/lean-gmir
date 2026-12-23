@@ -164,7 +164,13 @@ class Import(unittest.TestCase):
         self.assertEqual(add["effects"]["unknowns"], ["unmodeled-type"])
         # test_vector_ops.py has the bitcasts of integer vectors.
         lines = ["%x:_(<2 x f16>) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(<2 x f16>)", "$vgpr0 = COPY %r(i32)"]
-        self.assertEqual(self.only(lines, "G_BITCAST")["effects"]["unknowns"], ["unmodeled-type"])
+        # Each lane has its own bitcast with the gap, and the merge has lane 0 in the low bits.
+        casts = [x for x in instrs(lines) if x["opKey"].startswith("G_BITCAST")]
+        self.assertEqual([(x["defs"], [(r["def"], r["type"]) for r in x["reads"]], x["effects"]["unknowns"]) for x in casts],
+                         [(["i16"], [(f"bb.0/0~{k}#0", "f16")], ["unmodeled-type"]) for k in range(2)])
+        merge = self.only(lines, "G_MERGE_VALUES")
+        self.assertEqual((merge["id"], merge["defs"], merge["reads"]),
+                         ("bb.0/1", ["i32"], [{"def": x["id"] + "#0", "type": "i16"} for x in casts]))
         with self.assertRaises(Invalid):
             instrs(["%x:_(i32) = COPY $vgpr0", "%r:_(i32) = G_BITCAST %x(i32)", "$vgpr0 = COPY %r(i32)"])
 

@@ -7,8 +7,8 @@ with one of these operations gets no verdict from its value. No accuracy limit a
     strict        The result depends on a rounding mode or an exception state that the instruction names
     environment   The operation reads or writes the floating-point environment
     exact         The text defines one value, and no stage has modeled it yet
-    vector        A reduction. WAITS FOR 2.9 D1
-    memory        A conversion or an operation in memory. WAITS FOR 2.9 D2
+    vector        A reduction. region_float_lanes.py has only the operations on each lane
+    memory        An atomic operation, or a conversion in memory that region_float_access.py does not divide
     target        An AMDGPU operation with rules of its own
 
 This module imports no other module of the project.

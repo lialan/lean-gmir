@@ -810,6 +810,8 @@ function with them on `f16`, `bf16`, `f32` or `f64` can get a verdict. `G_FPEXT`
 [Fused operations, minimum and maximum](phase29/fused.md) defines `G_FMA`,
 `G_FMAD` and the eight minimum and maximum operations. They are gaps too. [The environment](phase29/environment.md) defines the
 rounding, the denormal modes and the reasons for strict operations.
+[Vectors and memory](phase29/vectors-memory.md) defines floating-point lanes, loads and stores.
+A function with them can get a verdict if it has no conversion and no arithmetic.
 [Fast-math flags](phase29/fast-math.md) defines the seven flags and `nneg`, and the class of
 each floating-point operation without a model (`floatBoundary` in a report).
 Entries in `witnesses` come from a Python interpreter, so

@@ -1,7 +1,7 @@
-"""Fixed-length integer vectors: one value for each lane.
+"""Fixed-length vectors: one value for each lane.
 
 `lower` changes one FlowGraph/v1 document in which a register can have a type
-such as `<4 x i32>` to a document in which each value is an integer. A lane is
+such as `<4 x i32>` to a document in which each value is a scalar. A lane is
 an ordinary value with its own poison. So the search, the certificates, the
 function theorem, the refutation and strict replay need no rule for vectors,
 and each lane operation has the meaning of the scalar operation.
@@ -11,7 +11,9 @@ below compute them. `VectorOp.lower` there writes the same instructions in the
 same order. tests/test_vector.py compares the two.
 
 region_vector_ops.py has the lane-wise operations, the reductions and the bit
-conversions.
+conversions. region_float_lanes.py has the operations on floating-point lanes. A lane
+of `<2 x f16>` has the type `f16`, so its format is not lost. Each instruction with such a
+type keeps the gap `unmodeled-type` until region_float.py reads it.
 
 Names. Lane `k` of a vector that instruction `I` defines is
 
@@ -46,26 +48,33 @@ import re
 from mir import Invalid, Unsupported
 from region_core.storage import view
 
-VECTOR = re.compile(r"<([1-9][0-9]*) x [si]([1-9][0-9]*)>")
+VECTOR = re.compile(r"<([1-9][0-9]*) x (?:[si]([1-9][0-9]*)|(f16|bf16|f32|f64))>")
 # A longer vector stays opaque. The number of instructions is a multiple of the number of lanes.
 MAX_LANES = 64
 MAX_WIDTH = 256
 INDEX_WIDTH = 32
 STRUCTURE = ("G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_SPLAT_VECTOR", "G_CONCAT_VECTORS", "G_EXTRACT_SUBVECTOR",
              "G_INSERT_SUBVECTOR", "G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT", "G_SHUFFLE_VECTOR")
+FLOATS = frozenset(("f16", "bf16", "f32", "f64"))
 # The lanes of these have a nondeterministic value. The function model of region_choice.py states them.
 CHOICES = ("G_IMPLICIT_DEF", "G_FREEZE")
 NONDETERMINISTIC = "nondeterministic-value"
 
 
 def shape(ty):
-    """(lanes, element width) of a fixed-length integer vector that this file models, or None.
+    """(lanes, element width) of a fixed-length vector that this file models, or None.
 
     LLT has no vector with one lane: it is a scalar.
     """
     m = VECTOR.fullmatch(ty or "")
-    n, w = (int(m[1]), int(m[2])) if m else (0, 0)
+    n, w = (int(m[1]), int(m[2] or m[3].lstrip("bf"))) if m else (0, 0)
     return (n, w) if 2 <= n <= MAX_LANES and w <= MAX_WIDTH else None
+
+
+def lane_type(ty):
+    """The type of one lane of a vector type that `shape` accepts. A floating-point lane keeps its format."""
+    m = VECTOR.fullmatch(ty)
+    return m[3] or f"i{m[2]}"
 
 
 def scalar(ty):
@@ -170,6 +179,9 @@ def mask_of(text):
     return mask
 
 
+NO_EFFECTS = dict(mayRead=[], mayWrite=[], mustWrite=[], guardedWrites=[], events=[], unknowns=[])
+
+
 class Emitter:
     """The instructions of one vector operation."""
 
@@ -178,9 +190,15 @@ class Emitter:
 
     def add(self, name, key, ty, reads, unknowns=None, flags=(), also=()):
         """Append one instruction and return a read of its first result. `also` has the types of the other results."""
-        effects = None if unknowns is None else dict(self.ins["effects"], unknowns=list(unknowns))
+        origin = self.ins["origin"]
+        if ty in FLOATS and unknowns is None:
+            unknowns = ["unmodeled-type"]  # region_float.py removes it.
+        elif ty not in FLOATS and origin["types"][:1] and origin["types"][0] in FLOATS:
+            # `region_float.declared` reads the format of the result there, and this value is an integer.
+            origin = dict(origin, types=[])
+        effects = None if unknowns is None else dict(self.ins["effects"] or NO_EFFECTS, unknowns=list(unknowns))
         self.out.append(dict(
-            id=name, origin=self.ins["origin"], opKey=key, flags=list(flags), effects=effects, defs=[ty, *also], reads=list(reads),
+            id=name, origin=origin, opKey=key, flags=list(flags), effects=effects, defs=[ty, *also], reads=list(reads),
             valueIdentity="structural" if unknowns is None else "unique", writes=[]))
         return dict({"def": name + "#0"}, type=ty)
 
@@ -192,6 +210,11 @@ class Emitter:
 
     def lane(self, k, key, ty, *reads, unknowns=None, flags=(), also=()):
         return self.add(f"{self.ins['id']}:{k}", key, ty, reads, unknowns, flags, also)
+
+    def undefined(self, ty, w):
+        """A poison value of a floating-point type."""
+        bits = self.aux("p", "G_SHL", f"i{w}", *self.poison(w))
+        return self.add(f"{self.ins['id']}:q", "G_BITCAST", ty, [bits], ["unmodeled-type"])
 
     def poison(self, w):
         """The operands of a left shift by the width of the value, which is poison."""
@@ -210,15 +233,15 @@ def untyped(key):
 
 
 def structural(ins, known):
-    """Lower one operation of `STRUCTURE` or of region_vector_ops.py. `ins` has vector types and `known` gives
-    lanes and constants.
+    """Lower one operation of `STRUCTURE`, of region_vector_ops.py or of region_float_lanes.py. `ins` has vector types and
+    `known` gives lanes and constants.
 
     Raise `Invalid` for a form that MachineVerifier rejects, and `Unsupported` for a form without a rule here.
     """
     op, _, rest = ins["opKey"].partition(" ")
     types, out = [r["type"] for r in ins["reads"]], Emitter(ins)
     if op not in STRUCTURE:
-        region_vector_ops.emit(ins, known, out)
+        (region_float_lanes if region_float_lanes.accepts(ins) else region_vector_ops).emit(ins, known, out)
         return out.out
     if ins["flags"]:
         raise Unsupported("unmodeled-flag")
@@ -241,12 +264,19 @@ def structural(ins, known):
         if bool(rest) != bool(count):
             raise Unsupported("unmodeled-opcode")
     result = shape(to)
+    ty = lane_type(to) if result else to
+    # The index of an element is an integer. Each other lane and scalar must have the format of the result.
+    values = types[:-1] if op in ("G_EXTRACT_VECTOR_ELT", "G_INSERT_VECTOR_ELT") else types
+    formats = {ty, *(lane_type(t) if shape(t) else t for t in values)}
+    real = not formats.isdisjoint(FLOATS)
+    if real and len(formats) != 1:
+        raise Unsupported("operand-type")  # The verifier has no rule for the format.
     if op != "G_EXTRACT_VECTOR_ELT":
         modeled(result)
         n, w = result
     if op in ("G_BUILD_VECTOR", "G_BUILD_VECTOR_TRUNC", "G_SPLAT_VECTOR"):
         immediates(0)
-        widths = [scalar(t) for t in types]
+        widths = [w] * len(types) if real else [scalar(t) for t in types]
         want(not any(shapes), "needs scalar operands")
         modeled(*widths)
         want(len(set(widths)) == 1, "operand types differ")
@@ -254,7 +284,7 @@ def structural(ins, known):
         want(len(types) == (1 if splat else n), "needs an operand for each element" if not splat else "needs one operand")
         want(v == w if op == "G_BUILD_VECTOR" else v > w or splat and v == w, "element type")
         for k in range(n):
-            out.lane(k, "G_TRUNC" if v > w else "COPY", f"i{w}", ins["reads"][0 if splat else k])
+            out.lane(k, "G_TRUNC" if v > w else "COPY", ty, ins["reads"][0 if splat else k])
     elif op == "G_CONCAT_VECTORS":
         immediates(0)
         modeled(*shapes)
@@ -262,7 +292,7 @@ def structural(ins, known):
         if shapes[0][1] != w:
             raise Unsupported("operand-type")  # The verifier has no rule for the element type.
         for k, x in enumerate(x for row in lanes for x in row):
-            out.lane(k, "COPY", f"i{w}", x)
+            out.lane(k, "COPY", ty, x)
     elif op in ("G_EXTRACT_SUBVECTOR", "G_INSERT_SUBVECTOR"):
         immediates(1)
         modeled(*shapes)
@@ -273,7 +303,7 @@ def structural(ins, known):
         want(at >= 0 and at % part[0] == 0 and at + part[0] <= shapes[0][0], f"index {at}")
         for k in range(n):
             inside = insert and at <= k < at + part[0]
-            out.lane(k, "COPY", f"i{w}", lanes[1][k - at] if inside else lanes[0][k if insert else k + at])
+            out.lane(k, "COPY", ty, lanes[1][k - at] if inside else lanes[0][k if insert else k + at])
     elif op == "G_SHUFFLE_VECTOR":
         immediates(1)
         modeled(*shapes)
@@ -282,12 +312,12 @@ def structural(ins, known):
         want(len(mask) == n, "mask length")
         m = shapes[0][0]
         want(all(x is None or x < 2 * m for x in mask), "mask index")
-        nothing = out.poison(w) if None in mask else None
+        nothing = (out.undefined(ty, w) if real else out.poison(w)) if None in mask else None
         for k, x in enumerate(mask):
-            if x is None:
-                out.lane(k, "G_SHL", f"i{w}", *nothing)
+            if x is None and not real:
+                out.lane(k, "G_SHL", ty, *nothing)
             else:
-                out.lane(k, "COPY", f"i{w}", (lanes[0] + lanes[1])[x])
+                out.lane(k, "COPY", ty, nothing if x is None else (lanes[0] + lanes[1])[x])
     else:
         insert = op == "G_INSERT_VECTOR_ELT"
         immediates(0)
@@ -297,10 +327,10 @@ def structural(ins, known):
             raise Unsupported("operand-type")  # Another target can have another VectorIdxTy.
         want(scalar(types[-1]) == INDEX_WIDTH, "index type")
         want(not any(shapes[1:]) and types[1:] and (not insert or types[0] == to), "operand types")
-        modeled(shapes[0], *(scalar(t) for t in types[1:]))
+        modeled(shapes[0], *(scalar(t) for t in types[1:] if t != ty or not real))
         want(result is None, "needs a scalar result") if not insert else None
         n, w = shapes[0]
-        if (types[1] if insert else to) != f"i{w}":
+        if (types[1] if insert else to) != lane_type(types[0]):
             raise Unsupported("operand-type")  # The verifier has no rule for the element type.
         element(out, insert, lanes[0], ins["reads"][1:], n, w, known.constant(ins["reads"][-1]))
     return out.out
@@ -308,7 +338,7 @@ def structural(ins, known):
 
 def element(out, insert, vector, reads, n, w, fixed):
     """Read or write one lane. `fixed` is the value of a constant index."""
-    index, ty, iw = reads[-1], f"i{w}", scalar(reads[-1]["type"])
+    index, ty, iw = reads[-1], vector[0]["type"], scalar(reads[-1]["type"])
 
     def result(k, key, *args):
         # The result of an extraction is a scalar, so it keeps the name of the instruction.
@@ -318,11 +348,11 @@ def element(out, insert, vector, reads, n, w, fixed):
             for k in range(n) if insert else (fixed,):
                 result(k, "COPY", reads[0] if insert and k == fixed else vector[k])
         else:
-            nothing = out.poison(w)
+            nothing = [out.undefined(ty, w)] if ty in FLOATS else out.poison(w)
             for k in range(n if insert else 1):
-                result(k, "G_SHL", *nothing)
+                result(k, "COPY" if ty in FLOATS else "G_SHL", *nothing)
         return
-    last = out.aux("p", "G_SHL", ty, *out.poison(w))
+    last = out.undefined(ty, w) if ty in FLOATS else out.aux("p", "G_SHL", ty, *out.poison(w))
     if insert:
         inside = out.aux("u", "G_ICMP:ult", "i1", index, out.const("n", n, iw))
     for k in range(n) if insert else reversed(range(n)):
@@ -352,11 +382,11 @@ class Values:
         """The reads of the lanes of a vector read."""
         n, w = shape(read["type"])
         if "loc" in read:
-            return [dict(loc=place(read["loc"], k, n, w), type=f"i{w}") for k in range(n)]
+            return [dict(loc=place(read["loc"], k, n, w), type=lane_type(read["type"])) for k in range(n)]
         found = self.table.get(read["def"], ())
         if len(found) != n:
             raise Unsupported("inconsistent vector type of " + read["def"])
-        return [dict({"def": name}, type=f"i{w}") for name in found]
+        return [dict({"def": name}, type=lane_type(read["type"])) for name in found]
 
     def constant(self, read):
         """The value of a register that a G_CONSTANT defines, also through copies."""
@@ -385,12 +415,22 @@ def kind(ins):
         return "copy" if len(same) == 1 else "opaque"
     if op in STRUCTURE and unknowns == ["unmodeled-opcode"]:
         return "structure"
-    if region_vector_ops.accepts(ins):
+    if op in STRUCTURE and unknowns == ["unmodeled-type"] and region_float_lanes.real(ins):
+        # The reader marks a scalar operand of a floating-point type in this way. `declared` gives its format.
+        return "structure"
+    # An integer operation has no rule for a floating-point lane.
+    if region_float_lanes.accepts(ins) or not region_float_lanes.real(ins) and region_vector_ops.accepts(ins):
         return "structure"
     if ins["opKey"] in CHOICES and unknowns == [NONDETERMINISTIC] and not ins["flags"] and len(ins["defs"]) == 1 and \
             [r["type"] for r in ins["reads"]] == ins["defs"] * (ins["opKey"] == "G_FREEZE"):
         return "choice"
     return "opaque"
+
+
+def declared(doc):
+    """Each instruction with the declared formats of its scalar registers. The reader gives them integer types."""
+    import region_float     # It imports the modules that import this one.
+    return {ins["id"]: ins for ins in region_float.declared(doc)["instrs"]}
 
 
 def lower(doc, little=None, index=INDEX_WIDTH):
@@ -405,16 +445,16 @@ def lower(doc, little=None, index=INDEX_WIDTH):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     if not any(shape(t) for ins in doc["instrs"] for t in types(ins)):
         return doc
-    known, plans, gone = Values(doc["instrs"], little, index), {}, set()
-    for ins in doc["instrs"]:
+    known, plans, gone, typed = Values(doc["instrs"], little, index), {}, set(), declared(doc)
+    for ins in map(typed.get, (ins["id"] for ins in doc["instrs"])):
         if any(map(shape, types(ins))):
             plans[ins["id"]] = kind(ins)
-            if little is False and region_vector_ops.reinterprets(ins):
+            if little is False and (region_vector_ops.reinterprets(ins) or region_float_lanes.reinterprets(ins)):
                 raise Unsupported(f"vector-layout: {ins['opKey']} needs a little-endian data layout at {ins['id']}")
     # The names of all lanes come first, because a PHI reads forward.
     for ins in doc["instrs"]:
         how, name = plans.get(ins["id"]), ins["id"]
-        if how == "opaque" or how == "structure" and not lowers(ins, little, index):
+        if how == "opaque" or how == "structure" and not lowers(typed[name], little, index):
             plans[name] = "opaque"
             slot = 0
             for k, ty in enumerate(ins["defs"]):
@@ -430,21 +470,33 @@ def lower(doc, little=None, index=INDEX_WIDTH):
                 known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
     instrs, parts = [], {}
     for ins in doc["instrs"]:
-        rows = rewrite(ins, plans.get(ins["id"]), known, gone)
+        how = plans.get(ins["id"])
+        rows = rewrite(typed[ins["id"]] if how == "structure" else ins, how, known, gone)
         parts[ins["id"]] = [i["id"] for i in rows]
         instrs += rows
     region_vector_ops.settle(instrs)
     blocks = [dict(b, instrs=[x for i in b["instrs"] for x in parts[i]]) for b in doc["blocks"]]
     return dict(doc, blocks=blocks, instrs=instrs, edges=[edge(e, known) for e in doc["edges"]],
                 exits=[leave(x, known) for x in doc["exits"]],
-                unknowns=[u for u in doc["unknowns"] if not (u["kind"] == "unmodeled-type" and u["at"] in gone)])
+                unknowns=[u for u in map(lambda u: remaining(u, gone), doc["unknowns"]) if u])
+
+
+def remaining(gap, gone):
+    """The gap of the reader after the copy of a vector became copies of its lanes, or None.
+
+    The gap of a floating-point vector stays, with the type of a lane. region_float.py removes it, as for a scalar.
+    """
+    if gap["kind"] != "unmodeled-type" or gap["at"] not in gone:
+        return gap
+    ty = lane_type(gap["detail"])
+    return dict(gap, detail=ty) if ty in FLOATS else None
 
 
 def lowers(ins, little=None, index=INDEX_WIDTH):
     """The operation has a form that `structural` accepts. An illegal form raises `Invalid`."""
     class Names(Values):
         def lanes(self, read):
-            return [read] * shape(read["type"])[0]
+            return [dict(read, type=lane_type(read["type"]))] * shape(read["type"])[0]
     try:
         structural(ins, Names([], little, index))
     except Unsupported:
@@ -460,7 +512,7 @@ def rewrite(ins, how, known, gone):
                      writes=[dict(w, value=known.expand(w["value"])[0]) for w in ins["writes"]])]
     if how == "opaque":
         reads = [x for r in ins["reads"] for x in known.expand(r)]
-        defs = [x for t in ins["defs"] for x in ([f"i{shape(t)[1]}"] * shape(t)[0] if shape(t) else [t])]
+        defs = [x for t in ins["defs"] for x in ([lane_type(t)] * shape(t)[0] if shape(t) else [t])]
         return [dict(ins, opKey=f"{ins['opKey']} {typed(ins)}", defs=defs, reads=reads)]
     if how == "structure":
         # A scalar operand can be a result of G_UNMERGE_VALUES, which has another name now.
@@ -468,13 +520,13 @@ def rewrite(ins, how, known, gone):
         return structural(dict(ins, reads=reads), known)
     if how == "phi":
         n, w = shape(ins["defs"][0])
-        return [dict(ins, id=f"{ins['id']}~{k}", defs=[f"i{w}"]) for k in range(n)]
+        return [dict(ins, id=f"{ins['id']}~{k}", defs=[lane_type(ins["defs"][0])]) for k in range(n)]
     out, name = Emitter(ins), ins["id"]
     if how == "choice":
         n, w = shape(ins["defs"][0])
         rows = known.lanes(ins["reads"][0]) if ins["reads"] else None
         for k in range(n):
-            out.lane(k, ins["opKey"], f"i{w}", *([rows[k]] if rows else ()), unknowns=[NONDETERMINISTIC])
+            out.lane(k, ins["opKey"], lane_type(ins["defs"][0]), *([rows[k]] if rows else ()), unknowns=[NONDETERMINISTIC])
         return out.out
     gone.add(name)
     if not ins["writes"]:
@@ -509,4 +561,5 @@ def leave(x, known):
     return dict(x, observes=[dict(slot=k, read=r, type=r["type"]) for k, r in enumerate(reads)])
 
 
-import region_vector_ops  # noqa: E402  It uses the names above.
+import region_float_lanes  # noqa: E402  It uses the names above.
+import region_vector_ops  # noqa: E402

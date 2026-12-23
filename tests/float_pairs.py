@@ -1,0 +1,126 @@
+"""The common parts of tests/test_float_vectors.py and tests/test_float_memory.py: production runs, the comparison with the
+independent model, and the Lean file with the theorems.
+"""
+import json
+import os
+from pathlib import Path
+import random
+import re
+import subprocess
+import tempfile
+
+import region_fixtures as fx
+import float_text_model
+from test_regions import gmir
+
+ROOT = fx.ROOT
+AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+DECIDED = ("PROVED", "REFUTED")
+
+
+def lanes(inputs):
+    """{register: value} from a counterexample of the report, which names each lane of a vector register."""
+    found = {}
+    for name, value in inputs.items():
+        m = re.fullmatch(r"(\$\w+)\[(\d+):\d+xi(\d+)\]", name)
+        register, shift = (m[1], int(m[2]) * int(m[3])) if m else (name, 0)
+        found[register] = found.get(register, 0) | value << shift
+    return found
+
+
+class Pairs:
+    """Verdicts for a table of pairs. A subclass gives `CASES`: BITS has verdicts, CHOICES and GAPS have none."""
+    CASES = None
+
+    def report(self, d, pairs):
+        for k, side in enumerate(("before", "after")):
+            (d / (side + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
+        run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
+        self.assertTrue((d / "out/report.json").is_file(), run.stdout + run.stderr)
+        rows = json.loads((d / "out/report.json").read_text())["functions"]
+        self.assertEqual(rows.keys(), pairs.keys())
+        return rows
+
+    def verdicts(self, rows, pairs):
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                want = "PROVED" if pairs[name][2] else "REFUTED"
+                self.assertEqual((row["status"], (row["function"] or {}).get("status")), (want, want), row)
+                if want == "PROVED":
+                    self.assertLessEqual(set(row["function"]["axioms"]), AXIOMS)
+
+    def share(self, k, count):
+        pairs = dict([*self.CASES.BITS.items()][k::count])
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = self.report(Path(tmp), pairs)
+        self.verdicts(rows, pairs)
+        return rows
+
+    def undecided(self, other):
+        """A choice (WAITS FOR 2.6 C2) or a gap gives no verdict. `other` is the new side of each gap."""
+        gaps = {"gap_" + n: (lines, other) for n, (lines, _) in self.CASES.GAPS.items()}
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = self.report(Path(tmp), {**self.CASES.CHOICES, **getattr(self.CASES, "OPEN", {}), **gaps})
+        for name, row in rows.items():
+            with self.subTest(name=name):
+                self.assertNotIn((row["function"] or {}).get("status"), DECIDED, row)
+                self.assertNotIn(row["status"], (*DECIDED, "NO_GMIR_CHANGE"), row)
+
+    def replayed(self, names):
+        """A run without the library cache, and strict replay. The caller has `real_library_check`."""
+        pairs = {n: self.CASES.BITS[n] for n in names}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self.verdicts(self.report(d, pairs), pairs)
+            again = gmir("replay", "--evidence", d / "out", "--strict")
+            self.assertEqual(again.returncode, 0, again.stdout[-3000:] + again.stderr[-3000:])
+            answer = json.loads(again.stdout)
+            self.assertEqual(answer["status"], "ACCEPTED")
+            found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
+            self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
+
+
+class Model:
+    """Each expected result agrees with tests/float_text_model.py."""
+    CASES = None
+    COUNT = 150
+
+    def points(self, lines, rng):
+        raise NotImplementedError
+
+    def test_the_expected_results(self):
+        for name, (old, new, want) in {**self.CASES.BITS, **self.CASES.CHOICES}.items():
+            with self.subTest(name=name):
+                points = [*self.points(max(old, new, key=len), random.Random(3))]
+                wrong = [p for p in points if not float_text_model.refines(old, new, *p)]
+                self.assertEqual(not wrong, want, wrong[:1])
+                # A source with undefined behavior permits everything, so such a state is no evidence.
+                live = sum("undefined" not in float_text_model.outcomes(old, *p) for p in points)
+                self.assertGreater(live, self.COUNT // 4)
+
+
+class Theorems:
+    """The Lean file has a theorem with the name of each case, about the programs that the import makes."""
+    FILE = SPACE = CASES = None
+
+    @staticmethod
+    def programs(old, new):
+        raise NotImplementedError
+
+    def test_theorems_are_about_the_imported_programs(self):
+        run = subprocess.run(["lake", "env", "lean", self.FILE], cwd=ROOT, capture_output=True, text=True,
+                             env=dict(os.environ, LEAN_NUM_THREADS=os.environ.get("LEAN_NUM_THREADS", "4")))
+        self.assertEqual(run.returncode, 0, run.stdout[:6000] + run.stderr[:2000])
+        self.assertNotIn("sorry", run.stdout)
+        audits = dict(re.findall(r"'([\w.']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", run.stdout))
+        for name, axioms in audits.items():
+            self.assertLessEqual({a.strip() for a in axioms.split(",") if a.strip()}, AXIOMS, name)
+        self.assertLessEqual({f"{self.SPACE}.{n}" for n in self.CASES.CHOICES}, audits.keys())
+        table, = [json.loads(x) for x in run.stdout.splitlines() if x.startswith("{")]
+        self.assertEqual(table, {n: [p.echo() for p in self.programs(old, new)] for n, (old, new, _) in self.CASES.CHOICES.items()})
+        # The theorem says what the table of the cases expects.
+        source = (ROOT / self.FILE).read_text()
+        for name, (_, _, want) in self.CASES.CHOICES.items():
+            text = re.search(rf"^theorem {name} : (.*?) :=", source, re.M | re.S)[1]
+            self.assertIn(".Refines " if want else ".Refuted ", text, name)
+            self.assertNotIn(".Refuted " if want else ".Refines ", text, name)

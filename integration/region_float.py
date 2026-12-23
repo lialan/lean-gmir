@@ -51,7 +51,9 @@ theorem of GMIR/Choice.lean, and `FPSim.base` carries it over.
 WAITS FOR 2.6 C2: production proof, refutation and strict replay for another operation of ARITHMETIC, for a flag on a
 conversion and for another denormal mode. Such an operation stays an unmodeled operation there, and it blocks each function
 verdict. WAITS FOR 2.9 A3: denormal modes of arithmetic and G_FCMP, and a wide integer to
-bf16. WAITS FOR 2.9 D1: vectors. WAITS FOR 29G: a source for the rounding of G_FMA and G_FMAD in bf16.
+bf16. region_float_lanes.py divides vectors into lanes, and region_float_access.py writes the loads and stores, before this
+module reads the graph. `projected` gives no choice to a function with floating-point lanes. WAITS FOR 29G: a source for the
+rounding of G_FMA and G_FMAD in bf16.
 
 Semantic sources: see GMIR/FPSemantics.lean and docs/phase29/formats.md.
 """
@@ -76,9 +78,11 @@ from region_graph import graph_of as integer_graph
 import float_env
 import region_choice
 import region_convert
+import region_float_lanes
 import region_vector
 from region_choice import REASON, UNDEF, ChoiceProgram, is_site, lean_site, pure_choice
 from region_core.canon import require
+from region_core.storage import view
 from region_program import Unsupported, echo_inst, echo_term, lean_list, lean_term, width
 
 # G_FADD and the others: the name in `GMIR.FPArithOp`.
@@ -150,11 +154,12 @@ def declared(graph):
 
     The reader gives such a register the integer type of its width (`region_graph.FLOATS`). The first printed type
     of the instruction is the type of the definition: a definition without a printed type has no integer type here.
+    region_vector.py and region_float_access.py already write the format into the definition.
     """
     formats = {}
     for ins in graph["instrs"]:
         printed = ins["origin"]["types"]
-        if len(ins["defs"]) == 1 and printed and printed[0] in FORMATS and ins["defs"][0] == bits(printed[0]):
+        if len(ins["defs"]) == 1 and printed and printed[0] in FORMATS and ins["defs"][0] in (printed[0], bits(printed[0])):
             formats[ins["id"] + "#0"] = printed[0]
     if not formats:
         return graph
@@ -202,7 +207,9 @@ def imported(graph):
         for place, ty in [(r.get("loc"), r["type"]) for r in reads] + [
                 (w["location"], w["value"]["type"]) for w in ins["writes"]]:
             if place:
-                views.setdefault(place, set()).add(bits(ty))
+                # The lanes of one register with one shape are different bits of it.
+                register, form = view(place) or (place, None)
+                views.setdefault(register, set()).add(form or bits(ty))
         new = erased(ins)
         if reason := float_env.limit(key):
             # The instruction stays, and its effect names the limit. No program can have this effect.
@@ -348,6 +355,8 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
     An instruction that reads or changes the environment has the effect of `float_env.limit`, so it is never
     removed and the report names it.
     A graph with an FP form that this module cannot read has no projection: see `refused`.
+    A conversion in a function with floating-point lanes keeps a gap too. Such pairs have theorems (tests/RegionFloatVector.lean),
+    and stage 2.9 D has not accepted a production verdict for them.
     """
     if not any(map(has_float, declared(doc)["instrs"])):
         return doc
@@ -366,13 +375,37 @@ def projected(doc, gap=unknown_environment, conversion_gap=unknown_environment):
         return refused(doc, gap)
     blocked = not kinds.isdisjoint(region_convert.KEYS) and conversion_gap()
     effects = {i["id"]: i["effects"] or NO_EFFECTS for i in source["instrs"]}
+    lanes = region_float_lanes.divided(doc)
 
     def site(ins, op, formats):
-        if op in CONVERSIONS:
+        if op in CONVERSIONS and not lanes:
             return with_choice(ins, site_key(op, formats))
         return dict(ins, opKey=site_key(op, formats), valueIdentity="unique",
-                    effects=dict(effects[ins["id"]], unknowns=["unmodeled-opcode"]))
-    return written(whole, found, site, blocked)
+                    effects=dict(effects[ins["id"]], unknowns=["unmodeled-type" if op in CONVERSIONS else "unmodeled-opcode"]))
+    return named_literals(written(whole, found, site, blocked))
+
+
+def named_literals(graph):
+    """In a function with memory, each literal operand of `lowered` or `upper_half` becomes a constant of its own.
+
+    A proof about memory pairs registers (region_memory.py). So `G_FNEG x` and `G_XOR x, m` with a G_CONSTANT `m` need the
+    same instructions there. The value is the same: the operand is the only reader of the new constant.
+    """
+    if not any(ins["effects"] and ins["effects"]["events"] for ins in graph["instrs"]):
+        return graph
+    made = {}
+    for ins in graph["instrs"]:
+        rows, reads = [], []
+        for k, r in enumerate(ins["reads"]):
+            if ins["opKey"] in ("G_XOR", "G_AND", "G_SHL") and "imm" in r:
+                name = f"{ins['id']}!literal{k}"
+                rows.append(dict(ins, id=name, opKey="const", flags=[], writes=[], effects=None, defs=[r["type"]], reads=[r],
+                                 valueIdentity="structural"))
+                r = {"def": name + "#0", "type": r["type"]}
+            reads.append(r)
+        made[ins["id"]] = [*rows, dict(ins, reads=reads)] if rows else [ins]
+    return dict(graph, instrs=[x for ins in graph["instrs"] for x in made[ins["id"]]],
+                blocks=[dict(b, instrs=[x["id"] for i in b["instrs"] for x in made[i]]) for b in graph["blocks"]])
 
 
 def refused(doc, gap):
