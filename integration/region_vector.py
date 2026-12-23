@@ -18,8 +18,8 @@ type keeps the gap `unmodeled-type` until region_float.py reads it.
 Names. Lane `k` of a vector that instruction `I` defines is
 
     I~k#0    COPY and G_PHI, which only move a value
-    I:k#0    each other operation. If `I` has several results, `k` counts the
-             lanes of all of them.
+    I:k#0    each other operation. If `I` has several results, `k` counts the lanes of all of them. An
+             operation of `region_vector_ops.PAIRS` has one instruction with two results for each lane: `I:k#0`, `I:k#1`.
     I#k      an operation that this file does not know. It stays one opaque
              instruction, its key gets the vector types, and there is no claim.
     I:dk#0   the value that instruction I reads from an IMPLICIT_DEF register, or from a lane of one
@@ -51,6 +51,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 import re
 
 from mir import Invalid, Unsupported
+import region_vector_ops
 from region_core.graph.model import Graph
 from region_core.storage import view
 
@@ -118,12 +119,19 @@ def combines(ins):
     return computes(ins) and ins["opKey"] not in CHOICES
 
 
+def lanes_in(ins):
+    """The number of lanes of each result of the MIR operation that this instruction belongs to. A scalar has 1.
+
+    All results of a vector operation have the number of lanes of the first one, whose type is the first in the text.
+    """
+    m = re.match(r"<(\d+) x ", "".join(ins["origin"]["types"][:1]))
+    return int(m[1]) if m else 1
+
+
 def result(ins, slot):
-    """The MIR result that has the value `slot` of this instruction. All lanes of one register have equal answers."""
+    """The MIR result that has the value `slot` of this instruction. The lanes of one register have equal answers."""
     m = re.search(r"[~:](\d+)$", ins["id"])
-    # All results of a vector operation have the number of lanes of the first one, whose type is the first in the text.
-    n = re.match(r"<(\d+) x ", "".join(ins["origin"]["types"][:1]))
-    return slot, int(m[1]) // (int(n[1]) if n else 1) if m else 0
+    return slot, int(m[1]) // lanes_in(ins) if m else 0
 
 
 def check_views(old, new, units):
@@ -151,20 +159,14 @@ def check_views(old, new, units):
 def returned(doc):
     """The number of lanes of each value that an exit observes. A scalar has 1.
 
-    `leave` gives each lane its own slot, so a vector and as many scalars have equal lists of types. One instruction
-    can have several results: `k` counts the lanes of all of them, or each lane has two results (`lower`).
+    `leave` gives each lane its own slot, so a vector and as many scalars have equal lists of types. One operation
+    can have several results, and the lanes of two results are not one vector.
     """
-    lanes = {}
-    for ins in doc["instrs"]:
-        # All results of a vector operation have the number of lanes of the first one, whose type is the first in the text.
-        m = re.match(r"<(\d+) x ", "".join(ins["origin"]["types"][:1]))
-        lanes[ins["id"]] = int(m[1]) if m else 1
-    rows = set()
+    lanes, rows = {i["id"]: lanes_in(i) for i in doc["instrs"]}, set()
     for x in doc["exits"]:
         row = []
         for o in x["observes"]:
-            m = re.fullmatch(r"((.+)[~:](\d+))#(\d+)", o["read"].get("def", ""))
-            at = None
+            m, at = re.fullmatch(r"((.+)[~:](\d+))#(\d+)", o["read"].get("def", "")), None
             if m:
                 part, k = divmod(int(m[3]), lanes[m[1]])
                 at = (m[2], m[4], part), k
@@ -398,11 +400,12 @@ def element(out, insert, vector, reads, n, w, fixed):
 class Values:
     """The lanes of each vector value, and the constants.
 
-    `little` is the byte order of the target, or None. `index` is the width of VectorIdxTy, or None.
+    `index` is the width of VectorIdxTy, or None. `little` is True for a little-endian data layout, False for another
+    one, and None if it is not known.
     """
 
-    def __init__(self, instrs, little=None, index=INDEX_WIDTH):
-        self.table, self.source, self.little, self.index, self.undefined = {}, {}, little, index, frozenset()
+    def __init__(self, instrs, index=INDEX_WIDTH, little=None):
+        self.table, self.source, self.index, self.little, self.undefined = {}, {}, index, little, frozenset()
         for ins in instrs:
             if len(ins["defs"]) == 1 and len(ins["reads"]) == 1 and not ins["writes"] and ins["opKey"] in ("const", "COPY"):
                 self.source[ins["id"] + "#0"] = ins["reads"][0]
@@ -462,13 +465,13 @@ def declared(doc):
     return {ins["id"]: ins for ins in region_float.declared(doc)["instrs"]}
 
 
-def lower(doc, little=None, index=INDEX_WIDTH):
+def lower(doc, index=INDEX_WIDTH, little=None):
     """The document with one value for each lane. A document without vectors does not change.
 
-    `little` is the byte order of the data layout. None means that it is not known: then an operation that
-    depends on it stays opaque.
     `index` is the width of VectorIdxTy. None means that it is not known for the target: then an index register of
     another width is no error, and the operation stays opaque.
+    `little` says if the data layout is little-endian. None means that it is not known: then an operation that depends on
+    it stays opaque.
     """
     def types(ins):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
@@ -477,7 +480,7 @@ def lower(doc, little=None, index=INDEX_WIDTH):
     from region_choice import implicit_definitions, undefined_values    # It imports region_graph.py, which imports this file.
     # The lanes do not read a constant index or an IMPLICIT_DEF register, so the order of these definitions is checked here.
     Graph(doc)
-    known, plans, gone, typed = Values(doc["instrs"], little, index), {}, set(), declared(doc)
+    known, plans, gone, typed = Values(doc["instrs"], index, little), {}, set(), declared(doc)
     known.undefined = implicit_definitions(doc)
     # A register that has no value on some paths only, or through a PHI that stays a PHI. No rule here reads it.
     partial = frozenset().union(*undefined_values(doc)) - known.undefined
@@ -490,7 +493,7 @@ def lower(doc, little=None, index=INDEX_WIDTH):
     # The names of all lanes come first, because a PHI reads forward.
     for ins in doc["instrs"]:
         how, name = plans.get(ins["id"]), ins["id"]
-        if how == "opaque" or how == "structure" and not lowers(typed[name], little, index):
+        if how == "opaque" or how == "structure" and not lowers(typed[name], index, little):
             plans[name] = "opaque"
             slot = 0
             for k, ty in enumerate(ins["defs"]):
@@ -500,10 +503,10 @@ def lower(doc, little=None, index=INDEX_WIDTH):
         elif how and ins["defs"] and (shape(ins["defs"][0]) or len(ins["defs"]) > 1):
             mark, n = "~" if how in ("copy", "phi") else ":", (shape(ins["defs"][0]) or (None,))[0]
             for j in range(len(ins["defs"])):
-                if region_vector_ops.paired(ins):  # One instruction for each lane has both results.
+                if region_vector_ops.paired(ins):
                     known.table[f"{name}#{j}"] = [f"{name}:{k}#{j}" for k in range(n)]
-                    continue
-                known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
+                else:
+                    known.table[f"{name}#{j}"] = [f"{name}{mark}{j * n + k}#0" for k in range(n)] if n else f"{name}:{j}#0"
     instrs, parts = [], {}
     for ins in doc["instrs"]:
         how = plans.get(ins["id"])
@@ -539,13 +542,13 @@ def remaining(gap, gone):
     return dict(gap, detail=ty) if ty in FLOATS else None
 
 
-def lowers(ins, little=None, index=INDEX_WIDTH):
+def lowers(ins, index=INDEX_WIDTH, little=None):
     """The operation has a form that `structural` accepts. An illegal form raises `Invalid`."""
     class Names(Values):
         def lanes(self, read):
             return [dict(read, type=lane_type(read["type"]))] * shape(read["type"])[0]
     try:
-        structural(ins, Names([], little, index))
+        structural(ins, Names([], index, little))
     except Unsupported:
         return False
     except Invalid as exc:
@@ -584,7 +587,7 @@ def rewrite(ins, how, known, gone):
         defs = [x for t in ins["defs"] for x in ([lane_type(t)] * shape(t)[0] if shape(t) else [t])]
         return [dict(ins, opKey=f"{ins['opKey']} {typed(ins)}", defs=defs, reads=reads)]
     if how == "structure":
-        # A scalar operand can be a result of G_UNMERGE_VALUES, which has another name now.
+        # A scalar operand can be a result of G_UNMERGE_VALUES or of an opaque instruction, which has another name now.
         reads = [r if shape(r["type"]) else known.expand(r)[0] for r in ins["reads"]]
         picks, reads = undefined_reads(ins, reads, known)
         rows = structural(dict(ins, reads=reads), known)
@@ -634,4 +637,3 @@ def leave(x, known):
 
 
 import region_float_lanes  # noqa: E402  It uses the names above.
-import region_vector_ops  # noqa: E402

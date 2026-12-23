@@ -32,7 +32,6 @@ instructions compute the scalar rule in each lane.
 - **Selection.** `G_SELECT` with a vector condition selects in each lane. With a scalar
   condition it selects one of the two vectors. If that condition is poison, all lanes
   are poison (`LaneOp.eval_select_whole`).
-
 - **Two results.** Each lane has one instruction with two results
   ([multi-result.md](../phase26/multi-result.md)), so a carry stays in its lane.
   `LanePair.lower_sound` in [VectorPairs.lean](../../GMIR/VectorPairs.lean) is the theorem.
@@ -93,6 +92,13 @@ with the rules of [choices.md](../phase26/choices.md) (`unspecified` in the case
 
 These operations stay opaque, so a function with one gets no verdict. A form that
 `MachineVerifier.cpp` rejects at the pin gives `INVALID_INPUT`.
+`test_the_verifier_of_the_pin` compares the legal and the illegal forms with `llc`.
+
+## Items that wait for another stage
+
+| Item | Waits for | Interface now | Closed by |
+| --- | --- | --- | --- |
+| Lanes of a comparison result, a condition or a carry with more than one bit, and the flag `samesign` | WAITS FOR 27-Bcore: the scalar rule | The reader refuses the scalar form and so each lane. There is no verdict (`test_a_wide_predicate_has_no_program`) | Stage 27-C. The shape rule is in `lanewise` already. `two_results` accepts only an `i1` carry |
 
 ## Acceptance cases
 
@@ -109,7 +115,7 @@ nothing of the pipeline.
 | 27C13 | `c13_*` |
 | 27C14 | `c14_*` |
 | 27C15 | `c15_*`, `Lanes.round_trip`, `Lanes.round_trip_poison` |
-| 27C16 | `c16_*`, `test_the_layout` |
+| 27C16 | `c16_*`, `test_the_layout`, `test_a_big_endian_module_has_no_claim` |
 
 ```sh
 lake build

@@ -165,4 +165,4 @@ def lower(doc, little=None, index=region_vector.INDEX_WIDTH):
     """`little` is the byte order of the data layout and `index` the width of VectorIdxTy, as in `region_vector.lower`."""
     if not any(ins["effects"] and ins["effects"]["events"] for ins in doc["instrs"]):
         return doc
-    return rewrite(region_vector.lower(rewrite(rewrite(doc, indexed, "1"), vector), little, index), vector_store)
+    return rewrite(region_vector.lower(rewrite(rewrite(doc, indexed, "1"), vector), index, little), vector_store)

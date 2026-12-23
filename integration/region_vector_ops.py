@@ -43,6 +43,7 @@ shapes and through single lanes for others. These forms stay opaque, so they get
 from math import gcd
 
 from mir import Invalid, Unsupported
+import families
 from pairs import CARRY, DIVREM, PAIRS
 import region_vector as rv
 import traps
@@ -105,8 +106,8 @@ def emit(ins, known, out):
         return lanewise(op, ins, known, out)
     if ins["flags"]:
         raise Unsupported("unmodeled-flag")
-    if len(ins["reads"]) != 1:
-        raise Invalid(f"{op} needs one operand: {rv.typed(ins)}")
+    if len(ins["reads"]) != 1 or not ins["defs"] or len(ins["defs"]) > 1 and op != "G_UNMERGE_VALUES":
+        raise Invalid(f"{op} operand list: {rv.typed(ins)}")
     return (reduction if op in REDUCTIONS else unmerge if op == "G_UNMERGE_VALUES" else bitcast)(op, ins, known, out)
 
 
@@ -140,6 +141,10 @@ def lanewise(op, ins, known, out):
         if shapes[1][1] >= shapes[0][1]:
             invalid("operand types")
     else:
+        rule = families.OPERATIONS[op]
+        reason = rule.gap and rule.gap(*([int(t[1:]) for t in ts] for ts in (elements[:1], elements[1:])))
+        if reason:
+            raise Unsupported(reason)
         check_operands(ins["opKey"], elements[:1], elements[1:])
     reads = [[r] * lanes if s is None else known.lanes(r) for r, s in zip(ins["reads"], shapes[1:])]
     for k in range(lanes):
@@ -184,11 +189,12 @@ def settle(instrs):
     copies = {name for name, i in rows.items() if i["opKey"] == "COPY" and (rv.computes(i) or rv.moves(i))}
 
     def constant(read):
-        """The name and the value of the constant that the read gives, or None."""
-        name = read.get("def")
-        while name in rows and rows[name]["opKey"] == "COPY":
+        """The name and the value of the constant that the read gives, or None. A block that never runs can have a cycle of copies."""
+        name, seen = read.get("def"), set()
+        while name in rows and name not in seen and rows[name]["opKey"] == "COPY":
+            seen.add(name)
             name = rows[name]["reads"][0].get("def")
-        return (name, int(rows[name]["reads"][0]["imm"], 16)) if name in rows else None
+        return (name, int(rows[name]["reads"][0]["imm"], 16)) if name in rows and name not in seen else None
     for i in instrs:
         found = [constant(r) for r in i["reads"]]
         if rv.computes(i) and (i["effects"] or {}).get("mayTrap") and traps.safe(
@@ -235,7 +241,12 @@ def bitcast(op, ins, known, out):
 
     def place(k, key, *reads):
         return out.lane(k, key, f"i{w}", *reads) if rv.shape(to) else out.add(ins["id"], key, to, reads)
-    regroup(out, known, lanes, v, w, m, place)
+    if v == w:
+        # `<2 x s16>` and `<2 x i16>` are two types of LLVM with equal lanes. The byte order does not matter.
+        for k, x in enumerate(lanes):
+            place(k, "COPY", x)
+    else:
+        regroup(out, known, lanes, v, w, m, place)
 
 
 def unmerge(op, ins, known, out):

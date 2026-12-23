@@ -6,11 +6,14 @@ The family declares no operation. The hook `lower` gives each lane the scalar op
 ([region_vector.py](../../integration/region_vector.py), `region_vector_ops.py`). It runs after the hook of the family [pointers](pointers.md). The byte order
 of a conversion comes from the data layout of the module, and only the little-endian order has a meaning.
 
-An operation without a rule there stays one opaque instruction, and its function has no verdict.
+An operation without a rule there stays one opaque instruction, and
+its function has no verdict. [region_vector_ops.py](../../integration/region_vector_ops.py) has the lane-wise operations, the
+nine reductions and the bit conversions. A new scalar operation gets its vector form when its opcode is in a set of that file,
+with the shape rule of MachineVerifier.
 
 The hook `pair` refuses two functions that use the register of a vector with different shapes, or that return
 virtual registers of different shapes. The strategy `indexed` proves
 a statement with a variable index. It runs after the case split.
 
 [Vectors](../phase27/vectors.md), [Vector operations](../phase27/vector-operations.md) and
-[Vectors across blocks](../phase27/vector-flow.md) have the sources and the limits.
+[Vectors across blocks](../phase27/vector-flow.md) have the operations, the sources and the limits.

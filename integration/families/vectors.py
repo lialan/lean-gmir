@@ -1,4 +1,5 @@
 """Fixed-length integer vectors: one value for each lane. integration/region_vector.py is the reader and has the sources.
+integration/region_vector_ops.py has the lane-wise operations, the reductions and the bit conversions.
 
 The family declares no operation: `lower` gives each lane the scalar operation of its family. It runs after the family
 `pointers`, because the hooks run in the order of the names.
@@ -11,8 +12,8 @@ def lower(graph, source):
     import region_graph     # Both read the families.
     import region_vector
     if source is None:
-        return region_vector.lower(graph, None, None)
-    return region_vector.lower(graph, region_graph.little_endian(source.text), region_graph.index_width(source.text))
+        return region_vector.lower(graph, index=None, little=None)
+    return region_vector.lower(graph, region_graph.index_width(source.text), region_graph.little_endian(source.text))
 
 
 def pair(old, new):

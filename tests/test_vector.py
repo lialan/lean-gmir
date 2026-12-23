@@ -176,6 +176,16 @@ def graph(lines, side="old"):
     return region_graph.graph_of(fx.module({"f": lines}), "f", side).doc
 
 
+def machine_errors(functions):
+    """The exit code of `llc`, the errors of MachineVerifier and the end of the text."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "pairs.mir"
+        path.write_text(form_probes.tracked(fx.module(functions)))
+        done = subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", os.devnull],
+                              capture_output=True, text=True)
+    return done.returncode, re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M), done.stderr[-600:]
+
+
 def lean(body):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "Vectors.lean"
@@ -340,19 +350,12 @@ class Import(unittest.TestCase):
     @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
     def test_the_pairs_are_legal_machine_code(self):
         """MachineVerifier accepts each pair of this stage. It rejects the index of 64 bits with the reason of the importer."""
-        def errors(functions):
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "pairs.mir"
-                path.write_text(form_probes.tracked(fx.module(functions)))
-                done = subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", os.devnull],
-                                      capture_output=True, text=True)
-            return done.returncode, re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M), done.stderr[-600:]
         cases = {**vector_cases.build(), **vector_cases.rejected()}
         wide = cases.pop("wide_index_lanes")
         for side in (0, 1):
-            code, found, text = errors({n: c[side] for n, c in cases.items()})
+            code, found, text = machine_errors({n: c[side] for n, c in cases.items()})
             self.assertEqual((code, found), (0, []), text)
-        self.assertEqual(errors({"wide": wide[0]})[1], ["Index type must match VectorIdxTy"])
+        self.assertEqual(machine_errors({"wide": wide[0]})[1], ["Index type must match VectorIdxTy"])
 
     def test_other_forms_have_no_program(self):
         v = self.V
