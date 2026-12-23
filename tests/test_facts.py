@@ -281,6 +281,17 @@ class Production(test_flags.Pairs, unittest.TestCase):
             with self.subTest(name):
                 self.assertIsInstance(verdict(change), Exception)
 
+    def test_facts_and_another_order_in_one_composition(self):
+        """A document can have facts and a schedule (region_schedule.py). The facts then hold for the order of the steps."""
+        _, doc, graphs, jobs = self.load("extend_ult_128")
+        self.assertNotIn("schedule", doc)
+        rows = {s: [list(range(len(insts))) for insts, _ in p.blocks] for s, p in region_program.programs(graphs).items()}
+        self.assertEqual(region_program.check(dict(doc, schedule=rows), graphs, jobs)["theorem"], region_program.THEOREM)
+        wrong = copy.deepcopy(rows)
+        max(wrong["old"], key=len).reverse()
+        with self.assertRaises((region_program.Rejected, RegionError)):
+            region_program.check(dict(doc, schedule=wrong), graphs, jobs)
+
     def test_replay_binds_the_contextual_certificate(self):
         """The record of a contextual statement cannot name another file, and a region without a proof needs one."""
         path = self.load("extend_ult_128")[0]

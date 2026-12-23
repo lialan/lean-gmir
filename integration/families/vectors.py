@@ -26,7 +26,7 @@ def pair(old, new):
 FAMILY = Family(
     name="vectors",
     operations=(),
-    # It runs after all general tactics (`Strategy.order`).
+    # It runs after the case split (`Strategy.order`).
     strategies=(Strategy("indexed", 110, indexed.candidate, indexed.theorem),),
     tests=("test_vector", "test_vector_ops", "test_vector_flow"),
     document="docs/families/vectors.md",

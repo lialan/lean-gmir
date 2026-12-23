@@ -10,7 +10,7 @@ An operation without a rule there stays one opaque instruction, and its function
 
 The hook `pair` refuses two functions that use the register of a vector with different shapes, or that return
 virtual registers of different shapes. The strategy `indexed` proves
-a statement with a variable index. It runs after all general tactics.
+a statement with a variable index. It runs after the case split.
 
 [Vectors](../phase27/vectors.md), [Vector operations](../phase27/vector-operations.md) and
 [Vectors across blocks](../phase27/vector-flow.md) have the sources and the limits.
