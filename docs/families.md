@@ -227,13 +227,17 @@ makes the record from their saved output.
 
 With `--replay`, the reader binds each PROVED or REFUTED answer to its own evidence. It fails if one of these is not true:
 
-- The answers and the index `run.json` are the same list. So the evidence of one function, direction, occurrence or rewrite cannot
-  stand for another one.
+- The answers and the index `run.json` are the same list in the same order. The place of an answer in the report (run, function,
+  direction) gives the comparison, the input and the position in the index. So the evidence of one function, direction, occurrence
+  or rewrite cannot stand for another one.
+- Each copy of an answer is the same: stdout and `report.json`, the runs and the table of functions of `offline`, the counts and the
+  summary. A claim at a place that the reader does not know is an error.
 - For a function, the manifest has its theorem or its refutation, and each file and certificate of the manifest is there with
-  the recorded digest. For `diff`, the evidence is for the two input files.
+  the recorded digest. The snapshots of the evidence are the files before and after the change for this direction.
 - For a rewrite, the manifest `RegionStatement/v1` and the certificate are those of this entry of `results`, for this input file and
   with the same answer in each direction.
-- Strict replay accepted this manifest, with the same status, basis and conclusion.
+- Strict replay accepted this manifest, with the same status, basis and conclusion. The replay names the output directory that
+  this command printed, so the replay of another request is an error.
 
 `gmir prove` writes no evidence directory. The reader compares its certificate with the input, the status and each direction. It does
 not run strict replay for it. An answer without a claim needs no evidence.

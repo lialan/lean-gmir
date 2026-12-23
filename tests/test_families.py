@@ -23,8 +23,9 @@ import dependencies
 import families
 import production_requests
 import region_graph
+import verdict
 import verdicts
-from slots import slot
+from slots import held, slot
 from test_region_report import environment
 
 ROOT = fx.ROOT
@@ -473,30 +474,51 @@ class Records(unittest.TestCase):
     def rewrites(self, folder, *rows):
         """An output of `gmir verify --equiv` without a real proof: (forward, reverse) for each input. Also its replay."""
         out, results, index, checked, texts = folder / "out", [], [], [], []
+        root = f"/old/{folder.name}/out"
         for k, (forward, reverse) in enumerate(rows):
             text = f"rewrite {k}\n".encode()
             name = hashlib.sha256(text).hexdigest()
             here = out / f"evidence/{k:04d}-region"
             here.mkdir(parents=True)
             (out / f"{name}.mir").write_bytes(text)
-            status = forward if forward == reverse else "REFUTED" if "REFUTED" in (forward, reverse) else "UNKNOWN"
-            body = dict(rewrite=text.decode(), status=status, forward=dict(status=forward), reverse=dict(status=reverse))
-            raw = json.dumps(dict(body=body, sha256=verdicts.digest(body))).encode()
-            (out / f"{name}.gmir").write_bytes(raw)
-            same = dict(comparison="target_refines_source", direction="new_refines_old", status=status, basis="region-certificate",
+            both = dict(forward=dict(direction="forward", status=forward), reverse=dict(direction="reverse", status=reverse))
+            same = dict(comparison="target_refines_source", direction="new_refines_old", status=verdict.equivalence(**both), basis=None,
                         conclusion="equivalence", semanticKey=name, reason=None)
-            results.append(dict(same, file=f"in/{k}.mir", rewrite=name + ".mir", certificate=name + ".gmir", replay="ACCEPTED",
-                                certificateSHA256=verdicts.sha(raw), forward=body["forward"], reverse=body["reverse"]))
+            row = dict(same, file=f"in/{k}.mir", rewrite=name + ".mir", **both)
+            if {"PROVED", "REFUTED"} & {forward, reverse}:
+                body = dict(rewrite=text.decode(), status=same["status"], **both)
+                raw = json.dumps(dict(body=body, sha256=verdicts.digest(body))).encode()
+                (out / f"{name}.gmir").write_bytes(raw)
+                same["basis"] = "region-certificate"
+                row.update(basis=same["basis"], certificate=name + ".gmir", certificateSHA256=verdicts.sha(raw), replay="ACCEPTED")
+            results.append(row)
             claim = dict(same, path=f"evidence/{here.name}", function=f"{k}.mir", input=f"in/{k}.mir", occurrence=0)
-            manifest = dict(schema="RegionStatement/v1", claim=claim, rewrite=name + ".mir", certificate=name + ".gmir",
-                            certificateHash=verdicts.sha(raw))
+            manifest = dict(schema="RegionStatement/v1", claim=claim, rewrite=name + ".mir", certificate=row.get("certificate"),
+                            certificateHash=row.get("certificateSHA256"), checkerDeps="deps")
             (here / "manifest.json").write_text(json.dumps(manifest))
             index.append(dict(claim, sha256=verdicts.digest(manifest)))
-            checked.append(dict(evidence=f"/old/out/evidence/{here.name}", status="ACCEPTED",
+            checked.append(dict(evidence=f"{root}/evidence/{here.name}", status="ACCEPTED" if row.get("certificate") else "NO_EVIDENCE",
                                 claim={k: same[k] for k in ("status", "basis", "conclusion")}))
             texts.append(text)
         (out / "run.json").write_text(json.dumps(dict(manifests=index)))
-        return dict(status=None, results=results), dict(status="ACCEPTED", manifests=checked), texts
+        totals = verdict.summary(results, "supplied rewrites")
+        report = dict(status=totals["verdict"], results=results, summary=totals)
+        (out / "report.json").write_text(json.dumps(report))
+        (folder / "stdout").write_text(json.dumps(dict(output=root, **report)))
+        return report, dict(status="ACCEPTED", manifests=checked, checkerDeps="deps", summary=verdict.summary(index, "indexed claims")), texts
+
+    @contextlib.contextmanager
+    def edited(self, path, change):
+        """The document in a file with a change."""
+        old = path.read_text()
+        doc = json.loads(old)
+        change(doc)
+        self.assertNotEqual(doc, json.loads(old))
+        path.write_text(json.dumps(doc))
+        try:
+            yield
+        finally:
+            path.write_text(old)
 
     @fx.real_library_check
     def test_each_result_of_a_rewrite_needs_its_own_certificate(self):
@@ -512,34 +534,54 @@ class Records(unittest.TestCase):
                 change(a, r)
                 return verdicts.faults("verify", top, a, kw.get("replay", done(r)), kw.get("texts", texts))
             self.assertEqual(faults(), [])
+
+            def other(r, old, new):
+                for x in r["manifests"]:
+                    self.assertIn(old, x["evidence"])
+                    x["evidence"] = x["evidence"].replace(old, new)
             for change in (lambda a, r: a["results"][0].update(status="REFUTED"),
                            lambda a, r: a["results"][2].update(status="PROVED"),
                            lambda a, r: a["results"][2]["reverse"].update(status="PROVED"),
                            lambda a, r: a["results"][1]["reverse"].update(status="PROVED"),
+                           lambda a, r: a["results"][1].update(forward=a["results"][1]["reverse"], reverse=a["results"][1]["forward"]),
+                           lambda a, r: a["results"][0].update(forward=a["results"][0]["reverse"], reverse=a["results"][0]["forward"]),
                            lambda a, r: a["results"].reverse(),
                            lambda a, r: a["results"].append(a["results"][0]),
                            lambda a, r: a["results"].pop(),
                            lambda a, r: a["results"][0].pop("certificate"),
                            lambda a, r: a["results"][0].update(certificateSHA256=a["results"][1]["certificateSHA256"]),
-                           lambda a, r: a.update(status="PROVED"),
                            lambda a, r: r["manifests"].pop(),
+                           lambda a, r: r["manifests"].reverse(),
                            lambda a, r: r["manifests"][0].update(status="NO_EVIDENCE"),
                            lambda a, r: r["manifests"][0]["claim"].update(status="REFUTED"),
+                           # The replay of another request: the names below `out` are the same.
+                           lambda a, r: other(r, top.name, "another"),
+                           lambda a, r: other(r, "/old/", "/new/"),
+                           lambda a, r: r.update(checkerDeps="other"),
+                           lambda a, r: r["summary"].update(proven=3),
                            lambda a, r: r.update(status="OTHER")):
                 self.assertTrue(faults(change))
-            nothing = done(dict(reason="no region evidence below out"), 1)
+            # The output has each answer in stdout and in report.json. A change of one of them only is a fault.
+            for path in (top / "stdout", top / "out/report.json"):
+                for change in (lambda d: d["results"][2].update(status="PROVED"), lambda d: d.update(status="PROVED"),
+                               lambda d: d["summary"].update(verdict="PROVED"), lambda d: d["results"].pop()):
+                    with self.subTest(path.name), self.edited(path, change):
+                        self.assertTrue(faults())
+            nothing = done(dict(reason=f"no region evidence below /old/{top.name}/out"), 1)
             self.assertTrue(faults(replay=nothing))
             self.assertTrue(faults(replay=None))
             self.assertTrue(faults(texts=texts[::-1]))
-            # A result without a claim needs no evidence. A rejection for another reason is a failure.
-            none = json.loads((top / "out/run.json").read_text())
-            plain = dict(results=[{**x, "status": "UNKNOWN", "basis": None, "certificate": None, "forward": {"status": "UNKNOWN"},
-                                   "reverse": {"status": "UNKNOWN"}} for x in answer["results"]])
-            for entry in none["manifests"]:
-                entry.update(status="UNKNOWN", basis=None)
-            (top / "out/run.json").write_text(json.dumps(none))
-            self.assertEqual(verdicts.faults("verify", top, plain, nothing, texts), [])
-            self.assertTrue(verdicts.faults("verify", top, plain, done(dict(reason="checkerDeps"), 1), texts))
+        # A result without a claim needs no evidence. A rejection for another reason, or of another output, is a failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            top = Path(tmp)
+            answer, _, texts = self.rewrites(top, ("UNKNOWN", "UNKNOWN"), ("UNSUPPORTED", "UNKNOWN"))
+            for reason, accepted in ((f"no region evidence below /old/{top.name}/out", True), ("no region evidence below /old/another/out", False),
+                                     ("checkerDeps", False)):
+                self.assertEqual(verdicts.faults("verify", top, answer, done(dict(reason=reason), 1), texts) == [], accepted, reason)
+            # No `.gmir` file, and a claim in one copy of the answer only.
+            for path in (top / "stdout", top / "out/report.json"):
+                with self.edited(path, lambda d: d["results"][0].update(status="PROVED")):
+                    self.assertTrue(verdicts.faults("verify", top, answer, done(dict(reason=f"no region evidence below /old/{top.name}/out"), 1), texts))
         for lost in ("certificate", "rewrite", "manifest"):
             with self.subTest(lost), tempfile.TemporaryDirectory() as tmp:
                 top = Path(tmp)
@@ -552,7 +594,7 @@ class Records(unittest.TestCase):
 
     def test_each_result_of_a_rewrite_is_one_answer(self):
         with tempfile.TemporaryDirectory() as tmp:
-            answer, _, _ = self.rewrites(Path(tmp), ("PROVED", "PROVED"), ("PROVED", "REFUTED"))
+            answer, _, _ = self.rewrites(Path(tmp) / "one", ("PROVED", "PROVED"), ("PROVED", "REFUTED"))
         one = dict(status="PROVED", results=[dict(status="PROVED"), dict(status="UNKNOWN")])
         found = verdicts.verdicts(dict(both=dict(answer=answer), one=dict(answer=one), text=dict(answer="text")))
         self.assertEqual([x for x, _ in found.values()], ["PROVED", "PROVED", "PROVED", "REFUTED", "PROVED", "UNKNOWN", None])
@@ -594,11 +636,19 @@ class Records(unittest.TestCase):
                 (top / "in" / files["none"][k]).write_text(fx.module({"f": empty}))
             for name, text in zip(files["local"], (local, local.replace("%x, %y\nret %r\n=>", "%y, %x\nret %r\n=>")), strict=True):
                 (top / "in" / name).write_text(text)
+            # `both` is right in one direction only. `saved` has the function of `none`, in a saved directory.
+            flags = [fx.module({"f": fx.block(x, "%r")}) for x in (pair[0], "%r = nsw G_ADD %x, %y")]
+            files["both"] = ["both.before.mir", "both.after.mir"]
+            for name, text in zip(files["both"], flags, strict=True):
+                (top / "in" / name).write_text(text)
+            fx.offline(top / "in/saved", dict(base={k: (top / "in" / x).read_text() for k, x in zip(("before", "after"), files["none"])}))
             jobs = dict(claim=dict(command=["diff", *files["claim"], "--forward"]), none=dict(command=["diff", *files["none"], "--forward"]),
-                        local=dict(command=["verify", *files["local"]]))
+                        local=dict(command=["verify", *files["local"]]), both=dict(command=["diff", *files["both"]]),
+                        saved=dict(command=["offline", "{in}/saved"]))
             (top / "in/jobs.json").write_text(json.dumps(jobs))
+            # A group with one slot runs one command at a time. Without a slot, each command takes its own.
             run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/verdicts.py"), "record", str(ROOT),
-                                  str(top / "in"), str(top / "out"), "--jobs", "1", "--replay"],
+                                  str(top / "in"), str(top / "out"), "--jobs", "4" if held() is None else "1", "--replay"],
                                  capture_output=True, text=True, env=environment({}))
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
             self.assertIn("replay failures: none", run.stdout)
@@ -611,7 +661,7 @@ class Records(unittest.TestCase):
                 change(answer)
                 return verdicts.faults(jobs[name]["command"][0], where or top / "out" / name, answer,
                                        replay or verdicts.finished(top / "out" / (name + ".replay")),
-                                       [(top / "in" / x).read_bytes() for x in files[name]])
+                                       verdicts.sources(jobs[name], top / "in"))
             for name in jobs:
                 self.assertEqual(faults(name), [])
             empty = verdicts.finished(top / "out/none.replay")
@@ -626,10 +676,43 @@ class Records(unittest.TestCase):
                                  ("local", lambda a: a["results"][1].update(status="PROVED"))):
                 self.assertTrue(faults(name, change), name)
             self.assertTrue(faults("claim", replay=empty))
+            # The directions of one function, each with its own correct evidence, at the place of the other one.
+            both = rows["both"]["answer"]["functions"]["f"]
+            self.assertEqual([both[k]["status"] for k in ("forward", "reverse")], ["REFUTED", "PROVED"])
+            swap = lambda row: row.update(forward=row["reverse"], reverse=row["forward"])
+            self.assertTrue(faults("both", lambda a: swap(a["functions"]["f"])))
+            with self.edited(top / "out/both/out/report.json", lambda d: swap(d["functions"]["f"])):
+                changed = json.loads((top / "out/both/out/report.json").read_text())["functions"]
+                self.assertTrue(faults("both", lambda a: a.update(functions=changed)))
+            # Also with the same exchange in run.json: the snapshots of the evidence show the direction.
+            def exchange(doc):
+                a, b = doc["manifests"]
+                for k in ("path", "sha256"):
+                    a[k], b[k] = b[k], a[k]
+            with self.edited(top / "out/both/out/run.json", exchange):
+                self.assertTrue(faults("both"))
+            # The replay of the same output at another place.
+            replay = verdicts.finished(top / "out/local.replay")
+            replay.stdout = replay.stdout.replace("/out/local/out/", "/out/other/out/")
+            self.assertTrue(faults("local", replay=replay))
+            # A claim in one copy of an answer only.
+            self.assertEqual(rows["saved"]["answer"]["functions"]["base.after_refines_base.before:f"]["status"], "UNSUPPORTED")
+            for name, file, change in (
+                    ("saved", "out/report.json", lambda d: d["runs"][0]["functions"]["f"].update(status="PROVED")),
+                    ("saved", "out/report.json", lambda d: d["runs"][1].update(status="PROVED")),
+                    ("saved", "out/report.json", lambda d: d["functions"]["base.after_refines_base.before:f"].update(status="PROVED")),
+                    ("saved", "out/report.json", lambda d: d["counts"].update(PROVED=1)),
+                    ("claim", "out/report.json", lambda d: d["regionCounts"].update(REGION_PROVED=9)),
+                    ("claim", "out/report.json", lambda d: d.update(note=dict(status="PROVED"))),
+                    ("claim", "stdout", lambda d: d["counts"].update(PROVED=2)),
+                    ("claim", "stdout", lambda d: d["summary"].update(verdict="PROVED")),
+                    ("local", "out/report.json", lambda d: d["results"][1].update(status="PROVED"))):
+                with self.subTest(name=name, file=file), self.edited(top / "out" / name / file, change):
+                    self.assertTrue(faults(name))
             for name, pattern in (("claim", "function.json"), ("claim", "manifest.json"), ("claim", "*.gmir"), ("claim", "graph.old.json"),
                                   ("local", "*.gmir"), ("local", "manifest.json")):
                 with self.subTest(name=name, lost=pattern):
-                    copy = top / "copy"
+                    copy = top / "copy" / name
                     shutil.copytree(top / "out" / name, copy)
                     found = sorted(copy.rglob(pattern) if name == "local" else copy.glob("out/evidence/*-f/" + pattern))
                     found[-1].unlink()
@@ -642,7 +725,7 @@ class Records(unittest.TestCase):
             stale = subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out/claim/out"), "--strict"],
                                    capture_output=True, text=True, env=environment({}))
             self.assertNotEqual(stale.returncode, 0)
-            for name in ("claim", "none"):
+            for name in ("claim", "none", "saved"):
                 self.assertTrue(faults(name, replay=stale), stale.stderr)
 
 

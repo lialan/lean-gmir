@@ -12,7 +12,9 @@ adds the other requests of the tests. `record` runs `gmir` of CHECKOUT on them. 
 the SHA-256 of the complete Lean text, the two programs, the text of each local statement and the content of each
 certificate. With `--replay`, each output of a pair command and of `verify` also goes to strict replay. `record` then fails
 if a PROVED or REFUTED answer (function, comparison, direction, position) has no evidence of its own that strict replay
-accepted (`faults`). An output without a claim can have nothing to replay.
+accepted (`faults`). An output without a claim can have nothing to replay. The place of an answer in the report gives its
+comparison, its input files and its position in run.json. The replay must name the output directory that the command
+printed. Each copy of an answer (stdout, `runs`, the counts and the summary) must be the same answer.
 
 `record` has two parts, and a gate can run them one after the other:
 
@@ -28,6 +30,7 @@ reason can name it. `compare` replaces it by the position of the region, so all 
 compared. The two lists of fields name exact paths, so a function with the name of a field hides nothing.
 """
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -40,6 +43,9 @@ import sys
 from slots import slot
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "integration"))
+import verdict  # The rules for a summary. This module starts nothing.
+
 BATCH = 8
 # The files that have the case tables of `tables`.
 SOURCES = {"test_regions", "refinement_cases", "choice_cases", "choice_flows", "flag_cases", "shift_cases", "division_cases",
@@ -47,6 +53,10 @@ SOURCES = {"test_regions", "refinement_cases", "choice_cases", "choice_flows", "
 # The commands that write region evidence for function pairs.
 PAIRS = {"diff", "offline", "pass", "review", "validate"}
 CLAIMS = {"PROVED", "REFUTED", "REGIONS_PROVED", "REGIONS_REFUTED"}
+# Each status that states a proof or a refutation, also of a region.
+CLAIM = re.compile(r"([A-Z]+_)*(PROVED|REFUTED)")
+# The options of a command with a value that is not an input of the comparison.
+VALUED = {"--llc", "--base-llc", "--head-llc", "--run", "--certificate", "--inputs", "--output"}
 # The basis of each claim about a function, and the field of the manifest with the digest of its evidence.
 FUNCTION = dict(PROVED=("function-theorem", "functionHash"), REFUTED=("function-refutation", "refutationHash"),
                 REGIONS_PROVED=("regions", "instancesHash"), REGIONS_REFUTED=("regions", "instancesHash"))
@@ -226,10 +236,13 @@ def certified(row, raw, text):
     try:
         package = json.loads(raw)
         body = package["body"]
-        parts = [(row, body), *((row[k], body[k]) for k in ("forward", "reverse") if k in row)]
-        same = [a["status"] == b["status"] for a, b in parts]
         if digest(body) != package["sha256"] or body["rewrite"].encode() != text:
             return ["the certificate is not that of the rewrite"]
+        same = [row["status"] == body["status"]]
+        for k in ("forward", "reverse"):
+            if k in row:
+                same += [row[k]["direction"] == k, row[k]["status"] == body[k]["status"],
+                         *(row[k][x] == body[k][x] for x in row[k].keys() & body[k].keys())]
     except (ValueError, KeyError, TypeError, AttributeError):
         return ["no certificate"]
     found = [] if all(same) else ["the certificate has another answer"]
@@ -238,136 +251,278 @@ def certified(row, raw, text):
     return found
 
 
-def overall(status, parts):
-    """Can a summary with this status stand for answers with these ones?"""
-    return {"PROVED": parts and set(parts) == {"PROVED"}, "REFUTED": "REFUTED" in parts, "PARTIAL": "PROVED" in parts}.get(
-        status, status not in CLAIMS)
+def stated(value):
+    """The path of each claim in a document."""
+    return [path for path, x in leaves(value) if isinstance(x, str) and CLAIM.fullmatch(x)]
 
 
-def owned(kind, answer):
-    """(name, answer of one direction) for each answer of a pair command or of `verify`."""
+def stray(kind, report):
+    """The claims of a report at a place that `faults` does not bind to evidence."""
+    found = []
+    for path in stated(report):
+        names = {"status", "function.status", "regions.status", "alignmentRounds.status"}
+        rest = path[2:] if path[0] == "runs" else path
+        if path == ("summary", "verdict") or kind == "verify" and path == ("status",):
+            continue
+        if kind == "verify" and path[0] == "results":
+            rest, names = path[2:], {"status"}
+        elif rest[:1] in (("functions",), ("validation",)):
+            rest = rest[2:]
+        else:
+            rest = ()
+        rest = rest[1:] if rest[:1] in (("forward",), ("reverse",)) else rest
+        if ".".join(k for k in rest if type(k) is not int) not in names:
+            found.append(".".join(map(str, path)))
+    return found
+
+
+def queue(kind, report, texts):
+    """Each direction of a report in the order of run.json: the function pairs, and then the rewrites.
+
+    An item is (key in the table of the answer, direction or None, name, fields of its entry, snapshots). The fields and the
+    snapshots come from the place in the report and from the inputs, and not from the answer at this place.
+    """
+    pairs, rewrites = [], []
+
+    def pair(key, name, row, sides, hashes, source, occurrence=0):
+        for way in ("forward", "reverse") if "reverse" in row else (None,):
+            old, new = sides[::-1] if way == "reverse" else sides
+            pairs.append((key, way, name, dict(comparison=f"{new}_refines_{old}", input=source, occurrence=occurrence),
+                          dict(zip(sides, hashes))))
+
+    def rewrite(key, name, row, source=None):
+        for way in ("forward", "reverse") if source is None and "reverse" in row else (None,):
+            rewrites.append((key, way, name, dict(comparison="target_refines_source", occurrence=0,
+                                                  input=source or f"IR vs IRTranslator/{way}"), None))
     if kind == "verify":
-        return [(Path(x["file"]).name, x) for x in answer.get("results", ())]
-    # `diff` and `validate` have the names of the functions. The others put the comparison or the run before the name.
-    return [(key if kind in ("diff", "validate") else key.rpartition(":")[2], x)
-            for key, row in answer.get("functions", {}).items() for x in directions(row)]
+        for k, row in enumerate(report["results"]):
+            rewrite(k, Path(row["file"]).name, row, row["file"])
+    elif kind == "diff":
+        for name, row in report["functions"].items():
+            pair(name, name, row, ("base.before", "base.after"), [report[k]["sha256"] for k in ("base", "head")],
+                 Path(report["base"]["path"]).name)
+    elif kind == "validate":
+        for name, row in report["functions"].items():
+            rewrite(name, name, row)
+    elif kind == "offline":
+        capture = json.loads(texts[0])
+        for side, run in zip(("base", "patched"), report["runs"], strict=True):
+            sides = (f"{side}.before", f"{side}.after")
+            for name, row in run["functions"].items():
+                pair(f"{sides[1]}_refines_{sides[0]}:{name}", name, row, sides, [capture["snapshots"][x].get("sha256") for x in sides],
+                     str(capture["pairing"]["input"]), capture["pairing"].get("occurrence") or 0)
+    else:
+        sides = ("base.before", "base.after") if kind == "pass" else ("base.after", "patched.after")
+        for k, run in enumerate(report["runs"]):
+            for name, row in run.get("functions", {}).items():
+                pair(f"{k}:functions:{name}", name, row, sides, [run[x]["sha256"] for x in ("base", "head")], report["tests"][run["test"]]["name"])
+            for name, row in run.get("validation", {}).items():
+                rewrite(f"{k}:validation:{name}", name, row)
+    return pairs + rewrites
 
 
-def bound(kind, name, row, here, entry, texts):
-    """The faults of the evidence in the directory `here` for the claim `row`."""
+def copies(kind, answer, report, own, texts):
+    """The faults of the parts of an output that repeat an answer or count the answers."""
+    found = [f"a claim at an unknown place: {x}" for x in stray(kind, report)]
+    printed = {k: v for k, v in own.items() if k not in ("output", "uniqueDirections")}
+    names = report.keys() if kind == "verify" else {"counts", "summary"} | {"validationCounts"} & report.keys()
+    if printed != {k: report.get(k) for k in names}:
+        found.append("stdout and report.json have different answers")
+    runs = report.get("runs", [])
+    if kind == "verify":
+        rows = answer["results"]
+        if report["status"] != report["summary"]["verdict"]:
+            found.append("the status is not that of the summary")
+        if texts and [sha(x) + ".mir" for x in texts] != [x["rewrite"] for x in rows]:
+            found.append("the results are not those of the input files")
+    else:
+        table = answer["functions"]
+        if kind == "offline":
+            # The report has each answer two times: in its run and in the table of all functions.
+            both = {}
+            for run in runs:
+                both |= {run["comparison"]: run} if "status" in run else {}
+                both |= {f"{run['comparison']}:{n}": x for n, x in run["functions"].items()}
+            if both != report["functions"] or [x["comparison"] for x in runs] != [
+                    f"{x}.after_refines_{x}.before" for x in ("base", "patched")]:
+                found.append("the runs and the table of functions have different answers")
+        elif kind == "diff" and [report[k]["sha256"] for k in ("base", "head")] != [sha(x) for x in texts]:
+            found.append("the report is for other input files")
+        elif kind in ("pass", "review") and [x["sha256"] for x in report["tests"]] != [sha(x) for x in texts]:
+            found.append("the report is for other input files")
+        elif kind == "validate" and [report[k]["sha256"] for k in ("source", "target")] != [sha(x) for x in texts]:
+            found.append("the report is for other input files")
+        rows = [y for x in table.values() for y in directions(x)]
+        states = [x["status"] for k, x in table.items() if ":validation:" not in k or kind != "review"]
+        if kind in ("pass", "review"):
+            # A run with a status has no answers for functions. A failed check of the translation is an open part.
+            rows += [x for x in runs if "status" in x] + [dict(status="UNSUPPORTED") for x in runs if "validationError" in x]
+            states = states + [x["status"] for x in runs if "status" in x] or ["NO_COMPARABLE_GMIR"]
+            if report["validationCounts"] != Counter(x["status"] for k, x in table.items() if ":validation:" in k):
+                found.append("validationCounts are not those of the answers")
+        for name, values in (("counts", states), ("basisCounts", [x["basis"] for x in rows if x.get("basis")]),
+                             ("regionCounts", [y["status"] for x in rows for y in x.get("regions") or ()])):
+            if report[name] != Counter(values):
+                found.append(f"{name} are not those of the answers")
+    if report["summary"] != verdict.summary(rows, "supplied rewrites" if kind == "verify" else "requested comparison directions"):
+        found.append("no answers for the summary")
+    for name, row in enumerate(rows) if kind == "verify" else table.items():
+        if "forward" in row and "reverse" in row and row["status"] != verdict.equivalence(row["forward"], row["reverse"]):
+            found.append(f"{name}: the directions have another answer")
+    return found
+
+
+def bound(row, here, entry, hashes):
+    """The faults of the evidence in the directory `here` for the answer `row`. `hashes` are the inputs of its direction."""
     manifest = load(here / "manifest.json")
-    if manifest is None or digest(manifest) != entry["sha256"]:
+    if not isinstance(manifest, dict) or digest(manifest) != entry["sha256"]:
         return ["no manifest"]
-    if manifest["schema"] == "RegionStatement/v1":
+    if (manifest["schema"] == "RegionStatement/v1") != (hashes is None):
+        return ["the manifest is not that of this answer"]
+    if hashes is None:
         top, rewrite, name = here.parent.parent, row["rewrite"], row.get("certificate")
-        if dict(manifest["claim"], sha256=entry["sha256"]) != entry or not name or \
+        if dict(manifest["claim"], sha256=entry["sha256"]) != entry or \
                 (manifest["rewrite"], manifest["certificate"], manifest["certificateHash"]) != (rewrite, name, row.get("certificateSHA256")):
             return ["the manifest is not that of this answer"]
-        if not all((top / x).is_file() for x in (rewrite, name)):
+        if not stated(row):
+            return []
+        if not name or not all((top / x).is_file() for x in (rewrite, name)):
             return ["no certificate"]
         text = (top / rewrite).read_bytes()
         return certified(row, (top / name).read_bytes(), text) + ([] if sha(text) + ".mir" == rewrite else ["another rewrite"])
     ident = manifest["identity"]
-    if any(ident[k] != entry[k] for k in ("comparison", "function")) or (ident["occurrence"] or 0) != entry["occurrence"]:
+    if any(ident[k] != entry[k] for k in ("comparison", "function", "input", "pass")) or (ident["occurrence"] or 0) != entry["occurrence"]:
         return ["the manifest is not that of this answer"]
     want = {n: manifest[k] for n, k in FILES.items()} | {
         f"{part}.{side}.json": manifest[k][side] for part, k in (("graph", "graphs"), ("profile", "profileHashes")) for side in ("old", "new")}
     docs = {n: load(here / n) for n, x in want.items() if x is not None}
     found = [f"no {n} of this manifest" for n, x in docs.items() if x is None or digest(x) != want[n]]
-    basis, field_ = FUNCTION[row["status"]]
-    if entry["basis"] != basis or not manifest[field_] or not manifest["contractHash"]:
-        found.append("the manifest has no evidence for a claim")
     if found:
         return found
-    # `proofRoot` is the digest of the plan and of all certificates.
-    if manifest["proofRoot"] != digest(dict(plan=digest(load(here / "proof-plan.json")),
-                                            certificates=sorted({sha(x.read_bytes()) for x in here.glob("*.gmir")}))):
-        found.append("no certificate of a region")
-    if row["status"] in ("PROVED", "REFUTED"):
-        doc = docs["function.json" if row["status"] == "PROVED" else "refutation.json"]
-        own = row.get("function") or {}
-        if (own.get("status"), own.get("theorem"), row["conclusion"]) != (row["status"], doc["theorem"], doc["conclusion"]):
-            found.append("the evidence is for another theorem")
-    states = {x["regionId"]: "REGION_" + x["status"] for x in docs.get("instances.json", {}).get("instances", ())}
-    if any(x["status"] in ("REGION_PROVED", "REGION_REFUTED") and states.get(x["id"]) != x["status"] for x in row.get("regions") or ()):
-        found.append("a region has another answer")
-    if kind == "diff" and sorted(
-            x["sha256"] for x in docs["capture.json"]["snapshots"].values() if "sha256" in x) != sorted(map(sha, texts)):
+    # Each key of `hashes` is a snapshot: the text before or after the change. So this also fixes the direction.
+    if {k: x["sha256"] for k, x in docs["capture.json"]["snapshots"].items() if "sha256" in x} != hashes:
         found.append("the evidence is for other input files")
+    own, name = row.get("function") or {}, dict(PROVED="function.json", REFUTED="refutation.json")
+    if row["status"] in FUNCTION:
+        basis, field_ = FUNCTION[row["status"]]
+        if entry["basis"] != basis or not manifest[field_] or not manifest["contractHash"]:
+            return found + ["the manifest has no evidence for a claim"]
+    if row["status"] in name and own.get("status") != row["status"] or own.get("status") in name and (
+            own.get("theorem"), row["conclusion"]) != tuple(docs.get(name[own["status"]], {}).get(k) for k in ("theorem", "conclusion")):
+        found.append("the evidence is for another theorem")
+    states = {x["regionId"]: "REGION_" + x["status"] for x in docs.get("instances.json", {}).get("instances", ())}
+    if any(CLAIM.fullmatch(x["status"]) and states.get(x["id"]) != x["status"] for x in row.get("regions") or ()):
+        found.append("a region has another answer")
+    if any(x["status"] in name and x["status"] != row["status"] for x in row.get("alignmentRounds") or ()):
+        found.append("a round of the alignment has another answer")
+    # `proofRoot` is the digest of the plan and of all certificates.
+    if stated(row) and manifest["proofRoot"] != digest(dict(plan=digest(load(here / "proof-plan.json")),
+                                                            certificates=sorted({sha(x.read_bytes()) for x in here.glob("*.gmir")}))):
+        found.append("no certificate of a region")
     return found
 
 
 def faults(kind, where, answer, replay, texts=()):
     """Each claim of one output that has no evidence of its own, or that strict replay did not accept.
 
-    `where` has the output of the command, and `replay` is the finished replay of it or None. `texts` are the input files.
-    The answers and the index of the output (run.json) must be the same list, so evidence can stand for one answer only.
+    `where` has the output of the command, and `replay` is the finished replay of it or None. `texts` are the input files
+    (`sources`). The answers and the index of the output (run.json) must be the same list, so evidence can stand for one
+    answer only.
     """
-    if not isinstance(answer, dict):
-        return []
-    out, claimed = where / "out", answer.get("status") in CLAIMS
+    try:
+        return unbound(kind, where, answer, replay, texts)
+    except (KeyError, TypeError, AttributeError, ValueError, IndexError) as exc:
+        # A command that ended without an error writes each of these fields.
+        return [f"the output is not complete: {type(exc).__name__}: {exc}"]
+
+
+def unbound(kind, where, answer, replay, texts):
+    out, own, report = where / "out", load(where / "stdout"), load(where / "out/report.json")
     if kind == "prove":
         # `prove` writes no evidence directory. It prints the certificate that it replayed, or writes it to a file.
-        if not claimed and not any(answer.get(k, {}).get("status") in CLAIMS for k in ("forward", "reverse")):
+        if not stated(answer):
             return []
-        own = load(where / "stdout") or {}
         raw = (json.dumps(own["certificate"], sort_keys=True, separators=(",", ":")).encode() + b"\n" if isinstance(own.get("certificate"), dict)
                else (where / "out.gmir").read_bytes() if (where / "out.gmir").is_file() else b"")
-        return certified(answer, raw, *texts) + ([] if "forward" not in answer or overall(
-            answer["status"], [answer[k]["status"] for k in ("forward", "reverse")]) else ["the directions have another answer"])
+        found = certified(answer, raw, *texts)
+        if answer["summary"]["verdict"] != verdict.combine([answer]):
+            found.append("no answers for the summary")
+        if "forward" in answer and answer["status"] != verdict.equivalence(answer["forward"], answer["reverse"]):
+            found.append("the directions have another answer")
+        return found
     if kind not in PAIRS | {"verify"}:
-        return ["this command can make no claim"] if claimed else []
-    rows, found = owned(kind, answer), []
-    parts = [x["status"] for _, x in rows if "status" in x]
-    report = load(out / "report.json") or {}
-    for status in (answer.get("status"), (report.get("summary") or {}).get("verdict")):
-        if not overall(status, parts):
-            found.append(f"no answers for the summary {status}")
-    for name, row in answer.get("functions", {}).items() if kind != "verify" else ((n, x) for n, x in rows):
-        if isinstance(row, dict) and "forward" in row and "reverse" in row and not overall(
-                row.get("status"), [row[k]["status"] for k in ("forward", "reverse")]):
-            found.append(f"{name}: the directions have another answer")
-    entries = (load(out / "run.json") or {}).get("manifests", [])
-    named = [(n, x) for n, x in rows if "direction" in x]
-    found += [f"{n}: a claim without a direction" for n, x in rows if "direction" not in x and x.get("status") in CLAIMS]
-    free = list(entries)
+        return ["this command can make no claim"] if stated(answer) else []
+    if not isinstance(report, dict):
+        # The command rejected its input.
+        return ["claims without a report"] if stated(answer) or (out / "report.json").exists() or (out / "run.json").exists() else []
+    found = copies(kind, answer, report, own, texts)
+    table = dict(enumerate(answer["results"])) if kind == "verify" else answer["functions"]
+    items = queue(kind, report, texts)
+    entries = load(out / "run.json")["manifests"]
+    for key in table.keys() - {x[0] for x in items}:
+        if kind != "offline" or stated(table[key]):
+            found.append(f"{key}: an answer that is not in the report")
     pairs = []
-    for name, row in named:
-        same = [e for e in free if e["function"] == name and all(e[k] == row.get(k) for k in (
-            "comparison", "direction", "status", "basis", "conclusion", "semanticKey", "reason"))]
-        # The results of `verify` have the order of the index.
-        if not same or kind == "verify" and (same[0] is not free[0] or same[0]["input"] != row["file"]):
-            found.append(f"{name}: {row['status']} is not in run.json")
+    for key, way, name, place, hashes in items:
+        row = table[key] if way is None else table[key][way]
+        label = name if way is None else f"{name}, {way}"
+        if "direction" not in row:
+            # The command compared nothing here, for example for a function of one side only.
+            if stated(row):
+                found.append(f"{label}: a claim without a direction")
             continue
-        free.remove(same[0])
-        pairs.append((name, row, same[0]))
-    if free:
-        found.append("run.json has answers that the report does not have")
-    if kind == "verify" and texts and [sha(x) + ".mir" for x in texts] != [x["rewrite"] for _, x in rows]:
-        found.append("the results are not those of the input files")
-    claims = [(n, x, e) for n, x, e in pairs if x["status"] in CLAIMS or any(
-        x.get(k, {}).get("status") in CLAIMS for k in ("forward", "reverse"))]
+        k = len(pairs)
+        entry = entries[k] if k < len(entries) else {}
+        want = place | {x: row.get(x) for x in ("comparison", "direction", "status", "basis", "conclusion", "semanticKey", "reason")} | dict(
+            function=name, path=f"evidence/{k:04d}-{'region' if hashes is None else name[:80]}")
+        if row["comparison"] != place["comparison"] or any(entry.get(x, "missing") != y for x, y in want.items()):
+            found.append(f"{label}: {row['status']} is not entry {k} of run.json")
+        pairs.append((label, row, entry, hashes))
+    if len(entries) != len(pairs):
+        found.append("run.json and the report have different numbers of answers")
+    if found:
+        return found
+    for label, row, entry, hashes in pairs:
+        found += [f"{label}: {x}" for x in bound(row, out / entry["path"], entry, hashes)]
+    claims = [x for x, row, *_ in pairs if stated(row)]
     if replay is None:
-        return found + [f"{n}: no strict replay" for n, *_ in claims]
-    result = last(replay)
+        return found + [f"{x}: no strict replay" for x in claims]
+    result, root = last(replay), own["output"]
     if replay.returncode:
         # No manifest at all, or no manifest of a region.
-        nothing = result.get("reason", "").startswith(("no region evidence below ", *(() if entries else ("no evidence manifest below ",))))
-        return found + [f"{n}: strict replay rejected the output" for n, *_ in claims] + (
-            [] if nothing or claims else ["strict replay rejected the output"])
-    checked = {"/".join(x["evidence"].split("/")[-2:]): x for x in result.get("manifests", ())}
-    if result.get("status") != "ACCEPTED" or checked.keys() != {e["path"] for e in entries} or len(checked) != len(result["manifests"]):
-        return found + ["strict replay did not accept each manifest"]
-    for name, row, entry in pairs:
-        x = checked[entry["path"]]
-        if x.get("claim") != {k: entry[k] for k in ("status", "basis", "conclusion")}:
-            found.append(f"{name}: strict replay has another claim")
-    for name, row, entry in claims:
-        x = checked[entry["path"]]
-        if x["status"] != "ACCEPTED" or row["status"] in ("PROVED", "REFUTED") and row["basis"] in ("function-theorem", "function-refutation") \
-                and (x.get("function") or {}).get("status") != row["status"]:
-            found.append(f"{name}: strict replay accepted no evidence for {row['status']}")
-        found += [f"{name}: {y}" for y in bound(kind, name, row, out / entry["path"], entry, texts)]
+        if result.get("reason") != f"no {'region evidence' if entries else 'evidence manifest'} below {root}":
+            found.append("strict replay rejected the output")
+        return found + [f"{x}: strict replay rejected the output" for x in claims]
+    checked = result.get("manifests", ())
+    # The full path binds the replay to this command. Two outputs can have the same names below `out`.
+    if result.get("status") != "ACCEPTED" or Path(root).parts[-2:] != (where.name, "out") or [
+            x["evidence"] for x in checked] != [f"{root}/{e['path']}" for e in entries]:
+        return found + ["the strict replay is not that of this output"]
+    if result["summary"] != verdict.summary(entries, "indexed claims"):
+        found.append("strict replay has another summary")
+    for (label, row, entry, hashes), x in zip(pairs, checked, strict=True):
+        manifest = load(out / entry["path"] / "manifest.json") or {}
+        if manifest.get("checkerDeps") != result["checkerDeps"] or x.get("claim") != {k: entry[k] for k in ("status", "basis", "conclusion")}:
+            found.append(f"{label}: strict replay has another claim")
+        if not stated(row):
+            continue
+        proved, own_ = x.get("function") or {}, row.get("function") or {}
+        if x["status"] != "ACCEPTED" or hashes is not None and row["status"] in ("PROVED", "REFUTED") and any(
+                proved.get(k) != y for k, y in (("status", row["status"]), ("theorem", own_.get("theorem")), ("conclusion", row["conclusion"]))):
+            found.append(f"{label}: strict replay accepted no evidence for {row['status']}")
+    return found
+
+
+def sources(job, folder):
+    """The content of each input of a command. `offline` reads a directory, and capture.json of it names all other files."""
+    found, words = [], job["command"][1:]
+    for before, x in zip(job["command"], words):
+        if before in VALUED or x.startswith(("-", "{out}")):
+            continue
+        path = folder / x.replace("{in}/", "")
+        path = path / "capture.json" if job["command"][0] == "offline" else path
+        if path.is_file():
+            found.append(path.read_bytes())
     return found
 
 
@@ -483,9 +638,7 @@ def read(args):
             # A command that rejects its input writes no output. Then it has no table of functions, and nothing to replay.
             if done.returncode > 0 and not (where / "out/report.json").exists():
                 replay = None
-            texts = [path.read_bytes() for x in job["command"][1:] if not x.startswith(("-", "{out}")) and (
-                path := source / x.replace("{in}/", "")).is_file()]
-            if wrong := faults(kind, where, answer, replay, texts):
+            if wrong := faults(kind, where, answer, replay, sources(job, source)):
                 failed[name] = wrong
     (args.out / "verdicts.json").write_text(json.dumps(rows, indent=1, sort_keys=True) + "\n")
     if args.replay:
