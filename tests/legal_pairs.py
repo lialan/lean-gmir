@@ -15,6 +15,7 @@ import region_fixtures as fx
 STAGE = re.compile(r"^legalized: +true$", re.M)
 SSA = "isSSA:           true\n"
 TRACKED = "tracksRegLiveness: true\n"
+LISTED = re.compile(r"^liveins:.*\n(?:  - \{.*\}\n)*", re.M)
 
 
 def read_first(lines):
@@ -32,11 +33,14 @@ def read_first(lines):
 
 
 def declare(text):
-    """The snapshot with the live-in registers of each function, as after instruction selection of the arguments."""
+    """The snapshot with the live-in registers of each function, as after instruction selection of the arguments.
+
+    A list that the writer made (`float_cases.declared`) is replaced."""
     head, *parts = re.split(r"(?m)^(?=---\nname:)", STAGE.sub("legalized:       false", text))
     out = [head]
     for part in parts:
         top, mark, body = part.partition("body:             |\n")
+        top = LISTED.sub("", top)
         assert mark and SSA in top and "\nliveins:" not in top, "another form of a function"
         rows = body.splitlines()
         used = read_first([s.strip() for s in rows if s.strip() != "..."])

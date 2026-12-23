@@ -106,7 +106,7 @@ pair. The forms of 27C19 have two classes. The legal ones, for example a volatil
 and a scalable vector, must pass MachineVerifier. For the illegal ones, it must
 give the error of the form. The same function with a form of the model has a proof, so the
 form is the reason of the refusal. With the memory model of Phase 2.8, the ordinary load has a
-proof too. The record in [batch-c.md](batch-c.md) is from before this model.
+proof too, so it is one of these functions (`supported_load`).
 
 | Case | `PROVED` | `REFUTED` | Test |
 | --- | --- | --- | --- |
@@ -141,7 +141,6 @@ For 27C20, the verdicts of the scalar suites (`test_flags`, `test_shifts`,
   one block. The result is a region status and never a verdict of the function.
 - A vector load or store is not a part of this stage. The lane-wise value of an access belongs to Phase 2.8
   ([forms.md](../phase28/forms.md), [resize.md](../phase28/resize.md)).
-- [Stores and vectors in memory](../phase28/stores.md) has the rules of a vector load and of a vector store.
 - A volatile or atomic vector access has no verdict. Phase 2.8 gives the other vector loads and
   stores a meaning ([forms.md](../phase28/forms.md), [stores.md](../phase28/stores.md)).
 - A refutation of a function with choices examines each choice of the old side. The pairs

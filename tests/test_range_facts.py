@@ -17,6 +17,8 @@ import families
 import convert_cases
 import float_arith_cases
 import float_cases
+import float_minmax_cases
+import float_wide_cases
 import legal_mir
 import legal_pairs
 import load_cases
@@ -95,6 +97,29 @@ def modes():
     found = conversions()
     return {f"{key}_{name}": (*found["fold_" + name][:2], None if name == "outside" else expected)
             for key, (_, expected) in MODES.items() for name in ("register", "product", "constant", "outside")}
+
+
+def fused():
+    """Pairs with G_FMA and the minimum and maximum operations (Phase 2.9, B3), with an unchanged operation of $vgpr3 and $vgpr4.
+
+    One pair for each rule of GMIR/FPWideRules.lean and its refutations. `relaxed_mode` and `opposite_mode` have a denormal mode, so
+    their sites are `FPInst.wideIn`. A value is (lines, expected, attribute).
+    """
+    entry = ["%50:_(i32) = COPY $vgpr3", "%51:_(i32) = COPY $vgpr4", "%52:_(i32) = G_CONSTANT i32 15", "%54:_(i32) = G_CONSTANT i32 1",
+             "%55:_(i32) = G_AND %51, %52", "%56:_(i32) = G_AND %50, %52"]
+    code = dict(register="%57:_(i32) = G_UBFX %50, %55(i32), %54", product="%57:_(i32) = G_SMULFIX %55, %56, 1",
+                outside="%57:_(i32) = G_UBFX %50, %51(i32), %54")
+    wide = float_wide_cases.build()
+    chosen = dict(keep="fma_keep_f32", keep_left="fma_keep_left_f32", plus_zero="fma_plus_zero_f32", fuse="fuse", merge="fma_merge",
+                  fold="exact_fma", new_fold="exact_separate_to_fma", self="fminnum_self", relaxed="fminnum_to_fminimumnum",
+                  propagated="fminnum_to_fminimum")
+    pairs = {name: (*wide[key][1:4], None) for name, key in chosen.items()}
+    modes = float_minmax_cases.build()
+    pairs |= {name: modes[key][1:] for name, key in dict(relaxed_mode="fminnum_mode_relaxed_flush", opposite_mode="fminnum_mode_opposite").items()}
+    pairs = {name: (*([s for s in x if s.strip() != "bb.0:" and not s.strip().startswith("liveins:")] for x in sides), *rest)
+             for name, (*sides, expected, mode) in pairs.items() for rest in [(expected, mode)]}
+    return {f"{name}_{kind}": (*([*entry, line, *x, "$vgpr5 = COPY %57(i32)"] for x in (old, new)), None if kind == "outside" else expected, mode)
+            for name, (old, new, expected, mode) in pairs.items() for kind, line in code.items()}
 
 
 def integers():
@@ -271,15 +296,14 @@ class Combined(legal_pairs.Verified):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.cases, cls.root = cls.build(), Path(tmp.name)
-        pairs = [(n, c[:2]) for n, c in cls.cases.items()]
-
+        pairs = list(cls.cases.items())
         parts = each(lambda k: cls.run_cases(cls.root / f"run{k}", dict(pairs[k::cls.SHARDS])), range(cls.SHARDS))
         cls.rows = {n: row for rows, _ in parts for n, row in rows.items()}
         cls.replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for _, found in parts for x in found}
 
     def check(self):
         self.assertEqual((set(self.rows), set(self.replays)), (set(self.cases), set(self.cases)))
-        for name, (_, _, expected) in self.cases.items():
+        for name, (_, _, expected, *_) in self.cases.items():
             with self.subTest(name):
                 row, again = self.rows[name], self.replays[name]
                 function = row.get("function") or {}
@@ -318,6 +342,23 @@ class Modes(Combined, unittest.TestCase):
     def run_cases(here, cases):
         def text(side):
             return mode_cases.moded({n: (legal_mir.valid(c[side]), MODES[n.split("_")[0]][0]) for n, c in cases.items()})
+        return run_texts(here, [legal_pairs.declare(text(side)) for side in (0, 1)])
+
+    def test_the_verdicts(self):
+        self.check()
+
+
+@fx.real_library_check
+class Fused(Combined, unittest.TestCase):
+    """The rules of GMIR/FPWideRules.lean in each reading (`FPEach.sites` of GMIR/FPReading.lean)."""
+    SHARDS = 3
+    CLAIM, PLAIN = Conversions.CLAIM, Conversions.PLAIN
+    build = staticmethod(fused)
+
+    @staticmethod
+    def run_cases(here, cases):
+        def text(side):
+            return mode_cases.moded({n: (legal_mir.valid(c[side]), c[3]) for n, c in cases.items()})
         return run_texts(here, [legal_pairs.declare(text(side)) for side in (0, 1)])
 
     def test_the_verdicts(self):

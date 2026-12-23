@@ -26,7 +26,7 @@ insertion.
 | Subject | Rule |
 | --- | --- |
 | Width | Scalar integers of 1 to 256 bits (`region_graph.integer`). The function proofs use 1, 2, 8, 16, 24, 32, 64, 96 and 128 bits. |
-| Number of components | A merge has 2 to 8 operands. An unmerge has 2 to 64 results (`region_program.PARTS`). |
+| Number of components | A merge has 2 to 64 operands. An unmerge has 2 to 64 results (`family.PARTS`). |
 | Component types | The operands of a merge, and the results of an unmerge, have one type. Their widths add up to the whole (MachineVerifier: `G_MERGE_VALUES source types do not match`, `G_UNMERGE_VALUES destination types do not match`). |
 | Offsets | An immediate from 0 to 9999. The part is smaller than the whole and lies inside it (`extract reads past end of register`, `inserted size must be smaller than total register`). The result of `G_INSERT` has the type of its first operand. |
 | Bit ordering | The first operand of a merge and the first result of an unmerge hold the least significant bits. An offset counts from bit 0. |
@@ -117,7 +117,7 @@ The audit read these files at the model pin
 - Scalar integers and scalar floating-point bit patterns only. Pointer bitcasts are
   `unmodeled-type`. [vectors.md](../phase27/vectors.md) and
   [vector-operations.md](../phase27/vector-operations.md) define the forms with integer vectors.
-- `G_MERGE_VALUES` has at most 8 operands, the limit of `Decode.instruction`.
+- `G_MERGE_VALUES` has at most 64 operands, the limit of `Decode.instruction`.
 - The strategy `fields` uses the budget of `semantics`: at most 32 nodes and 4 inputs.
   A larger local statement can stay `UNKNOWN`.
 - The definitions hold for each width. The function proofs use the widths above, but

@@ -88,7 +88,7 @@ with the rules of [choices.md](../phase26/choices.md) (`unspecified` in the case
 | A carry with another number of lanes than the values, or with more than one bit | No meaning at the pin |
 | Vector forms of other operations, for example `G_PTRTOINT` and `G_INTTOPTR` | The importer has no lane-wise form of them |
 | `G_BITCAST` between two vectors, or `G_UNMERGE_VALUES` of a vector to parts of another width, if an element or a part is not a whole number of bytes | The sources at the pin do not say how far a poison lane spreads |
-| `G_BITCAST` with more than 8 pieces in a lane, if the number of pieces has a prime factor above 8 | `G_MERGE_VALUES` has at most 8 operands in the program model |
+| `G_BITCAST` with more than 8 pieces in a lane, if the number of pieces has a prime factor above 8 | The importer joins at most 8 pieces in each step (`region_vector_ops.FAN`) |
 | A shift amount or a bit count with another number of lanes, for the operations where the verifier has no rule | No meaning at the pin |
 | `G_UBFX` or `G_SBFX` with a scalar result and a vector offset and size | `AMB.BFX_VECTOR_RANGE` in [forms.md](forms.md): the verifier accepts it and no source gives it a meaning |
 | Floating-point and pointer elements, scalable vectors, more than 64 lanes, elements wider than 256 bits | Outside the model |

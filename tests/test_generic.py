@@ -171,6 +171,23 @@ class GenericIntegers(unittest.TestCase):
             self.assertEqual(rows, [[bits(3*count, sum(x << (3*i) for i, x in enumerate([5, *(x for _, x in rest)])))],
                                     ["poison"]])
 
+    def test_wide_merge(self):
+        """A merge has 2 to 64 parts (`family.PARTS`). A request has at most 16 inputs, so the parts read two inputs."""
+        def merge(count, k):
+            job = operation("G_MERGE_VALUES", [1, 1], [count], [(1, 0), (0, 1), (None, 0), (0, None)])
+            node, = job["dag"]["nodes"]
+            one, other = node[2]
+            node[2] = [one if i == k else other for i in range(count)]
+            return job
+        for count in (2, 8, 9, 12, 16, 63, 64):
+            places = sorted({0, 1, count // 2, count - 1})
+            for k, result in zip(places, call("evalBatch", [merge(count, k) for k in places]), strict=True):
+                got = [[pair[0] for pair in row["outputs"]] for row in result["rows"]]
+                self.assertEqual(got, [[bits(count, 1 << k)], [bits(count, ~(1 << k))], ["poison"], ["poison"]], (count, k))
+        for count in (1, 65):
+            result, = call("evalBatch", [merge(count, 0)])
+            self.assertIn("diagnostic", result, count)
+
     def test_fields_from_registers(self):
         """The offset and the size are operands. Each pair outside the range, and each poison operand, gives poison."""
         inside = [(2, 4), (0, 8), (7, 1)]
@@ -182,7 +199,7 @@ class GenericIntegers(unittest.TestCase):
     def test_rejected_shapes(self):
         jobs = [operation(op, ws, out, []) for op, ws, out in (
             ("G_MERGE_VALUES", [4, 8], [16]), ("G_MERGE_VALUES", [4, 4], [16]),
-            ("G_MERGE_VALUES", [4], [4]),
+            ("G_MERGE_VALUES", [4], [4]), ("G_MERGE_VALUES", [1]*9, [10]),
             ("G_EXTRACT:5", [8], [4]), ("G_INSERT:5", [8, 4], [8]),
             ("G_INSERT:-1", [8, 4], [8]), ("G_EXTRACT:01", [8], [4]),
             ("G_TRUNC_SSAT_U", [8], [8]), ("G_TRUNC_USAT_U", [8], [16]),

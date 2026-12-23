@@ -1127,7 +1127,8 @@ model-level proofs. They do not verify instruction selection or hardware.
 
 ### Scalar operations and limits
 
-- The limits are 64 KiB, 16 inputs, 1–64 live-outs, 8 operands and up
+- The limits are 64 KiB, 16 inputs, 1–64 live-outs, 8 operands (64
+  for `G_MERGE_VALUES`) and up
   to 64 results per instruction, 64 instructions per side and 64 distinct
   nodes after sharing. Expanded expressions have at most 256 occurrences
   each and 4,096 in total across both sides of all live-outs.
