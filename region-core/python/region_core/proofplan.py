@@ -19,7 +19,7 @@ def of_edges(given):
 
 
 def uses_no_region(composition):
-    """A memory composition uses no certificate: Lean checks each instruction of both functions."""
+    """A memory composition rests on no region record. It names each certificate that it uses (`evidence.planned`)."""
     return (composition or {}).get("schema") == "MemoryComposition/v1"
 
 
@@ -30,7 +30,7 @@ def build(plan, contract, coverage, regions, relations, instances, theorem=None,
     boundary and loop, so every node is checked. If it has steps `planned` or `float`, it uses only the certificates
     of these steps. Then the root rests on them, and the statements of the regions, which can be refuted,
     are no premise: their nodes keep the status that they have without a theorem. Ids ignore the status.
-    The same applies to a memory composition, which has no such step.
+    The same applies to a memory composition. Its steps `certified` name the certificates, and it can have none.
 
     A region with a contextual certificate rests on that statement in the same way. Its own statement is
     no premise, unless another region uses it. The statement of a fact about a PHI (`edge-N`) belongs to no
@@ -131,8 +131,8 @@ def validate(doc, regions, coverage, instances, relations=None, composition=None
     duties of that loop names. If the `composition` of the theorem has steps
     `planned`, the root and each loop rest on the certificates of these steps,
     and on no statement of a region. A region with a contextual certificate
-    rests on that statement, and not on its own. A memory composition has no
-    step `planned`, and the root and each loop rest on it alone.
+    rests on that statement, and not on its own. The same applies
+    to a memory composition and its steps `certified`, also if it has none.
     """
     used = evidence.planned(composition) if doc["theorem"] is not None else {}
     given = evidence.contextual(composition) if doc["theorem"] is not None else {}

@@ -106,19 +106,19 @@ inductive Traced : List MemoryInst → World → World → List (MemoryEffect ×
       e.run x = some y → e.cell x.regs = some a → Traced B y z t → Traced (.access e :: B) x z ((e, a) :: t)
 
 /-- Each normal execution has a trace. -/
-theorem MemoryRuns.traced : ∀ {A : List MemoryInst} {x z : World}, MemoryRuns A x (some z) → ∃ t, Traced A x z t
+theorem MemoryRuns.accessed : ∀ {A : List MemoryInst} {x z : World}, MemoryRuns A x (some z) → ∃ t, Traced A x z t
   | [], _, _, h => by cases h; exact ⟨_, .nil _⟩
   | .pure i :: B, x, z, h => by
     cases h with
     | @cons _ _ _ y n _ e rest =>
-      obtain ⟨t, k⟩ := MemoryRuns.traced rest
+      obtain ⟨t, k⟩ := MemoryRuns.accessed rest
       simp only [MemoryInst.run, Option.map_eq_some_iff] at e
       obtain ⟨s, es, rfl⟩ := e
       exact ⟨t, .pure es k⟩
   | .access e :: B, x, z, h => by
     cases h with
     | @cons _ _ _ y n _ r rest =>
-      obtain ⟨t, k⟩ := MemoryRuns.traced rest
+      obtain ⟨t, k⟩ := MemoryRuns.accessed rest
       have r : e.run x = some y := r
       have c : ∃ a, e.cell x.regs = some a := by
         unfold MemoryEffect.run at r
@@ -343,7 +343,7 @@ theorem scanEnd_rooted {A : List MemoryInst} {x z : World} {t : List (MemoryEffe
     range of an access in a later region has a form in the registers of this one. -/
 theorem region_roots {A : List MemoryInst} {x z : World} (h : MemoryRuns A x (some z)) {w q : Nat} {r : Option Nat × Nat}
     (e : entryRoot (scanEnd 0 [] [] A).1 w q = some r) : z.regs w q = rootValue x.regs w r := by
-  obtain ⟨t, h⟩ := h.traced
+  obtain ⟨t, h⟩ := h.accessed
   exact (scanEnd_rooted h (.start _)).root w q r e
 
 /-- The access can use the byte `b` of the store `st`. -/
@@ -408,7 +408,7 @@ theorem traced_frame {A : List MemoryInst} {x z : World} {t : List (MemoryEffect
 theorem region_frame {A : List MemoryInst} {x z : World} (h : MemoryRuns A x (some z)) :
     z.mem.access = x.mem.access ∧ (∀ w q, (w, q) ∉ outputs A → z.regs w q = x.regs w q) ∧
       ∀ st b, (∀ a ∈ accesses A, a.writes = true → ¬ a.MayUse x.regs st b) → z.mem.bytes st b = x.mem.bytes st b := by
-  obtain ⟨t, h⟩ := h.traced
+  obtain ⟨t, h⟩ := h.accessed
   obtain ⟨p, q, r⟩ := traced_frame h
   exact ⟨p, q, r _ _ (accesses_shown h)⟩
 
@@ -467,7 +467,7 @@ theorem region_reads {A : List MemoryInst} {x z : World} {m : MemoryState} (h : 
     (acc : m.access = x.mem.access)
     (same : ∀ a ∈ accesses A, a.writes = false → ∀ st b, a.MayUse x.regs st b → x.mem.bytes st b = m.bytes st b) :
     ∃ m', MemoryRuns A ⟨x.regs, m⟩ (some ⟨z.regs, m'⟩) ∧ ∀ st b, x.mem.bytes st b = m.bytes st b → z.mem.bytes st b = m'.bytes st b := by
-  obtain ⟨t, h⟩ := h.traced
+  obtain ⟨t, h⟩ := h.accessed
   obtain ⟨m', k, g⟩ := traced_reads h acc (accesses_shown h) same
   exact ⟨m', k.runs, g⟩
 
@@ -587,7 +587,7 @@ theorem untouched_sound {S : List Access} {d : Span} (h : untouched S d = true) 
 theorem MemRel.Holds.region {J : MemRel} {x z : World} {mn : MemoryState} {A : List MemoryInst} (h : J.Holds x.regs x.mem mn)
     (run : MemoryRuns A x (some z)) :
     (J.region ((accesses A).map (Access.through J.facts)) (outputs A)).Holds z.regs z.mem mn := by
-  obtain ⟨t, tr⟩ := run.traced
+  obtain ⟨t, tr⟩ := run.accessed
   obtain ⟨acc, regs, frame⟩ := traced_frame tr
   have frame := frame _ _ ((accesses_shown tr).through h.facts)
   generalize (accesses A).map (Access.through J.facts) = S at *

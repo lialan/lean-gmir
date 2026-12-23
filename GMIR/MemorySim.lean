@@ -181,6 +181,43 @@ theorem rootValue_plus (s : Regs) (w : Nat) (r : Option Nat × Nat) (k : Nat) :
     | poison => rfl
     | val v => simp [plus, BitVec.ofNat_add, BitVec.add_assoc]
 
+/-- What the facts say about each register: its constant, or poison if no constant is known. -/
+def constants (fs : List RegFact) : Env :=
+  ⟨fun w q => match resolve fs w q with | (none, k) => constVal w k | _ => .poison, fun _ _ => ⟨0, 0⟩⟩
+
+/-- The constant that an instruction computes from known constants. -/
+def Inst.fold (fs : List RegFact) (i : Inst) : Option (Option Nat × Nat) :=
+  if i.e.monoOn (fun _ _ => true) then
+    match i.e.eval (constants fs) with
+    | .val v => some (none, v.toNat)
+    | .poison => none
+  else none
+
+/-- Poison stands for an unknown operand. An operation that is monotone and gives a value there gives it for each operand. -/
+theorem Inst.fold_spec {fs : List RegFact} {i : Inst} {r : Option Nat × Nat} (h : i.fold fs = some r) {s : Regs}
+    (hf : ∀ f ∈ fs, f.Holds s) : i.e.eval s.env = rootValue s i.w r := by
+  unfold Inst.fold at h
+  split at h
+  · rename_i mono
+    have env : EnvRefines (fun _ _ => true) (constants fs) s.env := by
+      intro w q _
+      show Refines (match resolve fs w q with | (none, k) => constVal w k | _ => .poison) (s w q)
+      have v := resolve_spec hf w q
+      split
+      · rename_i k e
+        rw [v, e]
+        exact .refl _
+      · exact True.intro
+    have m := Expr.eval_mono env i.e mono
+    split at h
+    · rename_i v e
+      cases h
+      rw [e] at m
+      rw [m.eq_of_val]
+      simp [rootValue, constVal]
+    · cases h
+  · cases h
+
 /-- The root and the offset that an instruction gives to its register. -/
 def Inst.root (fs : List RegFact) (i : Inst) : Option (Option Nat × Nat) :=
   match i.e with
@@ -190,45 +227,55 @@ def Inst.root (fs : List RegFact) (i : Inst) : Option (Option Nat × Nat) :=
   | .bin .add (.input p) (.input c) =>
     match resolve fs i.w c with
     | (none, k) => some ((resolve fs i.w p).1, (resolve fs i.w p).2 + k)
-    | _ => none
-  | _ => none
+    | _ =>
+      match resolve fs i.w p with
+      | (none, k) => some ((resolve fs i.w c).1, (resolve fs i.w c).2 + k)
+      | _ => none
+  | _ => i.fold fs
 
 theorem add_const {w : Nat} (x : Value w) (n : Nat) : Op.add.eval x (constVal w n) = plus x n := by
   cases x <;> rfl
 
+theorem const_add {w : Nat} (x : Value w) (n : Nat) : Op.add.eval (constVal w n) x = plus x n := by
+  cases x with
+  | poison => rfl
+  | val v => exact congrArg Value.val (BitVec.add_comm _ _)
+
 theorem Inst.root_spec {fs : List RegFact} {i : Inst} {r : Option Nat × Nat} (h : i.root fs = some r) {s : Regs}
     (hf : ∀ f ∈ fs, f.Holds s) : i.e.eval s.env = rootValue s i.w r := by
-  obtain ⟨w, d, e⟩ := i
-  cases e with
-  | lit x => cases h; simp [Expr.eval, rootValue, constVal]
-  | input p => cases h; exact resolve_spec hf _ _
-  | bin op a b =>
-    cases op with
-    | add =>
-      cases a with
-      | input p =>
-        cases b with
-        | lit x =>
-          cases h
-          show Op.add.eval (s w p) (.val x) = _
-          have c : (Value.val x : Value w) = constVal w x.toNat := by simp [constVal]
-          rw [c, add_const, resolve_spec hf w p, rootValue_plus]
-        | input c =>
-          have h' : (match resolve fs w c with
-            | (none, k) => some ((resolve fs w p).1, (resolve fs w p).2 + k)
-            | _ => none) = some r := h
-          split at h'
-          · rename_i k ek
-            cases h'
-            show Op.add.eval (s w p) (s w c) = _
-            have v := resolve_spec hf w c
-            rw [ek] at v
-            rw [v, show rootValue s w (none, k) = constVal w k from rfl, add_const, resolve_spec hf w p, rootValue_plus]
-          · cases h'
-        | _ => cases h
-      | _ => cases h
-    | _ => cases h
-  | _ => cases h
+  unfold Inst.root at h
+  split at h
+  · rename_i x e
+    cases h
+    rw [e]
+    simp [Expr.eval, rootValue, constVal]
+  · rename_i p e
+    cases h
+    rw [e]
+    exact resolve_spec hf _ _
+  · rename_i p x e
+    cases h
+    rw [e]
+    show Op.add.eval (s i.w p) (.val x) = _
+    have c : (Value.val x : Value i.w) = constVal i.w x.toNat := by simp [constVal]
+    rw [c, add_const, resolve_spec hf i.w p, rootValue_plus]
+  · rename_i p c e
+    rw [e]
+    show Op.add.eval (s i.w p) (s i.w c) = _
+    have vc := resolve_spec hf i.w c
+    have vp := resolve_spec hf i.w p
+    split at h
+    · rename_i k ek
+      cases h
+      rw [ek] at vc
+      rw [vc, show rootValue s i.w (none, k) = constVal i.w k from rfl, add_const, vp, rootValue_plus]
+    · split at h
+      · rename_i k ek
+        cases h
+        rw [ek] at vp
+        rw [vp, show rootValue s i.w (none, k) = constVal i.w k from rfl, const_add, vc, rootValue_plus]
+      · cases h
+  · exact Inst.fold_spec h hf
 
 /-! ## The relation of the memories -/
 
@@ -1475,7 +1522,7 @@ theorem MemorySim.newLoad {D D' : Rel} {J J' : MemRel} {g en : MemoryEffect} {v 
     sides can have different orders, and one of them can compute a value more than once. -/
 theorem MemorySim.again {D D₁ D' : Rel} {J J' : MemRel} {a b : Inst} (h : InstsSim D [a] [b] D₁)
     (ok : (decide (a ∈ J.defs) && !a.e.canTrap && D₁.related a.w a.dst b.dst && a.w == b.w &&
-      frameOK D [] [b.def] [(a.w, a.dst, b.dst)] [] [] D' && J.implies J') = true) :
+      frameOK D [] [b.def] [(a.w, a.dst, b.dst)] [] (litsOf [b]) D' && J.implies J') = true) :
     MemorySim D J [] [.pure (.det b)] D' J' := by
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, Bool.not_eq_true'] at ok
   obtain ⟨⟨⟨⟨⟨mem, safe⟩, rel⟩, wd⟩, fo⟩, im⟩ := ok
@@ -1499,13 +1546,49 @@ theorem MemorySim.again {D D₁ D' : Rel} {J J' : MemRel} {a b : Inst} (h : Inst
     | some u => rw [x] at en; exact en
   rw [bt] at e'
   refine .inr ⟨⟨so, mo⟩, ⟨tn, mn⟩, .nil _, e'.symm, ?_, hj.weaken im⟩
-  refine hd.frame fo (fun _ _ _ => rfl) ?_ ?_ (by simp) (by simp)
+  refine hd.frame fo (fun _ _ _ => rfl) ?_ ?_ (by simp) (execInsts_pure en ▸ pureExec_lits [b] sn)
   · intro w i no
     exact ChoiceInst.run_keep (i := .det b) (n := 0) bt fun c => no (List.mem_singleton.2 c)
   · intro w p q m
     simp only [List.mem_singleton, Prod.mk.injEq] at m
     obtain ⟨rfl, rfl, rfl⟩ := m
     exact hn.related rel
+
+/-- Old instructions whose results are still in their registers change nothing when they run again. -/
+theorem MemRel.Holds.rerun {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds s mo mn) :
+    ∀ A : List Inst, (∀ a ∈ A, a ∈ J.defs ∧ a.e.canTrap = false) → execInsts A s = some s
+  | [], _ => rfl
+  | a :: A, ok => by
+    obtain ⟨mem, safe⟩ := ok a (.head _)
+    have st : s.set a.w a.dst (a.e.eval s.env) = s := by
+      funext w i
+      by_cases c : w = a.w ∧ i = a.dst
+      · obtain ⟨rfl, rfl⟩ := c
+        rw [Regs.set_same]
+        exact (h.defs a mem).symm
+      · exact Regs.set_other _ _ _ _ _ _ c
+    simp only [execInsts, Inst.exec, Expr.traps_of_not_canTrap a.e s.env safe, Bool.false_eq_true, ite_false, st]
+    exact h.rerun A fun x m => ok x (.tail _ m)
+
+/-- **A changed calculation with a local certificate.** `h` is a statement about old instructions `A` that ran before in
+    this block, at any place, and about the next new instructions `B`. `InstsSim.region` gives it from the certificate. -/
+theorem MemorySim.certified {D D₁ D' : Rel} {J J' : MemRel} {A B : List Inst} (outs : List (Nat × Nat × Nat))
+    (h : InstsSim D A B D₁)
+    (ok : (A.all (fun a => decide (a ∈ J.defs) && !a.e.canTrap) && outs.all (fun o => D₁.related o.1 o.2.1 o.2.2) &&
+      frameOK D [] (B.map Inst.def) outs [] (litsOf B) D' && J.implies J') = true) :
+    MemorySim D J [] ((B.map ChoiceInst.det).map .pure) D' J' := by
+  simp only [Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at ok
+  obtain ⟨⟨⟨old, rel⟩, fo⟩, im⟩ := ok
+  intro so sn mo mn hd hj r run
+  obtain ⟨m, rb, rfl⟩ := memoryRuns_pure.1 run
+  obtain ⟨tn, en, hn⟩ := h so sn hd so (hj.rerun A old)
+  have em : m = some tn := (runs_det_iff.1 rb).symm.trans en
+  subst em
+  refine .inr ⟨⟨so, mo⟩, ⟨tn, mn⟩, .nil _, rfl, ?_, hj.weaken im⟩
+  have e := execInsts_pure en
+  refine hd.frame fo (fun _ _ _ => rfl) (e ▸ pureExec_keep B sn) ?_ (by simp) (e ▸ pureExec_lits B sn)
+  intro w a b m
+  exact hn.related (rel _ m)
 
 theorem rootValue_mod {w j k : Nat} (h : j % 2 ^ w = k % 2 ^ w) (s : Regs) (r : Option Nat) :
     rootValue s w (r, j) = rootValue s w (r, k) := by
@@ -1539,7 +1622,7 @@ def sameSum (D : Rel) (J : MemRel) (B : List Inst) (o : Nat × Nat × Nat × Nat
 /-- **Only the new side adds constants.** The kernel compares the sums and not the instructions. -/
 theorem MemorySim.sums {D D' : Rel} {J J' : MemRel} {B : List Inst} (outs : List (Nat × Nat × Nat × Nat))
     (ok : (B.all (fun b => !b.e.canTrap) && outs.all (sameSum D J B) &&
-      frameOK D [] (B.map Inst.def) (outs.map fun o => (o.1, o.2.1, o.2.2.2)) [] [] D' && J.implies J') = true) :
+      frameOK D [] (B.map Inst.def) (outs.map fun o => (o.1, o.2.1, o.2.2.2)) [] (litsOf B) D' && J.implies J') = true) :
     MemorySim D J [] ((B.map ChoiceInst.det).map .pure) D' J' := by
   simp only [Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at ok
   obtain ⟨⟨⟨safe, sums⟩, fo⟩, im⟩ := ok
@@ -1555,7 +1638,7 @@ theorem MemorySim.sums {D D' : Rel} {J J' : MemRel} {B : List Inst} (outs : List
   subst ex
   have after := start.afterAll rb (by simp [MemRel.freeAll, MemRel.free])
   refine .inr ⟨⟨so, mo⟩, ⟨pureExec B sn, mn⟩, .nil _, rfl, ?_, hj.weaken im⟩
-  refine hd.frame fo (fun _ _ _ => rfl) (pureExec_keep B sn) ?_ (by simp) (by simp)
+  refine hd.frame fo (fun _ _ _ => rfl) (pureExec_keep B sn) ?_ (by simp) (pureExec_lits B sn)
   intro w a b mem
   obtain ⟨⟨w', a', v, b'⟩, inside, e⟩ := List.mem_map.1 mem
   simp only [Prod.mk.injEq] at e

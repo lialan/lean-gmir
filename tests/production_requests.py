@@ -59,6 +59,7 @@ COMPARED = """
     test_legalizer
     test_library_cache
     test_live_extraction
+    test_memory
     test_memory_contract
     test_memory_registry
     test_multi_result
@@ -104,6 +105,8 @@ EXCLUDED = dict(
     bench_regions="A benchmark, not a test.",
     bench_wordsym="A benchmark, not a test.",
 )
+# Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
+OWN = dict(memory_cases="test_memory")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.
@@ -516,7 +519,7 @@ def case_tables(modules):
                 found |= {path.stem} - TOOLS
             elif any(isinstance(n, ast.FunctionDef) and n.name == "cases" for n in ast.parse(path.read_text()).body):
                 found.add(path.stem)
-    return found - verdicts.SOURCES - set(modules) - read
+    return found - verdicts.SOURCES - set(modules) - read - {x for x, module in OWN.items() if module in modules}
 
 
 def check(args):

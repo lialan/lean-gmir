@@ -28,8 +28,10 @@ import region_summary as summaries
 import region_unread
 import region_weave_search as weaves
 from region_alias_search import covers, resolve, store_of
-from region_choice import Exhausted, is_site, jump, numbers, run_one
-from region_core.canon import digest
+from region_choice import Exhausted, evaluate, is_site, jump, numbers, run_one
+from region_compose import literal
+from region_core import evidence
+from region_core.canon import digest, expand
 from region_core.contract import REFINES
 from region_core.exec import POISON
 from region_core.schema import stamp
@@ -40,6 +42,8 @@ STEPS = 4000
 TIDY = 200
 # The first entry state with pointers a few bytes apart.
 CLOSE = 96
+# The rules that keep a constant of the instructions that they take (`litsOf` in Lean). A certificate can read it.
+CONSTANT = {"newOnly", "again", "sums", "certified"}
 
 
 class Failure(Exception):
@@ -101,7 +105,13 @@ def root(facts, inst):
         if e[3][1][0] == "lit":
             return p, k + int(e[3][1][2], 16)
         q, j = resolve(facts, w, e[3][1][1])
-        return (p, k + j) if q is None else None
+        return (p, k + j) if q is None else (q, k + j) if p is None else None
+    if e[0] == "op" and not can_trap(inst):
+        # `Inst.fold`: a value from known constants. Without a constant for each operand the planner proposes none.
+        known = {(v, q): resolve(facts, v, q) for v, q in reads(inst)}
+        if all(p is None for p, _ in known.values()):
+            value = evaluate(inst, {x: k % 2 ** x[0] for x, (_, k) in known.items()})
+            return None if value in (None, POISON) else (None, value)
     return None
 
 
@@ -215,7 +225,7 @@ def address(inst):
 
 
 class Planner:
-    def __init__(self, graphs, request, regions=False):
+    def __init__(self, graphs, request, records=(), regions=False):
         # With `regions`, a complete region can be one step. `offered` says that the search had such a step.
         self.graphs, self.regions, self.offered = graphs, regions, False
         sides, self.memory = region_memory.programs(graphs, request)
@@ -236,6 +246,55 @@ class Planner:
                     seen.update(work[1:])
                 work.pop(0)
             self.after.append(seen)
+        self.certified = [r for r in map(self.region, records) if r]
+
+    def region(self, row):
+        """A changed calculation in one block with a certificate that `MemorySim.certified` can use, or None."""
+        roots = [row["dag"]["outputs"][p["slot"]][0] for p in row["outputs"]] if row["dag"] else []
+        if row["status"] != "PROVED" or not row["certificate"] or row["rewrite"] != evidence.statement_name(row["certificate"]) \
+                or any(r[0] == "n" and row["dag"]["nodes"][r[1]][0] == "not" for r in roots):
+            return None     # The statement about an exchanged branch needs another rule.
+        places, blocks = {}, set()
+        for side, prog in (("old", self.old), ("new", self.new)):
+            starts = sorted(set(prog.where.values()))
+            places[side] = []
+            for index in expand(row["coveredIds"][side], len(self.graphs[side]["instrs"])):
+                if (index, 0) not in prog.where:
+                    return None
+                b, k = prog.where[index, 0]
+                count = max(1, len(self.graphs[side]["instrs"][index]["defs"]))
+                end = max(prog.where.get((index, count - 1), (b, k))[1] + 1,
+                          next((x for a, x in starts if a == b and x > k), len(prog.blocks[b][0])))
+                blocks.add(b)
+                places[side] += range(k, end)
+        if len(blocks) != 1:
+            return None
+        b, = blocks
+        lists = {s: [p.blocks[b][0][k] for k in sorted(set(places[s]))] for s, p in (("old", self.old), ("new", self.new))}
+        if any(is_site(i) or can_trap(i) for x in lists.values() for i in x):
+            return None
+        exits = sorted(row["outputs"], key=lambda p: p["slot"])
+        ins, outs = ([self.port(p) for p in ports] for ports in (sorted(row["inputs"], key=lambda p: p["slot"]), exits))
+        if None in ins or None in outs:
+            return None
+        slots = [p["slot"] for p in exits]
+        # A constant from another part of the function is a literal in the certificate.
+        consts = {}
+        for s, prog, n in (("old", self.old, 1), ("new", self.new, 2)):
+            table = {(i[0], i[1]): k for k, i in enumerate(prog.blocks[b][0]) if not is_site(i) and literal(i) is not None}
+            read = {r for i in lists[s] for r in reads(i)} | {(o[0], o[n]) for o in outs}
+            own = {defined(i) for i in lists[s]}
+            consts[s] = sorted({table[r] for r in read - own if r in table})
+        return dict(block=b, old=sorted({*places["old"], *consts["old"]}), new=sorted(set(places["new"])), needs=consts["new"],
+                    ins=ins, outs=outs, slots=slots if len(set(slots)) < len(slots) else None, certificate=row["certificate"])
+
+    def port(self, p):
+        """(width, old register, new register) of a port of a region, or None. A location serves both sides."""
+        old, new = p["old"] or p["new"], p["new"] or p["old"]
+        if (not p["old"] or not p["new"]) and not (old or "").startswith("entry/"):
+            return None
+        return (width(p["type"]), *(location(x[6:]) if x.startswith("entry/") else prog.names[x]
+                                    for x, prog in ((old, self.old), (new, self.new))))
 
     def related(self, pairs, w, a, b):
         return (w, a, b) in pairs or a == b and a >= self.kill
@@ -296,7 +355,17 @@ class Planner:
         def prune(found, j):
             return frozenset(p for p in found if (p[0], p[2]) in live[j])
 
+        # The constants of the new side that a certificate can read.
+        read = {k for r in self.certified if r["block"] == b for k in (*r["needs"], *r["new"]) if literal(news[k]) is not None}
+
+        def drops(j, size):
+            return any(k in read for k in range(j, j + size))
+
         def options(i, j, found, mem):
+            """The steps of `proposals` without those that lose a constant of a certificate."""
+            return (x for x in proposals(i, j, found, mem) if x[0]["rule"] in CONSTANT or not drops(j, x[0]["new"]))
+
+        def proposals(i, j, found, mem):
             """Yield (step, next state) in the order of preference."""
             a, c = olds[i] if i < len(olds) else None, news[j] if j < len(news) else None
 
@@ -330,6 +399,7 @@ class Planner:
                 part, xs = olds[i:i + size], summaries.outputs(olds[i:i + size])
                 self.offered = True
                 yield step("region", size, 0, self.write(found, set(xs)), summaries.region(mem, part, old))
+            yield from proved(step, found, mem, j)
             plain = a is not None and not is_site(a)
             if plain and a[1] < LOCATIONS:
                 x = defined(a)
@@ -373,7 +443,7 @@ class Planner:
             for size, outs in loads.known(sorted(found), mem, insts):
                 ys = [defined(x) for x in insts[:size]]
                 yield step("known", 0, size, self.write(found, (), ys, outs), mem, outs=[list(o) for o in outs])
-                if size == 1:
+                if size == 1 and not drops(j, size):
                     return
             if a is not None and a[0] == "anyext":
                 yield from choose(step, found, mem, a, insts, live[j])
@@ -407,6 +477,30 @@ class Planner:
                 yield step("newOnly", 0, 1, self.write(found, (), [defined(c)]), mem)
             elif c is not None and c[0] != "access" and is_site(c):
                 yield step("newSite", 0, 1, self.write(found, (), [defined(c)]), mem)
+
+        def proved(step, found, mem, j):
+            """The changed calculations with a certificate that can be the next step."""
+            for r in self.certified:
+                rest = [k for k in r["new"] if k >= j]
+                if r["block"] != b or any(k < j and literal(news[k]) is None for k in r["new"]) or not {
+                        (b, k) for k in r["old"]} <= {tuple(x) for x in mem.defs} or any(k >= j for k in r["needs"]):
+                    continue
+                rest = rest if any(literal(news[k]) is None for k in rest) else []
+                size = rest[-1] + 1 - j if rest else 0
+                # Another constant between the instructions of the region does not change its values.
+                if rest and rest[0] != j or any(is_site(news[k]) or k not in rest and literal(news[k]) is None
+                                                for k in range(j, j + size)):
+                    continue
+                if not all(self.related(found, *x) for x in r["ins"]):
+                    continue
+                if not size and all(x in found or (x[0], x[2]) not in live[j] for x in r["outs"]):
+                    continue
+                before = [k for k in r["new"] if k < j]
+                constants = [(*defined(news[k]), literal(news[k])) for k in sorted({*r["needs"], *before})]
+                yield step("certified", 0, size, self.write(found, (), [defined(x) for x in news[j:j + size]], r["outs"]), mem,
+                           ins=[list(x) for x in r["ins"]], outs=[list(x) for x in r["outs"]], certificate=r["certificate"],
+                           constants=[list(x) for x in constants], **{"from": [[b, k] for k in r["old"]]},
+                           **(dict(slots=r["slots"]) if r["slots"] else {}))
 
         def both(step, found, mem, a, c, i):
             if a[0] == c[0] == "access":
@@ -667,18 +761,25 @@ class Planner:
 
         def index(table, key):
             return table.setdefault(key, len(table))
-        starts, facts = [index(relations, g) for g in gamma], [index(memories, m.key()) for m in entry]
+        # A relation at the start of a block has no constant. In a block it has those that a certificate reads.
+        starts, facts = [index(relations, (g, ())) for g in gamma], [index(memories, m.key()) for m in entry]
 
-        def chain(p):
-            out = dict(steps=[dict(step, to=index(relations, s[2]), memory=index(memories, s[3].key())) for step, s in p.steps])
+        def chain(p, rows, read):
+            out = dict(steps=[dict(step, to=index(relations, (s[2], tuple(x for x in rows[:s[1]] if x in read))),
+                                   memory=index(memories, s[3].key())) for step, s in p.steps])
             if p.test:
                 starts = [index(memories, m.key()) for m in bulk.cases(p.test, p.mem)]
-                out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain(x)) for m, x in zip(starts, p.parts))),
+                out["cases"] = dict(zip(("same", "apart"), (dict(memory=m, chain=chain(x, rows, read)) for m, x in zip(starts, p.parts))),
                                     test=p.test)
             return out
-        blocks = [chain(p) for p in plans]
+        blocks = []
+        for b, p in enumerate(plans):
+            read = {tuple(x) for step, _ in p.every() for x in step.get("constants", ())}
+            rows = [(*defined(i), literal(i)) if literal(i) is not None else None for i in self.new.blocks[b][0]]
+            blocks.append(chain(p, rows, read))
         return stamp("MemoryComposition/v1", conclusion=REFINES, model=self.model, graphs={s: digest(self.graphs[s]) for s in ("old", "new")},
-                     relations=[[list(p) for p in sorted(r)] for r in relations],
+                     relations=[[list(p) for p in sorted(r)] for r, _ in relations],
+                     constants=[[list(x) for x in c] for _, c in relations],
                      memories=[Memory(*k).document() for k in memories],
                      gamma=starts, entry=facts, blocks=blocks)
 
@@ -694,12 +795,22 @@ def terminal(term):
     return {r for i in phis for r in reads(i)} | ({(1, term[1])} if term[0] == "brcond" else set())
 
 
-def compose(graphs, request):
-    """Return a proof proposal. Raises Failure or region_program.Unsupported."""
+def compose(graphs, request, records=()):
+    """Return a proof proposal. `records` are the instance records of the regions. Raises Failure or region_program.Unsupported."""
+    if records and Planner(graphs, request, records).certified:
+        try:
+            return search(graphs, request, records)
+        except Failure:
+            # The steps of a certificate can use the search limit, and their constants exclude other steps.
+            pass
+    return search(graphs, request)
+
+
+def search(graphs, request, records=()):
     failed = None
     for carry in (False, True):
         for regions in (True, False):
-            planner = Planner(graphs, request, regions)
+            planner = Planner(graphs, request, records, regions)
             if carry and len(planner.old.blocks) == 1:
                 raise failed
             try:
@@ -858,18 +969,18 @@ def entries(request, seeds):
         gap = random.Random(f"gap/{k}").choice((0, 0, 1, 1, 2, 4))
         for n, (name, w) in enumerate(names):
             if region_pointer.described(name):
-                regs[name] = 0x1000
+                regs[name] = 0      # `region_pointer.place` gives the objects one possible layout below its LIMIT.
             elif w >= 32:
-                place = (0x10000 if w == 64 else 0x1000) * (n + 1)
-                near = (0x10000 if w == 64 else 0x1000) + 4 * rng.randrange(4)
+                # Above each frame object, so that no input is an address of one.
+                place, near = 0x20000 * (n + 1), 0x20000 + 4 * rng.randrange(4)
                 regs[name] = place if k < 2 else rng.choice([place, place, near, 0, rng.randrange(1 << 8), rng.randrange(1 << w)])
                 if k >= CLOSE:
                     # Pointers that are equal or differ in a few bytes, and small numbers around zero.
-                    page, few = 0x10000 if w == 64 else 0x1000, rng.randrange(8)
+                    page, few = 0x20000, rng.randrange(8)
                     regs[name] = rng.choice([page, page, page + gap, page + gap, few, (1 << w) - 1 - few])
             else:
                 regs[name] = rng.choice([0, 1, (1 << w) - 1, rng.randrange(1 << w)]) if k else 0
-        yield k, regs
+        yield k, region_pointer.place(regs)
 
 
 def grant(program, regs, memory, limit):

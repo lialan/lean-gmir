@@ -148,6 +148,19 @@ def build():
     pair("store_deleted", "store i32 %x, %p", "", REFUTED, "%y")
     pair("store_same_value", "%a = 1\n%b = 2\n%v:_(i32) = G_ADD %a, %b\nstore i32 %v, %p", "%v = 3\nstore i32 %v, %p", PROVED, "%x")
 
+    # The kernel calculates a value from constants. An addition of zero on the left has no name of its own.
+    pair("fold_product", "%a = 3\n%b = 4\n%v:_(i32) = G_MUL %a, %b\nstore i32 %v, %p", "%v = 12\nstore i32 %v, %p", PROVED, "%x")
+    pair("fold_product_wrong", "%a = 3\n%b = 4\n%v:_(i32) = G_MUL %a, %b\nstore i32 %v, %p", "%v = 13\nstore i32 %v, %p", REFUTED, "%x")
+    pair("fold_left_zero", "%o = 0\n%v:_(i32) = G_ADD %o, %x\nstore i32 %v, %p", "store i32 %x, %p", PROVED, "%y")
+    pair("fold_left_one", "%o = 1\n%v:_(i32) = G_ADD %o, %x\nstore i32 %v, %p", "store i32 %x, %p", REFUTED, "%y")
+
+    # A changed calculation after a load, with the certificate of its region. The store is the same on both sides.
+    masks = "%a = load i32 %p\n%b:_(i32) = G_AND %a, %x\n%d:_(i32) = G_AND %a, %y\n%r:_(i32) = G_OR %b, %d\nstore i32 %x, %p"
+    pair("certified", masks, "%a = load i32 %p\n%b:_(i32) = G_OR %x, %y\n%r:_(i32) = G_AND %a, %b\nstore i32 %x, %p", PROVED)
+    pair("certified_wrong", masks, "%a = load i32 %p\n%b:_(i32) = G_XOR %x, %y\n%r:_(i32) = G_AND %a, %b\nstore i32 %x, %p", REFUTED)
+    pair("certified_constant", "%k = 240\n%m = 15\n" + masks.replace("%x\n%d", "%k\n%d").replace("G_AND %a, %y", "G_AND %a, %m"),
+         "%m = 255\n%a = load i32 %p\n%r:_(i32) = G_AND %a, %m\nstore i32 %x, %p", PROVED)
+
     # 28A10: a temporary object that does not escape, and the same object after an escape.
     pair("frame_two_stores", "store i32 %x, %s\nstore i32 %y, %s", "store i32 %y, %s", PROVED, "%x")
     pair("frame_no_store", "store i32 %x, %s\nstore i32 %y, %s", "", PROVED, "%x")
@@ -252,13 +265,13 @@ def build():
 
 
 ID = {
-    "28A09": ("store_value", "store_deleted", "store_same_value"),
+    "28A09": ("store_value", "store_deleted", "store_same_value", "fold_*"),
     "28A10": ("frame_two_stores", "frame_no_store", "frame_forward", "frame_forward_wrong", "frame_two_objects", "frame_apart",
               "frame_other_pointer", "frame_escaped_store", "frame_escaped_return", "frame_uninitialized",
               "frame_uninitialized_twice"),
     "28A11": ("adjacent_byte", "adjacent_both"),
     "28A12": ("choice_one", "choice_split", "choice_joined"),
-    "28A13": ("space_flat", "space_local", "space_private", "space_constant", "space_constant_store", "space_flat_global",
+    "28A13": ("certified*", "space_flat", "space_local", "space_private", "space_constant", "space_constant_store", "space_flat_global",
               "space_flat_local", "space_local_global"),
     "28A14": ("branch", "branch_used", "branch_speculated", "branch_deleted", "loop", "loop_value", "effect_*"),
     "28A15.1": ("forward", "forward_wrong", "forward_alias", "forward_apart"),

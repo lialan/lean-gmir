@@ -28,7 +28,7 @@ PAIRS = {"forward_apart": memory_cases, "frame_forward": memory_cases, "branch_u
          "order_apart": store_cases, "copy_two": bulk_cases, "copy_first_byte": bulk_cases, "region_keeps": summary_cases}
 # One other value for each entry of the model. The first four are those of a concurrent model.
 OTHER = dict(model="concurrent", scope="one-workgroup", interference="other-waves", observed="each event", modelVersion=3,
-             layout="big-endian", addressing="each space is its own", aliases="no two pointers are equal",
+             layout="big-endian", stores="each space is its own", constants="each byte can change", aliases="no two pointers are equal",
              objects="each pointer is valid", copies="each byte alone", observation="each event", alias="no-alias",
              validity="assumed", bytes="with-undef")
 # These entries depend on the pair, so they are not in `MODEL`: the name of the value in region_memory.py.

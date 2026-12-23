@@ -410,7 +410,7 @@ class Case:
             return  # The dump format may have changed. Strict replay rejects each function claim here.
         if self.planner and contract.observes_memory(self.contract):
             if not self.unchanged:
-                self.compose_memory()
+                self.compose_memory(batch)
             return
         if self.planner and not self.unchanged and (gap := region_memory.gap(self.old.doc, self.new.doc, self.profiles)):
             # A memory effect without a model. The coverage has the gap, and this is its name.
@@ -564,43 +564,56 @@ class Case:
                              **{k: checked[k] for k in ("transport",) if k in checked})
         self.function = self.composed
 
-    def compose_memory(self):
-        """The theorem or the refutation for a function with memory. The search proposes, and the kernel decides."""
+    def compose_memory(self, batch):
+        """The theorem or the refutation for a function with memory. The search proposes, and the kernel decides.
+
+        A fault in the search may not stop the run, so each exception of it is a missing proposal. A fault in the trusted
+        check is no answer of the kernel and no missing proposal, so only its own rejections are caught.
+        """
         graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
         if transport() != "kernel-chunks" or "proof-plan.json" not in self.files:
             self.function = dict(status="UNKNOWN", reason="memory: needs the transport kernel-chunks")
             return
-        status, reason = "UNKNOWN", None
-        try:
-            doc = schema.check(region_memory_search.compose(graphs, self.contract), "MemoryComposition/v1")
-            checked = region_memory.check(doc, graphs, self.contract)
-            self.planner.log("compose", detail=checked["theorem"])
-            doc = schema.check(dict(doc, summary=checked["summary"]), "MemoryComposition/v1")
-            self.accept(doc, checked, graphs, "memory.json")
-            return
-        except region_program.Unsupported as exc:
-            status, reason = "UNSUPPORTED", str(exc)[:400]
-        except (region_memory_search.Failure, region_program.Rejected, RegionError) as exc:
-            reason = "memory: " + str(exc)[:400]
-        except Exception as exc:  # The proposal is optional. A fault in it may not stop the run.
-            reason = f"memory: internal: {type(exc).__name__}: {exc}"[:400]
-        self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=reason)
-        try:
-            found = region_memory_search.refutation(graphs, self.contract)
-            if found:
-                inputs, ends, witness = found
-                self.witness = dict(inputs=inputs, ends=ends, slot=None, old=None, new=None)
+        records = self.files["instances.json"]["instances"]
+        doc, found = self.searched(lambda: schema.check(
+            region_memory_search.compose(graphs, self.contract, records), "MemoryComposition/v1"), "memory")
+        if doc:
+            try:
+                jobs = {name: tuple((batch / x).read_bytes() for x in (name, evidence.statement_name(name)))
+                        for name in evidence.planned(doc)}
+                checked = region_memory.check(doc, graphs, self.contract, jobs)
+                self.planner.log("compose", detail=checked["theorem"])
+                doc = schema.check(dict(doc, summary=checked["summary"]), "MemoryComposition/v1")
+                self.accept(doc, checked, graphs, "memory.json")
+                return
+            except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
+                found = self.refused(exc, "memory")
+        self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=found["reason"])
+        proposal, missing = self.searched(lambda: region_memory_search.refutation(graphs, self.contract), "refutation")
+        if proposal:
+            inputs, ends, witness = proposal
+            try:
                 checked = region_memory.check_refutation(graphs, inputs, ends, witness, self.contract)
+                self.witness = dict(inputs=inputs, ends=ends, slot=None, old=None, new=None)
                 self.confirm(checked, graphs, memory=witness)
                 return
-        except region_program.Unsupported as exc:
-            status, reason = "UNSUPPORTED", str(exc)[:400]
-        except (region_program.Rejected, RegionError) as exc:
-            reason = "refutation: " + str(exc)[:400]
+            except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
+                missing = self.refused(exc, "refutation")
+        self.function = missing or found
+
+    @staticmethod
+    def refused(exc, step):
+        known = isinstance(exc, region_program.Unsupported)
+        return dict(status="UNSUPPORTED" if known else "UNKNOWN", reason=("" if known else step + ": ") + str(exc)[:400])
+
+    def searched(self, search, step):
+        """(proposal or None, the reason without one or None)."""
+        try:
+            return search(), None
+        except (region_program.Unsupported, region_memory_search.Failure, RegionError) as exc:
+            return None, self.refused(exc, step)
         except Exception as exc:
-            reason = f"refutation: internal: {type(exc).__name__}: {exc}"[:400]
-        self.witness = None
-        self.function = dict(status=status, reason=reason)
+            return None, dict(status="UNKNOWN", reason=f"{step}: internal: {type(exc).__name__}: {exc}"[:400])
 
     KEPT = ("files", "regions", "statements", "relations", "texts_of", "skipped", "rows", "records", "function",
             "composed", "refuted")

@@ -77,7 +77,7 @@ def prepare(directory, adapter):
             certificates[x["certificate"]] = path.read_bytes()
             demand(sha256(certificates[x["certificate"]]) == x["certificateSha256"], "instances[].certificateSha256")
     planned = {}
-    for name in evidence.planned(files.get("composition.json")):
+    for name in evidence.planned(files.get("composition.json") or files.get("memory.json")):
         # The statement is the text that Lean compares with the changed region (`planRule`).
         paths = directory / name, directory / evidence.statement_name(name)
         demand(all(p.is_file() for p in paths), "composition.blocks[].steps[].certificate", "missing file")
@@ -217,7 +217,8 @@ def prepare(directory, adapter):
     demand(again == files["proof-plan.json"], "proof-plan.nodes")
     # The function-level theorem. Its files and the trust note go together.
     function = proved
-    demand((function is None) == (composition is None), "function.json", "needs its composition")
+    demand((function is None) == (composition is None), "function.json",
+           "needs " + ("memory.json" if memory else "composition.json"))
     refutation = files.get("refutation.json")
     demand(function is None or refutation is None, "refutation.json", "a function is not proved and refuted")
     demand((manifest["trust"]["binding"] == "lean-checked") == (function is not None or refutation is not None),
@@ -239,7 +240,7 @@ def prepare(directory, adapter):
         demand(("memory" in refutation) == memory, "refutation.memory")
     if function:
         demand(manifest["trust"]["transport"] == "kernel-chunks", "manifest.trust.transport")
-        # A memory composition uses no region certificate: Lean checks each instruction of both functions.
+        # A memory composition names each certificate that it uses, and Lean checks each instruction of both functions.
         demand(memory or complete, "function.json", "a region is not proved")
         for x in contexts:
             job = certificates[x["certificate"]], (directory / x["rewrite"]).read_bytes()
@@ -270,7 +271,7 @@ def prepare(directory, adapter):
         if refutation:
             # The kernel runs both rebuilt functions on the recorded entry state again.
             checked = adapter.refutation_check(dict(old=old.doc, new=new.doc), refutation["inputs"],
-                                               refutation["ends"], contract, refutation.get("memory"))
+                                               refutation["ends"], contract, **{k: v for k, v in refutation.items() if k == "memory"})
             for k in ("theorem", "axioms", "lean", "programs"):
                 demand(checked[k] == refutation[k], "refutation." + k)
         return report(regions, records, jobs, gaps, results, manifest["searchDeps"] != adapter.search_digest(),

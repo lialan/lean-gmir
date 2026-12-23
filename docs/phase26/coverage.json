@@ -2116,35 +2116,35 @@
    "28A09": {
     "kind": "R",
     "subcases": [
-     {"id": "28A09.1", "text": "A store of 1 and a store of 2, with equal results", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A09.2", "text": "The visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A09.1", "text": "A store of 1 and a store of 2, with equal results", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryRefute.lean:not_refines_of_refutes", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A09.2", "text": "The visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryRefute.lean:not_refines_of_refutes", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A10": {
     "kind": "P/G",
     "subcases": [
-     {"id": "28A10.1", "text": "Two stores to a private object that does not escape", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A10.2", "text": "The address escapes", "expected": "no verdict from the old privacy", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A10.1", "text": "Two stores to a private object that does not escape", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemorySim.lean:oldStore", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A10.2", "text": "The address escapes", "expected": "no verdict from the old privacy", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Observation.test_an_escape_is_the_reason", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A11": {
     "kind": "T/R",
     "subcases": [
-     {"id": "28A11.1", "text": "Bytes outside the range keep their value", "expected": "Lean theorem", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A11.2", "text": "One adjacent byte changes", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A11.1", "text": "Bytes outside the range keep their value", "expected": "Lean theorem", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryProjection.lean:frame", "GMIR/MemoryEffect.lean:run_frame"]},
+     {"id": "28A11.2", "text": "One adjacent byte changes", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A12": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28A12.1", "text": "One choice goes to memory and to the result", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A12.2", "text": "Two choices", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A12.1", "text": "One choice goes to memory and to the result", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemorySim.lean:same", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A12.2", "text": "Two choices", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Observation.test_one_execution_gives_the_register_and_the_byte", "tests/test_memory.py:Observation.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A13": {
     "kind": "T/P",
     "subcases": [
-     {"id": "28A13.1", "text": "Meaning of the effect: Ordinary load and store", "expected": "Lean theorem and PROVED", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A13.1", "text": "Meaning of the effect: Ordinary load and store", "expected": "Lean theorem and PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:load_store", "GMIR/MemoryEffect.lean:run_load", "GMIR/MemoryEffect.lean:run_store", "GMIR/MemoryEffect.lean:run_poison", "GMIR/MemoryEffect.lean:run_denied", "GMIR/MemoryProgram.lean:access_sequential", "tests/test_memory.py:Reader.test_each_field_comes_from_the_operand", "tests/test_memory.py:Effects.test_the_verdicts_agree_with_langref", "tests/test_memory.py:Real.test_verdicts_and_strict_replay"]},
      {"id": "28A13.2", "text": "Meaning of the effect: Extending load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
      {"id": "28A13.3", "text": "Meaning of the effect: Truncating store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
      {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
@@ -2159,7 +2159,7 @@
    "28A14": {
     "kind": "T/G",
     "subcases": [
-     {"id": "28A14.1", "text": "Complete effect: Ordinary load and store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28A", "status": "NOT RUN"},
+     {"id": "28A14.1", "text": "Complete effect: Ordinary load and store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:run_frame", "GMIR/MemoryProgram.lean:covered", "GMIR/MemoryModel.lean:sequential_refuses", "tests/test_memory.py:Kernel.test_a_changed_effect_is_refused", "tests/test_memory.py:Kernel.test_the_echo_shows_a_consistent_change", "tests/test_memory.py:Effects.test_an_unknown_effect_is_named_and_not_dropped", "tests/test_memory.py:Forged.test_changed_evidence_is_rejected"]},
      {"id": "28A14.2", "text": "Complete effect: Extending load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
      {"id": "28A14.3", "text": "Complete effect: Truncating store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
      {"id": "28A14.4", "text": "Complete effect: Indexed load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
@@ -2195,20 +2195,20 @@
      {"id": "28A15.1", "text": "Store to load forwarding", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
      {"id": "28A15.2", "text": "A redundant load is removed", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
      {"id": "28A15.3", "text": "A dead store is removed", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A15.4", "text": "The last visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A15.5", "text": "Equal results, and a new access that is not valid", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A15.4", "text": "The last visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A15.5", "text": "Equal results, and a new access that is not valid", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_a_new_access_is_undefined", "tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28A16": {
     "kind": "P/R/G",
     "subcases": [
-     {"id": "28A16.1", "text": "Equal stores without a register result", "expected": "PROVED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.2", "text": "Another value", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.3", "text": "Another address", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.4", "text": "The only visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.5", "text": "A wider store", "expected": "REFUTED", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.6", "text": "The observation is not known", "expected": "no verdict", "owner": "28A", "status": "NOT RUN"},
-     {"id": "28A16.7", "text": "The new side makes the observation smaller", "expected": "rejected", "owner": "28A", "status": "NOT RUN"}
+     {"id": "28A16.1", "text": "Equal stores without a register result", "expected": "PROVED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_the_contract_observes_memory_and_no_register", "tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A16.2", "text": "Another value", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A16.3", "text": "Another address", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A16.4", "text": "The only visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A16.5", "text": "A wider store", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]},
+     {"id": "28A16.6", "text": "The observation is not known", "expected": "no verdict", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:OnlyMemory.test_no_sure_observation_gives_a_named_gap", "tests/test_memory.py:Reader.test_an_empty_contract_is_rejected"]},
+     {"id": "28A16.7", "text": "The new side makes the observation smaller", "expected": "rejected", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Reader.test_the_contract_does_not_depend_on_the_side", "tests/test_memory.py:Reader.test_the_proposal_can_not_change_the_claim", "tests/test_memory.py:Forged.test_changed_evidence_is_rejected", "tests/test_memory.py:OnlyMemory.test_the_verdicts_agree_with_langref"]}
     ]
    },
    "28B01": {

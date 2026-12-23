@@ -1,4 +1,4 @@
-import GMIR.MemoryEffect
+import GMIR.MemoryModel
 
 /-!
 Complete programs with sequential memory, and their contract (Phase 2.8, A3).
@@ -9,8 +9,8 @@ registers, the choice sites, the branches and the returns keep their definitions
 **Three different things.**
 
 * An internal memory effect is one execution of `MemoryEffect.run`. It is a part of a step and is not in an event log.
-* The final observable memory is a part of the result of a normal return: `MemoryObs.mem`, restricted by
-  `MemoryContract.observes`.
+* The final observable memory is a part of the result of a normal return: `MemoryObs.mem`, restricted by the
+  `ObservationPolicy` of the contract (`MemoryContract.policy`).
 * An externally observable event is an entry of `NMachine.log`. This contract has none (`NMachine Empty`): each
   effect that would need one (volatile, atomic, fence, call) is outside `MemoryEffect.supported`.
 
@@ -34,6 +34,11 @@ def MemoryInst.run (x : World) (n : Nat) : MemoryInst → Option World
   | .pure i => (i.run x.regs n).map fun s => ⟨s, x.mem⟩
   | .access e => e.run x
 
+/-- An access of a program has exactly the results that `sequential` permits, and no other semantics exists. -/
+theorem MemoryInst.access_sequential {e : MemoryEffect} (h : e.supported = true) (x : World) (n : Nat) (r : Option World) :
+    (MemoryInst.access e).run x n = r ↔ sequential.allows e x r :=
+  ⟨fun g => ⟨h, g.symm⟩, fun g => g.2.symm⟩
+
 inductive MemoryRuns : List MemoryInst → World → Option World → Prop
   | nil (x : World) : MemoryRuns [] x (some x)
   | trap {i : MemoryInst} {rest : List MemoryInst} {x : World} {n : Nat} :
@@ -54,6 +59,11 @@ structure MemoryProgram where
   blocks : List MemoryBlock
   closed : closedTerms (blocks.map MemoryBlock.term) = true
   supported : (blocks.all fun b => b.insts.all MemoryInst.ok) = true
+
+/-- Each access of a program is an effect that `sequential` covers. So no unknown effect is in a program as a pure step. -/
+theorem MemoryProgram.covered (p : MemoryProgram) {b : MemoryBlock} {e : MemoryEffect} (hb : b ∈ p.blocks)
+    (he : .access e ∈ b.insts) : sequential.covers e :=
+  List.all_eq_true.1 (List.all_eq_true.1 p.supported b hb) _ he
 
 structure MemoryConfig where
   pc : Nat
@@ -114,12 +124,15 @@ structure FrameObject where
 structure MemoryContract where
   frames : List FrameObject
 
-/-- **The observation policy.** The program does not decide it. -/
+/-- The visible stores. The program does not decide it. -/
 def MemoryContract.observes (C : MemoryContract) (st : Nat) : Bool :=
   if st < 16 then true else
     match C.frames[st - 16]? with
     | some f => f.observed
     | none => true
+
+/-- **The observation policy of the claim.** -/
+def MemoryContract.policy (C : MemoryContract) : ObservationPolicy := ⟨fun st _ => C.observes st⟩
 
 /-- The entry states of the claim. A frame object is live, has its size and is not initialized. The bytes that
     constant pointers can read are not writable while the function runs. Each other state is admissible. -/
@@ -130,8 +143,7 @@ structure MemoryContract.Entry (C : MemoryContract) (m : MemoryState) : Prop whe
 
 /-- Joint observation: the registers and each byte of each observed store, from one execution. -/
 def MemoryObsRefines (C : MemoryContract) (a b : MemoryObs) : Prop :=
-  ObsRefines a.seen b.seen ∧
-    ∀ st, C.observes st = true → ∀ i, GMIR.Refines (a.mem.bytes st i) (b.mem.bytes st i)
+  ObsRefines a.seen b.seen ∧ C.policy.Permits a.mem b.mem
 
 def MemoryProgram.init (z : Regs × MemoryState) : MemoryConfig := ⟨0, z.1, z.2⟩
 
@@ -140,11 +152,11 @@ def MemoryProgram.Refines (C : MemoryContract) (old new : MemoryProgram) : Prop 
   BehaviorRefines old.machine new.machine init init (fun z => C.Entry z.2) (MemoryObsRefines C)
 
 theorem MemoryObsRefines.refl (C : MemoryContract) (a : MemoryObs) : MemoryObsRefines C a a :=
-  ⟨.refl _, fun _ _ _ => .refl _⟩
+  ⟨.refl _, .refl _ _⟩
 
 theorem MemoryObsRefines.trans {C : MemoryContract} {a b c : MemoryObs} (h : MemoryObsRefines C a b)
     (g : MemoryObsRefines C b c) : MemoryObsRefines C a c :=
-  ⟨h.1.trans g.1, fun st o i => (h.2 st o i).trans (g.2 st o i)⟩
+  ⟨h.1.trans g.1, h.2.trans g.2⟩
 
 theorem MemoryProgram.Refines.refl (C : MemoryContract) (p : MemoryProgram) : p.Refines C p :=
   BehaviorRefines.refl p.machine init (fun z => C.Entry z.2) (MemoryObsRefines.refl C)
@@ -176,7 +188,7 @@ theorem MemoryProgram.Refines.observe_less {C C' : MemoryContract} {old new : Me
   obtain ⟨s, hs, al⟩ := (h z (entry _ hz)).2 t ht
   refine ⟨s, hs, ?_⟩
   cases s <;> cases t <;>
-    first | exact al | exact ⟨al.1, al.2.1, fun st o i => al.2.2 st (less st o) i⟩
+    first | exact al | exact ⟨al.1, al.2.1, fun st i o => al.2.2 st i (less st o)⟩
 
 /-! ## Report -/
 

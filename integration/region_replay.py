@@ -180,7 +180,7 @@ class Adapter:
         try:
             if observes_memory(contract):
                 demand("summary" in composition, "memory.json: no summary of the memory effects")
-                return region_memory.check(composition, graphs, contract)
+                return region_memory.check(composition, graphs, contract, jobs)
             return region_program.check(composition, graphs, jobs, contract=contract)
         except (region_program.Rejected, region_program.Unsupported, RegionError) as exc:
             raise BindingError("function.json: " + str(exc)[:600]) from exc

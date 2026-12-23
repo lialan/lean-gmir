@@ -238,7 +238,7 @@ The pairs are in [pointer_cases.py](../../tests/pointer_cases.py) and
 and strict replay. An interpreter of the MIR text that shares no code with the
 pipeline checks each verdict. The difference of the bytes at `p + 12` and `p + 11`
 is a theorem (`read_adjacent_differs`). The function pair `chain_*_wrong` compares
-the addresses, because a load has no function semantics yet.
+the addresses.
 
 ## Limits
 

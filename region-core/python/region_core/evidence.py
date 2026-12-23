@@ -60,21 +60,30 @@ def manifest(files, regions, certificates, *, search_deps, checker_deps, used_bu
 OWN = {"planned", "float"}     # Steps that do not use the certificate of a region.
 
 
+def steps(block, at):
+    """Each step of a block with its place. A block of a memory composition can end with two cases. Each case has steps of its own."""
+    for k, s in enumerate(block["steps"]):
+        yield [*at, k], s
+    for k, case in enumerate(("same", "apart") if "cases" in block else ()):
+        yield from steps(block["cases"][case]["chain"], [*at, len(block["steps"]), k])
+
+
 def planned(composition):
     """The certificates of the steps `planned`, each with its places `[block, step]`.
 
     No region record names them, so the composition does. A composition with such a step
-    uses no certificate of a region.
+    uses no certificate of a region. A step `certified` of a memory composition is of the same kind:
+    the theorem uses this certificate, and a region without such a step is no premise. Its place has more numbers if it is in a case.
     """
     places, kinds = {}, set()
     for b, block in enumerate((composition or {}).get("blocks", ())):
-        for k, s in enumerate(block["steps"]):
-            kinds.add(kind := s.get("kind") if type(s) is dict else None)
-            if kind == "planned":
+        for at, s in steps(block, [b]):
+            kinds.add(kind := s.get("kind", s.get("rule")) if type(s) is dict else None)
+            if kind in ("planned", "certified"):
                 name = s.get("certificate")
                 require(type(name) is str and re.fullmatch("[0-9a-f]{64}\\.gmir", name),
                         "composition planned certificate name")
-                places.setdefault(name, []).append([b, k])
+                places.setdefault(name, []).append(at)
     require("region" not in kinds or not kinds & OWN, "composition mixes planned steps and region certificates")
     return dict(sorted(places.items()))
 

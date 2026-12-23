@@ -4,9 +4,10 @@ This document freezes the memory architecture (28G05) and the execution scope (2
 [Verification scope](../verification-scope.md) has the boundary of the phases. [inventory.md](inventory.md)
 describes the frozen lists.
 
-**State.** Stage G made the definitions, their basic theorems and the memory part of the contract. The drafts of 28A to 28C
-connect the definitions to the function theorem: [memory.md](memory.md), [loads.md](loads.md), [stores.md](stores.md) and
-[forms.md](forms.md). A pair gets a function verdict only if each of its memory effects has a model.
+**State after stage A.** Stage G made the definitions, their basic theorems and the memory part of the contract. Stage A
+connected them to the function theorem. A pair gets a function verdict if each memory effect of both sides has a
+meaning. [memory.md](memory.md) describes the theorem, the importer, the rules and the results. The drafts of 28B to 28D add
+forms: [loads.md](loads.md), [forms.md](forms.md), [stores.md](stores.md), [resize.md](resize.md) and [bulk.md](bulk.md).
 
 ## Four concepts
 
@@ -75,7 +76,8 @@ the validity of each access, the defined bytes, the results, and termination.
 
 The contract selects the policy, from both programs and the target. A program does not select it: a
 policy that sees fewer bytes accepts a wrong store, as an example in the tests shows. Bytes of a frame object are
-invisible only if a proof shows that the address does not escape. Without this proof they are visible, or the pair gets no verdict.
+invisible only if the trusted rule `region_memory.frame_values` shows for both programs that the address does not escape. If it does not,
+the pair gets no verdict.
 
 ## A future execution model
 
@@ -92,7 +94,7 @@ for this test. It is no model of a wave, and no verdict uses it.
 
 ## The contract
 
-`ComparisonContract/v1`, revision 7, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
+`ComparisonContract/v1`, revision 8, has the optional part `memory`. [region_memory.py](../../integration/region_memory.py)
 calculates it from the two graphs and the two target descriptions. A pair without a memory
 effect and without a pointer has no such part. A pair with pointers only has it, because the widths and the
 null values are in it. The optional part `placement` names the assumptions about the addresses of objects
@@ -107,14 +109,22 @@ null values are in it. The optional part `placement` names the assumptions about
 | `alias` | `unknown-without-proof` | Two addresses can be equal or overlap until a proof says that they do not |
 | `validity` | `checked-at-each-access` | A valid access is no premise. An invalid access of the old side is undefined behavior; one that only the new side has is a difference |
 | `bytes` | `defined-or-poison` | An **assumption** about the entry state: no byte is `undef`. See below |
-| `addressing`, `aliases`, `objects`, `copies` | One sentence each | The meaning of the address spaces, of overlap, of permissions and of a copy. [composition.md](composition.md) has them |
-| `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, it has no model, and no function claim is possible. `modeled`: each such instruction has a model |
+| `stores` | One fixed text | Which address spaces share bytes (`Place.store`). The spaces 0, 1 and 4 are one memory. Different stores have no common byte |
+| `constants` | One fixed text | An **assumption** about the entry state: a byte that space 4 can read is not writable through space 0 or 1 (`MemoryContract.Entry.constant`) |
+| `aliases`, `objects`, `copies` | One sentence each | The meaning of overlap, of permissions and of a copy. [composition.md](composition.md) has them |
+| `accesses` | `none`, `unmodeled`, `modeled` | `none`: no instruction of the pair can access or order memory. `unmodeled`: one can, and no function claim is possible. `modeled`: each one has a meaning |
 | `layout` | `little-endian`, `big-endian`, `unknown` | From the data layout of both modules |
 | `addressSpaces` | Space, pointer width, index width, null value, spaces that can name one byte | Only the spaces 0, 1, 3, 4 and 5, and only if the layout states the expected widths |
 
-If each effect of the pair has a model, the part also has the observation: `observed`, `spaces`, `premises` and `frames`.
-[memory.md](memory.md) defines these fields, and `pointers`. The model of the accesses is little-endian, so another `layout` gives no
-observation. Without the observation the pair gets no function verdict.
+A pair with `modeled` accesses also has the observation. The model of the accesses is little-endian, so another `layout` gives no
+observation. Without it no function claim is possible.
+
+| Field | Meaning |
+| --- | --- |
+| `observed` | Each byte of each address space at a return |
+| `spaces`, `pointers` | The address spaces that the two functions access, and the width of their pointers |
+| `frames` | The frame objects that they access: the name, the size, and `observed`, which is false because the address does not escape |
+| `premises` | The promises of the caller, for example `noalias`. No proof uses them, and no refutation is possible with one |
 
 The interference assumption is no fact about the program. The address space gives no reason to believe that global or local memory is private.
 A verdict is no claim about threads, waves or a complete kernel. Example: the exchange of two stores without overlap can be proved here, although
@@ -129,8 +139,9 @@ has no such byte. The difference is important. Two loads of one `undef` byte can
 defined byte cannot. So the replacement of one load by two can be proved here, and it is wrong for an `undef` byte.
 
 - The contract names the assumption for the memory that exists at the entry. A claim says nothing about an entry state with an `undef` byte.
-- A frame object is not in the entry state. Its first bytes are `undef`, and not poison. Stage 28A must model a load of them as a choice of
-  a value for each load, or give no verdict. To use poison there is wrong: an old side with poison permits each new side.
+- The first bytes of a frame object are `undef` in LangRef and poison in the model. An old side with poison permits each new side. So a
+  proof needs that the old side never loads such a byte (`uninitialized-memory`), and a refutation needs that the new side never
+  loads one (`MemoryProgram.readsDefined`). In each other case there is no verdict.
 
 ### Identity
 
@@ -139,7 +150,8 @@ the part again from the stored MIR, and refuses
 
 - another value in a field,
 - evidence without the part for a pair with a memory effect or a pointer, and evidence with the part for another pair,
-- a function claim for a pair with an access that has no model, or without the observation (`contract.memory_gaps`).
+- a function claim for a pair with an access that has no meaning, or without the observation (`contract.memory_gaps`),
+- a refutation whose frame objects have no possible place (`region_memory.require_frames`).
 
 So old evidence without the part, or of another model, cannot decide a request with memory. The tests are in
 [test_memory_contract.py](../../tests/test_memory_contract.py).
@@ -162,7 +174,6 @@ below the base gives no result: its offset wraps to a value after the end (`fram
 
 | Stage | Obligation |
 | --- | --- |
-| 28A | The first bytes of a frame object, as stated above. The function theorem with registers and memory, its conclusion in `RegionCore.BehaviorRefines`. One importer from the MIR to `MemoryEffect`. The observation for a function without a register result. Then `memory_gaps` gives the gap only for an effect without a meaning |
 | 28B, 28C, 28D | Extend `supported` and `run`, with the theorems of the ledger. No second semantics |
 | 28D | Close each subcase, and each `WAITS FOR` entry |
 | 2.9 | Floating-point accesses use the same effects and states. The memory layer moves bits. The format layer gives them a value |

@@ -260,7 +260,7 @@ theorem MemoryObs.differs_sound {C : MemoryContract} {probes : List (Nat × Nat)
   simp only [MemoryObs.differs, Obs.refinesB_of r, Bool.not_true, Bool.false_or, List.any_eq_true, Bool.and_eq_true,
     Bool.not_eq_true'] at h
   obtain ⟨p, _, seen, no⟩ := h
-  rw [Value.refinesB_of (m p.1 seen p.2)] at no
+  rw [Value.refinesB_of (m p.1 p.2 seen)] at no
   cases no
 
 /-- The access reads no poison byte. -/

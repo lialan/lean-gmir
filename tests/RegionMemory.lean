@@ -70,7 +70,7 @@ example : MemoryContract.observes ⟨[⟨4, true⟩]⟩ 16 = true := by decide
 example (C : MemoryContract) (o o' : MemoryObs) (a : Nat) (x y : BitVec 8) (hx : o.mem.bytes 0 a = .val x)
     (hy : o'.mem.bytes 0 a = .val y) (ne : x ≠ y) : ¬ MemoryObsRefines C o o' := by
   intro h
-  have r := h.2 0 (by simp [MemoryContract.observes]) a
+  have r := h.2 0 a (by simp [MemoryContract.policy, MemoryContract.observes])
   rw [hx, hy] at r
   exact ne r
 

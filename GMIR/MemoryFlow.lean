@@ -308,7 +308,8 @@ theorem memoryTerm_sound {C : MemoryContract} {Γ : Nat → Rel} {Λ : Nat → M
   · simp only [Bool.and_eq_true, beq_iff_eq] at ok
     obtain ⟨⟨rfl, s⟩, cl⟩ := ok
     simp only [MemRel.closed, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at cl
-    refine ⟨_, rfl, ⟨rfl, seenAll_of h _ _ s⟩, fun st o i => ?_⟩
+    refine ⟨_, rfl, ⟨rfl, seenAll_of h _ _ s⟩, fun st i o => ?_⟩
+    have o : C.observes st = true := o
     refine j.bytes st i (fun m => ?_) fun d m has => ?_
     · rw [cl.1 st m] at o; cases o
     · have := cl.2 d m

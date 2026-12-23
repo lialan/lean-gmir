@@ -25,7 +25,7 @@ from test_regions import gmir
 
 PART = dict(model="sequential", modelVersion=2, scope="one-execution-context", interference="no-other-agent",
             observation="returns-and-final-memory", alias="unknown-without-proof", validity="checked-at-each-access", bytes="defined-or-poison",
-            addressing=region_memory.MODEL["addressing"], aliases=region_memory.MODEL["aliases"],
+            stores=region_memory.MODEL["stores"], constants=region_memory.MODEL["constants"], aliases=region_memory.MODEL["aliases"],
             objects=region_memory.MODEL["objects"], copies=region_memory.MODEL["copies"],
             accesses="unmodeled",
             layout="little-endian", addressSpaces=[
@@ -35,11 +35,11 @@ PART = dict(model="sequential", modelVersion=2, scope="one-execution-context", i
                 dict(space=4, pointer=64, index=64, null="0", mayAlias=[0, 1, 4]),
                 dict(space=5, pointer=32, index=32, null="-1", mayAlias=[0, 5])])
 # What a pair has in addition if each effect has a model.
-OBSERVED = dict(observed="each byte of each address space at a return", spaces=[1], pointers=[64], premises=[], frames=[])
+OBSERVED = dict(accesses="modeled", observed="each byte of each address space at a return", spaces=[1], pointers=[64], premises=[], frames=[])
 LOAD = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = {}(load ({}), align 4, addrspace 1)", "%2:_(i32) = G_CONSTANT i32 {}",
-        "%3:_(i32) = G_{} %1, %2", "$vgpr0 = COPY %3(i32)"]
+        "%3:_(i32) = G_{} %1, %2", "$vgpr16 = COPY %3(i32)"]
 STORE = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2", "%2:_(i32) = G_CONSTANT i32 0", "%3:_(i32) = G_ADD %1, %2",
-         "G_STORE %3(i32), %0(p1) :: ({}store (s32), addrspace 1)", "$vgpr0 = COPY %1(i32)"]
+         "G_STORE %3(i32), %0(p1) :: ({}store (s32), addrspace 1)", "$vgpr16 = COPY %1(i32)"]
 
 
 def load(op, constant, *, what="G_LOAD %0(p1) :: ", ty="s32"):
@@ -58,7 +58,7 @@ def store(flags="", keep=True):
 def order(op, *rest):
     """An atomic access or a fence beside a change that is correct without it."""
     text = ["%0:_(p1) = COPY $vgpr0_vgpr1", "%1:_(i32) = COPY $vgpr2", *rest, "%2:_(i32) = G_CONSTANT i32 0",
-            f"%3:_(i32) = G_{op} %1, %2", "$vgpr0 = COPY %3(i32)"]
+            f"%3:_(i32) = G_{op} %1, %2", "$vgpr16 = COPY %3(i32)"]
     return text
 
 
@@ -87,8 +87,8 @@ PAIRS = {
 PAIRS["volatile_load"] = tuple([x.replace("(load", "(volatile load") for x in side] for side in PAIRS["volatile_load"])
 PAIRS["atomic_load"] = tuple([x.replace("(load (s32)", "(load acquire (s32)") for x in side] for side in PAIRS["atomic_load"])
 PURE = {"add_zero": "PROVED", "add_one": "REFUTED", "pointer_only": "PROVED"}
-# Each effect has a model. For the first pair the search has no rule, so there is no claim.
-MODELED = {"after_a_load": "UNKNOWN", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
+# Each effect has a model. The proof of the first pair needs the certificate of its region.
+MODELED = {"after_a_load": "PROVED", "zero_extension": "PROVED", "store_removed": "REFUTED", "store_added": "REFUTED"}
 # The gaps of the memory events by the first words of the name. Every other pair with an effect has `memory-effect`.
 EVENTS = {"volatile": "volatile-effect", "atomic": "atomic-effect", "fence": "fence-effect"}
 # The reason why the reader gives a pair no observation, if it is not `volatile-effect`.
@@ -176,8 +176,7 @@ class Contract(unittest.TestCase):
                     self.assertEqual(row["status"], PURE[name])
                     continue
                 if name in MODELED:
-                    self.assertEqual((row["status"], row["scope"]),
-                                     (MODELED[name], "ValueSlice" if MODELED[name] == "UNKNOWN" else "Function"))
+                    self.assertEqual((row["status"], row["scope"]), (MODELED[name], "Function"))
                     self.assertIn("memory-effect", {g["name"] for g in row["gaps"]})
                     continue
                 self.assertNotIn(row["status"], ("PROVED", "REFUTED", "NO_GMIR_CHANGE"))
@@ -253,10 +252,11 @@ class Model(unittest.TestCase):
         self.assertEqual(contracts.memory_gaps(dict(made, memory=memory)), ["memory-semantics"])
 
     def test_the_search_proposes_the_expected_verdict(self):
+        """Without the records of the regions there is no certificate, so the search has no proof of the first pair."""
         for name, status in MODELED.items():
             with self.subTest(name):
                 graphs, _, made = documents(name)
-                if status == "PROVED":
+                if status == "PROVED" and name != "after_a_load":
                     self.assertTrue(region_memory_search.compose(graphs, made)["blocks"])
                     continue
                 with self.assertRaises(region_memory_search.Failure):

@@ -103,7 +103,14 @@
    "blocks": {
     "list": "chain"
    },
-   "model": "str"
+   "model": "str",
+   "constants": {
+    "list": {
+     "list": {
+      "list": "int"
+     }
+    }
+   }
   },
   "optional": {
    "summary": {
@@ -252,7 +259,26 @@
         "list": "int"
        },
        "first": "int",
-       "test": "test"
+       "test": "test",
+       "ins": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "constants": {
+        "list": {
+         "list": "int"
+        }
+       },
+       "certificate": "str",
+       "slots": {
+        "list": "int"
+       },
+       "from": {
+        "list": {
+         "list": "int"
+        }
+       }
       }
      }
     }
@@ -274,6 +300,6 @@
    }
   }
  },
- "revision": 6,
+ "revision": 7,
  "schema": "MemoryComposition/v1"
 }

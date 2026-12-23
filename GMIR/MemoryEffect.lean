@@ -28,10 +28,10 @@ around the address space, or if a byte has no permission.
 
 This is sequential memory. No other agent changes the bytes, and no other agent sees an intermediate state.
 A `MemoryEffect` can describe more than this semantics covers: extensions, lanes, guards, address updates,
-bulk operations, volatile and atomic accesses. `MemoryEffect.supported` is false for each of them, and
-a `MemoryProgram` cannot contain one. So an unsupported effect never becomes a pure instruction. `run` alone does
+bulk operations, volatile and atomic accesses. `MemoryEffect.supported` is false for each of them. `run` alone does
 not test it, so no other program and no other proof may use `run` directly for an effect of the MIR: `sequential` in
-`MemoryModel.lean` gives an unsupported effect no result at all, not even undefined behavior.
+`MemoryModel.lean` gives an unsupported effect no result at all, not even undefined behavior. A `MemoryProgram`
+(`MemoryProgram.lean`) contains supported effects only, so an unsupported effect never becomes a pure instruction.
 -/
 
 namespace GMIR

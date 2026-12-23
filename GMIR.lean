@@ -119,6 +119,7 @@ import GMIR.MemoryBulkSpec
 import GMIR.MemorySummary
 import GMIR.FPLane
 import GMIR.FPMemory
+import GMIR.MemoryProjection
 import GMIR.Above
 import GMIR.Interval
 import GMIR.InRange

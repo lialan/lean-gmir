@@ -400,7 +400,8 @@ def bound(row, here, entry, hashes):
     ident = manifest["identity"]
     if any(ident[k] != entry[k] for k in ("comparison", "function", "input", "pass")) or (ident["occurrence"] or 0) != entry["occurrence"]:
         return ["the manifest is not that of this answer"]
-    want = {n: manifest[k] for n, k in FILES.items()} | {
+    # The proof document of a function with memory. An older checkout has no such field.
+    want = {n: manifest[k] for n, k in FILES.items()} | {"memory.json": manifest.get("memoryHash")} | {
         f"{part}.{side}.json": manifest[k][side] for part, k in (("graph", "graphs"), ("profile", "profileHashes")) for side in ("old", "new")}
     docs = {n: load(here / n) for n, x in want.items() if x is not None}
     found = [f"no {n} of this manifest" for n, x in docs.items() if x is None or digest(x) != want[n]]

@@ -150,7 +150,7 @@ class Registry(unittest.TestCase):
                     path, _, name = x.partition(":")
                     text = (fx.ROOT / path).read_text()
                     for word in re.findall(r"\w+", name):
-                        self.assertRegex(text, rf"\b(class|def|theorem) {word}\b")
+                        self.assertRegex(text, rf"\b(class|def|theorem) (\w+\.)*{word}\b")
         self.assertEqual({s["text"] for s in SUBCASES if s["id"].startswith(("28B11", "28B12"))}, {c["function"] for c in CASES})
         self.assertTrue(all(s["status"] == "PASS" for s in SUBCASES if s["owner"] == "28G"))
 

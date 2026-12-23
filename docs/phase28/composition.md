@@ -19,7 +19,8 @@ a claim means. [architecture.md](architecture.md) defines `observation`, `alias`
 | `scope` | One execution context runs the complete function |
 | `interference` | No other agent changes a byte that the function reads, or sees an intermediate state. This is a condition of the claim. It is no fact about global or local memory. |
 | `observed` | Each byte of each address space at a return. Only a pair whose effects all have a model has it |
-| `addressing` | Spaces 0, 1 and 4 are one memory with equal addresses. Spaces 3 and 5 are each their own. A frame object is its own. |
+| `stores` | Spaces 0, 1 and 4 are one memory with equal addresses. Spaces 3 and 5 are each their own. A frame object is its own. |
+| `constants` | A byte that space 4 can read is not writable through space 0 or 1 while the function runs. |
 | `aliases` | Ranges can overlap unless their addresses show the opposite. Only a frame object without an escape is separate. |
 | `objects` | Both sides start with equal permissions. An access without a permission is undefined. |
 | `copies` | A copy with a partly undefined source makes its complete destination undefined ([bulk.md](bulk.md)) |
@@ -30,11 +31,11 @@ The contract also has `spaces`, `pointers` (the width of the pointers of each sp
 
 | Document | Where the identity is |
 | --- | --- |
-| `ComparisonContract/v1`, revision 7 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
+| `ComparisonContract/v1`, revision 8 | `memory`. The schema lists the only permitted value of each entry of `MODEL` and of `observed`. |
 | Semantic profile | The suffix `+sequential-memory-v2`, for each pair with a memory effect, also if the effect has no model |
 | Semantic key of a claim | The digest of the complete contract |
 | Region pairs and local statements | `contractHash` and `profile` |
-| `MemoryComposition/v1`, revision 6 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
+| `MemoryComposition/v1`, revision 7 | `model`, the digest of the memory part. The renderer of the Lean text and strict replay compare it. |
 | `EvidenceManifest/v1`, revision 5 | `memoryModel`. Null says that the pair has no memory contract. It does not say that the pair has no memory effect. |
 
 Strict replay derives the contract again from the stored MIR and from the model of the checker. Then

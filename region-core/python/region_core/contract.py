@@ -139,7 +139,7 @@ def build(old, new, profiles, semantic_profile, *, conclusion=REFINES, memory=No
     `memory` is the memory part that the adapter derives from both graphs and both profiles, or None if neither
     side has a memory effect or a pointer. This module does not interpret it: it binds it to the digest of the contract.
     With `observed` the part is an observation of its own, so a function without a register result has a contract. A
-    function with neither has none.
+    pair with neither has none, and the part comes from both graphs, so no side can remove it.
     `placement` has the names of the assumptions about the addresses of objects, or it is None if no side reads one.
     """
     inputs = []

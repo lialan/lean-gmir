@@ -292,7 +292,7 @@ theorem memory_refines_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : 
   rcases h with h | ⟨x, y, h, g, r, m⟩
   · rw [h]; trivial
   · rw [h, g]
-    exact ⟨⟨rfl, related_seen r⟩, fun st _ i => m st i⟩
+    exact ⟨⟨rfl, related_seen r⟩, fun st i _ => m st i⟩
 
 /-- A place that a caller sees after the return. -/
 inductive Probe where
@@ -319,7 +319,7 @@ theorem Probe.refines {C : MemoryContract} {obs : List (Nat × Nat)} {tag : Stri
   cases hy
   rintro (⟨w, r⟩ | ⟨st, i⟩) s
   · exact seen_related h.1.2 (w, r) (List.contains_iff_mem.1 s)
-  · exact h.2 st s i
+  · exact h.2 st i s
 
 /-- One target execution with a defined result, or with undefined behavior. No source execution allows it. -/
 theorem memory_refuted_of_entry {tag : String} {obs : List (Nat × Nat)} {A B : List FPMemoryInst} {C : MemoryContract}

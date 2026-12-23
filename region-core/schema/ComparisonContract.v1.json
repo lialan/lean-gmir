@@ -174,6 +174,11 @@
        "one-execution-context"
       ]
      },
+     "validity": {
+      "enum": [
+       "checked-at-each-access"
+      ]
+     },
      "addressSpaces": {
       "list": {
        "object": {
@@ -187,14 +192,14 @@
        }
       }
      },
-     "validity": {
-      "enum": [
-       "checked-at-each-access"
-      ]
-     },
-     "addressing": {
+     "stores": {
       "enum": [
        "spaces 0, 1 and 4 are one memory with equal addresses; 3 and 5 are each their own; a frame object is its own"
+      ]
+     },
+     "constants": {
+      "enum": [
+       "a byte that space 4 can read is not writable through space 0 or 1 while the function runs"
       ]
      },
      "aliases": {
@@ -251,6 +256,6 @@
   }
  },
  "defs": {},
- "revision": 7,
+ "revision": 8,
  "schema": "ComparisonContract/v1"
 }

@@ -4,8 +4,10 @@ The production classes run the pairs of memory_cases.py through `gmir diff` and 
 with `run`, an interpreter of the MIR text from LangRef that uses nothing of the pipeline: it has one flat memory
 and gives each frame object a concrete place. `Reader` and `Kernel` test the trusted importer and the Lean text.
 """
-from concurrent.futures import ThreadPoolExecutor
 import copy
+from pathlib import Path
+import shutil
+import tempfile
 import itertools
 import json
 import os
@@ -23,13 +25,17 @@ import region_memory_search
 import region_program
 import region_replay
 import test_flags
-from region_core import contract
-from region_core.canon import RegionError, digest
+from region_core import contract, evidence, proofplan
+from region_core.canon import RegionError, canonical, digest, loads
+from region_core.check import KINDS
 from region_replay import project, semantic_profile
+from slots import each
 from test_region_replay import edit, reseal
+from test_region_report import replay
+from test_regions import gmir
 
 CASES = memory_cases.build()
-JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)
+JOBS = int(os.environ.get("GMIR_TEST_JOBS") or 4)     # tests/byte_model.py uses it.
 SEGMENT = {0: 0, 1: 0, 4: 0, 3: 3, 5: 5}
 # The frame objects: place in space 5 and size. No input pointer of space 5 is near them.
 FRAME = {0: (0x8000, 16), 1: (0x8010, 8)}
@@ -124,8 +130,9 @@ def run(lines, state):
             regs[name] = None
         elif op in ("G_ADD", "G_PTR_ADD"):
             regs[name] = sum(values) % size
-        elif op == "G_SUB":
-            regs[name] = (values[0] - values[1]) % size
+        elif op in ("G_SUB", "G_MUL", "G_AND", "G_OR", "G_XOR"):
+            one, two = values
+            regs[name] = dict(G_SUB=one - two, G_MUL=one * two, G_AND=one & two, G_OR=one | two, G_XOR=one ^ two)[op] % size
         elif op == "G_ICMP":
             regs[name] = int(values[0] != values[1] if "(ne)" in text else values[0] < values[1])
             assert "(ne)" in text or "(ult)" in text
@@ -238,6 +245,7 @@ class MemoryPairs(test_flags.Pairs):
 
 class Observation(MemoryPairs, unittest.TestCase):
     """28A09 to 28A12."""
+    SHARDS = 6
     IDS = ("28A09", "28A10", "28A11", "28A12")
 
     def test_an_escape_is_the_reason(self):
@@ -258,18 +266,10 @@ class Observation(MemoryPairs, unittest.TestCase):
             self.assertTrue(any(old[0] == new[0] for old in olds) and any(old[1] == new[1] for old in olds))
             self.assertFalse(any(allowed(old, new) for old in olds))
 
-    def test_changed_evidence_is_rejected(self):
-        def observe(d):
-            d["memory"]["frames"][0]["observed"] = True
-        self.rejected("frame_no_store", "contract.json", observe, "contract.memory")
-
-        def wrong(d):
-            d["memory"]["frames"][0]["size"] = 8
-        self.rejected("frame_two_stores", "contract.json", wrong, "contract.memory")
-
 
 class Projection(MemoryPairs, unittest.TestCase):
     """28A15: internal accesses and the external observation."""
+    SHARDS = 6
     IDS = ("28A15.1", "28A15.2", "28A15.3", "28A15.4", "28A15.5")
 
     def test_the_programs_have_different_numbers_of_accesses(self):
@@ -284,37 +284,20 @@ class Projection(MemoryPairs, unittest.TestCase):
         for name in ("new_load", "new_store_same", "new_alignment"):
             self.assertEqual(self.rows[name]["function"]["ends"], dict(old="returns", new="undefined"), name)
 
-    def test_changed_evidence_is_rejected(self):
-        def shorter(d):
-            d["blocks"][0]["steps"].pop()
-        self.rejected("forward", "memory.json", shorter, "do not cover the block")
-
-        def forget(d):
-            for m in d["memories"]:
-                m["dirty"] = []
-        self.rejected("dead_store", "memory.json", forget, "Lean rejected")
-
-        def ends(d):
-            d["ends"]["new"]["kind"] = "returns"
-        self.rejected("new_load", "refutation.json", ends, "Lean did not confirm")
-
-        def harmless(d):
-            # With permission for the additional access, the entry state is no counterexample.
-            d["memory"]["rows"] = [[0, 1, 1 << 40, 2]]
-        self.rejected("new_load", "refutation.json", harmless, "Lean did not confirm")
-
 
 class OnlyMemory(MemoryPairs, unittest.TestCase):
     """28A16: functions without a register result."""
     IDS = ("28A16.1", "28A16.2", "28A16.3", "28A16.4", "28A16.5", "28A16.6", "28A16.7")
+    # Three of the nine functions have no evidence. Strict replay rejects an output that has no other function.
+    SHARDS = 3
 
     def test_the_contract_observes_memory_and_no_register(self):
         for name in ("only_memory", "only_memory_deleted"):
             request = json.loads((self.evidence(name) / "contract.json").read_bytes())
             self.assertEqual((request["observations"], request["events"]), ([], []))
             self.assertEqual(request["memory"], dict(
-                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64], frames=[], premises=[],
-                addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
+                region_memory.MODEL, accesses="modeled", layout="little-endian", observed=region_memory.OBSERVED, spaces=[1], pointers=[64], frames=[],
+                premises=[], addressSpaces=region_memory.interpretation(fx.LAYOUT, "amdgcn-amd-amdhsa")))
             self.assertEqual(self.rows[name]["memory"]["interference"], "no-other-agent")
             self.assertEqual(self.replays[name]["function"]["memory"], request["memory"])
 
@@ -324,19 +307,10 @@ class OnlyMemory(MemoryPairs, unittest.TestCase):
             want = "no observable output" if name == "nothing" else "volatile-effect"
             self.assertIn(want, self.all[1][name]["reason"], name)
 
-    def test_no_document_can_make_the_observation_smaller(self):
-        def drop(d):
-            del d["memory"]
-        for name in ("only_memory", "only_memory_deleted"):
-            self.rejected(name, "contract.json", drop, "contract")
-
-        def space(d):
-            d["memory"]["spaces"] = []
-        self.rejected("only_memory", "contract.json", space, "contract.memory")
-
 
 class Effects(MemoryPairs, unittest.TestCase):
     """28A13 and 28A14: each space, a branch, a loop, and each effect without a model."""
+    SHARDS = 6
     IDS = ("28A13", "28A14")
     REASON = dict(
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
@@ -350,12 +324,189 @@ class Effects(MemoryPairs, unittest.TestCase):
                 self.assertEqual(row["status"], "UNSUPPORTED", (name, row))
                 self.assertIn(reason, row["function"]["reason"], name)
 
-    def test_a_removed_effect_is_rejected(self):
-        def drop(d):
-            row = next(x for x in d["instrs"] if region_memory.is_access(x))
-            row["effects"] = None
-        for name in ("branch", "loop_value", "effect_volatile_load"):
-            self.rejected(name, "graph.new.json" if name != "effect_volatile_load" else "graph.old.json", drop, "graph.")
+    def test_a_certificate_is_used(self):
+        for name in ("certified", "certified_constant"):
+            doc = json.loads((self.evidence(name) / "memory.json").read_bytes())
+            self.assertEqual(len(evidence.planned(doc)), 1, name)
+
+
+@fx.real_library_check
+class Forged(unittest.TestCase):
+    """Strict replay refuses changed evidence, although each digest is correct again. Each case has its own copy."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        cls.root, names = Path(cls.tmp.name), sorted({n for n, *_ in FORGERIES})
+
+        def one(name):
+            out = cls.root / name
+            out.mkdir()
+            for which, side in zip(("before", "after"), CASES[name]):
+                (out / (which + ".mir")).write_text(memory_cases.module({name: side}))
+            run = gmir("diff", out / "before.mir", out / "after.mir", "--forward", "--output", out / "out")
+            if run.returncode:
+                raise AssertionError(run.stdout + run.stderr)
+            path, = (out / "out/evidence").iterdir()
+            return path
+        cls.paths = dict(zip(names, each(one, names)))
+
+    @staticmethod
+    def seal(path):
+        """The digests of a changed composition in the theorem record and in the proof plan, then each other digest."""
+        if (path / "memory.json").is_file():
+            doc, function = (loads((path / n).read_bytes()) for n in ("memory.json", "function.json"))
+            edit(path, "function.json", lambda d: d.update(composition=digest(doc)))
+            files = {n: loads((path / n).read_bytes()) for n in KINDS}
+            plan = proofplan.build(files["alignment.json"], files["contract.json"], files["coverage.json"],
+                                   files["regions.json"]["regions"], files["relations.json"],
+                                   files["instances.json"]["instances"], theorem=function["theorem"], composition=doc)
+            (path / "proof-plan.json").write_bytes(canonical(plan) + b"\n")
+        reseal(path)
+
+    def test_changed_evidence_is_rejected(self):
+        def one(case):
+            k, (name, file, change, reason) = case
+            # The complete output, because the snapshots of the input are beside the evidence.
+            out = self.root / f"case{k}"
+            shutil.copytree(self.paths[name].parents[1], out)
+            path = out / "evidence" / self.paths[name].name
+            edit(path, file, change)
+            self.seal(path)
+            try:
+                region_replay.strict(path)
+            except (RegionError, region_replay.proof.Rejected) as exc:
+                return str(exc)
+            return None
+        for (name, file, change, reason), answer in zip(FORGERIES, each(one, enumerate(FORGERIES)), strict=True):
+            with self.subTest((name, file, change.__name__)):
+                self.assertIsNotNone(answer, "strict replay accepted the change")
+                self.assertIn(reason, answer)
+
+    def test_the_original_evidence_is_accepted(self):
+        for name, (code, answer, error) in zip(self.paths, each(lambda p: replay(p.parents[1]), self.paths.values())):
+            with self.subTest(name):
+                self.assertEqual((code, answer and answer["status"]), (0, "ACCEPTED"), error)
+
+
+def observe_frame(d):
+    d["memory"]["frames"][0]["observed"] = True
+
+
+def smaller_frame(d):
+    d["memory"]["frames"][0]["size"] = 8
+
+
+def shorter(d):
+    d["blocks"][0]["steps"].pop()
+
+
+def forget(d):
+    for m in d["memories"]:
+        m["dirty"] = []
+
+
+def another_end(d):
+    d["ends"]["new"]["kind"] = "returns"
+
+
+def harmless(d):
+    # With permission for the additional access, the entry state is no counterexample.
+    d["memory"]["rows"] = [[0, 1, 1 << 40, 2]]
+
+
+def no_memory(d):
+    del d["memory"]
+
+
+def no_space(d):
+    d["memory"]["spaces"] = []
+
+
+def no_effect(d):
+    next(x for x in d["instrs"] if region_memory.is_access(x))["effects"] = None
+
+
+def certified_step(d):
+    return next(s for b in d["blocks"] for s in b["steps"] if s["rule"] == "certified")
+
+
+def another_output(d):
+    # The output of the certificate stands for another old register.
+    step = certified_step(d)
+    step["outs"][0][1] = step["ins"][0][1]
+
+
+def fewer_premises(d):
+    certified_step(d)["from"].pop()
+
+
+def another_constant(d):
+    step = certified_step(d)
+    step["constants"][0][2] += 1
+    for rows in d["constants"]:
+        for row in rows:
+            row[2] += 1
+
+
+FORGERIES = [
+    ("frame_no_store", "contract.json", observe_frame, "contract.memory"),
+    ("frame_two_stores", "contract.json", smaller_frame, "contract.memory"),
+    ("forward", "memory.json", shorter, "do not cover the block"),
+    ("dead_store", "memory.json", forget, "Lean rejected"),
+    ("new_load", "refutation.json", another_end, "Lean did not confirm"),
+    ("new_load", "refutation.json", harmless, "Lean did not confirm"),
+    ("only_memory", "contract.json", no_memory, "contract"),
+    ("only_memory_deleted", "contract.json", no_memory, "contract"),
+    ("only_memory", "contract.json", no_space, "contract.memory"),
+    ("branch", "graph.new.json", no_effect, "graph."),
+    ("loop_value", "graph.new.json", no_effect, "graph."),
+    ("effect_volatile_load", "graph.old.json", no_effect, "graph."),
+    ("certified", "memory.json", another_output, "Lean rejected"),
+    ("certified", "memory.json", fewer_premises, "Lean rejected"),
+    ("certified_constant", "memory.json", another_constant, "Lean rejected")]
+
+
+@fx.real_library_check
+class Real(unittest.TestCase):
+    """The 17 changed pairs of the local corpus whose accesses all have a model, from the LLVM tests of the AMDGPU combiners."""
+    FILES = fx.ROOT / "tests/gmir/fixtures/memory"
+    SEARCH = "memory: block 0 has no proof with these rules"
+    # The reason of each pair without a verdict. docs/phase28/memory.md explains it and names the owner.
+    WANT = {
+        "combine-add-nullptr": dict(store_via_constant_null="PROVED"),
+        "combine-shifts": dict(combine_ashr="unmodeled-effect", combine_ashr2="PROVED", combine_lshr="unmodeled-effect", combine_shl="PROVED"),
+        "postlegalizer-combiner-zextload-from-and": dict.fromkeys((
+            "zextload_from_inreg", "zext_inreg_8_zextload_s32", "zext_inreg_16_zextload_s32", "zext_inreg_8_zextload_s8",
+            "zext_inreg_16_zextload_s16"), "PROVED"),
+        "prelegalizer-combiner-divrem": dict.fromkeys(("test_sdiv_srem", "test_sdiv_srem_extra_sdiv", "test_sdiv_srem_extra_srem",
+                                                       "test_srem_sdiv", "test_udiv_urem", "test_urem_udiv"), SEARCH),
+        "regbankcombiner-redundant-and": dict(replaceRegWith_requires_copy="unmodeled-opcode")}
+
+    def test_verdicts_and_strict_replay(self):
+        self.assertEqual(sum(map(len, self.WANT.values())), 17)
+        with tempfile.TemporaryDirectory() as d:
+            def one(name):
+                out = Path(d) / name
+                run = gmir("diff", self.FILES / name / "before.mir", self.FILES / name / "after.mir", "--forward", "--output", out)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                return json.loads((out / "report.json").read_text())["functions"], replay(out)
+            for name, (rows, (code, answer, error)) in zip(self.WANT, each(one, self.WANT)):
+                self.assertEqual(code, 0, error)
+                found = {n: r for n, r in rows.items() if r["status"] != "NO_GMIR_CHANGE" and "observed" in (r.get("memory") or {})}
+                self.assertEqual(found.keys(), self.WANT[name].keys(), name)
+                again = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in answer["manifests"]}
+                for function, want in self.WANT[name].items():
+                    with self.subTest(function):
+                        row = found[function]
+                        self.assertEqual((again[function]["status"], again[function]["claim"]["status"]), ("ACCEPTED", row["status"]))
+                        if want == "PROVED":
+                            self.assertEqual((row["status"], row["scope"], again[function]["function"]["status"]), ("PROVED", "Function", "PROVED"))
+                            self.assertEqual(again[function]["function"]["memory"]["interference"], "no-other-agent")
+                        else:
+                            self.assertNotIn(row["status"], ("PROVED", "REFUTED"))
+                            self.assertEqual(row["function"]["reason"].split(": bb.")[0], want)
 
 
 def documents(name, source=None, target=None, text=None):
@@ -461,8 +612,7 @@ class Kernel(unittest.TestCase):
             except region_program.Rejected:
                 return None
             return change[0]
-        with ThreadPoolExecutor(JOBS) as pool:
-            self.assertEqual([x for x in pool.map(refused, changes) if x], [])
+        self.assertEqual([x for x in each(refused, changes) if x], [])
 
     def test_the_echo_shows_a_consistent_change(self):
         """A complete proof about a smaller effect has a different echo than the graph."""
@@ -503,7 +653,7 @@ class Kernel(unittest.TestCase):
 
 
 class Theorems(test_flags.Comparison, unittest.TestCase):
-    FILES = ("MemoryEffect", "MemoryProgram", "MemorySim", "MemoryRefute")
+    FILES = ("MemoryEffect", "MemoryModel", "MemoryProgram", "MemoryProjection", "MemorySim", "MemoryRefute")
 
     def test_the_theorems_use_standard_axioms(self):
         names = []
