@@ -1,7 +1,7 @@
 {
  "schema": "P0Coverage/v1",
  "modelPin": "37a1706d0eac1774701a0a44d9fb4fa542f56fde",
- "comment": "The single coverage inventory. `opcodes` has the P0 opcodes of Phase 2.6. The keys from `upstream` on have the denominator of Phase 2.7 (F0): `forms` classifies each legal form of the pinned generic opcodes, and `measured` has what the product says about the probes of tests/form_probes.py. tests/test_coverage.py and tests/test_form_inventory.py check it against the code, the pinned LLVM source and the documents. Widths: 'Scalar integers of 1 to 256 bits' is the width-polymorphic definition; the tested widths are in each document.",
+ "comment": "The single coverage inventory. `opcodes` has the P0 opcodes of Phase 2.6. The keys from `upstream` on have the denominator of Phase 2.7 (F0): `forms` classifies each legal form of the pinned generic opcodes, and `measured` has what the product says about the probes of tests/form_probes.py. tests/test_coverage.py and tests/test_forms.py check it against the code, the pinned LLVM source and the documents. Widths: 'Scalar integers of 1 to 256 bits' is the width-polymorphic definition; the tested widths are in each document.",
  "packages": {
   "A": [
    "C02"
@@ -4311,7 +4311,19 @@
    "immediate_ub": "The execution has undefined behavior at this instruction.",
    "other": "Another effect. The text after the colon names it."
   },
-  "opcodeClassification": "The first class in this order that one of its forms has: mandatory, preserved, deferred, version-inapplicable, ambiguous. Work is accepted by form, not by opcode."
+  "opcodeClassification": "The first class in this order that one of its forms has: mandatory, preserved, deferred, version-inapplicable, ambiguous. Work is accepted by form, not by opcode.",
+  "support": {
+   "purpose": "The support that exists at the stage base, by path. A form can have several paths with other conditions. A later stage keeps each of them.",
+   "applies": "The conditions of the path. All of them hold unless the text says `or`.",
+   "reader": "What reads the input, and what it does with it.",
+   "lean": "The Lean statement.",
+   "production": "The commands and the claim.",
+   "replay": "What strict replay does again.",
+   "models": "The closed shapes of integration/models.py, integration/policies.py and integration/selection.py on this path.",
+   "tests": "Tests at the stage base that prove, refute or refuse an input of the path.",
+   "probes": "The probes of `measured` that belong to this path and not to the general one.",
+   "unmeasured": "What no probe and no named test shows."
+  }
  },
  "widthDomain": {
   "scalarRequired": [
@@ -4682,8 +4694,13 @@
   "tool": "tests/form_probes.py",
   "record": "docs/phase27/g0-f0.md",
   "environment": "amdgcn-amd-amdhsa, gfx1250, +wavefrontsize32, little-endian",
-  "fields": "`measured` in each form has the answers to its probes. `function`: `gmir diff --forward` for a function that has the instruction on both sides, with a correct change of another instruction. `mutant`: the same with a wrong change. `rewrite`: `gmir verify` for the rewrite with the instruction on both sides. `widths` has the widths that the function reader accepts, of 1, 7, 8, 16, 24, 32, 64, 128, 256 bits.",
-  "meaning": "PROVED in `function` and REFUTED in `mutant` are claims about the function. REGIONS_PROVED and REGIONS_REFUTED are about the other instruction only. No answer here discharges an acceptance case."
+  "fields": "`measured` in each form has the answers to its probes. `function`: `gmir diff --forward` for a function that has the instruction on both sides, with a correct change of another instruction. `mutant`: the same with a wrong change. `rewrite`: `gmir verify` for the rewrite with the instruction on both sides, or for the text of the probe. `verifier`: the error of MachineVerifier, for the forms that are not legal.",
+  "domains": "Which types the two readers accept, without a proof. `widths`: the function reader, for each scalar opcode with operands of one width, of 1, 7, 8, 16, 24, 32, 64, 128, 256 bits. `rewriteWidths`: the rewrite reader for the same instructions. A division has the line `undefined division` there. `shapes`: the rewrite reader for each vector opcode, as `lanes x element bits`, of 2, 3, 4, 8, 16 lanes and 1, 7, 8, 16, 32, 64, 128 bits. `shaped` in the tool has the meaning of the two numbers for each form.",
+  "meaning": "PROVED in `function` and REFUTED in `mutant` are claims about the function. REGIONS_PROVED and REGIONS_REFUTED are about the other instruction only. An accepted type is no proof. No answer here discharges an acceptance case.",
+  "compiler": {
+   "version": "LLVM version 24.0.0git",
+   "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f"
+  }
  },
  "widths": {
   "S.WRAP": {
@@ -5480,6 +5497,773 @@
    ]
   }
  },
+ "support": [
+  {
+   "id": "function",
+   "forms": [
+    "S.CONSTANT",
+    "S.IMPLICIT_DEF",
+    "S.FREEZE",
+    "S.ANYEXT",
+    "S.ASSERT_EXT",
+    "S.ASSERT_ALIGN.int",
+    "S.BARRIER",
+    "S.WRAP",
+    "S.LOGIC",
+    "S.OR",
+    "S.MINMAX",
+    "S.ABD",
+    "S.AVG",
+    "S.ABS",
+    "S.ICMP.s1",
+    "S.ICMP.wide",
+    "S.CMP3",
+    "S.SELECT.s1",
+    "S.SELECT.wide",
+    "S.BRCOND.wide",
+    "S.UDIV",
+    "S.SDIV",
+    "S.UREM",
+    "S.SREM",
+    "S.UDIVREM",
+    "S.SDIVREM",
+    "S.TRUNC",
+    "S.ZEXT",
+    "S.SEXT",
+    "S.SEXT_INREG",
+    "S.TRUNC_SAT",
+    "S.SHL",
+    "S.SHR",
+    "S.FUNNEL",
+    "S.ROTATE",
+    "S.BFX",
+    "S.EXTRACT",
+    "S.INSERT",
+    "S.COUNT",
+    "S.CTLS",
+    "S.COUNT_ZP",
+    "S.BITREVERSE",
+    "S.BSWAP",
+    "S.OVERFLOW",
+    "S.CARRY",
+    "S.OVERFLOW.wide",
+    "S.CARRY.wide",
+    "S.MULH",
+    "S.ADDSUB_SAT",
+    "S.SHL_SAT",
+    "S.CLMUL",
+    "S.MULFIX",
+    "S.MULFIXSAT",
+    "S.DIVFIX",
+    "S.DIVFIXSAT",
+    "S.MERGE",
+    "S.UNMERGE",
+    "S.BITCAST",
+    "BRIDGE.COPY",
+    "BRIDGE.COPY.class",
+    "PRES.PHI.scalar",
+    "PRES.BRANCH.s1"
+   ],
+   "applies": [
+    "The operations of `integration/families`, G_BR, G_BRCOND, G_PHI, and the choice sites G_IMPLICIT_DEF, G_FREEZE and G_ANYEXT.",
+    "Scalar types only. `widths` has the widths, and `limitations` of each opcode has the other limits.",
+    "The flags of `FLAGGED` in `integration/region_program.py`. Another flag gives no function claim."
+   ],
+   "reader": "`integration/region_graph.py` reads the snapshot. `integration/region_program.py` makes the program, or `integration/region_choice.py` for a choice site.",
+   "lean": "`Program.Refines` in `GMIR/Program.lean`, or `ChoiceProgram.Refines` in `GMIR/Choice.lean`.",
+   "production": "`diff`, `pass`, `offline`, `review` and `verify --pr` with two compilers.",
+   "replay": "Strict replay makes the program and the theorem again from the snapshot. Lean checks it.",
+   "sources": [
+    "integration/region_program.py",
+    "integration/region_choice.py",
+    "integration/region_graph.py"
+   ],
+   "models": [],
+   "tests": [
+    "test_forms.Probes.test_no_support_is_lost",
+    "test_entry_parity.Examples.test_strict_replay_accepts_each_command"
+   ],
+   "probes": [],
+   "unmeasured": "The probes measure one width, mostly 32 bits. The other accepted widths have no measured proof here."
+  },
+  {
+   "id": "rewrite.scalar",
+   "forms": [
+    "S.CONSTANT",
+    "S.IMPLICIT_DEF",
+    "S.FREEZE",
+    "S.ANYEXT",
+    "S.ASSERT_EXT",
+    "S.ASSERT_ALIGN.int",
+    "S.BARRIER",
+    "S.WRAP",
+    "S.LOGIC",
+    "S.OR",
+    "S.MINMAX",
+    "S.ABD",
+    "S.AVG",
+    "S.ABS",
+    "S.ICMP.s1",
+    "S.ICMP.wide",
+    "S.CMP3",
+    "S.SELECT.s1",
+    "S.SELECT.wide",
+    "S.UDIV",
+    "S.SDIV",
+    "S.UREM",
+    "S.SREM",
+    "S.UDIVREM",
+    "S.SDIVREM",
+    "S.TRUNC",
+    "S.ZEXT",
+    "S.SEXT",
+    "S.SEXT_INREG",
+    "S.TRUNC_SAT",
+    "S.SHL",
+    "S.SHR",
+    "S.FUNNEL",
+    "S.ROTATE",
+    "S.BFX",
+    "S.EXTRACT",
+    "S.INSERT",
+    "S.COUNT",
+    "S.CTLS",
+    "S.COUNT_ZP",
+    "S.BITREVERSE",
+    "S.BSWAP",
+    "S.OVERFLOW",
+    "S.CARRY",
+    "S.OVERFLOW.wide",
+    "S.CARRY.wide",
+    "S.MULH",
+    "S.ADDSUB_SAT",
+    "S.SHL_SAT",
+    "S.CLMUL",
+    "S.MULFIX",
+    "S.MULFIXSAT",
+    "S.DIVFIX",
+    "S.DIVFIXSAT",
+    "S.MERGE",
+    "S.UNMERGE",
+    "S.BITCAST",
+    "BRIDGE.COPY",
+    "PRES.FP"
+   ],
+   "applies": [
+    "Widths of 1 to 256 bits. `rewriteWidths` has the measured ones.",
+    "At most 16 inputs, 64 instructions on each side, 64 nodes, 64 outputs, 8 pieces of G_MERGE_VALUES and 64 results of G_UNMERGE_VALUES.",
+    "G_BSWAP: a multiple of 16 bits. G_SCMP and G_UCMP: a result of 2 bits or more. G_SEXT_INREG: from 1 bit to one bit less than the width.",
+    "A count: the result holds N for a source of N bits, also for G_CTLS and the ZERO_POISON opcodes.",
+    "G_UBFX and G_SBFX: a constant offset and size inside the source.",
+    "Conditions and carries of one bit.",
+    "Floating point: 16, 32 and 64 bits. An integer operand of G_SITOFP and G_UITOFP has 64 bits at most."
+   ],
+   "reader": "`mir.read_rewrite`. The flags become conditions (`flagged` in `integration/fixed.py`), and an assertion becomes a condition on its result.",
+   "lean": "`GMIR/Decode.lean` decodes the scalar graph. `Rule.Valid` in `GMIR/Region.lean` is the statement.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/mir.py",
+    "integration/fixed.py",
+    "GMIR/Decode.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_shapes",
+    "test_cli.Commands.test_scalar_profile",
+    "test_cli.Commands.test_poison_flags",
+    "test_cli.Commands.test_split_limits",
+    "test_cli.Commands.test_fp_profile",
+    "test_cli.Commands.test_buffer_mask",
+    "test_generic.GenericIntegers.test_rejected_shapes"
+   ],
+   "probes": [],
+   "unmeasured": "A proof for each accepted width."
+  },
+  {
+   "id": "rewrite.division",
+   "forms": [
+    "S.UDIV",
+    "S.SDIV",
+    "S.UREM",
+    "S.SREM",
+    "S.UDIVREM",
+    "S.SDIVREM"
+   ],
+   "applies": [
+    "Without a condition the divisor is a constant that is not zero, and for a signed division it is not -1, or the dividend is a constant other than the smallest value.",
+    "Or a guard `udivfits` or `sdivfits` on the two inputs, on both inputs after a G_TRUNC to its width, or on the low piece of both inputs.",
+    "Or the first line `undefined division`, for each other divisor. Scalar integers only, without G_FREEZE and pointers."
+   ],
+   "reader": "`integration/traps.py` writes the conditions of the line. Without one of the three the reason is `unsupported divisor`.",
+   "lean": "`coversTraps` in `GMIR/Decode.lean`, `guardRule_valid` in `GMIR/Traps.lean`.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/traps.py",
+    "GMIR/Traps.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_narrow_division",
+    "test_cli.Commands.test_divrem",
+    "test_phase26_fixes.DivisionStatements.test_vectors_are_refused"
+   ],
+   "probes": [],
+   "unmeasured": "A probe has no guard and no such line, so it is refused. `rewriteWidths` uses the line."
+  },
+  {
+   "id": "rewrite.lanes",
+   "forms": [
+    "V.BUILD",
+    "V.BUILD_TRUNC",
+    "V.CONCAT",
+    "V.SPLAT",
+    "V.INSERT_SUBVECTOR",
+    "V.EXTRACT_SUBVECTOR",
+    "V.INSERT_ELT",
+    "V.EXTRACT_ELT",
+    "V.SHUFFLE",
+    "V.BITCAST",
+    "V.UNMERGE",
+    "V.UNMERGE.regroup",
+    "V.WRAP",
+    "V.LOGIC",
+    "V.MINMAX",
+    "V.SHIFT",
+    "V.TRUNC",
+    "V.ZEXT",
+    "V.SEXT",
+    "V.ANYEXT",
+    "V.ICMP",
+    "V.SELECT.lane",
+    "V.SELECT.lane.wide",
+    "V.SELECT.whole",
+    "V.SELECT.whole.wide",
+    "V.REDUCE.same",
+    "V.REDUCE.wide",
+    "PRES.VECTOR.elementwise",
+    "PRES.ASSERT_ALIGN.vector",
+    "PRES.VECTOR.division",
+    "PRES.VECTOR.multi",
+    "PRES.VECTOR.carry"
+   ],
+   "applies": [
+    "Fixed vectors of 2 to 64 lanes. An element has 1 to 256 bits. `shapes` has the measured shapes.",
+    "The limits of `rewrite.scalar` apply after the expansion. All inputs together have 16 lanes at most: 8 lanes for an opcode with two vector inputs, 7 lanes for G_SELECT with one condition, and 5 lanes for G_SELECT with a mask, G_FSHL, G_FSHR and a carry chain. So these opcodes have no shape with 8 lanes.",
+    "The scalar limit of an opcode applies to each element.",
+    "G_SELECT: one condition of one bit, or one bit for each lane.",
+    "G_VECREDUCE_*: a result of the element width.",
+    "G_EXTRACT_VECTOR_ELT and G_INSERT_VECTOR_ELT: a constant index inside the vector, or an index with a bound: its width, an AND with a constant, G_UREM with a constant, or a G_ZEXT.",
+    "G_BITCAST and G_UNMERGE_VALUES: one element size divides the other, and at most 8 elements go into one. Lane 0 has the lowest bits.",
+    "G_SHUFFLE_VECTOR: no undefined index."
+   ],
+   "reader": "`expand` in `integration/fixed.py` writes one scalar instruction for each lane.",
+   "lean": "The vector is not in the Lean statement. `GMIR/Decode.lean` decodes the scalar graph. `Rule.Valid` in `GMIR/Region.lean` is the statement.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function. The function path has no vector type.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/fixed.py",
+    "integration/mir.py",
+    "GMIR/Decode.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_vector",
+    "test_cli.Commands.test_vector_routing",
+    "test_cli.Commands.test_vector_types",
+    "test_cli.Commands.test_vector_results",
+    "test_cli.Commands.test_vector_index",
+    "test_cli.Commands.test_vector_guard",
+    "test_cli.Commands.test_vector_bitfields",
+    "test_cli.Commands.test_discarded_lane",
+    "test_live_extraction.Extraction.test_vector_select",
+    "test_gisel_ops.Operations.test_regroup",
+    "test_gisel_ops.Operations.test_split",
+    "test_gisel_ops.Operations.test_full_subvector"
+   ],
+   "probes": [],
+   "unmeasured": "A proof is measured for the types of the probes only: <2 x s32> and few others, and <3 x s16> too for the preserved families. Each other shape of `shapes` is accepted by the reader and has no measured proof. Most opcodes of PRES.VECTOR.elementwise have no other test in this repository: tests/test_vectors.py needs the checkout of the rule synthesizer."
+  },
+  {
+   "id": "rewrite.lanes.division",
+   "forms": [
+    "PRES.VECTOR.division"
+   ],
+   "applies": [
+    "Each lane of the divisor is a constant that is not zero. For a signed division it is not -1, or the lane of the dividend is a constant other than the smallest value.",
+    "Or a guard `udivfits` or `sdivfits` on the two input vectors, which applies to each lane.",
+    "A dead lane counts too: the reader checks each lane before it projects the result.",
+    "The line `undefined division` is refused: `division that can trap in a statement with vectors or pointers`."
+   ],
+   "reader": "`expand` in `integration/fixed.py`, and then the rule of `rewrite.division` for each lane. One lane that can trap refuses the statement.",
+   "lean": "`coversTraps` in `GMIR/Decode.lean`, for each lane.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/fixed.py",
+    "integration/mir.py",
+    "integration/traps.py",
+    "GMIR/Decode.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_discarded_lane",
+    "test_phase26_fixes.DivisionStatements.test_vectors_are_refused"
+   ],
+   "probes": [
+    "PRES.VECTOR.division/G_SDIV",
+    "PRES.VECTOR.division/G_SDIV-lanes",
+    "PRES.VECTOR.division/G_SDIV-zero-lane",
+    "PRES.VECTOR.division/G_SDIV-register",
+    "PRES.VECTOR.division/G_SDIV-guarded",
+    "PRES.VECTOR.division/G_SDIV-undefined",
+    "PRES.VECTOR.division/G_UDIV",
+    "PRES.VECTOR.division/G_UDIV-lanes",
+    "PRES.VECTOR.division/G_UDIV-zero-lane",
+    "PRES.VECTOR.division/G_UDIV-register",
+    "PRES.VECTOR.division/G_UDIV-guarded",
+    "PRES.VECTOR.division/G_UDIV-undefined",
+    "PRES.VECTOR.division/G_SREM",
+    "PRES.VECTOR.division/G_SREM-lanes",
+    "PRES.VECTOR.division/G_SREM-zero-lane",
+    "PRES.VECTOR.division/G_SREM-register",
+    "PRES.VECTOR.division/G_SREM-guarded",
+    "PRES.VECTOR.division/G_SREM-undefined",
+    "PRES.VECTOR.division/G_UREM",
+    "PRES.VECTOR.division/G_UREM-lanes",
+    "PRES.VECTOR.division/G_UREM-zero-lane",
+    "PRES.VECTOR.division/G_UREM-register",
+    "PRES.VECTOR.division/G_UREM-guarded",
+    "PRES.VECTOR.division/G_UREM-undefined",
+    "PRES.VECTOR.division/G_SDIVREM",
+    "PRES.VECTOR.division/G_SDIVREM-lanes",
+    "PRES.VECTOR.division/G_SDIVREM-zero-lane",
+    "PRES.VECTOR.division/G_SDIVREM-register",
+    "PRES.VECTOR.division/G_SDIVREM-guarded",
+    "PRES.VECTOR.division/G_SDIVREM-undefined",
+    "PRES.VECTOR.division/G_UDIVREM",
+    "PRES.VECTOR.division/G_UDIVREM-lanes",
+    "PRES.VECTOR.division/G_UDIVREM-zero-lane",
+    "PRES.VECTOR.division/G_UDIVREM-register",
+    "PRES.VECTOR.division/G_UDIVREM-guarded",
+    "PRES.VECTOR.division/G_UDIVREM-undefined",
+    "PRES.VECTOR.division/G_SDIV-minus-one-lane",
+    "PRES.VECTOR.division/G_SREM-minus-one-lane",
+    "PRES.VECTOR.division/G_SDIVREM-minus-one-lane"
+   ],
+   "unmeasured": "Guards with fewer bits than the element, and a constant dividend."
+  },
+  {
+   "id": "rewrite.freeze",
+   "forms": [
+    "S.FREEZE",
+    "V.FREEZE",
+    "S.IMPLICIT_DEF",
+    "PRES.IMPLICIT_DEF.vector"
+   ],
+   "applies": [
+    "A statement with a G_FREEZE has a decoder of its own. Elements of 1 to 256 bits, and also s1024.",
+    "Allowed beside G_FREEZE: G_IMPLICIT_DEF, COPY, G_TRUNC of a frozen value, G_BUILD_VECTOR, G_SPLAT_VECTOR, G_CONCAT_VECTORS, G_SHUFFLE_VECTOR, G_UNMERGE_VALUES, G_INSERT_VECTOR_ELT, G_EXTRACT_VECTOR_ELT, G_INSERT_SUBVECTOR and G_EXTRACT_SUBVECTOR. A calculation is refused.",
+    "The operand of a freeze is an input, a G_IMPLICIT_DEF or a frozen value. Each output is a frozen value or a truncation of one.",
+    "One width for all frozen lanes and one width for all outputs, 64 output lanes at most.",
+    "One independent G_FREEZE for each G_IMPLICIT_DEF. No guard, no scalable vector, no pointer, no `undefined division`."
+   ],
+   "reader": "`decode` in `integration/frozen.py`, after the expansion to lanes. All other statements have the limit of 256 bits.",
+   "lean": "`Freeze.Valid`, or `Freeze.Projected` after a truncation, in `GMIR/Freeze.lean`. `GMIR/Decode.lean` is not used.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function. A counterexample shows a wrong input or one source choice for two target values. There is none for a truncated result.",
+   "replay": "Strict replay decodes the text again and checks the choices or the witness in Lean.",
+   "sources": [
+    "integration/frozen.py",
+    "GMIR/Freeze.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_split_freeze",
+    "test_cli.Commands.test_freeze_routing",
+    "test_cli.Commands.test_quantified_rewrites",
+    "test_cli.Commands.test_legalizer_replay_fixed_point",
+    "test_phase26_fixes.SharedDefinition.test_both_directions"
+   ],
+   "probes": [
+    "S.FREEZE/G_FREEZE",
+    "S.FREEZE/G_FREEZE-computed",
+    "S.FREEZE/G_FREEZE-truncated",
+    "V.FREEZE/G_FREEZE",
+    "V.FREEZE/G_FREEZE-s1024",
+    "V.FREEZE/G_FREEZE-s1024-wrong",
+    "V.FREEZE/G_FREEZE-shuffle",
+    "PRES.IMPLICIT_DEF.vector/G_IMPLICIT_DEF-frozen"
+   ],
+   "unmeasured": "Lanes of s1024 other than the two lanes of the example. A width between 256 and 1024 bits is refused."
+  },
+  {
+   "id": "rewrite.anyext.ignored",
+   "forms": [
+    "S.ANYEXT",
+    "V.ANYEXT"
+   ],
+   "applies": [
+    "Each use of the result ignores the high bits, and the result is no output. For a source of M bits and a result of N bits the uses are:",
+    "G_SEXT_INREG with the immediate 1 (also for vectors).",
+    "G_TRUNC to M bits or fewer (scalar).",
+    "G_AND, G_OR or G_XOR whose own uses are all such a G_TRUNC.",
+    "G_AND with a constant below 2^M (scalar).",
+    "The amount of G_ROTL or G_ROTR of a scalar with 2^k bits, k <= M.",
+    "G_OR with 0xffff000000000000 for M = 48 and N = 64."
+   ],
+   "reader": "`ignores_fill` in `integration/fixed.py`. The extension becomes G_ZEXT. Another use gives `observable G_ANYEXT`.",
+   "lean": "`paddedMask` in `GMIR/PtrMask.lean`, `maskedAnyExt` and `rotateAnyExt` say why the high bits do not matter. `GMIR/Decode.lean` decodes the scalar graph. `Rule.Valid` in `GMIR/Region.lean` is the statement.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/fixed.py",
+    "GMIR/PtrMask.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_live_extraction.Extraction.test_anyext_observer",
+    "test_live_extraction.Extraction.test_anyext_sign_bit",
+    "test_live_extraction.Extraction.test_anyext_mask",
+    "test_live_extraction.Extraction.test_anyext_low_and_terminal"
+   ],
+   "probes": [
+    "S.ANYEXT/G_ANYEXT-masked",
+    "S.ANYEXT/G_ANYEXT-ignored",
+    "V.ANYEXT/G_ANYEXT-truncated",
+    "V.ANYEXT/G_ANYEXT-bit"
+   ],
+   "unmeasured": "A vector other than <2 x s1>, for which the probe has the immediate 1. A vector G_ANYEXT with a G_TRUNC below it is refused."
+  },
+  {
+   "id": "rewrite.anyext.terminal",
+   "forms": [
+    "S.ANYEXT"
+   ],
+   "applies": [
+    "The statement has one output. On both sides it is the result of a G_ANYEXT from the same width M to the same width N, and nothing else uses it.",
+    "Scalar only. The two operands can be different calculations."
+   ],
+   "reader": "`terminal` in `integration/fixed.py`. The extensions become G_ZEXT, so the statement compares the low M bits: the source can choose each value of the high bits. An extension on one side only is refused.",
+   "lean": "`GMIR/Decode.lean` decodes the scalar graph. `Rule.Valid` in `GMIR/Region.lean` is the statement.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/fixed.py"
+   ],
+   "models": [],
+   "tests": [
+    "test_live_extraction.Extraction.test_anyext_low_and_terminal"
+   ],
+   "probes": [
+    "S.ANYEXT/G_ANYEXT",
+    "S.ANYEXT/G_ANYEXT-terminal",
+    "S.ANYEXT/G_ANYEXT-terminal-wrong",
+    "S.ANYEXT/G_ANYEXT-terminal-one-side"
+   ],
+   "unmeasured": "Widths other than s8 to s16 and s8 to s32."
+  },
+  {
+   "id": "model.anyext",
+   "forms": [
+    "S.ANYEXT",
+    "S.ROTATE",
+    "V.BITCAST",
+    "V.TRUNC",
+    "S.MERGE"
+   ],
+   "applies": [
+    "`widenRotate`, `truncateRotate`: G_ROTL or G_ROTR of s8 or s16 against G_ROTR of s32 with the repeated value.",
+    "`packThree`, `packFive`: <3 x s32> or <5 x s32> that is cut to s16 lanes, cast and extended with G_ANYEXT."
+   ],
+   "reader": "A closed shape of `integration/models.py`, before the general reader.",
+   "lean": "`GMIR/WidenRotate.lean`, `GMIR/HalfPack.lean`.",
+   "production": "A local certificate. No counterexample.",
+   "replay": "Strict replay matches the text again and checks the theorem that the match selects.",
+   "sources": [
+    "integration/models.py",
+    "GMIR/WidenRotate.lean",
+    "GMIR/HalfPack.lean"
+   ],
+   "models": [
+    "widenRotate",
+    "truncateRotate",
+    "packThree",
+    "packFive"
+   ],
+   "tests": [
+    "test_cli.Commands.test_legalizer_proofs",
+    "test_cli.Commands.test_model_boundaries",
+    "test_cli.Commands.test_pack_three",
+    "test_cli.Commands.test_pack_five",
+    "test_cli.Commands.test_pack_limits"
+   ],
+   "probes": [
+    "S.ANYEXT/G_ANYEXT-widen-rotate",
+    "S.ANYEXT/G_ANYEXT-pack"
+   ],
+   "unmeasured": "`truncateRotate`, and the s8 and G_ROTL variants."
+  },
+  {
+   "id": "model.fixed-division",
+   "forms": [
+    "S.DIVFIX",
+    "S.DIVFIXSAT",
+    "DEF.FIX.vector",
+    "S.ANYEXT"
+   ],
+   "applies": [
+    "Only an expansion that the pin makes, on the target side. The same opcode on both sides is refused.",
+    "Scalar: `fixedDivision` with a wider integer of 256 bits at most, `unsignedZero` and `signedZero` for the scale 0, `signedExtend` and `signedConstant` for a dividend or divisor that leaves room.",
+    "`promotedDivision`: operands of 2 to 4 bits that are cut from a register of 64 bits at most, with a G_ANYEXT at the end.",
+    "Vector: each lane has the same scalar theorem, with the lanes in order. 8 lanes at most."
+   ],
+   "reader": "`fixed_division`, `promoted_division` and `vector_division` in `integration/models.py`.",
+   "lean": "`GMIR/FixedDivision.lean` and `GMIR/FixedWide.lean`.",
+   "production": "A local certificate. No counterexample.",
+   "replay": "Strict replay matches the text again and checks the theorem that the match selects.",
+   "sources": [
+    "integration/models.py",
+    "GMIR/FixedDivision.lean",
+    "GMIR/FixedWide.lean"
+   ],
+   "models": [
+    "fixedDivision",
+    "unsignedZero",
+    "signedZero",
+    "signedExtend",
+    "signedConstant",
+    "promotedDivision"
+   ],
+   "tests": [
+    "test_live_extraction.Extraction.test_fixed_division_lowerings",
+    "test_cli.Commands.test_quantified_rewrites",
+    "test_cli.Commands.test_legalizer_replay_fixed_point",
+    "test_cli.Commands.test_fixed_widths",
+    "test_cli.Commands.test_legalizer_limits"
+   ],
+   "probes": [],
+   "unmeasured": "Vectors other than <2 x s8> with the scale 0. G_SMULFIX, G_UMULFIX and their saturating forms have no model."
+  },
+  {
+   "id": "rewrite.scalable",
+   "forms": [
+    "DEF.SCALABLE"
+   ],
+   "applies": [
+    "Operations that work on each lane, with one factor of 1 to 64 for all vectors, and G_SPLAT_VECTOR. All outputs have the factor.",
+    "Integers and p0 pointers. No G_FREEZE.",
+    "`insertSelf`, `insertMask`, `slideZero`, `slideInsert`: four shapes of G_INSERT_VECTOR_ELT."
+   ],
+   "reader": "`expand` in `integration/fixed.py` with one symbolic lane, or `scalable` in `integration/models.py`.",
+   "lean": "`Rule.ScalableValid` in `GMIR/Lanes.lean`, `GMIR/ScalableInsert.lean`.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/fixed.py",
+    "integration/models.py",
+    "GMIR/Lanes.lean"
+   ],
+   "models": [
+    "insertSelf",
+    "insertMask",
+    "slideZero",
+    "slideInsert"
+   ],
+   "tests": [
+    "test_cli.Commands.test_scalable",
+    "test_cli.Commands.test_scalable_witness",
+    "test_cli.Commands.test_scalable_shapes",
+    "test_cli.Commands.test_scalable_partial_flags",
+    "test_cli.Commands.test_scalable_gep",
+    "test_cli.Commands.test_scalable_guard",
+    "test_cli.Commands.test_quantified_rewrites"
+   ],
+   "probes": [],
+   "unmeasured": "No probe has a scalable type: AMDGPU has none."
+  },
+  {
+   "id": "rewrite.pointer",
+   "forms": [
+    "PRES.POINTER",
+    "DEF.POINTER_TYPED",
+    "DEF.ASSERT_ALIGN.ptr"
+   ],
+   "applies": [
+    "p0 with 64 bits, also in fixed and scalable vectors: G_PTR_ADD with nuw, nusw and inbounds, G_PTRMASK, G_INTTOPTR, G_PTRTOINT, G_ICMP, G_SELECT, COPY, G_ASSERT_ALIGN and the build, splat, concatenation, shuffle, extract and insert opcodes.",
+    "`inbounds` needs the bounds of the object as two more inputs.",
+    "p8 with the target line of gfx1100: COPY, G_PTRMASK with a mask of 48 bits, and merges and unmerges with two halves."
+   ],
+   "reader": "`check_pointers` in `integration/mir.py`. An address is an integer of its width.",
+   "lean": "`GMIR/Decode.lean` decodes the scalar graph. `Rule.Valid` in `GMIR/Region.lean` is the statement.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function. It is about addresses and not about memory.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate.",
+   "sources": [
+    "integration/mir.py",
+    "integration/fixed.py",
+    "GMIR/PtrMask.lean"
+   ],
+   "models": [],
+   "tests": [
+    "test_cli.Commands.test_pointer_flags",
+    "test_cli.Commands.test_pointer_lanes",
+    "test_cli.Commands.test_pointer_types",
+    "test_cli.Commands.test_buffer_mask"
+   ],
+   "probes": [],
+   "unmeasured": "The probes have p0 only."
+  },
+  {
+   "id": "model.floating",
+   "forms": [
+    "PRES.FP.models",
+    "PRES.FP",
+    "DEF.FP",
+    "V.BITCAST"
+   ],
+   "applies": [
+    "`ldexp`, `extendScale`: G_FLDEXP with an exponent of 32 bits at most. `frexpResize`: G_FFREXP with another exponent width.",
+    "`med3Nnan`: the bounds 2 and 4 of binary32 with nnan on the inner minimum.",
+    "`roundToOdd32`, `roundToOdd64`, `quietPayload`, `aarch64Binary`: bf16 results of a conversion or of one arithmetic operation.",
+    "bf16 lanes without a guard: a change of the representation only (G_BITCAST, G_UNMERGE_VALUES, G_MERGE_VALUES, COPY, G_TRUNC, G_AND, G_OR, G_SHL, G_ANYEXT, G_IMPLICIT_DEF)."
+   ],
+   "reader": "`frexp`, `bfloat` and `match` in `integration/models.py`. The last case is in `integration/mir.py`.",
+   "lean": "`GMIR/FloatingFold.lean`, `GMIR/BFloat.lean`, `GMIR/BFloat64.lean`, `GMIR/BFloatLower.lean`, `GMIR/Med3.lean`, `GMIR/AArch64.lean`.",
+   "production": "A local certificate. No counterexample, except for the bf16 lanes.",
+   "replay": "Strict replay matches the text again and checks the theorem that the match selects.",
+   "sources": [
+    "integration/models.py",
+    "integration/mir.py",
+    "GMIR/FloatingFold.lean",
+    "GMIR/BFloat.lean"
+   ],
+   "models": [
+    "ldexp",
+    "extendScale",
+    "frexpResize",
+    "med3Nnan",
+    "roundToOdd",
+    "quietPayload",
+    "aarch64Binary"
+   ],
+   "tests": [
+    "test_cli.Commands.test_legalizer_replay_conversions",
+    "test_cli.Commands.test_quantified_rewrites",
+    "test_cli.Commands.test_aarch64_rounding",
+    "test_cli.Commands.test_model_boundaries",
+    "test_cli.Commands.test_pack_limits"
+   ],
+   "probes": [
+    "PRES.FP.models/G_FLDEXP",
+    "PRES.FP.models/G_FFREXP"
+   ],
+   "unmeasured": "Phase 2.9 owns floating point. The table has these models only so that nobody removes them."
+  },
+  {
+   "id": "model.intrinsic",
+   "forms": [
+    "PRES.INTRINSIC"
+   ],
+   "applies": [
+    "The closed list of `integration/intrinsics.py` with the target line of gfx1100, as operands of a scalar statement.",
+    "`packedMask`: the packed FP8 and BF8 conversions with a preserved half. `readFirstUniform`: one uniform s32 value with G_AMDGPU_READANYLANE."
+   ],
+   "reader": "`mir.read_rewrite` and `integration/models.py`.",
+   "lean": "`AMDGCN.lean`, `GMIR/AMDGPUState.lean`, `GMIR/Legalizer.lean`.",
+   "production": "A local certificate or a local counterexample, for `verify`, `prove`, `validate` and a changed region of a function.",
+   "replay": "Strict replay reads the text again, compares the graph and the layout with the certificate, and checks the certificate. Strict replay matches the text again and checks the theorem that the match selects.",
+   "sources": [
+    "integration/models.py",
+    "integration/intrinsics.py",
+    "AMDGCN.lean"
+   ],
+   "models": [
+    "packedMask",
+    "readFirstUniform"
+   ],
+   "tests": [
+    "test_cli.Commands.test_intrinsic_profile",
+    "test_cli.Commands.test_intrinsic_signedness",
+    "test_cli.Commands.test_readfirstlane_convergence",
+    "test_cli.Commands.test_legalizer_replay_registers"
+   ],
+   "probes": [],
+   "unmeasured": "No probe. `verdicts.py` runs the examples."
+  },
+  {
+   "id": "model.projection",
+   "forms": [
+    "DEF.MEMORY",
+    "DEF.MEMORY.ordered",
+    "DEF.EFFECT",
+    "DEF.CONTROL",
+    "S.CONSTANT",
+    "V.BUILD",
+    "V.UNMERGE",
+    "V.SHUFFLE"
+   ],
+   "applies": [
+    "A text that starts with `wave`, `stack`, `volatile`, `ds`, `mips`, `x86`, `asm`, `interleave`, `banks`, `select` or `policy` is no rewrite of generic MIR. It is one closed question about a pass or about selected code, with its own assumptions ([list](../reference.md#check-a-legalizer-rewrite)).",
+    "`forbidWiden`, `volatileResult` and `splitLoad` are about the event list of one volatile load. They give no claim about an ordinary instruction of a function, and the function path refuses each volatile access."
+   ],
+   "reader": "The first word selects the matcher in `integration/models.py`, `integration/policies.py` or `integration/selection.py`.",
+   "lean": "`GMIR/Legalizer.lean`, `GMIR/WaveExit.lean`, `GMIR/AMDGPUState.lean`, `GMIR/Policies.lean`, `GMIR/Selection.lean` and the files of the targets.",
+   "production": "A local certificate for the stated question. No counterexample.",
+   "replay": "Strict replay matches the text again and checks the theorem that the match selects.",
+   "sources": [
+    "integration/models.py",
+    "integration/policies.py",
+    "integration/selection.py"
+   ],
+   "models": [
+    "classifyExit",
+    "countedMask",
+    "waveExit",
+    "stackCapture",
+    "forbidWiden",
+    "volatileResult",
+    "constantBank",
+    "neonCopies",
+    "sqaddCopies",
+    "interleavedStore",
+    "mipsWord",
+    "lds",
+    "gds",
+    "constantGDS",
+    "x86Vector",
+    "asmGlue",
+    "splat",
+    "stack",
+    "salvage",
+    "mipsBank",
+    "maskPhi",
+    "splitLoad",
+    "shuffleMismatch",
+    "shuffle",
+    "merge",
+    "fprUnmerge",
+    "unmerge",
+    "bankTransfer",
+    "neonInteger",
+    "buildBytes"
+   ],
+   "tests": [
+    "test_cli.Commands.test_wave_exit",
+    "test_cli.Commands.test_wave_users_replay",
+    "test_cli.Commands.test_volatile_widening",
+    "test_cli.Commands.test_mips_replay",
+    "test_cli.Commands.test_ds_replay",
+    "test_cli.Commands.test_x86_replay",
+    "test_cli.Commands.test_asm_replay",
+    "test_cli.Commands.test_interleave_replay",
+    "test_cli.Commands.test_neon_banks",
+    "test_cli.Commands.test_quantified_rewrites",
+    "test_cli.Commands.test_legalizer_replay_registers"
+   ],
+   "probes": [],
+   "unmeasured": "No probe. The models of `policies.py` and most of `selection.py` have no unit test: `verdicts.py` runs their examples."
+  }
+ ],
  "forms": [
   {
    "id": "S.CONSTANT",
@@ -5650,10 +6434,17 @@
      ]
     }
    ],
+   "note": "The function path has a choice site. A freeze in a rewrite has a decoder of its own: `rewrite.freeze` in `support`.",
    "measured": {
     "G_FREEZE": {
      "function": "PROVED",
      "mutant": "REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_FREEZE-computed": {
+     "rewrite": "UNSUPPORTED (unsupported freeze region)"
+    },
+    "G_FREEZE-truncated": {
      "rewrite": "PROVED"
     }
    }
@@ -5720,7 +6511,7 @@
      ]
     }
    ],
-   "note": "A local statement has no choice for the high bits. The rewrite path accepts the opcode only if each use ignores them (integration/fixed.py) or in one of the models that run before the general reader (integration/models.py): `widenRotate` (examples/widen-rotr.mir), `promotedDivision` (tests/test_live_extraction.py) and the packing of a <3 x i32> or <5 x i32> input. The function path has a choice site.",
+   "note": "A local statement has no choice for the high bits. The rewrite path has three ways to accept the opcode: `rewrite.anyext.ignored`, `rewrite.anyext.terminal` and `model.anyext` in `support`. The function path has a choice site.",
    "measured": {
     "G_ANYEXT": {
      "function": "PROVED",
@@ -5737,7 +6528,19 @@
      "mutant": "REFUTED",
      "rewrite": "UNSUPPORTED (observable G_ANYEXT)"
     },
+    "G_ANYEXT-terminal": {
+     "rewrite": "PROVED"
+    },
+    "G_ANYEXT-terminal-wrong": {
+     "rewrite": "REFUTED"
+    },
+    "G_ANYEXT-terminal-one-side": {
+     "rewrite": "UNSUPPORTED (observable G_ANYEXT)"
+    },
     "G_ANYEXT-widen-rotate": {
+     "rewrite": "PROVED"
+    },
+    "G_ANYEXT-pack": {
      "rewrite": "PROVED"
     }
    }
@@ -10003,7 +10806,7 @@
      ]
     }
    ],
-   "note": "Only the kind can differ here. A float kind is outside this phase. This repository reads sN and iN as one type.",
+   "note": "Only the kind can differ here: s32 is a type without a kind, and i32 is an integer. A float kind is outside this phase, so no probe of this form has one. This repository reads sN and iN as one type.",
    "measured": {
     "G_BITCAST": {
      "function": "PROVED",
@@ -11170,10 +11973,20 @@
      ]
     }
    ],
+   "note": "A freeze in a rewrite has a decoder of its own, with other limits than the other vector forms: `rewrite.freeze` in `support`.",
    "measured": {
     "G_FREEZE": {
      "function": "UNSUPPORTED (nondeterministic-value)",
      "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_FREEZE-s1024": {
+     "rewrite": "PROVED"
+    },
+    "G_FREEZE-s1024-wrong": {
+     "rewrite": "REFUTED"
+    },
+    "G_FREEZE-shuffle": {
      "rewrite": "PROVED"
     }
    }
@@ -12029,7 +12842,7 @@
      ]
     }
    ],
-   "note": "Wider condition elements are in V.SELECT.lane.wide.",
+   "note": "Wider condition elements are in V.SELECT.lane.wide. The rewrite path has no shape with 8 lanes, because the operands have more than 16 lanes together.",
    "measured": {
     "G_SELECT": {
      "function": "UNSUPPORTED (unmodeled-type)",
@@ -12607,6 +13420,7 @@
    "acceptance": [
     "27C20"
    ],
+   "note": "`shapes` has the lanes and the elements of each opcode, and `rewrite.lanes` in `support` has the limits.",
    "measured": {
     "G_ABDS": {
      "function": "UNSUPPORTED (unmodeled-type)",
@@ -12802,6 +13616,201 @@
      "function": "UNSUPPORTED (unmodeled-type)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
+    },
+    "G_ABDS-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ABDU-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UAVGFLOOR-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UAVGCEIL-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SAVGFLOOR-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SAVGCEIL-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UADDSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SADDSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_USUBSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SSUBSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_USHLSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SSHLSAT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UMULH-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SMULH-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CLMUL-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CLMULH-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CLMULR-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ROTL-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ROTR-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SCMP-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UCMP-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ABS-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_BSWAP-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_BITREVERSE-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTPOP-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTLZ-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTTZ-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTLS-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTLZ_ZERO_POISON-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CTTZ_ZERO_POISON-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_CONSTANT_FOLD_BARRIER-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_FSHL-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_FSHR-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SEXT_INREG-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ASSERT_SEXT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_ASSERT_ZEXT-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_TRUNC_SSAT_S-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_TRUNC_SSAT_U-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_TRUNC_USAT_U-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
     }
    }
   },
@@ -12871,36 +13880,178 @@
    "acceptance": [
     "27C20"
    ],
+   "note": "The divisor needs a constant or a guard in each lane: `rewrite.lanes.division` in `support`. `shapes` was measured with the divisor 3, which s1 does not have.",
    "measured": {
     "G_SDIV": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
     },
+    "G_SDIV-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SDIV-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIV-minus-one-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIV-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIV-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_SDIV-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
+    },
     "G_UDIV": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
+    },
+    "G_UDIV-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UDIV-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UDIV-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UDIV-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_UDIV-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
     },
     "G_SREM": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
     },
+    "G_SREM-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SREM-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SREM-minus-one-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SREM-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SREM-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_SREM-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
+    },
     "G_UREM": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
+    },
+    "G_UREM-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UREM-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UREM-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UREM-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_UREM-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
     },
     "G_SDIVREM": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
     },
+    "G_SDIVREM-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SDIVREM-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIVREM-minus-one-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIVREM-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_SDIVREM-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_SDIVREM-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
+    },
     "G_UDIVREM": {
      "function": "UNSUPPORTED (unmodeled-opcode)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
+    },
+    "G_UDIVREM-lanes": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UDIVREM-zero-lane": {
+     "function": "UNSUPPORTED (unmodeled-opcode)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UDIVREM-register": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "UNSUPPORTED (unsupported divisor)"
+    },
+    "G_UDIVREM-guarded": {
+     "rewrite": "PROVED"
+    },
+    "G_UDIVREM-undefined": {
+     "rewrite": "UNSUPPORTED (division that can trap in a statement with vectors or pointers)"
     }
    }
   },
@@ -12923,7 +14074,7 @@
    "acceptance": [
     "27C20"
    ],
-   "note": "The overflow lanes are s1. Wider lanes are in AMB.CARRY_WIDE.",
+   "note": "The overflow lanes are s1. Wider lanes are in AMB.CARRY_WIDE. `shapes` has the lanes and the elements.",
    "measured": {
     "G_UADDO": {
      "function": "UNSUPPORTED (unmodeled-type)",
@@ -12954,6 +14105,36 @@
      "function": "UNSUPPORTED (unmodeled-type)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
+    },
+    "G_UADDO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SADDO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_USUBO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SSUBO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UMULO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SMULO-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
     }
    }
   },
@@ -12980,7 +14161,7 @@
    "acceptance": [
     "27C20"
    ],
-   "note": "The carry lanes are s1. Wider lanes are in AMB.CARRY_WIDE. Only for G_UADDE, MachineIRBuilder asserts scalar operands (MB:1597-1607). This limits the code that makes the instruction through the builder. It does not make vector MIR illegal, because the parser and the MachineVerifier accept it and the tests above use it. The builder has no assertion for the other three opcodes.",
+   "note": "The carry lanes are s1. Wider lanes are in AMB.CARRY_WIDE. Only for G_UADDE, MachineIRBuilder asserts scalar operands (MB:1597-1607). This limits the code that makes the instruction through the builder. It does not make vector MIR illegal, because the parser and the MachineVerifier accept it and the tests above use it. The builder has no assertion for the other three opcodes. `shapes` has the lanes and the elements.",
    "measured": {
     "G_UADDE": {
      "function": "UNSUPPORTED (unmodeled-type)",
@@ -12998,6 +14179,26 @@
      "rewrite": "PROVED"
     },
     "G_SSUBE": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_UADDE-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SADDE-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_USUBE-3x16": {
+     "function": "UNSUPPORTED (unmodeled-type)",
+     "mutant": "REGIONS_REFUTED",
+     "rewrite": "PROVED"
+    },
+    "G_SSUBE-3x16": {
      "function": "UNSUPPORTED (unmodeled-type)",
      "mutant": "REGIONS_REFUTED",
      "rewrite": "PROVED"
@@ -13281,12 +14482,14 @@
     "G_UBFX": {
      "function": "UNSUPPORTED (unmodeled-type)",
      "mutant": "REGIONS_REFUTED",
-     "rewrite": "INVALID_INPUT (vector bitfield extraction)"
+     "rewrite": "INVALID_INPUT (vector bitfield extraction)",
+     "verifier": "Bitfield extraction is not supported on vectors"
     },
     "G_SBFX": {
      "function": "UNSUPPORTED (unmodeled-type)",
      "mutant": "REGIONS_REFUTED",
-     "rewrite": "INVALID_INPUT (vector bitfield extraction)"
+     "rewrite": "INVALID_INPUT (vector bitfield extraction)",
+     "verifier": "Bitfield extraction is not supported on vectors"
     }
    }
   },
@@ -13717,10 +14920,6 @@
      "function": "UNSUPPORTED (memory-effect)",
      "mutant": "REGIONS_REFUTED"
     },
-    "G_LOAD-volatile": {
-     "function": "UNSUPPORTED (volatile-effect)",
-     "mutant": "REGIONS_REFUTED"
-    },
     "G_STORE": {
      "function": "UNSUPPORTED (memory-effect)",
      "mutant": "REGIONS_REFUTED"
@@ -13744,7 +14943,41 @@
    "acceptance": [
     "27C19"
    ],
-   "phase": "deferred to multi-wave verification"
+   "phase": "deferred to multi-wave verification",
+   "measured": {
+    "G_LOAD-volatile": {
+     "function": "UNSUPPORTED (volatile-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_SEXTLOAD-volatile": {
+     "function": "UNSUPPORTED (volatile-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_ZEXTLOAD-volatile": {
+     "function": "UNSUPPORTED (volatile-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_STORE-volatile": {
+     "function": "UNSUPPORTED (volatile-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_LOAD-atomic": {
+     "function": "UNSUPPORTED (memory-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_SEXTLOAD-atomic": {
+     "function": "UNSUPPORTED (memory-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_ZEXTLOAD-atomic": {
+     "function": "UNSUPPORTED (memory-effect)",
+     "mutant": "REGIONS_REFUTED"
+    },
+    "G_STORE-atomic": {
+     "function": "UNSUPPORTED (memory-effect)",
+     "mutant": "REGIONS_REFUTED"
+    }
+   }
   },
   {
    "id": "DEF.ATOMIC",
@@ -15397,5 +16630,321 @@
   "VUA:45-53": "; CHECK-NEXT: [[UADDE:%[0-9]+]]:_(s32), [[UADDE1:%[0-9]+]]:_(s1) = G_UADDE [[UV2]], [[UV4]], [[ICMP]]",
   "VUA:62-69": "%6:_(<2 x s32>), %7:_(<2 x s1>) = G_UADDE %0, %1, %5",
   "VUS:62-69": "%6:_(<2 x s32>), %7:_(<2 x s1>) = G_USUBE %0, %1, %5"
+ },
+ "rewriteWidths": {
+  "S.WRAP": {
+   "G_ADD": "1 7 8 16 24 32 64 128 256",
+   "G_SUB": "1 7 8 16 24 32 64 128 256",
+   "G_MUL": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.LOGIC": {
+   "G_AND": "1 7 8 16 24 32 64 128 256",
+   "G_XOR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.OR": {
+   "G_OR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.MINMAX": {
+   "G_SMIN": "1 7 8 16 24 32 64 128 256",
+   "G_SMAX": "1 7 8 16 24 32 64 128 256",
+   "G_UMIN": "1 7 8 16 24 32 64 128 256",
+   "G_UMAX": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.ABD": {
+   "G_ABDS": "1 7 8 16 24 32 64 128 256",
+   "G_ABDU": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.AVG": {
+   "G_UAVGFLOOR": "1 7 8 16 24 32 64 128 256",
+   "G_UAVGCEIL": "1 7 8 16 24 32 64 128 256",
+   "G_SAVGFLOOR": "1 7 8 16 24 32 64 128 256",
+   "G_SAVGCEIL": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.MULH": {
+   "G_UMULH": "1 7 8 16 24 32 64 128 256",
+   "G_SMULH": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.UDIV": {
+   "G_UDIV": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SDIV": {
+   "G_SDIV": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.UREM": {
+   "G_UREM": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SREM": {
+   "G_SREM": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.ADDSUB_SAT": {
+   "G_UADDSAT": "1 7 8 16 24 32 64 128 256",
+   "G_SADDSAT": "1 7 8 16 24 32 64 128 256",
+   "G_USUBSAT": "1 7 8 16 24 32 64 128 256",
+   "G_SSUBSAT": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.CLMUL": {
+   "G_CLMUL": "1 7 8 16 24 32 64 128 256",
+   "G_CLMULH": "1 7 8 16 24 32 64 128 256",
+   "G_CLMULR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.ABS": {
+   "G_ABS": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.BITREVERSE": {
+   "G_BITREVERSE": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.BSWAP": {
+   "G_BSWAP": "16 32 64 128 256"
+  },
+  "S.FREEZE": {
+   "G_FREEZE": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.BARRIER": {
+   "G_CONSTANT_FOLD_BARRIER": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SHL": {
+   "G_SHL": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SHR": {
+   "G_LSHR": "1 7 8 16 24 32 64 128 256",
+   "G_ASHR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.ROTATE": {
+   "G_ROTL": "1 7 8 16 24 32 64 128 256",
+   "G_ROTR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SHL_SAT": {
+   "G_USHLSAT": "1 7 8 16 24 32 64 128 256",
+   "G_SSHLSAT": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.COUNT": {
+   "G_CTPOP": "1 7 8 16 24 32 64 128 256",
+   "G_CTLZ": "1 7 8 16 24 32 64 128 256",
+   "G_CTTZ": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.CTLS": {
+   "G_CTLS": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.COUNT_ZP": {
+   "G_CTLZ_ZERO_POISON": "1 7 8 16 24 32 64 128 256",
+   "G_CTTZ_ZERO_POISON": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.FUNNEL": {
+   "G_FSHL": "1 7 8 16 24 32 64 128 256",
+   "G_FSHR": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.ICMP.s1": {
+   "G_ICMP": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.CMP3": {
+   "G_SCMP": "1 7 8 16 24 32 64 128 256",
+   "G_UCMP": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SELECT.s1": {
+   "G_SELECT": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.OVERFLOW": {
+   "G_UADDO": "1 7 8 16 24 32 64 128 256",
+   "G_SADDO": "1 7 8 16 24 32 64 128 256",
+   "G_USUBO": "1 7 8 16 24 32 64 128 256",
+   "G_SSUBO": "1 7 8 16 24 32 64 128 256",
+   "G_UMULO": "1 7 8 16 24 32 64 128 256",
+   "G_SMULO": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.UDIVREM": {
+   "G_UDIVREM": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.SDIVREM": {
+   "G_SDIVREM": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.CARRY": {
+   "G_UADDE": "1 7 8 16 24 32 64 128 256",
+   "G_SADDE": "1 7 8 16 24 32 64 128 256",
+   "G_USUBE": "1 7 8 16 24 32 64 128 256",
+   "G_SSUBE": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.CONSTANT": {
+   "G_CONSTANT": "1 7 8 16 24 32 64 128 256"
+  },
+  "S.IMPLICIT_DEF": {
+   "G_IMPLICIT_DEF": ""
+  }
+ },
+ "shapes": {
+  "V.BUILD": {
+   "G_BUILD_VECTOR": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.BUILD_TRUNC": {
+   "G_BUILD_VECTOR_TRUNC": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.CONCAT": {
+   "G_CONCAT_VECTORS": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.SPLAT": {
+   "G_SPLAT_VECTOR": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.INSERT_SUBVECTOR": {
+   "G_INSERT_SUBVECTOR": "2 3 4 x 1 7 8 16 32 64 128"
+  },
+  "V.EXTRACT_SUBVECTOR": {
+   "G_EXTRACT_SUBVECTOR": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.INSERT_ELT": {
+   "G_INSERT_VECTOR_ELT": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.EXTRACT_ELT": {
+   "G_EXTRACT_VECTOR_ELT": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.SHUFFLE": {
+   "G_SHUFFLE_VECTOR": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.BITCAST": {
+   "G_BITCAST": "2 x 1 7 8 16 32 64 128; 3 4 x 1 7 8 16 32 64; 8 x 1 7 8 16 32"
+  },
+  "V.UNMERGE": {
+   "G_UNMERGE_VALUES": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.UNMERGE.regroup": {
+   "G_UNMERGE_VALUES": "4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.FREEZE": {
+   "G_FREEZE": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.WRAP": {
+   "G_ADD": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SUB": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_MUL": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.LOGIC": {
+   "G_AND": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_OR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_XOR": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.MINMAX": {
+   "G_SMIN": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SMAX": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UMIN": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UMAX": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.SHIFT": {
+   "G_SHL": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_LSHR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_ASHR": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.TRUNC": {
+   "G_TRUNC": "2 3 4 8 16 x 7 8 16 32 64 128"
+  },
+  "V.ZEXT": {
+   "G_ZEXT": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.SEXT": {
+   "G_SEXT": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.ANYEXT": {
+   "G_ANYEXT": ""
+  },
+  "V.ICMP": {
+   "G_ICMP": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "V.SELECT.lane": {
+   "G_SELECT": "2 3 4 x 1 7 8 16 32 64 128"
+  },
+  "V.SELECT.lane.wide": {
+   "G_SELECT": ""
+  },
+  "V.SELECT.whole": {
+   "G_SELECT": "2 3 4 x 1 7 8 16 32 64 128"
+  },
+  "V.SELECT.whole.wide": {
+   "G_SELECT": ""
+  },
+  "V.REDUCE.same": {
+   "G_VECREDUCE_ADD": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_MUL": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_AND": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_OR": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_XOR": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_SMAX": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_SMIN": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_UMAX": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_VECREDUCE_UMIN": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "V.REDUCE.wide": {
+   "G_VECREDUCE_ADD": "",
+   "G_VECREDUCE_MUL": "",
+   "G_VECREDUCE_AND": "",
+   "G_VECREDUCE_OR": "",
+   "G_VECREDUCE_XOR": "",
+   "G_VECREDUCE_SMAX": "",
+   "G_VECREDUCE_SMIN": "",
+   "G_VECREDUCE_UMAX": "",
+   "G_VECREDUCE_UMIN": ""
+  },
+  "PRES.VECTOR.elementwise": {
+   "G_ABS": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_ABDS": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_ABDU": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UAVGFLOOR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UAVGCEIL": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SAVGFLOOR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SAVGCEIL": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UADDSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SADDSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_USUBSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SSUBSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_USHLSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SSHLSAT": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UMULH": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SMULH": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_CLMUL": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_CLMULH": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_CLMULR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_ROTL": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_ROTR": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_FSHL": "2 3 4 x 1 7 8 16 32 64 128",
+   "G_FSHR": "2 3 4 x 1 7 8 16 32 64 128",
+   "G_BSWAP": "2 3 4 8 16 x 16 32 64 128",
+   "G_BITREVERSE": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTPOP": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTLZ": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTTZ": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTLS": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTLZ_ZERO_POISON": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_CTTZ_ZERO_POISON": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_SEXT_INREG": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_TRUNC_SSAT_S": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_TRUNC_SSAT_U": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_TRUNC_USAT_U": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_SCMP": "2 3 4 8 x 7 8 16 32 64 128",
+   "G_UCMP": "2 3 4 8 x 7 8 16 32 64 128",
+   "G_CONSTANT_FOLD_BARRIER": "2 3 4 8 16 x 1 7 8 16 32 64 128",
+   "G_ASSERT_SEXT": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_ASSERT_ZEXT": "2 3 4 8 16 x 7 8 16 32 64 128"
+  },
+  "PRES.ASSERT_ALIGN.vector": {
+   "G_ASSERT_ALIGN": "2 3 4 8 16 x 1 7 8 16 32 64 128"
+  },
+  "PRES.VECTOR.division": {
+   "G_SDIV": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_UDIV": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_SREM": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_UREM": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_SDIVREM": "2 3 4 8 16 x 7 8 16 32 64 128",
+   "G_UDIVREM": "2 3 4 8 16 x 7 8 16 32 64 128"
+  },
+  "PRES.VECTOR.multi": {
+   "G_UADDO": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SADDO": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_USUBO": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SSUBO": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_UMULO": "2 3 4 8 x 1 7 8 16 32 64 128",
+   "G_SMULO": "2 3 4 8 x 1 7 8 16 32 64 128"
+  },
+  "PRES.VECTOR.carry": {
+   "G_UADDE": "2 3 4 x 1 7 8 16 32 64 128",
+   "G_SADDE": "2 3 4 x 1 7 8 16 32 64 128",
+   "G_USUBE": "2 3 4 x 1 7 8 16 32 64 128",
+   "G_SSUBE": "2 3 4 x 1 7 8 16 32 64 128"
+  }
  }
 }

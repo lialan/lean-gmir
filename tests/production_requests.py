@@ -86,7 +86,7 @@ COMPARED = """
 EXCLUDED = dict(
     test_coverage="It reads the declarations and the case tables. It gives no request.",
     test_families="Its requests need a family that the other checkout does not have, or they test verdicts.py itself.",
-    test_form_inventory="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers. "
+    test_forms="Its functions are the boundary of a rule that Phase 2.7 F0 changed, so an older checkout has other answers. "
                         "The inventory docs/phase26/coverage.json has the answers to the probes, and `form_probes.py check` compares them.",
     test_gisel_ops="It calls the parser of rewrites. It gives no request.",
     test_live_pr="`verify --pr` with a local repository: the PR numbers and the commits are random, and the answer names "

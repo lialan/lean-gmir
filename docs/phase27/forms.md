@@ -1,7 +1,7 @@
 # F0 forms of Phase 2.7
 
 `python3 -B -S tests/form_probes.py table` makes this file from [coverage.json](../phase26/coverage.json), and
-[test_form_inventory.py](../../tests/test_form_inventory.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.
+[test_forms.py](../../tests/test_forms.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.
 
 | Class | Forms | Opcodes with this first class |
 | --- | --- | --- |
@@ -18,8 +18,8 @@
 | --- | --- | --- | --- | --- | --- |
 | `S.CONSTANT` | CONSTANT | B | 27B01, 27B16, 27B17 | 1 PROVED | 1 PROVED |
 | `S.IMPLICIT_DEF` | IMPLICIT_DEF | B | 27B01, 27B16, 27B17, 27A15 | 1 PROVED | 1 UNSUPPORTED |
-| `S.FREEZE` | FREEZE | B | 27B01, 27B16, 27B17, 27A16 | 1 PROVED | 1 PROVED |
-| `S.ANYEXT` | ANYEXT | B | 27B01, 27B16, 27B17, 27B12 | 3 PROVED | 3 PROVED, 1 UNSUPPORTED |
+| `S.FREEZE` | FREEZE | B | 27B01, 27B16, 27B17, 27A16 | 1 PROVED | 2 PROVED, 1 UNSUPPORTED |
+| `S.ANYEXT` | ANYEXT | B | 27B01, 27B16, 27B17, 27B12 | 3 PROVED | 5 PROVED, 1 REFUTED, 2 UNSUPPORTED |
 | `S.ASSERT_EXT` | ASSERT_SEXT ASSERT_ZEXT | A, B | 27B01, 27B16, 27B17, 27A14, 27A15, 27A17 | 2 UNSUPPORTED | 2 PROVED |
 | `S.ASSERT_ALIGN.int` | ASSERT_ALIGN | A, B | 27B01, 27B16, 27B17, 27A14 | 1 UNSUPPORTED | 1 PROVED |
 | `S.BARRIER` | CONSTANT_FOLD_BARRIER | B | 27B01, 27B16, 27B17, 27B15 | 1 UNSUPPORTED | 1 PROVED |
@@ -89,7 +89,7 @@
 | `V.UNMERGE` | UNMERGE_VALUES | C | 27C04, 27C15 | 2 UNSUPPORTED | 2 PROVED |
 | `V.UNMERGE.regroup` | UNMERGE_VALUES | C | 27C15, 27C16 | 1 UNSUPPORTED | 1 PROVED |
 | `V.PHI` | PHI | C | 27C17, 27A13 | 1 UNSUPPORTED | - |
-| `V.FREEZE` | FREEZE | C | 27C03, 27C17 | 1 UNSUPPORTED | 1 PROVED |
+| `V.FREEZE` | FREEZE | C | 27C03, 27C17 | 1 UNSUPPORTED | 3 PROVED, 1 REFUTED |
 | `V.WRAP` | ADD SUB MUL | C | 27C10, 27C20, 27C11 | 9 UNSUPPORTED | 9 PROVED |
 | `V.LOGIC` | AND OR XOR | C | 27C10, 27C20 | 4 UNSUPPORTED | 4 PROVED |
 | `V.MINMAX` | SMIN SMAX UMIN UMAX | C | 27C10, 27C20 | 4 UNSUPPORTED | 4 PROVED |
@@ -112,11 +112,11 @@
 | --- | --- | --- | --- | --- |
 | `PRES.PHI.scalar` | PHI | Section 8 says to preserve PHI and existing control flow. | 1 PROVED | - |
 | `PRES.BRANCH.s1` | BR BRCOND | Section 8 says to preserve existing supported control flow. The condition has 1 bit. A branch on poison is immediate UB. A wider condition is S.BRCOND.wide. | 2 PROVED | - |
-| `PRES.VECTOR.elementwise` | ABS ABDS ABDU UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL UADDSAT SADDSAT USUBSAT SSUBSAT USHLSAT SSHLSAT UMULH SMULH CLMUL CLMULH CLMULR ROTL ROTR FSHL FSHR BSWAP BITREVERSE CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SEXT_INREG TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U SCMP UCMP CONSTANT_FOLD_BARRIER ASSERT_SEXT ASSERT_ZEXT | The rewrite path supports this form, and no mandatory list has it. Section 9 lists the element-wise core, and these opcodes are not in it. | 39 UNSUPPORTED | 39 PROVED |
+| `PRES.VECTOR.elementwise` | ABS ABDS ABDU UAVGFLOOR UAVGCEIL SAVGFLOOR SAVGCEIL UADDSAT SADDSAT USUBSAT SSUBSAT USHLSAT SSHLSAT UMULH SMULH CLMUL CLMULH CLMULR ROTL ROTR FSHL FSHR BSWAP BITREVERSE CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON SEXT_INREG TRUNC_SSAT_S TRUNC_SSAT_U TRUNC_USAT_U SCMP UCMP CONSTANT_FOLD_BARRIER ASSERT_SEXT ASSERT_ZEXT | The rewrite path supports this form, and no mandatory list has it. Section 9 lists the element-wise core, and these opcodes are not in it. | 78 UNSUPPORTED | 78 PROVED |
 | `PRES.ASSERT_ALIGN.vector` | ASSERT_ALIGN | The MachineVerifier permits a vector of integers, and the rewrite path expands the assertion for each lane (integration/fixed.py). No package lists the form. | 1 UNSUPPORTED | 1 PROVED |
-| `PRES.VECTOR.division` | SDIV UDIV SREM UREM SDIVREM UDIVREM | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes vector division from completion through scalar support. One zero or poison divisor lane is immediate UB for the complete operation. | 6 UNSUPPORTED | 6 PROVED |
-| `PRES.VECTOR.multi` | UADDO SADDO USUBO SSUBO UMULO SMULO | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes more multi-result vector forms. | 6 UNSUPPORTED | 6 PROVED |
-| `PRES.VECTOR.carry` | UADDE SADDE USUBE SSUBE | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes more multi-result vector forms. The form is legal for each of the four opcodes: pinned tests use each of them with vectors, and the legalizer splits each of them into lanes. | 4 UNSUPPORTED | 4 PROVED |
+| `PRES.VECTOR.division` | SDIV UDIV SREM UREM SDIVREM UDIVREM | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes vector division from completion through scalar support. One zero or poison divisor lane is immediate UB for the complete operation. | 27 UNSUPPORTED | 18 PROVED, 21 UNSUPPORTED |
+| `PRES.VECTOR.multi` | UADDO SADDO USUBO SSUBO UMULO SMULO | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes more multi-result vector forms. | 12 UNSUPPORTED | 12 PROVED |
+| `PRES.VECTOR.carry` | UADDE SADDE USUBE SSUBE | The rewrite path supports this form, and no mandatory list has it. Section 9 excludes more multi-result vector forms. The form is legal for each of the four opcodes: pinned tests use each of them with vectors, and the legalizer splits each of them into lanes. | 8 UNSUPPORTED | 8 PROVED |
 | `PRES.IMPLICIT_DEF.vector` | IMPLICIT_DEF | A local statement expands a vector G_IMPLICIT_DEF to lanes and accepts it as the source of G_FREEZE (integration/frozen.py). A store model accepts it as padding (integration/models.py). Section 9 asks to keep the freeze support. | 1 UNSUPPORTED | 1 PROVED |
 | `PRES.VECTOR_COMPRESS.adapter` | VECTOR_COMPRESS | The research adapter integration/vectors.py expands this opcode to selects and checks the expansion. Its tests (tests/test_vectors.py) need the checkout of the rule synthesizer, so no run of this repository alone measures it. No production path accepts the opcode. | - | - |
 | `PRES.FP` | FNEG FABS FCOPYSIGN FPEXT FPTRUNC FPTOSI FPTOUI FPTOSI_SAT FPTOUI_SAT SITOFP UITOFP FCMP IS_FPCLASS | The rewrite path supports this form, and no mandatory list has it. Floating point is phase 2.9. | 13 UNSUPPORTED | 13 PROVED |
@@ -138,8 +138,8 @@
 | `DEF.FP.reduction` | VECREDUCE_SEQ_FADD VECREDUCE_SEQ_FMUL VECREDUCE_FADD VECREDUCE_FMUL VECREDUCE_FMAX VECREDUCE_FMIN VECREDUCE_FMAXIMUM VECREDUCE_FMINIMUM VECREDUCE_FMAXIMUMNUM VECREDUCE_FMINIMUMNUM | Floating reductions are phase 2.9. | - | - |
 | `DEF.FP.strict` | STRICT_FADD STRICT_FSUB STRICT_FMUL STRICT_FDIV STRICT_FREM STRICT_FMA STRICT_FSQRT STRICT_FLDEXP STRICT_FCMP STRICT_FCMPS | Strict floating point has side effects and stays outside the core claim. | - | - |
 | `DEF.FP.env` | GET_FPENV SET_FPENV RESET_FPENV GET_FPMODE SET_FPMODE RESET_FPMODE GET_ROUNDING SET_ROUNDING | These opcodes read or write the floating-point environment. | - | - |
-| `DEF.MEMORY` | LOAD SEXTLOAD ZEXTLOAD FPEXTLOAD INDEXED_LOAD INDEXED_SEXTLOAD INDEXED_ZEXTLOAD STORE FPTRUNCSTORE INDEXED_STORE MEMCPY MEMCPY_INLINE MEMMOVE MEMSET BZERO MEMSET_INLINE PREFETCH | Sequential memory is phase 2.8. Loads can stay as diagnostics. Some shape-specific models of the rewrite path contain loads and stores (integration/models.py), and that support is to be preserved. For an atomic or volatile access see DEF.MEMORY.ordered. | 3 UNSUPPORTED | - |
-| `DEF.MEMORY.ordered` | LOAD SEXTLOAD ZEXTLOAD STORE | An atomic access with an ordinary opcode is deferred to multi-wave verification (docs/verification-scope.md). A volatile access is an effect without a model. Both stay refused. They are never erased and never pure. | - | - |
+| `DEF.MEMORY` | LOAD SEXTLOAD ZEXTLOAD FPEXTLOAD INDEXED_LOAD INDEXED_SEXTLOAD INDEXED_ZEXTLOAD STORE FPTRUNCSTORE INDEXED_STORE MEMCPY MEMCPY_INLINE MEMMOVE MEMSET BZERO MEMSET_INLINE PREFETCH | Sequential memory is phase 2.8. Loads can stay as diagnostics. Some shape-specific models of the rewrite path contain loads and stores (integration/models.py), and that support is to be preserved. For an atomic or volatile access see DEF.MEMORY.ordered. | 2 UNSUPPORTED | - |
+| `DEF.MEMORY.ordered` | LOAD SEXTLOAD ZEXTLOAD STORE | An atomic access with an ordinary opcode is deferred to multi-wave verification (docs/verification-scope.md). A volatile access is an effect without a model. Both stay refused. They are never erased and never pure. | 8 UNSUPPORTED | - |
 | `DEF.ATOMIC` | ATOMIC_CMPXCHG_WITH_SUCCESS ATOMIC_CMPXCHG ATOMICRMW_XCHG ATOMICRMW_ADD ATOMICRMW_SUB ATOMICRMW_AND ATOMICRMW_NAND ATOMICRMW_OR ATOMICRMW_XOR ATOMICRMW_MAX ATOMICRMW_MIN ATOMICRMW_UMAX ATOMICRMW_UMIN ATOMICRMW_FADD ATOMICRMW_FSUB ATOMICRMW_FMAX ATOMICRMW_FMIN ATOMICRMW_FMAXIMUM ATOMICRMW_FMINIMUM ATOMICRMW_FMAXIMUMNUM ATOMICRMW_FMINIMUMNUM ATOMICRMW_UINC_WRAP ATOMICRMW_UDEC_WRAP ATOMICRMW_USUB_COND ATOMICRMW_USUB_SAT FENCE | deferred to multi-wave verification: the result of an atomic access depends on the order of the agents, and a fence orders accesses for other agents (docs/verification-scope.md). The forms stay refused. They are never erased and never pure. | 26 UNSUPPORTED | - |
 | `DEF.ADDRESS` | ADDRSPACE_CAST FRAME_INDEX GLOBAL_VALUE PTRAUTH_GLOBAL_VALUE CONSTANT_POOL BLOCK_ADDR JUMP_TABLE DYN_STACKALLOC STACKSAVE STACKRESTORE VASTART VAARG | These opcodes make or use addresses, or change the stack. | - | - |
 | `DEF.CONTROL` | BRINDIRECT BRJT INVOKE_REGION_START | Indirect control flow and exception regions are outside the supported control flow. | - | - |

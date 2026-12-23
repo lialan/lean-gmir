@@ -1,12 +1,6 @@
 #!/usr/bin/env python3
 """One small input for each opcode of each legal form in docs/phase26/coverage.json (Phase 2.7, F0), and what the product says.
 
-    lake env python3 -B -S tests/form_probes.py measure OUT [--llc LLC]
-    python3 -B -S tests/form_probes.py check OUT             compare a measurement with the inventory
-    python3 -B -S tests/form_probes.py record OUT            write a measurement to the inventory, and make the table again
-    python3 -B -S tests/form_probes.py table                 make docs/phase27/forms.md from the inventory
-    python3 -B -S tests/form_probes.py scan [--llc LLC]      only the reader and MachineVerifier, as text
-
 A probe is one instruction with its operands. It becomes two inputs of the product:
 - a function, for `gmir diff`. The probed instruction is the same on both sides and its results are outputs. The two
   sides differ in an independent calculation, `(n & 255) & 15` against `n & 15`. So PROVED says that the function
@@ -14,44 +8,75 @@ A probe is one instruction with its operands. It becomes two inputs of the produ
   instruction. In a third snapshot the mask is wrong, so no answer may be PROVED.
 - a rewrite with the instruction on both sides, for `gmir verify`. PROVED says that the local path accepts the form.
 
-`measure` runs both, `llc -run-pass=none -verify-machineinstrs` and the width scan, and writes OUT/baseline.json. Nothing here
-is evidence for an acceptance case of Phase 2.7.
+Make the output of the product first. tests/verdicts.py runs the commands, also strict replay of each output:
+
+    python3 -B -S tests/form_probes.py inputs IN                        IN must not exist
+    lake env python3 -B -S tests/verdicts.py record . IN OUT --replay
+    python3 -B -S tests/form_probes.py verifier --llc LLC > VERIFIER    what MachineVerifier says about each function
+
+Then read it. These commands start no command of the product, and they write nothing into the output:
+
+    python3 -B -S tests/form_probes.py check IN OUT READ --verifier VERIFIER     compare it with the inventory
+    python3 -B -S tests/form_probes.py record IN OUT READ --verifier VERIFIER    write it to the inventory
+
+`check` and `record` fail if a claim has no evidence of its own that strict replay accepted (`verdicts.faults`), if an
+answer is not the answer to its probe, or if MachineVerifier does not agree with `Probe.illegal`. READ gets verdicts.json.
+
+    lake env python3 -B -S tests/form_probes.py domains                 compare the types that the two readers accept
+    python3 -B -S tests/form_probes.py table                            make docs/phase27/forms.md from the inventory
+    python3 -B -S tests/form_probes.py scan [--llc LLC]                 only the function reader and MachineVerifier, as text
+
+Nothing here is evidence for an acceptance case of Phase 2.7.
 """
 import argparse
 from collections import Counter, namedtuple
 from concurrent.futures import ThreadPoolExecutor
+import copy
+import hashlib
 import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 import region_fixtures as fx
 from region_graph import Invalid, Unsupported
 import region_program
 from region_replay import project
+import mir
+import verdict
+import verdicts
+from worker import exchange
 
 INVENTORY = fx.ROOT / "docs/phase26/coverage.json"
 TABLE = fx.ROOT / "docs/phase27/forms.md"
 WIDTHS = (1, 7, 8, 16, 24, 32, 64, 128, 256)
+LANES = (2, 3, 4, 8, 16)
+ELEMENTS = (1, 7, 8, 16, 32, 64, 128)
+# How many functions one `gmir diff` gets, and how many rewrites one `gmir verify` gets.
+FUNCTIONS, REWRITES = 110, 60
 MEASUREMENT = dict(
     tool="tests/form_probes.py", record="docs/phase27/g0-f0.md",
     environment="amdgcn-amd-amdhsa, gfx1250, +wavefrontsize32, little-endian",
     fields="`measured` in each form has the answers to its probes. `function`: `gmir diff --forward` for a function that has the instruction on both "
            "sides, with a correct change of another instruction. `mutant`: the same with a wrong change. `rewrite`: `gmir verify` for the rewrite with "
-           "the instruction on both sides. `widths` has the widths that the function reader accepts, of " + ", ".join(map(str, WIDTHS)) + " bits.",
+           "the instruction on both sides, or for the text of the probe. `verifier`: the error of MachineVerifier, for the forms that are not legal.",
+    domains="Which types the two readers accept, without a proof. `widths`: the function reader, for each scalar opcode with operands of one width, of "
+            + ", ".join(map(str, WIDTHS)) + " bits. `rewriteWidths`: the rewrite reader for the same instructions. A division has the line `undefined "
+            "division` there. `shapes`: the rewrite reader for each vector opcode, as `lanes x element bits`, of " + ", ".join(map(str, LANES)) +
+            " lanes and " + ", ".join(map(str, ELEMENTS)) + " bits. `shaped` in the tool has the meaning of the two numbers for each form.",
     meaning="PROVED in `function` and REFUTED in `mutant` are claims about the function. REGIONS_PROVED and REGIONS_REFUTED are about the other "
-            "instruction only. No answer here discharges an acceptance case.")
+            "instruction only. An accepted type is no proof. No answer here discharges an acceptance case.")
 # form       the family in coverage.json
 # name       unique, for example G_ADD or G_ADD-nuw
 # inputs     the types of %x, %y, %z, %w
 # body       the definitions. The operands have no type
 # outputs    (register, type) of each result
-# function   False: the form is only a question for the reader of rewrites
 # text       the rewrite, if it is not made from the body. None: a rewrite cannot have the form
-# legal      False: MachineVerifier or the parser of the pin rejects the form
-Probe = namedtuple("Probe", "form name inputs body outputs text legal blocks", defaults=("", True, False))
+# illegal    the error of MachineVerifier, if the form is not legal in the pin
+Probe = namedtuple("Probe", "form name inputs body outputs text illegal blocks", defaults=("", "", False))
 
 
 def bits(ty):
@@ -136,9 +161,9 @@ def rewrite(probe):
     """The standalone rewrite with the probed instruction on both sides, or None."""
     if probe.text is None or probe.blocks:
         return None
-    if probe.text:
+    if probe.text and not probe.body:
         return probe.text
-    head = "inputs " + ", ".join(f"%{n}:_({t})" for n, t in zip("xyzw", probe.inputs)) + "\n" if probe.inputs else ""
+    head = probe.text + "\n" if probe.text else "inputs " + ", ".join(f"%{n}:_({t})" for n, t in zip("xyzw", probe.inputs)) + "\n" if probe.inputs else ""
     side = "\n".join(s.strip() for s in probe.body.splitlines() if s.strip()) + "\nret " + ", ".join(f"%{n}" for n, _ in probe.outputs)
     return f"{head}{side}\n=>\n{side}\n"
 
@@ -225,12 +250,28 @@ def build():
     # In a rewrite the extension must be inside, because the reader accepts it only below an operation that ignores the high bits.
     add("S.ANYEXT", "G_ANYEXT-masked", ("i8",), "%a:_(i32) = G_ANYEXT %x\n%k:_(i32) = G_CONSTANT i32 255\n%r:_(i32) = G_AND %a, %k", r32)
     add("S.ANYEXT", "G_ANYEXT-ignored", ("i8",), "%a:_(i32) = G_ANYEXT %x\n%r:_(i32) = G_SEXT_INREG %a, 8", r32)
-    # The two shapes below have their own models (integration/models.py), before the general reader.
-    add("S.ANYEXT", "G_ANYEXT-widen-rotate", xy, "", (), text=(fx.ROOT / "examples/widen-rotr.mir").read_text())
+
+    def text(form, name, rewrite):
+        add(form, name, (), "", (), text=rewrite)
+
+    def example(name):
+        return (fx.ROOT / f"examples/{name}.mir").read_text()
+    # One extension at the end of each side: the reader compares the low bits only (`terminal` in integration/fixed.py).
+    ends = "inputs %x:_(i8)\n%a:_(i16) = G_ANYEXT %x\nret %a\n=>\n%b:_(i8) = G_XOR %x, i8 {}\n%c:_(i16) = G_ANYEXT %b\nret %c\n"
+    text("S.ANYEXT", "G_ANYEXT-terminal", ends.format(0))
+    text("S.ANYEXT", "G_ANYEXT-terminal-wrong", ends.format(1))
+    text("S.ANYEXT", "G_ANYEXT-terminal-one-side", ends.format(0).replace("G_ANYEXT", "G_ZEXT", 1))
+    # These shapes have their own models (integration/models.py), before the general reader.
+    text("S.ANYEXT", "G_ANYEXT-widen-rotate", example("widen-rotr"))
+    text("S.ANYEXT", "G_ANYEXT-pack", example("pack-bf16"))
     for flag in ("", "nuw", "nsw"):
         add("S.TRUNC", "G_TRUNC" + (flag and "-" + flag), x32, f"%r:_(i8) = {flag} G_TRUNC %x".replace("  ", " "), [("r", "i8")])
     for op in ("SSAT_S", "SSAT_U", "USAT_U"):
         add("S.TRUNC_SAT", f"G_TRUNC_{op}", x32, f"%r:_(i8) = G_TRUNC_{op} %x", [("r", "i8")])
+    # A freeze in a rewrite has its own decoder (integration/frozen.py). It accepts no calculation.
+    side = "%a:_(i32) = G_ADD %x, i32 1\n%r:_(i32) = G_FREEZE %a\nret %r\n"
+    text("S.FREEZE", "G_FREEZE-computed", f"inputs %x:_(i32)\n{side}=>\n{side}")
+    text("S.FREEZE", "G_FREEZE-truncated", example("freeze-trunc"))
     add("S.SEXT_INREG", "G_SEXT_INREG", x32, "%r:_(i32) = G_SEXT_INREG %x, 8", r32)
     for op in ("SEXT", "ZEXT"):
         add("S.ASSERT_EXT", f"G_ASSERT_{op}", x32, f"%r:_(i32) = G_ASSERT_{op} %x, 8", r32)
@@ -253,7 +294,7 @@ def build():
         add("AMB.BFX_RANGE", f"G_{op}-beyond", x32, constant.format(31, 2, op), r32)
         add("AMB.BFX_RANGE", f"G_{op}-empty", x32, constant.format(0, 0, op), r32)
         add("AMB.BFX_VECTOR_RANGE", f"G_{op}", ("i32", v2, v2), f"%r:_(i32) = G_{op} %x, %y, %z", r32)
-        add("INAPP.BFX.vector", f"G_{op}", (v2, "i32", "i32"), f"%r:_({v2}) = G_{op} %x, %y, %z", rv, legal=False)
+        add("INAPP.BFX.vector", f"G_{op}", (v2, "i32", "i32"), f"%r:_({v2}) = G_{op} %x, %y, %z", rv, illegal="Bitfield extraction is not supported on vectors")
     add("S.EXTRACT", "G_EXTRACT", x32, "%r:_(i8) = G_EXTRACT %x, 8", [("r", "i8")])
     add("S.INSERT", "G_INSERT", ("i32", "i8"), "%r:_(i32) = G_INSERT %x, %y, 8", r32)
     for form, ops in COUNTS.items():
@@ -274,7 +315,7 @@ def build():
         add("S.UNMERGE", f"G_UNMERGE_VALUES-{count}", (total,), f"{names} = G_UNMERGE_VALUES %x", [(p[1:], f"i{w}") for p in parts])
         same = "\n".join(f"%p{k}:_(i{w}) = G_ADD %x, %x" for k in range(count))
         add("S.MERGE", f"G_MERGE_VALUES-{count}", (f"i{w}",), f"{same}\n%r:_({total}) = G_MERGE_VALUES " + ", ".join(parts), [("r", total)])
-    add("S.BITCAST", "G_BITCAST", x32, "%f:_(f32) = G_BITCAST %x\n%r:_(i32) = G_BITCAST %f", r32)
+    add("S.BITCAST", "G_BITCAST", x32, "%s:_(s32) = G_BITCAST %x\n%r:_(i32) = G_BITCAST %s", r32)
     add("BRIDGE.COPY", "COPY", x32, "%r:_(i32) = COPY %x", r32)
     add("BRIDGE.COPY", "COPY-vector", (v2,), f"%r:_({v2}) = COPY %x", rv)
     # A type that is smaller than the register. The register class of the target permits it.
@@ -315,6 +356,10 @@ def build():
         [("r", "<2 x i16>"), ("s", "<2 x i16>")])
     add("V.UNMERGE.regroup", "G_UNMERGE_VALUES", (v4,), "%r:_(i32), %s:_(i32) = G_UNMERGE_VALUES %x", [("r", "i32"), ("s", "i32")])
     add("V.FREEZE", "G_FREEZE", (v2,), f"%r:_({v2}) = G_FREEZE %x", rv)
+    # Lanes of 1024 bits: only the decoder for freezes accepts this width.
+    text("V.FREEZE", "G_FREEZE-s1024", example("freeze-lanes"))
+    text("V.FREEZE", "G_FREEZE-s1024-wrong", example("freeze-lanes").replace("ret %a, %b, %a", "ret %a, %b, %b", 1))
+    text("V.FREEZE", "G_FREEZE-shuffle", example("freeze-shuffle"))
     # The groups of a vector opcode with operands of one type, by operand count.
     for form, ops, flags in (("V.WRAP", "ADD SUB MUL", "nuw nsw"), ("V.LOGIC", "AND OR XOR", ""),
                              ("V.MINMAX", "SMIN SMAX UMIN UMAX", ""), ("V.SHIFT", "SHL LSHR ASHR", ""),
@@ -347,12 +392,18 @@ def build():
     for op in REDUCE.split():
         add("V.REDUCE.same", f"G_VECREDUCE_{op}", (v4,), f"%r:_(i16) = G_VECREDUCE_{op} %x", [("r", "i16")])
         add("V.REDUCE.wide", f"G_VECREDUCE_{op}", (v4,), f"%r:_(i32) = G_VECREDUCE_{op} %x", r32)
-    # Vector division needs a divisor that is a constant.
-    two = f"%k:_(i32) = G_CONSTANT i32 3\n%d:_({v2}) = G_BUILD_VECTOR %k, %k\n"
-    for op in "SDIV UDIV SREM UREM".split():
-        add("PRES.VECTOR.division", f"G_{op}", (v2,), two + f"%r:_({v2}) = G_{op} %x, %d", rv)
-    for op in ("SDIVREM", "UDIVREM"):
-        add("PRES.VECTOR.division", f"G_{op}", (v2,), two + f"%r:_({v2}), %s:_({v2}) = G_{op} %x, %d", [("r", v2), ("s", v2)])
+    # Vector division needs a divisor that cannot trap in any lane: a constant or a guard.
+    for op in "SDIV UDIV SREM UREM SDIVREM UDIVREM".split():
+        lhs, outs = (f"%r:_({v2}), %s:_({v2})", [("r", v2), ("s", v2)]) if op.endswith("DIVREM") else (f"%r:_({v2})", rv)
+        divisors = {"": (3, 3), "-lanes": (3, 7), "-zero-lane": (3, 0)} | ({"-minus-one-lane": (3, -1)} if op[0] == "S" else {})
+        for note, lanes in divisors.items():
+            made = "\n".join(f"%k{k}:_(i32) = G_CONSTANT i32 {c}" for k, c in enumerate(lanes))
+            add("PRES.VECTOR.division", f"G_{op}{note}", (v2,), f"{made}\n%d:_({v2}) = G_BUILD_VECTOR %k0, %k1\n{lhs} = G_{op} %x, %d", outs)
+        add("PRES.VECTOR.division", f"G_{op}-register", (v2, v2), f"{lhs} = G_{op} %x, %y", outs)
+        side = f"{lhs} = G_{op} %x, %y\nret " + ", ".join(f"%{n}" for n, _ in outs) + "\n"
+        types = f"inputs %x:_({v2}), %y:_({v2})\n"
+        text("PRES.VECTOR.division", f"G_{op}-guarded", f"{types}pre {op[0].lower()}divfits(%x, %y, 32)\n{side}=>\n{side}")
+        text("PRES.VECTOR.division", f"G_{op}-undefined", f"{mir.UNDEFINED}\n{types}{side}=>\n{side}")
     for op in OVERFLOW.split():
         add("PRES.VECTOR.multi", f"G_{op}", (v2, v2), f"%r:_({v2}), %s:_(<2 x i1>) = G_{op} %x, %y", [("r", v2), ("s", "<2 x i1>")])
         add("AMB.CARRY_WIDE", f"G_{op}", (v2, v2), f"%r:_({v2}), %s:_({v2}) = G_{op} %x, %y", [("r", v2), ("s", v2)])
@@ -378,7 +429,7 @@ def build():
     add("PRES.FP", "G_FCMP", ("f32", "f32"), "%r:_(i1) = G_FCMP floatpred(olt), %x, %y", [("r", "i1")])
     add("PRES.FP", "G_IS_FPCLASS", f32, "%r:_(i1) = G_IS_FPCLASS %x, 3", [("r", "i1")])
     for name in ("ldexp-sext", "frexp-sext"):
-        add("PRES.FP.models", "G_FLDEXP" if name[0] == "l" else "G_FFREXP", (), "", (), text=(fx.ROOT / f"examples/{name}.mir").read_text())
+        add("PRES.FP.models", "G_FLDEXP" if name[0] == "l" else "G_FFREXP", (), "", (), text=example(name))
     add("PRES.POINTER", "G_INTTOPTR", ("i64",), "%r:_(p0) = G_INTTOPTR %x", [("r", "p0")])
     add("PRES.POINTER", "G_PTRTOINT", ("p0",), "%r:_(i64) = G_PTRTOINT %x", [("r", "i64")])
     add("PRES.POINTER", "G_PTR_ADD", ("p0", "i64"), "%r:_(p0) = G_PTR_ADD %x, %y", [("r", "p0")])
@@ -427,10 +478,90 @@ def build():
         f"%r:_(i32), %s:_(i1) = G_ATOMIC_CMPXCHG_WITH_SUCCESS %z(p1), %x, %y {both}", [("r", "i32"), ("s", "i1")], text=None)
     add("DEF.ATOMIC", "G_FENCE", x32, "G_FENCE 5, 2\n%r:_(i32) = COPY %x", r32, text=None)
     add("DEF.MEMORY", "G_LOAD", ("p1",), "%r:_(i32) = G_LOAD %x(p1) :: (load (s32), addrspace 1)", r32, text=None)
-    add("DEF.MEMORY", "G_LOAD-volatile", ("p1",), "%r:_(i32) = G_LOAD %x(p1) :: (volatile load (s32), addrspace 1)", r32, text=None)
     add("DEF.MEMORY", "G_STORE", ("i32", "p1"), "G_STORE %x(i32), %y(p1) :: (store (s32), addrspace 1)\n%r:_(i32) = COPY %x", r32, text=None)
+    # Volatile accesses, and atomic accesses that have an ordinary opcode.
+    for note, before, order in (("volatile", "volatile ", ""), ("atomic", "", "monotonic ")):
+        for op, size in (("LOAD", 32), ("SEXTLOAD", 8), ("ZEXTLOAD", 8)):
+            add("DEF.MEMORY.ordered", f"G_{op}-{note}", ("p1",), f"%r:_(i32) = G_{op} %x(p1) :: ({before}load {order}(s{size}), addrspace 1)",
+                r32, text=None)
+        add("DEF.MEMORY.ordered", f"G_STORE-{note}", ("i32", "p1"),
+            f"G_STORE %x(i32), %y(p1) :: ({before}store {order}(s32), addrspace 1)\n%r:_(i32) = COPY %x", r32, text=None)
     add("DEF.EFFECT", "G_READCYCLECOUNTER", (), "%r:_(i64) = G_READCYCLECOUNTER", [("r", "i64")], text=None)
+    for p in [p for p in found.values() if p.form in ("PRES.VECTOR.elementwise", "PRES.VECTOR.multi", "PRES.VECTOR.carry")]:
+        put(shaped(p.form, p.name.removeprefix("G_"), 3, 16)._replace(name=f"{p.name}-3x16"))
     return found
+
+
+UNARY_LANES = "ABS BSWAP BITREVERSE CTPOP CTLZ CTTZ CTLS CTLZ_ZERO_POISON CTTZ_ZERO_POISON CONSTANT_FOLD_BARRIER FREEZE".split()
+
+
+def shaped(form, op, n, w):
+    """The probe of a vector opcode. `n` lanes of `w` bits are the type of the first vector operand, or of the result if no
+    operand is a vector. A cast goes to elements of 2w or w/2 bits. G_CONCAT_VECTORS and the subvectors have 2n lanes on the
+    other side. None: the opcode has no such shape."""
+    v, t, b = vector(n, w), f"i{w}", vector(n, 1)
+    double, half, twice = vector(n, 2 * w), vector(n, w // 2), vector(2 * n, w)
+    name = f"G_{op}"
+
+    def one(inputs, args, result=v, before=""):
+        return Probe(form, name, inputs, f"{before}%r:_({result}) = {name} {args}", (("r", result),))
+    if form in ("PRES.VECTOR.multi", "PRES.VECTOR.carry"):
+        carry = form.endswith("carry")
+        return Probe(form, name, (v, v, b) if carry else (v, v), f"%r:_({v}), %s:_({b}) = {name} %x, %y" + (", %z" if carry else ""),
+                     (("r", v), ("s", b)))
+    if form == "PRES.VECTOR.division":
+        both = op.endswith("DIVREM")
+        made = f"%k:_({t}) = G_CONSTANT {t} 3\n%d:_({v}) = G_BUILD_VECTOR " + ", ".join(["%k"] * n) + "\n"
+        return Probe(form, name, (v,), f"{made}%r:_({v})" + (f", %s:_({v})" if both else "") + f" = {name} %x, %d",
+                     (("r", v), ("s", v)) if both else (("r", v),))
+    if op in ("SEXT_INREG", "ASSERT_SEXT", "ASSERT_ZEXT"):
+        return one((v,), f"%x, {w // 2}")
+    if op == "ASSERT_ALIGN":
+        return one((v,), "%x, 2")
+    if op == "TRUNC" or op.startswith("TRUNC_"):
+        return one((v,), "%x", half) if w > 1 else None
+    if op in ("ZEXT", "SEXT", "ANYEXT"):
+        return one((v,), "%x", double)
+    if op in ("FSHL", "FSHR"):
+        return one((v, v, v), "%x, %y, %z")
+    if form == "V.ICMP":
+        return one((v, v), "intpred(slt), %x, %y", b)
+    if form.startswith("V.SELECT"):
+        kind = {"lane": b, "lane.wide": double, "whole": "i1", "whole.wide": "i32"}[form.removeprefix("V.SELECT.")]
+        return one((v, v, kind), "%z, %x, %y")
+    if form.startswith("V.REDUCE"):
+        return one((v,), "%x", t if form == "V.REDUCE.same" else f"i{2 * w}")
+    if op in ("BUILD_VECTOR", "BUILD_VECTOR_TRUNC"):
+        part = t if op == "BUILD_VECTOR" else f"i{2 * w}"
+        return Probe(form, name, (), f"%r:_({v}) = {name} " + ", ".join(f"%p{k}" for k in range(n)), (("r", v),),
+                     "inputs " + ", ".join(f"%p{k}:_({part})" for k in range(n)))
+    if op == "SPLAT_VECTOR":
+        return one((t,), "%x")
+    if op == "CONCAT_VECTORS":
+        return one((v, v), "%x, %y", twice)
+    if op == "INSERT_SUBVECTOR":
+        return one((twice, v), f"%x, %y, {n}", twice)
+    if op == "EXTRACT_SUBVECTOR":
+        return one((twice,), f"%x, {n}")
+    last = f"%k:_(i32) = G_CONSTANT i32 {n - 1}\n"
+    if op == "INSERT_VECTOR_ELT":
+        return one((v, t), "%x, %y, %k", before=last)
+    if op == "EXTRACT_VECTOR_ELT":
+        return one((v,), "%x, %k", t, before=last)
+    if op == "SHUFFLE_VECTOR":
+        return one((v, v), "%x, %y, shufflemask(" + ", ".join(str(2 * n - 1 - k) for k in range(n)) + ")")
+    if op == "BITCAST":
+        return one((v,), "%x", f"i{n * w}")
+    if op == "UNMERGE_VALUES":
+        regroup = form == "V.UNMERGE.regroup"
+        if regroup and (n % 2 or n < 4):
+            return None
+        k, part = (n // 2, f"i{2 * w}") if regroup else (n, t)
+        return Probe(form, name, (v,), ", ".join(f"%p{j}:_({part})" for j in range(k)) + f" = {name} %x",
+                     tuple((f"p{j}", part) for j in range(k)))
+    if op in UNARY_LANES:
+        return one((v,), "%x")
+    return one((v, v), "%x, %y")
 
 
 def module(probes, side):
@@ -469,13 +600,64 @@ def rejected(probe):
     return False
 
 
-def widths():
-    """Each scalar opcode with operands of one width: the widths that the function reader accepts."""
-    table = {}
+def accepted(texts):
+    """The texts that the rewrite reader accepts. Lean checks the types of each graph, in batches. No proof runs."""
+    graphs, good = [], set()
+    for text in texts:
+        try:
+            # `mir.read_rewrite` gives each graph to `mir.evaluate`, which starts one process. An answer with a diagnostic is a rejection.
+            with patch.object(mir, "evaluate", lambda dag, samples: graphs.append((text, copy.deepcopy(dag)))):
+                mir.read_rewrite(text)
+            good.add(text)
+        except (mir.Unsupported, mir.Invalid):
+            pass
+    for start in range(0, len(graphs), 200):
+        part = graphs[start:start + 200]
+        for (text, _), (row,) in zip(part, exchange([("evalBatch", [dict(dag=dag, samples=[])]) for _, dag in part]), strict=True):
+            if "diagnostic" in row:
+                good.discard(text)
+    return good
+
+
+def folded(rows):
+    """{lanes: element widths} as text. Lane counts with the same widths are together: `2 3 4 x 8 16; 8 x 8`."""
+    groups = {}
+    for n, row in rows.items():
+        if row:
+            groups.setdefault(" ".join(map(str, row)), []).append(str(n))
+    return "; ".join(f"{' '.join(ns)} x {row}" for row, ns in groups.items())
+
+
+def unfolded(text):
+    """The pairs (lanes, element width) of a text of `folded`."""
+    parts = [part.partition(" x ") for part in text.split("; ") if part]
+    return {(int(n), int(w)) for ns, _, ws in parts for n in ns.split() for w in ws.split()}
+
+
+# A rewrite cannot have the first form, and the second one has no production path.
+UNSHAPED = {"V.PHI", "PRES.VECTOR_COMPRESS.adapter"}
+
+
+def domains(doc):
+    """The types that the two readers accept, in the form of the inventory."""
+    widths, texts, shapes = {}, {}, {}
     for form, ops in SCALAR.items():
+        header = mir.UNDEFINED + "\n" if form in ("S.UDIV", "S.SDIV", "S.UREM", "S.SREM", "S.UDIVREM", "S.SDIVREM") else ""
         for op in ops.split():
-            table[f"{form}/G_{op}"] = {str(w): reader(scalar(form, op, w)) for w in WIDTHS}
-    return table
+            made = {w: scalar(form, op, w) for w in WIDTHS}
+            widths.setdefault(form, {})[f"G_{op}"] = [w for w in WIDTHS if reader(made[w]) is None]
+            texts.setdefault(form, {})[f"G_{op}"] = {w: header + rewrite(p) for w, p in made.items()}
+    for f in doc["forms"]:
+        if f["id"].startswith(("V.", "PRES.VECTOR", "PRES.ASSERT_ALIGN.vector")) and f["id"] not in UNSHAPED:
+            for op in f["opcodes"]:
+                made = {(n, w): shaped(f["id"], op.removeprefix("G_"), n, w) for n in LANES for w in ELEMENTS}
+                shapes.setdefault(f["id"], {})[op] = {k: rewrite(p) for k, p in made.items() if p}
+    good = accepted(dict.fromkeys(t for table in (texts, shapes) for row in table.values() for ts in row.values() for t in ts.values()))
+    return dict(
+        widths=widths,
+        rewriteWidths={f: {op: " ".join(str(w) for w in WIDTHS if ts[w] in good) for op, ts in row.items()} for f, row in texts.items()},
+        shapes={f: {op: folded({n: [w for w in ELEMENTS if ts.get((n, w)) in good] for n in LANES}) for op, ts in row.items()}
+                for f, row in shapes.items()})
 
 
 def tracked(text):
@@ -485,60 +667,158 @@ def tracked(text):
             .replace("  bb.0:\n", f"  bb.0:\n    liveins: {inputs}\n"))
 
 
+def compiler(llc):
+    """The version line and the digest of a compiler."""
+    done = subprocess.run([llc, "--version"], capture_output=True, text=True, check=True)
+    version = next(x.strip() for x in done.stdout.splitlines() if "LLVM version" in x)
+    with open(llc, "rb") as f:
+        return dict(version=version, sha256=hashlib.file_digest(f, "sha256").hexdigest())
+
+
 def verified(llc, probes):
-    """The error of `llc -run-pass=none -verify-machineinstrs` for each probe, or None."""
+    """The exit code and the errors of `llc -run-pass=none -verify-machineinstrs` for each probe. `disagreements` judges them."""
     with tempfile.TemporaryDirectory() as tmp:
         def one(name):
             path = Path(tmp) / f"{identifier(name)}.mir"
             path.write_text(tracked(module({"probe": probes[name]}, "before")))
             done = subprocess.run([llc, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", "/dev/null"],
                                   capture_output=True, text=True)
-            lines = [x for x in done.stderr.splitlines() if x.startswith("*** Bad") or "error:" in x]
-            if done.returncode and not lines:
-                raise RuntimeError(f"{name}: llc failed without a reason: {done.stderr[-600:]}")
-            return lines[0].strip("* ").split("error: ")[-1] if done.returncode else None
+            errors = re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M)
+            errors += ["parser: " + x for x in re.findall(r"error: (.*)$", done.stderr, re.M)]
+            return dict(code=done.returncode, errors=sorted(set(errors)), log=done.stderr[-600:].replace(tmp, "TMP") if done.returncode else "")
         with ThreadPoolExecutor(8) as pool:
-            return dict(zip(probes, pool.map(one, probes)))
+            return dict(compiler=compiler(llc), probes=dict(zip(probes, pool.map(one, probes))))
 
 
-def answers(out):
-    """A measurement in the form of the inventory: the probes of each form, and the widths of each scalar form."""
-    found = json.loads((out / "baseline.json").read_text())
-    forms, widths = {}, {}
-    for name, row in found["probes"].items():
-        form, _, probe = name.partition("/")
-        forms.setdefault(form, {})[probe] = {k: row[k][0] + (f" ({row[k][1]})" if row[k][1] else "")
-                                             for k in ("function", "mutant", "rewrite") if k in row}
-    for name, row in found["widths"].items():
-        form, _, op = name.partition("/")
-        widths.setdefault(form, {})[op] = [int(w) for w, reason in row.items() if reason is None]
-    return forms, widths
+def disagreements(places, found):
+    """Each probe for which the compiler does not agree with `Probe.illegal`, with the kind of the failure."""
+    rows = found["probes"]
+    want = {k: p["illegal"] for k, p in places.items() if "illegal" in p}
+    for k in sorted(want.keys() ^ rows.keys()):
+        yield f"verifier {k}: " + ("not measured" if k in want else "no such probe")
+    for k in sorted(want.keys() & rows.keys()):
+        code, errors = rows[k]["code"], rows[k]["errors"]
+        # The verifier ends with exit code 1, or with an abort (-6) in a compiler with assertions. Another signal is a crash.
+        if code < 0 and code != -6 or code and not errors:
+            yield f"verifier {k}: the tool failed with code {code} and gave no error about the input: {rows[k]['log'][-300:]}"
+        elif not code and errors:
+            yield f"verifier {k}: the tool accepted the input and gave errors: {errors}"
+        elif want[k] and not code:
+            yield f"verifier {k}: the form is not legal, and MachineVerifier accepts it. Expected: {want[k]}"
+        elif want[k] and errors != [want[k]]:
+            yield f"verifier {k}: expected the error {want[k]!r}, got {errors}"
+        elif errors and not want[k]:
+            yield f"verifier {k}: a legal input is rejected: {errors}"
 
 
-def compare(out):
+def make_inputs(out):
+    """Write the inputs with jobs.json for tests/verdicts.py, and probes.json: the place of each answer."""
+    probes = build()
+    out.mkdir(parents=True)
+    functions = {k: p for k, p in probes.items() if p.body}
+    places, jobs = {k: dict(illegal=p.illegal) if p.body else {} for k, p in probes.items()}, {}
+    alone = [k for k, p in functions.items() if rejected(p)]
+    rest = [k for k in functions if k not in alone]
+    groups = [(f"part{k // FUNCTIONS}", rest[k:k + FUNCTIONS]) for k in range(0, len(rest), FUNCTIONS)] + [(identifier(k), [k]) for k in alone]
+    for group, names in groups:
+        (out / group).mkdir()
+        for side in SIDES:
+            (out / group / f"{side}.mir").write_text(module({k: functions[k] for k in names}, side))
+        for side, key in (("after", "function"), ("wrong", "mutant")):
+            jobs[f"{group}-{side}"] = dict(command=["diff", f"{group}/before.mir", f"{group}/{side}.mir", "--forward"])
+            for k in names:
+                places[k][key] = [f"{group}-{side}", identifier(k)]
+    texts = [(k, t) for k, p in probes.items() if (t := rewrite(p))]
+    (out / "rewrites").mkdir()
+    for start in range(0, len(texts), REWRITES):
+        name, files = f"rewrites{start // REWRITES}", []
+        for n, (k, t) in enumerate(texts[start:start + REWRITES]):
+            files.append(f"rewrites/{identifier(k)}.mir")
+            (out / files[-1]).write_text(t)
+            places[k]["rewrite"] = [name, n]
+        jobs[name] = dict(command=["verify", *files])
+    (out / "probes.json").write_text(json.dumps(places, indent=1) + "\n")
+    (out / "jobs.json").write_text(json.dumps(jobs, indent=1) + "\n")
+    print(len(probes), "probes,", len(texts), "rewrites,", len(jobs), "commands")
+
+
+def answers(places, rows):
+    """The answer to each probe as text, and each fault. `rows` is verdicts.json of `verdicts.read`."""
+    found, wrong, seen = {}, [], set()
+    for name, row in rows.items():
+        status = row["answer"].get("status")
+        # integration/cli.py: a report has exit code 0 if its own status is no rejection.
+        want = verdict.EXIT[status] if status in ("INVALID_INPUT", "UNSUPPORTED", "PATCH_CONFLICT") else 0
+        if row["code"] != want:
+            wrong.append(f"{name}: exit code {row['code']} for the status {status}")
+    for probe, place in places.items():
+        for key in ("function", "mutant", "rewrite"):
+            if key not in place:
+                continue
+            job, at = place[key]
+            table = rows.get(job, {}).get("answer", {}).get("results" if key == "rewrite" else "functions")
+            if table is None or (at not in table if isinstance(table, dict) else not at < len(table)):
+                wrong.append(f"{probe}: no answer for `{key}`")
+                continue
+            row = table[at]
+            seen.add((job, at))
+            if row.get("direction") != "new_refines_old":
+                wrong.append(f"{probe}: `{key}` has the direction {row.get('direction')}")
+            # The sides of a function probe are equal but for a correct or a wrong mask, so each of these claims is false.
+            if (key, row["status"]) in (("function", "REFUTED"), ("function", "REGIONS_REFUTED"), ("mutant", "PROVED"), ("mutant", "REGIONS_PROVED")):
+                wrong.append(f"{probe}: a wrong claim, {row['status']} for `{key}`")
+            reason = row.get("reason")
+            found.setdefault(probe, {})[key] = row["status"] + (f" ({reason})" if reason else "")
+    for name, row in rows.items():
+        table = row["answer"].get("functions", row["answer"].get("results", ()))
+        for at in table if isinstance(table, dict) else range(len(table)):
+            if (name, at) not in seen:
+                wrong.append(f"{name}: the answer {at} belongs to no probe")
+    return found, wrong
+
+
+def measurement(args):
+    """Read the output of the product and of MachineVerifier. Return the answers, the faults and the compiler."""
+    places, found = (json.loads(p.read_text()) for p in (args.inputs / "probes.json", args.verifier))
+    if verdicts.read(argparse.Namespace(inputs=args.inputs, outputs=args.outputs, out=args.out, only="", replay=True, checkout=fx.ROOT)):
+        return {}, ["an output is not complete, or a claim in it has no evidence that strict replay accepted"], found["compiler"]
+    result, wrong = answers(places, json.loads((args.out / "verdicts.json").read_text()))
+    wrong += disagreements(places, found)
+    for k, row in found["probes"].items():
+        if row["errors"] and k in result:
+            result[k]["verifier"] = "; ".join(row["errors"])
+    return result, wrong, found["compiler"]
+
+
+def compare(doc, found):
     """Each difference between a measurement and the inventory, as text."""
-    doc = json.loads(INVENTORY.read_text())
-    forms, widths = answers(out)
-    saved = {f["id"]: f["measured"] for f in doc["forms"] if "measured" in f}
-    for what, a, b in (("widths", doc["widths"], widths), ("probes", saved, forms)):
-        for form in sorted(a.keys() | b.keys()):
-            for name in sorted(a.get(form, {}).keys() | b.get(form, {}).keys()):
-                x, y = a.get(form, {}).get(name), b.get(form, {}).get(name)
+    saved = {f"{f['id']}/{name}": row for f in doc["forms"] for name, row in f.get("measured", {}).items()}
+    for name in sorted(saved.keys() | found.keys()):
+        if saved.get(name) != found.get(name):
+            yield f"{name}: the inventory has {saved.get(name)}, the measurement has {found.get(name)}"
+
+
+def compare_domains(doc, found):
+    for what, table in found.items():
+        for form in sorted(doc[what].keys() | table.keys()):
+            for op in sorted(doc[what].get(form, {}).keys() | table.get(form, {}).keys()):
+                x, y = doc[what].get(form, {}).get(op), table.get(form, {}).get(op)
                 if x != y:
-                    yield f"{what} {form}/{name}: the inventory has {x}, the measurement has {y}"
+                    yield f"{what} {form}/{op}: the inventory has {x}, the reader has {y}"
 
 
-def record(out):
-    doc = json.loads(INVENTORY.read_text())
-    forms, doc["widths"] = answers(out)
-    doc["measurement"] = MEASUREMENT
+def record(doc, found, tool):
+    """Write a measurement without a fault to the inventory."""
+    doc["measurement"] = dict(MEASUREMENT, compiler=tool)
     for f in doc["forms"]:
         f.pop("measured", None)
-        if f["id"] in forms:
-            f["measured"] = forms.pop(f["id"])
-    if forms:
-        raise SystemExit(f"the inventory has no form {sorted(forms)}")
+        if own := {k.partition("/")[2]: row for k, row in found.items() if k.partition("/")[0] == f["id"]}:
+            f["measured"] = own
+    if lost := {k.partition("/")[0] for k in found} - {f["id"] for f in doc["forms"]}:
+        raise SystemExit(f"the inventory has no form {sorted(lost)}")
+    doc |= domains(doc)
     INVENTORY.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n")
+    TABLE.write_text(table(doc))
 
 
 TITLES = {"mandatory": "Mandatory forms: the denominator", "preserved": "Preserved support", "deferred": "Deferred forms",
@@ -555,7 +835,7 @@ def table(doc):
     """The view of the inventory that people read. Nobody edits it."""
     out = ["# F0 forms of Phase 2.7", "",
            "`python3 -B -S tests/form_probes.py table` makes this file from [coverage.json](../phase26/coverage.json), and",
-           "[test_form_inventory.py](../../tests/test_form_inventory.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.", "",
+           "[test_forms.py](../../tests/test_forms.py) compares the two. [g0-f0.md](g0-f0.md) explains the classes and the columns.", "",
            "| Class | Forms | Opcodes with this first class |", "| --- | --- | --- |"]
     order = list(TITLES)
     first = {}
@@ -578,69 +858,47 @@ def table(doc):
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("command", choices=["measure", "check", "record", "scan", "table"])
-    ap.add_argument("out", type=Path, nargs="?")
-    ap.add_argument("--llc", default=fx.LLC)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="command", required=True)
+    sub.add_parser("inputs").add_argument("inputs", type=Path)
+    for name in ("check", "record"):
+        p = sub.add_parser(name)
+        for x in ("inputs", "outputs", "out"):
+            p.add_argument(x, type=Path)
+        p.add_argument("--verifier", type=Path, required=True)
+        p.add_argument("--inventory", type=Path, default=INVENTORY)
+    sub.add_parser("verifier").add_argument("--llc", required=True)
+    sub.add_parser("scan").add_argument("--llc", default=fx.LLC)
+    for name in ("domains", "table"):
+        sub.add_parser(name)
     args = ap.parse_args()
-    if args.command == "check":
-        found = list(compare(args.out))
-        print(*found, f"{len(found)} differences", sep="\n")
-        return bool(found)
-    if args.command == "record":
-        record(args.out)
-    if args.command in ("record", "table"):
-        TABLE.write_text(table(json.loads(INVENTORY.read_text())))
+    if args.command == "inputs":
+        return make_inputs(args.inputs)
+    if args.command in ("check", "record"):
+        found, wrong, tool = measurement(args)
+        doc = json.loads(args.inventory.read_text())
+        if args.command == "record" and not wrong:
+            return record(doc, found, tool)
+        if tool != (old := doc["measurement"].get("compiler")):
+            print(f"note: the compiler is {tool}, and the inventory has {old}. A difference of MachineVerifier can come from the version.")
+        wrong += [] if wrong else compare(doc, found)
+        print(*wrong, f"{len(found)} probes, {len(wrong)} differences", sep="\n")
+        return bool(wrong or not found)
+    if args.command in ("domains", "table"):
+        doc = json.loads(INVENTORY.read_text())
+        if args.command == "table":
+            TABLE.write_text(table(doc))
+            return
+        wrong = list(compare_domains(doc, domains(doc)))
+        print(*wrong, f"{len(wrong)} differences", sep="\n")
+        return bool(wrong)
+    functions = {k: p for k, p in build().items() if p.body}
+    if args.command == "verifier":
+        print(json.dumps(verified(args.llc, functions), indent=1))
         return
-    probes = build()
-    functions = {k: p for k, p in probes.items() if p.body}
-    if args.command == "scan":
-        errors = verified(args.llc, functions) if args.llc else {}
-        for k, p in functions.items():
-            print(k, "|", reader(p), "|", errors.get(k))
-        return
-    args.out.mkdir(parents=True)
-    result = {k: dict(form=p.form) for k, p in probes.items()}
+    rows = verified(args.llc, functions)["probes"] if args.llc else {}
     for k, p in functions.items():
-        result[k]["reader"] = reader(p)
-    if args.llc:
-        for k, error in verified(args.llc, functions).items():
-            result[k]["verifier"] = error
-    gmir = fx.ROOT / ".lake/build/bin/gmir"
-
-    def run(folder, name, *command):
-        """One command of the product and its report. An error of the command is in the log, and without a report it stops the measurement."""
-        done = subprocess.run([gmir, *command, "--output", folder / name], capture_output=True, text=True)
-        (folder / f"{name}.log").write_text(done.stdout + done.stderr)
-        if not (folder / name / "report.json").is_file():
-            raise RuntimeError(f"{folder / name}: exit code {done.returncode}, no report: {(done.stdout + done.stderr)[-600:]}")
-        return json.loads((folder / name / "report.json").read_text())
-
-    alone = [k for k, p in functions.items() if rejected(p)]
-    texts = {k: t for k, p in probes.items() if (t := rewrite(p))}
-    (args.out / "rewrites").mkdir()
-    for k, t in texts.items():
-        (args.out / "rewrites" / (identifier(k) + ".mir")).write_text(t)
-    jobs = []
-    with ThreadPoolExecutor(4) as pool:
-        rewrites = pool.submit(run, args.out, "verify", "verify", *(args.out / "rewrites" / (identifier(k) + ".mir") for k in texts))
-        for folder, names in ((args.out, [k for k in functions if k not in alone]), *((args.out / "alone" / identifier(k), [k]) for k in alone)):
-            folder.mkdir(parents=True, exist_ok=True)
-            for side in SIDES:
-                (folder / f"{side}.mir").write_text(module({k: functions[k] for k in names}, side))
-            for target, key in (("after", "function"), ("wrong", "mutant")):
-                jobs.append((names, key, pool.submit(run, folder, target, "diff", folder / "before.mir", folder / f"{target}.mir", "--forward")))
-    for names, key, job in jobs:
-        rows = job.result()["functions"]
-        for k in names:
-            row = rows[identifier(k)]
-            result[k][key] = [row["status"], row.get("reason")]
-    rows = rewrites.result()["results"]
-    assert len(rows) == len(texts)
-    for k, row in zip(texts, rows):
-        result[k]["rewrite"] = [row["status"], row.get("reason")]
-    (args.out / "baseline.json").write_text(json.dumps(dict(probes=result, widths=widths()), indent=1) + "\n")
-    print(len(probes), "probes,", len(texts), "rewrites")
+        print(k, "|", reader(p), "|", rows.get(k, {}).get("errors"))
 
 
 if __name__ == "__main__":

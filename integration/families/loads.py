@@ -15,7 +15,7 @@ def lower(graph, source):
 FAMILY = Family(
     name="loads",
     operations=(),
-    tests=("test_forms", "test_historical_loads", "test_memory_lanes", "test_vector_stores", "tests/RegionForms.lean"),
+    tests=("test_memory_forms", "test_historical_loads", "test_memory_lanes", "test_vector_stores", "tests/RegionForms.lean"),
     document="docs/families/loads.md",
     lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryLanes.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean"),
     lower=lower,

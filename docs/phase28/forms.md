@@ -3,7 +3,7 @@
 This document completes the package B of Phase 2.8 (B3). [loads.md](loads.md) gives the
 meaning of a scalar load and of its known bits. [memory.md](memory.md) gives the effect,
 the state and the claim, with its assumption `interference: no-other-agent`. The tests are
-[test_forms.py](../../tests/test_forms.py),
+[test_memory_forms.py](../../tests/test_memory_forms.py),
 [test_historical_loads.py](../../tests/test_historical_loads.py) and
 [RegionForms.lean](../../tests/RegionForms.lean).
 
@@ -153,6 +153,6 @@ An interpreter of the MIR text that shares no code with the pipeline checks each
 ```sh
 lake build
 lake env lean tests/RegionForms.lean
-python3 tests/test_forms.py
+python3 tests/test_memory_forms.py
 python3 tests/test_historical_loads.py
 ```

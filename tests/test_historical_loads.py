@@ -14,10 +14,10 @@ import historical_cases
 import region_fixtures as fx
 import region_graph
 import region_memory
-import test_forms
+import test_memory_forms
 import test_memory
 from flag_cases import PROVED, REFUTED
-from test_forms import run
+from test_memory_forms import run
 from test_region_report import environment, replay
 from test_regions import gmir
 
@@ -39,7 +39,7 @@ def select(*ids):
     return {n: c for n, c in cases().items() if n.removesuffix("_mutant") in names}
 
 
-class Historical(test_forms.FormPairs, unittest.TestCase):
+class Historical(test_memory_forms.FormPairs, unittest.TestCase):
     """28B11 and 28B12. The expected result of each case is a proof, and that of each mutant is a refutation."""
     IDS = ("28B11", "28B12")
     SELECT = staticmethod(select)
