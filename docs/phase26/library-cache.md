@@ -163,9 +163,9 @@ missing entry causes a complete check.
 Processes with the same key wait for one check. The kernel lock on `KEY.lock` ends
 with its process, so a dead process does not block the others. With the lock, a
 process looks for the entry again before it starts a check. One check can take
-900 s (`LIBRARY_LIMIT` in `worker.py`). A longer check is a failure and gives no
-verdict. A process waits 960 s at most and then runs its own check. The time limit
-of a replay process that can wait is longer by the same 960 s.
+1800 s (`LIBRARY_LIMIT` in `worker.py`). A longer check is a failure and gives no
+verdict. A process waits 1860 s at most and then runs its own check. The time limit
+of a replay process that can wait is longer by the same 1860 s.
 
 The rules for the key, the entries and the lock are the same in both modes. A check
 that a replay of new certificates makes can also store a success.

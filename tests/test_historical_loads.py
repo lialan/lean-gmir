@@ -111,6 +111,7 @@ def same_output(patterns, body):
     return True
 
 
+@fx.real_library_check
 class Demonstration(unittest.TestCase):
     """A real ZEXTLOAD, from the memory operand to the theorem about the function."""
     # The changed functions of the compiler run. The two volatile loads have no verdict.
@@ -188,6 +189,7 @@ class Demonstration(unittest.TestCase):
         self.assertEqual(set(self.rows[name]["function"]["axioms"]), {"propext", "Classical.choice", "Quot.sound"})
 
 
+@fx.real_library_check
 class Mutants(unittest.TestCase):
     """The same compiler run with one other instruction in four functions."""
     # Name: function, text in the output of the compiler, text of the mutant, end of the new function in the counterexample.

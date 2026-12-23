@@ -4,8 +4,11 @@
 directly, and does not know the expansion of region_float_access.py. `Import` tests the reader. `Production` uses `gmir diff`,
 strict replay and changed evidence. `Lean` checks tests/RegionFloatMemory.lean.
 """
+import hashlib
 import json
 from pathlib import Path
+import re
+import shutil
 import tempfile
 import unittest
 
@@ -16,7 +19,7 @@ import region_fixtures as fx
 import region_float_access
 import region_memory
 from mir import Invalid
-from region_float import Unsupported
+from region_float import environment, Unsupported
 from region_float_memory import pair_of
 from region_replay import project
 from test_region_replay import edit, reseal
@@ -64,6 +67,26 @@ class Model(float_pairs.Model, unittest.TestCase):
         (a,), (b,) = (float_text_model.outcomes(x, *state) for x in (old, new))
         self.assertEqual([k - 0x2000 for (k, x), (_, y) in zip(a[1], b[1]) if x != y], [2, 3])
 
+    def test_a_raised_alignment(self):
+        """29D06 and 29D07: at an address with the stated alignment only, the source is defined and the target is not."""
+        rights = dict((a + k, 2) for a in (0x1002, 0x2002) for k in range(4))
+        state = dict([("$vgpr0", 0x3F800000), ("$vgpr2_vgpr3", 0x1002), ("$vgpr4_vgpr5", 0x2002)]), tuple((a, 0) for a in rights), rights
+        for name in ("align_raised", "load_raises_align", "store_raises_align"):
+            old, new, _ = {**cases.BITS, **cases.CHOICES}[name]
+            self.assertNotIn("undefined", float_text_model.outcomes(old, *state), name)
+            self.assertEqual(float_text_model.outcomes(new, *state), set(["undefined"]), name)
+
+    def test_truncation_is_not_rounding(self):
+        """29D07: for the inputs of the two theorems only the first byte differs. For an exact value the two sides agree."""
+        rights = dict((0x2000 + k, 2) for k in range(4))
+        cells = tuple((0x2000 + k, 0) for k in range(4))
+        for name, x, want in (("store_truncates_f16", 0x3F803000, (2, 1)), ("store_truncates_bf16", 0x3F80C000, (0x81, 0x80)),
+                              ("store_truncates_f16", 0x3F800000, None), ("store_truncates_bf16", 0x3F800000, None)):
+            old, new, _ = cases.CHOICES[name]
+            (a,), (b,) = (float_text_model.outcomes(f, dict([("$vgpr0", x), ("$vgpr4_vgpr5", 0x2000)]), cells, rights) for f in (old, new))
+            self.assertEqual(a[0], b[0])
+            self.assertEqual([(k, m, n) for (k, m), (_, n) in zip(a[1], b[1]) if m != n], [(0x2000, *want)] if want else [], name)
+
     def test_the_open_pairs_are_correct(self):
         import random
         for name, (old, new) in cases.OPEN.items():
@@ -75,6 +98,20 @@ class Import(unittest.TestCase):
         for name, (lines, reason) in cases.GAPS.items():
             with self.subTest(name=name), self.assertRaisesRegex(Unsupported, reason):
                 programs(lines, lines)
+
+    def test_a_pair_that_waits_has_a_reason(self):
+        """The function has another denormal mode. Without the attribute, the same text has a program."""
+        for name, (old, new, _, attribute, reason) in cases.WAITS.items():
+            for lines in (old, new):
+                text = fx.module({"f": lines})
+                if attribute:
+                    changed = text.replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ")
+                    self.assertNotEqual(changed, text)
+                    pair_of([text, text], "f")
+                    text = changed
+                with self.subTest(name=name), self.assertRaises(Unsupported) as gap:
+                    pair_of([text, text], "f")
+                self.assertRegex(environment(text, "f") if attribute else str(gap.exception), re.escape(reason))
 
     def test_invalid_forms(self):
         for name, lines in cases.INVALID.items():
@@ -114,20 +151,93 @@ class Production(float_pairs.Pairs, unittest.TestCase):
     def test_verdicts_1(self):
         self.share(1, 2)
 
+    def test_no_verdict_for_a_pair_that_waits(self):
+        """One run for each attribute, because the attribute belongs to the complete module."""
+        for attribute in sorted({c[3] for c in cases.WAITS.values()}):
+            pairs = {n: c[:3] for n, c in cases.WAITS.items() if c[3] == attribute}
+            with tempfile.TemporaryDirectory() as tmp:
+                rows = self.report(Path(tmp), pairs, attribute)
+            for name, row in rows.items():
+                with self.subTest(name=name):
+                    self.assertNotIn((row["function"] or {}).get("status"), float_pairs.DECIDED, row)
+                    self.assertNotIn(row["status"], (*float_pairs.DECIDED, "NO_GMIR_CHANGE"), row)
+
     def test_no_verdict_for_a_choice_or_a_gap(self):
         self.undecided(cases.copied("i32"))
 
 
+# Strict replay of each pair that `Production` decides. `Ledger` in tests/test_float_vectors.py tests that none is missing.
 @real_library_check
-class Replay(float_pairs.Pairs, unittest.TestCase):
-    CASES = cases
+class Replay0(float_pairs.Pairs, unittest.TestCase):
+    CASES, PART = cases, (0, 2)
 
     def test_strict_replay(self):
-        self.replayed(("copy_f16_as_i16", "copy_v2f16_as_v2i16", "copy_neg_f16", "copy_quiets", "wide_load", "other_address", "joint_neg",
-                       "joint_memory_sign", "joint_register_sign"))
+        self.replayed(*self.PART)
+
+
+@real_library_check
+class Replay1(float_pairs.Pairs, unittest.TestCase):
+    CASES, PART = cases, (1, 2)
+
+    def test_strict_replay(self):
+        self.replayed(*self.PART)
+
+
+@real_library_check
+class Tampering(float_pairs.Pairs, unittest.TestCase):
+    CASES = cases
+
+    def test_another_memory_type_is_rejected(self):
+        """Evidence for one access does not decide a function whose access has another format, size or alignment.
+
+        The graph records the bits of an access, and the snapshot records its format. So the test changes each of them, and
+        computes each digest again.
+        """
+        pairs = {"copy_neg_f16": cases.BITS["copy_neg_f16"]}
+
+        def graph(before, after):
+            def change(path):
+                file = path / "graph.old.json"
+                data = file.read_bytes()
+                self.assertEqual(data.count(before), 1, before)
+                file.write_bytes(data.replace(before, after))
+            return change
+
+        def snapshot(before, after):
+            def change(path):
+                capture = json.loads((path / "capture.json").read_bytes())
+                store = path.parents[1] / "snapshots"
+                data = (store / capture["snapshots"]["base.before"]["sha256"]).read_bytes()
+                self.assertIn(before, data)
+                data = data.replace(before, after)
+                name = hashlib.sha256(data).hexdigest()
+                (store / name).write_bytes(data)
+                edit(path, "capture.json", lambda d: d["snapshots"].update({"base.before": {"sha256": name}}))
+            return change
+
+        changes = {
+            "graph size": graph(b"(load (s16)", b"(load (s8)"),
+            "graph alignment": graph(b"(load (s16)", b"(load (s16), align 1"),
+            "snapshot format": snapshot(b"f16", b"bf16"),
+            "snapshot alignment": snapshot(b"(load (f16)", b"(load (f16), align 1")}
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            self.verdicts(self.report(d, pairs), pairs)
+            for name, change in changes.items():
+                with self.subTest(change=name):
+                    copy = d / name.replace(" ", "-")
+                    shutil.copytree(d / "out", copy)
+                    path, = (copy / "evidence").iterdir()
+                    change(path)
+                    reseal(path)
+                    again = gmir("replay", "--evidence", copy, "--strict")
+                    self.assertNotEqual(again.returncode, 0, again.stdout)
+                    self.assertNotIn('"status": "ACCEPTED"', again.stdout)
+                    # The rejection is about the graph of the old side, and not about a digest or a crash.
+                    self.assertIn("graph.old.json", again.stdout + again.stderr)
 
     def test_changed_evidence_is_rejected(self):
-        """The contract names the interference assumption, and evidence for one memory type does not decide another one."""
+        """The contract states what an observer sees and names the interference assumption."""
         pairs = dict((n, cases.BITS[n]) for n in ("copy_neg_f16",))
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
@@ -136,9 +246,9 @@ class Replay(float_pairs.Pairs, unittest.TestCase):
             contract = json.loads((path / "contract.json").read_bytes())
             self.assertEqual(contract["memory"]["interference"], "no-other-agent")
 
-            def smaller(doc):
+            def narrower(doc):
                 doc["memory"]["observed"] = "nothing"
-            edit(path, "contract.json", smaller)
+            edit(path, "contract.json", narrower)
             reseal(path)
             again = gmir("replay", "--evidence", d / "out", "--strict")
             self.assertNotEqual(again.returncode, 0, again.stdout)

@@ -7,6 +7,7 @@ GMIR_TEST_LIBRARY_CACHE alone is the first mode. GMIR_TEST_LIBRARY_CACHE_REPLAY=
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+import functools
 import io
 import json
 import os
@@ -70,14 +71,26 @@ def tampering_tests():
     return found
 
 
-def strict_names(tree):
+@functools.cache
+def imported_strict(module):
+    """strict_names() of the module-level functions of another test module, without the functions that it imports."""
+    tree = ast.parse((ROOT / "tests" / f"{module}.py").read_text())
+    return strict_names(tree, ()) & {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+
+
+def strict_names(tree, imports=(ast.ImportFrom,)):
     """The names of the functions of a module whose source matches library_isolation.CONTENT, or that call such
-    a function (also indirectly). The match is by name, so it can only find more functions."""
+    a function (also indirectly). A function that the module imports from another test module counts too, under the
+    name that it has here. The match is by name, so it can only find more functions."""
     defs = {}
     for n in ast.walk(tree):
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
             defs.setdefault(n.name, []).append(n)
     marked = {k for k, v in defs.items() if any(library_isolation.CONTENT.search(ast.unparse(d)) for d in v)}
+    for n in ast.walk(tree):
+        if isinstance(n, imports) and (n.module or "").startswith("test_"):
+            strict = imported_strict(n.module)
+            marked |= {a.asname or a.name for a in n.names if a.name in strict}
     calls = {k: {c for d in v for c in ast.walk(d) if isinstance(c, ast.Call)} for k, v in defs.items()}
     while True:
         more = {k for k in defs if k not in marked and any(named(c, m) for c in calls[k] for m in marked)}
@@ -876,6 +889,15 @@ class Isolation(unittest.TestCase):
             "    def test_a(self):\n        self.reject({})\n": ["A.test_a"],
             "class A(unittest.TestCase):\n    def reject(self, body):\n        self.cli('replay', body, code=1)\n"
             "    @real_library_check\n    def test_a(self):\n        self.reject({})\n": [],
+            # A strict replay of another test module, under its name there and under another name.
+            "from test_region_report import environment, replay\n"
+            "class A(unittest.TestCase):\n    def test_a(self):\n        replay(out)\n": ["A.test_a"],
+            "from test_region_report import replay as again\nclass A(unittest.TestCase):\n    @classmethod\n"
+            "    def setUpClass(cls):\n        again(out)\n    def test_a(self): pass\n": ["A.test_a"],
+            "from test_region_report import environment\n"
+            "class A(unittest.TestCase):\n    def test_a(self):\n        environment({})\n": [],
+            # `replay` of the worker is another function.
+            "from worker import replay\nclass A(unittest.TestCase):\n    def test_a(self):\n        replay(out)\n": [],
             # A setUpClass that replays protects each test of its class.
             "class A(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        region_replay.strict(o)\n"
             "    def test_a(self): pass\n": ["A.test_a"],

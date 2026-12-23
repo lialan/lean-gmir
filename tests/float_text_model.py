@@ -52,9 +52,11 @@ def rounded(ty, v):
             return struct.unpack(whole, struct.pack(real, v))[0]
         except OverflowError:
             return struct.unpack(whole, struct.pack(real, math.copysign(math.inf, v)))[0]
-    # The upper half of f32 is exact only if v is an f32 value. Each case here has an f32 source.
+    # The upper half of f32, with one rounding. If v is no f32 value, x is the f32 value next to it on the side of zero, and
+    # its last bit says that v is above it. So v is never in the middle of two results by mistake.
     x = rounded("f32", v)
-    assert number("f32", x) == v or math.isinf(v)
+    if number("f32", x) != v:
+        x = x - (abs(number("f32", x)) > abs(v)) | 1
     return x + 0x7FFF + (x >> 16 & 1) >> 16
 
 
@@ -126,7 +128,8 @@ class Run:
     def integer(op, out, ty, x, y=None):
         w = width(out)
         return {"COPY": lambda: x, "G_BITCAST": lambda: x, "G_ZEXT": lambda: x, "G_TRUNC": lambda: x, "G_AND": lambda: x & y,
-                "G_OR": lambda: x | y, "G_XOR": lambda: x ^ y, "G_PTR_ADD": lambda: x + y}[op]() % (1 << w)
+                "G_OR": lambda: x | y, "G_XOR": lambda: x ^ y, "G_PTR_ADD": lambda: x + y, "G_ADD": lambda: x + y,
+                "G_LSHR": lambda: x >> y}[op]() % (1 << w)
 
     def operation(self, text, out, regs):
         """`text` is the right side of a definition of type `out`."""
@@ -134,7 +137,8 @@ class Run:
         if op == "COPY" and rest.startswith("$"):
             return self.entry(rest, out)
         if op == "G_CONSTANT":
-            return int(rest.split()[1]) % (1 << width(out))
+            text = rest.split()[1]
+            return int({"true": 1, "false": 0}.get(text, text)) % (1 << width(out))
         if op == "G_FCONSTANT":
             return rounded(out, float(rest.split()[1]))
         reads, last = [], None
@@ -284,7 +288,7 @@ def inputs(lines, rng, count):
 def states(lines, rng, count):
     """Entry states with memory at `$vgpr2_vgpr3` and `$vgpr4_vgpr5`. The two ranges are equal sometimes."""
     for values in inputs(lines, rng, count):
-        source, result = rng.choice([(0x1000, 0x2000), (0x1000, 0x1000), (0x1002, 0x2000)])
+        source, result = rng.choice([(0x1000, 0x2000), (0x1000, 0x1000), (0x1002, 0x2000), (0x1000, 0x2002)])
         rights, cells = {}, {}
         for base, level in (source, 1), (result, 2):
             size = rng.choice([2, 4, 4, 8])

@@ -44,6 +44,7 @@ def function(text):
     return start, text.index("\n...\n", start)
 
 
+@fx.real_library_check
 class Kernel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -146,6 +147,7 @@ class Kernel(unittest.TestCase):
                 self.assertEqual((found["status"], found["claim"]["status"]), ("ACCEPTED", "REFUTED"))
 
 
+@fx.real_library_check
 class Compute(unittest.TestCase):
     """`load_compute_store` stores `16 * byte + 3`, and the pass puts the extension into the load. `add_twice` stores `word + 7 + 9`,
     and the pass adds 16."""

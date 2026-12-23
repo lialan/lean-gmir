@@ -28,11 +28,11 @@ elab "kernel_exact " t:term : tactic => Elab.Tactic.withMainContext do
 
 /-! ## Programs -/
 
-def vgpr0 : Nat := 41190471791152
-def vgpr0_vgpr1 : Nat := 11284602078294203126497964593
+def vgpr0 : Nat := 1048576
+def vgpr0_vgpr1 : Nat := 1048577
 /-- `$vgpr2_vgpr3` has the address of the source, and `$vgpr4_vgpr5` the address of the result. -/
-def source : Nat := 11284602078294766076451385907
-def result : Nat := 11284602078295329026404807221
+def source : Nat := 1048705
+def result : Nat := 1048833
 
 def det (A : List Inst) : List FPMemoryInst := A.map fun i => .fp (.base (.det i))
 def copy (w d r : Nat) : FPMemoryInst := .fp (.base (.det ⟨w, d, .input r⟩))
@@ -44,9 +44,11 @@ def access (k : MemoryKind) (addr size align reg n : Nat) : FPMemoryInst :=
 def load := access .load
 def store := access .store
 
+/-- A load of the format `a`, and an extension to the format `b` in the register `out`. -/
+def widened (a b : FPFormat) (out align : Nat) : List FPMemoryInst :=
+  [copy 64 0 source, load 0 (a.width / 8) align 1 1, copy a.width 2 1, cast a b 3 2, copy b.width out 3]
 /-- A load of two bytes, and an extension from the format `a`. -/
-def extended (a : FPFormat) : List FPMemoryInst :=
-  [copy 64 0 source, load 0 2 2 1 1, copy 16 2 1, cast a .single 3 2, copy 32 vgpr0 3]
+def extended (a : FPFormat) : List FPMemoryInst := widened a .single vgpr0 2
 def zeroExtended : List FPMemoryInst := [copy 64 0 source, load 0 2 2 3 1, zext 1 3, copy 32 vgpr0 1]
 def fourBytes : List FPMemoryInst :=
   [copy 64 0 source, load 0 4 2 1 1, copy 32 2 1, copy 32 3 2] ++ det [⟨16, 4, .resize false (.input 3 : Expr 32)⟩] ++
@@ -61,10 +63,19 @@ def loadTwice : List FPMemoryInst :=
   [copy 64 0 source, load 0 2 2 1 1, copy 16 2 1, cast .half .single 3 2, load 0 2 2 4 4, copy 16 5 4,
    cast .half .single 6 5, copy 32 vgpr0 6]
 
-def narrowed : List FPMemoryInst :=
-  [copy 64 0 result, copy 32 1 vgpr0, cast .single .half 2 1, copy 16 3 2, store 0 2 2 3 4, copy 32 vgpr0 1]
-def direct : List FPMemoryInst :=
-  [copy 64 0 result, copy 64 1 vgpr0_vgpr1, cast .double .half 2 1, copy 16 3 2, store 0 2 2 3 4, copy 64 vgpr0_vgpr1 1]
+/-- A truncation of the register `out` from the format `b` to the format `a`, and a store. -/
+def shortened (b a : FPFormat) (out align : Nat) : List FPMemoryInst :=
+  [copy 64 0 result, copy b.width 1 out, cast b a 2 1, copy a.width 3 2, store 0 (a.width / 8) align 3 4, copy b.width out 1]
+def narrowed : List FPMemoryInst := shortened .single .half vgpr0 2
+def direct : List FPMemoryInst := shortened .double .half vgpr0_vgpr1 2
+/-- Truncation in the place of rounding: the upper bits of the f32 value. For f16 the exponent has another bias. -/
+def cutHalf : List FPMemoryInst :=
+  [copy 64 0 result, copy 32 1 vgpr0, copy 32 2 1] ++ det [⟨32, 3, .lit 13⟩, ⟨32, 4, .lshr (.input 2) (.input 3 : Expr 32)⟩,
+    ⟨32, 5, .lit 0xfffe4000⟩, ⟨32, 6, .bin .add (.input 4) (.input 5)⟩, ⟨16, 7, .resize false (.input 6 : Expr 32)⟩] ++
+    [store 0 2 2 7 8, copy 32 vgpr0 1]
+def cutBfloat : List FPMemoryInst :=
+  [copy 64 0 result, copy 32 1 vgpr0, copy 32 2 1] ++ det [⟨32, 3, .lit 16⟩, ⟨32, 4, .lshr (.input 2) (.input 3 : Expr 32)⟩,
+    ⟨16, 5, .resize false (.input 4 : Expr 32)⟩] ++ [store 0 2 2 5 6, copy 32 vgpr0 1]
 def twice : List FPMemoryInst :=
   [copy 64 0 result, copy 64 1 vgpr0_vgpr1, cast .double .single 2 1, cast .single .half 3 2, copy 16 4 3,
    store 0 2 2 4 5, copy 64 vgpr0_vgpr1 1]
@@ -91,12 +102,26 @@ def negAndSub (s r : Nat) : List FPMemoryInst :=
 def out32 : List (Nat × Nat) := [(32, vgpr0)]
 def out64 : List (Nat × Nat) := [(64, vgpr0_vgpr1)]
 
+/-- The accesses of docs/phase29/forms.json. The import gives one program for the split form and for the fused form. -/
+def forms : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMemoryInst) :=
+  ([("load_f32_f16", out32, widened .half .single vgpr0 2), ("load_f64_f32", out64, widened .single .double vgpr0_vgpr1 4),
+    ("load_f64_f16", out64, widened .half .double vgpr0_vgpr1 2), ("load_f32_bf16", out32, widened .bfloat .single vgpr0 2),
+    ("load_f64_bf16", out64, widened .bfloat .double vgpr0_vgpr1 2), ("store_f32_f16", out32, shortened .single .half vgpr0 2),
+    ("store_f64_f32", out64, shortened .double .single vgpr0_vgpr1 4), ("store_f64_f16", out64, shortened .double .half vgpr0_vgpr1 2),
+    ("store_f32_bf16", out32, shortened .single .bfloat vgpr0 2),
+    ("store_f64_bf16", out64, shortened .double .bfloat vgpr0_vgpr1 2)] : List (String × List (Nat × Nat) × List FPMemoryInst)).flatMap
+      fun (n, o, a) => [("fuse_" ++ n, o, a, a), ("split_" ++ n, o, a, a)]
+
 /-- tests/test_float_memory.py compares this table with the import of `CHOICES`. -/
 def cases : List (String × List (Nat × Nat) × List FPMemoryInst × List FPMemoryInst) :=
-  [("fuse_load", out32, extended .half, extended .half), ("split_load", out32, extended .half, extended .half),
+  forms ++
+  [("load_raises_align", out32, extended .half, widened .half .single vgpr0 4),
+   ("store_raises_align", out32, narrowed, shortened .single .half vgpr0 4),
+   ("store_truncates_f16", out32, narrowed, cutHalf),
+   ("store_truncates_bf16", out32, shortened .single .bfloat vgpr0 2, cutBfloat),
    ("load_zero_extends", out32, extended .half, zeroExtended), ("load_other_format", out32, extended .half, extended .bfloat),
    ("load_reads_more", out32, extended .half, fourBytes), ("load_other_address", out32, extended .half, nextAddress),
-   ("load_twice", out32, loadOnce, loadTwice), ("fuse_store", out32, narrowed, narrowed), ("split_store", out32, narrowed, narrowed),
+   ("load_twice", out32, loadOnce, loadTwice),
    ("store_rounds_twice", out64, direct, twice), ("store_writes_more", out32, narrowed, wide),
    ("joint_forward", out32, reloaded, oneChoice), ("joint_two_choices", out32, oneChoice, twoChoices),
    ("joint_one_choice", out32, twoChoices, oneChoice), ("joint_zero", out32, negBoth, negAndSub 3 4),
@@ -158,8 +183,31 @@ theorem finish {env : FPEnv} {A B : List FPMemoryInst} {ms ns : List Nat} {z : W
 
 /-! ## 29D06 -/
 
-theorem fuse_load : (function out32 (extended .half)).Refines contract (function out32 (extended .half)) := .refl _ _
-theorem split_load : (function out32 (extended .half)).Refines contract (function out32 (extended .half)) := .refl _ _
+theorem fuse_load_f32_f16 : (function out32 (widened .half .single vgpr0 2)).Refines contract
+    (function out32 (widened .half .single vgpr0 2)) := .refl _ _
+theorem split_load_f32_f16 : (function out32 (widened .half .single vgpr0 2)).Refines contract
+    (function out32 (widened .half .single vgpr0 2)) := .refl _ _
+theorem fuse_load_f64_f32 : (function out64 (widened .single .double vgpr0_vgpr1 4)).Refines contract
+    (function out64 (widened .single .double vgpr0_vgpr1 4)) := .refl _ _
+theorem split_load_f64_f32 : (function out64 (widened .single .double vgpr0_vgpr1 4)).Refines contract
+    (function out64 (widened .single .double vgpr0_vgpr1 4)) := .refl _ _
+theorem fuse_load_f64_f16 : (function out64 (widened .half .double vgpr0_vgpr1 2)).Refines contract
+    (function out64 (widened .half .double vgpr0_vgpr1 2)) := .refl _ _
+theorem split_load_f64_f16 : (function out64 (widened .half .double vgpr0_vgpr1 2)).Refines contract
+    (function out64 (widened .half .double vgpr0_vgpr1 2)) := .refl _ _
+theorem fuse_load_f32_bf16 : (function out32 (widened .bfloat .single vgpr0 2)).Refines contract
+    (function out32 (widened .bfloat .single vgpr0 2)) := .refl _ _
+theorem split_load_f32_bf16 : (function out32 (widened .bfloat .single vgpr0 2)).Refines contract
+    (function out32 (widened .bfloat .single vgpr0 2)) := .refl _ _
+theorem fuse_load_f64_bf16 : (function out64 (widened .bfloat .double vgpr0_vgpr1 2)).Refines contract
+    (function out64 (widened .bfloat .double vgpr0_vgpr1 2)) := .refl _ _
+theorem split_load_f64_bf16 : (function out64 (widened .bfloat .double vgpr0_vgpr1 2)).Refines contract
+    (function out64 (widened .bfloat .double vgpr0_vgpr1 2)) := .refl _ _
+
+/-- The address 0x1002 is a multiple of 2, and not of 4. -/
+theorem load_raises_align : (function out32 (extended .half)).Refuted contract (function out32 (widened .half .single vgpr0 4)) :=
+  refuted_undefined [(64, source, 0x1002)] [(0, 0x1002, 2, 1)] [] (fun _ => by kernel_rfl)
+    fun _ _ => by kernel_rfl
 
 /-- The bytes are `0x3c00`, which is 1 in `f16`. -/
 theorem load_zero_extends : (function out32 (extended .half)).Refuted contract (function out32 zeroExtended) :=
@@ -221,8 +269,43 @@ theorem load_twice : (function out32 loadOnce).Refines contract (function out32 
 
 /-! ## 29D07 -/
 
-theorem fuse_store : (function out32 narrowed).Refines contract (function out32 narrowed) := .refl _ _
-theorem split_store : (function out32 narrowed).Refines contract (function out32 narrowed) := .refl _ _
+theorem fuse_store_f32_f16 : (function out32 (shortened .single .half vgpr0 2)).Refines contract
+    (function out32 (shortened .single .half vgpr0 2)) := .refl _ _
+theorem split_store_f32_f16 : (function out32 (shortened .single .half vgpr0 2)).Refines contract
+    (function out32 (shortened .single .half vgpr0 2)) := .refl _ _
+theorem fuse_store_f64_f32 : (function out64 (shortened .double .single vgpr0_vgpr1 4)).Refines contract
+    (function out64 (shortened .double .single vgpr0_vgpr1 4)) := .refl _ _
+theorem split_store_f64_f32 : (function out64 (shortened .double .single vgpr0_vgpr1 4)).Refines contract
+    (function out64 (shortened .double .single vgpr0_vgpr1 4)) := .refl _ _
+theorem fuse_store_f64_f16 : (function out64 (shortened .double .half vgpr0_vgpr1 2)).Refines contract
+    (function out64 (shortened .double .half vgpr0_vgpr1 2)) := .refl _ _
+theorem split_store_f64_f16 : (function out64 (shortened .double .half vgpr0_vgpr1 2)).Refines contract
+    (function out64 (shortened .double .half vgpr0_vgpr1 2)) := .refl _ _
+theorem fuse_store_f32_bf16 : (function out32 (shortened .single .bfloat vgpr0 2)).Refines contract
+    (function out32 (shortened .single .bfloat vgpr0 2)) := .refl _ _
+theorem split_store_f32_bf16 : (function out32 (shortened .single .bfloat vgpr0 2)).Refines contract
+    (function out32 (shortened .single .bfloat vgpr0 2)) := .refl _ _
+theorem fuse_store_f64_bf16 : (function out64 (shortened .double .bfloat vgpr0_vgpr1 2)).Refines contract
+    (function out64 (shortened .double .bfloat vgpr0_vgpr1 2)) := .refl _ _
+theorem split_store_f64_bf16 : (function out64 (shortened .double .bfloat vgpr0_vgpr1 2)).Refines contract
+    (function out64 (shortened .double .bfloat vgpr0_vgpr1 2)) := .refl _ _
+
+theorem store_raises_align : (function out32 narrowed).Refuted contract (function out32 (shortened .single .half vgpr0 4)) :=
+  refuted_undefined [(64, result, 0x2002), (32, vgpr0, 0x3f800000)] [(0, 0x2002, 2, 2)] []
+    (fun _ => by kernel_rfl) fun _ _ => by kernel_rfl
+
+/-- 1 + 1.5 · 2⁻¹⁰ is in the middle of two `f16` values, and the even one is `0x3c02`. Truncation gives `0x3c01`.
+    The register is equal, and the first byte of the memory is not. -/
+theorem store_truncates_f16 : (function out32 narrowed).Refuted contract (function out32 cutHalf) :=
+  refuted [(64, result, 0x2000), (32, vgpr0, 0x3f803000)] [(0, 0x2000, 2, 2)] [] (.byte 0 0x2000) 2 1
+    (by decide +kernel) (by decide +kernel) (fun _ => by kernel_rfl)
+    fun _ _ => by kernel_rfl
+
+/-- The nearest `bf16` value of `0x3f80c000` is `0x3f81`. Truncation gives `0x3f80`. -/
+theorem store_truncates_bf16 : (function out32 (shortened .single .bfloat vgpr0 2)).Refuted contract (function out32 cutBfloat) :=
+  refuted [(64, result, 0x2000), (32, vgpr0, 0x3f80c000)] [(0, 0x2000, 2, 2)] [] (.byte 0 0x2000) 0x81 0x80
+    (by decide +kernel) (by decide +kernel) (fun _ => by kernel_rfl)
+    fun _ _ => by kernel_rfl
 
 /-- 1 + 2⁻¹¹ + 2⁻³⁰ is above the middle of two `f16` values. In `f32` it becomes the middle, and then the even one wins.
     The register is equal, and the first byte of the memory is not. -/
@@ -231,9 +314,17 @@ theorem store_rounds_twice : (function out64 direct).Refuted contract (function 
     (by decide +kernel) (by decide +kernel) (fun _ => by kernel_rfl)
     fun _ _ => by kernel_rfl
 
-/-- Only two bytes are writable. -/
+/-- Four bytes are writable, and the two bytes behind the value are `0xaa`. The target is defined and changes them. The
+    register and the two bytes of the value are equal. -/
 theorem store_writes_more : (function out32 narrowed).Refuted contract (function out32 wide) :=
-  refuted_undefined [(64, result, 0x2000), (32, vgpr0, 0x3f800000)] [(0, 0x2000, 2, 2)] [] (fun _ => by kernel_rfl) fun _ _ => by kernel_rfl
+  refuted [(64, result, 0x2000), (32, vgpr0, 0x3f800000)] [(0, 0x2000, 4, 2)] [(0, 0x2002, 0xaa), (0, 0x2003, 0xaa)]
+    (.byte 0 0x2002) 0xaa 0 (by decide +kernel) (by decide +kernel)
+    (fun _ => by kernel_rfl) fun _ _ => by kernel_rfl
+
+/-- If only two bytes are writable, the wide store has undefined behavior. -/
+theorem store_writes_outside : (function out32 narrowed).Refuted contract (function out32 wide) :=
+  refuted_undefined [(64, result, 0x2000), (32, vgpr0, 0x3f800000)] [(0, 0x2000, 2, 2)] []
+    (fun _ => by kernel_rfl) fun _ _ => by kernel_rfl
 
 /-! ## 29D08: the registers and the memory of one execution -/
 
@@ -382,15 +473,36 @@ theorem joint_zero_memory : (function out32 negBoth).Refuted contract (function 
 
 #print axioms GMIR.fpextLoad_run
 #print axioms GMIR.fptruncStore_run
-#print axioms fuse_load
-#print axioms split_load
+#print axioms fuse_load_f32_f16
+#print axioms split_load_f32_f16
+#print axioms fuse_load_f64_f32
+#print axioms split_load_f64_f32
+#print axioms fuse_load_f64_f16
+#print axioms split_load_f64_f16
+#print axioms fuse_load_f32_bf16
+#print axioms split_load_f32_bf16
+#print axioms fuse_load_f64_bf16
+#print axioms split_load_f64_bf16
+#print axioms load_raises_align
 #print axioms load_zero_extends
 #print axioms load_other_format
 #print axioms load_reads_more
 #print axioms load_other_address
 #print axioms load_twice
-#print axioms fuse_store
-#print axioms split_store
+#print axioms fuse_store_f32_f16
+#print axioms split_store_f32_f16
+#print axioms fuse_store_f64_f32
+#print axioms split_store_f64_f32
+#print axioms fuse_store_f64_f16
+#print axioms split_store_f64_f16
+#print axioms fuse_store_f32_bf16
+#print axioms split_store_f32_bf16
+#print axioms fuse_store_f64_bf16
+#print axioms split_store_f64_bf16
+#print axioms store_raises_align
+#print axioms store_truncates_f16
+#print axioms store_truncates_bf16
+#print axioms store_writes_outside
 #print axioms store_rounds_twice
 #print axioms store_writes_more
 #print axioms joint_forward

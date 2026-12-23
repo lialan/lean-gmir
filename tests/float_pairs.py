@@ -32,9 +32,11 @@ class Pairs:
     """Verdicts for a table of pairs. A subclass gives `CASES`: BITS has verdicts, CHOICES and GAPS have none."""
     CASES = None
 
-    def report(self, d, pairs):
+    def report(self, d, pairs, attribute=""):
+        """The rows of `gmir diff`. `attribute` is an attribute of each function."""
         for k, side in enumerate(("before", "after")):
-            (d / (side + ".mir")).write_text(fx.module({n: p[k] for n, p in pairs.items()}))
+            text = fx.module({n: p[k] for n, p in pairs.items()})
+            (d / (side + ".mir")).write_text(text.replace("attributes #0 = { ", f"attributes #0 = {{ {attribute} ") if attribute else text)
         run = gmir("diff", d / "before.mir", d / "after.mir", "--forward", "--output", d / "out")
         self.assertTrue((d / "out/report.json").is_file(), run.stdout + run.stderr)
         rows = json.loads((d / "out/report.json").read_text())["functions"]
@@ -66,9 +68,12 @@ class Pairs:
                 self.assertNotIn((row["function"] or {}).get("status"), DECIDED, row)
                 self.assertNotIn(row["status"], (*DECIDED, "NO_GMIR_CHANGE"), row)
 
-    def replayed(self, names):
-        """A run without the library cache, and strict replay. The caller has `real_library_check`."""
-        pairs = {n: self.CASES.BITS[n] for n in names}
+    def replayed(self, k, count):
+        """A run without the library cache, and strict replay, for each pair of `share(k, count)`.
+
+        The class of the caller has `real_library_check`. `whole_replay` tests that the classes give all pairs of BITS.
+        """
+        pairs = dict([*self.CASES.BITS.items()][k::count])
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             self.verdicts(self.report(d, pairs), pairs)
@@ -78,6 +83,26 @@ class Pairs:
             self.assertEqual(answer["status"], "ACCEPTED")
             found = {x["evidence"].split("/")[-1].split("-", 1)[1]: x["claim"]["status"] for x in answer["manifests"]}
             self.assertEqual(found, {n: "PROVED" if p[2] else "REFUTED" for n, p in pairs.items()})
+            self.assertEqual(len(answer["manifests"]), len(pairs))
+
+
+def whole_replay(module):
+    """The pairs that the classes with a `PART` in a test module replay together. Each class has one strict replay test."""
+    classes = [c for c in vars(module).values() if isinstance(c, type) and hasattr(c, "PART")]
+    count = len(classes)
+    assert sorted(c.PART for c in classes) == [(k, count) for k in range(count)], classes
+    found = []
+    for cls in classes:
+        assert "real_library_check" in cls.setUpClass.__qualname__, cls
+        asked = []
+
+        class Record(cls):
+            def replayed(self, *part):
+                asked.append(part)
+        Record("test_strict_replay").test_strict_replay()
+        assert asked == [cls.PART], asked
+        found += [*cls.CASES.BITS][cls.PART[0]::count]
+    return found
 
 
 class Model:
@@ -122,5 +147,4 @@ class Theorems:
         source = (ROOT / self.FILE).read_text()
         for name, (_, _, want) in self.CASES.CHOICES.items():
             text = re.search(rf"^theorem {name} : (.*?) :=", source, re.M | re.S)[1]
-            self.assertIn(".Refines " if want else ".Refuted ", text, name)
-            self.assertNotIn(".Refuted " if want else ".Refines ", text, name)
+            self.assertEqual(re.findall(r"\.(Refines|Refuted)\s", text), ["Refines" if want else "Refuted"], name)

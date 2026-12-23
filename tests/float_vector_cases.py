@@ -73,6 +73,19 @@ def second(flags, *more, result="%3"):
             "%3:_(f32) = G_EXTRACT_VECTOR_ELT %1(<2 x f32>), %2(i32)", *more, f"$vgpr2 = COPY {result}(f32)"]
 
 
+def blended(code, low, high):
+    """`select <low, high>, %8, %9`. `code` makes the two vectors from `%0` and `%1`."""
+    return pair(*code, f"%10:_(i1) = G_CONSTANT i1 {low}", f"%11:_(i1) = G_CONSTANT i1 {high}",
+                "%12:_(<2 x i1>) = G_BUILD_VECTOR %10(i1), %11(i1)", "%13:_(<2 x f16>) = G_SELECT %12(<2 x i1>), %8, %9", result="%13")
+
+
+# The lane 0 of `%0` and the lane 1 of `%1`.
+BLEND = pair("%2:_(<2 x f16>) = G_SHUFFLE_VECTOR %0(<2 x f16>), %1, shufflemask(0, 3)", result="%2")
+POISON = ["%8:_(<2 x f16>) = G_SHUFFLE_VECTOR %0(<2 x f16>), %0, shufflemask(0, undef)",
+          "%9:_(<2 x f16>) = G_SHUFFLE_VECTOR %1(<2 x f16>), %1, shufflemask(undef, 1)"]
+NAN = ["%5:_(i16) = G_CONSTANT i16 32257", "%6:_(<2 x i16>) = G_BUILD_VECTOR %5(i16), %5(i16)", "%7:_(<2 x f16>) = G_BITCAST %6(<2 x i16>)",
+       "%8:_(<2 x f16>) = G_SHUFFLE_VECTOR %0(<2 x f16>), %7, shufflemask(0, 2)",
+       "%9:_(<2 x f16>) = G_SHUFFLE_VECTOR %1(<2 x f16>), %7, shufflemask(2, 1)"]
 SAME = unary(V2H, result="%0")
 BITS = {
     # 29D01, the sign operations and the bits of a vector: LegalizerHelper::lowerFNeg and lowerFAbs.
@@ -105,6 +118,12 @@ BITS = {
                                    "%4:_(<2 x f16>) = G_SELECT %1(<2 x i1>), %3, %0", result="%4"), False),
     "drop_nnan_v2f32": (second("nnan "), second(""), True),
     "add_nnan_v2f32": (second(""), second("nnan "), False),
+    # The mask <true, false> selects the lane 0 of one vector and the lane 1 of the other one. The two lanes that it does not
+    # select are poison or NaN, and have no effect. With the mask <true, true> the lane 1 of the first vector is the result.
+    "unselected_poison": (BLEND, blended(POISON, "true", "false"), True),
+    "unselected_nan": (BLEND, blended(NAN, "true", "false"), True),
+    "unselected_poison_mask": (BLEND, blended(POISON, "true", "true"), False),
+    "unselected_nan_mask": (BLEND, blended(NAN, "true", "true"), False),
     # The lane 0 is a NaN and has no reader. With a flag for the complete vector the new side would be correct.
     "nnan_is_for_one_lane": (second("nnan "), second(
         "", "%4:_(i32) = G_CONSTANT i32 0", "%5:_(f32) = G_EXTRACT_VECTOR_ELT %0(<2 x f32>), %4(i32)",
@@ -128,17 +147,19 @@ def with_constant(shape, op, *texts):
     return unary(shape, *rows, f"%8:_({ty}) = G_BUILD_VECTOR {args}", f"%9:_({ty}) = {op} %0, %8", result="%9")
 
 
-def splat(count, fold=False):
+def splat(count, fold=False, turned=False):
     """29D03: `$vgpr0` as f16 is extended and copied to two lanes. `count` 2 gives each lane its own conversion.
 
-    `fold` puts the extension and the truncation of 29A08 before it.
+    `fold` puts the extension and the truncation of 29A08 before it, and `turned` two sign changes behind it. So a function
+    with both has a changed region that makes the NaN, and another one that reads it in both lanes.
     """
     before = ["%2:_(f32) = G_FPEXT %1(f16)", "%3:_(f16) = G_FPTRUNC %2(f32)"] if fold else []
     x = "%3" if fold else "%1"
     more = [f"%5:_(f32) = G_FPEXT {x}(f16)"] if count == 2 else []
     return ["%0:_(i32) = COPY $vgpr0", "%1:_(f16) = G_TRUNC %0(i32)", *before, f"%4:_(f32) = G_FPEXT {x}(f16)", *more,
             f"%6:_(<2 x f32>) = G_BUILD_VECTOR %4(f32), {'%5' if count == 2 else '%4'}(f32)",
-            "$vgpr0_vgpr1 = COPY %6(<2 x f32>)"]
+            *(["%7:_(<2 x f32>) = G_FNEG %6", "%8:_(<2 x f32>) = G_FNEG %7"] if turned else []),
+            f"$vgpr0_vgpr1 = COPY {'%8' if turned else '%6'}(<2 x f32>)"]
 
 
 SAME_B, SAME4 = unary(V2B, result="%0"), unary(V4F, result="%0")
@@ -155,6 +176,9 @@ CHOICES = {
     "splat_merge": (splat(2), splat(1), True),
     "splat_after_trip": (splat(1, fold=True), splat(1), True),
     "splat_split_after_trip": (splat(1, fold=True), splat(2), False),
+    # Two regions change: the one that makes the value, and the one that copies it. The proof has a part for each region.
+    "splat_two_regions": (splat(1, fold=True, turned=True), splat(1), True),
+    "splat_two_regions_split": (splat(1, fold=True, turned=True), splat(2), False),
     # 29D04: the historical fold, in both directions and in both 16-bit formats.
     "history_f16": (trip(V2H, "<2 x f32>"), SAME, True),
     "history_f16_reverse": (SAME, trip(V2H, "<2 x f32>"), False),
@@ -166,6 +190,7 @@ WITNESS = {
     "add_zero_lane_two": {"$vgpr0_vgpr1_vgpr2_vgpr3": [0x80000000] * 4},
     "splat_split": {"$vgpr0": 0x7C01},
     "splat_split_after_trip": {"$vgpr0": 0x7C01},
+    "splat_two_regions_split": {"$vgpr0": 0x7C01},
     "history_f16_reverse": {"$vgpr0": [0x3C00, 0x7C01]},
     "history_bf16_reverse": {"$vgpr0": [0x3F80, 0x7F81]},
 }

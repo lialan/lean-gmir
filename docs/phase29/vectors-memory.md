@@ -11,8 +11,8 @@ results. [Memory](../phase28/memory.md) has the memory model.
 | An access as bits and a conversion | [region_float_access.py](../../integration/region_float_access.py) |
 | Programs with sites and memory effects | [FPMemory.lean](../../GMIR/FPMemory.lean), [region_float_memory.py](../../integration/region_float_memory.py) |
 | Theorems about one lane | [FPLane.lean](../../GMIR/FPLane.lean) |
-| Cases, written before the first run | [float_vector_cases.py](../../tests/float_vector_cases.py), [float_memory_cases.py](../../tests/float_memory_cases.py) |
-| Function theorems | [RegionFloatVector.lean](../../tests/RegionFloatVector.lean), [RegionFloatMemory.lean](../../tests/RegionFloatMemory.lean) |
+| Cases, written before the first run | [float_vector_cases.py](../../tests/float_vector_cases.py), [float_matrix_cases.py](../../tests/float_matrix_cases.py), [float_memory_cases.py](../../tests/float_memory_cases.py) |
+| Function theorems | [RegionFloatVector.lean](../../tests/RegionFloatVector.lean), [RegionFloatMatrix.lean](../../tests/RegionFloatMatrix.lean), [RegionFloatMemory.lean](../../tests/RegionFloatMemory.lean) |
 | Independent reference | [float_text_model.py](../../tests/float_text_model.py) |
 | Evidence for each ID | [float_core_ledger.py](../../tests/float_core_ledger.py) |
 
@@ -45,6 +45,27 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 - `G_BITCAST` between two shapes joins or divides the bits of the lanes. One
   poison lane makes an integer that contains it poison.
 
+**The matrix of 29D01.** Addition, multiplication, comparison with selection, and
+conversion each have a correct pair and a wrong pair for `f16` and `f32` with 2, 3
+and 4 lanes. These are 48 pairs. The product decides the 12 pairs of comparison and
+selection. The other 36 pairs have a theorem. In each wrong pair with a theorem, only
+the last lane is wrong. Each class of values (normal, −0, quiet NaN, signaling NaN,
+largest, smallest, infinity) is an input in each lane.
+
+**Selection (29D02).** A lane that the mask does not select has no effect, also if it
+is NaN or poison: `unselected_nan`, `unselected_poison`. With another mask the lane has
+an effect: `unselected_nan_mask`, `unselected_poison_mask`.
+
+**Two regions (29D03).** The source of `splat_after_trip` converts one value and copies
+it into two lanes. Its proof has two parts, and `FPSim.append` joins them:
+
+1. The first region makes the converted value, with one NaN choice.
+2. The second region reads that value and makes the two lanes.
+
+`splat_two_regions` has a change in both regions. If the target converts one time for
+each lane, the relation between the lanes is lost: `splat_split_after_trip` and
+`splat_two_regions_split` are refuted.
+
 | Wrong pair | Wrong lane | Evidence |
 | --- | --- | --- |
 | `neg_v2f16_one_lane` | 0 | counterexample in the report |
@@ -52,8 +73,8 @@ The model pin is `37a1706d0eac1774701a0a44d9fb4fa542f56fde`.
 | `mul_one_lane_two` | 1 | theorem, with the input in `WITNESS` |
 | `add_zero_lane_two` | 2: source `0x00000000`, target `0x80000000` | theorem, with the input in `WITNESS` |
 
-The report names the lanes of each input. The test compares the two results for
-that input lane by lane, and checks the index and the bits.
+The report names the lanes of each input, and its witness has the index of the wrong
+lane and the bits of both sides. The test compares them with the independent model.
 
 **Interleaved regions.** The two lanes of an operation are separate instructions, so
 the regions of two lanes can be interleaved in a block.
@@ -86,10 +107,17 @@ There is no storage model for floating point. Before the memory import,
 | --- | --- |
 | Bytes that are read | `wide_load`, `load_reads_more`: the two bytes behind the value can be invalid |
 | Address | `other_address`, `load_other_address` |
+| Alignment | `align_raised`, `load_raises_align`, `store_raises_align`: the address `0x1002` is not a multiple of 4 |
 | Extension or format | `load_zero_extends`, `load_other_format` |
-| Bytes that are written | `store_writes_more`: the register is equal, and two adjacent bytes are not |
-| Rounding | `store_rounds_twice`: f64 to f32 to f16. The register is equal, and the stored value is not |
+| Bytes that are written | `store_writes_more`: four bytes are writable, the register is equal, and the two adjacent bytes `0xaa` change |
+| Rounding | `store_rounds_twice`: f64 to f32 to f16. `store_truncates_f16`, `store_truncates_bf16`: the lost bits are cut. The register is equal, and the stored value is not |
 | Relation of memory and register | `joint_two_choices`: two NaN choices. `joint_zero`, `joint_zero_memory`: −0 and +0 |
+
+**Forms.** `G_FPEXTLOAD` and `G_FPTRUNCSTORE` each have five mandatory forms: f16 and
+f32, f32 and f64, f16 and f64, bf16 and f32, bf16 and f64. Each form has a theorem in
+both directions. A function with `denormal_fpenv(float: preservesign)` has no function
+verdict yet. The table `WAITS` has the input, the expected result and the reason for
+each form in such a function, and a test makes sure that none has a verdict.
 
 `joint_memory_sign` and `joint_register_sign` are the same kind of difference without
 a choice. The product refutes both, and strict replay accepts the evidence.
@@ -144,6 +172,7 @@ These forms have no verdict:
 ```sh
 python3 -B -S -m unittest discover -s tests -p "test_float_*.py"
 lake env lean tests/RegionFloatVector.lean
+lake env lean tests/RegionFloatMatrix.lean
 lake env lean tests/RegionFloatMemory.lean
 ```
 
@@ -152,4 +181,5 @@ nothing from `integration/` and reads a fused access directly. The host processo
 rounds its `f16`, `f32` and `f64` values, and it has its own rounding for `bf16`. It
 samples entry states, so it is a check and not a proof. It leaves out the NaN payloads
 that only a target defines. The theorems include them. `Lean` compares the programs in the Lean files with the programs
-that the import makes. `Replay` uses strict replay without the library cache.
+that the import makes. The `Replay` classes use strict replay without the library cache for
+each pair with a production verdict. `Ledger` makes sure that no pair is missing.

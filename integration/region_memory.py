@@ -61,9 +61,8 @@ import region_unread
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
 from region_core.canon import canonical, digest, require
 from region_core.contract import REFINES
-from region_graph import overlapping
 from region_program import (AXIOMS, PLACES, Rejected, Unsupported, brief, echo_inst, echo_term, lean_inst,
-                            lean_list, lean_term, location, run_lean, triples, width)
+                            lean_list, lean_term, location, run_lean, shared_storage, triples, width)
 from target import byte_order
 
 ACCESS = re.compile(
@@ -919,7 +918,8 @@ def render_refutation(graphs, inputs, ends, witness, request):
     require(type(witness) is dict and witness.keys() == {"rows", "cells", "coins", "probes", "fuel"}, "memory witness")
     types = {x["location"]: x["type"] for x in request["entry"]["inputs"]}
     require(type(inputs) is dict and inputs.keys() <= types.keys(), "refutation inputs")
-    shared = overlapping([x for x in types if not region_pointer.described(x)])
+    # Two lanes of one register with one shape are different bits. Two views of one register are not independent.
+    shared = shared_storage([x for x in types if not region_pointer.described(x)])
     require(not shared, f"a refutation cannot select registers that share storage: {shared}")
     aligns = {f["object"]: region_pointer.described(f["object"])[3] for f in memory["frames"]}
     for name in types:

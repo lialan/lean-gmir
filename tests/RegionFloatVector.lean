@@ -1,4 +1,5 @@
 import GMIR.FPBlock
+import GMIR.FPConvert
 import GMIR.FPLane
 import Lean.Elab.Tactic.ElabTerm
 
@@ -38,7 +39,7 @@ def q0 : Nat := 4222070889997999664262186914565716963472293785598756122025192830
 def q1 : Nat := 4222070889997999664262186914565716963472293785598756122025192902190113290924637
 def q2 : Nat := 4222070889997999664262186914565716963472293785598756122025192974247707328852573
 def q3 : Nat := 4222070889997999664262186914565716963472293785598756122025193046305301366780509
-def vgpr0 : Nat := 41190471791152
+def vgpr0 : Nat := 1048576
 
 def det (A : List Inst) : List FPInst := A.map fun i => .base (.det i)
 /-- Copies between registers of width `w`: (destination, source). -/
@@ -75,6 +76,12 @@ def splatTrip : List FPInst :=
   read16 ++ [.cast .half .single 2 1, .cast .single .half 3 2, .cast .half .single 4 3] ++
     copies 32 [(5, 4), (6, 4), (f0, 5), (f1, 6)]
 
+/-- Two sign changes behind the copy, so the region that reads the value changes too. -/
+def splatTurned : List FPInst :=
+  read16 ++ [.cast .half .single 2 1, .cast .single .half 3 2, .cast .half .single 4 3] ++ copies 32 [(5, 4), (6, 4)] ++
+    det [⟨32, 7, .bin .xor (.input 5) (.lit 0x80000000)⟩, ⟨32, 8, .bin .xor (.input 6) (.lit 0x80000000)⟩,
+      ⟨32, 9, .bin .xor (.input 7) (.lit 0x80000000)⟩, ⟨32, 10, .bin .xor (.input 8) (.lit 0x80000000)⟩] ++ copies 32 [(f0, 9), (f1, 10)]
+
 /-- 29D04: `fptrunc (fpext %0)` on two lanes. -/
 def trip (a : FPFormat) : List FPInst :=
   copies 16 [(0, h0), (1, h1)] ++ [.cast a .single 2 0, .cast a .single 3 1, .cast .single a 4 2, .cast .single a 5 3] ++
@@ -86,6 +93,7 @@ def cases : List (String × List (Nat × Nat) × List FPInst × List FPInst) :=
    ("add_zero_v4f32", single4, added 0x80000000, same4), ("add_zero_lane_two", single4, added 0, same4),
    ("splat_split", single2, splat, split), ("splat_merge", single2, split, splat),
    ("splat_after_trip", single2, splatTrip, splat), ("splat_split_after_trip", single2, splatTrip, split),
+   ("splat_two_regions", single2, splatTurned, splat), ("splat_two_regions_split", single2, splatTurned, split),
    ("history_f16", half2, trip .half, same2), ("history_f16_reverse", half2, same2, trip .half),
    ("history_bf16", half2, trip .bfloat, same2), ("history_bf16_reverse", half2, same2, trip .bfloat)]
 
@@ -219,13 +227,83 @@ theorem splat_split : (function single2 splat).Refuted (function single2 split) 
       exact ⟨_, BitVec.ofNat 32 (castRun env .half .single 0x7c01 n), rfl, by kernel_exact nan_value env n,
         by kernel_exact nan_value env n⟩
 
-theorem splat_after_trip : (function single2 splatTrip).Refines (function single2 splat) :=
-  refines_of_entry fun env s ns => by
-    obtain ⟨n, m, t⟩ := trip_lane (a := .half) (.inl rfl) env (operand s)
-    have r := siteValue_refines (w := 32) (run := castRun env .half .single) (ns.tail.tail.headD 0 % 2 ^ FPFormat.single.coins) t
-    refine ⟨[0, 0, n, m, ns.tail.tail.headD 0], .inr ⟨_, _, rfl, rfl, lanes2 ?_ ?_⟩⟩
-    · kernel_exact r
-    · kernel_exact r
+/-! ### Two regions
+
+The first region makes the NaN: `fpext (fptrunc (fpext x))` becomes `fpext x`. The second region reads it in both lanes. Each
+region has a proof of its own, with the rules of GMIR/FPProgram.lean. `made` is all that the second proof knows about the
+first region: ONE register of the old side is related to ONE register of the new side. So the choice of the first region is
+made before the second one starts, and the second region cannot choose again for a lane. -/
+
+/-- After the first region. `d` is the register of the converted value of the old side. The registers from 2 to 15 have other
+    meanings on the two sides. -/
+def made (d : Nat) : Rel := { kill := 0xfffc, pairs := [(32, d, 2)] }
+
+/-- The first region. -/
+def producer : List FPInst := read16 ++ ([.cast .half .single 2 1, .cast .single .half 3 2] ++ [.cast .half .single 4 3])
+def producer' : List FPInst := read16 ++ ([] ++ [.cast .half .single 2 1])
+
+theorem read16_same : FPSim {} [] read16 read16 {} [] :=
+  .base (A := [.det ⟨32, 0, .input vgpr0⟩, .det ⟨16, 1, .resize false (.input 0 : Expr 32)⟩])
+    (.det (A := [⟨32, 0, .input vgpr0⟩, ⟨16, 1, .resize false (.input 0 : Expr 32)⟩]) (.same (by decide +kernel)))
+
+/-- `splatTrip` and `splatTurned` have the same first region. -/
+theorem producer_trip : FPSim {} [] producer producer' (made 4) [] :=
+  FPSim.forget (.append read16_same (.append (.region (D' := { kill := 0xfffc, pairs := [(16, 3, 1)] })
+    (FPConvert.trip_region (a := .half) (b := .single) (by decide) 1 1 2 3) (by decide +kernel))
+    (.site (.cast .half .single) (by decide +kernel) (by decide +kernel))))
+
+/-- The second region of the new side. -/
+def consumer' : List FPInst := copies 32 [(3, 2), (4, 2), (f0, 3), (f1, 4)]
+def consumerCopies : List FPInst := copies 32 [(5, 4), (6, 4), (f0, 5), (f1, 6)]
+def consumerTurned : List FPInst := splatTurned.drop 5
+
+/-- Both lanes of the old side have the value `g x`, where `x` is the one value of the register 4. -/
+theorem consumer_valid {A : List FPInst} (g : Value 32 → Value 32) (id : ∀ v, g v = v)
+    (run : ∀ env s, ∃ t, fpRun env A [] s = some t ∧ t 32 f0 = g (s 32 4) ∧ t 32 f1 = g (s 32 4)) :
+    FPValid A consumer' [(32, 4, 2)] [(32, f0, f0), (32, f1, f1)] := by
+  refine FPValid.of_coins fun env so sn hin ns => ⟨[], ?_⟩
+  have r : GMIR.Refines (so 32 4) (sn 32 2) := hin (32, 4, 2) (List.mem_singleton.2 rfl)
+  obtain ⟨t, e, a, b⟩ := run env so
+  rw [e]
+  refine ⟨_, rfl, fun o ho => ?_⟩
+  rcases List.mem_cons.1 ho with rfl | ho
+  · show GMIR.Refines (t 32 f0) _
+    rw [a, id]
+    kernel_exact r
+  · obtain rfl := List.mem_singleton.1 ho
+    show GMIR.Refines (t 32 f1) _
+    rw [b, id]
+    kernel_exact r
+
+theorem consumer_copies : FPSim (made 4) [] consumerCopies consumer' (afterBlock single2) [] :=
+  .region (consumer_valid id (fun _ => rfl) fun _ _ => ⟨_, rfl, by kernel_rfl, by kernel_rfl⟩) (by decide +kernel)
+
+/-- Two sign changes give the same bits. -/
+def turned (v : Value 32) : Value 32 := Op.xor.eval (Op.xor.eval v (.val 0x80000000)) (.val 0x80000000)
+theorem turned_id (v : Value 32) : turned v = v := by
+  cases v with
+  | poison => rfl
+  | val x => exact congrArg Value.val (show x ^^^ 0x80000000#32 ^^^ 0x80000000#32 = x by rw [BitVec.xor_assoc]; simp)
+
+theorem consumer_turned : FPSim (made 4) [] consumerTurned consumer' (afterBlock single2) [] :=
+  .region (consumer_valid turned turned_id fun _ _ => ⟨_, rfl, by kernel_rfl, by kernel_rfl⟩) (by decide +kernel)
+
+/-- The complete functions are the two regions in sequence. -/
+theorem in_regions : splatTrip = producer ++ consumerCopies ∧ splatTurned = producer ++ consumerTurned ∧
+    splat = producer' ++ consumer' := ⟨rfl, rfl, rfl⟩
+
+/-- The composition of a proof for the first region and a proof for the second one. -/
+theorem two_regions {A B : List FPInst} (first : FPSim {} [] A producer' (made 4) [])
+    (last : FPSim (made 4) [] B consumer' (afterBlock single2) []) :
+    (function single2 (A ++ B)).Refines (function single2 (producer' ++ consumer')) :=
+  FPProgram.refines_of_block (first.append last) (by decide +kernel)
+
+theorem splat_after_trip : (function single2 splatTrip).Refines (function single2 splat) := by
+  rw [in_regions.1, in_regions.2.2]
+  exact two_regions producer_trip consumer_copies
+theorem splat_two_regions : (function single2 splatTurned).Refines (function single2 splat) := by
+  rw [in_regions.2.1, in_regions.2.2]
+  exact two_regions producer_trip consumer_turned
 
 /-- A site of a value has a value. -/
 theorem site_val {v w : Nat} (run : Nat → Nat → Nat) (n : Nat) (x : BitVec v) : ∃ y : BitVec w, siteValue w run n (.val x) = .val y :=
@@ -239,6 +317,17 @@ theorem splat_split_after_trip : (function single2 splatTrip).Refuted (function 
       obtain ⟨u, c⟩ := site_val (w := 32) (castRun env .half .single) (ns.tail.tail.tail.tail.headD 0 % 2 ^ FPFormat.single.coins) z
       rw [← b, ← a] at c
       exact ⟨_, u, rfl, by kernel_exact c, by kernel_exact c⟩
+
+/-- The correlation is lost if the target converts two times. The source has two changed regions and one choice. -/
+theorem splat_two_regions_split : (function single2 splatTurned).Refuted (function single2 split) :=
+  refuted_joint (entryRegs [(32, vgpr0, 0x7c01)]) [0, 0, 0, 1] 0x7fc00000 0xffc00000 (by decide) split_new
+    fun env ns => by
+      obtain ⟨y, a⟩ := site_val (w := 32) (castRun env .half .single) (ns.tail.tail.headD 0 % 2 ^ FPFormat.single.coins) 0x7c01#16
+      obtain ⟨z, b⟩ := site_val (w := 16) (castRun env .single .half) (ns.tail.tail.tail.headD 0 % 2 ^ FPFormat.half.coins) y
+      obtain ⟨u, c⟩ := site_val (w := 32) (castRun env .half .single) (ns.tail.tail.tail.tail.headD 0 % 2 ^ FPFormat.single.coins) z
+      rw [← b, ← a] at c
+      have d := (congrArg turned c).trans (turned_id _)
+      exact ⟨_, u, rfl, by kernel_exact d, by kernel_exact d⟩
 
 /-! ## 29D04: the historical fold -/
 
@@ -277,6 +366,12 @@ theorem history_bf16_reverse : (function half2 same2).Refuted (function half2 (t
 #print axioms splat_merge
 #print axioms splat_after_trip
 #print axioms splat_split_after_trip
+#print axioms producer_trip
+#print axioms consumer_copies
+#print axioms consumer_turned
+#print axioms two_regions
+#print axioms splat_two_regions
+#print axioms splat_two_regions_split
 #print axioms history_f16
 #print axioms history_f16_reverse
 #print axioms history_bf16

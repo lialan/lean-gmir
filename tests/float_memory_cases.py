@@ -26,14 +26,21 @@ def copied(ty, *code, value="%1", out=None):
     return [P, Q, load("%1", ty, ty), *code, store(value, out or ty, out or ty)]
 
 
+FORMS = {
+    # Each mandatory form of the two fused accesses in docs/phase29/forms.json: (format of the register, format of the memory).
+    "load": (("f32", "f16"), ("f64", "f32"), ("f64", "f16"), ("f32", "bf16"), ("f64", "bf16")),
+    "store": (("f32", "f16"), ("f64", "f32"), ("f64", "f16"), ("f32", "bf16"), ("f64", "bf16"))}
+PLACE = {"f32": "$vgpr0", "f64": "$vgpr0_vgpr1"}
+
+
 def moved(offset, *code):
     """`code` with the address `%92` = source + `offset`."""
     return [P, f"%93:_(i64) = G_CONSTANT i64 {offset}", "%92:_(p1) = G_PTR_ADD %90, %93(i64)", *code]
 
 
-def low(ty, at="%90"):
+def low(ty, at="%90", align=""):
     """The bits of a loaded 16-bit value, in `$vgpr0`."""
-    return [P, load("%1", ty, ty, at), f"%2:_(i32) = G_ZEXT %1({ty})", "$vgpr0 = COPY %2(i32)"]
+    return [P, load("%1", ty, ty, at, align=align), f"%2:_(i32) = G_ZEXT %1({ty})", "$vgpr0 = COPY %2(i32)"]
 
 
 def both(stored, returned):
@@ -59,9 +66,14 @@ BITS = {
     # A quieted NaN and a zero without its sign are other bytes.
     "copy_quiets": (copied("f16"), copied("i16", "%2:_(i16) = G_CONSTANT i16 512", "%3:_(i16) = G_OR %1, %2", value="%3"), False),
     "copy_drops_sign": (copied("f16"), copied("f16", "%2:_(f16) = G_FABS %1", value="%2"), False),
+    # The operand is a vector register, so the counterexample has a value for each lane.
+    "store_neg_v2f16": ([Q, "%0:_(<2 x f16>) = COPY $vgpr0", store("%0", "<2 x f16>", "<2 x f16>")],
+                        [Q, "%0:_(<2 x f16>) = COPY $vgpr0", "%1:_(<2 x f16>) = G_FNEG %0", store("%1", "<2 x f16>", "<2 x f16>")], False),
     # 29D06 and 29D07 without a conversion: the number of bytes. The new load reads two more bytes, which can be invalid.
     "wide_load": (low("f16"), [P, load("%1", "f32", "f32", align=", align 2"), "%2:_(i32) = G_BITCAST %1(f32)",
                                "%3:_(i32) = G_CONSTANT i32 65535", "%4:_(i32) = G_AND %2, %3", "$vgpr0 = COPY %4(i32)"], False),
+    # The address can be a multiple of 2 only. The new load has undefined behavior there.
+    "align_raised": (low("f16"), low("f16", align=", align 4"), False),
     "other_address": (low("f16"), moved(2, load("%1", "f16", "f16", "%92"), "%2:_(i32) = G_ZEXT %1(f16)", "$vgpr0 = COPY %2(i32)"),
                       False),
     # 29D08: the register is equal on both sides, and the memory is not. Then the other way.
@@ -72,17 +84,17 @@ BITS = {
 }
 
 
-def extended(*code, result="%3"):
-    return [P, *code, f"$vgpr0 = COPY {result}(f32)"]
+def extended(*code, result="%3", ty="f32"):
+    return [P, *code, f"{PLACE[ty]} = COPY {result}({ty})"]
 
 
-def split_load(memory="f16", at="%90"):
-    """A load and an extension to f32."""
-    return [load("%1", memory, memory, at), f"%3:_(f32) = G_FPEXT %1({memory})"]
+def split_load(memory="f16", at="%90", ty="f32"):
+    """A load and an extension to `ty`."""
+    return [load("%1", memory, memory, at), f"%3:_({ty}) = G_FPEXT %1({memory})"]
 
 
-def fused_load(memory="f16", at="%90"):
-    return [load("%3", "f32", memory, at, "G_FPEXTLOAD")]
+def fused_load(memory="f16", at="%90", ty="f32", align=""):
+    return [load("%3", ty, memory, at, "G_FPEXTLOAD", align)]
 
 
 def narrowed(*code, ty="f32", reg="$vgpr0"):
@@ -93,6 +105,35 @@ def narrowed(*code, ty="f32", reg="$vgpr0"):
 SPLIT_STORE = ["%1:_(f16) = G_FPTRUNC %0(f32)", store("%1", "f16", "f16")]
 FUSED_STORE = [store("%0", "f32", "f16", op="G_FPTRUNCSTORE")]
 D, DR = "f64", "$vgpr0_vgpr1"
+
+
+def stored(ty, memory):
+    """(the truncation of `ty` and a store, the fused store)"""
+    return (narrowed(f"%1:_({memory}) = G_FPTRUNC %0({ty})", store("%1", memory, memory), ty=ty, reg=PLACE[ty]),
+            narrowed(store("%0", ty, memory, op="G_FPTRUNCSTORE"), ty=ty, reg=PLACE[ty]))
+
+
+def loaded(ty, memory):
+    """(a load and the extension to `ty`, the fused load)"""
+    return extended(*split_load(memory, ty=ty), ty=ty), extended(*fused_load(memory, ty=ty), ty=ty)
+
+
+def equal():
+    """29D06 and 29D07: the split form and the fused form of each access in `FORMS`, in both directions."""
+    found = {}
+    for kind, make in ("load", loaded), ("store", stored):
+        for ty, memory in FORMS[kind]:
+            split, fused = make(ty, memory)
+            found[f"fuse_{kind}_{ty}_{memory}"] = split, fused, True
+            found[f"split_{kind}_{ty}_{memory}"] = fused, split, True
+    return found
+
+
+def cut(shift, bias=0):
+    """Store the upper bits of the f32 value `%0`, with another exponent bias. So the lost bits have no effect."""
+    more = [f"%4:_(i32) = G_CONSTANT i32 {-bias}", "%5:_(i32) = G_ADD %3, %4"] if bias else []
+    return narrowed("%1:_(i32) = G_BITCAST %0(f32)", f"%2:_(i32) = G_CONSTANT i32 {shift}", "%3:_(i32) = G_LSHR %1, %2(i32)", *more,
+                    f"%6:_(i16) = G_TRUNC {'%5' if bias else '%3'}(i32)", store("%6", "i16", "s16"))
 
 
 def observed(count, again=False):
@@ -113,8 +154,7 @@ def subtracted(stored, returned):
 
 CHOICES = {
     # 29D06: LegalizerHelper::narrowScalar and its opposite.
-    "fuse_load": (extended(*split_load()), extended(*fused_load()), True),
-    "split_load": (extended(*fused_load()), extended(*split_load()), True),
+    **equal(),
     # The same bytes: a zero extension, another format, two more bytes, and another address.
     "load_zero_extends": (extended(*split_load()), [P, load("%1", "i32", "s16", op="G_ZEXTLOAD"), "$vgpr0 = COPY %1(i32)"], False),
     "load_other_format": (extended(*split_load()), extended(*fused_load("bf16")), False),
@@ -122,12 +162,16 @@ CHOICES = {
         load("%1", "f32", "f32", align=", align 2"), "%2:_(i32) = G_BITCAST %1(f32)", "%4:_(f16) = G_TRUNC %2(i32)",
         "%3:_(f32) = G_FPEXT %4(f16)"), False),
     "load_other_address": (extended(*split_load()), [*moved(2, *fused_load(at="%92")), "$vgpr0 = COPY %3(f32)"], False),
+    # The address can be a multiple of 2 only: a smaller alignment is no permission for a larger one.
+    "load_raises_align": (extended(*split_load()), extended(*fused_load(align=", align 4")), False),
     # One fused load is one conversion. Two loads of the same bytes have two NaN choices.
     "load_twice": (extended(*fused_load(), "%4:_(i32) = G_BITCAST %3(f32)", "%5:_(i32) = G_XOR %4, %4", result="%3"), extended(
         *fused_load(), load("%6", "f32", "f16", op="G_FPEXTLOAD"), result="%6"), True),
     # 29D07. The returned register is the operand on each side.
-    "fuse_store": (narrowed(*SPLIT_STORE), narrowed(*FUSED_STORE), True),
-    "split_store": (narrowed(*FUSED_STORE), narrowed(*SPLIT_STORE), True),
+    "store_raises_align": (narrowed(*SPLIT_STORE), narrowed(store("%0", "f32", "f16", op="G_FPTRUNCSTORE", align=", align 4")), False),
+    # Truncation in the place of rounding. For f16 the exponent bias changes from 127 to 15: 112 << 10.
+    "store_truncates_f16": (narrowed(*FUSED_STORE), cut(13, bias=112 << 10), False),
+    "store_truncates_bf16": (stored("f32", "bf16")[1], cut(16), False),
     # Two roundings through f32 are not one rounding.
     "store_rounds_twice": (narrowed(store("%0", D, "f16", op="G_FPTRUNCSTORE"), ty=D, reg=DR),
                            narrowed("%1:_(f32) = G_FPTRUNC %0(f64)", store("%1", "f32", "f16", op="G_FPTRUNCSTORE"), ty=D, reg=DR),
@@ -140,6 +184,21 @@ CHOICES = {
     "joint_one_choice": (observed(2), observed(1), True),
     "joint_zero": (subtracted("neg", "neg"), subtracted("neg", "sub"), False),
     "joint_zero_memory": (subtracted("neg", "neg"), subtracted("sub", "neg"), False),
+}
+
+# Pairs that need a function verdict in another denormal mode. Now the import gives no program, and they have no verdict.
+# (old, new, expected, attribute of the function, reason). The fixture prints no `mode` in `machineFunctionInfo`, so the
+# attribute does not agree with it, and region_float.environment has a gap (integration/float_env.py). LangRef.md,
+# denormal_fpenv: `float:` gives the mode of the f32 operations only.
+FLUSH = "denormal_fpenv(float: preservesign)"
+MISMATCH = "fp-environment-mismatch: fp32-input-denormals is true, and denormal_fpenv gives preservesign"
+WAITS = {
+    # The two forms read the same modes, so they stay equal if the function flushes the subnormal f32 values.
+    **{f"env_{name}": (*pair, FLUSH, MISMATCH) for name, pair in equal().items()},
+    # 0x0001 in bf16 is 2^-133. This is a normal f64 value, but a subnormal f32 value, so the second step can read a zero.
+    "env_load_two_steps": (loaded("f64", "bf16")[1], extended(
+        load("%1", "bf16", "bf16"), "%2:_(f32) = G_FPEXT %1(bf16)", "%3:_(f64) = G_FPEXT %2(f32)", ty="f64"), False, FLUSH,
+        MISMATCH),
 }
 
 # Correct, but without a proof: the memory rules of Phase 2.8 do not join two equal instructions of the old side.
