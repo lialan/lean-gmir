@@ -239,13 +239,13 @@ def build():
             invariant="%a = load i32 %p, invariant",
             nontemporal="%a = load i32 %p, non-temporal",
             no_operand="%a:_(i32) = G_LOAD %p(p1)",
-            vector_store="%v:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\nG_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>), addrspace 1)",
             copied="%k:_(i64) = G_CONSTANT i64 4\nG_MEMCPY %p(p1), %q(p1), %k(i64), 0 :: (store (s8), addrspace 1), (load (s8), addrspace 1)",
             ).items():
         # Truncating and indexed stores have a model: `narrow_*` and `index_*` of store_cases.py.
         # With a register result, a dropped effect would give PROVED here: the results are equal.
         pair("effect_" + name, text + "\n" + more, more, OPEN)
         pair("effect_" + name + "_new", more, text + "\n" + more, OPEN)
+    # A vector store has a model since the batch C: vector_store_cases.py.
     # A vector load and an indexed load have a model since the batch B. form_cases.py has the pairs, for example
     # `vector_unused`, `vector_unused_new`, `index_unused` and `index_new`.
     return found

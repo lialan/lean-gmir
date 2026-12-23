@@ -16,6 +16,7 @@ of instructions with one plain `MemoryEffect` from each store. A theorem in
 | --- | --- | --- |
 | `G_STORE`, equal widths | The store | `MemoryEffect.run_store` |
 | `G_STORE`, wider register | The low bits into a new register, then the store of this register | `MemoryEffect.truncate_runs` |
+| `G_STORE` of `<N x iW>` | A store of 0 to the complete range, then one store for each lane | `VectorLoad.store_runs` ([resize.md](resize.md)) |
 | `G_INDEXED_STORE` | The new address, then the store at the base (mode 0) or at the new address (mode 1) | `MemoryEffect.indexed_runs` |
 
 The memory operand gives the number of bytes. Each other byte stays
@@ -29,7 +30,7 @@ No verdict:
 
 | Form | Answer |
 | --- | --- |
-| Vector store | `unmodeled-memory-operand`. WAITS FOR 27 C. |
+| Vector store with a type outside [resize.md](resize.md) | `unmodeled-memory-operand` |
 | A memory type with a part of a byte, or wider than the register | `unmodeled-memory-width` |
 | An indexed store whose address is a frame object | `escaped-object` |
 | A store of a value that has more than one possible value | `ambiguous-undefined-value` |
@@ -37,8 +38,7 @@ No verdict:
 
 `MemoryState.storeLanes` gives the layout of a vector of fixed length, and
 `storeLanes_get` and `storeLanes_other` are the round trip and the bytes outside. This
-is the meaning that the case for `lanes` in `MemoryEffect.run` must have. No verdict
-uses it now. A poison lane makes only its own bytes poison.
+is what a vector store writes. A poison lane makes only its own bytes poison.
 
 ## Alias answers
 
@@ -105,7 +105,7 @@ and the obligations of a loop point to it (`composition.entry`).
 - The claim needs that no other agent changes the memory
   (`interference: no-other-agent`).
 
-## Ledger of 28C01 to 28C09
+## Ledger of 28C01 to 28C09, without 28C04
 
 P is proved, R is refuted, G is no verdict, T is a theorem in `RegionStores.lean`. The
 names are pairs of `store_cases.py`. The expected results were written before the first run.
@@ -116,7 +116,7 @@ One changed after it: `loop_hoist_apart` is a correct pair, and it has no verdic
 | 28C01 | Both values T. `overlay` P, `overlay_moved` R by the register, `overlay_moved_memory` R by memory only, `overlay_any` P for each stored word, `overlay_stale`, `overlay_order`, `overlay_any_wrong` R |
 | 28C02 | The bytes T. `narrow`, `narrow_any*`, `narrow_half*`, `narrow_mask` P, `narrow_wide*`, `narrow_size`, `narrow_high_byte`, `narrow_mask_small`, `narrow_deleted`, `narrow_new`, `narrow_merge` R |
 | 28C03 | Both modes T. `index_pre*`, `index_post*`, `index_dead`, `index_dead_pre`, `index_forward` P. `index_mode*`, `index_update_wrong`, `index_dead_deleted*`, `index_live_deleted`, `index_value`, `index_new` R |
-| 28C04 | Layout, swapped lanes, next byte, poison lane and round trip T. `vector_*` G: WAITS FOR 27 C. A poison lane in memory has a meaning only in the theorem about `storeLanes`. |
+| 28C04 | Layout, swapped lanes, next byte, poison lane and round trip T. The verdicts are in [resize.md](resize.md). |
 | 28C05 | The answers T. `next_word`, `last_byte_below`, `last_byte_itself`, `start_wide` P, `last_byte`, `last_byte_old`, `start_narrow`, `start_dead` R |
 | 28C06 | What `apart` permits T. `order_apart*`, `order_last` P, `order_free`, `order_moved` R |
 | 28C07 | `distinct_aligned` P, `distinct_weak`, `distinct_half` R with addresses 1 to 3 bytes apart, `distinct_other_path`, `distinct_unknown` R. The false claim for `q = p + 1` T. |
@@ -131,9 +131,6 @@ and Lean rejects the proposals.
 
 | Item | Owner |
 | --- | --- |
-| Vector stores (28C04 as a verdict about a function) | C, after Phase 2.7 C |
-| Forwarding, dead stores and joined accesses as a complete family (28C10 to 28C13) | Batch C |
-| Effect summary of a region (28C14, 28C15) | C4 |
 | Bulk operations | D |
 
 ## Commands

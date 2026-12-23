@@ -486,7 +486,7 @@ def programs(graphs, request):
 
 
 RULES = {
-    # rule: (number of old instructions, number of new instructions or None for each number)
+    # rule: (number of old instructions, number of new instructions). None stands for each number.
     "oldOnly": (1, 0), "newOnly": (0, 1), "again": (0, 1), "sums": (0, None), "pair": (1, 1), "site": (1, 1),
     "load": (1, 1), "oldLoad": (1, 0), "newLoad": (0, 1), "store": (1, 1), "oldStore": (1, 0), "newStore": (0, 1),
     # GMIR/MemoryAlias.lean
@@ -494,7 +494,11 @@ RULES = {
     # GMIR/MemoryLoad.lean
     "known": (0, None), "narrow": (0, None), "choose": (1, None), "forgetSite": (1, 0),
     # GMIR/MemoryMerge.lean
-    "merge": (0, 0)}
+    "merge": (0, 0),
+    # GMIR/MemoryResize.lean
+    "weave": (0, None), "split": (0, 0),
+    # GMIR/MemorySummary.lean
+    "region": (None, 0)}
 DECIDE = "(by decide +kernel)"
 
 
@@ -592,6 +596,14 @@ def lean_step(rule, step, old, new, at):
         return f"MemorySim.sums (D := {before}) (D' := {target}) {known} (B := {lean_list(new)}) {triples(step['outs'], 4, 'outs')} {DECIDE}"
     if rule == "oldLoad":
         return f"MemorySim.oldLoad (D := {before}) (D' := {target}) {known}{sides} {triples(step['same'], 2, 'same')} {DECIDE}"
+    if rule == "weave":
+        return (f"MemorySim.weave (D := {before}) (D' := {target}) {known} (B := {step['insts']}) {names(step['value'], 'value')} "
+                f"{triples(step['outs'], 3, 'outs')} {DECIDE}")
+    if rule == "region":
+        return f"MemorySim.region (D := {before}) (D' := {target}) {known} (A := {step['insts']}) {DECIDE}"
+    if rule == "split":
+        require(before == target, "memory step relation")
+        return f"MemorySim.split (D := {before}) {known} {lean_span(step['span'])} {DECIDE}"
     if rule in ("known", "narrow", "choose", "forgetSite"):
         relations = f"(D := {before}) (D' := {target}) {known}"
         if rule == "forgetSite":
@@ -623,6 +635,12 @@ run_cmd do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
       throwError "unexpected axiom {{ax}}"
   IO.println (Json.mkObj [("composed", toJson (axs.map Name.toString))]).compress
+'''
+
+
+SUMMARY = '''
+open Lean in
+#eval IO.println (Json.mkObj [("summary", Json.mkObj [("old", Memory.old.summary), ("new", Memory.new.summary)])]).compress
 '''
 
 
@@ -724,6 +742,9 @@ def render(doc, graphs, request):
                 row["insts"] = lean_list(n if kind == "site" else f".det {n}" for n, kind in lists["new"][first:])
             if "of" in step:
                 row["of"] = instruction(step["of"], "pure" if rule in ("again", "merge") else "access")
+            if rule in ("weave", "region"):
+                row["insts"] = lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
+                                         for n, kind in lists["new" if rule == "weave" else "old"])
             to = named("R", doc["relations"], step["to"]), named("J", doc["memories"], step["memory"])
             written = {s: lean_list({"access": f".access {n}", "site": f".pure {n}", "pure": f".pure (.det {n})"}[kind]
                                     for n, kind in lists[s]) for s in lists}
@@ -749,7 +770,7 @@ def render(doc, graphs, request):
         spine = f"(.cons blk_{b} {spine})"
     out.append(f"theorem top : old.Refines contract new := MemoryProgram.refines_of_blocks G L {DECIDE} {spine}")
     out.append("end Memory")
-    out.append(TRAILER.format(statement="_root_." + statement(memory)))
+    out += [TRAILER.format(statement="_root_." + statement(memory)), SUMMARY]
     return "\n".join(out) + "\n", sides, memory, statement(memory)
 
 
@@ -762,6 +783,13 @@ FUEL = 10000
 def rows_of(value, size, what):
     require(type(value) is list and all(type(r) is list and len(r) == size for r in value), what)
     return lean_list("(" + ", ".join(str(names(x, what)) for x in r) + ")" for r in value)
+
+
+def wraps(rows):
+    """A store has a permission for its first and for its last byte. No object of LLVM goes around the end of the address
+    space, but two neighbors at this place look like one object. A counterexample must not depend on it."""
+    ends = {(s, end) for s, first, size, _ in rows for end in (0, 2 ** (64 if s == 0 else 32) - 1) if first <= end < first + size}
+    return any((s, 0) in ends for s, last in ends if last)
 
 
 def render_refutation(graphs, inputs, ends, witness, request):
@@ -798,7 +826,8 @@ def render_refutation(graphs, inputs, ends, witness, request):
     require(type(witness["coins"]) is list and 0 < len(witness["coins"]) <= FUEL, "refutation coins")
     permitted = rows_of(witness["rows"], 4, "rows")
     # In space 0 the address 0 is null, and no object is there (llvm::NullPointerIsDefined).
-    require(all(r[3] in (1, 2) and (r[0] or r[1]) for r in witness["rows"]), "refutation permissions")
+    require(all(r[3] in (1, 2) and (r[0] or r[1]) for r in witness["rows"]) and not wraps(witness["rows"]),
+            "refutation permissions")
     traps = str(ends["new"]["kind"] == "undefined").lower()
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
     out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
@@ -829,12 +858,17 @@ def checked(rendered, message, timeout):
         raise Rejected("Lean read a different memory contract")
     if not set(audit[0]["composed"]) <= set(AXIOMS):
         raise Rejected("unexpected axiom")
+    more = {k: v for x in lines if x.keys() == {"summary"} for k, v in x.items()}
     return dict(theorem=theorem, axioms=sorted(audit[0]["composed"]), lean=digest(text), leanMs=elapsed,
-                programs={s: digest(sides[s].echo()) for s in ("old", "new")})
+                programs={s: digest(sides[s].echo()) for s in ("old", "new")}, **more)
 
 
 def check(doc, graphs, request, *, timeout=600):
-    return checked(render(doc, graphs, request), "Lean rejected the memory composition: ", timeout)
+    """The answer has the summary of the memory effects that Lean computes. A document with a summary must have this one."""
+    found = checked(render(doc, graphs, request), "Lean rejected the memory composition: ", timeout)
+    if "summary" not in found or canonical(doc.get("summary", found["summary"])) != canonical(found["summary"]):
+        raise Rejected("Lean computes a different summary of the memory effects")
+    return found
 
 
 def check_refutation(graphs, inputs, ends, witness, request, *, timeout=300):

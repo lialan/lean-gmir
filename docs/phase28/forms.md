@@ -33,7 +33,7 @@ A test compares the instructions of the importer with `expand` in these theorems
 These forms have no model and get no verdict: elements that are not whole bytes, vectors
 of pointers, an extending vector load, a register with more elements than the memory
 type, a memory type with another shape, an alignment that is not a power of two, more
-than 1024 bits, and each gap of the scalar load. A vector store belongs to package C.
+than 1024 bits, and each gap of the scalar load. [resize.md](resize.md) has vector stores.
 
 ## A value from two loads
 
@@ -145,7 +145,6 @@ An interpreter of the MIR text that shares no code with the pipeline checks each
 
 | Item | Owner |
 | --- | --- |
-| Vector stores | C |
 | Bulk operations, more loop forms | D |
 | A branch condition as evidence that an address is valid, `!range`, `dereferenceable`, `invariant` | No owner yet. No pair of the corpus needs one. |
 

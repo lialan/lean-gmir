@@ -567,6 +567,7 @@ class Case:
             doc = schema.check(region_memory_search.compose(graphs, self.contract), "MemoryComposition/v1")
             checked = region_memory.check(doc, graphs, self.contract)
             self.planner.log("compose", detail=checked["theorem"])
+            doc = schema.check(dict(doc, summary=checked["summary"]), "MemoryComposition/v1")
             self.accept(doc, checked, graphs, "memory.json")
             return
         except region_program.Unsupported as exc:

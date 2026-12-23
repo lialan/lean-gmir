@@ -185,7 +185,6 @@ def build():
             atomic="%v:_(<2 x i32>) = G_LOAD %p(p1) :: (load monotonic (<2 x s32>), addrspace 1)",
             invariant="%v:_(<2 x i32>) = G_LOAD %p(p1) :: (invariant load (<2 x s32>), addrspace 1)",
             odd_alignment="%v:_(<3 x i32>) = G_LOAD %p(p1) :: (load (<3 x s32>), addrspace 1)",
-            store="%v:_(<2 x i32>) = G_BUILD_VECTOR %x(i32), %y(i32)\nG_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>), addrspace 1)",
             ).items():
         pair("vector_gap_" + name, text + "\n" + more, more, OPEN)
         pair("vector_gap_" + name + "_new", more, text + "\n" + more, OPEN)

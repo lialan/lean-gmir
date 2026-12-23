@@ -22,6 +22,8 @@ import region_flow_search as flow
 import region_load_search as loads
 import region_memory
 import region_pointer
+import region_summary as summaries
+import region_weave_search as weaves
 from region_alias_search import covers, resolve, store_of
 from region_choice import Exhausted, is_site, jump, numbers, run_one
 from region_core.canon import digest
@@ -31,6 +33,8 @@ from region_core.schema import stamp
 from region_program import LOCATIONS, can_trap, location, width
 
 STEPS = 4000
+# The steps after a first proof of a block that leaves a new difference of the memories, to find one that leaves none.
+TIDY = 200
 # The first entry state with pointers a few bytes apart.
 CLOSE = 96
 
@@ -177,8 +181,7 @@ class Memory:
                          for f in ("facts", "held", "done", "defs", "bits", "aparts")})
 
     def document(self):
-        def span(s):
-            return dict(store=s[0], root=None if s[1] is None else list(s[1]), off=s[2], size=s[3])
+        span = weaves.document
         return dict(facts=[list(f) for f in self.facts], dirty=[span(s) for s in self.dirty], lost=list(self.lost),
                     held=[dict(span=span(s), w=w, v=v, exact=x) for s, w, v, x in self.held],
                     done=[list(x) for x in self.done], defs=[list(x) for x in self.defs],
@@ -194,8 +197,9 @@ def address(inst):
 
 
 class Planner:
-    def __init__(self, graphs, request):
-        self.graphs = graphs
+    def __init__(self, graphs, request, regions=False):
+        # With `regions`, a complete region can be one step. `offered` says that the search had such a step.
+        self.graphs, self.regions, self.offered = graphs, regions, False
         sides, self.memory = region_memory.programs(graphs, request)
         self.old, self.new = sides["old"], sides["new"]
         if len(self.old.blocks) != len(self.new.blocks):
@@ -298,6 +302,11 @@ class Planner:
             if more:
                 yield step("known", 0, 0, found | set(more), mem, outs=[list(o) for o in more])
                 return
+            size = summaries.tail(olds, i, news, j) if self.regions else 0
+            if size:
+                part, xs = olds[i:i + size], summaries.outputs(olds[i:i + size])
+                self.offered = True
+                yield step("region", size, 0, self.write(found, set(xs)), summaries.region(mem, part, old))
             plain = a is not None and not is_site(a)
             if plain and a[1] < LOCATIONS:
                 x = defined(a)
@@ -313,14 +322,19 @@ class Planner:
                         out = d[0], d[1], c[1]
                         yield step("again", 0, 1, self.write(found, (), [y], [out]), mem, of=list(at), outs=[list(out)],
                                    **ins)
-                        return
-                sums = self.sums(found, mem, news, j)
-                if sums:
+                        # `sums` below can need the instruction of a constant.
+                        if c[2][0] != "lit":
+                            return
+                        break
+                least = 1
+                while sums := self.sums(found, mem, news, j, least):
                     size, outs = sums
                     ys = [defined(x) for x in news[j:j + size]]
                     yield step("sums", 0, size, self.write(found, (), ys, [(w, a, y) for w, a, _, y in outs]), mem,
                                outs=[list(o) for o in outs])
-                    return
+                    if news[j + size - 1][2][0] != "lit":
+                        return
+                    least = size + 1
             if a is not None and c is not None:
                 yield from both(step, found, mem, a, c, i)
             insts = loads.chunk(news, j, can_trap)
@@ -336,6 +350,15 @@ class Planner:
             if c is not None and c[0] == "access":
                 yield from again(step, found, mem, c[1])
                 yield from narrow(step, found, mem, c[1], loads.chunk(news, j + 1, can_trap))
+            for kind, *rest in weaves.steps(found, mem, old, news, j, live, can_trap) if c is not None else ():
+                if kind == "split":
+                    parts = [*(alias.byte(rest[0], k) for k in range(rest[0][3])), *(d for d in mem.dirty if d != rest[0])]
+                    yield step("split", 0, 0, found, mem.but(dirty=parts), span=weaves.document(rest[0]))
+                    return
+                size, outs, after = rest
+                ys = [defined(x) for x in news[j:j + size]]
+                yield step("weave", 0, size, self.write(found, (), ys, outs), after, value=weaves.DEPTH,
+                           outs=[list(o) for o in outs])
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
                 yield step("newOnly", 0, 1, self.write(found, (), [defined(c)]), mem)
 
@@ -441,18 +464,27 @@ class Planner:
             return told[0] == "br" and told[1] == tnew[1] or told[0] == "brcond" and self.related(
                 found, 1, told[1], tnew[1]) and (told[2], told[4]) == (tnew[2], tnew[4])
         start = 0, 0, prune(pairs, 0), entry
-        path, tried = [(None, start, options(*start))], set()
+        path, tried, spare, limit = [(None, start, options(*start))], set(), None, STEPS
+        before = {*entry.lost, *entry.dirty}
         while path:
             _, state, rest = path[-1]
             if state[0] == len(olds) and state[1] == len(news) and closed(*state[2:]):
                 # The next blocks can need an old register that has no partner yet. The steps here take no instruction.
                 more = None if told[0] == "ret" else next(rest, None)
                 if more is None or (*more[1][:3], more[1][3].key()) in tried:
-                    return [(row, s) for row, s, _ in path[1:]], state[2], state[3]
+                    found = [(row, s) for row, s, _ in path[1:]], state[2], state[3]
+                    if told[0] == "ret" or {*state[3].lost, *state[3].dirty} <= before:
+                        return found
+                    if spare is None:
+                        spare, limit = found, self.spent + TIDY
+                    path.pop()
+                    continue
                 tried.add((*more[1][:3], more[1][3].key()))
                 path.append((*more, options(*more[1])))
                 continue
             self.spent += 1
+            if spare and self.spent > min(limit, STEPS):
+                return spare
             if self.spent > STEPS:
                 raise Failure("the search has a limit")
             for step, after in rest:
@@ -463,6 +495,8 @@ class Planner:
                     break
             else:
                 path.pop()
+        if spare:
+            return spare
         raise Failure(f"block {b} has no proof with these rules")
 
     def implied(self, pairs, mem, live):
@@ -476,15 +510,15 @@ class Planner:
                         out.append((w, a, x, y))
         return list({(o[0], o[1], o[3]): o for o in out}.values())
 
-    def sums(self, pairs, mem, news, j):
-        """The first new values from `j` that are a root plus a constant: (number of instructions, outputs), or None."""
+    def sums(self, pairs, mem, news, j, least=1):
+        """The first new values from `j`, at least `least`, that are a root plus a constant: (number of instructions, outputs), or None."""
         facts, rows = [], []
         for inst in news[j:]:
             if is_site(inst) or inst[1] >= LOCATIONS or not (found := root(facts, inst)):
                 break
             facts.insert(0, (inst[0], inst[1], *found))
             rows.append(inst)
-        for size in range(1, len(rows) + 1):
+        for size in range(least, len(rows) + 1):
             chunk, outs = rows[:size], []
             facts = []
             for inst in chunk:
@@ -572,7 +606,7 @@ class Planner:
 
     def document(self, carry=False):
         gamma, entry, plans = self.solve(carry)
-        if not any(row["rule"] in ("known", "narrow", "choose", "learn") for steps, *_ in plans for row, _ in steps):
+        if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave") for steps, *_ in plans for row, _ in steps):
             # No step needs a fact about bits, and a relation can always say less.
             plans = [([(row, (*s[:3], s[3].but(bits=()))) for row, s in steps if row["rule"] != "merge"], *rest)
                      for steps, *rest in plans]
@@ -605,13 +639,20 @@ def terminal(term):
 
 def compose(graphs, request):
     """Return a proof proposal. Raises Failure or region_program.Unsupported."""
-    try:
-        return Planner(graphs, request).document()
-    except Failure:
-        planner = Planner(graphs, request)
-        if len(planner.old.blocks) == 1:
-            raise
-        return planner.document(carry=True)
+    failed = None
+    for carry in (False, True):
+        for regions in (True, False):
+            planner = Planner(graphs, request, regions)
+            if carry and len(planner.old.blocks) == 1:
+                raise failed
+            try:
+                return planner.document(carry)
+            except Failure as exc:
+                failed = exc
+            # A step for a region forgets what its loads gave, and another block can need it.
+            if not planner.offered:
+                break
+    raise failed
 
 
 # Counterexamples
@@ -802,7 +843,7 @@ def refutation(graphs, request, samples=CLOSE + 64, limit=20000):
             # the bytes that the old side needs, so that an additional access of the new side is undefined.
             for rows in (merge([*needs, *grant(sides["new"], regs, memory, limit)]), merge(needs)):
                 # No object is at address 0 of the spaces 0, 1 and 4 (region_memory.render_refutation).
-                found = all(r[0] or r[1] for r in rows) and separate(sides, Entry(regs, rows, seed, memory), limit)
+                found = all(r[0] or r[1] for r in rows) and not region_memory.wraps(rows) and separate(sides, Entry(regs, rows, seed, memory), limit)
                 if found:
                     return inputs, dict(old=dict(kind="returns"), new=dict(kind=found[1])), found[0]
         except Exhausted:

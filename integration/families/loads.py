@@ -1,22 +1,22 @@
-"""Indexed loads and vector loads as ordinary loads. integration/region_load.py is the reader and has the sources.
+"""Indexed loads, vector loads and vector stores as ordinary accesses. integration/region_load.py is the reader and has the sources.
 
 The family declares no operation: `lower` replaces each form by instructions that already have a meaning. It runs before the
-families `pointers` and `vectors`, because the hooks run in the order of the names. These two then read the new address
-and the lanes.
+families `pointers` and `vectors`, because the hooks run in the order of the names. `pointers` then reads the new addresses.
 """
 from family import Family
 
 
 def lower(graph, source):
-    import region_load     # It reads the families.
-    return region_load.lower(graph)
+    import region_graph     # Both read the families.
+    import region_load
+    return region_load.lower(graph, None if source is None else region_graph.little_endian(source.text))
 
 
 FAMILY = Family(
     name="loads",
     operations=(),
-    tests=("test_forms", "test_historical_loads", "test_memory_lanes", "tests/RegionForms.lean"),
+    tests=("test_forms", "test_historical_loads", "test_memory_lanes", "test_vector_stores", "tests/RegionForms.lean"),
     document="docs/families/loads.md",
-    lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean"),
+    lemmas=("GMIR/MemoryForms.lean", "GMIR/MemoryLanes.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean"),
     lower=lower,
 )

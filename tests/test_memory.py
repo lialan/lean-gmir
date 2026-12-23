@@ -342,7 +342,7 @@ class Effects(MemoryPairs, unittest.TestCase):
         volatile_load="volatile-effect", atomic_load="atomic-effect", atomic_store="atomic-effect",
         atomic_rmw="unmodeled-memory-opcode", fence="unmodeled-memory-opcode", invariant="unmodeled-memory-attribute",
         nontemporal="unmodeled-memory-attribute", no_operand="missing-memory-operand",
-        vector_store="unmodeled-memory-operand", copied="unmodeled-memory-opcode")
+        copied="unmodeled-memory-opcode")
 
     def test_an_unknown_effect_is_named_and_not_dropped(self):
         for name, reason in self.REASON.items():
@@ -511,7 +511,11 @@ class Theorems(test_flags.Comparison, unittest.TestCase):
         for f in self.FILES:
             text = (fx.ROOT / f"GMIR/{f}.lean").read_text()
             self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom|bv_decide)\b", text))
-            names += re.findall(r"^theorem (\S+)", text, re.M)
+            space = ""
+            for kind, name in re.findall(r"^(namespace|theorem|end) (\S+)", text, re.M):
+                # `GMIR` is open in the text of this test.
+                space = {"namespace": "" if name == "GMIR" else name + ".", "end": ""}.get(kind, space)
+                names += [space + name] * (kind == "theorem")
         self.assertGreater(len(names), 80)
         body = ("open Lean in\nrun_cmd do\n  for n in [" + ", ".join("``" + n for n in names) + "] do\n"
                 "    for ax in ← collectAxioms n do\n      unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do\n"

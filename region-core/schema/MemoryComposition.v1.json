@@ -127,6 +127,7 @@
           "list": "int"
          },
          "value": "int",
+         "span": "span",
          "left": {
           "list": "int"
          },
@@ -136,6 +137,18 @@
         }
        }
       }
+     }
+    }
+   }
+  },
+  "optional": {
+   "summary": {
+    "object": {
+     "old": {
+      "list": "region"
+     },
+     "new": {
+      "list": "region"
      }
     }
    }
@@ -153,8 +166,80 @@
     "off": "int",
     "size": "int"
    }
+  },
+  "region": {
+   "object": {
+    "accesses": {
+     "list": {
+      "object": {
+       "at": "int",
+       "write": "bool",
+       "store": "int",
+       "range": {
+        "nullable": "span"
+       },
+       "needs": {
+        "list": "int"
+       },
+       "after": {
+        "list": "int"
+       }
+      }
+     }
+    },
+    "edges": {
+     "list": {
+      "object": {
+       "to": "int",
+       "condition": {
+        "nullable": "int"
+       },
+       "value": {
+        "nullable": "bool"
+       },
+       "moves": {
+        "list": {
+         "object": {
+          "reg": {
+           "list": "int"
+          },
+          "root": {
+           "nullable": "source"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "outputs": {
+     "list": {
+      "object": {
+       "reg": {
+        "list": "int"
+       },
+       "root": {
+        "nullable": "source"
+       },
+       "needs": {
+        "list": "int"
+       }
+      }
+     }
+    }
+   }
+  },
+  "source": {
+   "object": {
+    "base": {
+     "nullable": {
+      "list": "int"
+     }
+    },
+    "off": "int"
+   }
   }
  },
- "revision": 4,
+ "revision": 5,
  "schema": "MemoryComposition/v1"
 }

@@ -130,16 +130,7 @@ def build():
     pair("index_value", post, k + "%g = istore post i32 %y, %p, %k", REFUTED, "%g", ty="p1")
     pair("index_forward", pre + "%r = load i32 %g", pre + "%r:_(i32) = COPY %x", PROVED)
 
-    # 28C04: a register has no lanes before 27 C. The layout is a theorem (GMIR/MemoryStore.lean), and here is no verdict.
-    vector = "%v:_(<2 x i32>) = G_BUILD_VECTOR {0}(i32), {1}(i32)\n" \
-             "G_STORE %v(<2 x i32>), %p(p1) :: (store (<2 x s32>){2}, addrspace 1)\n"
-    straight = vector.format("%x", "%y", "")
-    scalars = "%a = %p + 4\nstore i32 %x, %p, align 8\nstore i32 %y, %a\n"
-    pair("vector_scalars", straight, scalars, OPEN, None)
-    pair("vector_scalars_register", straight, scalars, OPEN, "%n")
-    pair("vector_swapped", straight, vector.format("%y", "%x", ""), OPEN, None)
-    pair("vector_deleted", straight, "", OPEN, "%n")
-    pair("vector_aligned", vector.format("%x", "%y", ", align 4"), straight, OPEN, None)
+    # 28C04: vector_store_cases.py.
 
     # 28C05: ranges of 4 bytes at p, and equal starts with different sizes.
     pair("next_word", "%a = %p + 4\nstore i32 %x, %p\nstore i32 %y, %a\n%r = load i32 %p",
@@ -239,7 +230,6 @@ ID = {
     "28C01": ("overlay*",),
     "28C02": ("narrow*",),
     "28C03": ("index_*",),
-    "28C04": ("vector_*",),
     "28C05": ("next_word", "last_byte*", "start_*"),
     "28C06": ("order_*",),
     "28C07": ("distinct_*",),

@@ -1,5 +1,7 @@
 """Stores, overlaps, alias facts and facts of several blocks in the function theorem (28C01 to 28C09).
 
+test_vector_stores.py has 28C04.
+
 The production classes run the pairs of store_cases.py through `gmir diff` and strict replay. Each verdict is compared with
 `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md that uses nothing of the pipeline. `Reader` and
 `Kernel` test the trusted importer and the Lean text: a search that believes a wrong alias fact gets no proof.
@@ -239,20 +241,6 @@ class Indexed(StorePairs, unittest.TestCase):
         self.rejected("index_post", "graph.old.json", mode, "graph.")
 
 
-class Vectors(StorePairs, unittest.TestCase):
-    """28C04: WAITS FOR 27 C. A vector store has no verdict, and it is never dropped."""
-    IDS = ("28C04",)
-
-    def test_the_verdicts_agree_with_langref(self):
-        self.assertEqual({x[2] for x in self.all[0].values()}, {flag_cases.OPEN})
-
-    def test_each_gap_has_a_name(self):
-        for name in select("28C04"):
-            row = self.all[1][name]
-            self.assertEqual(row["status"], "UNSUPPORTED", row)
-            self.assertIn("unmodeled-memory-operand", json.dumps(row), name)
-
-
 class Widths(StorePairs, unittest.TestCase):
     """28C05: adjacent ranges, one common byte, and equal starts with different sizes."""
     IDS = ("28C05",)
@@ -376,8 +364,8 @@ class Reader(unittest.TestCase):
 
     def test_each_pair_belongs_to_an_acceptance_id(self):
         self.assertEqual(set(select(*store_cases.ID)), set(CASES))
-        self.assertEqual(sorted(store_cases.ID), [f"28C0{k}" for k in range(1, 10)])
-        classes = (Overlap, Narrow, Indexed, Vectors, Widths, Order, Ranges, Paths)
+        self.assertEqual(sorted(store_cases.ID), [f"28C0{k}" for k in range(1, 10) if k != 4])
+        classes = (Overlap, Narrow, Indexed, Widths, Order, Ranges, Paths)
         self.assertEqual(sorted(i for c in classes for i in c.IDS), sorted(store_cases.ID))
 
 

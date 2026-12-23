@@ -16,8 +16,8 @@ The first theorem says that exactly `size` bytes change. The second says that th
 one instruction: a program that does not use the new address must still have the store.
 
 **Vectors.** `MemoryState.storeLanes` gives the layout of a vector of fixed length: the lane 0 is at the lowest address, and
-no byte is between two lanes. WAITS FOR 27 C: a register has no lanes yet, so `MemoryEffect.supported` still needs `lanes = 1`
-and the importer refuses a vector access. `storeLanes` is the meaning that a case for `lanes` in `MemoryEffect.run` must have.
+no byte is between two lanes. `MemoryEffect.supported` needs `lanes = 1`: the importer writes a vector store as plain
+accesses, and `VectorLoad.store_runs` in GMIR/MemoryLanes.lean proves that they write `storeLanes`.
 A poison lane makes only its own bytes poison (`storeLanes_get`).
 -/
 
