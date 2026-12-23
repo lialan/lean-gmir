@@ -316,11 +316,17 @@ class Production(test_vector.Production):
         self.assertEqual(self.rows["both_fact_and_choice"]["function"]["status"], PROVED)
 
     def test_forms_outside_the_model(self):
-        """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal."""
+        """27C19: the same function with a form of the model has a proof, so the form is the reason of each refusal.
+
+        The memory model of Phase 2.8 gives the ordinary vector load a meaning. The volatile load stays outside.
+        """
         cases = vector_flow_cases.outside()
         controls = {n: cases.pop(n) for n in ("supported", "supported_load")}
-        _, found = self.diff("supported", controls)
+        out, found = self.diff("supported", controls)
         self.assertEqual({n: (r["status"], r["scope"]) for n, r in found.items()}, dict.fromkeys(controls, (PROVED, "Function")))
+        path, = out.glob("evidence/*-supported_load")
+        self.assertTrue((path / "memory.json").is_file())
+        self.assertEqual(list(test_vector.answers([path])), ["ACCEPTED"])
         rows = self.unclaimed(cases)
         for name, (*_, error) in cases.items():
             with self.subTest(name):
