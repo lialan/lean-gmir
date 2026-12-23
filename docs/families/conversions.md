@@ -37,7 +37,7 @@ The Lean evaluator selects a format by its width, and 16 bits are `f16`. So `bf1
 A conversion needs the default rounding, so `strictfp` and the fast-math attributes give no verdict (`fp-environment`). A denormal
 mode has no effect: a subnormal operand gives the integer 0 (`toInt_small`), and no result is subnormal (`fromInteger_normal`).
 So these operations have a meaning in each denormal mode, if the function attribute and `machineFunctionInfo` agree. A
-`G_FPEXT` or `G_FPTRUNC` in the same function still needs the default mode.
+`G_FPEXT` or `G_FPTRUNC` in the same function has the modes in its key ([floats.md](floats.md)).
 
 ## Proof rules
 

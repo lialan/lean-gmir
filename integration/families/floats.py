@@ -8,9 +8,10 @@ integration/float_ops.py has the three operations with an expression of their ow
 * G_FNEG, G_FABS and G_FCONSTANT are bit operations, so they become integer instructions (`neg_xor`, `abs_and` and
   `sign_masks` in GMIR/FPProgram.lean). They keep each NaN bit except the sign.
 * G_FPEXT, G_FPTRUNC and G_FCANONICALIZE keep a choice, because LangRef permits a set of NaN results. Their key names the
-  formats, as in `G_FPEXT:f16:f32`. region_float.py gives them a site.
+  formats, as in `G_FPEXT:f16:f32`. In a denormal mode that is not the default one it also names the modes, as in
+  `G_FPTRUNC:f32:f16:preservesign:preservesign:ieee`. region_float.py gives them a site.
 * G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT also have a site, with a key such as `G_FADD:f32`. They never trap: a division
-  by zero has a result.
+  by zero has a result. They have a meaning in the default denormal modes only.
 * G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN are functions of the bits of their operands (float_ops.py). An operand of `bf16` in
   the first two becomes the upper half of an `i32` value with the same number (`class_bfloat` and `units_bfloat` in
   GMIR/FPCompare.lean). An `i32` result of G_FCMP is the zero extension of the `i1` result (AMDGPU only).
@@ -21,19 +22,21 @@ integration/float_ops.py has the three operations with an expression of their ow
   `G_SITOFP:i32:bf16` if the integer is too wide for them.
 
 A form without a stated meaning keeps an unknown effect, and its reason names the gap. So it blocks each verdict: a type
-without a format, an undef operand, an operation with a choice in a function with floating-point lanes, or an environment that is not the default
-one (float_env.py).
+without a format, an undef operand, an operation with a choice in a function with floating-point lanes, an environment that is
+dynamic or not known (float_env.py), and an instruction that reads or changes the environment.
 """
 import float_arith
+import float_env
 import float_ops
 import float_proof
 import region_convert
 from family import POISON, Choice, Family, Immediate, Operation, Site, Strategy
-from float_format import FORMATS, fixed, nan_result
+from float_format import FORMATS, READINGS, fixed, nan_result, value_at
 
 CONVERSIONS = ("G_FPEXT", "G_FPTRUNC", "G_FCANONICALIZE")
 # Their operands and their result have one format.
 ARITHMETIC = {**dict.fromkeys(float_arith.BINARY, 2), "G_FSQRT": 1}
+MODES = {"ieee": ".ieee", "preservesign": ".preserveSign", "positivezero": ".positiveZero"}     # `GMIR.Flush`
 
 
 def lower(graph, source):
@@ -49,7 +52,7 @@ def project(graph, source):
     return region_float.projected(
         graph, lambda: region_float.environment(source.text, source.function, default=True),
         lambda: region_float.environment(source.text, source.function),
-        region_float.architecture(source.text) == "amdgcn")
+        region_float.architecture(source.text) == "amdgcn", lambda: float_env.read(source.text, source.function))
 
 
 def operation(name, operands, immediate=None):
@@ -90,8 +93,13 @@ def formats(x):
     return FORMATS[x.a], FORMATS[x.b] if hasattr(x, "b") else None
 
 
+def modes(x):
+    return (x.given, x.wide, x.out) if hasattr(x, "wide") else (x.given, x.out) if hasattr(x, "given") else ()
+
+
 def run(x, read, number):
-    """One result for a target without extra payloads and without one canonical NaN. Only tests execute a site."""
+    """One result for a target without extra payloads and without one canonical NaN, in the first reading of the open points.
+    Only tests execute a site."""
     value = read(FORMATS[x.a].width, x.src)
     if value == POISON:
         return POISON
@@ -99,13 +107,15 @@ def run(x, read, number):
     number %= 1 << (b or a).coins   # As `lean_value` does.
     if b is None and a.is_nan(value):
         return a.nan(number & 1, 1, a.payload(value))
+    if not a.is_nan(value):
+        return value_at(a, b, value, number, modes(x), READINGS[0])
     return fixed(a, b, value, number if number >> 1 & 3 != 3 else number & 1)
 
 
 def numbers(x, read):
     value = read(FORMATS[x.a].width, x.src)
     if value == POISON or not FORMATS[x.a].is_nan(value):
-        return range(1)
+        return range(1 if value == POISON or run(x, read, 0) == run(x, read, 1) else 2)
     return tuple({run(x, read, n): n for n in reversed(range(6 if hasattr(x, "b") else 2))}.values())
 
 
@@ -122,7 +132,8 @@ def integer_value(x):
 
 def lean_value(x):
     a, b = formats(x)
-    call = f"canonRun env {a.lean}" if b is None else f"castRun env {a.lean} {b.lean}"
+    name, given = "canon" if b is None else "cast", [MODES[m] for m in modes(x)]
+    call = " ".join([name + ("In" if given else "Run"), "env", *given, a.lean, *([b.lean] if b else [])])
     return f"fun s n => siteValue {x.w} ({call}) (n % 2 ^ {(b or a).coins}) (s {a.width} {x.src})"
 
 
@@ -180,17 +191,21 @@ FAMILY = Family(
         # G_SITOFP or G_UITOFP from `v` bits to the format `a` (`FPInst.int`).
         Site("int", ("op", "v", "a", "w", "dst", "src"), lambda x: [(x.v, x.src)], integer_value, 2, integer_run,
              lambda x, read: range(1)),
+        # The same operations in a denormal mode that is not the default one (`FPInst.castIn`, `FPInst.canonIn`).
+        Site("castIn", ("given", "wide", "out", "a", "b", "w", "dst", "src"), lambda x: [(FORMATS[x.a].width, x.src)], lean_value,
+             2, run, numbers),
+        Site("canonIn", ("given", "out", "a", "w", "dst", "src"), lambda x: [(x.w, x.src)], lean_value, 2, run, numbers),
         call("call", "src"), call("call2", "a", "b"), call("call3", "a", "b", "c")),
     strategies=(Strategy("float", 110, float_proof.candidate, float_proof.theorem),),
-    tests=("test_region_float", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
+    tests=("test_region_float", "test_float_modes", "test_float_sites", "test_float_env", "test_region_arith", "test_region_fused",
            "test_region_fastmath", "test_float_vectors", "test_float_matrix", "test_float_memory", "test_arith_sites",
            "tests/RegionFloat.lean", "tests/RegionArith.lean", "tests/RegionArithSites.lean",
            "tests/RegionFloatMode.lean", "tests/RegionFloatVector.lean", "tests/RegionFloatMatrix.lean",
            "tests/RegionFloatMemory.lean"),
     document="docs/families/floats.md",
-    lemmas=("GMIR/FPSemantics.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean", "GMIR/FPRefute.lean",
-            "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean", "GMIR/FPArithRules.lean", "GMIR/FPFlags.lean",
-            "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
+    lemmas=("GMIR/FPSemantics.lean", "GMIR/FPMode.lean", "GMIR/FPRound.lean", "GMIR/FPRoundTrip.lean", "GMIR/FPProgram.lean",
+            "GMIR/FPModeTrip.lean", "GMIR/FPRefute.lean", "GMIR/FPCompare.lean", "GMIR/FPFold.lean", "GMIR/FPArith.lean",
+            "GMIR/FPArithRules.lean", "GMIR/FPFlags.lean", "GMIR/FPLicence.lean", "GMIR/FPLane.lean", "GMIR/FPMemory.lean"),
     lower=lower,
     project=project,
 )

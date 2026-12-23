@@ -387,22 +387,21 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(mir.Unsupported, "target-unknown"):
             floats.graph("f", text=dump)
 
-    def test_a_precision_conversion_still_needs_the_default_environment(self):
-        """The rule for integers does not go to G_FPEXT and G_FPTRUNC in the same function."""
+    def test_a_precision_conversion_has_the_modes(self):
+        """The rule for integers does not go to G_FPEXT and G_FPTRUNC in the same function: they have the modes in the key."""
         lines = ["%0:_(f32) = COPY $vgpr0", "%1:_(i32) = G_FPTOSI %0(f32)", "%2:_(f16) = G_FPTRUNC %0(f32)",
                  "%3:_(i32) = G_FPTOSI %2(f16)", "$vgpr4 = COPY %1(i32)", "$vgpr5 = COPY %3(i32)"]
-        found = {i["opKey"].split(":")[0]: (i["effects"] or {}).get("unknowns", []) for i in floats.graph("f", text=in_environment(
+        found = {i["opKey"]: (i["effects"] or {}).get("unknowns", []) for i in floats.graph("f", text=in_environment(
             "f32_flush", lines))["instrs"] if i["opKey"].startswith("G_FPT")}
-        self.assertEqual(found["G_FPTOSI"], [])
-        self.assertTrue(found["G_FPTRUNC"][0].startswith("fp-environment"), found)
-        # Without the operation that needs the environment, the function has a meaning.
+        self.assertEqual(found, {"G_FPTOSI": [], "G_FPTRUNC:f32:f16:preservesign:preservesign:ieee": ["nondeterministic-value"]})
+        # Without the precision conversion, the function has a meaning too.
         alone = floats.graph("f", text=in_environment("f32_flush", [lines[0], lines[1], lines[4]]))
         self.assertEqual(floats.unknowns(alone), [])
 
     def test_a_refused_function_keeps_a_gap(self):
-        """A conversion with a bf16 side has its sequence or its site next to the gap of G_FPTRUNC, and each block has each instruction."""
-        lines = ["%0:_(f32) = COPY $vgpr0", "%1:_(bf16) = G_FPTRUNC %0(f32)", "%2:_(i32) = G_FPTOSI %1(bf16)", "%3:_(bf16) = G_SITOFP %2(i32)",
-                 "%4:_(i32) = G_ZEXT %3(bf16)", "$vgpr4 = COPY %4(i32)"]
+        """A conversion with a bf16 side has its sequence or its site next to the gap of G_FADD, and each block has each instruction."""
+        lines = ["%0:_(f32) = COPY $vgpr0", "%5:_(f32) = G_FADD %0, %0", "%1:_(bf16) = G_FPTRUNC %5(f32)", "%2:_(i32) = G_FPTOSI %1(bf16)",
+                 "%3:_(bf16) = G_SITOFP %2(i32)", "%4:_(i32) = G_ZEXT %3(bf16)", "$vgpr4 = COPY %4(i32)"]
         doc = floats.graph("f", text=in_environment("f32_flush", lines))
         keys = [i["opKey"] for i in doc["instrs"]]
         self.assertTrue({"G_FPTOSI", "G_SHL", "G_SITOFP:i32:bf16"} <= set(keys), keys)

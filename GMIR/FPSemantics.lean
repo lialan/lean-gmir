@@ -20,8 +20,8 @@ not give them for AMDGPU. `FPEnv` is thus a parameter. A claim about a program
 must hold for EACH `FPEnv`, and a refutation too. No proof can select one.
 
 Each operation rounds one time, to nearest with ties to even. GMIR/FPRound.lean proves
-that. The operations of this file preserve subnormals. GMIR/FPMode.lean has the
-denormal modes.
+that. The operations of this file preserve subnormals: this is the default environment.
+GMIR/FPMode.lean has the other denormal modes.
 -/
 
 namespace GMIR
@@ -199,6 +199,14 @@ structure FPEnv where
       GMIR/FPExtreme.lean has the texts. -/
   zeros : Bool
   signaling : Bool
+  /-- GMIR/FPMode.lean uses the other fields. The sources of the pin do not agree on them.
+      A conversion with `bf16` reads its operand as the lowering of the pin does: a direct conversion from or to `f32`
+      reads the bits, and an extension to `f64` reads the widened value in the mode of `f32`. -/
+  widened : Bool
+  /-- `G_FCANONICALIZE` must flush a subnormal result. The general rule of the output mode is a permission. -/
+  mandated : Bool
+  /-- `G_FCANONICALIZE` flushes to a zero of the same sign, also in the mode `positivezero`. -/
+  sameSign : Bool
 
 /-- The permitted NaN results. `ins` has the quiet bit and the payload of each
     operand that is a NaN, in the result format. The sign is always free. -/

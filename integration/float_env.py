@@ -1,8 +1,9 @@
 """The floating-point environment of a function, from the text of its snapshot (Phase 2.9).
 
-`read` gives the denormal modes, or it raises `Gap` with the reason. It never uses a mode of the host, and it has no default
-for a mode that it cannot read. `gap` is the gate of the production path in integration/region_float.py: an operation that
-rounds, or that can return a NaN, has a function verdict in the default environment only.
+`read` gives the denormal modes, or it raises `Gap` with the reason. It never uses a mode of the host, and it has no default for
+a mode that it cannot read. `site_modes` selects the modes of one operation, and integration/region_float.py writes them into
+the key of the operation. So they are a part of the program, of the claim and of its evidence. `gap` is the gate of the other
+operations that round, or that can return a NaN: they have a meaning in the default environment only.
 
 Two sources state the denormal modes, and they must agree:
 
@@ -12,11 +13,8 @@ Two sources state the denormal modes, and they must agree:
   mode is `preservesign`. A field with the default value (true) is not printed.
 
 The rounding mode is not in the text. LangRef.md, "Floating-Point Environment": a function without
-`strictfp` runs with round-to-nearest, and exception flags are not observable. A function with
-`strictfp` has no claim, and neither has an instruction that reads or changes the environment (`limit`).
-
-The model has `ieee`, `preservesign` and `positivezero`. `dynamic` is read, and an operation that
-depends on it has no claim. WAITS FOR 29-A: a function verdict in another denormal mode.
+`strictfp` runs with round-to-nearest, and exception flags are not observable. A function with `strictfp` has no claim about
+an operation that rounds, and an instruction that reads or changes the environment has no meaning (`limit`).
 """
 import re
 from typing import NamedTuple
@@ -37,6 +35,23 @@ ACCESS = {"G_GET_FPENV", "G_SET_FPENV", "G_RESET_FPENV", "G_GET_FPMODE", "G_SET_
           "G_GET_ROUNDING", "G_SET_ROUNDING"}
 
 
+def limit(key):
+    """The reason if an opcode depends on the environment outside its operands, or changes it, else None (29A12)."""
+    if key.startswith("G_STRICT_"):
+        return "fp-strict: " + key
+    if key in ACCESS:
+        return "fp-environment-access: " + key
+    if key == "G_INTRINSIC_FPTRUNC_ROUND":
+        # Its immediate names a rounding mode.
+        return "fp-rounding-mode: " + key
+    return None
+
+
+def reported(names):
+    """The first reason of `limit` in the names of some gaps. The other gaps of such an instruction only follow from it."""
+    return next((n for n in names if n.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: "))), None)
+
+
 class Mode(NamedTuple):
     """`DenormalMode` of FloatingPointMode.h, in the order of the attribute."""
     output: str = "ieee"
@@ -48,30 +63,33 @@ class Modes(NamedTuple):
     base: Mode = Mode()
     single: Mode = Mode()
 
-    def of(self, format_name):
-        return self.single if format_name == "f32" else self.base
+    def of(self, name):
+        return self.single if name == "f32" else self.base
 
 
-def limit(key):
-    """The reason if an opcode depends on the environment or changes it, else None. The operand names a
-    rounding mode in G_INTRINSIC_FPTRUNC_ROUND."""
-    if key.startswith("G_STRICT_"):
-        return "fp-strict: " + key
-    if key in ACCESS:
-        return "fp-environment-access: " + key
-    if key == "G_INTRINSIC_FPTRUNC_ROUND":
-        return "fp-rounding-mode: " + key
-    return None
+def site_modes(modes, a, b=None):
+    """The modes of a conversion from format `a` to `b`, or of G_FCANONICALIZE of `a`. The default modes give ().
 
+    `GMIR.castIn` has the input mode of `a`, the input mode in the reading `widened`, and the output mode of `b`.
+    `GMIR.canonIn` has the input mode and the output mode.
 
-def reported(*graphs):
-    """The first reason of `limit` that is an effect in one of the projected graphs, for the report of a gap."""
-    for graph in graphs:
-        for ins in graph["instrs"]:
-            for reason in (ins["effects"] or {}).get("unknowns", ()):
-                if reason.startswith(("fp-strict: ", "fp-environment-access: ", "fp-rounding-mode: ")):
-                    return reason
-    return None
+    The reading `widened` is the lowering in LegalizerHelper.cpp. A direct conversion between `bf16` and `f32` calculates its
+    result with integer operations there (`lowerFPEXT_BF16`, `lowerFPTRUNC_F32_TO_BF16`), so it reads the bits of its operand in
+    each mode. The truncation without `nnan` also has an `FCMP_UNO`. It only finds a NaN, and a flush makes no NaN.
+    An extension from `bf16` to `f64` is the same shift, and then a conversion from `f32` in the input mode of `f32`.
+    """
+    if b is None:
+        if a == "bf16" and modes.base != modes.single:
+            # The open point `flush-widened` also concerns a `bf16` operation that the legalizer calculates in `f32`.
+            raise Gap("fp-environment-open: the modes of bf16 and f32 are different")
+        found = modes.of(a).input, modes.of(a).output
+    else:
+        given = modes.of(a).input
+        wide = "ieee" if {a, b} == {"bf16", "f32"} else modes.single.input if a == "bf16" else given
+        found = given, wide, modes.of(b).output
+    if "dynamic" in found:
+        raise Gap("fp-environment: a dynamic denormal mode")
+    return found if set(found) != {"ieee"} else ()
 
 
 def attribute(words):
@@ -150,4 +168,4 @@ def gap(text, name, integer=False):
     return None if integer else other_mode(modes)
 
 
-__all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported"]
+__all__ = ["Mode", "Modes", "gap", "limit", "other_mode", "read", "reported", "site_modes"]

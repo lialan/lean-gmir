@@ -17,6 +17,7 @@ import traps
 from dependencies import checker_files
 from families import STEPS, STRATEGIES
 from family import atoms, semantic_scope
+from float_format import DOUBLE, HALF, SINGLE
 from library_check import STATS, Rejected, check_library, count, replay_limit
 from mir import INTRINSIC, Invalid, Unsupported, conditions, evaluate, group_inputs, read_rewrite, parse, sample
 from verdict import equivalence
@@ -557,7 +558,7 @@ def search(items, traces):
     hits, queries = {}, []
     for i, (_, names, dag, layout) in enumerate(items):
         try:
-            proof = direct(names, dag)
+            proof = direct(names, dag, layout)
         except subprocess.TimeoutExpired:
             event(traces[i], "direct", "budget", "worker time limit")
         else:
@@ -565,7 +566,9 @@ def search(items, traces):
                 hits[i] = adapt(proof, layout)
                 continue
             event(traces[i], "direct", "miss", "no fixed proof or distinguishing sample")
-        if may_specialize(dag):
+        if more_results(layout):
+            event(traces[i], "proof", "restricted", MORE_RESULTS)
+        elif may_specialize(dag):
             for k, (guard, _) in enumerate(consequences(dag["guard"])):
                 if source := specialization_query(dict(dag, guard=guard)):
                     queries.append((i, k, source))
@@ -582,12 +585,51 @@ def may_specialize(dag):
     return not ("freeze" in dag or "model" in dag or has_value_facts(dag))
 
 
-def direct(names, dag):
+def nan_choice(dag, row, i):
+    """The old value of output `i` depends on a conversion of a NaN.
+
+    LangRef.md permits a set of results there, and `Rule.Valid` has one of them. Thus another value of the new side is no
+    counterexample. A conversion on the new side only is no problem: its result is one that the new side can give.
+    """
+    operands, todo, seen = [], [dag["outputs"][i][0]], set()
+    while todo:
+        kind, k, *_ = todo.pop()
+        if kind == "n" and k not in seen:
+            seen.add(k)
+            op, _, args = dag["nodes"][k]
+            todo += args
+            operands += args if op in ("G_FPEXT", "G_FPTRUNC") else []
+    if not operands:
+        return False
+    nodes, outputs = reordered(dag["nodes"], [[a, a] for a in operands])
+    values, = evaluate(dict(dag, nodes=nodes, outputs=outputs), [row])
+    formats = {4: HALF, 8: SINGLE, 16: DOUBLE}    # The conversions of `CONVERSIONS` have these widths only.
+    return any(v != "poison" and formats[len(v)].is_nan(int(v, 16)) for v, _ in values["outputs"])
+
+
+MORE_RESULTS = "a conversion of the new side can have a NaN result that the old side cannot have"
+
+
+def more_results(layout):
+    """The proof of this direction says nothing about some NaN results of the new side (`mir.more_results`)."""
+    return bool(layout) and "forward" in layout.get("moreResults", ())
+
+
+def turned(layout):
+    """The layout of the other direction."""
+    if not layout or "moreResults" not in layout:
+        return layout
+    return dict(layout, moreResults=[d for d, other in zip(DIRECTIONS, reversed(DIRECTIONS)) if other in layout["moreResults"]])
+
+
+def direct(names, dag, layout=None):
     """Search without a Lean process: fixed steps, registry and samples."""
     if "freeze" in dag:
         return frozen.search(dag["outputs"])
     if "model" in dag:
         return dict(model=dag["model"])
+    if more_results(layout):
+        return sampled(names, dag)
     registry = capabilities()
     if dag in registry:
         return dict(registry=registry.index(dag))
@@ -599,8 +641,21 @@ def direct(names, dag):
                  for step,(s,t) in zip(steps,dag["outputs"],strict=True)]
     if all(steps):
         return dict(steps=steps)
-    boolean = binary_boolean(dag)
-    if boolean:
+    found = sampled(names, dag)
+    if found is None and binary_boolean(dag):
+        return dict(steps=["binaryBoolean"])
+    if found is None and not names:
+        # The evaluator suggests a proof step. Lean reduces each closed
+        # expression again under the universally quantified environment.
+        result, = evaluate(dag, [[]])
+        if result["guard"] and result["refines"]:
+            return dict(steps=["sourcePoison" if s == "poison" else "sameValue" for s, _ in result["outputs"]])
+    return found
+
+
+def sampled(names, dag):
+    """A counterexample among the trial values, or None."""
+    if binary_boolean(dag):
         values = [["0","1","0"], ["1","0","1"], ["poison","0","0"]]
         rows = [[x, y] for x in values for y in values]
     else:
@@ -609,15 +664,11 @@ def direct(names, dag):
                for result in evaluate(dag, rows[start:start+64]))
     for row, result in zip(rows, results, strict=True):
         if result["guard"] and not result["refines"]:
-            i = next(i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t)
+            i = next((i for i,(s,t) in enumerate(result["outputs"]) if s != "poison" and s != t and not nan_choice(dag, row, i)),
+                     None)
+            if i is None:
+                continue
             return dict(witness=group_inputs(names, row), observed=result, output=i)
-        if not names:
-            # The evaluator suggests a proof step. Lean reduces each closed
-            # expression again under the universally quantified environment.
-            return dict(steps=["sourcePoison" if s == "poison" else "sameValue"
-                               for s, _ in result["outputs"]])
-    if boolean:
-        return dict(steps=["binaryBoolean"])
     return None
 
 
@@ -642,6 +693,8 @@ def candidates(names, dag, layout, *, resolved=None, index=0, trace=None):
         resolved = search([(None, names, dag, layout)], [trace])
     if index in resolved:
         yield resolved[index]
+        return
+    if more_results(layout):
         return
     yield from tactics(dag, layout, trace)
 
@@ -935,6 +988,7 @@ def proof_source(names, dag, proof, layout=None):
         kind, term = models.match(dag["mir"])
         demand(proof == dict(model=kind) and dag["model"] == kind)
         return statement(dag) + f"theorem verified : proposition := {term}\n" + AUDIT
+    demand("witness" in proof or not more_results(layout))
     scalable = layout and "scalable" in layout
     if scalable and "witness" in proof:
         proof = lane_witness(layout, proof)
@@ -1093,7 +1147,7 @@ theorem verified : rewrite.Valid := by
         demand(type(i) is int and 0 <= i < len(dag["outputs"]))
         demand(canonical(proof["observed"]) == canonical(observed) and observed["guard"])
         s,t = observed["outputs"][i]
-        demand(s != "poison" and s != t)
+        demand(s != "poison" and s != t and not nan_choice(dag, row, i))
         source += "\ndef witness : Assignment := Id.run do\n  let a := Assignment.empty\n"
         for j,(w,(v,z,o)) in enumerate(zip(dag["inputs"], row, strict=True)):
             val = ".poison" if v == "poison" else f".val 0x{v}"
@@ -1296,7 +1350,7 @@ def strategy(proof):
 
 
 def unknown(trace):
-    reason = next((e["reason"] for e in reversed(trace) if e["outcome"] == "budget"),
+    reason = next((e["reason"] for e in reversed(trace) if e["outcome"] in ("budget", "restricted")),
                   "bounded search exhausted with an open Lean goal")
     return dict(status="UNKNOWN", reason=reason)
 
@@ -1390,6 +1444,24 @@ def checked_results(jobs, *, fresh=True):
 DIRECTIONS = ("forward", "reverse")
 
 
+def reordered(old, outputs):
+    """The nodes that `outputs` needs. The decoder requires first-use postorder, including multi-result nodes."""
+    nodes, indices = [], {}
+
+    def visit(ref):
+        kind, i, slot = ref
+        if kind != "n":
+            return ref
+        if i not in indices:
+            op, widths, args = old[i]
+            operands = [visit(a) for a in args]
+            indices[i] = len(nodes)
+            nodes.append([op, widths, operands])
+        return ["n", indices[i], slot]
+    outputs = [[visit(a), visit(b)] for a, b in outputs]
+    return nodes, outputs
+
+
 def reverse_dag(dag, trapping=False):
     if "model" in dag:
         raise Unsupported("directional model has no reverse encoding")
@@ -1398,23 +1470,8 @@ def reverse_dag(dag, trapping=False):
     if "low" in dag and "witness" in frozen.search(reverse["outputs"]):
         raise Unsupported("unmatched projected freeze choices")
     if "nodes" in dag:
-        # The decoder requires first-use postorder, including multi-result nodes.
-        nodes, indices = [], {}
-
-        def visit(ref):
-            kind, i, slot = ref
-            if kind != "n":
-                return ref
-            if i not in indices:
-                op, widths, args = dag["nodes"][i]
-                operands = [visit(a) for a in args]
-                indices[i] = len(nodes)
-                nodes.append([op, widths, operands])
-            return ["n", indices[i], slot]
-
-        reverse["outputs"] = [[visit(a), visit(b)] for a, b in reverse["outputs"]]
-        reverse["nodes"] = nodes
-        if trapping and len(nodes) > 64:
+        reverse["nodes"], reverse["outputs"] = reordered(dag["nodes"], reverse["outputs"])
+        if trapping and len(reverse["nodes"]) > 64:
             raise Unsupported("too many nodes")
     return reverse
 
@@ -1428,7 +1485,7 @@ def obligations(item):
             # The decoded statement does not say which conditions are premises, so the text is decoded again.
             yield text, *read_rewrite(text, reverse=True)
         else:
-            yield text, names, reverse_dag(dag, trapping), layout
+            yield text, names, reverse_dag(dag, trapping), turned(layout)
     except Unsupported as exc:
         yield exc
 

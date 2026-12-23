@@ -77,7 +77,8 @@ the context gives them, and not one of the sides. The conditions of divisions ch
 the direction, so the outputs count where no division of the old target traps, and then no
 division of the old source traps. [traps.py](../../integration/traps.py) encodes the text
 again for this direction. If a premise reads a division that can trap, the result of the
-direction is `UNSUPPORTED`.
+direction is `UNSUPPORTED`. A premise that reads a conversion with a set of NaN results is `UNSUPPORTED` in both
+directions, because it can have another value in another execution ([floats.md](../families/floats.md)).
 
 ## Pipeline
 

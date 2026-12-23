@@ -489,20 +489,30 @@
     "ties": {
      "kind": "T P",
      "expected": "f32 to f16 for a halfway value above an even and above an odd fraction, with both signs",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a09",
+      "test_float_modes.Semantics.test_29a09",
+      "test_float_modes.Lean.test_theorems"
+     ]
     },
     "near": {
      "kind": "P",
      "expected": "The values directly below and above a halfway value",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a09",
+      "test_float_modes.Semantics.test_29a09",
+      "test_float_modes.Lean.test_theorems"
+     ]
     },
     "truncation": {
      "kind": "R",
      "expected": "Truncation as the result for 1 + 3 * 2^-11",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a09"
+     ]
     }
    }
   },
@@ -512,26 +522,48 @@
     "input": {
      "kind": "P R",
      "expected": "Input flush of the least and the largest subnormal and of the least normal value, both signs",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a10",
+      "test_float_modes.Semantics.test_each_mode_of_each_conversion",
+      "test_float_modes.Lean.test_the_python_results_are_the_lean_results",
+      "test_float_modes.Semantics.test_each_mode_of_canonicalize",
+      "test_float_modes.Lean.test_theorems"
+     ]
     },
     "output": {
      "kind": "P R",
      "expected": "Output flush of the same results. An output may be flushed. It is not mandatory",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a10",
+      "test_float_modes.Semantics.test_each_mode_of_each_conversion",
+      "test_float_modes.Lean.test_the_python_results_are_the_lean_results",
+      "test_float_modes.Semantics.test_each_mode_of_canonicalize",
+      "test_float_modes.Lean.test_theorems"
+     ]
     },
     "separate": {
      "kind": "R",
      "expected": "An input mode in the place of an output mode, and the opposite",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a10",
+      "test_float_modes.Environment.test_the_modes_of_an_operation"
+     ]
     },
     "format_pairs": {
      "kind": "P R",
      "expected": "The input mode of the source format and the output mode of the result format, for each pair of types, with and without a float pair. bf16 0x0001 extends to 0x00010000, which is subnormal in f32. No verdict if the answer depends on the open point flush-widened",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a10",
+      "test_float_modes.Semantics.test_each_mode_of_each_conversion",
+      "test_float_modes.Lean.test_the_python_results_are_the_lean_results",
+      "test_float_modes.Semantics.test_the_cases_are_complete",
+      "test_float_modes.Environment.test_the_modes_of_an_operation",
+      "test_float_modes.Lean.test_theorems"
+     ]
     }
    }
   },
@@ -541,32 +573,49 @@
     "changed": {
      "kind": "R",
      "expected": "One pair is correct in one mode and wrong in another mode, and each mode has its own evidence",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_29a11",
+      "test_float_modes.Import.test_the_mode_is_a_part_of_the_program",
+      "test_float_modes.Lean.test_theorems"
+     ]
     },
     "missing": {
      "kind": "G",
      "expected": "A snapshot without the function attributes",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Environment.test_missing",
+      "test_float_modes.Forgery.test_the_snapshots_of_another_mode"
+     ]
     },
     "two_modes": {
      "kind": "G",
      "expected": "The two sides have different modes. This is not \"no change\"",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Limits.test_29a11",
+      "test_float_modes.Limits.test_a_hidden_change_cannot_be_no_change"
+     ]
     },
     "two_sources": {
      "kind": "G",
      "expected": "The IR attribute and the mode of machineFunctionInfo differ, or a spelling is unknown",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Environment.test_two_sources",
+      "test_float_modes.Environment.test_a_wrong_printed_form_is_unknown",
+      "test_float_modes.Compiler.test_the_real_forms"
+     ]
     },
     "replay": {
      "kind": "G",
      "expected": "Strict replay refuses the evidence of another mode",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Forgery.test_the_snapshots_of_another_mode",
+      "test_float_modes.Forgery.test_a_proof_of_another_program"
+     ]
     }
    }
   },
@@ -576,20 +625,32 @@
     "strict": {
      "kind": "G",
      "expected": "G_STRICT_* and strictfp",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Limits.test_29a12",
+      "test_float_modes.Import.test_29a12",
+      "test_float_modes.Compiler.test_the_real_forms",
+      "test_region_float.Environments.test_29a04"
+     ]
     },
     "rounding": {
      "kind": "G",
      "expected": "G_SET_ROUNDING, G_GET_ROUNDING, G_*_FPENV and G_*_FPMODE, also without a use of the result",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Limits.test_29a12",
+      "test_float_modes.Import.test_29a12",
+      "test_float_modes.Compiler.test_the_real_forms"
+     ]
     },
     "dynamic": {
      "kind": "G",
      "expected": "denormal_fpenv with dynamic",
-     "status": "NOT RUN",
-     "evidence": []
+     "status": "PASS",
+     "evidence": [
+      "test_float_modes.Production.test_no_wrong_verdict",
+      "test_float_modes.Environment.test_the_modes_of_an_operation"
+     ]
     }
    }
   },
@@ -3316,7 +3377,14 @@
    "input": "%x:_(f16): G_FPEXT to f32, then G_FPTRUNC to f16, to %x",
    "answer": "REFUTED",
    "correct": "The value is a permitted result (unchanged NaN), so the direction is a refinement",
-   "closes": "29-A"
+   "closes": "29-A",
+   "fixed": [
+    "test_float_modes.Statements.test_statements",
+    "test_float_modes.Statements.test_the_identity_of_a_choice",
+    "test_float_modes.Statements.test_replay_refuses_the_proof_of_one_result",
+    "test_float_modes.Statements.test_a_premise_with_a_choice",
+    "test_float_modes.Statements.test_replay_refuses_a_premise_with_a_choice"
+   ]
   },
   {
    "id": "statement-s16",
@@ -3324,7 +3392,10 @@
    "input": "The same with s16 and s32, scalar and with two lanes",
    "answer": "REFUTED",
    "correct": "No verdict: s16 names no format",
-   "closes": "29-A"
+   "closes": "29-A",
+   "fixed": [
+    "test_float_modes.Statements.test_statements"
+   ]
   },
   {
    "id": "statement-s16-proved",
@@ -3340,7 +3411,11 @@
    "input": "Equal bodies with G_FADD, and denormal_fpenv(preservesign) on one side only",
    "answer": "NO_GMIR_CHANGE",
    "correct": "No statement that nothing changed. The status is no proof, but it hides the changed environment",
-   "closes": "29-A"
+   "closes": "29-A",
+   "fixed": [
+    "test_float_modes.Limits.test_29a11",
+    "test_float_modes.Limits.test_a_hidden_change_cannot_be_no_change"
+   ]
   }
  ],
  "memoryInterface": {
@@ -3560,6 +3635,20 @@
    "closes": "29-G",
    "places": [
     "docs/phase29/fused.md:139"
+   ]
+  }
+ ],
+ "openForms": [
+  {
+   "marker": "WAITS FOR 29-Dcore",
+   "form": "G_FCMP, G_FADD, G_FSUB, G_FMUL, G_FDIV and G_FSQRT in a denormal mode that is not the default one",
+   "answer": "No verdict, reason fp-environment",
+   "reason": "Stage 29-A gives the modes a meaning for conversions and G_FCANONICALIZE. Stage 29-B was accepted in parallel, with the default environment only",
+   "interface": "Flush.input, Flush.output (GMIR/FPMode.lean), Context.modes (integration/families/floats.py)",
+   "closes": "29-Dcore",
+   "places": [
+    "docs/phase29/arithmetic.md",
+    "integration/families/floats.py"
    ]
   }
  ]

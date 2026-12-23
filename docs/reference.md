@@ -1268,11 +1268,14 @@ a proof by cases over both inputs.
 
 When the initial proofs miss, the checker searches a finite set of
 assignments for a violation. These include signaling NaNs at widths
-16, 32 and 64. In [nan.mir](../examples/nan.mir), extending binary16
-to binary32 and truncating back changes `7c01` to `7e01`. The original
-value on the target side still signals. This refutes the identity under
-the CLI's bitwise observation. The legacy e-graph verifier considers
-all NaNs equal. Its result cannot justify the identity in this profile.
+16, 32 and 64. In [nan.mir](../examples/nan.mir), the model extends binary16
+to binary32 and truncates back, and `7c01` becomes `7e01`. LangRef.md also
+permits the unchanged value `7c01`. Thus another NaN of the new side is no
+counterexample if the old value depends on a conversion of a NaN, and the answer
+is `UNKNOWN`. The opposite direction adds the result `7e01`, so it is `REFUTED`.
+`gmir diff` has the full set of results ([floats.md](families/floats.md)).
+The legacy e-graph verifier considers all NaNs equal. Its result cannot justify
+the identity in this profile.
 
 In [products.mir](../examples/products.mir)
 both the 13-bit and 64-bit multiplications swap their operands. Lean

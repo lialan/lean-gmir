@@ -21,7 +21,7 @@ import region_float
 import region_float_search as search
 import region_program
 import region_replay
-from float_format import FORMATS, cast_value, fixed, permitted
+from float_format import FORMATS, Gap, cast_value, fixed, permitted
 from region_core import evidence
 from region_core.canon import RegionError
 from float_verdicts import PROVED, REFUTED, TOP, Forged, Verdicts, run_lean
@@ -167,15 +167,23 @@ class Import(unittest.TestCase):
         self.assertEqual(evidence.contextual(plain), dict(r="0"))
 
     def test_environments(self):
-        """29A04.target: a conversion has a meaning in the default environment only, and the reason names the difference."""
+        """29A04.target: the attribute alone is no environment, because `machineFunctionInfo` must agree with it. The reason names
+        the difference. test_float_modes.py has the environments with both parts."""
         names = list(float_cases.ENVIRONMENTS)
         text, _ = with_attributes(names)
         for name in names:
             with self.subTest(name):
                 want = float_cases.ENVIRONMENTS[name][1]
-                self.assertTrue((float_env.gap(text, name) or "None").startswith(want or "None"), float_env.gap(text, name))
+                try:
+                    # A dynamic mode is no fault of the text. The operation that needs the mode has the gap.
+                    modes = float_env.read(text, name)
+                    self.assertEqual(modes == float_env.Modes(), want is None)
+                    self.assertTrue(want is None or "dynamic" in (*modes.base, *modes.single), modes)
+                except Gap as exc:
+                    self.assertTrue(str(exc).startswith(want or "None"), exc)
                 found = set(unknowns(graph(name, text=text)))
                 self.assertEqual({"nondeterministic-value"} == found, want is None, found)
+                self.assertTrue(want is None or any(x.startswith(want) for x in found), found)
 
     def test_a_sign_operation_has_no_environment(self):
         """29A07: LangRef defines G_FNEG and G_FABS on the bits, so a denormal mode has no effect on them."""
@@ -319,8 +327,8 @@ class Production(Verdicts, unittest.TestCase):
 @fx.real_library_check
 class Environments(unittest.TestCase):
     def test_29a04(self):
-        """The target has no flush and no NaN rule here: each environment that is not the default one has no verdict.
-        Strict replay gives the same answers."""
+        """The target has no flush and no NaN rule here. Each of these environments that is not the default one is dynamic, refused
+        or stated by the attribute only, so it has no verdict. Strict replay gives the same answers."""
         with tempfile.TemporaryDirectory() as tmp, slot():
             rows, manifests = run_texts(Path(tmp) / "0", with_attributes(list(float_cases.ENVIRONMENTS)))
         replays = {x["evidence"].split("/")[-1].split("-", 1)[1]: x for x in manifests}

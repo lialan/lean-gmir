@@ -39,7 +39,7 @@ def erase (A : Flagged) : List FPInst := A.map Prod.fst
 /-- The registers that a floating-point site reads. -/
 def uses : FPInst → List (Nat × Nat)
   | .base _ => []
-  | .cast a _ _ src | .castIn _ _ a _ _ src => [(a.width, src)]
+  | .cast a _ _ src | .castIn _ _ _ a _ _ src => [(a.width, src)]
   | .canonIn _ _ f _ src => [(f.width, src)]
   | .int _ v _ _ src => [(v, src)]
   | .canon f _ src | .root f _ src | .flip f _ src => [(f.width, src)]
@@ -315,7 +315,7 @@ def copyInst (M : Names) (k : Nat) : FPInst → Option FPInst
   | .base _ => none
   | .cast a b _ x => (M a.width x).map fun x => .cast a b k x
   | .canon f _ x => (M f.width x).map fun x => .canon f k x
-  | .castIn i o a b _ x => (M a.width x).map fun x => .castIn i o a b k x
+  | .castIn i w o a b _ x => (M a.width x).map fun x => .castIn i w o a b k x
   | .canonIn i o f _ x => (M f.width x).map fun x => .canonIn i o f k x
   | .root f _ x => (M f.width x).map fun x => .root f k x
   | .flip f _ x => (M f.width x).map fun x => .flip f k x

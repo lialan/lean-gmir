@@ -79,6 +79,7 @@ MODULES = dict(
     test_region_float=(12, 3),
     test_region_arith=(12, 3),
     test_region_convert=(12, 3),
+    test_float_modes=(12, 3),
     test_coverage=(12, 1),
     test_memory_registry=(12, 1),
     test_phase26_fixes=(12, 12),
@@ -104,7 +105,7 @@ CONSUMER = {"test_" + m for m in (
 WHOLE = {("test_" + m, c) for m, c in (
     ("flags", "Production"), ("shifts", "Production"), ("divisions", "Production"), ("control", "Production"),
     ("choice_production", "Production"), ("multi_result", "Functions"), ("bits", "Functions"), ("entry_parity", "Examples"),
-    ("facts", "Production"),
+    ("facts", "Production"), ("float_modes", "Limits"), ("float_modes", "Forgery"),
     ("region_convert", "Contexts"),
     ("legalizer", "Legalizer"), ("memory_contract", "Contract"), ("memory_contract", "Replay"),
     *(("pointers", x) for x in ("Global", "Private", "Integers", "Each", "Spaces")),

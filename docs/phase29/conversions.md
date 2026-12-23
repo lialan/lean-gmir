@@ -120,7 +120,6 @@ is thus proved, and it is not evidence for the value 7.
 
 ## Limits
 
-- A function verdict for `G_FPEXT` and `G_FPTRUNC` in another denormal mode: WAITS FOR 29-A.
 - A fact of a branch or of another block for 29C07: WAITS FOR 2.7 A.
 - FP flags and `nneg`: [fast-math.md](fast-math.md).
 - A round trip of an integer of more than 24 bits through `bf16`, if only a fact gives the bound (`fact_zext_i32_bf16`).

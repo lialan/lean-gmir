@@ -1,5 +1,5 @@
-"""An independent executor for the MIR pairs of float_cases.py, float_arith_cases.py and convert_cases.py (Phase 2.9, 29A01
-to 29B09, 29C01 to 29C07).
+"""An independent executor for the MIR pairs of float_cases.py, mode_cases.py, float_arith_cases.py and convert_cases.py
+(Phase 2.9, batches A and B, and 29C01 to 29C07).
 
 It reads MIR text and uses no reader, graph, format table or semantics of the product. The numeric results come from
 float_reference.py, which rounds exact fractions. The NaN results are the text of LangRef.md at the model pin, "Behavior of
@@ -9,7 +9,8 @@ or an extra payload of the target.
 A conversion to an integer can give poison. Each operation of this file gives poison for a poison operand, except G_SELECT for
 the operand that it does not select. A poison result of the old side permits each result of the new side.
 
-`Target` has the things that LangRef leaves to a target. A verdict must be correct for each target.
+`Target` has the things that LangRef leaves to a target, the denormal modes, and one reading of each open point of
+docs/phase29/forms.json. A verdict must be correct for each target and each reading.
 """
 from fractions import Fraction
 import itertools
@@ -28,10 +29,39 @@ class Target(NamedTuple):
     extra: tuple = ()           # Extra quiet payloads of a conversion and of arithmetic.
     ordered: tuple = ()         # Extra quiet payloads of arithmetic if the first operand is the smaller pattern.
     canonical: int | None = None    # The fraction of the only canonical NaN, or None if the payload stays.
+    base: tuple = ("ieee", "ieee")      # The output mode and the input mode of each format except f32.
+    single: tuple = ("ieee", "ieee")    # The same for f32.
+    widened: bool = False       # A conversion with bf16 reads its operand as LegalizerHelper.cpp does (`read_mode`).
+    mandated: bool = False      # G_FCANONICALIZE must flush its result.
+    same_sign: bool = False     # G_FCANONICALIZE flushes to a zero of the same sign.
+
+    def modes(self, fmt):
+        return self.single if fmt == "f32" else self.base
 
 
 TARGETS = Target(), Target(extra=(1, 5)), Target(canonical=0), Target(ordered=(9,))
 ARITHMETIC = {"G_FADD": ref.add, "G_FSUB": ref.sub, "G_FMUL": ref.mul, "G_FDIV": ref.div, "G_FSQRT": ref.sqrt}
+
+
+def targets(attribute):
+    """Each target and each reading in the environment `denormal_fpenv(attribute)`. LangRef.md: a missing input mode is the output
+    mode, a missing `float:` part is the base part, and a missing base part is ieee|ieee."""
+    if attribute is None:
+        return list(TARGETS)
+    parts = dict(p.rsplit(": ", 1) if ": " in p else ("base", p) for p in attribute.split(", "))
+    pairs = {k: tuple((p.split("|") * 2)[:2]) for k, p in parts.items()}
+    base = pairs.get("base", ("ieee", "ieee"))
+    return [t._replace(base=base, single=pairs.get("float", base), widened=w, mandated=m, same_sign=s)
+            for t in TARGETS for w in (False, True) for m in (False, True) for s in (False, True)]
+
+
+def flush(mode, fmt, x):
+    """A subnormal value becomes a zero. The mode gives its sign."""
+    w, m = FORMATS[fmt]
+    sign, magnitude = divmod(x, 1 << w - 1)
+    if mode == "ieee" or not 0 < magnitude < 1 << m:
+        return x
+    return sign << w - 1 if mode == "preservesign" else 0
 
 
 def nan(fmt, x):
@@ -46,9 +76,18 @@ def both_signs(fmt, fraction):
     return [s << w - 1 | top << m | fraction for s in (0, 1)]
 
 
+def read_mode(src, dst, target):
+    """The mode for a subnormal operand. In the reading `widened`, LegalizerHelper.cpp gives it. lowerFPEXT_BF16 shifts the bits
+    of the bf16 value, and only a result in f64 needs a conversion, from f32. lowerFPTRUNC_F32_TO_BF16 adds and shifts the bits."""
+    if target.widened and (src, dst) in (("bf16", "f32"), ("f32", "bf16")):
+        return "ieee"
+    return target.modes("f32" if target.widened and src == "bf16" else src)[1]
+
+
 def convert(src, dst, x, target):
     if not nan(src, x):
-        return [ref.convert(src, dst, x)]
+        y = ref.convert(src, dst, flush(read_mode(src, dst, target), src, x))
+        return list(dict.fromkeys([y, flush(target.modes(dst)[0], dst, y)]))
     m, n = FORMATS[src][1], FORMATS[dst][1]
     fraction, quiet = x % (1 << m), 1 << n - 1
     moved = fraction << n - m if n >= m else fraction >> m - n
@@ -74,7 +113,9 @@ def arithmetic(op, fmt, xs, target):
 
 def canonicalize(fmt, x, target):
     if not nan(fmt, x):
-        return [x]
+        out, given = ("preservesign" if k == "positivezero" and target.same_sign else k for k in target.modes(fmt))
+        y = flush(given, fmt, x)
+        return list(dict.fromkeys(([] if target.mandated else [y]) + [flush(out, fmt, y)]))
     m = FORMATS[fmt][1]
     if target.canonical is not None:
         return [both_signs(fmt, 1 << m - 1 | target.canonical)[0]]
@@ -253,10 +294,10 @@ def permits(old, new):
         any(all(a in (POISON, b) for a, b in zip(x, y, strict=True)) for x in old) for y in new)
 
 
-def verdict(old, new):
+def verdict(old, new, attribute=None):
     """PROVED if each result of the new side is a result of the old side on the tested states, for each target. REFUTED if a
     state of each target has another result. None if the targets differ."""
     answers = set()
-    for target in TARGETS:
+    for target in targets(attribute):
         answers.add(all(permits(outcomes(old, e, target), outcomes(new, e, target)) for e in entries(old)))
     return {(True,): "PROVED", (False,): "REFUTED"}.get(tuple(answers))

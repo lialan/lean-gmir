@@ -302,7 +302,7 @@ def checkedValue (mask : Nat) (x y v : Value 32) : Value 32 :=
   choose (GMIR.requireBit (compareVal .eq (Overflow.uadd.eval bad bad).2 (.val 0#1)) (Op.add.eval bad bad)) v v
 
 /-- A claim holds for each environment, so one environment is sufficient against it. -/
-def someEnv : FPEnv := ⟨fun _ _ _ => false, fun _ => none, false, false⟩
+def someEnv : FPEnv := ⟨fun _ _ _ => false, fun _ => none, false, false, false, false, false⟩
 
 theorem defined_value {x : Value 32} (b : BitVec 32) (e : x = .val b) : x ≠ .poison := by rw [e]; simp
 

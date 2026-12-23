@@ -160,7 +160,9 @@ def dispatch(args, parser):
         if "model" in dag or "freeze" in dag:
             raise Unsupported("evaluation requires quantified choices or lanes")
         result = evaluate_inputs(names, dag, layout, parse(args.inputs.read_bytes().decode()))
-        return dict(status="EVALUATED", **result, **metadata)
+        # The values do not depend on the limit of a proof.
+        shown = {k: v for k, v in (layout or {}).items() if k != "moreResults"}
+        return dict(status="EVALUATED", **result, **(dict(layout=shown) if shown else {}))
     if args.command == "export-lean":
         from verify import require_range
         require_range(text)

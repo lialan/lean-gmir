@@ -280,7 +280,10 @@ def check_index(directory):
             demand(x["conclusion"] == request["conclusion"], where + ".conclusion")
             demand(x["semanticKey"] == function_key(request, graphs), where + ".semanticKey")
             same = len({content_digest(dict(g, side="")) for g in graphs.values()}) == 1
-            demand((x["status"] == "NO_GMIR_CHANGE") == same, where + ".status")
+            hidden = same and contract.hidden_change(request, graphs.values())
+            demand((x["status"] == "NO_GMIR_CHANGE") == (same and not hidden), where + ".status")
+            if hidden:
+                demand((x["status"], x["reason"]) == ("UNSUPPORTED", hidden), where + ".status")
             decided = [s for s, k in (("PROVED", "functionHash"), ("REFUTED", "refutationHash")) if manifest.get(k)]
             capture = json.loads((path / "capture.json").read_bytes())
             if not same and contract.capture_gaps(capture):

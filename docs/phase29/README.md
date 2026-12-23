@@ -116,7 +116,8 @@ A lost flag and a changed flag are different cases.
 
 ### Known defects of the base
 
-This stage changes no semantics. `baseDefects` in the ledger names the stage that corrects each defect.
+This stage changes no semantics. `baseDefects` in the ledger names the stage that corrects each defect. Its key `fixed` has the
+tests of a correction. Stage 29-A corrected 1, 3 and the conversions `G_FPEXT` and `G_FPTRUNC` of 2.
 
 1. `gmir verify FILE` gives `REFUTED` for this permitted rewrite. LangRef permits an unchanged NaN. Stage 29-A.
 
@@ -182,6 +183,9 @@ file, the line and the text of each marker.
 | 2.9 D1, 2.9 D2 | Valid. D2 has no atomic operations | 29-Dcore (9 and 2) |
 | 29G, a source for `bf16` fused operations | Closed here with the first open point | 29-G (2) |
 | 27 C | A marker of Phase 2.8 about vector stores | Not a part of this phase (4) |
+
+`openForms` in the ledger has the forms that a formal stage found open and gave to a later stage. A comparison or an arithmetic
+operation in another denormal mode than the default one has no verdict, and stage 29-Dcore closes it.
 
 ## Rules for the later stages
 

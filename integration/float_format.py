@@ -63,6 +63,9 @@ class Format(NamedTuple):
     def payload(self, x):
         return x & ((1 << (self.frac - 1)) - 1)
 
+    def subnormal(self, x):
+        return self.exponent(x) == 0 and self.fraction(x) != 0
+
     def value(self, x):
         """The exact value of a finite pattern."""
         e = self.exponent(x)
@@ -198,24 +201,56 @@ def nan_result(f, extra, ins, n):
     return f.nan(s, 1, 0)
 
 
-def permitted(a, b, x, extra=()):
+# The readings of the open points of docs/phase29/forms.json, as the fields of `GMIR.FPEnv`: (widened, mandated, sameSign).
+READINGS = [(w, m, s) for w in (False, True) for m in (False, True) for s in (False, True)]
+
+
+def flushed(mode, f, x):
+    """`x`, or the zero that replaces it if it is subnormal (`GMIR.Flush.zero`)."""
+    if mode == "ieee" or not f.subnormal(x):
+        return x
+    return x & f.signbit if mode == "preservesign" else 0
+
+
+def value_at(a, b, x, n, modes, reading):
+    """`GMIR.castAt` or `GMIR.canonAt`: the result for a pattern that is not a NaN, in one reading. Without `modes` each one is
+    `ieee`."""
+    widened, mandated, same = reading
+    if b is None:
+        given, out = modes or ("ieee", "ieee")
+        if same:
+            given, out = ("preservesign" if m == "positivezero" else m for m in (given, out))
+        value = flushed(given, a, x)
+        return flushed(out, a, value) if mandated or n & 1 else value
+    given, wide, out = modes or ("ieee",) * 3
+    value = cast_value(a, b, flushed(wide if widened else given, a, x))
+    return flushed(out, b, value) if n & 1 else value
+
+
+def values(a, b, x, n, modes=()):
+    """`GMIR.FPOp.values`: the different results of the choice `n` in the readings. `x` is not a NaN."""
+    return list(dict.fromkeys(value_at(a, b, x, n, modes, r) for r in READINGS))
+
+
+def permitted(a, b, x, extra=(), modes=(), reading=READINGS[0]):
     """Every result of a conversion of the pattern `x` from `a` to `b`, or of G_FCANONICALIZE if `b` is None.
 
     A target with one canonical NaN has only one result of G_FCANONICALIZE. This is the set without such a NaN.
     """
-    if b is None:
-        return {a.nan(s, 1, a.payload(x)) for s in (0, 1)} if a.is_nan(x) else {x}
     if not a.is_nan(x):
-        return {cast_value(a, b, x)}
+        return {value_at(a, b, x, n, modes, reading) for n in (0, 1)}
+    if b is None:
+        return {a.nan(s, 1, a.payload(x)) for s in (0, 1)}
     ins = [(a.quiet(x), carried(a, b, a.payload(x)))]
     numbers = [2 * case + s for s in (0, 1) for case in (0, 1, 2)] + [8 * p + 6 + s for s in (0, 1) for p in extra]
     return {nan_result(b, extra, ins, n) for n in numbers}
 
 
-def fixed(a, b, x, n):
+def fixed(a, b, x, n, modes=()):
     """`GMIR.FPOp.fixed`: the result for the choice `n`, if no environment can change it, else None."""
     if not a.is_nan(x):
-        return x if b is None else cast_value(a, b, x)
+        found = values(a, b, x, n, modes)
+        return found[0] if len(found) == 1 else None
     if b is None or n >> 1 & 3 == 3:
         return None
     return nan_result(b, (), [(a.quiet(x), carried(a, b, a.payload(x)))], n)

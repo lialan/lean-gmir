@@ -347,7 +347,7 @@ class Lean(unittest.TestCase):
         # One list for each group of rows, because the elaborator reads a long list slowly.
         parts = [rows[k:k + 100] for k in range(0, len(rows), 100)]
         text = ("import GMIR.FPFused\nimport GMIR.FPExtreme\nset_option maxRecDepth 100000\nopen GMIR Lean\n"
-                "def env (z s : Bool) : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, z, s⟩\n"
+                "def env (z s : Bool) : FPEnv := ⟨fun _ _ p => p == 5, fun _ => none, z, s, false, false, false⟩\n"
                 + "".join(f"#eval IO.println (toJson ([{', '.join(p)}] : List Nat)).compress\n" for p in parts))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Values.lean"

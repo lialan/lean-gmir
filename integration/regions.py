@@ -9,11 +9,11 @@ import sys
 import time
 
 import float_boundary
+import float_env
 import proof
 import region_capture
 import region_choice
 import region_chunks
-import float_env
 import region_compose
 import region_float_search
 import region_cycle
@@ -731,7 +731,8 @@ class Case:
         if not self.planner:
             return self.problem, self.reason
         if self.unchanged:
-            return "NO_GMIR_CHANGE", None
+            hidden = contract.hidden_change(self.contract, (self.old.doc, self.new.doc))
+            return ("UNSUPPORTED", hidden) if hidden else ("NO_GMIR_CHANGE", None)
         if contract.register_overlap(self.contract):
             # A local counterexample gives values to two names of one register, so it says nothing here.
             return "UNSUPPORTED", "register-overlap"
@@ -749,10 +750,13 @@ class Case:
             return "UNKNOWN", "unconfirmed-witness"
         for status in ("UNSUPPORTED", "UNKNOWN"):
             if bad := next((r for r in self.rows if r["status"] == status), None):
+                if status == "UNSUPPORTED" and bad["reason"] == region_choice.REASON:
+                    # A choice can have a proof. Another gap of the function is the reason that there is none.
+                    return status, next((g for g in self.blocking() if g != region_choice.REASON), bad["reason"])
                 return status, bad["reason"]
         if blocked := self.blocking():
             # An instruction that depends on the FP environment has a name in the report, also on one side only.
-            return "UNSUPPORTED", float_env.reported(self.old.doc, self.new.doc) or blocked[0]
+            return "UNSUPPORTED", float_env.reported(blocked) or blocked[0]
         if not states:
             return "UNKNOWN", "no changed region"
         return "REGIONS_PROVED", None

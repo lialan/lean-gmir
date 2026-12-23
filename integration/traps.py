@@ -19,6 +19,11 @@ has `i1 true` in the place of a premise, so it computes nothing for it. A premis
 that no context gives does not become true here: `InstsSimUnder.context` in
 GMIR/Facts.lean asks for the fact of each condition.
 
+A premise must have one value in each execution. LangRef.md permits a set of NaN results of G_FPEXT and G_FPTRUNC,
+and `Expr.eval` has one of them. If a premise reads such a result, it can be false in the model and true in an
+execution, and then a proof says nothing about this execution. `expand` refuses it for both directions, and strict
+replay decodes the text with the same function.
+
 The other direction of a statement is not the exchange of the written outputs, because the
 conditions of the two sides have different places. It is the exchange of the two sides before
 the conditions are written: the outputs count where the premises hold and no division of the
@@ -27,12 +32,14 @@ directions have the same ones. `expand` writes this direction from the text. `re
 from the decoded statement, which does not say which conditions are premises.
 """
 from families import OPERATIONS
-from mir import UNDEFINED as HEADER, Unsupported, expect
+from mir import UNDEFINED as HEADER, Unsupported, by_name, expect, nan_choices
 from worker import canonical
 
 # The operations with immediate undefined behavior. The conditions below are those of an integer division, so a
 # fixed-point division, whose condition also depends on the scale and the rounding direction, is not one of them.
 DIVISIONS = tuple(name for name, op in OPERATIONS.items() if op.traps and not op.rounding)
+
+CHOICE = "premise that reads a conversion with a set of NaN results"
 
 
 def safe(op, width, divisor):
@@ -148,6 +155,8 @@ def expand(obj, layout, trapping=True, given=0, reverse=False):
            "a premise is an i1 value of the source with i1 true on the target")
     taken = {x for x, _ in obj["inputs"]} | {x for side in ("source", "target") for x, *_ in obj[side]}
     conditions = [s for s, _ in premises]
+    if any(nan_choices(by_name(obj["source"]), s) for s in conditions):
+        raise Unsupported(CHOICE)
     if reverse:
         # A statement that only a premise reads moves to the other side. `carry` permits no division there that can trap.
         moved = used(obj["source"], conditions) - used(obj["source"], [s for s, _ in rest])

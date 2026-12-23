@@ -301,7 +301,7 @@ def constE (op : FPExtreme) (x y : Nat) : FPProgram :=
   function 32 0 1 [litInst 32 0 x, litInst 32 1 y, .extreme op .single 2 0 1] (one 32 2)
 
 /-- The four readings of the pin, without an extra payload. -/
-def reading (zeros signaling : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, zeros, signaling⟩
+def reading (zeros signaling : Bool) : FPEnv := ⟨fun _ _ _ => false, fun _ => none, zeros, signaling, false, false, false⟩
 
 /-- The result `r` of the new function is not a result of the old one. -/
 theorem pair_differs {env : FPEnv} {op op' : FPExtreme} {x y : Nat} (lx : x < 2 ^ 32) (ly : y < 2 ^ 32) (m : Nat)

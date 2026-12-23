@@ -4,6 +4,7 @@ import json
 import re
 
 from families import OPERATIONS, modeled
+from float_format import DOUBLE, HALF, SINGLE
 from worker import call, canonical, unique
 
 
@@ -335,6 +336,9 @@ def assertion_size(op, ty, text):
 def check_types(op, defs, args, types):
     op = op.partition(":")[0]
     dst = defs[0][1]
+    if op in ("G_FPEXT", "G_FPTRUNC") and any(element(t) in ("s16", "i16") for t in (*types, dst)):
+        # `f16` and `bf16` have this width. The operation does not say which one it is.
+        raise Unsupported("fp-format-unknown: a 16-bit type without a format")
     if op == "G_BITCAST":
         expect(len(defs) == len(types) == 1 and dst.split() != types[0].split(),
                "bitcast must change the type")
@@ -795,6 +799,8 @@ CONVERSIONS = {"G_" + op for op in """
 FPTOSI FPTOUI SITOFP UITOFP FPTOSI_SAT FPTOUI_SAT FPEXT FPTRUNC
 """.split()}
 OPS.update(CONVERSIONS)
+# LangRef.md permits a set of NaN results of these operations.
+RESIZES = ("G_FPEXT", "G_FPTRUNC")
 # The operations that a family adds to local statements. GMIR/Decode.lean must read them too.
 OPS.update(op.name for op in OPERATIONS.values() if op.syntax)
 # These have no Lean expression of their own. The reader writes their nodes, as it does for flags, so Lean sees only these.
@@ -814,6 +820,78 @@ def check_conversion(op, ws, args, nodes):
         raise Unsupported("expected at most 64 bits to binary16, binary32 or binary64")
 
 
+def definition(side, a):
+    """The name, the result slot, the operation, the widths and the operands of a reference. None for an input or a literal."""
+    x, _, slot = a.partition(".") if type(a) is str else (None, "", "")
+    return (x, int(slot or 0), *side[x]) if x in side else None
+
+
+def never_nan(side, a):
+    if type(a) is list:
+        f = {16: HALF, 32: SINGLE, 64: DOUBLE}.get(a[1])
+        return f is not None and not f.is_nan(int(a[2], 16))
+    found = definition(side, a)
+    return bool(found) and (found[2] in ("G_SITOFP", "G_UITOFP") or found[2] in RESIZES and never_nan(side, found[4][0]))
+
+
+def nan_choices(side, a):
+    """The conversions below `a` that can have a NaN operand, so LangRef.md permits a set of results. `side` maps a name to its row."""
+    seen, todo, result = set(), [a], set()
+    while todo:
+        found = definition(side, todo.pop())
+        if found and found[0] not in seen:
+            x, _, op, _, args = found
+            seen.add(x)
+            todo += args
+            if op in RESIZES and not never_nan(side, args[0]):
+                result.add(x)
+    return result
+
+
+def by_name(rows):
+    return {x: (op, ws, args) for x, op, ws, args in rows}
+
+
+def more_results(source, target, outputs):
+    """The target can have a NaN result that no execution of the source has, although each conversion has one value in the model.
+
+    LangRef.md permits a set of NaN results of G_FPEXT and G_FPTRUNC, and two conversions of one value can have two results. The
+    statement has one result, so its proof says nothing about the other results of the target. They are results of the source too
+    if each output with such a conversion is the same term on both sides, and each source conversion gives its result to one
+    target conversion only. The nodes of the DAG do not show this, because two equal conversions are one node. So this function
+    reads the instructions. No other operation of `OPS` has a set of results.
+
+    A premise has no such conversion (`traps.expand`). Without a premise, a source that is poison or traps for the result of the
+    model is no problem: this execution is one of the source.
+    """
+    old, new = by_name(source), by_name(target)
+    if not any(op in RESIZES for op, _, _ in new.values()):
+        return False
+
+    partner, same = {}, set()
+
+    def match(a, b):
+        s, t = definition(old, a), definition(new, b)
+        if not s or not t:
+            return not s and not t and a == b
+        if s[2] == "require" != t[2]:
+            # Without its condition the source is poison, and then each result of the target is right.
+            return match(s[4][1], b)
+        if (s[0], t[0]) not in same:
+            if s[2:4] != t[2:4] or len(s[4]) != len(t[4]) or not all(map(match, s[4], t[4])):
+                return False
+            if s[2] in RESIZES and not never_nan(old, s[4][0]) and partner.setdefault(s[0], t[0]) != t[0]:
+                return False
+            same.add((s[0], t[0]))
+        return s[1] == t[1]
+
+    free = [bool(nan_choices(new, t)) for _, t in outputs]
+    if not all(match(s, t) for (s, t), some in zip(outputs, free, strict=True) if some):
+        return True
+    # The other outputs have the results of the model, so they cannot read a conversion that follows the target.
+    return any(nan_choices(old, s) & partner.keys() for (s, _), some in zip(outputs, free, strict=True) if not some)
+
+
 def lower(text):
     names, dag, _ = read_rewrite(text)
     return names, dag
@@ -823,7 +901,7 @@ def read_rewrite(text, *, reverse=False):
     """Decode a statement. `reverse` gives the other direction of a text with `conditions`."""
     expect(not reverse or any(conditions(text)), "only a conditional statement has its own reverse encoding")
     expect(len(text.encode()) <= 65536, "rewrite too large")
-    layout, partial = None, False
+    layout, trapping, partial = None, False, False
     if text.lstrip().startswith("{"):
         obj = parse(text)
     else:
@@ -1026,6 +1104,15 @@ def read_rewrite(text, *, reverse=False):
         evaluate(dict(dag, outputs=outputs+extra), [])
         del nodes[live:]
     evaluate(dag, [])
+    if any(op in RESIZES for op, _, _ in nodes):
+        source, target, outputs = obj["source"], obj["target"], obj["outputs"]
+        # `traps.reverse` changes the outputs. So a trapping statement with such a conversion in its source has no reverse proof.
+        back = [[["lit", 1, "1"] if trapping else t, s] for s, t in outputs]
+        # `proof.py` gives no proof of a direction in this list.
+        found = [d for d, more in (("forward", more_results(source, target, outputs)), ("reverse", more_results(target, source, back)))
+                 if more]
+        if found:
+            layout = dict(layout or {}, moreResults=found)
     return list(inputs), dag, layout
 
 

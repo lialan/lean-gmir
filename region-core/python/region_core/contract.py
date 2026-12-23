@@ -62,6 +62,16 @@ def target_gaps(contract):
     return [dict(name=x, old=None, new=None, blocks="instance") for x in names]
 
 
+def hidden_change(contract, graphs):
+    """The gap that equal programs hide, or None. `graphs` has the two graph documents.
+
+    The machine is a part of the meaning of an instruction with an unknown effect, for example of an addition in another
+    denormal mode. So the text "no change" is wrong for two machines, also if each instruction is the same.
+    """
+    open_effects = any((ins["effects"] or {}).get("unknowns") for g in graphs for ins in g["instrs"])
+    return next((g["name"] for g in target_gaps(contract)), None) if open_effects else None
+
+
 # Capture trust of a patch that changes how a dump reads (MIRPrinter, MIParser, opcode tables).
 UNTRUSTED_CAPTURE = "pr-modified-format-or-opcodes"
 TRUSTED_CAPTURE = "local-files"

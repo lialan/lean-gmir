@@ -354,10 +354,12 @@ ret i8 0x48, %0
                 self.assertEqual(dag, case["dag"])
 
                 # The same probes in dump syntax must reach the identical Lean DAG.
-                inputs = ", ".join(f"{x}:_(i{w})" for x, w in zip(names, widths, strict=True))
-                defs = ", ".join(f"%r{i}:_(i{w})" for i, w in enumerate(results))
-                outputs = ", ".join(f"%r{i}" for i in range(len(results)))
                 opcode, _, imm = op.partition(":")
+                # A conversion needs the name of its format. An integer type of 16 bits gives none.
+                letter = "f" if opcode in ("FPEXT", "FPTRUNC") else "i"
+                inputs = ", ".join(f"{x}:_({letter}{w})" for x, w in zip(names, widths, strict=True))
+                defs = ", ".join(f"%r{i}:_({letter}{w})" for i, w in enumerate(results))
+                outputs = ", ".join(f"%r{i}" for i in range(len(results)))
                 args = names + [f"i{w} {value}" for w, value in literals]
                 if opcode in ("ICMP", "FCMP"):
                     kind = "intpred" if opcode == "ICMP" else "floatpred"
@@ -786,12 +788,19 @@ ret i8 0, %x
 
     @real_library_check
     def test_signaling_nan(self):
-        path = EX/"nan.mir"
+        # LangRef.md permits the unchanged NaN 0x7c01 as the result of the two conversions, so the removal has no
+        # counterexample (`statement-half` in docs/phase29/ledger.json).
+        self.assertEqual(self.cli("prove",EX/"nan.mir")["status"], "UNKNOWN")
+        # The opposite direction adds the quiet NaN 0x7e01.
+        old, new = (EX/"nan.mir").read_text().split("\n=>\n")
+        head, old = old.split("\n", 1)
+        path = self.work/"nan.mir"
+        path.write_text(f"{head}{new}\n=>\n{old}\n")
         cert = self.work/"nan.gmir"
         result = self.cli("prove",path,"--certificate",cert)
         self.assertEqual(result["status"], "REFUTED")
         proof = result["proof"]
-        self.assertEqual(proof["observed"]["outputs"], [["7e01","7c01"]])
+        self.assertEqual(proof["observed"]["outputs"], [["7c01","7e01"]])
         self.assertEqual(self.cli("replay",cert)["proof"], proof)
         self.path.write_text(json.dumps(proof["witness"]))
         self.assertEqual(self.cli("eval",path,"--inputs",self.path),

@@ -126,6 +126,10 @@ These forms get no verdict.
 - A flag on an arithmetic operation, a rewrite flag or `nsz` (`fp-flags`). [fast-math.md](fast-math.md) has the value flags of a
   comparison.
 - An undef operand (`fp-undef-operand`), a type without a format (`fp-format-unknown`).
+- Another environment than the default one, for a comparison and for arithmetic (`fp-environment`). The denormal modes of
+  [floats.md](../families/floats.md) are for conversions and `G_FCANONICALIZE` only. `G_IS_FPCLASS` and `G_FCOPYSIGN` do not
+  need the environment.
+- A flag (`fp-flags`), an undef operand (`fp-undef-operand`), a type without a format (`fp-format-unknown`).
 - `G_FMA`, `G_FMAD`, the minimum and maximum operations and the other operations of batch B (`unmodeled-opcode`).
   [fused.md](fused.md) has the theorems for them.
 - Arithmetic in a function with floating-point lanes. [vectors-memory.md](vectors-memory.md) has the vector forms.
@@ -138,6 +142,8 @@ These forms get no verdict.
 `WAITS FOR 29-Dcore`: the vector form of the case 29B02.i32, and the vector forms of each arithmetic opcode here (29D01).
 `WAITS FOR 29-A`: other denormal modes. `WAITS FOR 29-C`: flags on arithmetic. `WAITS FOR 2.7`: a NaN test in a branch as a fact
 for another block.
+`WAITS FOR 29-Dcore`: the vector form of the case 29B02.i32, the vector forms of each opcode here (29D01), and other denormal modes
+for a comparison and for arithmetic (`openForms` in the ledger). `WAITS FOR 29-C`: flags.
 
 ## Commands
 

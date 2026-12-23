@@ -54,7 +54,9 @@ results. The bit operations do not depend on the mode.
 **Open point of the sources.** `denormal_fpenv` says that an output "may" be
 flushed. The text of `llvm.canonicalize` (line 20196) says that some values "will"
 be flushed. The two texts give different results only for `G_FCANONICALIZE` with
-an output flush and an input mode `ieee`. This form is a gap.
+an output flush and an input mode `ieee`. `FPEnv` has a field for each open point
+(`widened`, `mandated`, `sameSign`), and a claim holds for each value of them. See
+[floats.md](../families/floats.md).
 
 ## The environment is a part of the claim (29A11)
 
@@ -101,30 +103,18 @@ no verdict. The status is `UNSUPPORTED`.
 
 ## Expected results
 
-The table was written from LangRef before the first run. `RegionFloatMode.lean`
-has a theorem with the name of each case, about the imported program, for each
-`FPEnv`. A refutation excludes each choice of the source.
-
-| ID | Cases | Proved | Refuted |
-| --- | --- | --- | --- |
-| 29A09 | Rounding | `round_half`, `round_bfloat`, `round_single`, `one_rounding` | `truncate_positive`, `truncate_negative`, `away_from_even`, `two_roundings` |
-| 29A10 | Input mode | `input_default`, `input_preserve`, `input_positive`, `double_input`, `single_input` | `input_kept`, `input_sign` |
-| 29A10 | Input and output are separate | `output_mode_reads`, `input_mode_writes` | `output_mode_no_read`, `input_mode_no_write` |
-| 29A10 | Output mode | `output_preserve`, `output_kept`, `output_positive`, `single_output`, `single_output_kept` | `output_sign`, `output_choice` |
-| 29A10 | `G_FCANONICALIZE` | `canonicalize_flush`, `canonicalize_default` | `canonicalize_kept` |
-| 29A11 | One pair, different modes | `trip_f16_flush32`, and `trip_f16` in the default mode | `trip_f16_flush`, `trip_bf16_flush32` |
-
-The operands of 29A10 are the least and the largest subnormal value and the least
-normal value, with both signs.
+[mode_cases.py](../../tests/mode_cases.py) has the pairs and their expected verdicts.
+They were written from LangRef before the first run. `gmir diff` and strict replay
+give a function verdict for each pair, if the answer does not depend on an open point
+([test_float_modes.py](../../tests/test_float_modes.py)). The operands of 29A10 are the
+least and the largest subnormal value and the least normal value, with both signs.
 
 `trip_f16_flush32` is correct because the `f32` value of each `f16` value is
-normal. `trip_bf16_flush32` is wrong because `bf16` and `f32` have the same
-subnormal range.
+normal. The answer for `trip_bf16_flush32` depends on the open point `widened`,
+because `bf16` and `f32` have the same subnormal range. So it has no verdict.
 
 ## Limits
 
-- A conversion or `G_FCANONICALIZE` in a mode that is not the default one has
-  theorems and an executor, but no function verdict from `gmir diff`: WAITS FOR 29-A.
 - The exception flags, a dynamic rounding mode and a dynamic denormal mode have no
   semantics here.
 - FP flags: [fast-math.md](fast-math.md). Vectors: WAITS FOR 2.9 D1.
@@ -135,4 +125,5 @@ subnormal range.
 lake build
 lake env lean tests/RegionFloatMode.lean
 python3 -S -m unittest discover -s tests -p test_float_env.py
+python3 -S -m unittest discover -s tests -p test_float_modes.py
 ```

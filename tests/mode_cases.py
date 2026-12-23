@@ -1,52 +1,57 @@
-"""MIR pairs for 29A09 to 29A12. The expected results come from LangRef.md, before any run.
+"""MIR pairs for 29A09 to 29A12. The expected verdicts come from LangRef.md, before any run of the product.
 
-Each case is (attribute, old body, new body, expected, witness). `attribute` is the text of `denormal_fpenv`, or
-None for the default. `expected` is True if the new side refines the old side in that environment. `witness` is an
-input that separates a wrong pair, for a function that reads `$vgpr0`. tests/RegionFloatMode.lean has one theorem
-with the name of each case, about the same two programs.
+`build` maps a name to (cases of docs/phase29/ledger.json, attribute, old body, new body, expected). `attribute` is the text of
+`denormal_fpenv`, or None for the default. `expected` is PROVED, REFUTED, the start of the reason for "no verdict", or None if the
+answer depends on an open point of docs/phase29/forms.json. float_model.py gives the same verdicts without code of the product.
 
-The rules of LangRef.md, "denormal_fpenv": the first entry is the output mode and the second one the input mode. A
-flushed input "must" be zero. A flushed output "may" be zero. The entry `float:` is for f32 only.
+The rules of LangRef.md, "denormal_fpenv": the first entry is the output mode and the second one is the input mode. A flushed
+input "must" be zero. A flushed output "may" be zero. The entry `float:` is for f32 only.
 """
 import re
 
+import convert_cases
+import float_model
 import region_fixtures as fx
-from float_site_cases import keep, narrow, trip
+from float_cases import KEYWORD, WIDTH, canonical, keep, live, number, observed, trip
 
-KEYWORD = {"f16": "half", "bf16": "bfloat", "f32": "float", "f64": "double"}
-WIDTH = {"f16": 16, "bf16": 16, "f32": 32, "f64": 64}
+PROVED, REFUTED = "PROVED", "REFUTED"
+PAIRS = [(a, b) for a in WIDTH for b in WIDTH if WIDTH[a] != WIDTH[b]]
 
 
-def convert(source, target, patterns, via=None, op=None):
-    """Convert each constant pattern. The bits of result `k` go to `$vgpr<k>`. `via` is a format between the two."""
-    lines, ends, n = [], [], 0
+def converted(source, target, patterns, via=None, op=None):
+    """Convert each constant pattern. Each result has its own output registers. `via` is a format between the two."""
+    lines, copies = [], []
 
     def add(ty, text):
-        nonlocal n
-        lines.append(f"%{n}:_({ty}) = {text}")
-        n += 1
-        return f"%{n - 1}({ty})"
-
+        lines.append(f"%{len(lines)}:_({ty}) = {text}")
+        return f"%{len(lines) - 1}({ty})"
     for k, x in enumerate(patterns):
         value, last = add(source, f"G_FCONSTANT {KEYWORD[source]} f0x{x:0{WIDTH[source] // 4}X}"), source
         for ty in [via, target] if via else [target]:
             value, last = add(ty, f"{op or ('G_FPEXT' if WIDTH[last] < WIDTH[ty] else 'G_FPTRUNC')} {value}"), ty
-        word = add("i32", ("G_BITCAST " if WIDTH[target] == 32 else "G_ZEXT ") + value)
-        ends.append(f"$vgpr{k} = COPY {word}")
-    return lines + ends  # only the copies at the end of a function without a return are its results
+        w = WIDTH[target]
+        copies.append(f"{place(k, w)} = COPY " + add(f"i{max(w, 32)}", ("G_ZEXT " if w == 16 else "G_BITCAST ") + value))
+    # The fixture observes the registers that the last instructions copy.
+    return lines + copies
 
 
-def words(values):
-    return [f"%{k}:_(i32) = G_CONSTANT i32 {x - (x >> 31 << 32)}" for k, x in enumerate(values)] + [
-        f"$vgpr{k} = COPY %{k}(i32)" for k in range(len(values))]
+def place(k, w):
+    return f"$vgpr{2 * k}_vgpr{2 * k + 1}" if w == 64 else f"$vgpr{k}"
 
 
-# 29A09. The middle of 1 and the next value (even below), the middle after that (odd below), and the neighbors.
-TO_HALF = [0x3F801000, 0xBF801000, 0x3F803000, 0xBF803000, 0x3F800FFF, 0x3F801001]
-TO_BFLOAT = [0x3F808000, 0xBF808000, 0x3F818000, 0xBF818000, 0x3F807FFF, 0x3F808001]
-TO_SINGLE = [0x3FF0000010000000, 0xBFF0000010000000, 0x3FF0000030000000, 0xBFF0000030000000, 0x3FF000000FFFFFFF,
-             0x3FF0000010000001]
-# 29A10. The least and the largest subnormal value and the least normal value of f16, with both signs, and in f32.
+def words(values, w=32):
+    w = max(w, 32)
+    return [f"%{k}:_(i{w}) = G_CONSTANT i{w} {number(x, w)}" for k, x in enumerate(values)] + [
+        f"{place(k, w)} = COPY %{k}(i{w})" for k in range(len(values))]
+
+
+# 29A09: the middle between 1 and the next value (even below), the middle after it (odd below), both with each sign, and the
+# values directly below and above a middle.
+TO_HALF = [0x3F801000, 0xBF801000, 0x3F803000, 0xBF803000, 0x3F802FFF, 0x3F803001, 0x3F800FFF, 0x3F801001]
+TO_BFLOAT = [0x3F808000, 0xBF808000, 0x3F818000, 0xBF818000, 0x3F817FFF, 0x3F818001, 0x3F807FFF, 0x3F808001]
+TO_SINGLE = [0x3FF0000010000000, 0xBFF0000010000000, 0x3FF0000030000000, 0xBFF0000030000000, 0x3FF000002FFFFFFF,
+             0x3FF0000030000001, 0x3FF000000FFFFFFF, 0x3FF0000010000001]
+# 29A10: the least and the largest subnormal value and the least normal value of f16 with both signs, and the same in f32.
 HALF_EDGE = [0x0001, 0x8001, 0x03FF, 0x83FF, 0x0400, 0x8400]
 HALF_WIDE = [0x33800000, 0xB3800000, 0x387FC000, 0xB87FC000, 0x38800000, 0xB8800000]
 HALF_ZERO = [0x0000, 0x8000, 0x0000, 0x8000, 0x0400, 0x8400]
@@ -55,77 +60,173 @@ WIDE_ZERO = [0, 1 << 31, 0, 1 << 31, 0x38800000, 0xB8800000]
 WIDE_PLUS = [0, 0, 0, 0, 0x38800000, 0xB8800000]
 BFLOAT_EDGE = [0x0001, 0x8001, 0x007F, 0x807F, 0x0080, 0x8080]
 BFLOAT_ZERO = [0x0000, 0x8000, 0x0000, 0x8000, 0x0080, 0x8080]
-BFLOAT_WIDE = [x << 16 for x in BFLOAT_EDGE]
 
 IN, IN_PLUS = "ieee|preservesign, float: ieee", "ieee|positivezero, float: ieee"
 OUT, OUT_PLUS = "preservesign|ieee, float: ieee", "positivezero|ieee, float: ieee"
+# 29A10.format_pairs: one mode for all formats, the modes of all formats except f32, and the modes of f32 only.
+SPLITS = dict(all="preservesign", base="preservesign, float: ieee", single="float: preservesign", plus="positivezero")
 
-MODE_CASES = {
-    # 29A09: round to nearest, ties to even. Truncation is wrong.
-    "round_half": (None, convert("f32", "f16", TO_HALF), words([0x3C00, 0xBC00, 0x3C02, 0xBC02, 0x3C00, 0x3C01]), True, None),
-    "round_bfloat": (None, convert("f32", "bf16", TO_BFLOAT), words([0x3F80, 0xBF80, 0x3F82, 0xBF82, 0x3F80, 0x3F81]), True, None),
-    "round_single": (None, convert("f64", "f32", TO_SINGLE),
-                     words([0x3F800000, 0xBF800000, 0x3F800002, 0xBF800002, 0x3F800000, 0x3F800001]), True, None),
-    "truncate_positive": (None, convert("f32", "f16", [0x3F803000]), words([0x3C01]), False, None),
-    "truncate_negative": (None, convert("f32", "f16", [0xBF803000]), words([0xBC01]), False, None),
-    "away_from_even": (None, convert("f32", "f16", [0x3F801000]), words([0x3C01]), False, None),
-    # The number of roundings: f64 to f16 or bf16 is one rounding, and through f32 there are two.
-    "one_rounding": (None, convert("f64", "bf16", [0x3FF0100000000001]), words([0x3F81]), True, None),
-    "two_roundings": (None, convert("f64", "f16", [0x3FF0020000000001]),
-                      convert("f64", "f16", [0x3FF0020000000001], via="f32"), False, None),
-    # 29A10, input: the operand is zero, and the mode gives the sign.
-    "input_default": (None, convert("f16", "f32", HALF_EDGE), words(HALF_WIDE), True, None),
-    "input_preserve": (IN, convert("f16", "f32", HALF_EDGE), words(WIDE_ZERO), True, None),
-    "input_positive": (IN_PLUS, convert("f16", "f32", HALF_EDGE), words(WIDE_PLUS), True, None),
-    "input_kept": (IN, convert("f16", "f32", [0x0001]), words([0x33800000]), False, None),
-    "input_sign": (IN, convert("f16", "f32", [0x8001]), words([0]), False, None),
-    # The output mode of f16 does not change an f16 operand, and the input mode does not change an f16 result.
-    "output_mode_reads": (OUT, convert("f16", "f32", HALF_EDGE), words(HALF_WIDE), True, None),
-    "output_mode_no_read": (OUT, convert("f16", "f32", [0x0001]), words([0]), False, None),
-    "input_mode_writes": (IN, convert("f32", "f16", HALF_WIDE), words(HALF_EDGE), True, None),
-    "input_mode_no_write": (IN, convert("f32", "f16", [0x33800000]), words([0]), False, None),
-    # 29A10, output: a flush is permitted and not mandated.
-    "output_preserve": (OUT, convert("f32", "f16", HALF_WIDE), words(HALF_ZERO), True, None),
-    "output_kept": (OUT, convert("f32", "f16", HALF_WIDE), words(HALF_EDGE), True, None),
-    "output_positive": (OUT_PLUS, convert("f32", "f16", HALF_WIDE), words(HALF_PLUS), True, None),
-    "output_sign": (OUT_PLUS, convert("f32", "f16", [0xB3800000]), words([0x8000]), False, None),
-    "output_choice": (OUT, words([0x0001]), convert("f32", "f16", [0x33800000]), False, None),
-    # The mode of f32 is separate. bf16 has the exponents of f32, so both formats have the same subnormal values.
-    "single_input": ("float: ieee|preservesign", convert("f32", "bf16", BFLOAT_WIDE), words(BFLOAT_ZERO), True, None),
-    "single_output": ("float: preservesign|ieee", convert("bf16", "f32", BFLOAT_EDGE),
-                      words([x << 16 for x in BFLOAT_ZERO]), True, None),
-    "single_output_kept": ("float: preservesign|ieee", convert("bf16", "f32", BFLOAT_EDGE), words(BFLOAT_WIDE), True, None),
-    "double_input": (IN_PLUS, convert("f64", "f32", [0x8000000000000001, 0x800FFFFFFFFFFFFF]), words([0, 0]), True, None),
-    "canonicalize_flush": ("preservesign", convert("f16", "f16", HALF_EDGE, op="G_FCANONICALIZE"), words(HALF_ZERO), True, None),
-    "canonicalize_default": (None, convert("f16", "f16", HALF_EDGE, op="G_FCANONICALIZE"), words(HALF_EDGE), True, None),
-    "canonicalize_kept": ("preservesign", convert("f16", "f16", [0x0001], op="G_FCANONICALIZE"), words([0x0001]), False, None),
-    # 29A11: one pair of functions, and a different result in a different environment.
-    "trip_f16_flush32": ("float: preservesign", trip("f16"), keep("f16"), True, None),
-    "trip_f16_flush": ("preservesign", trip("f16"), keep("f16"), False, 0x0001),
-    "trip_bf16_flush32": ("float: preservesign", trip("bf16"), keep("bf16"), False, 0x0001),
-}
 
-# 29A12. Each function has an instruction whose meaning is not only its result, and nothing uses that result. The
-# second body of a pair does not have the instruction. No pair may get a verdict.
+def edges(a, b):
+    """The least and the largest subnormal and the least normal value of `a`, and the values of `a` that are these values of `b`."""
+    found = []
+    for f in (a, b):
+        m = float_model.FORMATS[f][1]
+        for x in (1, (1 << m) - 1, 1 << m):
+            for s in (0, 1 << WIDTH[f] - 1):
+                y = s | x if f == a else float_model.ref.convert(b, a, s | x)
+                if f == a or WIDTH[a] > WIDTH[b] and float_model.ref.convert(a, b, y) == s | x:
+                    found.append(y)
+    return list(dict.fromkeys(found))
+
+
+def format_pairs():
+    """Each pair of formats in each mode of `SPLITS`: the permitted results, a result that is wrong, and one that is open."""
+    c = {}
+    for a, b in PAIRS:
+        for key, attribute in SPLITS.items():
+            sets = {x: [set(float_model.convert(a, b, x, t)) for t in float_model.targets(attribute)] for x in edges(a, b)}
+            safe = {x: set.intersection(*rows) for x, rows in sets.items()}
+            exact = {x: float_model.ref.convert(a, b, x) for x in sets}
+            good = {x: min(ys, key=lambda y: (y == exact[x], y)) for x, ys in safe.items() if ys}     # The flushed result
+            name = f"pair_{a}_{b}_{key}"
+            c[name] = ("29A10.format_pairs",), attribute, converted(a, b, good), words(good.values(), WIDTH[b]), PROVED
+            some = {x: set.union(*rows) for x, rows in sets.items()}
+            # The exact result of an operand that must be zero. If there is none, another value.
+            wrong = next(((x, exact[x]) for x in some if exact[x] not in some[x]), None) or next(
+                (x, exact[x] ^ 1) for x in some if exact[x] ^ 1 not in some[x])
+            c[name + "_wrong"] = ("29A10.format_pairs",), attribute, converted(a, b, [wrong[0]]), words([wrong[1]], WIDTH[b]), REFUTED
+            x = next((x for x in some if some[x] - safe[x]), None)
+            if x is not None:
+                c[name + "_open"] = ("29A10.format_pairs",), attribute, converted(a, b, [x]), words(
+                    [min(some[x] - safe[x])], WIDTH[b]), None
+    return c
+
+
+def constant_read(second, op="G_FPEXT"):
+    """Two reads of the conversion of the least bf16 value. `second` makes an own conversion for the second read."""
+    other = [f"%2:_(f32) = {op} %0(bf16)"] if second else []
+    return ["%0:_(bf16) = G_FCONSTANT bfloat f0x0001", f"%1:_(f32) = {op} %0(bf16)", *other, "%3:_(i32) = G_BITCAST %1(f32)",
+            f"%4:_(i32) = G_BITCAST {'%2' if second else '%1'}(f32)", "$vgpr0 = COPY %3(i32)", "$vgpr1 = COPY %4(i32)"]
+
+
+def canonicalized(ty, patterns):
+    return converted(ty, ty, patterns, op="G_FCANONICALIZE")
+
+
+def wide_trips():
+    """29A11: the trips through `f64` of convert_cases.py in another mode. A flush of the operand changes the value."""
+    cases = convert_cases.build()
+    return {f"trip_{ty}_f64_{key}": (("29A11.changed",), attribute, *cases[f"trip_{ty}_f64"][1:3], want)
+            for key, attribute, want, types in (("output", "preservesign|ieee", PROVED, ("f32", "f16", "bf16")),
+                                                ("flush", "preservesign", REFUTED, ("f32", "f16", "bf16"))) for ty in types}
+
+
+def build():
+    c = dict(
+        # 29A09: round to nearest, ties to even.
+        round_half=(("29A09.ties", "29A09.near"), None, converted("f32", "f16", TO_HALF), words(
+            [0x3C00, 0xBC00, 0x3C02, 0xBC02, 0x3C01, 0x3C02, 0x3C00, 0x3C01]), PROVED),
+        round_bfloat=(("29A09.ties", "29A09.near"), None, converted("f32", "bf16", TO_BFLOAT), words(
+            [0x3F80, 0xBF80, 0x3F82, 0xBF82, 0x3F81, 0x3F82, 0x3F80, 0x3F81]), PROVED),
+        round_single=(("29A09.ties", "29A09.near"), None, converted("f64", "f32", TO_SINGLE), words(
+            [0x3F800000, 0xBF800000, 0x3F800002, 0xBF800002, 0x3F800001, 0x3F800002, 0x3F800000, 0x3F800001]), PROVED),
+        truncate_positive=(("29A09.truncation",), None, converted("f32", "f16", [0x3F803000]), words([0x3C01]), REFUTED),
+        truncate_negative=(("29A09.truncation",), None, converted("f32", "f16", [0xBF803000]), words([0xBC01]), REFUTED),
+        truncate_bfloat=(("29A09.truncation",), None, converted("f32", "bf16", [0x3F818000]), words([0x3F81]), REFUTED),
+        truncate_single=(("29A09.truncation",), None, converted("f64", "f32", [0x3FF0000030000000]), words([0x3F800001]), REFUTED),
+        away_from_even=(("29A09.ties",), None, converted("f32", "f16", [0x3F801000]), words([0x3C01]), REFUTED),
+        # f64 to f16 or bf16 is one rounding, and through f32 there are two.
+        one_rounding=(("29A09.near",), None, converted("f64", "bf16", [0x3FF0100000000001]), words([0x3F81]), PROVED),
+        two_roundings=(("29A09.near",), None, converted("f64", "f16", [0x3FF0020000000001]),
+                       converted("f64", "f16", [0x3FF0020000000001], via="f32"), REFUTED),
+        # 29A10, input: the operand is zero, and the mode gives the sign.
+        input_default=(("29A10.input",), None, converted("f16", "f32", HALF_EDGE), words(HALF_WIDE), PROVED),
+        input_preserve=(("29A10.input",), IN, converted("f16", "f32", HALF_EDGE), words(WIDE_ZERO), PROVED),
+        input_positive=(("29A10.input",), IN_PLUS, converted("f16", "f32", HALF_EDGE), words(WIDE_PLUS), PROVED),
+        input_kept=(("29A10.input",), IN, converted("f16", "f32", [0x0001]), words([0x33800000]), REFUTED),
+        input_kept_largest=(("29A10.input",), IN, converted("f16", "f32", [0x83FF]), words([0xB87FC000]), REFUTED),
+        input_normal=(("29A10.input",), IN, converted("f16", "f32", [0x0400]), words([0]), REFUTED),
+        input_sign=(("29A10.input",), IN, converted("f16", "f32", [0x8001]), words([0]), REFUTED),
+        double_input=(("29A10.input",), IN_PLUS, converted("f64", "f32", [0x8000000000000001, 0x800FFFFFFFFFFFFF]), words([0, 0]),
+                      PROVED),
+        # 29A10, output: a flush is permitted and not mandatory.
+        output_preserve=(("29A10.output",), OUT, converted("f32", "f16", HALF_WIDE), words(HALF_ZERO), PROVED),
+        output_kept=(("29A10.output",), OUT, converted("f32", "f16", HALF_WIDE), words(HALF_EDGE), PROVED),
+        output_positive=(("29A10.output",), OUT_PLUS, converted("f32", "f16", HALF_WIDE), words(HALF_PLUS), PROVED),
+        output_sign=(("29A10.output",), OUT_PLUS, converted("f32", "f16", [0xB3800000]), words([0x8000]), REFUTED),
+        output_normal=(("29A10.output",), OUT, converted("f32", "f16", [0x38800000]), words([0]), REFUTED),
+        # The new side can flush, and the old side cannot.
+        output_choice=(("29A10.output",), OUT, words([0x0001]), converted("f32", "f16", [0x33800000]), REFUTED),
+        # Two operations have two choices, also without a NaN. One operation has one.
+        output_split=(("29A10.output",), "float: preservesign|ieee", constant_read(False), constant_read(True), REFUTED),
+        output_merge=(("29A10.output",), "float: preservesign|ieee", constant_read(True), constant_read(False), PROVED),
+        # The output mode of f16 does not change an f16 operand, and the input mode does not change an f16 result.
+        output_mode_reads=(("29A10.separate",), OUT, converted("f16", "f32", HALF_EDGE), words(HALF_WIDE), PROVED),
+        output_mode_no_read=(("29A10.separate",), OUT, converted("f16", "f32", [0x0001]), words([0]), REFUTED),
+        input_mode_writes=(("29A10.separate",), IN, converted("f32", "f16", HALF_WIDE), words(HALF_EDGE), PROVED),
+        input_mode_no_write=(("29A10.separate",), IN, converted("f32", "f16", [0x33800000]), words([0]), REFUTED),
+        # G_FCANONICALIZE. With an input flush the two texts of `flush-canonicalize` agree.
+        canonicalize_flush=(("29A10.input",), "preservesign", canonicalized("f16", HALF_EDGE), words(HALF_ZERO), PROVED),
+        canonicalize_default=(("29A10.input",), None, canonicalized("f16", HALF_EDGE), words(HALF_EDGE), PROVED),
+        canonicalize_kept=(("29A10.input",), "preservesign", canonicalized("f16", [0x0001]), words([0x0001]), REFUTED),
+        canonicalize_output=(("29A10.output",), OUT, canonicalized("f16", HALF_EDGE), words(HALF_ZERO), PROVED),
+        canonicalize_output_kept=(("29A10.output",), OUT, canonicalized("f16", [0x0001]), words([0x0001]), None),
+        canonicalize_sign=(("29A10.output",), "positivezero", canonicalized("f16", [0x8001]), words([0x0000]), None),
+        canonicalize_bfloat=(("29A10.input",), "preservesign", canonicalized("bf16", BFLOAT_EDGE), words(BFLOAT_ZERO), PROVED),
+        canonicalize_bfloat_open=(("29A10.format_pairs",), "float: preservesign", canonicalized("bf16", [0x0001]), words([0x0001]),
+                                  "fp-environment-open"),
+        canonicalize_merge=(("29A10.output",), "preservesign", canonical(True, "f16"), canonical(False, "f16"), PROVED),
+        # `flush-widened`: a direct conversion between bf16 and f32 is a shift in the lowering, so it keeps a subnormal operand.
+        **{f"shift_{key}_{name}": (("29A10.format_pairs",), attribute, converted(a, b, [x]), words([y]), want)
+           for key, attribute, zero in (("input", "ieee|preservesign", None), ("all", "preservesign", PROVED))
+           for name, a, b, x, y, want in (
+               ("kept", "bf16", "f32", 0x0001, 0x00010000, None), ("zero", "bf16", "f32", 0x0001, 0, zero),
+               ("wrong", "bf16", "f32", 0x0001, 0x00020000, REFUTED), ("normal", "bf16", "f32", 0x0080, 0x00800000, PROVED),
+               ("narrow_kept", "f32", "bf16", 0x00010000, 0x0001, None), ("narrow_zero", "f32", "bf16", 0x00010000, 0, zero),
+               ("narrow_wrong", "f32", "bf16", 0x00010000, 0x0002, REFUTED))},
+        # 29A11: one pair of functions, and another answer in another environment.
+        trip_f16_default=(("29A11.changed",), None, trip("f16"), keep("f16"), PROVED),
+        trip_f16_flush32=(("29A11.changed",), "float: preservesign", trip("f16"), keep("f16"), PROVED),
+        trip_f16_output=(("29A11.changed",), "preservesign|ieee", trip("f16"), keep("f16"), PROVED),
+        trip_f16_flush=(("29A11.changed",), "preservesign", trip("f16"), keep("f16"), REFUTED),
+        trip_f16_plus=(("29A11.changed",), "positivezero", trip("f16"), keep("f16"), REFUTED),
+        trip_bf16_default=(("29A11.changed",), None, trip("bf16"), keep("bf16"), PROVED),
+        trip_bf16_output=(("29A11.changed",), "preservesign|ieee", trip("bf16"), keep("bf16"), PROVED),
+        # The text demands the flush of the `f32` operand. The lowering of the pin is `(x << 16) >> 16`, which keeps the value.
+        trip_bf16_flush32=(("29A11.changed",), "float: preservesign", trip("bf16"), keep("bf16"), None),
+        trip_bf16_flush=(("29A11.changed",), "preservesign", trip("bf16"), keep("bf16"), None),
+        merge_flush32=(("29A11.changed",), "float: preservesign", observed(True), observed(False), PROVED),
+        split_flush32=(("29A11.changed",), "float: preservesign", observed(False), observed(True), REFUTED),
+        dynamic=(("29A12.dynamic",), "dynamic", trip("f16"), keep("f16"), "fp-environment: a dynamic"),
+        dynamic_single=(("29A12.dynamic",), "float: ieee|dynamic", trip("f16"), keep("f16"), "fp-environment: a dynamic"),
+    )
+    c = {name: (ids, attribute, *live(old, new), want) for name, (ids, attribute, old, new, want) in {**c, **format_pairs()}.items()}
+    return {**c, **wide_trips()}
+
+
+# 29A12: a function has an instruction whose meaning is not only its result, and nothing uses that result.
 LIMITS = {
-    "strict_add": ("fp-strict: G_STRICT_FADD", "%2:_(f32) = G_STRICT_FADD %1, %1"),
-    "strict_add_quiet": ("fp-strict: G_STRICT_FADD", "%2:_(f32) = nofpexcept G_STRICT_FADD %1, %1"),
-    "strict_sqrt": ("fp-strict: G_STRICT_FSQRT", "%2:_(f32) = G_STRICT_FSQRT %1"),
-    "get_rounding": ("fp-environment-access: G_GET_ROUNDING", "%2:_(i32) = G_GET_ROUNDING"),
-    "set_rounding": ("fp-environment-access: G_SET_ROUNDING", "G_SET_ROUNDING %0(i32)"),
-    "get_mode": ("fp-environment-access: G_GET_FPMODE", "%2:_(i32) = G_GET_FPMODE"),
-    "set_mode": ("fp-environment-access: G_SET_FPMODE", "G_SET_FPMODE %0(i32)"),
-    "reset_mode": ("fp-environment-access: G_RESET_FPMODE", "G_RESET_FPMODE"),
-    "set_environment": ("fp-environment-access: G_SET_FPENV", "G_SET_FPENV %0(i32)"),
-    "reset_environment": ("fp-environment-access: G_RESET_FPENV", "G_RESET_FPENV"),
-    "round_upward": ("fp-rounding-mode: G_INTRINSIC_FPTRUNC_ROUND", "%2:_(f16) = G_INTRINSIC_FPTRUNC_ROUND %1(f32), 2"),
+    "strict_add": ("strict", "fp-strict: G_STRICT_FADD", "%2:_(f32) = G_STRICT_FADD %1, %1"),
+    "strict_add_quiet": ("strict", "fp-strict: G_STRICT_FADD", "%2:_(f32) = nofpexcept G_STRICT_FADD %1, %1"),
+    "strict_sqrt": ("strict", "fp-strict: G_STRICT_FSQRT", "%2:_(f32) = G_STRICT_FSQRT %1"),
+    "get_rounding": ("rounding", "fp-environment-access: G_GET_ROUNDING", "%2:_(i32) = G_GET_ROUNDING"),
+    "set_rounding": ("rounding", "fp-environment-access: G_SET_ROUNDING", "G_SET_ROUNDING %0(i32)"),
+    "get_mode": ("rounding", "fp-environment-access: G_GET_FPMODE", "%2:_(i32) = G_GET_FPMODE"),
+    "set_mode": ("rounding", "fp-environment-access: G_SET_FPMODE", "G_SET_FPMODE %0(i32)"),
+    "reset_mode": ("rounding", "fp-environment-access: G_RESET_FPMODE", "G_RESET_FPMODE"),
+    "get_environment": ("rounding", "fp-environment-access: G_GET_FPENV", "%2:_(i64) = G_GET_FPENV"),
+    "set_environment": ("rounding", "fp-environment-access: G_SET_FPENV", "G_SET_FPENV %4(i64)"),
+    "reset_environment": ("rounding", "fp-environment-access: G_RESET_FPENV", "G_RESET_FPENV"),
+    "round_upward": ("rounding", "fp-rounding-mode: G_INTRINSIC_FPTRUNC_ROUND", "%2:_(f16) = G_INTRINSIC_FPTRUNC_ROUND %1(f32), 2"),
 }
 
 
-def limited(line=None):
-    """A function that negates the bits of `$vgpr0`, with one more instruction."""
-    return ["%0:_(i32) = COPY $vgpr0", "%1:_(f32) = G_BITCAST %0(i32)", *([line] if line else []),
-            "%3:_(f32) = G_FNEG %1", "$vgpr0 = COPY %3(f32)"]
+def limited(line=None, twice=False):
+    """A function that negates `$vgpr0`, with one more instruction. `twice` gives another correct form of the negation."""
+    code = ["%5:_(f32) = G_FNEG %1", "%6:_(f32) = G_FNEG %5", "%3:_(f32) = G_FNEG %6"] if twice else ["%3:_(f32) = G_FNEG %1"]
+    return live(["%0:_(i32) = COPY $vgpr0", "%4:_(i64) = G_CONSTANT i64 0", "%1:_(f32) = G_BITCAST %0(i32)", *([line] if line else []),
+                 *code, "$vgpr0 = COPY %3(f32)"])[0]
 
 
 def machine_mode(attribute):
@@ -146,8 +247,8 @@ def machine_mode(attribute):
 
 
 def moded(functions):
-    """A snapshot as LLVM prints it. `functions` maps a name to (body, attribute), so each function has its own mode."""
-    text = fx.module({name: body for name, (body, _) in functions.items()})
+    """A snapshot from before the legalizer, as LLVM prints it. `functions` maps a name to (body, attribute)."""
+    text = fx.module({name: body for name, (body, _) in functions.items()}, legalized=False)
     head, *parts = text.split("---\nname:")
     group = re.search(r"  attributes #0 = \{ (.*) \}\n", head)
     groups = ""
@@ -157,6 +258,3 @@ def moded(functions):
         groups += f"  attributes #{k} = {{ {extra}{group[1]} }}\n"
         parts[k - 1] = parts[k - 1].replace("body:", machine_mode(attribute) + "body:", 1)
     return "---\nname:".join([head.replace(group[0], groups), *parts])
-
-
-__all__ = ["LIMITS", "MODE_CASES", "convert", "limited", "machine_mode", "moded", "narrow", "words"]
