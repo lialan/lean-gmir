@@ -11,7 +11,8 @@ the planner tries the rules in a fixed order and goes back if the rest of the bl
 
 The first search starts each block without facts about memory. If it finds no proof, a second search gives each block
 the facts that all its incoming edges give (`MemRel.crosses` in GMIR/MemoryFlow.lean). An edge from a block that changes a
-fact removes it, so a loop needs more than one round. region_alias_search.py finds the alias facts, and
+fact removes it, so a loop needs more than one round. A third search follows if a range with different bytes could lose its
+root register. region_alias_search.py finds the alias facts, and
 region_flow_search.py the facts that go through a PHI and the facts of a value from two sources.
 """
 from itertools import chain, islice, product
@@ -441,7 +442,9 @@ class Planner:
                         yield step("safe", 0, 1, self.write(found, (), [defined(c)]), mem, value=x)
                         return
             if c is not None and not is_site(c) and c[1] < LOCATIONS and not can_trap(c):
-                y = defined(c)
+                # The rule `sums` needs the constants of a sum among its own instructions. So a constant that has a partner can
+                # still be the start of a longer part.
+                y, constant, whole = defined(c), literal(c) is not None, False
                 for at in mem.defs:
                     d = old(at)
                     ins = None if can_trap(d) else self.match(found, d, c)
@@ -449,8 +452,7 @@ class Planner:
                         out = d[0], d[1], c[1]
                         yield step("again", 0, 1, self.write(found, (), [y], [out]), mem, of=list(at), outs=[list(out)],
                                    **ins)
-                        # `sums` below can need the instruction of a constant.
-                        if c[2][0] != "lit":
+                        if not constant:
                             return
                         break
                 least = 1
@@ -459,9 +461,12 @@ class Planner:
                     ys = [defined(x) for x in news[j:j + size]]
                     yield step("sums", 0, size, self.write(found, (), ys, [(w, a, y) for w, a, _, y in outs]), mem,
                                outs=[list(o) for o in outs])
-                    if news[j + size - 1][2][0] != "lit":
+                    whole |= literal(news[j + size - 1]) is None
+                    if whole and not constant:
                         return
                     least = size + 1
+                if whole:
+                    return
             if a is not None and c is not None:
                 yield from both(step, found, mem, a, c, i)
             insts = loads.chunk(news, j, can_trap)
@@ -756,11 +761,14 @@ class Planner:
             or x[2][0] == y[2][0] == "lit" and x[2] == y[2])}
         return self.write(pairs, {x[:2] for x in xs}, {y[:2] for y in ys}, outs)
 
-    def solve(self, carry):
-        """The relations at the entry of each block and the steps. With `carry`, facts about memory go to the next blocks."""
+    def solve(self, carry, rooted=False):
+        """The relations at the entry of each block and the steps. With `carry`, facts about memory go to the next blocks.
+
+        A range needs its root. With `rooted`, a range whose root a later instruction can write becomes a complete store.
+        """
         size = len(self.old.blocks)
         gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
-        again = [self.written_after(b) for b in range(size)] if carry else None
+        again, self.unrooted = [self.written_after(b) for b in range(size)], False
         gamma[0], entry[0], work = frozenset(), Memory(), [0]
         self.spent, self.reached = 0, (gamma, plans)
 
@@ -780,8 +788,11 @@ class Planner:
                     facts = Memory(lost=mem.coarse(lambda d: True).lost)
                 else:
                     facts = flow.cross(mem.taken(*condition) if condition else mem, xs, old, root)
-                    # A range needs its root. After some rounds, take the complete stores: then the rounds have an end.
-                    facts = facts.coarse(lambda d: d[1] in again[target] or rounds[target] > 3)
+                    # After some rounds, take the complete stores: then the rounds have an end.
+                    facts = facts.coarse(lambda d: rounds[target] > 3)
+                    self.unrooted |= any(d[1] in again[target] for d in facts.dirty)
+                    if rooted:
+                        facts = facts.coarse(lambda d: d[1] in again[target])
                 if target == 0:
                     after = frozenset()
                 merged = after if gamma[target] is None else gamma[target] & after
@@ -797,8 +808,8 @@ class Planner:
                 plans[b] = self.block(b, gamma[b], entry[b])
         return gamma, entry, plans
 
-    def document(self, carry=False):
-        gamma, entry, plans = self.solve(carry)
+    def document(self, carry=False, rooted=False):
+        gamma, entry, plans = self.solve(carry, rooted)
         if not any(row["rule"] in ("known", "narrow", "choose", "learn", "weave", "between", "passed") for p in plans for row, _ in p.every()):
             # No step needs a fact about bits, and a relation can always say less.
             plans = [Chain([(row, (*s[:3], s[3].but(bits=()))) for row, s in p.steps if row["rule"] != "merge"], p.pairs, p.mem)
@@ -860,16 +871,19 @@ def compose(graphs, request, records=(), contexts=()):
 
 
 def search(graphs, request, records=(), contexts=()):
-    failed = None
-    for carry in (False, True):
+    failed, unrooted = None, False
+    for carry, rooted in ((False, False), (True, False), (True, True)):
+        if rooted and not unrooted:
+            break
         for regions in (True, False):
             planner = Planner(graphs, request, records, regions, contexts)
             if carry and len(planner.old.blocks) == 1:
                 raise failed
             try:
-                return planner.document(carry)
+                return planner.document(carry, rooted)
             except Failure as exc:
                 failed = exc
+            unrooted |= planner.unrooted
             # A step for a region forgets what its loads gave, and another block can need it.
             if not planner.offered:
                 break

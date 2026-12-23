@@ -677,9 +677,10 @@ class Kernel(unittest.TestCase):
 class Shapes(unittest.TestCase):
     def test_the_program_of_a_vector_access(self):
         """The importer writes the list of `MemoryEffect.vector` in GMIR/MemoryVector.lean. The old side always has the load of
-        the complete range, and the new side has it if the alignment is less than the size."""
+        the complete range, and the new side has it if the alignment is less than the size. test_memory_forms.py has more loads."""
         body = []
-        for line in ("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, align 4", "%w = vload 2 i32 %l, align 2"):
+        for line in ("vstore 2 i32 %v, %p", "vstore 2 i32 %v, %p, align 4", "vstore 2 i32 %v, %l, align 2",
+                     "%w = vload 2 i32 %l, align 2"):
             lines = store_cases.lines("%v = vec i32 %x, %y\n" + line, "%x")
             graphs, made = test_memory.documents("f", lines, lines)
             sides = region_memory.programs(graphs, made)[0]

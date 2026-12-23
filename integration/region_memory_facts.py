@@ -183,13 +183,16 @@ class Proposal:
         rows = [x for x in records if not x["failure"] and planner.region(x) is None]
         planner.certified += filter(None, map(planner.region, records))
         add(filter(None, (planner.place(x, whole=False) for x in rows)))
+        rooted = False
         for _ in range(ROUNDS):
             try:
-                planner.solve(True)
+                planner.solve(True, rooted)
                 break
             except search.Failure:
                 if not any(add(list(demands(planner, *at))) for at in list(places(planner))):
-                    break
+                    if rooted or not planner.unrooted:
+                        break
+                    rooted = True
 
     def texts(self):
         return [text for _, text in self.goals]

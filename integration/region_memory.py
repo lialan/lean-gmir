@@ -233,11 +233,11 @@ def undefined(graph):
     return found
 
 
-def access(ins, frames, choices):
+def access(ins, frames, choices, lanes=1):
     """The effect of one memory instruction. Raises Unsupported with the name of its gap.
 
     The registers are still the operands of the graph: `address` and `value`. `place` is ("space", n), or
-    ("frame", object input, definition of the base).
+    ("frame", object input, definition of the base). `lanes` is the number of equal parts of the range of a store.
     """
     key = ins["opKey"]
 
@@ -267,7 +267,7 @@ def access(ins, frames, choices):
                (f"i{bits} <- {pointer}]" if load else f" <- i{bits}, {pointer}]"))
         complete = dict({"def": ins["id"] + "!vector"}, type=f"i{bits}")
         out = access(dict(ins, opKey=key, defs=[f"i{bits}"] if load else [],
-                          reads=[ins["reads"][0]] if load else [complete, ins["reads"][-1]]), frames, ())
+                          reads=[ins["reads"][0]] if load else [complete, ins["reads"][-1]]), frames, (), 1 if load else n)
         if any("def" not in v for v in values):
             gap("unmodeled-memory-operand")
         if any(source(x) in choices for x in ins["reads"]):
@@ -304,11 +304,12 @@ def access(ins, frames, choices):
     stored = region_pointer.SPACES.get(int(m[4]), (0,))[0] if m[3] == "p" else int(m[4])
     if load and (stored > w or stored == w and m[1] != "G_LOAD"):
         gap("contradictory-memory-operand")
-    # A copy of a fixed length is no load of MIR. region_bulk.py writes it as one load of the complete range.
-    copied = ins["id"].endswith(tuple(region_bulk.SOURCE.values()))
-    if stored % 8 or stored > w or stored != w and m[3] == "p" or load and stored & (stored - 1) and not copied:
-        # No memory type here has a part of a byte. A load of a size that is no power of two has no rule (row access-odd-size of
-        # coverage.json): the legalizer widens such a load up to its alignment.
+    # A copy or a fill of a fixed length is no access of MIR. region_bulk.py writes it as accesses to the complete range.
+    bulk = ins["id"].endswith((*region_bulk.SOURCE.values(), *region_bulk.FILLED.values(), region_bulk.WRITTEN))
+    if stored % 8 or stored > w or stored != w and m[3] == "p" or (stored // lanes) & (stored // lanes - 1) and not bulk:
+        # No memory type here has a part of a byte. A size that is no power of two has no rule (row access-odd-size of
+        # coverage.json): the legalizer widens such a load up to its alignment. A vector store can have three lanes: nothing
+        # widens a store.
         gap("unmodeled-memory-width")
     extend = LOADS[m[1]] if load and stored != w else "none"
     # The effect stores a register with the bytes that change. `MemoryProgram` adds the truncation.

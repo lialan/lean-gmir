@@ -56,6 +56,8 @@ BULK = re.compile(rf"({'|'.join(OPERATIONS)})( [01])? :: {STORE}(?:, {LOAD})? \[
 # changes is a changed pair with a proof, and not `NO_GMIR_CHANGE`. `partly_undefined` finds the copies by the name.
 SOURCE = dict(G_MEMCPY="!copied", G_MEMCPY_INLINE="!inlined", G_MEMMOVE="!moved")
 FILLED = dict(G_MEMSET="!written", G_MEMSET_INLINE="!filled", G_BZERO="!zeroed")
+# The name of the store of a copy.
+WRITTEN = "!written"
 # With defined operands, these operations give a defined value. A shift needs a constant amount (`creates`).
 DEFINED = re.compile(r"const|not|COPY|G_(?:ADD|SUB|MUL|AND|OR|XOR|ZEXT|SEXT|TRUNC|SELECT|FREEZE|[SU](?:MIN|MAX)|MERGE_VALUES)|"
                      r"G_ICMP:\w+|G_SEXT_INREG:[0-9]+")
@@ -216,7 +218,7 @@ def bulk(ins, values):
             value = reads[1]
         else:
             value = add("!v", "G_MUL", wide, add("!b", "G_ZEXT", wide, reads[1]), constant("!i", ones, wide))
-    access(FILLED.get(op, "!written"), "store", wide, [value], dst, aligns[0], spaces[0])
+    access(FILLED.get(op, WRITTEN), "store", wide, [value], dst, aligns[0], spaces[0])
     return out
 
 

@@ -34,7 +34,7 @@ No verdict:
 | Form | Answer |
 | --- | --- |
 | A vector of pointers, a memory type with another shape than the register | `unmodeled-memory-operand` |
-| A memory type with a part of a byte, or wider than the register | `unmodeled-memory-width` |
+| A memory type with a part of a byte, or wider than the register. A value or a lane whose size is not a power of two | `unmodeled-memory-width` |
 | An indexed store whose address is a frame object | `escaped-object` |
 | A store of a value that has more than one possible value | `ambiguous-undefined-value` |
 | Volatile, atomic | `volatile-effect`, `atomic-effect` |
@@ -54,6 +54,9 @@ condition. So a load of the complete range follows them, into a register that no
 The old function always has it. The new function has it if the alignment is less than the
 size of the vector. With a larger alignment, an aligned address is never near the end. The
 theorems cover both lists.
+
+A vector can have three lanes, for example 12 bytes in `<3 x i32>`. A load of 12 bytes has no
+verdict, because the legalizer can make it wider. No pass makes a store wider.
 
 **Poison.** A poison lane makes only its own bytes poison, and a poison byte makes only its
 own lane poison. The step `poison` relates a poison register of the old function to each
@@ -118,15 +121,18 @@ gets its known bits from them.
 facts at the entry of a block must follow from the facts at the end of each block before
 it, the back edge of a loop too. A branch adds the value of its condition. A PHI removes
 each fact that names the register that it writes, and gets the known bits, the address and
-the held value of its incoming value ([forms.md](forms.md)). Nothing is known at the entry
-of the function.
+the held value of its incoming value ([forms.md](forms.md)). Bytes of several stores and
+ranges without a common byte do not go through a PHI. Nothing is known at the entry of the
+function.
 
 A store removes facts about memory. It does not change a register that an earlier load
 wrote.
 
 The search first tries each block without facts from other blocks, and after that with
-them. The document `memory.json` has the relation at the entry of each block (`entry`),
-and the obligations of a loop point to it (`composition.entry`).
+them. A third search follows if a later instruction can write the root of a range with
+different bytes. It uses the complete store in place of this range. The document
+`memory.json` has the relation at the entry of each block (`entry`), and the obligations of
+a loop point to it (`composition.entry`).
 
 ## Limits
 

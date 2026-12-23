@@ -154,7 +154,6 @@ The pairs `vector_16_*` are the frozen row `load-vector-16`: `<4 x s32>` and `<2
 | Item | Owner |
 | --- | --- |
 | A refutation without each choice of the old side (`choices-of-the-old-side`) | 28D |
-| Vector, indexed and truncating stores, a load of several stores ([stores.md](stores.md), [resize.md](resize.md)) | 28C |
 | Bulk operations, more loop forms | 28D |
 | `!range`, `dereferenceable`, `invariant` and a branch condition as evidence about an address; vectors of pointers | No mandatory row needs them. They have no verdict. |
 

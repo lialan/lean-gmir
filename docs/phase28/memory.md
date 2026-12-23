@@ -77,7 +77,7 @@ another effect is refused.
 | Truncating store, indexed store, vector store | [stores.md](stores.md), [resize.md](resize.md) |
 | Copy, move and fill of a fixed length | [bulk.md](bulk.md). Another form has the gap `unmodeled-bulk-operation` |
 | Another opcode, for example `G_ATOMICRMW_ADD`, `G_FENCE` | `unmodeled-memory-opcode` |
-| A memory type with a part of a byte | `unmodeled-memory-width` |
+| A memory type with a part of a byte, or a value or a lane whose size is not a power of two | `unmodeled-memory-width` |
 | A vector access with a type outside [forms.md](forms.md) and [resize.md](resize.md) | `unmodeled-memory-operand` |
 | `volatile`, or an atomic order | `volatile-effect`, `atomic-effect` |
 | `invariant`, `dereferenceable`, `non-temporal` or metadata | `unmodeled-memory-attribute` |

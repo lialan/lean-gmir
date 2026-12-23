@@ -9,7 +9,8 @@ GMIR/MemoryForms.lean states what the form means and proves that these instructi
   name `I!next#0`. The load reads at the new address for `$am` = 1 (pre-indexed), and at the old one for 0 (post-indexed).
 
 A load or a store of a vector stays one instruction. region_memory.py reads it, and `MemoryEffect.vector` in
-GMIR/MemoryVector.lean has its meaning.
+GMIR/MemoryVector.lean has its meaning. region_memory.py also reads the indexed and the truncating stores
+(GMIR/MemoryStore.lean).
 
 A form with a detail that this file does not know stays as it is. region_memory.py then names its gap. The text of the
 memory operand does not change. So an attribute, a flag or a second operand stays, and its gap too.
