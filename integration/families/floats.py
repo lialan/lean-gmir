@@ -18,8 +18,8 @@ integration/float_ops.py has the three operations with an expression of their ow
   three flushes, so another mode is refused there (WAITS FOR 29-D). WAITS FOR 29-Dcore: other modes for G_FMA, G_FMAD and the
   arithmetic.
 * G_FMAD is G_FMUL and then G_FADD, with one rounding each (GenericOpcodes.td, `LegalizerHelper::lowerFMad`). So it becomes these
-  two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `FPProgram.sequence` in
-  region_float.py gives the sum the value that the product selected.
+  two instructions (`fmad_steps` in GMIR/FPWideRules.lean). They read a register without a value one time: `ChoiceProgram.uses` in
+  region_choice.py gives the sum the value that the product selected.
 * G_FCMP, G_IS_FPCLASS and G_FCOPYSIGN are functions of the bits of their operands (float_ops.py). An operand of `bf16` in
   the first two becomes the upper half of an `i32` value with the same number (`class_bfloat` and `units_bfloat` in
   GMIR/FPCompare.lean). An `i32` result of G_FCMP is the zero extension of the `i1` result (AMDGPU only).

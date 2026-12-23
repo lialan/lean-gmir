@@ -5,7 +5,7 @@ Declaration: [choices.py](../../integration/families/choices.py). Manual: [Instr
 | Opcodes | Choice |
 | --- | --- |
 | `G_IMPLICIT_DEF` | One arbitrary value for each execution of the definition |
-| `IMPLICIT_DEF` | One arbitrary value for each use of the register |
+| `IMPLICIT_DEF` | One arbitrary value for each MIR instruction that uses the register |
 | `G_FREEZE` | An arbitrary value if the operand is poison |
 | `G_ANYEXT` | Arbitrary high bits |
 

@@ -77,7 +77,8 @@ CARRY_UNPROVED = {"test_add_v3s16", "test_add_s7"}
 
 
 def width(ty):
-    return int(re.fullmatch(r"[si](\d+)", ty)[1])
+    """The width of a type. A register of a floating-point type has the bits of its value."""
+    return int(re.fullmatch(r"(?:[sif]|bf)(\d+)", ty)[1])
 
 
 def parts(name):
@@ -129,6 +130,9 @@ def apply(op, flags, out, args, widths, code, choose):
     w = out[0]
     if op == "COPY":
         return args
+    if op == "G_BITCAST":
+        assert widths == out, code
+        return args
     if op == "G_FREEZE":
         return [choose(w) if args[0] is None else args[0]]
     if op == "G_ANYEXT":
@@ -162,15 +166,15 @@ def allowed(source, target):
     return source == UNDEFINED or target != UNDEFINED and all(v is None or v == target[k] for k, v in source.items())
 
 
-def permitted(source, target, given):
-    """The target result is a result of the source. Both sides start with `given`, and the target has no choice.
+def permitted(source, target, given, choose=lambda w: 0):
+    """The target result is a result of the source. Both sides start with `given`, and `choose` gives the choices of the target.
 
     Each choice of the source is a number of bits. The result of the source must be linear in these bits for exclusive or, as in
     the cases here: then each bit of a result is fixed, or it is the exclusive or of some choices. `run` checks this on pairs of bits.
     """
     sizes = []
     zero = run(source, given, lambda w: sizes.append(w) or 0)
-    new = run(target, given)
+    new = run(target, given, choose)
     if UNDEFINED in (zero, new) or None in zero.values() or not sizes:
         assert zero == run(source, given, lambda w: (1 << w) - 1), "a choice decides about a value"
         return allowed(zero, new)

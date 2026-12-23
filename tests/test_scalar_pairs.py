@@ -178,6 +178,24 @@ class Inventory(unittest.TestCase):
                          - ops, set())
 
 
+    def test_batch_b_has_a_legal_proof_and_a_legal_refutation_of_each_opcode(self):
+        """27B01 needs both in batch B, because MachineVerifier accepts each input of the batch. An identity is no evidence."""
+        import batch_b      # It imports the tables of the other test modules.
+        found = {}
+        for table, (build, _) in batch_b.TABLES.items():
+            for name, (source, target, expected) in build().items():
+                if source != target:
+                    for op in re.findall(r"G_[A-Z0-9_]+", source if isinstance(source, str) else " ".join(source)):
+                        found.setdefault(expected, {}).setdefault(op, set()).add(f"{table}:{name}")
+        ops = {op for family in FAMILIES.values() for op in family} - ABSENT - OPEN.keys()
+        self.assertEqual(ops - found[flag_cases.PROVED].keys(), set())
+        self.assertEqual(ops - found[flag_cases.REFUTED].keys(), set())
+        listed = batch_b.cases_of("27B01", batch_b.expectations())
+        for name, want in (("bitcast_f32", flag_cases.PROVED), ("bitcast_wrong_half", flag_cases.REFUTED)):
+            self.assertIn("bit:" + name, listed)
+            self.assertIn("bit:" + name, found[want]["G_BITCAST"])
+
+
 class Production(Readings, unittest.TestCase):
     CASES = scalar_cases
     SAMPLES = (*test_flags.SAMPLES, 7, 8, 127, 128, 0x7ffffffe, 0x80000001, 0xffffff80, 0xffffff7f)

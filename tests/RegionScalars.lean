@@ -45,6 +45,9 @@ end RegionScalars
 #print axioms GMIR.MemoryProgram.refinesInEach_of_blocks
 #print axioms GMIR.MemoryProgram.inRange_of_rangesOK
 #print axioms GMIR.MemoryProgram.refutedInRange
+#print axioms GMIR.MemoryProgram.refutedInRange_without
+#print axioms GMIR.EachMemoryBlock.cases
+#print axioms GMIR.EachMemoryBlock.after
 #print axioms GMIR.WordFolds.addSpec
 #print axioms GMIR.WordFolds.subSpec
 #print axioms GMIR.WordFolds.exactAddLoss

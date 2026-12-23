@@ -5,6 +5,7 @@ operation key that no profile accepts. Register names never enter the graph.
 """
 from functools import cache, lru_cache
 import hashlib
+import itertools
 from pathlib import Path
 import re
 import sys
@@ -737,10 +738,48 @@ def build_graph(function, side, raw_digest=None, profile_ref=None, arch=None, so
     if stage["failedISel"] or stage["selected"]:
         raise Unsupported("unmodeled selection stage")
     graph = Builder(function, side, raw_digest, profile_ref, arch).build()
+    keys = {ins["id"]: ins["opKey"].split(" ")[0] for ins in graph["instrs"]}       # A hook can change the graph in place.
     for family in families.FAMILIES:
         if family.lower:
             graph = family.lower(graph, source)
-    return graph
+    return derived(graph, keys)
+
+
+def opcodes(graph):
+    """The argument `keys` of `derived` for the hooks `project`: MIR instruction -> an opcode of its parts after the hooks `lower`.
+
+    It is COPY or phi only if each part is one. `derived` already examined the COPYs that the hooks `lower` made.
+    """
+    keys = {}
+    for ins in graph["instrs"]:
+        name, key = region_vector.owner(ins["id"]), ins["opKey"].split(" ")[0]
+        if keys.get(name, "COPY") in ("COPY", "phi"):
+            keys[name] = key
+    return keys
+
+
+def derived(graph, keys):
+    """The graph after the hooks `lower` or `project`, if each instruction still belongs to one MIR instruction. `keys` has the
+    opcodes before the hooks.
+
+    One MIR instruction selects one value for each register without a value that it reads. `ChoiceProgram.uses` keeps this for
+    the instructions that a family made from it. It needs their names, and that they stand next to each other in the block of
+    the MIR instruction. A COPY passes on that a register has no value, so it is no use. If a family writes another operation as a
+    COPY, the graph has lost that use, and the instruction gets a gap.
+    """
+    from region_choice import source, undefined_values     # It imports this file.
+    for block in graph["blocks"]:
+        runs = [name for name, _ in itertools.groupby(map(region_vector.owner, block["instrs"]))]
+        if len(set(runs)) != len(runs) or any(x not in keys or x.partition("/")[0] != block["id"] for x in runs):
+            raise Unsupported("a family instruction without its MIR instruction in " + block["id"])
+    copies = [ins for ins in graph["instrs"] if ins["opKey"] == "COPY" and ins["reads"]
+              and keys[region_vector.owner(ins["id"])] not in ("COPY", "phi")]
+    if not copies:
+        return graph
+    lacking = frozenset().union(*undefined_values(graph))
+    lost = {ins["id"] for ins in copies if any(source(r) in lacking for r in ins["reads"])}
+    return dict(graph, instrs=[dict(ins, valueIdentity="unique", effects=effects(unknowns=["ambiguous-undefined-value"]))
+                               if ins["id"] in lost else ins for ins in graph["instrs"]]) if lost else graph
 
 
 @lru_cache(maxsize=8)

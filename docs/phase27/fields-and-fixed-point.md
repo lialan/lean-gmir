@@ -164,10 +164,12 @@ example a field with constants, has no such limit.
   and the reason starts with `unspecified-result`.
 - A memory claim keeps its sequential contract and its interference assumption. The range adds no statement about memory.
 - A memory step with an operation of the new side needs the same operation on the old side (the rule `pair`).
+- The two cases of a [copy](../phase28/bulk.md) hold for each answer (`EachMemoryBlock.cases`). A refutation can ignore a choice that nobody
+  reads, also with a range (`MemoryProgram.refutedInRange_without`).
 - A refutation with a floating-point site or a memory access needs the range of all executions, not only of the counterexample.
 
 `test_range_facts.py` has the cases. Its class `Fused` has each rule for [`G_FMA` and the minimum and maximum
-operations](../phase29/fused.md) next to an operation with a range. An operation without a range, for example a field with constants, keeps the claim without it.
+operations](../phase29/fused.md) next to an operation with a range, and its class `Transfers` has copies and an unused choice. An operation without a range, for example a field with constants, keeps the claim without it.
 
 A [conversion between an integer and `f16`, `f32` or `f64`](../families/conversions.md) is an expression and no site, so a function with
 it and an operation with a range gets a claim with the range. A conversion with a site, for example `i32` to `bf16`, uses `FPProgram`.

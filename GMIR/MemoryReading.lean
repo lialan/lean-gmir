@@ -2,6 +2,7 @@ import GMIR.MemoryFlow
 import GMIR.MemoryLoad
 import GMIR.MemoryRefute
 import GMIR.MemoryBulk
+import GMIR.MemoryUnread
 import GMIR.InRange
 
 /-!
@@ -440,6 +441,22 @@ theorem MemoryProgram.refutedInRange {C : MemoryContract} {old new : MemoryProgr
   rintro ⟨e, r, g⟩
   refine MemoryProgram.not_refines_of_refutes (w := w) ?_ g
   simp only [MemoryProgram.refutesInEach, List.all_eq_true] at h
+  refine h e (by cases e <;> simp) r ?_
+  obtain ⟨a, b⟩ := r
+  cases a <;> cases b <;> simp
+
+/-- `MemoryProgram.refutesInEach` without the choices of the old side that nobody reads (GMIR/MemoryUnread.lean). -/
+def MemoryProgram.refutesInEachWithout (C : MemoryContract) (K : Nat) (old new : MemoryProgram) (w : MemoryWitness) : Bool :=
+  [false, true].all fun e => [⟨false, false⟩, ⟨false, true⟩, ⟨true, false⟩, ⟨true, true⟩].all fun r =>
+    (old.read e r).unread C K && MemoryProgram.refutes C ((old.read e r).without K) (new.read e r) w
+
+theorem MemoryProgram.refutedInRange_without {C : MemoryContract} {old new : MemoryProgram} {w : MemoryWitness} (K : Nat)
+    (h : MemoryProgram.refutesInEachWithout C K old new w = true) (ho : old.InRange) (hn : new.InRange) :
+    old.RefutedInRange C new := by
+  refine ⟨?_, ho, hn⟩
+  rintro ⟨e, r, g⟩
+  refine MemoryProgram.not_refines_without (w := w) K ?_ g
+  simp only [MemoryProgram.refutesInEachWithout, List.all_eq_true] at h
   refine h e (by cases e <;> simp) r ?_
   obtain ⟨a, b⟩ := r
   cases a <;> cases b <;> simp

@@ -23,6 +23,8 @@ import sys
 from unittest import mock
 
 import batch_a
+import bit_cases
+import division_cases
 import field_cases
 import fixed_cases
 from flag_cases import OPEN, PROVED, REFUTED
@@ -32,6 +34,7 @@ import legalizer_cases
 import region_fixtures as fx
 import rounding_cases
 import scalar_cases
+import shared_choice_cases
 import test_integer_flows as flows
 import test_multi_result
 import truth_cases
@@ -47,21 +50,35 @@ def multiple():
     return {n: (*pair, PROVED if n in test_multi_result.PROVED else REFUTED) for n, pair in test_multi_result.cases().items()}
 
 
+def remainders():
+    """G_SREM has no counterexample in the other tables."""
+    return {n: c for n, c in division_cases.build().items() if n.startswith("srem_") and c[2] in (PROVED, REFUTED)}
+
+
+def shared():
+    """The scalar integer operations that read one register without a value two times. The other forms are in test_shared_choices.py."""
+    names = r"(select|icmp|uadd|usub|uadde|usube|uaddo|usubo|uaddsat|usubsat|merge|field|umulfixsat|smulfixsat)_\w+"
+    return {n: (*c[:2], OPEN if c[2] == shared_choice_cases.REFUSED else c[2]) for n, c in shared_choice_cases.build().items()
+            if re.fullmatch(names, n)}
+
+
 # Table -> (its cases, the class whose test compares its refutations with an interpreter).
 TABLES = dict(
     scalar=(scalar_cases.build, "test_scalar_pairs.Production"), several=(scalar_cases.several, "test_scalar_pairs.Several"),
     pinned=(scalar_cases.pinned, "test_scalar_pairs.Pinned"), field=(field_cases.build, "test_fields.Production"),
     fixed=(fixed_cases.build, "test_fixed_point.Production"), rounding=(rounding_cases.build, "test_fixed_point.Rounding"),
     wide=(wide_cases.build, "test_integer_flows.Wide"), legalizer=(legalizer_cases.build, "test_integer_flows.Legalizer"),
-    truth=(truth_cases.build, "test_truths.Production"), multi=(multiple, None))
+    truth=(truth_cases.build, "test_truths.Production"), multi=(multiple, None), bit=(bit_cases.build, None),
+    remainder=(remainders, "test_divisions.Production"), shared=(shared, "test_shared_choices.Production"))
 CAPTURES = dict(combiner=flows.Combiner, legalizer=flows.RealLegalizer, carry=flows.RealCarry)
 OFFLINE = "base.after_refines_base.before:"
 # A saved directory of these cases has no patched compiler. The report must say so. It must also say which functions did not change.
 NO_PATCH, ABSENT, SAME = "patched.after_refines_patched.before", "NO_COMPARABLE_GMIR", "NO_GMIR_CHANGE"
 # ID -> the cases, the theorems that a Lean test file audits, and the tests that show a refusal or an exhaustive comparison.
 LEDGER = {
-    "27B01": dict(cases=r"(scalar|several|pinned):\w+", tests="test_scalar_forms.Forms test_scalar_pairs.Inventory"),
-    "27B02": dict(cases=r"field:([us]bfx|field|dynamic_field|real_[us]bfx)_\w+",
+    "27B01": dict(cases=r"(scalar|several|pinned|bit|remainder):\w+ shared:u(add|sub)sat_\w+",
+                  tests="test_scalar_forms.Forms test_scalar_pairs.Inventory test_bits.Functions"),
+    "27B02": dict(cases=r"field:([us]bfx|field|dynamic_field|real_[us]bfx)_\w+ shared:field_\w+",
                   theorems="GMIR.ChoiceProgram.inRange_of_rangesOK GMIR.EachSim.region", tests="test_bcore_semantics.Oracle"),
     "27B03": dict(cases=r"field:[us]bfx_(size_zero|offset_at_width|past_the_end|sum_wraps|dynamic_\w*(unbounded|too_large|zero|never)\w*) "
                         r"fixed:illegal_scale\w*", theorems="RegionRange.bound_too_large", tests="test_fields.Forms"),
@@ -70,18 +87,19 @@ LEDGER = {
                   tests="test_fixed_point.Meaning test_fixed_point.RoundingMeaning"),
     "27B06": dict(cases=r"(fixed|rounding):[su]divfix\w+", theorems="RegionRange.quotient RegionReading.quotient_overflow",
                   tests="test_fixed_point.Meaning test_fixed_point.RoundingMeaning test_fixed_point.Standalone"),
-    "27B07": dict(cases=r"(fixed|rounding):(\w+fixsat_\w+|sat_sign\w*)", tests="test_fixed_point.RoundingMeaning test_bcore_semantics.Oracle"),
-    "27B08": dict(cases=r"(scalar|pinned):(icmp|[su]cmp)\w* truth:(icmp|select|branch|samesign|unpredictable|lanes)_\w+",
+    "27B07": dict(cases=r"(fixed|rounding):(\w+fixsat_\w+|sat_sign\w*) shared:[su]mulfixsat_\w+", tests="test_fixed_point.RoundingMeaning test_bcore_semantics.Oracle"),
+    "27B08": dict(cases=r"(scalar|pinned):(icmp|[su]cmp)\w* truth:(icmp|select|branch|samesign|unpredictable|lanes)_\w+ shared:(select|icmp)_\w+",
                   theorems="RegionScalars.truth_values RegionScalars.truth_needs_the_bound GMIR.TruthFolds.sltSame",
-                  tests="test_truths.Reference test_truths.Reader"),
+                  tests="test_truths.Reference test_truths.Reader test_shared_choices"),
     "27B09": dict(cases=r"scalar:(rot|fsh)[lr]\w*", tests="test_scalar_domains"),
     "27B10": dict(cases=r"(scalar|pinned):ct[lt]z\w*", tests="test_scalar_domains"),
     "27B11": dict(cases=r"(scalar|pinned):([su]mulh|clmul|abd|[su]avg)\w*", tests="test_scalar_domains"),
     "27B12": dict(cases=r"(scalar|pinned):(trunc|[sz]ext|assert_[sz]ext|anyext)\w* (several|wide):anyext_\w+", tests="test_scalar_domains"),
-    "27B13": dict(cases=r"multi:\w+ truth:[us](add|sub|mul)[oe]\w* (several|wide):(sadde|ssube|umulo|live|second_result)\w*",
+    "27B13": dict(cases=r"multi:\w+ truth:[us](add|sub|mul)[oe]\w* (several|wide):(sadde|ssube|umulo|live|second_result)\w* shared:(uadde|usube|uaddo|usubo)_\w+",
                   theorems="GMIR.TruthFolds.umulLoss GMIR.TruthFolds.smulLoss GMIR.WordFolds.exactAddLoss GMIR.WordFolds.exactSubLoss",
                   tests="test_multi_result.Semantics"),
-    "27B14": dict(cases=r"wide:(pieces|add_i128|sub_i128|undef)\w* legalizer:\w+ truth:words\w* multi:(wide|broken|real)_\w+ scalar:merge\w+",
+    "27B14": dict(cases=r"wide:(pieces|add_i128|sub_i128|undef)\w* legalizer:\w+ truth:words\w* multi:(wide|broken|real)_\w+ scalar:merge\w+ "
+                        r"bit:(\w*merge|swap|undef_part|llvm|narrow|insert|extract)\w* shared:merge_\w+",
                   theorems="GMIR.WordFolds.addSpec GMIR.WordFolds.subSpec RegionScalars.carry_of_the_low_word", tests="test_bits.Import"),
     "27B15": dict(cases=r"wide:(barrier|freeze)_\w+"),
     "27B16": dict(cases=r"scalar:\w+_i(1|7|8|24|64|96|128)(_\w+)? scalar:(rot|fsh)[lr]_\w+ field:extract_i\d+\w* truth:(samesign|unpredictable)_\w+",
@@ -194,7 +212,8 @@ def difference(source, target, inputs):
     for place, value in inputs.items():
         for k, r in enumerate(flows.parts(place)):
             given[r] = value >> 32 * k & 0xffffffff if isinstance(value, int) else None
-    return not flows.permitted(source, target, given)
+    # One choice of the target is enough. The bits of a choice are independent, so all zeros and all ones differ in each bit.
+    return not all(flows.permitted(source, target, given, choose) for choose in (lambda w: 0, lambda w: (1 << w) - 1))
 
 
 def parts(kind):

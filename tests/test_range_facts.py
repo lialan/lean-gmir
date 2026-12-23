@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 import region_fixtures as fx
+import bulk_cases
 import families
 import convert_cases
 import float_arith_cases
@@ -173,6 +174,22 @@ def memory():
                      for x in ("%v = load i32 %p", f"%v:_(i32) = COPY {copied}")]
             out[f"{kind}_{name}"] = *sides, expected if name != "outside" else None
     return out
+
+
+def transfers():
+    """Copies (GMIR/MemoryBulk.lean) and an unused choice (GMIR/MemoryUnread.lean) with the same operation of %x and %y on both sides.
+
+    G_MEMCPY has a test, so the proof of `copy` has two cases for the rest of the block (`EachMemoryBlock.cases`). G_MEMMOVE permits
+    more entry states. The old side of `idle` has 2 ^ 128 results of a value that nobody reads (`refutedInRange_without`).
+    """
+    entry = "%fifteen = 15\n%nine = 9\n%one = 1\n%left:_(i32) = G_AND %x, %fifteen\n%right:_(i32) = G_AND %y, %fifteen\n"
+    code = dict(register="%r:_(i32) = G_UBFX %x, %right(i32), %one\n", product="%r:_(i32) = G_SMULFIX %left, %right, 1\n",
+                constant="%r:_(i32) = G_UBFX %x, %nine(i32), %one\n", outside="%r:_(i32) = G_UBFX %x, %y(i32), %one\n")
+    copy, idle = "copy 8 %p, %q, align 4 4", "%idle:_(<4 x i32>) = G_IMPLICIT_DEF\n"
+    pairs = dict(copy=(copy, bulk_cases.words(2), PROVED), move=("move" + copy[4:], copy, REFUTED),
+                 idle=(idle + "store i32 %x, %p", "store i32 %y, %p", REFUTED))
+    return {f"{kind}_{name}": (*(bulk_cases.lines(entry + line + x) for x in sides), None if name == "outside" else expected)
+            for kind, (*sides, expected) in pairs.items() for name, line in code.items()}
 
 
 def orders():
@@ -386,6 +403,12 @@ class Memory(Combined, unittest.TestCase):
 
     def test_the_verdicts(self):
         self.check()
+
+
+@fx.real_library_check
+class Transfers(Memory):
+    SHARDS = 4
+    build = staticmethod(transfers)
 
 
 @fx.real_library_check

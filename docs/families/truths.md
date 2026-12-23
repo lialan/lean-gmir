@@ -29,6 +29,8 @@ A claim about a program with `TRUTH` also says that no execution reads a value t
 - A register that can have another value gives no verdict. The reason starts with `unspecified-result`.
 - A counterexample cannot have such a value either.
 - Poison stays poison. A branch on it is undefined behavior.
+- `TRUTH` and the operation behind it are one MIR instruction. If both read one register of `IMPLICIT_DEF`, they read one value
+  ([choices](../phase26/choices.md#one-instruction-in-several-parts)).
 
 ## Proofs
 

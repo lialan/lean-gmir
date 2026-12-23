@@ -9,6 +9,7 @@ import re
 import unittest
 
 import division_cases
+import legal_pairs
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -96,7 +97,7 @@ LIMITS = ((1 << 31) + 1, 5, 7, (1 << 32) - 3, (1 << 32) - 7, 0x80, 0xff80, 0xfff
 
 
 @fx.real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = division_cases
     SHARDS = 14
     SAMPLES = (*test_flags.SAMPLES, *LIMITS)

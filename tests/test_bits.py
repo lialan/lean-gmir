@@ -11,6 +11,7 @@ import unittest
 
 import bit_cases
 import region_fixtures as fx
+import legal_pairs
 from mir import Invalid
 from region_core.canon import loads
 from region_core.exec import POISON
@@ -19,7 +20,7 @@ import region_program
 import region_semantics
 from slots import each, slot
 import test_flags
-from test_choice_production import run_pairs
+from test_choice_production import run_texts
 
 SHARDS = 6
 AXIOMS = ["Classical.choice", "Quot.sound", "propext"]
@@ -238,8 +239,8 @@ class Rendered(test_flags.Comparison, unittest.TestCase):
 
 
 @fx.real_library_check
-class Functions(unittest.TestCase):
-    """D11 to D20: each pair of bit_cases.py through `gmir diff` and strict replay."""
+class Functions(legal_pairs.Verified, unittest.TestCase):
+    """D11 to D20 and 27B01: each pair of bit_cases.py through `gmir diff` and strict replay, as MIR that LLVM accepts."""
 
     @classmethod
     def setUpClass(cls):
@@ -250,7 +251,7 @@ class Functions(unittest.TestCase):
         names = list(cls.cases)
 
         def shard(k):
-            return run_pairs(cls.root / str(k), {n: cls.cases[n][:2] for n in names[k::SHARDS]})
+            return run_texts(cls.root / str(k), [legal_pairs.text({n: cls.cases[n][s] for n in names[k::SHARDS]}) for s in (0, 1)])
         parts = each(shard, range(SHARDS))
         cls.enterClassContext(slot())  # The tests of this class are one more job.
         cls.rows = {n: r for rows, _ in parts for n, r in rows.items()}

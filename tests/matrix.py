@@ -123,8 +123,8 @@ WHOLE = {("test_" + m, c) for m, c in (
     *(("memory_kernel", x) for x in ("Kernel", "Compute")), ("memory_model", "Model"), ("bulk_legalizer", "Legalizer"),
     *(("resize", x) for x in ("Forward", "Parts", "Dead", "Merged", "Kernel")), *(("summary", x) for x in ("Regions", "Order", "Kernel")),
     *(("stores", x) for x in ("Overlap", "Narrow", "Indexed", "Vectors", "Widths", "Order", "Ranges", "Paths", "Kernel", "Real")),
-    ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"), ("scalar_pairs", "Production"),
-    *(("range_facts", x) for x in ("Production", "Conversions", "Modes", "Fused", "Integers", "Memory", "Orders")),
+    ("shared_choices", "Forgery"), ("fixed_point", "Rounding"), ("scalar_pairs", "Several"), ("scalar_pairs", "Pinned"), ("scalar_pairs", "Production"),
+    *(("range_facts", x) for x in ("Production", "Conversions", "Modes", "Fused", "Integers", "Memory", "Transfers", "Orders")),
     *(("integer_flows", x) for x in ("Wide", "Legalizer", "Combiner", "RealLegalizer", "RealCarry")))}
 # Tests in another group than their module.
 COUNT_MASK = re.compile(r"RD02|loop_duty|total_conclusion|straight_line_branch_and_loop|test_machine_loops")

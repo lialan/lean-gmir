@@ -9,6 +9,7 @@ import json
 import re
 import unittest
 
+import legal_pairs
 import region_fixtures as fx
 import region_program
 import region_replay
@@ -79,7 +80,7 @@ AMOUNTS = (6, 7, 8, 9, 31, 32, 33, 63, 65, 95, 97, 256)
 
 
 @fx.real_library_check
-class Production(test_flags.Pairs, unittest.TestCase):
+class Production(legal_pairs.Verified, test_flags.Pairs, unittest.TestCase):
     CASES = shift_cases
     SHARDS = 16
     SAMPLES = (*test_flags.SAMPLES, *AMOUNTS)

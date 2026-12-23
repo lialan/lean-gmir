@@ -107,6 +107,10 @@ If the types of a graph do not decide the meaning, `lower` or `project` can writ
 such an opcode no meaning. If the hook is in another family, `derived` is the name of that family.
 [conversions](families/conversions.md) is an example.
 
+If `lower` writes several instructions for one MIR instruction, the name of each one must start with the name of the MIR
+instruction, and they must stand next to each other. Then they read one value for a register without a value, and the
+family needs no rule for it ([choices](phase26/choices.md#one-instruction-in-several-parts)).
+
 ### Lines that two branches add
 
 `GMIR.lean` has one import in each line. `.gitattributes` gives it the `union` merge, so two branches can add a line at

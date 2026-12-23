@@ -26,9 +26,10 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 
 G_IMPLICIT_DEF and IMPLICIT_DEF thus have different rules:
 
-* IMPLICIT_DEF has no Lean instruction. Each instruction that uses its register gets a new
+* IMPLICIT_DEF has no Lean instruction. Each MIR instruction that uses its register gets a new
   value each time it executes. All operands of that instruction with the register share the
-  value. COPY and PHI are not uses: they pass on that the register has no value. For a PHI
+  value, also if a family made several graph instructions from it (`ChoiceProgram.uses`).
+  COPY and PHI are not uses: they pass on that the register has no value. For a PHI
   with other incoming values, and for a physical location, this depends on the path, and a
   flag register of width 1 records it. A freeze is a use, so its result is stable.
 * For G_IMPLICIT_DEF the pin does not say if all uses read the same value. LLVM IR undef
@@ -139,6 +140,8 @@ class ChoiceProgram(Program):
         self.mixed = [ins["id"] for ins in graph["instrs"] if any(map(UNDEF.fullmatch, ins["opKey"].split(" ")[1:]))
                       and any(source(r) in self.always or source(r) in self.sometimes for r in ins["reads"])]
         self.flags, self.tails = {}, {}
+        # MIR instruction or block -> register without a value -> the read of the value that it selected.
+        self.selected = {}
         # A composition also numbers the rounding directions, so that both sides use one number for one choice.
         given = {} if names is None else {k: n for k, n in names.items() if k.endswith(UP)}
         require(all(type(n) is int and 0 <= n < LOCATIONS for n in given.values()) and
@@ -198,12 +201,15 @@ class ChoiceProgram(Program):
         flag = ("in", self.flag(value), 1) if value in self.sometimes else ("lit", 1, str(int(value in self.always)))
         return [(w, number, atom), (1, self.flag(name), flag)]
 
-    def uses(self, owner, reads, taken=None):
-        """The sites before one instruction, and its operands. Each register without a value has one site.
+    def uses(self, owner, reads):
+        """The sites before one instruction, and its operands.
 
-        `taken` has the sites that an earlier part of the same MIR instruction made. This function adds its own.
+        The choice belongs to the MIR instruction and the register, and not to the graph instruction. A family can make several
+        graph instructions from one MIR instruction. They stand next to each other in one block (`region_graph.derived`), so the
+        first one that reads the register has the site, and the others read the same value.
         """
-        sites, taken, result = [], {} if taken is None else taken, []
+        sites, result, owner = [], [], region_vector.owner(owner)
+        taken = self.selected.setdefault(owner, {})
         for r in reads:
             value = source(r)
             if value in self.always or value in self.sometimes:
@@ -251,6 +257,9 @@ class ChoiceProgram(Program):
         if plain:
             return [*sites, *super().instructions(dict(ins, reads=reads))]
         uses, temporary = [UNDEF.fullmatch(x) for x in extra], {}
+        if uses and region_vector.owner(ins["id"]) != ins["id"]:
+            # An undef use names a slot of the MIR instruction, so a part of the instruction cannot state it.
+            raise Unsupported("undef use in a part of an instruction")
         if None in uses or len(ins["defs"]) != results(key, ins["defs"]) or ins["writes"]:
             raise Unsupported("unmodeled-opcode")
         # The value operands by slot: the ordinary uses fill the slots that the undef uses leave.

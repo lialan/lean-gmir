@@ -96,8 +96,13 @@ def place(location, k, n, w):
 
 
 def owner(name):
-    """The MIR instruction that an instruction or a definition of the lowered document belongs to."""
-    return re.split("[#:~]", name, maxsplit=1)[0]
+    """The MIR instruction that an instruction or a definition of a rewritten document belongs to.
+
+    The reader gives a MIR instruction the name `bb.B/K`. The name of each instruction that a family makes from it starts with
+    this name (`region_graph.derived` checks it), so `bb.0/3:t0`, `bb.0/3.product` and `bb.0/3!2p` belong to `bb.0/3`.
+    """
+    m = re.match(r"bb\.\d+/\d+(?!\d)", name)
+    return m[0] if m else re.split("[#:~]", name, maxsplit=1)[0]
 
 
 def shared_read(name):

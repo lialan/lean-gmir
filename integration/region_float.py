@@ -522,7 +522,7 @@ def separate(ins, formats):
     """G_FMAD as G_FMUL and then G_FADD (GenericOpcodes.td, `LegalizerHelper::lowerFMad`).
 
     The product has a register of its own, so another G_FMUL of the function keeps its own NaN. The two are one MIR
-    instruction: see `FPProgram.sequence` for its undefined operands and `both_parts` for its rewrite flags.
+    instruction: see `ChoiceProgram.uses` for its undefined operands and `both_parts` for its rewrite flags.
     """
     product = ins["id"] + PRODUCT
     return [dict(ins, id=product, opKey=site_key("G_FMUL", formats), reads=ins["reads"][:2]),
@@ -676,7 +676,7 @@ class FPProgram(ChoiceProgram):
     FLOATS = True
 
     def __init__(self, *args, **options):
-        self.sizes, self.licence, self.shared = {}, {}, {}
+        self.sizes, self.licence = {}, {}
         super().__init__(*args, **options)
 
     def instructions(self, ins):
@@ -685,17 +685,12 @@ class FPProgram(ChoiceProgram):
         return found
 
     def sequence(self, ins):
-        """The sites of undefined operands, then the operation.
-
-        All operands of one MIR instruction with the same register share its value. So the G_FADD of a G_FMAD reads the
-        sites of the G_FMUL, which is directly before it.
-        """
+        """The sites of undefined operands (`ChoiceProgram.uses`), then the operation."""
         found = conversion(ins)
         if found is None:
             return super().instructions(ins)
         head, operand = found
-        taken = self.shared.setdefault(ins["id"].removesuffix(PRODUCT), {})
-        sites, reads = self.uses(ins["id"], ins["reads"], taken)
+        sites, reads = self.uses(ins["id"], ins["reads"])
         dst, atoms = self.names[ins["id"] + "#0"], [self.atom(r) for r in reads]
         if any(a[0] != "in" or atom_width(a) != operand for a in atoms):
             raise Unsupported("unmodeled-opcode")

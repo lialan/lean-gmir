@@ -13,7 +13,7 @@ import region_pointer
 import verdict
 from family import Source
 from mir import Invalid, Unsupported, partial_text, read_rewrite
-from region_graph import Syntax, architecture, build_graph, build_profile, flags_of, read_functions
+from region_graph import Syntax, architecture, build_graph, build_profile, derived, flags_of, opcodes, read_functions
 import region_memory
 import region_program
 from region_core import check as core
@@ -60,10 +60,11 @@ def project(text, name, side, compiler=None, other=None):
     profile = build_profile(function, text, name, compiler)
     source = Source(text, name, side, other)
     graph = build_graph(function, side, sha256(text.encode()), digest(profile), architecture(text), source)
+    keys = opcodes(graph)       # A hook can change the graph in place.
     for family in families.FAMILIES:
         if family.project:
             graph = family.project(graph, source)
-    return function, profile, Graph(graph)
+    return function, profile, Graph(derived(graph, keys))
 
 
 def semantic_profile(old, new):

@@ -94,7 +94,7 @@ The scope of each production row is a function verdict of `gmir diff` or `gmir o
 
 | Case | Evidence |
 |---|---|
-| 27B01 | `Inventory` and `Pinned` in test_scalar_pairs.py, test_scalar_forms.py. The pairs of the three `G_ASSERT_*` opcodes are in join_cases.py |
+| 27B01 | `Inventory` and `Pinned` in test_scalar_pairs.py, test_scalar_forms.py. Batch B has a proof and a refutation of each opcode: `G_BITCAST` in bit_cases.py (`bitcast_f32`, `bitcast_wrong_half`), `G_SREM` in division_cases.py. The pairs of the three `G_ASSERT_*` opcodes are in join_cases.py |
 | 27B02 to 27B04 | test_fields.py, test_bcore_semantics.py. A size from a branch or a join: `*_guarded_size*` and `*_joined*` in field_cases.py |
 | 27B05 to 27B07 | `Production`, `Rounding` and `RoundingMeaning` in test_fixed_point.py, test_bcore_semantics.py |
 | 27B08 | The `icmp_*`, `scmp_*` and `ucmp_*` pairs of scalar_cases.py, test_scalar_domains.py. The wide results and conditions, `samesign`: test_truths.py |
@@ -104,7 +104,7 @@ The scope of each production row is a function verdict of `gmir diff` or `gmir o
 | 27B13 | test_multi_result.py, the ten operations with a wide carry in test_truths.py, and `live_*`, `second_result_*`, `sadde*`, `ssube*` in wide_cases.py |
 | 27B14 | `pieces_*`, `add_i128*`, `sub_i128*` in wide_cases.py, `add_s96`, `sub_s96` in legalizer_cases.py, test_bits.py |
 | 27B15 | `barrier_*` in wide_cases.py, and the section about the barrier above |
-| 27B16 | `test_an_illegal_form_is_rejected` and the legal forms in test_scalar_forms.py, test_flags.py, `samesign_*` and `unpredictable_*` in truth_cases.py |
+| 27B16 | `test_a_wrong_width_is_an_error` and the legal forms in test_scalar_forms.py, test_flags.py, `samesign_*` and `unpredictable_*` in truth_cases.py |
 | 27B17 | test_scalar_domains.py, test_bcore_semantics.py, test_bits.py, test_multi_result.py |
 | 27B18 | `Combiner`, `RealLegalizer` and `RealCarry` in test_integer_flows.py, on untouched captures. `Legalizer` adds the recorded functions |
 

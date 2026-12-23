@@ -1231,9 +1231,12 @@ def render_refutation(graphs, inputs, ends, witness, request):
     coins = lean_list(lean_list(str(names(n, "coins")) for n in row) for row in witness["coins"])
     # A choice that nobody reads can have too many results for the enumeration (GMIR/MemoryUnread.lean).
     idle = region_unread.unread(sides["old"].blocks)
-    rule = f"MemoryProgram.not_refines_without (killSet {idle})" if idle else "MemoryProgram.not_refines_of_refutes"
-    top = ("theorem top : old.RefutedInRange contract new := MemoryProgram.refutedInRange (w := witness) " + DECIDE +
-           " range_old range_new") if ranges else f"theorem top : ¬ old.Refines contract new := {rule} (w := witness) " + DECIDE
+    if ranges:
+        head, rule, tail = "old.RefutedInRange contract new", "refutedInRange" + ("_without" if idle else ""), " range_old range_new"
+    else:
+        head, rule, tail = "¬ old.Refines contract new", "not_refines" + ("_without" if idle else "_of_refutes"), ""
+    kill = f" (killSet {idle})" if idle else ""
+    top = f"theorem top : {head} := MemoryProgram.{rule}{kill} (w := witness) {DECIDE}{tail}"
     out = [*HEAD, "namespace Memory", *lean_programs(sides, memory),
            f"def witness : MemoryWitness := {{ regs := {rows_of(entry, 3, 'inputs')}, rows := {permitted}, "
            f"cells := {rows_of(witness['cells'], 3, 'cells')}, fuel := {witness['fuel']}, coins := {coins}, "

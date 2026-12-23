@@ -43,6 +43,8 @@ register without a value, and each use can read a different value.
   includes an ordinary use and an `undef` use, as in `G_XOR %0, undef %0`. The pin
   does not state this rule for an ordinary use, so such a function has no verdict
   (`implicit-def-undef-operand`).
+- The choice belongs to the MIR instruction and the register. This is also true if the pipeline writes one MIR instruction
+  as several graph instructions (see [One instruction in several parts](#one-instruction-in-several-parts)).
 - An `undef` operand of a PHI, a branch or a return is the same as a use of an
   `IMPLICIT_DEF` register. The graph gets an `IMPLICIT_DEF` for it in the entry
   block, one for each instruction and register.
@@ -66,6 +68,40 @@ The effect is visible in this program. The result can be 1. With
 %2:_(i1) = G_FREEZE %0
 %3:_(i1) = G_XOR %1, %2
 ```
+
+### One instruction in several parts
+
+The hook `lower` of a family can write one MIR instruction as several graph instructions. All of them must read one value for
+one register. If each part selected its own value, a correct pair could get a counterexample that no execution has.
+
+- The name of each part starts with the name of the MIR instruction. `region_graph.derived` checks this after the hooks `lower`
+  and again after the hooks `project`, and
+  that the parts stand next to each other in the block of the MIR instruction. A graph without this form is refused.
+- `ChoiceProgram.uses` stores the selected value for the MIR instruction and the register. The first part that reads the
+  register has the site. The other parts read the register of this site. No family has a rule of its own.
+- A `COPY` is not a use. If a family writes another operation as a `COPY` of a register without a value, the use is lost. Such a
+  part gets the gap `ambiguous-undefined-value`.
+
+This list has each operation that becomes several parts, and the operations with two operands of one type that stay one part.
+[shared_choice_cases.py](../../tests/shared_choice_cases.py) has the pairs, and
+[test_shared_choices.py](../../tests/test_shared_choices.py) runs them with strict replay. It also makes the wrong
+counterexamples of the earlier model, and strict replay rejects them.
+
+| Operation | Parts that can read one register | Result for a register without a value |
+| --- | --- | --- |
+| `G_SELECT` with a wide condition | The condition and the selection | `REFUTED` for a wrong pair. No proof: the condition can have a value that is not 0 or 1 |
+| `G_UADDE`, `G_USUBE`, `G_SADDE`, `G_SSUBE` with a wide carry | The carry and the operation | The same. No verdict if the function uses both results (`sharing`) |
+| `G_ICMP`, `G_FCMP` with a wide result | One part has all operands. The other one extends the result | `PROVED` and `REFUTED` |
+| `G_BRCOND` with a wide condition | One: the instruction has one register operand | No second read is possible |
+| `G_FMAD` | The product and the sum | `PROVED` for equal instructions ([fused operations](../phase29/fused.md)) |
+| `G_FCMP` on `bf16` | One: `upper_half` makes one part for each register | Refused: the part has two readers (`sharing`) |
+| `G_BITCAST` with a scalar floating-point type | One, but the graph has a `COPY` for it | Refused: `ambiguous-undefined-value` |
+| Conversions between an integer and `bf16`, `G_IS_FPCLASS` | One: the instruction has one register operand | No second read is possible |
+| `G_ADDRSPACE_CAST`, `G_PTR_ADD` with `nusw`, `G_ASSERT_ALIGN` | The comparison, the move and the sum | Refused: a pointer register has no value from `IMPLICIT_DEF`, and `G_INTTOPTR` of an integer without a value has a gap |
+| Vector operations | Each lane | One value for each lane (`undefined_reads` in [region_vector.py](../../integration/region_vector.py)): `PROVED` and `REFUTED` |
+| Loads and stores, also indexed, extending, truncating and vector forms | The address, the bytes and the lanes | Refused: `ambiguous-undefined-value` ([memory](../phase28/memory.md)) |
+| `G_MEMCPY`, `G_MEMCPY_INLINE`, `G_MEMMOVE`, `G_MEMSET`, `G_MEMSET_INLINE` ([bulk operations](../phase28/bulk.md)) | The test of the ranges, the load and the store read the pointers. The store reads the byte | Refused: `ambiguous-undefined-value` |
+| Results of one operation (carry, overflow, quotient and remainder, words), merges, fields, fixed-point operations | One part, or one program instruction for each result behind one site | `PROVED` and `REFUTED` |
 
 ## Sources
 

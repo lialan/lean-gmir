@@ -24,7 +24,7 @@ The first part of batch B is in [arithmetic.md](arithmetic.md).
   of the `G_FMAD` is on both sites, as in `lowerFMad`.
 - `fmad_steps` has one register state for the two sites. A register of `IMPLICIT_DEF` has no value, and each instruction that reads
   it makes a choice ([choices.md](../phase26/choices.md)). `G_FMAD` is one instruction, so its sum reads the value that its product
-  selected (`FPProgram.sequence` in [region_float.py](../../integration/region_float.py)). `G_FMUL` and `G_FADD` are two instructions
+  selected (`ChoiceProgram.uses` in [region_choice.py](../../integration/region_choice.py)). `G_FMUL` and `G_FADD` are two instructions
   with two choices. Thus `x * -1 + x` as `G_FMAD` is a zero or a NaN, and the two instructions can also give 1.
 - Two NaN operands give a NaN, for each of the eight operations (`extremeRun_both_iff`, `extremeRun_isNaN`).
 - −0 is less than +0, except for the open point (`FPFormat.pick_zeros`).

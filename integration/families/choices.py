@@ -55,7 +55,7 @@ FAMILY = Family(
              lambda x: f"fun s n => useValue (s 1 {x.flag}) (s {x.w} {x.src}) (BitVec.ofNat {x.w} n)", 3,
              run_use, lambda x, read: range(1 << x.w if read(1, x.flag) == 1 else 1)),
     ),
-    tests=("test_region_choice", "test_choice_production", "tests/RegionChoice.lean"),
+    tests=("test_region_choice", "test_choice_production", "test_shared_choices", "tests/RegionChoice.lean"),
     document="docs/families/choices.md",
     lemmas=("GMIR/Choice.lean", "GMIR/ChoiceMove.lean", "GMIR/ChoiceRegion.lean"),
 )
