@@ -74,7 +74,8 @@ theorem MemoryInst.shared_sound {K : Nat} {i : MemoryInst} (ok : i.shared K = tr
     | use w d a g => exact .pure (A := [.use w d a g]) (B := [.use w d a g]) (.same ok) (free _)
     | call k v w c run d a => exact .pure (A := [.call k v w c run d a]) (B := [.call k v w c run d a]) (.same ok) (free _)
     | call₂ k v w c run d a b => exact .pure (A := [.call₂ k v w c run d a b]) (B := [.call₂ k v w c run d a b]) (.same ok) (free _)
-    | call₃ k v w c run d a b e => exact .pure (A := [.call₃ k v w c run d a b e]) (B := [.call₃ k v w c run d a b e]) (.same ok) (free _)
+    | call₃ k v w c run d a b e =>
+      exact .pure (A := [.call₃ k v w c run d a b e]) (B := [.call₃ k v w c run d a b e]) (.same ok) (free _)
   | access e =>
     simp only [MemoryInst.shared, Bool.and_eq_true] at ok
     obtain ⟨t, ok⟩ := ok

@@ -27,7 +27,8 @@ theorem ChoicesSim.oldSite {D D' : Rel} {i : ChoiceInst}
   | use w d a g => exact .oldOnly (f := fun s n => useValue (s 1 g) (s w a) (BitVec.ofNat w n)) (fun _ _ => rfl) ok.2
   | call _ v w c run d a => exact .oldOnly (f := fun s n => siteValue w run (n % 2 ^ c) (s v a)) (fun _ _ => rfl) ok.2
   | call₂ _ v w c run d a b => exact .oldOnly (f := fun s n => siteValue₂ w run (n % 2 ^ c) (s v a) (s v b)) (fun _ _ => rfl) ok.2
-  | call₃ _ v w c run d a b e => exact .oldOnly (f := fun s n => siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v e)) (fun _ _ => rfl) ok.2
+  | call₃ _ v w c run d a b e =>
+    exact .oldOnly (f := fun s n => siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v e)) (fun _ _ => rfl) ok.2
 
 theorem ChoicesSim.newSite {D D' : Rel} {j : ChoiceInst}
     (ok : (j.chooses && frameOK D [] [j.def] [] [] [] D') = true) : ChoicesSim D [] [j] D' := by
@@ -40,6 +41,7 @@ theorem ChoicesSim.newSite {D D' : Rel} {j : ChoiceInst}
   | use w d a g => exact .newOnly (g := fun s n => useValue (s 1 g) (s w a) (BitVec.ofNat w n)) (fun _ _ => rfl) ok.2
   | call _ v w c run d a => exact .newOnly (g := fun s n => siteValue w run (n % 2 ^ c) (s v a)) (fun _ _ => rfl) ok.2
   | call₂ _ v w c run d a b => exact .newOnly (g := fun s n => siteValue₂ w run (n % 2 ^ c) (s v a) (s v b)) (fun _ _ => rfl) ok.2
-  | call₃ _ v w c run d a b e => exact .newOnly (g := fun s n => siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v e)) (fun _ _ => rfl) ok.2
+  | call₃ _ v w c run d a b e =>
+    exact .newOnly (g := fun s n => siteValue₃ w run (n % 2 ^ c) (s v a) (s v b) (s v e)) (fun _ _ => rfl) ok.2
 
 end GMIR
