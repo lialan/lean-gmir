@@ -6,9 +6,9 @@ rewrite of the function is correct.
 
 `CASES` maps a name to (file, function before, function after, mutant). The two functions are the bodies of the capture
 corpus5 (2026-12-19) of llvm/test/CodeGen/AMDGPU/GlobalISel/FILE.mir. The compiler was LLVM 24.0.0git, built from
-dad0d102e174a2df80d81c311c09a45d080bfe66 (tests/gmir/fixtures/24.0.0git/identity.json). The mutant is the function before
+4991ea572754f3b9411c6ec4afc8ccf506369633 (`memory.compilers.historical` in docs/phase26/coverage.json). The mutant is the function before
 the pass with another constant. The same rewrite is wrong for it. tests/test_historical_loads.py compares the bodies with
-the captures if they are on the machine.
+the captures in tests/gmir/fixtures/historical-loads.
 """
 
 CASES = {

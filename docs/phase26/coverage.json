@@ -1818,7 +1818,7 @@
     "baseline": "Revision 5. memory_gaps blocks each function claim until 28A has the theorem."
    },
    {"component": "Memory operands of the index", "files": ["integration/analysis.py"], "names": ["sizeBytes"], "owner": "28B", "baseline": "For queries only. No proof reads it."},
-   {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean", "GMIR/LoadFacts.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks", "rowFact_spec"], "owner": "27-A", "baseline": "In production for registers of a program without memory. In a program with memory, a load is a source of facts about bits (28B), and GMIR/MemoryFlow.lean carries them into other blocks. See interfaces."},
+   {"component": "Facts", "files": ["GMIR/Facts.lean", "GMIR/JoinFacts.lean", "GMIR/ChoiceFacts.lean", "GMIR/LoadFacts.lean", "GMIR/MemoryMerge.lean", "GMIR/MemoryFlow.lean", "GMIR/MemoryContext.lean"], "names": ["FactFlow", "deduce", "refines_of_factBlocks", "rowFact_spec"], "owner": "27-A", "baseline": "In production for registers of a program without memory. In a program with memory, a load is a source of facts about bits, and each block has a relation at its entry (28B). See interfaces."},
    {
     "component": "Alias of two accesses",
     "files": ["integration/region_memory.py"],
@@ -1890,12 +1890,12 @@
     "id": "path-facts",
     "status": "AVAILABLE",
     "neededBy": ["28B10", "28C07", "28C08", "28C09"],
-    "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact. GMIR/JoinFacts.lean and GMIR/ChoiceFacts.lean have it for a program without memory. GMIR/MemoryFlow.lean has it for a program with memory.",
+    "interface": "The same fact, for a register at the entry of a block, if each edge into the block carries it, back edges included. A condition of an edge is a fact. GMIR/JoinFacts.lean and GMIR/ChoiceFacts.lean have it for a program without memory, and GMIR/MemoryFlow.lean and GMIR/MemoryContext.lean for a program with memory: known bits, equations of old instructions and conditions of branches.",
     "withoutIt": "No PROVED for an access or an alias statement that needs the condition of a path."
    },
    {
     "id": "vector-lanes",
-    "status": "WAITS FOR 27-C",
+    "status": "AVAILABLE",
     "neededBy": ["28A13", "28A14", "28C04"],
     "interface": "A fixed vector is the list of its lanes, lane 0 first, and each lane is an integer with its own poison. A vector access gives lane k the bytes from k * element bytes on. Lanes are elements of an LLVM vector and not lanes of a wave.",
     "withoutIt": "No verdict for load-vector-16 and store-vector-16."
@@ -1911,7 +1911,7 @@
     "id": "facts-of-two-loads",
     "status": "AVAILABLE",
     "neededBy": ["28B11", "28B12"],
-    "interface": "A fact of a value that comes from two registers, for example a minimum or a select of two loads. The fact of GMIR/LoadFacts.lean has one root, because a value is poison exactly if its root is poison.",
+    "interface": "A fact of a value that comes from two registers, for example a minimum or a select of two loads. The fact of GMIR/LoadFacts.lean has one root. GMIR/MemoryMerge.lean makes the result its own root, and derives its known bits from each source.",
     "withoutIt": "Five of the nine historical cases have no verdict: SMIN, SMAX, UMIN, UMAX and G_SELECT of two loads."
    },
    {
@@ -1923,7 +1923,7 @@
    },
    {
     "id": "choices-of-the-old-side",
-    "status": "WAITS FOR 28B",
+    "status": "WAITS FOR 28D",
     "neededBy": ["28B08"],
     "interface": "A refutation that does not run each choice of the old side, for a value with many bits without a rule.",
     "withoutIt": "No REFUTED for the wrong pair repeat_any_split_wide, whose old side has 2^24 results. The pair repeat_any_split with 2^8 results is REFUTED."
@@ -2166,14 +2166,14 @@
     "kind": "T/P",
     "subcases": [
      {"id": "28A13.1", "text": "Meaning of the effect: Ordinary load and store", "expected": "Lean theorem and PROVED", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:MemoryState.load_store", "GMIR/MemoryEffect.lean:MemoryEffect.run_load", "GMIR/MemoryEffect.lean:MemoryEffect.run_store", "GMIR/MemoryEffect.lean:MemoryEffect.run_poison", "GMIR/MemoryEffect.lean:MemoryEffect.run_denied", "GMIR/MemoryProgram.lean:MemoryInst.access_sequential", "tests/test_memory.py:Reader.test_each_field_comes_from_the_operand", "tests/test_memory.py:Effects.test_the_verdicts_agree_with_langref", "tests/test_memory.py:Real.test_verdicts_and_strict_replay"]},
-     {"id": "28A13.2", "text": "Meaning of the effect: Extending load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.2", "text": "Meaning of the effect: Extending load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryLoad.lean:MemoryEffect.expand_runs", "tests/test_loads.py:Extensions", "tests/test_loads.py:Bytes.test_the_effect_reads_the_memory_type"]},
      {"id": "28A13.3", "text": "Meaning of the effect: Truncating store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.4", "text": "Meaning of the effect: Indexed load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:IndexedLoad.expand_runs", "tests/test_memory_forms.py:Indexed", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_address_of_an_indexed_load"]},
      {"id": "28A13.5", "text": "Meaning of the effect: Indexed store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.6", "text": "Meaning of the effect: Vector load", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:VectorLoad.expand_runs", "tests/test_memory_forms.py:Vectors", "tests/test_memory_forms.py:Kernel.test_the_program_has_the_expansions_of_the_theorems", "tests/test_memory_forms.py:Reader.test_the_accesses_of_a_vector_load"]},
      {"id": "28A13.7", "text": "Meaning of the effect: Vector store", "expected": "Lean theorem and PROVED", "owner": "28C", "status": "NOT RUN"},
      {"id": "28A13.8", "text": "Meaning of the effect: Bulk operations of a fixed length", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"},
-     {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A13.9", "text": "Meaning of the effect: Access under a condition", "expected": "Lean theorem and PROVED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryFlow.lean:MemoryProgram.refines_of_blocks", "GMIR/MemoryContext.lean:MemorySim.contextual", "tests/test_memory_forms.py:Flow", "tests/test_memory_context.py:Paths.test_the_condition_is_a_premise"]},
      {"id": "28A13.10", "text": "Meaning of the effect: Repeated accesses in a loop", "expected": "Lean theorem and PROVED", "owner": "28D", "status": "NOT RUN"}
     ]
    },
@@ -2181,11 +2181,11 @@
     "kind": "T/G",
     "subcases": [
      {"id": "28A14.1", "text": "Complete effect: Ordinary load and store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28A", "status": "PASS", "evidence": ["GMIR/MemoryEffect.lean:MemoryEffect.run_frame", "GMIR/MemoryProgram.lean:MemoryProgram.covered", "GMIR/MemoryModel.lean:sequential_refuses", "tests/test_memory.py:Kernel.test_a_changed_effect_is_refused", "tests/test_memory.py:Kernel.test_the_echo_shows_a_consistent_change", "tests/test_memory.py:Effects.test_an_unknown_effect_is_named_and_not_dropped", "tests/test_memory.py:Effects.test_a_choice_without_a_rule_is_named", "tests/test_memory.py:Forged.test_changed_evidence_is_rejected"]},
-     {"id": "28A14.2", "text": "Complete effect: Extending load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.2", "text": "Complete effect: Extending load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Forged", "tests/test_loads.py:Kernel.test_lean_compares_the_program_with_the_accesses_of_mir", "tests/test_loads.py:Extensions"]},
      {"id": "28A14.3", "text": "Complete effect: Truncating store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A14.4", "text": "Complete effect: Indexed load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.4", "text": "Complete effect: Indexed load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Indexed.test_a_changed_form_is_rejected", "tests/test_memory_forms.py:Indexed.test_the_reasons", "tests/test_memory_forms.py:Indexed"]},
      {"id": "28A14.5", "text": "Complete effect: Indexed store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A14.6", "text": "Complete effect: Vector load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A14.6", "text": "Complete effect: Vector load", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Vectors.test_a_smaller_effect_is_rejected", "tests/test_memory_forms.py:Vectors.test_the_complete_range_is_the_reason", "tests/test_memory_forms.py:Vectors.test_each_gap_has_a_name"]},
      {"id": "28A14.7", "text": "Complete effect: Vector store", "expected": "a removed, changed or smaller effect gives no accepted evidence", "owner": "28C", "status": "NOT RUN"},
      {
       "id": "28A14.8",
@@ -2199,7 +2199,12 @@
       "text": "Complete effect: Access under a condition",
       "expected": "a removed, changed or smaller effect gives no accepted evidence",
       "owner": "28B",
-      "status": "NOT RUN"
+      "status": "PASS",
+      "evidence": [
+       "tests/test_memory_forms.py:Flow.test_an_unsafe_path_is_the_reason",
+       "tests/test_memory_forms.py:Flow.test_a_changed_entry_is_rejected",
+       "tests/test_memory_context.py:Paths.test_a_changed_condition_is_rejected"
+      ]
      },
      {
       "id": "28A14.10",
@@ -2214,7 +2219,7 @@
     "kind": "T/P/R",
     "subcases": [
      {"id": "28A15.1", "text": "Store to load forwarding", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
-     {"id": "28A15.2", "text": "A redundant load is removed", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
+     {"id": "28A15.2", "text": "A redundant load is removed", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_loads.py:Repeated", "tests/test_memory.py:Projection.test_the_programs_have_different_numbers_of_accesses", "tests/test_memory_forms.py:Flow"]},
      {"id": "28A15.3", "text": "A dead store is removed", "expected": "PROVED", "owner": "28C", "status": "NOT RUN"},
      {"id": "28A15.4", "text": "The last visible store is removed", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]},
      {"id": "28A15.5", "text": "Equal results, and a new access that is not valid", "expected": "REFUTED", "owner": "28A", "status": "PASS", "evidence": ["tests/test_memory.py:Projection.test_a_new_access_is_undefined", "tests/test_memory.py:Projection.test_the_verdicts_agree_with_langref"]}
@@ -2293,34 +2298,34 @@
    "28B09": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28B09.1", "text": "Pre-index and post-index with different values at p and p+4", "expected": "PROVED and REFUTED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B09.2", "text": "Another returned pointer", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B09.1", "text": "Pre-index and post-index with different values at p and p+4", "expected": "PROVED and REFUTED", "owner": "28B", "status": "PASS", "evidence": ["GMIR/MemoryForms.lean:IndexedLoad.expand_runs", "tests/test_memory_forms.py:Indexed.test_the_two_addresses_hold_different_values", "tests/test_memory_forms.py:Indexed"]},
+     {"id": "28B09.2", "text": "Another returned pointer", "expected": "REFUTED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Indexed.test_the_address_decides_a_refutation"]}
     ]
    },
    "28B10": {
     "kind": "P/R",
     "subcases": [
-     {"id": "28B10.1", "text": "A load under a condition that makes it valid", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B10.2", "text": "The load moves out of the branch", "expected": "REFUTED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B10.1", "text": "A load under a condition that makes it valid", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Flow", "tests/test_memory_context.py:Paths", "tests/test_memory_context.py:Kept"]},
+     {"id": "28B10.2", "text": "The load moves out of the branch", "expected": "REFUTED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_memory_forms.py:Flow.test_an_unsafe_path_is_the_reason"]}
     ]
    },
    "28B11": {
     "kind": "P",
     "subcases": [
-     {"id": "28B11.1", "text": "remove_and_255_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B11.2", "text": "remove_and_255_smin_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B11.3", "text": "remove_and_255_smax_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B11.4", "text": "remove_and_255_umin_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B11.5", "text": "remove_and_255_umax_zextload", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B11.1", "text": "remove_and_255_zextload", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_historical_loads.py:Historical.test_the_operand_of_the_old_counterexample_is_impossible", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B11.2", "text": "remove_and_255_smin_zextload", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_historical_loads.py:Historical.test_the_operand_of_the_old_counterexample_is_impossible", "GMIR/MemoryMerge.lean:MemorySim.merge", "tests/test_historical_loads.py:Historical.test_the_proof_uses_the_facts_of_both_loads", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B11.3", "text": "remove_and_255_smax_zextload", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_historical_loads.py:Historical.test_the_operand_of_the_old_counterexample_is_impossible", "GMIR/MemoryMerge.lean:MemorySim.merge", "tests/test_historical_loads.py:Historical.test_the_proof_uses_the_facts_of_both_loads", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B11.4", "text": "remove_and_255_umin_zextload", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_historical_loads.py:Historical.test_the_operand_of_the_old_counterexample_is_impossible", "GMIR/MemoryMerge.lean:MemorySim.merge", "tests/test_historical_loads.py:Historical.test_the_proof_uses_the_facts_of_both_loads", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B11.5", "text": "remove_and_255_umax_zextload", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_historical_loads.py:Historical.test_the_operand_of_the_old_counterexample_is_impossible", "GMIR/MemoryMerge.lean:MemorySim.merge", "tests/test_historical_loads.py:Historical.test_the_proof_uses_the_facts_of_both_loads", "tests/test_memory_registry.py:Historical.test_the_results"]}
     ]
    },
    "28B12": {
     "kind": "P",
     "subcases": [
-     {"id": "28B12.1", "text": "sext_inreg_s32_8_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B12.2", "text": "sext_inreg_s32_9_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B12.3", "text": "sext_inreg_s32_9_zextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"},
-     {"id": "28B12.4", "text": "sext_inreg_s32_select_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "NOT RUN"}
+     {"id": "28B12.1", "text": "sext_inreg_s32_8_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B12.2", "text": "sext_inreg_s32_9_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B12.3", "text": "sext_inreg_s32_9_zextload_from_1", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "tests/test_memory_registry.py:Historical.test_the_results"]},
+     {"id": "28B12.4", "text": "sext_inreg_s32_select_sextload_from_1", "expected": "PROVED", "owner": "28B", "status": "PASS", "evidence": ["tests/test_historical_loads.py:Historical", "GMIR/MemoryMerge.lean:MemorySim.merge", "tests/test_historical_loads.py:Historical.test_the_proof_uses_the_facts_of_both_loads", "tests/test_memory_registry.py:Historical.test_the_results"]}
     ]
    },
    "28C01": {

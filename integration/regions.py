@@ -19,6 +19,7 @@ import region_float_search
 import region_cycle
 import region_facts
 import region_memory
+import region_memory_facts
 import region_memory_search
 import region_pointer
 import region_plan
@@ -27,7 +28,7 @@ import region_rank
 from dependencies import search_digest
 from mir import Invalid, Unsupported
 from region_graph import Syntax
-from region_replay import function_key, identity, project, raw_record, semantic_profile, statement_failure
+from region_replay import context_failure, function_key, identity, project, raw_record, semantic_profile, statement_failure
 from region_semantics import Semantics
 from region_core import binding, contract, evidence, instances, proofplan, schema, statement
 from region_core.alignment import align
@@ -361,6 +362,8 @@ class Case:
 
     def propose_context(self):
         """A composition in which the open regions use facts of the old program, or None (region_facts.py)."""
+        if self.planner and contract.observes_memory(self.contract):
+            return self.propose_memory_context()
         if (transport() != "kernel-chunks" or not self.planner or contract.observes_memory(self.contract)
                 or self.unchanged or self.witness or self.composed or self.refuted or not self.records or len(self.records) != len(self.regions)
                 or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)
@@ -380,9 +383,27 @@ class Case:
             self.planner.log("compose", failure="verifier-limit", detail=f"facts: {type(exc).__name__}: {exc}"[:400])
         return None
 
+    def propose_memory_context(self):
+        """As `propose_context`, for a function with memory (region_memory_facts.py)."""
+        if (transport() != "kernel-chunks" or self.unchanged or self.composed or self.refuted
+                or "proof-plan.json" not in self.files or contract.target_gaps(self.contract) or contract.capture_gaps(self.capture)):
+            return None
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        found, missing = self.searched(lambda: region_memory_facts.propose(
+            graphs, self.contract, self.records, lambda text: context_failure(text, self.capture, self.budget)), "facts")
+        if missing:
+            self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=missing["reason"])
+        return found
+
     def compose_context(self, batch, proposal, answers):
         """Try the theorem with facts. Without it the row stays as it was."""
         kept = self.function
+        if contract.observes_memory(self.contract):
+            missing = self.prove_memory(batch, lambda: proposal.close(answers), "facts")
+            if missing:
+                self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=missing["reason"])
+                self.function = kept
+            return
         try:
             doc = proposal.close(answers)
         except region_compose.Failure as exc:
@@ -575,19 +596,9 @@ class Case:
             self.function = dict(status="UNKNOWN", reason="memory: needs the transport kernel-chunks")
             return
         records = self.files["instances.json"]["instances"]
-        doc, found = self.searched(lambda: schema.check(
-            region_memory_search.compose(graphs, self.contract, records), "MemoryComposition/v1"), "memory")
-        if doc:
-            try:
-                jobs = {name: tuple((batch / x).read_bytes() for x in (name, evidence.statement_name(name)))
-                        for name in evidence.planned(doc)}
-                checked = region_memory.check(doc, graphs, self.contract, jobs)
-                self.planner.log("compose", detail=checked["theorem"])
-                doc = schema.check(dict(doc, summary=checked["summary"]), "MemoryComposition/v1")
-                self.accept(doc, checked, graphs, "memory.json")
-                return
-            except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
-                found = self.refused(exc, "memory")
+        found = self.prove_memory(batch, lambda: region_memory_search.compose(graphs, self.contract, records), "memory")
+        if not found:
+            return
         self.planner.log("compose", failure="need-stronger-fact", source="structure", detail=found["reason"])
         proposal, missing = self.searched(lambda: region_memory_search.refutation(graphs, self.contract), "refutation")
         if proposal:
@@ -600,6 +611,23 @@ class Case:
             except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
                 missing = self.refused(exc, "refutation")
         self.function = missing or found
+
+    def prove_memory(self, batch, search, step):
+        """Let the kernel check the document that `search` proposes. Return None, or the row without a proof."""
+        graphs = {s: self.files[f"graph.{s}.json"] for s in ("old", "new")}
+        doc, found = self.searched(lambda: schema.check(search(), "MemoryComposition/v1"), step)
+        if found:
+            return found
+        try:
+            jobs = {name: tuple((batch / x).read_bytes() for x in (name, evidence.statement_name(name)))
+                    for name in evidence.planned(doc)}
+            checked = region_memory.check(doc, graphs, self.contract, jobs)
+        except (region_program.Unsupported, region_program.Rejected, RegionError) as exc:
+            return self.refused(exc, step)
+        self.planner.log("compose", detail=checked["theorem"])
+        doc = schema.check(dict(doc, summary=checked["summary"]), "MemoryComposition/v1")
+        self.accept(doc, checked, graphs, "memory.json")
+        return None
 
     @staticmethod
     def refused(exc, step):
@@ -829,7 +857,7 @@ class Case:
                     (directory / name).write_bytes((batch / name).read_bytes())
             if x["certificateSha256"]:
                 certificates.add(x["certificateSha256"])
-        for name in evidence.planned(self.files.get("composition.json")):
+        for name in evidence.planned(self.files.get("composition.json") or self.files.get("memory.json")):
             for part in (evidence.statement_name(name), name):
                 (directory / part).write_bytes((batch / part).read_bytes())
             certificates.add(sha256((batch / name).read_bytes()))

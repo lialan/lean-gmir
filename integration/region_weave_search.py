@@ -106,6 +106,10 @@ class Origins:
         own = ((w, q),), tuple((w, q, j) for j in range(w))
         if not n:
             return own
+        taken = next((v for c, v in self.mem.conds if (1, c) == (w, q)), None)
+        if taken is not None:
+            # `MemRel.taken` puts the equation of a condition before the one of its instruction.
+            return (), ("1" if taken else "0",)
         at = next((d for d in self.mem.defs if self.old(d)[:2] == (w, q)), None)
         found = at and expression(self.old(at), lambda v, r: self.weave(v, r, n - 1))
         if found and "?" not in found[1]:

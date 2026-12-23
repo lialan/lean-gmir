@@ -48,7 +48,7 @@ fact about the address, so a stronger alignment on the new side is a refutation.
 | Another address space than the pointer | `contradictory-memory-operand` |
 | `store` on a load, an equal size on an extending load, a size above the register | `contradictory-memory-operand` |
 | `unknown-size` | `unmodeled-memory-operand` |
-| A size that is not a number of bytes | `unmodeled-memory-width` |
+| A size that is not a number of bytes, or a load of a size that is no power of two | `unmodeled-memory-width` |
 | `dereferenceable`, `invariant`, `non-temporal`, a target flag, metadata such as `!range` | `unmodeled-memory-attribute` |
 | Volatile, atomic | `volatile-effect`, `atomic-effect` |
 
@@ -82,7 +82,7 @@ The search proposes facts and is not trusted. The kernel computes each one again
 
 These facts are not the facts of [facts.md](../phase27/facts.md) and [joins.md](../phase27/joins.md). Those belong to the
 theorem about a program without memory. In a program with memory, `MemRel.crosses` carries the facts of this document into
-another block (`path-facts`), see [forms.md](forms.md#control-flow).
+another block (`path-facts`), see [forms.md](forms.md#facts-across-blocks).
 
 ## Repeated loads
 
@@ -153,7 +153,7 @@ An interpreter of the MIR text that shares no code with the pipeline checks each
 32-bit register, so two names of one register share it.
 
 The field `status` of [coverage.json](../phase26/coverage.json) is `PASS` for these 20 subcases. The evidence here also covers
-28A13.2, 28A14.2 (extending load) and 28A15.2 (a redundant load). Batch B closes these rows with the rest of 28B.
+28A13.2, 28A14.2 (extending load) and 28A15.2 (a redundant load). [forms.md](forms.md) has the ledger of the rest of 28B.
 
 ## From the memory operand to the theorem
 
@@ -171,8 +171,8 @@ with `G_ZEXTLOAD (s8)`. The pair `shared_zero` has the same form.
 
 | Item | Owner |
 | --- | --- |
-| A refutation without each choice of the old side (`choices-of-the-old-side`), for `repeat_any_split_wide` | Batch B |
-| Metadata and flags as facts | None. They stay a gap (28B04). |
+| A refutation without each choice of the old side (`choices-of-the-old-side`), for `repeat_any_split_wide` | D |
+| Metadata and flags as facts | No mandatory row needs them. They stay a gap (28B04) and have no verdict. |
 
 ## Commands
 

@@ -44,6 +44,9 @@ TIDY = 200
 CLOSE = 96
 # The rules that keep a constant of the instructions that they take (`litsOf` in Lean). A certificate can read it.
 CONSTANT = {"newOnly", "again", "sums", "certified"}
+# Entry states for a counterexample. The last ones of the first group have close pointers, and the second group has numbers at
+# the constants of the functions.
+SAMPLES, NEAR = CLOSE + 64, 48
 
 
 class Failure(Exception):
@@ -116,12 +119,13 @@ def root(facts, inst):
 
 
 class Memory:
-    """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions."""
-    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts")
+    """`MemRel`. `done` and `defs` hold positions (block, index) of old instructions. `conds` has the equations of branch
+    conditions, (register, value), which are a part of `MemRel.defs`."""
+    FIELDS = ("facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts", "conds")
 
-    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=()):
-        self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits, self.parts, self.aparts = map(
-            tuple, (facts, held, dirty, lost, done, defs, bits, parts, aparts))
+    def __init__(self, facts=(), held=(), dirty=(), lost=(), done=(), defs=(), bits=(), parts=(), aparts=(), conds=()):
+        self.facts, self.held, self.dirty, self.lost, self.done, self.defs, self.bits, self.parts, self.aparts, self.conds = map(
+            tuple, (facts, held, dirty, lost, done, defs, bits, parts, aparts, conds))
 
     def key(self):
         return tuple(getattr(self, f) for f in self.FIELDS)
@@ -137,7 +141,8 @@ class Memory:
             defs=[d for d in self.defs if x != defined(old(d)) and x not in reads(old(d))],
             bits=[r for r in self.bits if x != (r[0], r[1]) and r[2][0] != x],
             parts=[p for p in self.parts if p[0][1] != x and x != (p[1], p[2])],
-            aparts=[a for a in self.aparts if x not in (a[0][1], a[2][1])])
+            aparts=[a for a in self.aparts if x not in (a[0][1], a[2][1])],
+            conds=[c for c in self.conds if x != (1, c[0])])
 
     def free(self, x):
         return all(d[1] != x for d in self.dirty)
@@ -185,7 +190,7 @@ class Memory:
     # The edges of GMIR/MemoryFlow.lean
 
     def taken(self, c, answer):
-        return self.but(bits=[(1, c, (None, ("1" if answer else "0",))), *self.bits])
+        return self.but(bits=[(1, c, (None, ("1" if answer else "0",))), *self.bits], conds=[(c, answer), *self.conds])
 
     def coarse(self, gone):
         """Complete stores in place of the ranges for which `gone` is true."""
@@ -206,13 +211,14 @@ class Memory:
         return Memory(dirty=[d for d in dict.fromkeys((*self.dirty, *other.dirty)) if d[0] not in lost], lost=sorted(lost),
                       parts=[p for p in parts if p[3]],
                       **{f: [x for x in getattr(self, f) if x in getattr(other, f)]
-                         for f in ("facts", "held", "done", "defs", "bits", "aparts")})
+                         for f in ("facts", "held", "done", "defs", "bits", "aparts", "conds")})
 
     def document(self):
         span = weaves.document
         return dict(facts=[list(f) for f in self.facts], dirty=[span(s) for s in self.dirty], lost=list(self.lost),
                     held=[dict(span=span(s), w=w, v=v, exact=x) for s, w, v, x in self.held],
                     done=[list(x) for x in self.done], defs=[list(x) for x in self.defs],
+                    conds=[dict(register=c, value=v) for c, v in self.conds],
                     bits=[dict(w=w, q=q, root=r and list(r), bits=" ".join(x if type(x) is str else f"b{x}" for x in b))
                           for w, q, (r, b) in self.bits],
                     parts=[dict(span=span(s), w=w, v=v, keep=list(k)) for s, w, v, k in self.parts],
@@ -225,7 +231,8 @@ def address(inst):
 
 
 class Planner:
-    def __init__(self, graphs, request, records=(), regions=False):
+    def __init__(self, graphs, request, records=(), regions=False, contexts=()):
+        """`contexts` has changed calculations with a certificate under facts (region_memory_facts.py)."""
         # With `regions`, a complete region can be one step. `offered` says that the search had such a step.
         self.graphs, self.regions, self.offered = graphs, regions, False
         sides, self.memory = region_memory.programs(graphs, request)
@@ -246,13 +253,22 @@ class Planner:
                     seen.update(work[1:])
                 work.pop(0)
             self.after.append(seen)
-        self.certified = [r for r in map(self.region, records) if r]
+        self.certified = [r for r in map(self.region, records) if r] + list(contexts)
 
     def region(self, row):
         """A changed calculation in one block with a certificate that `MemorySim.certified` can use, or None."""
+        if row["status"] != "PROVED" or not row["certificate"] or row["rewrite"] != evidence.statement_name(row["certificate"]):
+            return None
+        found = self.place(row)
+        return found and dict(found, context=None, certificate=row["certificate"])
+
+    def place(self, row, whole=True):
+        """The place of a changed region: its block, its instructions, its inputs and its outputs, or None.
+
+        Without `whole`, the old instructions can be in other blocks and can have any kind. The result does not name them.
+        """
         roots = [row["dag"]["outputs"][p["slot"]][0] for p in row["outputs"]] if row["dag"] else []
-        if row["status"] != "PROVED" or not row["certificate"] or row["rewrite"] != evidence.statement_name(row["certificate"]) \
-                or any(r[0] == "n" and row["dag"]["nodes"][r[1]][0] == "not" for r in roots):
+        if any(r[0] == "n" and row["dag"]["nodes"][r[1]][0] == "not" for r in roots):
             return None     # The statement about an exchanged branch needs another rule.
         places, blocks = {}, set()
         for side, prog in (("old", self.old), ("new", self.new)):
@@ -260,13 +276,21 @@ class Planner:
             places[side] = []
             for index in expand(row["coveredIds"][side], len(self.graphs[side]["instrs"])):
                 if (index, 0) not in prog.where:
+                    if side == "old" and not whole:
+                        continue
                     return None
                 b, k = prog.where[index, 0]
                 count = max(1, len(self.graphs[side]["instrs"][index]["defs"]))
                 end = max(prog.where.get((index, count - 1), (b, k))[1] + 1,
                           next((x for a, x in starts if a == b and x > k), len(prog.blocks[b][0])))
-                blocks.add(b)
-                places[side] += range(k, end)
+                if side == "new" or whole:
+                    blocks.add(b)
+                    places[side] += range(k, end)
+        if not whole and not blocks:
+            # The region only removes code. Its place is the last block that defines one of its old outputs.
+            home = {defined(i): b for b, (insts, _) in enumerate(self.old.blocks) for i in insts if defined(i)}
+            outs = [self.port(p) for p in row["outputs"]]
+            blocks = {home[o[:2]] for o in outs if o and o[:2] in home}
         if len(blocks) != 1:
             return None
         b, = blocks
@@ -285,8 +309,9 @@ class Planner:
             read = {r for i in lists[s] for r in reads(i)} | {(o[0], o[n]) for o in outs}
             own = {defined(i) for i in lists[s]}
             consts[s] = sorted({table[r] for r in read - own if r in table})
-        return dict(block=b, old=sorted({*places["old"], *consts["old"]}), new=sorted(set(places["new"])), needs=consts["new"],
-                    ins=ins, outs=outs, slots=slots if len(set(slots)) < len(slots) else None, certificate=row["certificate"])
+        return dict(block=b, old=[(b, k) for k in sorted({*places["old"], *consts["old"]})], new=sorted(set(places["new"])),
+                    needs=consts["new"],
+                    ins=ins, outs=outs, slots=slots if len(set(slots)) < len(slots) else None)
 
     def port(self, p):
         """(width, old register, new register) of a port of a region, or None. A location serves both sides."""
@@ -482,8 +507,10 @@ class Planner:
             """The changed calculations with a certificate that can be the next step."""
             for r in self.certified:
                 rest = [k for k in r["new"] if k >= j]
+                context = r["context"]
                 if r["block"] != b or any(k < j and literal(news[k]) is None for k in r["new"]) or not {
-                        (b, k) for k in r["old"]} <= {tuple(x) for x in mem.defs} or any(k >= j for k in r["needs"]):
+                        *r["old"]} <= {tuple(x) for x in mem.defs} or any(k >= j for k in r["needs"]) or \
+                        context and not {tuple(x) for x in context["conds"]} <= set(mem.conds):
                     continue
                 rest = rest if any(literal(news[k]) is None for k in rest) else []
                 size = rest[-1] + 1 - j if rest else 0
@@ -499,8 +526,10 @@ class Planner:
                 constants = [(*defined(news[k]), literal(news[k])) for k in sorted({*r["needs"], *before})]
                 yield step("certified", 0, size, self.write(found, (), [defined(x) for x in news[j:j + size]], r["outs"]), mem,
                            ins=[list(x) for x in r["ins"]], outs=[list(x) for x in r["outs"]], certificate=r["certificate"],
-                           constants=[list(x) for x in constants], **{"from": [[b, k] for k in r["old"]]},
-                           **(dict(slots=r["slots"]) if r["slots"] else {}))
+                           constants=[list(x) for x in constants], **{"from": [list(x) for x in r["old"]]},
+                           **(dict(slots=r["slots"]) if r["slots"] else {}),
+                           **(dict(context=dict(conds=[dict(register=c, value=v) for c, v in context["conds"]],
+                                                base=[list(x) for x in context["base"]])) if context else {}))
 
         def both(step, found, mem, a, c, i):
             if a[0] == c[0] == "access":
@@ -712,17 +741,19 @@ class Planner:
         return self.write(pairs, {x[:2] for x in xs}, {y[:2] for y in ys}, outs)
 
     def solve(self, carry):
-        """The relations at each block and the steps. With `carry`, facts about memory go to the next blocks."""
+        """The relations at the entry of each block and the steps. With `carry`, facts about memory go to the next blocks."""
         size = len(self.old.blocks)
         gamma, entry, plans, rounds = [None] * size, [None] * size, [None] * size, [0] * size
         again = [self.written_after(b) for b in range(size)] if carry else None
         gamma[0], entry[0], work = frozenset(), Memory(), [0]
+        self.spent, self.reached = 0, (gamma, plans)
 
         def old(at):
             return self.old.blocks[at[0]][0][at[1]]
         while work:
             b = work.pop(0)
             rounds[b] += 1
+            self.at = b, gamma[b]       # After a Failure this is the block without a proof.
             plans[b] = self.block(b, gamma[b], entry[b])
             for (pairs, mem), (target, xs, ys, condition) in product(plans[b].ends(), self.edges(b)):
                 # The rules of the stores keep a relation as it is, so a pair that no later block reads goes away here.
@@ -795,8 +826,14 @@ def terminal(term):
     return {r for i in phis for r in reads(i)} | ({(1, term[1])} if term[0] == "brcond" else set())
 
 
-def compose(graphs, request, records=()):
-    """Return a proof proposal. `records` are the instance records of the regions. Raises Failure or region_program.Unsupported."""
+def compose(graphs, request, records=(), contexts=()):
+    """Return a proof proposal. `records` are the instance records of the regions, and `contexts` is as in `Planner`.
+
+    Raises Failure or region_program.Unsupported.
+    """
+    if contexts:
+        # The search without them had no proof (region_memory_facts.py).
+        return search(graphs, request, records, contexts)
     if records and Planner(graphs, request, records).certified:
         try:
             return search(graphs, request, records)
@@ -806,11 +843,11 @@ def compose(graphs, request, records=()):
     return search(graphs, request)
 
 
-def search(graphs, request, records=()):
+def search(graphs, request, records=(), contexts=()):
     failed = None
     for carry in (False, True):
         for regions in (True, False):
-            planner = Planner(graphs, request, records, regions)
+            planner = Planner(graphs, request, records, regions, contexts)
             if carry and len(planner.old.blocks) == 1:
                 raise failed
             try:
@@ -829,12 +866,15 @@ def search(graphs, request, records=()):
 class Entry:
     """One entry state. `rows` has the permissions as in `GMIR.entryMemory`, and `cells` the bytes."""
 
-    def __init__(self, regs, rows, seed, memory):
-        self.regs, self.rows, self.seed, self.memory = regs, rows, seed, memory
+    def __init__(self, regs, rows, seed, memory, near=()):
+        self.regs, self.rows, self.seed, self.memory, self.near = regs, rows, seed, memory, near
 
     def byte(self, store, at):
         if store >= 16:
             return POISON
+        if self.seed >= SAMPLES and self.near:
+            # Each aligned word of 32 bits has one of the numbers.
+            return random.Random(f"{self.seed}/{store}/{at // 4}").choice(self.near) >> 8 * (at % 4) & 255
         # Some states have one byte everywhere, because a random byte seldom is at the end of a range.
         edge = {4: 0xff, 5: 0x80, 6: 0x7f, 7: 0}.get(self.seed % 8)
         return random.Random(f"{self.seed}/{store}/{at}").randrange(256) if edge is None else edge
@@ -890,16 +930,21 @@ def step(run, inst, number, trace):
     return Run(run.entry, run.regs, {**run.written, **dict(zip(keys, data))}) if good else None
 
 
+def amount(every):
+    """`len`, also for a range with more than 2^63 numbers."""
+    return max(0, -((every.start - every.stop) // every.step)) if type(every) is range else len(every)
+
+
 def ends(inst, regs):
     """Some choice numbers, for an instruction with many: no high bit, the lowest one, and all of them."""
     every = numbers(inst, regs)
-    return every if len(every) <= 256 else [every[k] for k in (0, 1, -1)]
+    return every if amount(every) <= 256 else [every[k] for k in (0, 1, -1)]
 
 
 def few(inst, regs):
     """Some choice numbers, for an instruction with many: no high bit, all of them, and each one alone."""
     every = numbers(inst, regs)
-    return every if len(every) <= 256 else [every[k] for k in (0, -1, *(1 << i for i in range((len(every) - 1).bit_length())))]
+    return every if amount(every) <= 256 else [every[k] for k in (0, -1, *(1 << i for i in range((amount(every) - 1).bit_length())))]
 
 
 def executions(program, entry, limit, choices=numbers):
@@ -923,7 +968,7 @@ def executions(program, entry, limit, choices=numbers):
             continue
         inst, after = insts[k], []
         every = range(1) if inst[0] == "access" else choices(inst, run.regs)
-        if len(every) > limit:
+        if amount(every) > limit:
             raise Exhausted(f"more than {limit} choices")
         for n in every:
             here = list(trace)
@@ -967,20 +1012,31 @@ def merge(rows):
     return out
 
 
-def entries(request, seeds):
-    """Yield register values: apart and equal pointers, and small, large and random numbers."""
+def constants(sides):
+    """The constants of both functions and the numbers next to them. A range of values ends there."""
+    found = {n for p in sides.values() for insts, _ in p.blocks for i in insts
+             if not is_site(i) and i[0] >= 8 and literal(i) is not None for n in (literal(i) - 1, literal(i), literal(i) + 1)}
+    return sorted(n for n in found if n >= 0)[:64]
+
+
+def entries(request, seeds, numbers=()):
+    """Yield register values: apart and equal pointers, and small, large and random numbers, or one of `numbers`."""
     names = [(x["location"], width(x["type"])) for x in request["entry"]["inputs"]]
+    integers = {x["location"] for x in request["entry"]["inputs"] if x["type"].startswith("i")}
     for k in seeds:
         rng, regs = random.Random(k), {}
         gap = random.Random(f"gap/{k}").choice((0, 0, 1, 1, 2, 4))
         for n, (name, w) in enumerate(names):
             if region_pointer.described(name):
                 regs[name] = 0      # `region_pointer.place` gives the objects one possible layout below its LIMIT.
+            elif k >= SAMPLES and numbers and name in integers and rng.randrange(4) < (1 if w == 64 else 3):
+                # An input of 64 bits is mostly an address. The other inputs keep the usual choice below.
+                regs[name] = rng.choice(numbers) % (1 << w)
             elif w >= 32:
                 # Above each frame object, so that no input is an address of one.
                 place, near = 0x20000 * (n + 1), 0x20000 + 4 * rng.randrange(4)
                 regs[name] = place if k < 2 else rng.choice([place, place, near, 0, rng.randrange(1 << 8), rng.randrange(1 << w)])
-                if k >= CLOSE:
+                if CLOSE <= k < SAMPLES:
                     # Pointers that are equal or differ in a few bytes, and small numbers around zero.
                     page, few = 0x20000, rng.randrange(8)
                     regs[name] = rng.choice([page, page, page + gap, page + gap, few, (1 << w) - 1 - few])
@@ -989,11 +1045,14 @@ def entries(request, seeds):
         yield k, region_pointer.place(regs)
 
 
-def grant(program, regs, memory, limit):
-    """The permissions with which the function has no undefined access, if the entry admits them."""
+def grant(program, regs, memory, limit, seed=0, near=()):
+    """The permissions with which the function has no undefined access, if the entry admits them.
+
+    `seed` and `near` give the bytes, because a branch can read them. The states with random bytes use one memory for this.
+    """
     rows = []
     for _ in range(64):
-        entry = Entry(regs, merge(rows), 0, memory)
+        entry = Entry(regs, merge(rows), seed, memory, near)
         # Some of the executions are sufficient for a proposal.
         yield_rows = [(store_of(e["place"]), at, e["size"], 1 if e["kind"] == "load" else 2)
                       for _, _, _, trace in islice(executions(program, entry, limit, ends), 64)
@@ -1005,21 +1064,23 @@ def grant(program, regs, memory, limit):
     return rows
 
 
-def refutation(graphs, request, samples=CLOSE + 64, limit=20000):
+def refutation(graphs, request, samples=SAMPLES, limit=20000):
     """(inputs, ends, witness) for `region_memory.render_refutation`, or None. Raises region_program.Unsupported."""
     sides, memory = region_memory.programs(graphs, request)
     # Lean removes the same choices (`region_memory.render_refutation`).
     sides = dict(sides, old=SimpleNamespace(blocks=region_unread.without(sides["old"].blocks)))
-    for seed, inputs in entries(request, range(samples)):
+    near = constants(sides)
+    for seed, inputs in entries(request, [*range(samples), *(range(SAMPLES, SAMPLES + NEAR) if near else ())], near):
         types = {x["location"]: width(x["type"]) for x in request["entry"]["inputs"]}
         regs = {(types[n], location(n)): v for n, v in inputs.items()}
         try:
-            needs = grant(sides["old"], regs, memory, limit)
+            bytes_ = (seed, near) if seed >= SAMPLES else ()
+            needs = grant(sides["old"], regs, memory, limit, *bytes_)
             # Start with bytes that both sides can use, so that the final memory shows the difference. Then use only
             # the bytes that the old side needs, so that an additional access of the new side is undefined.
-            for rows in (merge([*needs, *grant(sides["new"], regs, memory, limit)]), merge(needs)):
+            for rows in (merge([*needs, *grant(sides["new"], regs, memory, limit, *bytes_)]), merge(needs)):
                 # No object is at address 0 of the spaces 0, 1 and 4 (region_memory.render_refutation).
-                found = all(r[0] or r[1] for r in rows) and not region_memory.wraps(rows) and separate(sides, Entry(regs, rows, seed, memory), limit)
+                found = all(r[0] or r[1] for r in rows) and not region_memory.wraps(rows) and separate(sides, Entry(regs, rows, seed, memory, near), limit)
                 if found:
                     return inputs, dict(old=dict(kind="returns"), new=dict(kind=found[1])), found[0]
         except Exhausted:

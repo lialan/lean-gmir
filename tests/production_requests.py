@@ -61,6 +61,7 @@ COMPARED = """
     test_live_extraction
     test_loads
     test_memory
+    test_memory_context
     test_memory_contract
     test_memory_registry
     test_multi_result
@@ -107,7 +108,8 @@ EXCLUDED = dict(
     bench_wordsym="A benchmark, not a test.",
 )
 # Case tables that `verdicts.tables` cannot write, because their functions have stack objects. The test module gives the requests.
-OWN = dict(memory_cases="test_memory", load_cases="test_loads")
+OWN = dict(memory_cases="test_memory", load_cases="test_loads", form_cases="test_memory_forms", memory_context_cases="test_memory_context",
+           historical_cases="test_historical_loads")
 # Only this class of the module gives requests. The other classes test the cache and the process control with false tools.
 ONLY = dict(test_library_cache="Production")
 # The functions with a call that can reach the checker and that gives no request, each with its reason.

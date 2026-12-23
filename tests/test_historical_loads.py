@@ -21,7 +21,7 @@ from test_memory_forms import run
 from test_region_report import environment, replay
 from test_regions import gmir
 
-CORPUS = Path.home() / "gmir/p2-work/corpus5"
+CAPTURES = fx.ROOT / "tests/gmir/fixtures/historical-loads"
 FIXTURE = fx.ROOT / "tests/gmir/fixtures/zextload-from-and"
 
 
@@ -65,11 +65,10 @@ class Historical(test_memory_forms.FormPairs, unittest.TestCase):
             self.assertIn("merge", rules, name)
             self.assertLess(rules.index("merge"), rules.index("known"), name)
 
-    @unittest.skipUnless(CORPUS.is_dir(), "the corpus is not on this machine")
     def test_the_bodies_are_those_of_the_compiler(self):
         for name, (file, old, new, _) in historical_cases.CASES.items():
             for side, body in (("before", old), ("after", new)):
-                rows = region_graph.read_functions((CORPUS / file / f"{side}.mir").read_text())[name]["body"]
+                rows = region_graph.read_functions((CAPTURES / file / f"{side}.mir").read_text())[name]["body"]
                 rows = [x["text"].strip() for x in rows]
                 self.assertEqual(["bb.0:", *(x for x in rows if not x.startswith("bb."))], body, (name, side))
 
@@ -141,8 +140,14 @@ class Demonstration(unittest.TestCase):
         self.assertEqual(set(doc["files"]), {p.name for p in FIXTURE.iterdir()} - {"provenance.json"})
         for name, row in doc["files"].items():
             self.assertEqual(hashlib.sha256((FIXTURE / name).read_bytes()).hexdigest(), row["sha256"], name)
-        identity = json.loads((fx.FROZEN / "identity.json").read_text())["llc"]
-        self.assertEqual(doc["compiler"], {k: identity[k] for k in ("version", "sourceCommit", "sha256")})
+        known = json.loads((fx.ROOT / "docs/phase26/coverage.json").read_text())
+        compiler, keys = known["memory"]["compilers"]["historical"], ("version", "sourceRevision", "sha256")
+        self.assertEqual({k: doc["compiler"][k] for k in keys}, {k: compiler[k] for k in keys})
+        self.assertEqual(doc["testCommit"], known["modelPin"])
+        # The digests of the capture before the edit are those that the frozen scope names.
+        workload, = (w for w in known["memory"]["workloads"] if w["name"] == Path(doc["test"]).stem)
+        self.assertEqual({w: doc["files"][w + ".mir"]["captured"] for w in ("before", "after")},
+                         {w: workload["capture"][w] for w in ("before", "after")})
         self.assertIn("-run-pass=" + doc["passName"], doc["run"])
         self.assertIn("# RUN: " + doc["run"], (FIXTURE / "input.mir").read_text())
 

@@ -96,6 +96,14 @@
          "da": "int"
         }
        }
+      },
+      "conds": {
+       "list": {
+        "object": {
+         "register": "int",
+         "value": "bool"
+        }
+       }
       }
      }
     }
@@ -278,6 +286,23 @@
         "list": {
          "list": "int"
         }
+       },
+       "context": {
+        "object": {
+         "conds": {
+          "list": {
+           "object": {
+            "register": "int",
+            "value": "bool"
+           }
+          }
+         },
+         "base": {
+          "list": {
+           "list": "int"
+          }
+         }
+        }
        }
       }
      }
@@ -300,6 +325,6 @@
    }
   }
  },
- "revision": 7,
+ "revision": 8,
  "schema": "MemoryComposition/v1"
 }

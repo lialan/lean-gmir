@@ -5,19 +5,26 @@ with `run`, an interpreter of the MIR text from LangRef and GenericOpcode.md tha
 vector and an indexed load directly, and does not know the instructions that region_load.py makes from them.
 """
 import json
+from pathlib import Path
 import re
+import shutil
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import form_cases
+import region_fixtures as fx
 import region_flow_search
 import region_memory
 import region_memory_search
 import region_program
+import region_replay
 import test_loads
 import test_memory
+from region_core.canon import RegionError
 from test_loads import signed
 from test_memory import FRAME, width
+from test_region_replay import edit
 
 CASES = form_cases.build()
 LOAD = re.compile(r"(%\w+):_\((<\d+ x )?[is](\d+)>?\)(?:, (%\w+):_\(p\d\))? = G_(INDEXED_)?(|ZEXT|SEXT)LOAD (%\w+)(?:\(p\d\))?"
@@ -136,6 +143,7 @@ def run(lines, state, picks):
         regs[name] = {
             "COPY": lambda: a, "G_ZEXT": lambda: a, "G_TRUNC": lambda: a,
             "G_SEXT_INREG": lambda: signed(a % (1 << last), last),
+            "G_SHL": lambda: a << b, "G_LSHR": lambda: a >> b, "G_ASHR": lambda: signed(a, w) >> b, "G_XOR": lambda: a ^ b,
             "G_AND": lambda: a & b, "G_OR": lambda: a | b, "G_ADD": lambda: a + b, "G_PTR_ADD": lambda: a + b,
             "G_SUB": lambda: a - b, "G_UMIN": lambda: min(a, b), "G_UMAX": lambda: max(a, b),
             "G_SMIN": lambda: min(a, b, key=lambda x: signed(x, w)), "G_SMAX": lambda: max(a, b, key=lambda x: signed(x, w)),
@@ -143,9 +151,11 @@ def run(lines, state, picks):
     return ends([x.split()[0] for x in lines if x.startswith("$")])
 
 
+@fx.real_library_check
 class FormPairs(test_loads.LoadPairs):
     """`IDS` selects the pairs of one class."""
     SELECT = staticmethod(select)
+    MODULE = staticmethod(form_cases.module)
 
     @classmethod
     def setUpClass(cls):
@@ -155,6 +165,20 @@ class FormPairs(test_loads.LoadPairs):
     def test_the_verdicts_agree_with_langref(self):
         with patch.multiple(test_loads, run=run, free=free):
             super().test_the_verdicts_agree_with_langref()
+
+    def rejected(self, name, file, change, reason=None):
+        """Strict replay refuses the changed evidence, although each digest is correct again."""
+        with tempfile.TemporaryDirectory() as tmp:
+            source = self.evidence(name)
+            # The complete output, because the snapshots of the input are beside the evidence.
+            shutil.copytree(source.parents[1], Path(tmp) / "out")
+            path = Path(tmp) / "out/evidence" / source.name
+            edit(path, file, change)
+            test_memory.Forged.seal(path)
+            with self.subTest((name, file, change.__name__)), self.assertRaises((RegionError, region_replay.proof.Rejected)) as found:
+                region_replay.strict(path)
+            if reason:
+                self.assertIn(reason, str(found.exception))
 
     def reasons(self, wanted):
         """Each function has no verdict, and the answer names the reason."""
@@ -206,8 +230,8 @@ class Indexed(FormPairs, unittest.TestCase):
 
 
 class Vectors(FormPairs, unittest.TestCase):
-    """The vector loads of 28A13 to 28A15."""
-    IDS = ("28A13.vector", "28A14.vector")
+    """The vector loads of 28A13 to 28A15, and the sizes that no row supports."""
+    IDS = ("28A13.vector", "28A14.vector", "28B04.odd")
     REASON = dict(volatile="volatile-effect", atomic="atomic-effect", two="multiple-memory-operands",
                   invariant="unmodeled-memory-attribute")
 
@@ -215,6 +239,8 @@ class Vectors(FormPairs, unittest.TestCase):
         self.reasons({f"vector_gap_{n}{s}": r for n, r in self.REASON.items() for s in ("", "_new")})
         rest = [n for n in self.all[0] if n.startswith("vector_gap_")]
         self.assertEqual({self.all[1][n]["status"] for n in rest}, {"UNSUPPORTED"})
+        odd = [n for n in self.all[0] if n.startswith("odd_")] + ["vector_gap_odd_size", "vector_gap_odd_size_new"]
+        self.reasons(dict.fromkeys(odd, "unmodeled-memory-width"))
 
     def test_the_complete_range_is_the_reason(self):
         for name in ("vector_new_range", "vector_unused_new", "vector_lane_alignment"):
@@ -304,10 +330,11 @@ class Reader(unittest.TestCase):
             self.assertEqual(load["addr"], total[1] if pre else total[2][3][0][1], form)
 
     def test_the_accesses_of_a_vector_load(self):
-        rows = [x[1] for x in self.accesses("%v = vload 3 i16 %p, align 4") if x[0] == "access"]
-        self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(6, 4, 48), (2, 4, 16), (2, 2, 16), (2, 4, 16)])
+        rows = [x[1] for x in self.accesses("%v = vload 4 i16 %p, align 4") if x[0] == "access"]
+        self.assertEqual([(x["size"], x["align"], x["w"]) for x in rows], [(8, 4, 64), (2, 4, 16), (2, 2, 16), (2, 4, 16), (2, 2, 16)])
 
 
+@fx.real_library_check
 class Kernel(unittest.TestCase):
     """The Lean text. A wrong fact is refused, and the instructions of the importer are those of the theorems."""
 
@@ -359,7 +386,7 @@ class Kernel(unittest.TestCase):
             body.append(f"example : (IndexedLoad.expand {{ load := {{ kind := .load, place := .space {e['place'][1]}, aw := {e['aw']}, "
                         f"addr := {base}, size := {e['size']}, align := {e['align']}, w := {e['w']}, reg := {e['reg']} }}, offset := {offset}, "
                         f"next := {total[1]}, pre := {pre} }}).map bare = {self.shown(rows[k:k + 2])} := by rfl")
-        for n, w, more in ((2, 32, ""), (3, 16, ", align 4"), (4, 8, "")):
+        for n, w, more in ((2, 32, ""), (4, 16, ", align 4"), (4, 8, "")):
             rows, k = self.program(f"%v = vload {n} i{w} %p{more}")
             part = rows[k:k + 2 + 3 * (n - 1)]
             (_, whole), (_, e), *rest = part
@@ -373,7 +400,7 @@ class Kernel(unittest.TestCase):
 
 
 class Theorems(test_memory.Theorems):
-    FILES = ("MemoryMerge", "MemoryFlow", "MemoryForms", "MemorySim", "MemoryLoad")
+    FILES = ("MemoryMerge", "MemoryFlow", "MemoryContext", "MemoryForms", "MemorySim", "MemoryLoad")
 
 
 if __name__ == "__main__":

@@ -12,6 +12,9 @@ function must get no verdict. The short forms are those of memory_cases.py and l
     %r = pick T %c, %a, %b         G_SELECT
 
 A pair with the result "%r %u" returns the value and the address, so both are observed.
+
+`module` gives snapshots that MachineVerifier of the LLVM pin accepts. They are from before the legalizer, because AMDGPU has
+no legal indexed load. `lines` declares the registers that a function reads.
 """
 import re
 
@@ -58,7 +61,19 @@ def lines(text, result, ty, framed):
         # The address goes into a second register. `lines` returns only one.
         text += f"\n{ADDRESS} = COPY %u(p1)"
     rows = load_cases.lines(expand(text), result and result.split()[0], ty, framed)
-    return [f"{x}, implicit {ADDRESS}" if result == "%r %u" and x.startswith("S_ENDPGM") else x for x in rows]
+    return live([f"{x}, implicit {ADDRESS}" if result == "%r %u" and x.startswith("S_ENDPGM") else x for x in rows])
+
+
+def live(rows):
+    """The function with the list of its input registers in the entry block."""
+    inputs = dict.fromkeys(m[1] for x in rows if (m := re.search(r" = COPY (\$\w+)", x)))
+    first = next(k for k, x in enumerate(rows) if x.startswith("bb."))
+    return [*rows[:first + 1], *(["liveins: " + ", ".join(inputs)] if inputs else []), *rows[first + 1:]]
+
+
+def module(functions):
+    text = memory_cases.module(functions).replace("legalized:       true\n", "legalized:       false\n")
+    return text.replace("isSSA:           true\n", "isSSA:           true\ntracksRegLiveness: true\n")
 
 
 # %i is the condition of the branch. The block 1 has the load.
@@ -156,7 +171,7 @@ def build():
     pair("vector_lane_first", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", "%r = load i32 %p, align 8", PROVED)
     pair("vector_lane_wrong", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 1", "%r = load i32 %p", REFUTED)
     pair("vector_lane_order", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", "%a = %p + 4\n%r = load i32 %a", REFUTED)
-    pair("vector_lane_half", "%v = vload 4 i16 %p\n%r = lane 4 i16 %v, 3", "%a = %p + 6\n%r = load i16 %a", PROVED, ty="i16")
+    pair("vector_lane_half", "%v = vload 4 i16 %p\n%h = lane 4 i16 %v, 3\n%r = zext i32 %h", "%a = %p + 6\n%h = load i16 %a\n%r = zext i32 %h", PROVED)
     pair("vector_lane_alignment", "%v = vload 2 i32 %p, align 4\n%r = lane 2 i32 %v, 0", "%r = load i32 %p, align 8", REFUTED)
     pair("vector_new_range", "%r = load i32 %p, align 8", "%v = vload 2 i32 %p\n%r = lane 2 i32 %v, 0", REFUTED)
     pair("vector_unused", "%v = vload 4 i32 %p", "", PROVED, "%x")
@@ -173,6 +188,15 @@ def build():
     pair("vector_indexed", "%u = %p + 8\n%v = vload 2 i32 %u\n%r = lane 2 i32 %v, 1",
          "%k:_(i64) = G_CONSTANT i64 8\n%v:_(<2 x i32>), %u:_(p1) = G_INDEXED_LOAD %p, %k(i64), 1 :: (load (<2 x s32>), addrspace 1)\n"
          "%r = lane 2 i32 %v, 1", PROVED, whole)
+    # The frozen row `load-vector-16`: one legal access of 16 bytes in each mandatory space.
+    for space, base in dict(global_="%p", constant="%c", local="%l", private="%z").items():
+        name = "vector_16_" + space.strip("_")
+        words, longs = f"%v = vload 4 i32 {base}\n", f"%v = vload 2 i64 {base}\n"
+        pair(name, words + "%r = lane 4 i32 %v, 3", words + f"%a = {base} + 12\n%r = load i32 %a", PROVED)
+        pair(name + "_swap", words + "%a = lane 4 i32 %v, 2\n%b = lane 4 i32 %v, 3\n%r = sub i32 %a, %b",
+             words + "%a = lane 4 i32 %v, 3\n%b = lane 4 i32 %v, 2\n%r = sub i32 %a, %b", REFUTED)
+        pair(name + "_long", longs + "%h = lane 2 i64 %v, 1\n%r = trunc i32 %h", f"%a = {base} + 8\n%h = load i64 %a\n%r = trunc i32 %h", PROVED)
+        pair(name + "_long_swap", longs + "%h = lane 2 i64 %v, 1\n%r = trunc i32 %h", longs + "%h = lane 2 i64 %v, 0\n%r = trunc i32 %h", REFUTED)
     more = "%r:_(i32) = COPY %x"
     for name, text in dict(
             volatile="%v = vload 2 i32 %p, volatile",
@@ -185,21 +209,29 @@ def build():
             atomic="%v:_(<2 x i32>) = G_LOAD %p(p1) :: (load monotonic (<2 x s32>), addrspace 1)",
             invariant="%v:_(<2 x i32>) = G_LOAD %p(p1) :: (invariant load (<2 x s32>), addrspace 1)",
             odd_alignment="%v:_(<3 x i32>) = G_LOAD %p(p1) :: (load (<3 x s32>), addrspace 1)",
+            odd_size="%v:_(<3 x i32>) = G_LOAD %p(p1) :: (load (<3 x s32>), align 16, addrspace 1)",
             ).items():
         pair("vector_gap_" + name, text + "\n" + more, more, OPEN)
         pair("vector_gap_" + name + "_new", more, text + "\n" + more, OPEN)
+
+    # The legalizer widens a load of 3 or 6 bytes up to its alignment (row access-odd-size): no verdict in either direction.
+    for name, ty, wide, align in (("odd_word", "i24", "i32", 4), ("odd_long", "i48", "i64", 8)):
+        old, new = (f"%a:_({t}) = G_LOAD %p(p1) :: (load (s{t[1:]}), align {align}, addrspace 1)\n" for t in (ty, wide))
+        old, new = (x + f"%h:_(i16) = G_TRUNC %a({t})\n%r = zext i32 %h" for x, t in ((old, ty), (new, wide)))
+        pair(name, old, new, OPEN)
+        pair(name + "_back", new, old, OPEN)
 
     # The value of two loads. 28B11 and 28B12 have the real forms.
     two = "%a = zload i32 s8 %p\n%b = zload i32 s8 %q\n"
     signs = "%a = sload i32 s8 %p\n%b = sload i32 s8 %q\n"
     choose = "%o = 0\n%i:_(i1) = G_ICMP intpred(ne), %n(i32), %o\n"
-    # The first expectation of two_umin_one was PROVED: one operand limits a minimum. No rule here uses that.
+    # One operand limits an unsigned minimum. The known bits do not show that, and the statement with the equations does.
     for op in ("smin", "smax", "umin", "umax"):
         word = "uminimum" if op == "umin" else op
         pair("two_" + op, two + f"%m = {word} i32 %a, %b\n%r = and i32 %m, 255", two + f"%r = {word} i32 %a, %b", PROVED)
         pair(f"two_{op}_small", two + f"%m = {word} i32 %a, %b\n%r = and i32 %m, 127", two + f"%r = {word} i32 %a, %b", REFUTED)
         pair(f"two_{op}_one", two.replace("zload i32 s8 %q", "load i32 %q") + f"%m = {word} i32 %a, %b\n%r = and i32 %m, 255",
-             two.replace("zload i32 s8 %q", "load i32 %q") + f"%r = {word} i32 %a, %b", OPEN if op == "umin" else REFUTED)
+             two.replace("zload i32 s8 %q", "load i32 %q") + f"%r = {word} i32 %a, %b", PROVED if op == "umin" else REFUTED)
     pair("two_select", choose + signs + "%m = pick i32 %i, %a, %b\n%r = inreg i32 %m, 8", choose + signs + "%r = pick i32 %i, %a, %b", PROVED)
     pair("two_select_small", choose + signs + "%m = pick i32 %i, %a, %b\n%r = inreg i32 %m, 7", choose + signs + "%r = pick i32 %i, %a, %b", REFUTED)
     pair("two_select_mixed", choose + two.replace("zload i32 s8 %q", "sload i32 s8 %q") + "%m = pick i32 %i, %a, %b\n%r = inreg i32 %m, 8",
@@ -267,7 +299,7 @@ def load_offset(rows):
     """Define the free register of the offset as an input. The names of `rows` are numbers already."""
     known = {m[1] for x in rows if (m := re.match(r"(%\d+)", x))}
     name, = {m for x in rows for m in re.findall(r"(%\d+)\(i64\)", x)} - known
-    return [rows[0], f"{name}:_(i64) = COPY $vgpr20_vgpr21", *rows[1:]]
+    return live([rows[0], f"{name}:_(i64) = COPY $vgpr20_vgpr21", *rows[2:]])
 
 
 ID = {
@@ -275,6 +307,7 @@ ID = {
     "28B10": ("guard_*", "flow_*", "loop_*"),
     "28B11.joins": ("two_smin*", "two_smax*", "two_umin*", "two_umax*", "two_or", "two_and_one", "two_add"),
     "28B12.joins": ("two_select*",),
-    "28A13.vector": ("vector_lane*", "vector_after_store*", "vector_mask", "vector_local", "vector_indexed", "vector_twice"),
+    "28A13.vector": ("vector_lane*", "vector_16_*", "vector_after_store*", "vector_mask", "vector_local", "vector_indexed", "vector_twice"),
+    "28B04.odd": ("odd_*",),
     "28A14.vector": ("vector_new_range", "vector_unused*", "vector_gap_*"),
 }

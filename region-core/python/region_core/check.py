@@ -84,6 +84,10 @@ def prepare(directory, adapter):
         planned[name] = tuple(p.read_bytes() for p in paths)
         demand(sha256(planned[name][1]) + ".gmir" == name, "composition.blocks[].steps[].certificate",
                "names another statement")
+        if "memory.json" in files:
+            # The statement can have operations of the old side that no region has.
+            failure = adapter.context_failure(planned[name][1].decode(errors="replace"), capture, manifest["budget"])
+            demand(failure is None, "memory.blocks[].steps[].certificate", failure and failure["reason"])
     # A region that needs facts has one more statement. The function theorem names it.
     contexts = (files.get("composition.json") or {}).get("contexts", [])
     for x in contexts:

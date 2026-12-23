@@ -61,7 +61,9 @@ def cross(mem, phis, old, resolve):
 
 def meet(one, two, phis):
     """What is true on both edges. `phis` are the registers that each edge to the block writes."""
-    rows = {(w, q): f for w, q, f in two.bits}
+    rows = {}
+    for w, q, f in two.bits:
+        rows.setdefault((w, q), f)
     bits = []
     for w, q, f in one.bits:
         g = rows.get((w, q))

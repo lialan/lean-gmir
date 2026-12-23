@@ -221,6 +221,7 @@ def discharge(kind, x, composition, old):
         after = sorted({index[e["to"]["old"]] for e in x["exitMap"]})
         return proof("composition.gamma", after, invariant, [related(k) for k in after])
     if kind == "frame" and "entry" in composition:
+        # A memory composition has no kill set. Its relations say what can differ at the entry of each block.
         return proof("composition.entry", inner, invariant, [related(k) for k in inner])
     if kind == "frame":
         return proof("composition.kill", inner, invariant, composition["kill"])

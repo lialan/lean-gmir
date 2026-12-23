@@ -45,6 +45,8 @@ lines. docs/phase26/coverage.json has the quotes for `stores` and `constants`, a
 * GenericOpcode.md:869 and 910, G_INDEXED_LOAD and G_INDEXED_STORE: the new address is the base plus the offset. The
   access is at the base if the last operand is 0 (post-indexed), and at the new address if it is 1 (pre-indexed).
   GenericOpcodes.td:1446 gives the order of the operands: value, base, offset, mode.
+* AMDGPULegalizerInfo.cpp:571-603, shouldWidenLoad: "A load is known dereferenceable up to the alignment". The target uses this
+  only for a size that is no power of two. The model has no such permission, so it could refute a correct legalizer output.
 * LangRef, load and store: an access with a wrong alignment is undefined. The bytes of an integer are in
   the order of the data layout, which is little-endian for AMDGPU.
 * LangRef, alloca: the memory is not initialized, and it is released when the function returns.
@@ -61,6 +63,7 @@ import region_pointer   # It puts region-core on the path, so it comes before th
 import region_bulk
 import region_partial
 import region_unread
+from region_context import guarded
 from region_choice import UNDEF, ChoiceProgram, is_site, lean_site, source, undefined_values
 from region_core import evidence
 from region_core.canon import canonical, digest, require
@@ -265,8 +268,11 @@ def access(ins, frames, choices):
     stored = region_pointer.SPACES.get(int(m[4]), (0,))[0] if m[3] == "p" else int(m[4])
     if load and (stored > w or stored == w and m[1] != "G_LOAD"):
         gap("contradictory-memory-operand")
-    if stored % 8 or stored > w or stored != w and m[3] == "p":
-        # No memory type here has a part of a byte.
+    # A copy of a fixed length is no load of MIR. region_bulk.py writes it as one load of the complete range.
+    copied = ins["id"].endswith(tuple(region_bulk.SOURCE.values()))
+    if stored % 8 or stored > w or stored != w and m[3] == "p" or load and stored & (stored - 1) and not copied:
+        # No memory type here has a part of a byte. A load of a size that is no power of two has no rule (row access-odd-size of
+        # coverage.json): the legalizer widens such a load up to its alignment.
         gap("unmodeled-memory-width")
     extend = LOADS[m[1]] if load and stored != w else "none"
     # The effect stores a register with the bytes that change. `MemoryProgram` adds the truncation.
@@ -621,9 +627,16 @@ def lean_fact(row):
     return f"⟨{root}, {lean_list(fixed.get(x) or '.src ' + x[1:] for x in words)}⟩"
 
 
+def lean_conditions(rows):
+    """The branch conditions of a relation or of a context, as pairs of a register and its value."""
+    require(type(rows) is list and all(type(r) is dict and r.keys() == {"register", "value"} and type(r["value"]) is bool
+                                       for r in rows), "memory conditions")
+    return [(names(r["register"], "memory conditions"), str(r["value"]).lower()) for r in rows]
+
+
 def lean_memory(row, instruction, fact):
     """A `MemRel`. `instruction` gives the name of an instruction of the old side, and `fact` the name of a `Fact`."""
-    require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs", "bits", "parts", "aparts"},
+    require(type(row) is dict and row.keys() == {"facts", "held", "dirty", "lost", "done", "defs", "bits", "conds", "parts", "aparts"},
             "memory relation")
     bits = [f"⟨{names(r['w'], 'bits')}, {names(r['q'], 'bits')}, {fact(lean_fact(r))}⟩" for r in row["bits"]]
     facts = ["⟨{}, {}, {}, {}⟩".format(names(w, "fact"), names(q, "fact"), "none" if p is None else
@@ -644,7 +657,7 @@ def lean_memory(row, instruction, fact):
     return ("{ " + f"facts := {lean_list(facts)}, held := {lean_list(held)}, "
             f"dirty := {lean_list(map(lean_span, row['dirty']))}, lost := {lean_list(str(names(x, 'lost')) for x in row['lost'])}, "
             f"done := {lean_list(instruction(x, 'access') for x in row['done'])}, "
-            f"defs := {lean_list(instruction(x, 'pure') for x in row['defs'])}, bits := {lean_list(bits)}, "
+            f"defs := {lean_list(equations(row, instruction))}, bits := {lean_list(bits)}, "
             f"parts := {lean_list(parts)}, aparts := {lean_list(aparts)}" + " }")
 
 
@@ -653,6 +666,11 @@ def lean_test(row):
     fields = ("w", "n", "d", "s", "t", "u", "a", "e", "k", "c", "m")
     require(type(row) is dict and row.keys() == set(fields), "memory copy test")
     return "⟨" + ", ".join(str(names(row[k], "copy test")) for k in fields) + "⟩"
+
+
+def equations(row, instruction):
+    """The equations of old instructions, and those of branch conditions (`MemRel.taken`)."""
+    return [*(f"(Inst.edge {c} {v})" for c, v in lean_conditions(row["conds"])), *(instruction(x, "pure") for x in row["defs"])]
 
 
 def template(inst):
@@ -787,6 +805,34 @@ def lean_certified(name, step, old, new, at, case):
                   f"(ca := []) (cb := {constants}) (outs := {outs}) {'w' if slots is None else 'v'}_{name} {DECIDE}")
     return lines, (f"MemorySim.certified (D := {before}) (D' := {target}) (J := {memory}) (J' := {after}) (D₁ := {middle}) "
                    f"(A := {lean_list(old)}) (B := {lean_list(new)}) {outs} ({proof_term}) {DECIDE}")
+
+
+def lean_contextual(name, step, old, new, at, case, guard):
+    """As `lean_certified`, for a certificate under facts. `old` names old equations that hold at this point.
+
+    The branch conditions of `context` are premises of the certificate (`Context.given`). `MemorySim.contextual` needs each
+    equation and each condition in the memory relation. `guard` says if the certificate has premises.
+    """
+    before, memory, target, after = at
+    context = step["context"]
+    ins, outs, constants = (triples(step[k], 3, k) for k in ("ins", "outs", "constants"))
+    require("slots" not in step and context.keys() == {"conds", "base"}, "memory step context")
+    conds = lean_conditions(context["conds"])
+    require(guard or not conds, "memory step context premises")
+    x, terms = f"X_{name}", lean_list(new)
+    marked = lean_list(f"(false, {', '.join(map(str, o))})" for o in step["outs"])
+    cs, ct = f"({x}.given [] ++ pick ({x}.oldConds [] []) [])", f"(pick ({x}.newConds {terms} {ins} [] {constants}) [])"
+    rule = f"({x}.rule [] {terms} {ins} [] {constants} {marked})"
+    middle = f"⟨K, {outs}, [], [], []⟩"
+    proved = f"b_{name} ▸ {case}.verified"
+    lines = [
+        f"def {x} : Context := ⟨{lean_list(old)}, {lean_list(f'({c}, {v})' for c, v in conds)}, {triples(context['base'], 2, 'base')}⟩",
+        f"theorem b_{name} : {f'guardRule {cs} {ct} {rule}' if guard else rule} = {case}.rewrite := rfl",
+        f"theorem v_{name} : TrapValid {cs} {ct} {rule} := " + (f"guardRule_valid.1 ({proved})" if guard else f".plain ({proved})"),
+        f"theorem u_{name} : InstsSimUnder {x}.facts {before} [] {terms} {middle} := "
+        f".context (qs := {lean_list(map(str, range(len(old) + len(conds))))}) (us := []) (ks := []) rfl v_{name} rfl {DECIDE}"]
+    return lines, (f"MemorySim.contextual (D := {before}) (D' := {target}) (J := {memory}) (J' := {after}) (D₁ := {middle}) "
+                   f"(fs := {x}.facts) (B := {terms}) {outs} u_{name} {DECIDE}")
 
 
 def lean_programs(sides, memory):
@@ -924,8 +970,10 @@ def render(doc, graphs, request, certificates=None):
                 row["insts"] = lean_list(rows[:first]), lean_list(rows[first:])
             if rule == "certified":
                 require(all(kind == "pure" for _, kind in lists["new"]), "memory composition certified step")
-                lines, body = lean_certified(f"{name}_{k}", row, [instruction(x, "pure") for x in step["from"]],
-                                             [n for n, _ in lists["new"]], (*now, *to), cases[step["certificate"]])
+                parts = (f"{name}_{k}", row, [instruction(x, "pure") for x in step["from"]],
+                         [n for n, _ in lists["new"]], (*now, *to), cases[step["certificate"]])
+                lines, body = lean_contextual(*parts, guarded(certificates[step["certificate"]][1])) if "context" in step \
+                    else lean_certified(*parts)
                 out.extend(lines)
             else:
                 body = lean_step(rule, row, [n for n, _ in lists["old"]], [n for n, _ in lists["new"]], (*now, *to))

@@ -1,3 +1,4 @@
+import GMIR.Facts
 import GMIR.MemoryMerge
 import GMIR.Total
 
@@ -10,7 +11,8 @@ about memory can hold in a later block and in each execution of a loop: a stored
 an access that ran, a range that can differ, a known address, a range without a common byte. An edge must give each fact
 of its target:
 
-* A conditional branch gives the value of its condition on each of its two edges (`MemRel.taken`).
+* A conditional branch gives the value of its condition on each of its two edges (`MemRel.taken`). The value is a known
+  bit, and it is an equation (`Inst.edge`), which a local statement can take as a premise (`MemoryContext.lean`).
 * An edge assigns its PHIs at the same time. Each fact about a register of a PHI is removed (`MemRel.leave`).
 * A PHI has the known bits, the address and the held value that its incoming value has on this edge. `MemRel.crosses`
   adds these statements, and the kernel decides each of them. The other facts (accesses that ran, definitions, parts of
@@ -67,7 +69,7 @@ def MemRel.leave (J : MemRel) (xs : List (Nat × Nat)) : MemRel :=
 
 /-- The facts on the edge where the condition `c` has the value `b`. -/
 def MemRel.taken (J : MemRel) (c : Nat) (b : Bool) : MemRel :=
-  { J with bits := ⟨1, c, ⟨none, [if b then .one else .zero]⟩⟩ :: J.bits }
+  { J with bits := ⟨1, c, ⟨none, [if b then .one else .zero]⟩⟩ :: J.bits, defs := .edge c b :: J.defs }
 
 /-- Nothing is known at the entry of the function, and the memories are equal. -/
 def MemRel.start (J : MemRel) : Bool :=
@@ -118,7 +120,13 @@ theorem MemRel.Holds.leave {J : MemRel} {s t : Regs} {mo mn : MemoryState} (h : 
 
 theorem MemRel.Holds.taken {J : MemRel} {s : Regs} {mo mn : MemoryState} (h : J.Holds s mo mn) {c : Nat} {v : BitVec 1}
     {b : Bool} (e : s 1 c = .val v) (vb : (v = 1) ↔ b = true) : (J.taken c b).Holds s mo mn := by
-  refine ⟨h.access, h.facts, h.held, h.bytes, h.done, h.defs, fun r m => ?_, h.parts, h.aparts⟩
+  refine ⟨h.access, h.facts, h.held, h.bytes, h.done, fun i m => ?_, fun r m => ?_, h.parts, h.aparts⟩
+  · rcases List.mem_cons.1 m with rfl | m
+    · refine Inst.edge_on.2 (e.trans (congrArg Value.val ?_))
+      cases b with
+      | true => exact vb.2 rfl
+      | false => exact (bit_cases v).resolve_left fun g => by have := vb.1 g; cases this
+    · exact h.defs i m
   rcases List.mem_cons.1 m with rfl | m
   · show Fact.Of _ s (s 1 c)
     refine ⟨v, e, fun i hi => ?_⟩

@@ -248,7 +248,7 @@ These correct pairs get no function verdict. No wrong verdict follows from them.
 - `nusw` with an offset that the function calculates from the same pointer. The search ends
   with `UNKNOWN`, or the composition gives `REGIONS_PROVED`.
 - Local to flat to local, because the aperture has no premise.
-- Vectors of pointers. Stage 28-B owns them.
+- Vectors of pointers. No mandatory row of the inventory has them.
 
 ```sh
 lake build

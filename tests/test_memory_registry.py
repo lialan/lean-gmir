@@ -253,10 +253,10 @@ class Pinned(unittest.TestCase):
 
 
 class Historical(unittest.TestCase):
-    """The nine cases in production. The registry keeps the result of the stage base. Stage B made them PROVED.
+    """The nine cases in production, from the complete captures. Each one is PROVED (28B11, 28B12).
 
-    The frozen baseline is the result of the stage base. Stage A gave the pointers of these cases a type, and stage Bcore gave the
-    loads and the two names of one register a model. So `memory-effect` is the only gap that stays, and the contract resolves it.
+    The frozen baseline is the result of the first stage base. The local result of the changed operation is still REGION_REFUTED:
+    the function theorem does not need it. `memory-effect` is the only gap that stays, and the contract resolves it.
     """
 
     def test_the_results(self):
@@ -274,7 +274,7 @@ class Historical(unittest.TestCase):
                 with self.subTest(case["function"]):
                     rows, where = found[Path(case["file"]).stem]
                     row, want = rows[case["function"]], case["baseline"]
-                    self.assertEqual((row["status"], row["scope"]), (case["expected"]["status"], "Function"))
+                    self.assertEqual((case["expected"]["status"], row["status"], row["scope"]), ("PROVED", "PROVED", "Function"))
                     self.assertEqual([r["status"] for r in row["regions"]], want["regions"])
                     self.assertEqual({g["name"] for g in row["gaps"]}, {"memory-effect"})
                     self.assertEqual(set(want["gaps"]), {"memory-effect", "register-alias", "unmodeled-type"})

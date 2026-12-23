@@ -104,6 +104,7 @@ import GMIR.MemorySim
 import GMIR.MemoryAlias
 import GMIR.MemoryMerge
 import GMIR.MemoryFlow
+import GMIR.MemoryContext
 import GMIR.MemoryRefute
 import GMIR.LoadFacts
 import GMIR.MemoryLoad

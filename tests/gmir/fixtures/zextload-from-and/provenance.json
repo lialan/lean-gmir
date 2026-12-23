@@ -5,8 +5,9 @@
  "passName": "amdgpu-postlegalizer-combiner",
  "compiler": {
   "version": "24.0.0git",
-  "sourceCommit": "dad0d102e174a2df80d81c311c09a45d080bfe66",
-  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f"
+  "sourceRevision": "4991ea572754f3b9411c6ec4afc8ccf506369633",
+  "sha256": "2c404c906bbdee1b01d51bd47396cf2019fd771e545d40458796f68a8a1de53f",
+  "note": "The revision is the stamp in the binary (`llc --version`). docs/phase26/coverage.json has the same record."
  },
  "captured": "corpus5, 2026-12-19",
  "edit": "The path of the LLVM checkout before llvm/test is removed. `captured` is the digest of the file before this edit.",

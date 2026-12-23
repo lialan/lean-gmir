@@ -69,7 +69,10 @@ def indexed(ins):
     if not m or not plain(ins) or len(ins["defs"]) != 2 or len(ins["reads"]) != 2:
         return None
     base, offset = ins["reads"]
-    if region_pointer.space_of(base["type"]) is None or ins["defs"][1] != base["type"] or not region_pointer.bits(offset["type"]):
+    space = region_pointer.space_of(base["type"])
+    # An offset of another width is legal MIR, because the verifier has no rule. It has no meaning here.
+    if space not in region_pointer.SPACES or ins["defs"][1] != base["type"] or \
+            offset["type"] != f"i{region_pointer.SPACES[space][1]}":
         return None
     name = ins["id"] + "!next"
     at = value(name, base["type"]) if m[2] == "1" else base
@@ -106,7 +109,8 @@ def parts(ins, m, base, n, w):
 def vector(ins):
     """The complete load, the loads of the lanes and the vector, or None."""
     m = VECTOR.fullmatch(ins["opKey"])
-    if not m or not plain(ins) or len(ins["defs"]) != 1 or len(ins["reads"]) != 1:
+    # A second alignment, for example `basealign`, or metadata has a gap of its own.
+    if not m or ", " in m[3] or not plain(ins) or len(ins["defs"]) != 1 or len(ins["reads"]) != 1:
         return None
     n, w = int(m[1]), int(m[2])
     rows = region_vector.shape(ins["defs"][0]) == (n, w) and parts(ins, m, ins["reads"][0], n, w)
@@ -139,7 +143,7 @@ def vector_store(ins):
 
 
 def rewrite(doc, form, renamed=None):
-    """Replace each instruction with the instructions of `form`."""
+    """Replace each instruction with the instructions of `form`. The result `renamed` of it is now the one of `I!next`."""
     made = {ins["id"]: form(ins) or [ins] for ins in doc["instrs"]}
     changed = {k for k, rows in made.items() if rows[0]["id"] != k}
     if not changed:
