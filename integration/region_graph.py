@@ -460,6 +460,8 @@ class Builder:
             record["effects"] = effects(unknowns=["unmodeled-multi-result"])
         elif decl and decl.rounding and not formatted and self.rounded(decl, record, left, flags, key, extra, ident):
             pass
+        elif op in region_vector.STRUCTURE and any(a in extra for a in args[:-1]):
+            raise Invalid(f"{op} needs its immediate as the last operand at {ident}")
         elif formatted and op in region_vector.STRUCTURE and any(
                 map(region_vector.shape, [*record["defs"], *(r["type"] for r in reads)])):
             # `types` has the integer type of a floating-point register, so `region_vector` cannot see the difference.
@@ -725,6 +727,11 @@ def little_endian(text):
 def architecture(text):
     machine = embedded_target(text)[0]
     return (machine["triple"] if machine else "").partition("-")[0]
+
+
+def index_width(text):
+    """The width of VectorIdxTy of the target (`region_vector.lower`), or None if it is not known."""
+    return region_vector.INDEX_WIDTH if architecture(text).startswith(("amdgcn", "amdgpu", "r600")) else None
 
 
 def pointers(text, name, other=None):

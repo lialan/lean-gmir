@@ -258,7 +258,8 @@ class Probes(unittest.TestCase):
                     self.assertIn(status(row["mutant"]), ("UNSUPPORTED", "INVALID_INPUT", "REGIONS_REFUTED"))
                     self.assertNotIn(status(row.get("rewrite")), ("PROVED", "REFUTED"))
                     if p.form == "DEF.IMPLICIT_DEF.vector":
-                        # Package C owns this form, and its function model is present. The record above is older than the model.
+                        # Not in the denominator, but package C has a function model: one undefined value for each lane
+                        # (docs/phase27/vectors.md). The record above is the baseline and does not change.
                         self.assertIsNone(self.reader[name])
                     else:
                         self.assertIsNotNone(self.reader[name])

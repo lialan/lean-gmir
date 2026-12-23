@@ -44,6 +44,7 @@ Semantic sources at the model pin 37a1706d0eac1774701a0a44d9fb4fa542f56fde:
 import re
 
 from mir import Invalid, Unsupported
+from region_core.storage import view
 
 VECTOR = re.compile(r"<([1-9][0-9]*) x [si]([1-9][0-9]*)>")
 # A longer vector stays opaque. The number of instructions is a multiple of the number of lanes.
@@ -77,12 +78,6 @@ def place(location, k, n, w):
     return f"{location}[{k}:{n}xi{w}]"
 
 
-def location_view(name):
-    """The register of a location, and the shape in which the function uses it."""
-    m = re.fullmatch(r"(.+)\[\d+:(\d+xi\d+)\]", name)
-    return (m[1], m[2]) if m else (name, None)
-
-
 def moves(ins):
     """The instruction is a lane of a vector COPY, so it only passes a value on."""
     return "~" in ins["id"]
@@ -103,7 +98,7 @@ def check_views(old, new, units):
     """
     views, owner = {}, {}
     for name in (*old, *new):
-        register, form = location_view(name)
+        register, form = view(name) or (name, None)
         if views.setdefault(register, form) != form:
             raise Unsupported("register-view: " + register)
     halves = {"_lo16", "_hi16"}
@@ -113,6 +108,40 @@ def check_views(old, new, units):
                 if (views[register] or views[other]) and {register[-5:], other[-5:]} != halves:
                     raise Unsupported(f"register-view: {other} and {register}")
             owner[unit].append(register)
+
+
+def returned(doc):
+    """The number of lanes of each value that an exit observes. A scalar has 1.
+
+    `leave` gives each lane its own slot, so a vector and as many scalars have equal lists of types. One instruction
+    can have several results: `k` counts the lanes of all of them, or each lane has two results (`lower`).
+    """
+    lanes = {}
+    for ins in doc["instrs"]:
+        # All results of a vector operation have the number of lanes of the first one, whose type is the first in the text.
+        m = re.match(r"<(\d+) x ", "".join(ins["origin"]["types"][:1]))
+        lanes[ins["id"]] = int(m[1]) if m else 1
+    rows = set()
+    for x in doc["exits"]:
+        row = []
+        for o in x["observes"]:
+            m = re.fullmatch(r"((.+)[~:](\d+))#(\d+)", o["read"].get("def", ""))
+            at = None
+            if m:
+                part, k = divmod(int(m[3]), lanes[m[1]])
+                at = (m[2], m[4], part), k
+            if at and at[1] and row and row[-1][0] == (at[0], at[1] - 1):
+                row[-1] = at, row[-1][1] + 1
+            else:
+                row.append((at, 1))
+        rows.add(tuple(n for _, n in row))
+    return rows
+
+
+def check_returns(old, new):
+    """Both functions must return virtual registers of the same shapes."""
+    if returned(old) != returned(new):
+        raise Unsupported("return-shape")
 
 
 def hexbits(value, w):
@@ -264,6 +293,8 @@ def structural(ins, known):
         immediates(0)
         want(len(types) == (3 if insert else 2), "operand list")
         want(scalar(types[0]) is None, "needs a vector")
+        if known.index is None and scalar(types[-1]) != INDEX_WIDTH:
+            raise Unsupported("operand-type")  # Another target can have another VectorIdxTy.
         want(scalar(types[-1]) == INDEX_WIDTH, "index type")
         want(not any(shapes[1:]) and types[1:] and (not insert or types[0] == to), "operand types")
         modeled(shapes[0], *(scalar(t) for t in types[1:]))
@@ -306,10 +337,13 @@ def element(out, insert, vector, reads, n, w, fixed):
 
 
 class Values:
-    """The lanes of each vector value, and the constants. `little` is the byte order of the target, or None."""
+    """The lanes of each vector value, and the constants.
 
-    def __init__(self, instrs, little=None):
-        self.table, self.source, self.little = {}, {}, little
+    `little` is the byte order of the target, or None. `index` is the width of VectorIdxTy, or None.
+    """
+
+    def __init__(self, instrs, little=None, index=INDEX_WIDTH):
+        self.table, self.source, self.little, self.index = {}, {}, little, index
         for ins in instrs:
             if len(ins["defs"]) == 1 and len(ins["reads"]) == 1 and not ins["writes"] and ins["opKey"] in ("const", "COPY"):
                 self.source[ins["id"] + "#0"] = ins["reads"][0]
@@ -359,17 +393,19 @@ def kind(ins):
     return "opaque"
 
 
-def lower(doc, little=None):
+def lower(doc, little=None, index=INDEX_WIDTH):
     """The document with one value for each lane. A document without vectors does not change.
 
     `little` is the byte order of the data layout. None means that it is not known: then an operation that
     depends on it stays opaque.
+    `index` is the width of VectorIdxTy. None means that it is not known for the target: then an index register of
+    another width is no error, and the operation stays opaque.
     """
     def types(ins):
         return [*ins["defs"], *(r["type"] for r in ins["reads"]), *(w["value"]["type"] for w in ins["writes"])]
     if not any(shape(t) for ins in doc["instrs"] for t in types(ins)):
         return doc
-    known, plans, gone = Values(doc["instrs"], little), {}, set()
+    known, plans, gone = Values(doc["instrs"], little, index), {}, set()
     for ins in doc["instrs"]:
         if any(map(shape, types(ins))):
             plans[ins["id"]] = kind(ins)
@@ -378,7 +414,7 @@ def lower(doc, little=None):
     # The names of all lanes come first, because a PHI reads forward.
     for ins in doc["instrs"]:
         how, name = plans.get(ins["id"]), ins["id"]
-        if how == "opaque" or how == "structure" and not lowers(ins, little):
+        if how == "opaque" or how == "structure" and not lowers(ins, little, index):
             plans[name] = "opaque"
             slot = 0
             for k, ty in enumerate(ins["defs"]):
@@ -404,13 +440,13 @@ def lower(doc, little=None):
                 unknowns=[u for u in doc["unknowns"] if not (u["kind"] == "unmodeled-type" and u["at"] in gone)])
 
 
-def lowers(ins, little=None):
+def lowers(ins, little=None, index=INDEX_WIDTH):
     """The operation has a form that `structural` accepts. An illegal form raises `Invalid`."""
     class Names(Values):
         def lanes(self, read):
             return [read] * shape(read["type"])[0]
     try:
-        structural(ins, Names([], little))
+        structural(ins, Names([], little, index))
     except Unsupported:
         return False
     except Invalid as exc:

@@ -18,6 +18,7 @@ import tempfile
 import unittest
 
 import flag_cases
+import form_probes
 import region_choice
 import region_compose
 import region_fixtures as fx
@@ -30,7 +31,7 @@ import vector_cases
 from mir import Invalid, Unsupported
 from region_core.canon import RegionError, loads
 from region_core.exec import POISON
-from region_core.storage import shared_inputs, units
+from region_core.storage import shared_inputs, units, view
 from test_region_choice import refines, registers as entry_registers
 from test_region_replay import answers, forged
 
@@ -202,6 +203,7 @@ def forms():
 
 
 def function_of(types, code, to):
+    """A function for the readers. The register names only number the inputs: their sizes are not those of the types."""
     lines = [f"%o{k}:_({t}) = COPY $vgpr{40 * k}" for k, t in enumerate(types)]
     lines += [f"%k{k}:_(i32) = G_CONSTANT i32 {int(k)}" for k in re.findall(r"%k(\d+)", code)]
     return fx.number([*lines, f"%r:_({to}) = {code}", f"S_ENDPGM 0, implicit %r({to})"])
@@ -213,7 +215,7 @@ class Meaning(unittest.TestCase):
     def test_the_theorems(self):
         """The theorems use the standard axioms only, and the files have no unproved part."""
         names, text = [], ""
-        for file in ("Vector", "Reorder", "Indexed"):
+        for file in ("Vector", "Reorder", "ChoiceReorder", "Indexed"):
             source = (fx.ROOT / f"GMIR/{file}.lean").read_text()
             self.assertIsNone(re.search(r"\b(sorry|admit|native_decide|axiom)\b", source))
             space = []
@@ -224,7 +226,8 @@ class Meaning(unittest.TestCase):
                     space.pop()
                 else:
                     names.append(".".join([*space, m[2]]))
-        for name in ("GMIR.VectorOp.lower_sound", "GMIR.Lanes.splat_freeze_to_freeze_splat", "GMIR.Program.Refines.reorder"):
+        for name in ("GMIR.VectorOp.lower_sound", "GMIR.Lanes.splat_freeze_to_freeze_splat", "GMIR.Program.Refines.reorder",
+                     "GMIR.ChoiceProgram.Refines.reorder"):
             self.assertIn(name, names)
         text = lean("\n".join(f"#print axioms {n}" for n in names))
         for name in names:
@@ -319,6 +322,23 @@ class Import(unittest.TestCase):
             with self.subTest(code=code, types=types), self.assertRaises(Invalid):
                 self.program(types, code, to)
 
+    @unittest.skipUnless(fx.LLC, "no llc: set LLC or PATH")
+    def test_the_pairs_are_legal_machine_code(self):
+        """MachineVerifier accepts each pair of this stage. It rejects the index of 64 bits with the reason of the importer."""
+        def errors(functions):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "pairs.mir"
+                path.write_text(form_probes.tracked(fx.module(functions)))
+                done = subprocess.run([fx.LLC, "-run-pass=none", "-verify-machineinstrs", str(path), "-o", os.devnull],
+                                      capture_output=True, text=True)
+            return done.returncode, re.findall(r"^\*\*\* Bad machine code: (.*?) \*\*\*$", done.stderr, re.M), done.stderr[-600:]
+        cases = {**vector_cases.build(), **vector_cases.rejected()}
+        wide = cases.pop("wide_index_lanes")
+        for side in (0, 1):
+            code, found, text = errors({n: c[side] for n, c in cases.items()})
+            self.assertEqual((code, found), (0, []), text)
+        self.assertEqual(errors({"wide": wide[0]})[1], ["Index type must match VectorIdxTy"])
+
     def test_other_forms_have_no_program(self):
         v = self.V
         for types, code, to in (
@@ -354,6 +374,10 @@ class Import(unittest.TestCase):
                 for sides in (([old], [new]), ([new], [old]), ([old, new], [])):
                     with self.assertRaisesRegex(Unsupported, "register-view"):
                         check(*sides)
+        # The lanes of one shape are independent inputs, also in the contract.
+        self.assertIsNone(shared_inputs([pair + "[0:2xi32]"], [pair + "[1:2xi32]", "$vgpr2"]))
+        for old, new in ((pair + "[0:2xi32]", pair + "[0:4xi16]"), (pair + "[0:2xi32]", "$vgpr1"), (pair + "[0:2xi32]", pair)):
+            self.assertIsNotNone(shared_inputs([old], [new]))
         # Without lanes, the contract has the rule (`register-overlap`). A function can read a part of what it returns.
         for old, new in ((pair, "$vgpr0"), ("$vgpr2", "$vgpr2_lo16"), (pair, "$vgpr1_vgpr2")):
             with self.subTest(old=old, new=new):
@@ -406,7 +430,7 @@ class Choices(unittest.TestCase):
             a, b = (region_choice.ChoiceProgram(graph(x)) for x in (source, target))
             answers = []
             for x in (None, 0, 1, 2, 3):
-                entry = entry_registers({"$vgpr0": (2, x)})
+                entry = entry_registers({"$vgpr0": (32, x)})
                 found = [region_choice.behaviors(p, entry) for p in (a, b)]
                 for lines, seen in zip((source, target), found):
                     self.assertEqual({tuple(None if v == POISON else v for *_, v in r[2]) for r in seen}, self.results(lines, x),
@@ -499,7 +523,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
         """The input of the kernel theorem. A register that it does not name is poison."""
         out = {r: None if lanes_of(t)[0] is None else [None] * lanes_of(t)[0] for r, t in types.items()}
         for place, x in self.rows[name]["function"]["inputs"].items():
-            register, form = region_vector.location_view(place)
+            register, form = view(place) or (place, None)
             if form is None:
                 out[register] = x
             else:
@@ -579,6 +603,7 @@ class Production(test_flags.Pairs, unittest.TestCase):
     def unclaimed(self, cases):
         """The report rows of one more run, in which no function has a claim."""
         _, rows = self.diff("rejected", cases)
+        self.assertEqual(rows.keys(), cases.keys())
         for name, row in rows.items():
             with self.subTest(name):
                 self.assertNotIn(row["status"], ("PROVED", "REFUTED"))

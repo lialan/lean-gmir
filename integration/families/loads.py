@@ -9,7 +9,9 @@ from family import Family
 def lower(graph, source):
     import region_graph     # Both read the families.
     import region_load
-    return region_load.lower(graph, None if source is None else region_graph.little_endian(source.text))
+    if source is None:
+        return region_load.lower(graph, None, None)
+    return region_load.lower(graph, region_graph.little_endian(source.text), region_graph.index_width(source.text))
 
 
 FAMILY = Family(

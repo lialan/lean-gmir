@@ -161,8 +161,8 @@ def rewrite(doc, form, renamed=None):
         exits=[dict(x, observes=[dict(o, read=read(o["read"])) for o in x["observes"]]) for x in doc["exits"]])
 
 
-def lower(doc, little=None):
-    """`little` is the byte order of the data layout, as in `region_vector.lower`."""
+def lower(doc, little=None, index=region_vector.INDEX_WIDTH):
+    """`little` is the byte order of the data layout and `index` the width of VectorIdxTy, as in `region_vector.lower`."""
     if not any(ins["effects"] and ins["effects"]["events"] for ins in doc["instrs"]):
         return doc
-    return rewrite(region_vector.lower(rewrite(rewrite(doc, indexed, "1"), vector), little), vector_store)
+    return rewrite(region_vector.lower(rewrite(rewrite(doc, indexed, "1"), vector), little, index), vector_store)

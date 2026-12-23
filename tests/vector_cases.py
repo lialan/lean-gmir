@@ -138,6 +138,7 @@ def build():
     # The bound comes from a comparison that dominates the access.
     out["c05_guarded_same"] = *(guarded(code) for code in (
         insert("a", "%x", "%y") + extract("v", "%y", "g"), "%g = G_XOR %x, #0")), PROVED
+    # This direction needs that the index of the branch is no poison and less than 4: the facts of the branch.
     out["c05_guarded_same_back"] = *reversed(out["c05_guarded_same"][:2]), PROVED
 
     # 27C06: the first and the last position, the element count, a larger index and poison.
@@ -244,7 +245,7 @@ def overlap(index):
 
 
 def choices():
-    """Pairs with nondeterministic lanes (27C03), at widths that a test can enumerate: `x` is one i2 input."""
+    """Pairs with nondeterministic lanes (27C03), at widths that a test can enumerate: `x` has the low 2 bits of the input."""
     pair, one = "%r:_(<2 x i2>) = G_BUILD_VECTOR {}\n", "%f:_(i2) = G_FREEZE %x\n"
     shared = one + pair.format("%f(i2), %f(i2)")
     splat = one + "%r:_(<2 x i2>) = G_SPLAT_VECTOR %f(i2)\n"
@@ -261,7 +262,7 @@ def choices():
         c03_splat_to_undefined=(splat, undefined, False),
         c03_undefined_lane=(lane + pair.format("%f(i2), %x(i2)"), zero + pair.format("%f(i2), %x(i2)"), True),
         c03_undefined_lane_back=(zero + pair.format("%f(i2), %x(i2)"), lane + pair.format("%f(i2), %x(i2)"), False))
-    return {n: (*(fx.number(["bb.0:", "%x:_(i2) = COPY $vgpr0", *code.strip().splitlines(),
+    return {n: (*(fx.number(["bb.0:", "%n = COPY $vgpr0", "%x:_(i2) = G_TRUNC %n(i32)", *code.strip().splitlines(),
                              "S_ENDPGM 0, implicit %r(<2 x i2>)"]) for code in pair), good)
             for n, (*pair, good) in rows.items()}
 

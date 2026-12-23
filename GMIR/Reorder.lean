@@ -13,9 +13,6 @@ each be one interval of the block. A vector operation gives one instruction for
 each lane, so the regions of different lanes are interleaved. The simulation is
 proved for blocks in a common order, and `Program.reorder` goes back to the
 order that the compiler printed.
-
-A local statement has each output once, also if several registers get it. The
-last part gives each of these registers its own output.
 -/
 
 namespace GMIR
@@ -189,15 +186,5 @@ theorem Program.Refines.reorder {old new : Program} {ko kn : List (List Nat)} (h
     (Machine.mk Config Obs (new.reorder kn).step).nondet Program.init Program.init (fun _ => True) ObsRefines
   rw [Program.reorder_step okOld, Program.reorder_step okNew]
   exact h
-
-/-! ## Repeated outputs -/
-
-/-- `q` has outputs of `r` only. Output `j` of `q` is the output `ks[j]` of `r`. -/
-theorem Rule.Valid.repeated {r q : Rule} (ks : List Nat) (valid : r.Valid) (guard : r.guard = q.guard)
-    (outputs : q.outputs = ks.filterMap fun k => r.outputs[k]?) : q.Valid := by
-  intro e sound holds o mem
-  rw [outputs, List.mem_filterMap] at mem
-  obtain ⟨k, _, at_k⟩ := mem
-  exact valid e sound (guard ▸ holds) o (List.mem_of_getElem? at_k)
 
 end GMIR

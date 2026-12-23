@@ -228,7 +228,7 @@ def check(family, name):
     for field, kind in dict(operations=Operation, choices=Choice, sites=Site, strategies=Strategy, steps=Step).items():
         value = getattr(family, field)
         need(type(value) is tuple and all(type(x) is kind for x in value), f"{field} must be a tuple of {kind.__name__}")
-    need(family.operations or family.choices or family.lower, "it declares no operation and no choice")
+    need(family.operations or family.choices or family.lower, "it declares no operation, no choice and no `lower`")
     for field in ("tests", "lemmas"):
         value = getattr(family, field)
         need(type(value) is tuple and value and all(type(x) is str and x for x in value), f"{field} is missing")

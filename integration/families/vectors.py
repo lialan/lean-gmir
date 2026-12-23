@@ -10,14 +10,17 @@ from family import Family, Strategy
 def lower(graph, source):
     import region_graph     # Both read the families.
     import region_vector
-    return region_vector.lower(graph, None if source is None else region_graph.little_endian(source.text))
+    if source is None:
+        return region_vector.lower(graph, None, None)
+    return region_vector.lower(graph, region_graph.little_endian(source.text), region_graph.index_width(source.text))
 
 
 def pair(old, new):
-    """Both functions use the register of a vector with one name and one shape."""
+    """Both functions use the register of a vector with one name and one shape, and return values of the same shapes."""
     import region_vector
     from region_core.storage import units
     region_vector.check_views(old.locations, new.locations, units)
+    region_vector.check_returns(old.doc, new.doc)
 
 
 FAMILY = Family(

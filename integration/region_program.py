@@ -29,13 +29,12 @@ import region_context
 import region_pointer
 import region_partial
 import region_schedule
-import region_vector
 import traps
 from family import PARTS, Flagged, atom_width
 from mir import FLAGS
 from region_core.canon import RegionError, canonical, digest, require
 from region_core.contract import REFINES as CONCLUSION, TOTAL
-from region_core.storage import overlapping
+from region_core.storage import overlapping, view
 from worker import run_tree
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1053,7 +1052,7 @@ def shared_storage(names):
     The lanes of one vector shape are separate storage. Each other pair of views of one register is rejected.
     """
     views = {}
-    for register, form in sorted(map(region_vector.location_view, names), key=str):
+    for register, form in sorted((view(x) or (x, None) for x in names), key=str):
         if views.setdefault(register, form) != form:
             return register
     return overlapping(views)

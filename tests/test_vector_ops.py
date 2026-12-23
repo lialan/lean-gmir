@@ -546,6 +546,27 @@ class Import(unittest.TestCase):
         self.assertLessEqual({o["read"]["def"] for o in doc["exits"][0]["observes"]}, made)
         region_program.Program(doc)
 
+    def test_the_shapes_of_returned_results(self):
+        """`return-shape` counts the lanes of each result. The parts of an unmerge are not one vector."""
+        half, bit = "<2 x i32>", "<4 x i1>"
+        parts = f"%a:_({half}), %b:_({half}) = G_UNMERGE_VALUES %v({self.V})"
+        single = f"%a:_(i32), %b:_(i32) = G_UNMERGE_VALUES %h({half})"
+        both = f"%a:_({self.V}), %b:_({bit}) = G_UADDO %v, %v"
+        rows = {}
+        for name, code, types, want in (
+                ("vector", None, {"%v": self.V}, (4,)), ("parts", parts, {"%a": half, "%b": half}, (2, 2)),
+                ("part", parts, {"%b": half}, (2,)), ("scalars", single, {"%a": "i32", "%b": "i32"}, (1, 1)),
+                ("whole", None, {"%h": half}, (2,)), ("pair", both, {"%a": self.V, "%b": bit}, (4, 4))):
+            result = ", ".join(f"implicit {r}({t})" for r, t in types.items())
+            rows[name] = graph(fx.number([f"%v:_({self.V}) = COPY $vgpr0_vgpr1_vgpr2_vgpr3", f"%h:_({half}) = COPY $vgpr4_vgpr5",
+                                          *([code] if code else []), "S_ENDPGM 0, " + result]))
+            with self.subTest(name):
+                self.assertEqual(region_vector.returned(rows[name]), {want})
+                region_vector.check_returns(rows[name], rows[name])
+        for old, new in (("vector", "parts"), ("scalars", "whole"), ("whole", "scalars")):
+            with self.subTest(old=old, new=new), self.assertRaisesRegex(Unsupported, "return-shape"):
+                region_vector.check_returns(rows[old], rows[new])
+
     def test_a_large_vector_stays_opaque(self):
         many = region_vector.MAX_LANES
         self.program([f"<{many} x i8>"] * 2, "G_ADD %o0, %o1", f"<{many} x i8>")

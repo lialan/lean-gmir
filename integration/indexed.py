@@ -12,6 +12,8 @@ The result is a proof attempt. Lean can reject it, and then the next strategy ru
 SCALAR = {"G_AND": "&&&", "G_OR": "|||", "G_XOR": "^^^", "G_ADD": "+", "G_SUB": "-"}
 MAX_CASES = 160
 MAX_NODES = 400
+# The number of operations in one term. A shared node counts at each use.
+MAX_TERM = 64
 MEANING = ("choose, compareVal, requireBit, shift, strict, add, sub, band, bor, bxor, resizeVal, "
            "Refines.refl, Indexed.poison_refines, BitVec.ofBool")
 
@@ -38,14 +40,27 @@ def width_of(dag, ref):
     return ref[2] if ref[0] == "in" else ref[1] if ref[0] == "lit" else dag["nodes"][ref[1]][1][ref[2]]
 
 
+def spread(dag, ref, seen):
+    """The number of operations in the text of `term`, without writing it."""
+    if ref[0] != "n":
+        return 0
+    if ref[1] not in seen:
+        seen[ref[1]] = 1 + sum(spread(dag, a, seen) for a in dag["nodes"][ref[1]][2])
+    return seen[ref[1]]
+
+
 def term(dag, ref):
-    """The number that Lean shows for a reference if no input is poison, or None."""
+    """The number that Lean shows for a reference if no input is poison, or None. A long one is None too."""
+    return written(dag, ref) if spread(dag, ref, {}) <= MAX_TERM else None
+
+
+def written(dag, ref):
     if ref[0] == "in":
         return f"v{ref[1]}"
     if ref[0] == "lit":
         return f"{literal(ref)}#{ref[1]}"
     op, _, args = dag["nodes"][ref[1]]
-    parts = [term(dag, a) for a in args]
+    parts = [written(dag, a) for a in args]
     return f"({parts[0]} {SCALAR[op]} {parts[1]})" if op in SCALAR and None not in parts else None
 
 

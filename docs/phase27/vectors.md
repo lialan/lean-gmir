@@ -94,12 +94,23 @@ stay arbitrary. The result is a proof attempt that Lean checks.
 - An `IMPLICIT_DEF` register as an operand of a vector operation has the reason
   `undefined-vector-operand` in that model. All operands of one instruction read one
   value, and the lanes are several instructions.
+- `G_IMPLICIT_DEF` of a vector is not in the denominator of F0 (`DEF.IMPLICIT_DEF.vector`). The class does not
+  change. The function path has a model for it, because it is one undefined value for each lane.
 - [vector-operations.md](vector-operations.md) defines lane-wise operations, reductions
   and bit conversions (C4 to C6). [vector-flow.md](vector-flow.md) defines facts and
   choices across blocks (C7).
+- The rules of an operation are those of the model pin. An undefined mask element was not poison in each older
+  LLVM revision. The check `opcode-not-revision-stable` reads the scalar instructions of the lanes, so it does not
+  see the vector operation. Use snapshots of the pinned compiler.
 - A refinement can depend on an index that is not poison. The refutation search uses
   inputs, and an input does not always show such a difference
   (`c05_bounded_same_back`).
+
+## Items that waited for another stage
+
+| Item | Needs | State |
+| --- | --- | --- |
+| 27C05, the reverse direction of an access under a branch `i < 4` (`c05_guarded_same_back`): the scalar becomes the insertion and extraction | The [facts](facts.md) of a branch as premises of a region | The facts are present, and the pair has the expectation `PROVED` |
 
 ## Acceptance cases
 
