@@ -202,17 +202,30 @@ replay.
 
 ```sh
 python3 -B -S tests/verdicts.py inputs INPUTS --corpus CORPUS
+PYTHONPATH=tests:region-core/tests python3 -B -S tests/production_requests.py collect INPUTS
+PYTHONPATH=tests:region-core/tests python3 -B -S tests/production_requests.py check INPUTS --corpus CORPUS
 python3 -B -S tests/verdicts.py record OLD_CHECKOUT INPUTS OLD
 python3 -B -S tests/verdicts.py record . INPUTS NEW --replay
 python3 -B -S tests/verdicts.py compare OLD NEW --identities IDENTITIES
 ```
 
+`inputs` writes the case tables, the fixtures, the corpus and the example files. `collect` runs the tests and adds each
+other request that they give to `gmir`, with its attributes, target, mode and settings. It needs `llc` in `LLC`.
+`tests/production_requests.py` has two lists: the test modules whose requests are compared, and the modules that are excluded,
+each with its reason. `check` fails if a module that can reach the checker, or a case table, is in no list, and if a
+module changed after `collect`. A test module that a family declares is compared without an entry.
+
+A gate can run the commands and the reader as two steps: `verdicts.py commands` writes the commands, and `verdicts.py read`
+makes the record from their saved output.
+
 `compare` fails for each difference, and also if a record has no theorem, no program, no local statement or no certificate. Only fields
 with hashes of files can differ. `IDENTITIES` lists them.
 
-The comparison of this structure with `b332bac` had 350 commands and 1987 answers: the case tables of the tests, the
-fixtures, the historical corpus and the example files. The two records have the same 1109 theorems, 2218 programs, 1297
-local statements and 1073 certificates. There was no difference. These fields with hashes of files are different:
+The comparison of this structure with `b332bac` had 1389 commands and 3462 answers: the case tables of the tests, the
+fixtures, the historical corpus, the example files and 1039 other requests of 35 test modules. The two records have the same
+1431 theorems, 2862 programs, 2675 local statements and 1711 certificates. There was no difference, and strict replay
+accepted each output with a claim. Not compared are ten requests whose answer depends on a time limit, and `verify --pr` with its
+random pull requests. These fields with hashes of files are different:
 
 | Field | Why it contains hashes of files |
 | --- | --- |

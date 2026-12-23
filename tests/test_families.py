@@ -3,6 +3,10 @@
 `Production` copies the checkout, adds the family below as new files, and runs the unchanged commands. `Merge` adds a
 family on each of two branches of a scratch repository. docs/families.md is the manual.
 """
+import argparse
+import contextlib
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -17,8 +21,10 @@ from unittest import mock
 import region_fixtures as fx
 import dependencies
 import families
+import production_requests
 import region_graph
 import verdicts
+from slots import slot
 from test_region_report import environment
 
 ROOT = fx.ROOT
@@ -284,6 +290,7 @@ class Production(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.enterClassContext(slot())  # The commands run one after the other, so the class is one job.
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.top = Path(cls.tmp.name)
@@ -375,10 +382,12 @@ class Records(unittest.TestCase):
 
     def record(self, **changes):
         region, digest = changes.pop("region", "0123456789abcdef"), changes.pop("digest", "a" * 64)
-        x = dict(status="PROVED", reason=f"region {region}", theorem="T", program="p", text="t", graph="g", proof="c") | changes
+        x = dict(status="PROVED", reason=f"region {region}", theorem="T", program="p", text="t", graph="g", proof="c",
+                 name="f", output=0) | changes
         claim = dict(theorem=x["theorem"], programs=dict(old=x["program"]), graphs=dict(old=digest))
-        row = dict(status=x["status"], reason=x["reason"], semanticKey=digest, regions=[dict(id=region)], evidence="out/a")
-        return dict(case=dict(code=0, answer=dict(functions=dict(f=row), certificates=dict(r=x["proof"]), evidence={"base.x:f:0": {
+        row = dict(status=x["status"], reason=x["reason"], semanticKey=digest,
+                   regions=[dict(id=region, counterexample=dict(output=x["output"]))])
+        return dict(case=dict(code=0, answer=dict(functions={x["name"]: row}, certificates=dict(r=x["proof"]), evidence={"base.x:f:0": {
             "function.json": claim, "graph.old.json": x["graph"], "statements": [dict(status="PROVED", text=x["text"])]}})))
 
     def compare(self, old, new):
@@ -399,10 +408,26 @@ class Records(unittest.TestCase):
 
     def test_each_other_change_is_a_difference(self):
         for change in (dict(status="UNKNOWN"), dict(reason="other"), dict(theorem="U"), dict(program="q"), dict(text="u"),
-                       dict(graph="h"), dict(proof="d"), dict(reason="region fedcba9876543210")):
+                       dict(graph="h"), dict(proof="d"), dict(reason="region fedcba9876543210"), dict(output=1)):
             with self.subTest(change):
                 code, text, _ = self.compare(self.record(), self.record(**change))
                 self.assertEqual((code, "differences: 1" in text), (1, True), text)
+
+    def test_a_function_with_the_name_of_a_field_hides_nothing(self):
+        """The lists of `compare` name exact paths."""
+        for name in ("stats", "certificate", "output", "semanticKey", "forward", "graphs", "timing"):
+            with self.subTest(name):
+                code, text, _ = self.compare(self.record(name=name), self.record(name=name, status="UNKNOWN"))
+                self.assertEqual((code, "differences: 1" in text), (1, True), text)
+
+    def test_both_directions_of_an_answer_are_compared(self):
+        def both(**change):
+            rows = self.record(region="0" * 16 if change.pop("other", 0) else "1" * 16)
+            row = rows["case"]["answer"]["functions"].pop("f")
+            rows["case"]["answer"]["functions"]["f"] = dict(status="PROVED", forward=row, reverse={**row, **change})
+            return rows
+        self.assertEqual(self.compare(both(), both(other=1, semanticKey="b" * 64))[0], 0)
+        self.assertEqual(self.compare(both(), both(status="REFUTED"))[0], 1)
 
     def test_a_record_without_claims_is_not_a_pass(self):
         rows = self.record()
@@ -415,6 +440,52 @@ class Records(unittest.TestCase):
         for old, new in ((one, both), (both, one)):
             code, text, _ = self.compare(old, new)
             self.assertEqual((code, "differences: 1" in text), (1, True), text)
+
+    def test_the_reader_hides_only_the_output_path_and_the_file_hashes(self):
+        def answer(folder, kind, dump="body", files="a", theorem="T"):
+            """`gmir pass` writes a dump that names its output directory. `gmir prove` prints a certificate."""
+            where, out = folder, folder / "out"
+            out.mkdir(parents=True)
+            text = f"; ModuleID = '{out}/test-0.mir'\n{dump}\n"
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            if kind == "pass":
+                (out / "0-base.mir").write_text(text)
+                (out / "report.json").write_text(json.dumps(dict(output=str(out), runs=[dict(
+                    base=dict(sha256=digest), functions=dict(f=dict(status="PROVED")))])))
+            printed = dict(status="PROVED", certificate=dict(sha256=files, body=dict(
+                theorem=theorem, dependencies=dict(lean="1", files={files: "0", **({"new": "1"} if files == "b" else {})}))))
+            done = subprocess.CompletedProcess([], 0, json.dumps(printed), "")
+            found = verdicts.answered(kind, done, where, [(out, "OUTPUT")])
+            return dict(verdicts.leaves(found, ("answer",)))
+
+        def different(kind, **change):
+            with tempfile.TemporaryDirectory() as tmp:
+                a, b = answer(Path(tmp) / "a", kind), answer(Path(tmp) / "b", kind, **change)
+            return {verdicts.field(k) for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+        self.assertEqual(different("pass"), set())
+        self.assertEqual(different("pass", dump="other"), {"report.runs.base.sha256"})
+        self.assertNotIn("report.runs.base.sha256", verdicts.IDENTITY | verdicts.VOLATILE)
+        hashes = {"certificate.body.dependencies.files", "certificate.sha256"}
+        self.assertEqual(different("prove", files="b"), hashes)
+        self.assertLessEqual(hashes, verdicts.IDENTITY)
+        self.assertEqual(different("prove", theorem="U"), {"certificate.body.theorem"})
+
+    def test_a_claim_needs_its_evidence(self):
+        def done(code, **answer):
+            text = json.dumps(answer)
+            return subprocess.CompletedProcess([], code, text if code == 0 else "", text if code else "")
+        accepted, empty = done(0, status="ACCEPTED"), done(1, reason="no evidence manifest below out")
+        local = dict(functions=dict(f=dict(forward=dict(status="PROVED", comparison="c", certificate="abc.gmir"),
+                                           reverse=dict(status="UNKNOWN", comparison="c"))), certificates=dict(abc="0"))
+        function = dict(functions={"0:functions:f": dict(status="PROVED", comparison="c")}, evidence={"c:f:0": {}})
+        for answer, missing in ((local, "certificates"), (function, "evidence")):
+            self.assertTrue(verdicts.replayed(accepted, answer))
+            self.assertFalse(verdicts.replayed(accepted, answer | {missing: {}}))
+            self.assertFalse(verdicts.replayed(empty, answer | {missing: {}}))
+        nothing = dict(functions=dict(f=dict(status="NO_COMPARABLE_GMIR")))
+        self.assertTrue(verdicts.replayed(empty, nothing))
+        self.assertFalse(verdicts.replayed(empty, nothing | dict(evidence={"c:f:0": {}})))
+        self.assertFalse(verdicts.replayed(done(1, reason="checkerDeps"), nothing))
 
     def test_a_record_has_the_answers_of_both_commands(self):
         """`gmir diff` and `gmir verify` write a report.json with different content."""
@@ -463,13 +534,17 @@ class Records(unittest.TestCase):
                              dict(claim="PROVED", none="UNSUPPORTED"))
 
             def replay(name):
-                return subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out" / name),
+                return subprocess.run([str(ROOT / ".lake/build/bin/gmir"), "replay", "--evidence", str(top / "out" / name / "out"),
                                        "--strict"], capture_output=True, text=True, env=environment({}))
             empty = replay("none")
             self.assertEqual((empty.returncode, empty.stdout), (1, ""), empty.stderr)
             self.assertTrue(verdicts.replayed(empty, answers["none"]), empty.stderr)
             # A claim without evidence is a failure, and so is a rejection for another reason.
             self.assertFalse(verdicts.replayed(empty, answers["claim"]))
+            # An accepted replay does not help a claim whose evidence is not there.
+            good = replay("claim")
+            self.assertTrue(verdicts.replayed(good, answers["claim"]), good.stderr)
+            self.assertFalse(verdicts.replayed(good, answers["claim"] | dict(evidence={})))
             manifests = list((top / "out/claim").rglob("manifest.json"))
             self.assertTrue(manifests)
             for path in manifests:
@@ -478,6 +553,59 @@ class Records(unittest.TestCase):
             self.assertNotEqual(stale.returncode, 0)
             for answer in answers.values():
                 self.assertFalse(verdicts.replayed(stale, answer), stale.stderr)
+
+
+class Requests(unittest.TestCase):
+    """tests/production_requests.py knows each test module that can reach the checker."""
+
+    def check(self):
+        run = subprocess.run([sys.executable, "-B", "-S", str(ROOT / "tests/production_requests.py"), "check"], cwd=ROOT,
+                             capture_output=True, text=True, env={**os.environ, "PYTHONPATH": "tests:region-core/tests"})
+        return run.returncode, run.stdout + run.stderr
+
+    def test_each_module_and_each_case_table_is_in_one_list(self):
+        code, text = self.check()
+        self.assertEqual(code, 0, text)
+
+    def test_a_missing_or_double_entry_is_an_error(self):
+        args = argparse.Namespace(inputs=None)
+        for change, reason in (
+                (dict(COMPARED=[x for x in production_requests.COMPARED if x != "test_legalizer"]), "test_legalizer: it can reach"),
+                (dict(COMPARED=[*production_requests.COMPARED, "test_worker"]), "test_worker: in both lists"),
+                (dict(COMPARED=[*production_requests.COMPARED, "test_none"]), "test_none: no such module"),
+                (dict(TOOLS=production_requests.TOOLS - {"support"}), "support: this case table is not compared")):
+            with self.subTest(reason), mock.patch.multiple(production_requests, **change), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertTrue(production_requests.check(args))
+                self.assertIn(reason, out.getvalue())
+        with mock.patch.object(verdicts, "SOURCES", verdicts.SOURCES - {"refinement_cases"}), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(production_requests.check(args))
+            self.assertIn("refinement_cases: this case table", out.getvalue())
+
+    def test_the_tests_of_a_family_need_no_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp)
+            (here / "test_example.py").write_text("import example_cases\nfrom test_regions import gmir\ngmir('diff')\n")
+            (here / "example_cases.py").write_text("")
+            with mock.patch.multiple(production_requests, HERE=here, FOLDERS=(here,)):
+                self.assertEqual(production_requests.case_tables([]), {"example_cases"})
+                with mock.patch.object(families, "tests", return_value=["test_example", "tests/RegionExample.lean"]):
+                    self.assertIn("test_example", production_requests.compared())
+                    self.assertEqual(production_requests.case_tables(["test_example"]), set())
+
+    def test_a_request_keeps_its_attributes_target_and_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top, keys = Path(tmp), []
+            body = {"f": fx.block("%r = G_ADD %x, %y", "%r")}
+            for k, (options, mode) in enumerate(((dict(), []), (dict(legalized=False), []), (dict(cpu="gfx900"), []),
+                                                 (dict(), ["--total"]))):
+                (top / str(k)).mkdir()
+                for side in ("a.mir", "b.mir"):
+                    (top / str(k) / side).write_text(fx.module(body, **options))
+                keys.append(production_requests.pieces(top, dict(command=["diff", f"{k}/a.mir", f"{k}/b.mir", "--forward", *mode])))
+            self.assertEqual([len(x) for x in keys], [1] * 4)
+            self.assertEqual(len(set.union(*keys)), 4)
 
 
 class Merge(unittest.TestCase):
